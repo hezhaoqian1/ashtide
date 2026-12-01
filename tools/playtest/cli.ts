@@ -77,7 +77,7 @@ export function formatCliUsage(): string {
     '  node tools/playtest/cli.ts [options]',
     '',
     'Options:',
-    `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain)`,
+    `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain; --mode=stress always uses autocannon)`,
     '  --seed=<uint32>                Run seed query param (default: 20261129)',
     '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
     '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',

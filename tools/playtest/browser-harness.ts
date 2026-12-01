@@ -1,7 +1,44 @@
+import { UPGRADE_CARDS } from '../../src/data/cards.ts';
 import type { TurretId } from '../../src/data/types.ts';
-import { createBotPolicyRuntime } from './bot-policy.ts';
+import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
+import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
 import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
+
+/**
+ * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` so browser-harness injection
+ * and regression tests never drift across balance updates (e.g. main vs dev-sys@c7fc2cd).
+ */
+export function readLiveBotCardConstants(): Required<BotCardConstants> {
+  const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
+    (e) => e.kind === 'missing_hp_overdrive',
+  );
+  const cap = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+    (e) => e.kind === 'charge_release_cadence',
+  );
+  const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')?.ruleHook.effects.find(
+    (e) => e.kind === 'mutual_fragility_pact',
+  );
+  const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
+    (e) => e.kind === 'long_range_acceleration',
+  );
+  return {
+    adrenalineFireRatePer10PctMissing:
+      adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.16,
+    adrenalineHeatPer10PctMissing:
+      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.032,
+    chargeCapacitorFireRateMult:
+      cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.62,
+    chargeCapacitorHeatMult:
+      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.58,
+    glassBountySpeedMult:
+      glass?.kind === 'mutual_fragility_pact' ? glass.enemySpeedMultiplier : 1.08,
+    sniperFarWorldPx:
+      sniper?.kind === 'long_range_acceleration'
+        ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
+        : 590 * ROAD_TO_WORLD_SCALE,
+  };
+}
 
 export interface BrowserHarnessConfig {
   readonly mode: PlaytestMode;
@@ -47,6 +84,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
     metaSerializedEnvelope: config.metaSeed.serializedEnvelope,
+    botCardConstants: readLiveBotCardConstants(),
   });
 
   const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
@@ -184,8 +222,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
-  // 3. Shared pure bot policy runtime (zero drift from tools/playtest/bot-policy.ts)
-  const botPolicy = (${embeddedBotPolicyFactory})();
+  // 3. Shared pure bot policy runtime (zero drift from tools/playtest/bot-policy.ts + live SSOT constants)
+  const botPolicy = (${embeddedBotPolicyFactory})(cfg.botCardConstants);
   const botController = botPolicy.createControllerState();
 
   // 4. Deterministic drift-free virtual clock (advances strictly via integer stepIndex)
@@ -441,7 +479,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         break;
       }
       const overlap = Math.max(0, Math.min(endTime, e) - Math.max(startTime, s));
-      if (overlap >= 10 || (startTime >= s - 2 && startTime <= e && endTime >= s)) {
+      const minPreRafStart =
+        warmupResumeWallMs !== null ? Math.max(s - 16, warmupResumeWallMs) : s - 16;
+      if (
+        overlap >= 10 ||
+        (startTime >= minPreRafStart && startTime <= s && endTime >= e && e > s) ||
+        (startTime >= s - 2 && startTime <= e && endTime >= s)
+      ) {
         if (overlap > bestOverlap) {
           bestOverlap = overlap;
           bestIdx = i;
@@ -1508,19 +1552,42 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    // [R31-4] Record measured combat wall-clock spans (including combat->upgrade/victory/defeat
-    // transition frames) so asynchronous longtask callbacks classify accurately by entry.startTime.
+    // [R31-4 / R34-3B] Record measured combat wall-clock spans AND combatFrameWorkMs/perfByTide
+    // on the exact same wasCombatFrame definition (including combat->upgrade and combat->victory/defeat
+    // transition frames) so LongTasks and combatFrameWorkMs never diverge on Tide-Clear/Boss-Kill spikes.
     const wasCombatFrame =
       !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
+    const combatFrameTide =
+      lastPhase === 'combat' && lastTelemetry !== null ? lastTelemetry.tide : telemetryAfter.tide;
     if (wasCombatFrame) {
       if (measuredStartWallMs === null) {
         measuredStartWallMs = tBefore;
       }
-      recordCombatWallFrame(tBefore, tAfter, renderedFrames, telemetryAfter.tide, lastWindowWasCombat);
+      recordCombatWallFrame(tBefore, tAfter, renderedFrames, combatFrameTide, lastWindowWasCombat);
       lastWindowWasCombat = true;
     } else {
       lastWindowWasCombat = false;
     }
+
+    // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
+    // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
+    // unfreeze drain frames where hitstopMs reaches 0 with effDt < FIXED_DT_MS).
+    const prevHitstopMs =
+      lastTelemetry &&
+      typeof lastTelemetry.hitstopMs === 'number' &&
+      Number.isFinite(lastTelemetry.hitstopMs)
+        ? lastTelemetry.hitstopMs
+        : 0;
+    const afterHitstopMs =
+      typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs)
+        ? telemetryAfter.hitstopMs
+        : 0;
+    const isCombatSimFrozen =
+      lastPhase === 'combat' &&
+      telemetryAfter.phase === 'combat' &&
+      lastTelemetry !== null &&
+      telemetryAfter.tick === lastTelemetry.tick &&
+      (prevHitstopMs > 0 || afterHitstopMs > 0);
 
     if (!isWarmupFrame && !isEndPhase && !inEndPhase) {
       if (measuredStartWallMs === null) {
@@ -1529,25 +1596,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       lastActiveEndWallMs = tAfter;
       screenshotPauseMsAtLastActive = totalScreenshotPauseMs;
       measuredFrames += 1;
-      // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
-      // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
-      // unfreeze drain frames where hitstopMs reaches 0 with effDt < FIXED_DT_MS).
-      const prevHitstopMs =
-        lastTelemetry &&
-        typeof lastTelemetry.hitstopMs === 'number' &&
-        Number.isFinite(lastTelemetry.hitstopMs)
-          ? lastTelemetry.hitstopMs
-          : 0;
-      const afterHitstopMs =
-        typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs)
-          ? telemetryAfter.hitstopMs
-          : 0;
-      const isCombatSimFrozen =
-        lastPhase === 'combat' &&
-        telemetryAfter.phase === 'combat' &&
-        lastTelemetry !== null &&
-        telemetryAfter.tick === lastTelemetry.tick &&
-        (prevHitstopMs > 0 || afterHitstopMs > 0);
       if (isCombatSimFrozen) {
         hitstopFrozenFrames += 1;
       }
@@ -1555,7 +1603,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         rafDtMs.push(rafDt);
       }
       frameWorkMs.push(workMs);
+    }
 
+    if (wasCombatFrame) {
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
@@ -1563,23 +1613,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         } else {
           combatWallDurationMs += workMs;
         }
-        combatFrameWorkMs.push(workMs);
-        const tideKey = String(telemetryAfter.tide);
-        let arr = combatFrameWorkByTide[tideKey];
-        if (!arr) {
-          arr = [];
-          combatFrameWorkByTide[tideKey] = arr;
+      }
+      combatFrameWorkMs.push(workMs);
+      const tideKey = String(combatFrameTide);
+      let arr = combatFrameWorkByTide[tideKey];
+      if (!arr) {
+        arr = [];
+        combatFrameWorkByTide[tideKey] = arr;
+      }
+      arr.push(workMs);
+      if (!isCombatSimFrozen) {
+        simActiveCombatFrameWorkMs.push(workMs);
+        let activeArr = simActiveCombatFrameWorkByTide[tideKey];
+        if (!activeArr) {
+          activeArr = [];
+          simActiveCombatFrameWorkByTide[tideKey] = activeArr;
         }
-        arr.push(workMs);
-        if (!isCombatSimFrozen) {
-          simActiveCombatFrameWorkMs.push(workMs);
-          let activeArr = simActiveCombatFrameWorkByTide[tideKey];
-          if (!activeArr) {
-            activeArr = [];
-            simActiveCombatFrameWorkByTide[tideKey] = activeArr;
-          }
-          activeArr.push(workMs);
-        }
+        activeArr.push(workMs);
       }
     }
 
@@ -1808,7 +1858,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       hitstopFrozenFrames,
       wallDurationMs,
       combatWallDurationMs,
-      screenshotPauseMs: totalScreenshotPauseMs,
+      screenshotPauseMs: effectivePauseMs,
       crossOriginIsolated,
       timerResolutionMs,
       rendererType,

@@ -86,6 +86,15 @@ declare module 'node:child_process' {
   ): SpawnSyncResult;
 }
 
+declare module 'node:crypto' {
+  export interface Hash {
+    update(data: string, inputEncoding?: 'utf8'): this;
+    digest(encoding: 'hex'): string;
+  }
+
+  export function createHash(algorithm: string): Hash;
+}
+
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
