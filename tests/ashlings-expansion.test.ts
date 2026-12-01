@@ -4723,7 +4723,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         s.drawAsher(s.worldGfx, { ...aegis, x: edgeX }, edgeX, 400, 1, 'elite');
         const shieldBarRects = s.worldGfx.rects.filter(
           (rc) =>
-            (rc.color === 0x5ea3cc || rc.color === 0x0c1f2e || rc.color === 0x38bdf8) &&
+            (rc.color === 0x7dd3fc || rc.color === 0x0c1f2e || rc.color === 0x38bdf8) &&
             rc.h <= 6.5 &&
             rc.w >= 40,
         );

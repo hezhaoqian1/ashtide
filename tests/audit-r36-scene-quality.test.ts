@@ -771,8 +771,8 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     expect(fxGfx.strokePathCalls).toBe(0);
     // Unthrottled Flash-ON peak hues rendered
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(true); // bankshot bright core
-    expect(fxGfx.triangles.some((t) => t.color === 0xffa6ac)).toBe(true); // overkill bright outer
-    expect(fxGfx.triangles.some((t) => t.color === 0xffa4aa)).toBe(true); // ember bright ring
+    expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(true); // overkill/ember bright outer (2f82162)
+    expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(true); // overkill bright inner
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(true); // fuel_air bright inner glow
 
     // 2. Advance 200ms (5 Hz cadence < 340ms): cooldowns still 140ms > 0
@@ -808,9 +808,9 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     // Throttled entries stay visibly rendered in steady Flash-OFF colors with ZERO Flash-ON peak strobe hues!
     expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(true); // bankshot steady core
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(false);
-    expect(fxGfx.triangles.some((t) => t.color === 0xec747a)).toBe(true); // overkill/ember steady ring
-    expect(fxGfx.triangles.some((t) => t.color === 0xffa6ac)).toBe(false);
-    expect(fxGfx.triangles.some((t) => t.color === 0xffa4aa)).toBe(false);
+    expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring (2f82162)
+    expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(false);
+    expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(true); // fuel_air steady inner glow
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(false);
 
@@ -1022,9 +1022,11 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     const dischargeTris = fxGfx.triangles.filter(
       (t) => t.color === 0x38d9c4 || t.color === 0xeab34c || t.color === 0x5ee0bd,
     );
-    expect(dischargeTris.length).toBeGreaterThanOrEqual(48);
-    // Every throttled discharge ring triangle keeps ΔL < 0.09 (strictly non-flashing < WCAG 0.10 general flash threshold!)
-    for (const col of [0x38d9c4, 0xeab34c, 0x5ee0bd] as const) {
+    // R44-J2: throttled repeats render ONLY single calm outerTeal ring (20 segs * 2 tris = 40), zero overlapping innerGold/muzzleTeal
+    expect(dischargeTris.length).toBe(40);
+    expect(dischargeTris.some((t) => t.color === 0xeab34c || t.color === 0x5ee0bd)).toBe(false);
+    // Single throttled outerTeal ring triangle keeps ΔL < 0.09 (strictly non-flashing < WCAG 0.10 general flash threshold!)
+    for (const col of [0x38d9c4] as const) {
       const sample = dischargeTris.find((t) => t.color === col)!;
       expect(sample).toBeDefined();
       for (const surf of DARK_SURFACES_4) {
@@ -1596,7 +1598,12 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         worldGfx.clear();
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-        const expected = tier.flashEnabled ? (inRedline ? 0xff6b2b : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
+        const redlineFlashHex =
+          (((Math.round(0xf0 + (0xff - 0xf0) * tier.flashIntensity) << 16) |
+            (Math.round(0x7a + (0x8c - 0x7a) * tier.flashIntensity) << 8) |
+            Math.round(0x38 + (0x3a - 0x38) * tier.flashIntensity)) >>>
+          0);
+        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
         const tri = fxGfx.triangles.find((t) => t.color === expected)!;
         expect(tri, `muzzleFlash redline=${inRedline} @ ${tier.label}`).toBeDefined();
         mSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
