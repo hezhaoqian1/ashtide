@@ -1,0 +1,1038 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SimEvent, SimState, TurretDelivery } from '../src/sim/index.ts';
+import { WORLD_WIDTH } from '../src/sim/constants.ts';
+import {
+  DEFAULT_ACCESSIBILITY,
+  HORDE_FX_ASPHALT_HEX,
+  type AccessibilitySettings,
+  type GraphicsLike,
+} from '../src/render/index.ts';
+
+const SURFACE_ASPHALT_HEX = HORDE_FX_ASPHALT_HEX; // 0x25282f
+const SURFACE_BUNKER_HEX = 0x2f343e;
+const SURFACE_LANE_DASH_HEX = 0x333845;
+const SURFACE_CENTER_STRIPE_HEX = 0x685434;
+const SIGHT_BACKING_HEX = 0x0d1015;
+const SIGHT_BACKING_ALPHA = 0.55;
+
+const RAY_DELIVERIES: readonly TurretDelivery[] = [
+  'rapid_stream',
+  'pierce_slug',
+  'breach_scatter',
+  'escalating_lance',
+];
+const POINT_TARGETED_DELIVERIES: readonly TurretDelivery[] = [
+  'delayed_mortar',
+  'returning_blade',
+];
+
+function srgbToLinear(c: number): number {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function rgbLum(r: number, g: number, b: number): number {
+  return (
+    0.2126 * srgbToLinear(r) +
+    0.7152 * srgbToLinear(g) +
+    0.0722 * srgbToLinear(b)
+  );
+}
+
+function blendRgb(
+  fgHex: number,
+  alpha: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+): readonly [number, number, number] {
+  const a = Math.max(0, Math.min(1, alpha));
+  return [
+    ((fgHex >>> 16) & 0xff) * a + bgR * (1 - a),
+    ((fgHex >>> 8) & 0xff) * a + bgG * (1 - a),
+    (fgHex & 0xff) * a + bgB * (1 - a),
+  ];
+}
+
+function blendedLuminance(fgHex: number, alpha: number, bgHex: number): number {
+  const [r, g, b] = blendRgb(
+    fgHex,
+    alpha,
+    (bgHex >>> 16) & 0xff,
+    (bgHex >>> 8) & 0xff,
+    bgHex & 0xff,
+  );
+  return rgbLum(r, g, b);
+}
+
+function blendedLuminance8Bit(fgHex: number, alpha: number, bgHex: number): number {
+  const [r, g, b] = blendRgb(
+    fgHex,
+    alpha,
+    (bgHex >>> 16) & 0xff,
+    (bgHex >>> 8) & 0xff,
+    bgHex & 0xff,
+  );
+  return rgbLum(Math.round(r), Math.round(g), Math.round(b));
+}
+
+function contrastFromLums(l1: number, l2: number): number {
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function blendedContrast(fgHex: number, alpha: number, bgHex: number): number {
+  const lFg = blendedLuminance(fgHex, alpha, bgHex);
+  const lBg = blendedLuminance(bgHex, 1, bgHex);
+  return contrastFromLums(lFg, lBg);
+}
+
+function blendedContrast8Bit(fgHex: number, alpha: number, bgHex: number): number {
+  const lFg = blendedLuminance8Bit(fgHex, alpha, bgHex);
+  const lBg = blendedLuminance8Bit(bgHex, 1, bgHex);
+  return contrastFromLums(lFg, lBg);
+}
+
+function backedCompositeMetrics(
+  fgHex: number,
+  fgAlpha: number,
+  backHex: number,
+  backAlpha: number,
+  surfaceHex: number,
+): {
+  readonly crVsBack: number;
+  readonly lumFloat: number;
+  readonly lum8Bit: number;
+} {
+  const [br, bg, bb] = blendRgb(
+    backHex,
+    backAlpha,
+    (surfaceHex >>> 16) & 0xff,
+    (surfaceHex >>> 8) & 0xff,
+    surfaceHex & 0xff,
+  );
+  const [fr, fg, fb] = blendRgb(fgHex, fgAlpha, br, bg, bb);
+  const lBack = rgbLum(br, bg, bb);
+  const lFg = rgbLum(fr, fg, fb);
+  const lFg8 = rgbLum(Math.round(fr), Math.round(fg), Math.round(fb));
+  return {
+    crVsBack: contrastFromLums(lFg, lBack),
+    lumFloat: lFg,
+    lum8Bit: lFg8,
+  };
+}
+
+function lerpColorHex(c1: number, c2: number, t: number): number {
+  const k = Math.max(0, Math.min(1, t));
+  const r = Math.round(((c1 >>> 16) & 0xff) + (((c2 >>> 16) & 0xff) - ((c1 >>> 16) & 0xff)) * k);
+  const g = Math.round(((c1 >>> 8) & 0xff) + (((c2 >>> 8) & 0xff) - ((c1 >>> 8) & 0xff)) * k);
+  const b = Math.round((c1 & 0xff) + ((c2 & 0xff) - (c1 & 0xff)) * k);
+  return (r << 16) | (g << 8) | b;
+}
+
+function perpDistToRay(
+  px: number,
+  py: number,
+  ox: number,
+  oy: number,
+  angle: number,
+): number {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  return Math.abs((px - ox) * dy - (py - oy) * dx);
+}
+
+interface RecordedTri {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+class R30B2MockGraphics implements GraphicsLike {
+  public fillColor = 0xffffff;
+  public fillAlpha = 1;
+  public triangles: RecordedTri[] = [];
+  public fillRects: RecordedRect[] = [];
+  public strokePathCalls = 0;
+
+  public clear(): this {
+    this.triangles.length = 0;
+    this.fillRects.length = 0;
+    this.strokePathCalls = 0;
+    return this;
+  }
+  public setDepth(): this { return this; }
+  public setScrollFactor(): this { return this; }
+  public fillStyle(color: number, alpha = 1): this {
+    this.fillColor = color;
+    this.fillAlpha = alpha;
+    return this;
+  }
+  public lineStyle(): this { return this; }
+  public fillRect(x: number, y: number, w: number, h: number): this {
+    this.fillRects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
+    return this;
+  }
+  public strokeRect(): this { return this; }
+  public fillTriangle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): this {
+    this.triangles.push({
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+    });
+    return this;
+  }
+  public beginPath(): this { return this; }
+  public moveTo(): this { return this; }
+  public lineTo(): this { return this; }
+  public closePath(): this { return this; }
+  public fillPath(): this { return this; }
+  public strokePath(): this {
+    this.strokePathCalls += 1;
+    return this;
+  }
+  public generateTexture(): this { return this; }
+  public destroy(): void {}
+}
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public alpha = 1;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(a = 1): this { this.alpha = a; return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = {
+      width: 540,
+      height: 960,
+      on: () => {},
+      off: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = {
+      exists: () => false,
+      addCanvas: () => null,
+      remove: () => {},
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: () => {},
+      off: () => {},
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey();
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69, H: 72,
+          ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+interface ParticleSlotAccess {
+  active: boolean;
+  kind: 'spark' | 'shard' | 'steam';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: number;
+  alpha: number;
+  elapsedMs: number;
+  lifeMs: number;
+  rotation: number;
+}
+
+interface ImpactRingSlotAccess {
+  active: boolean;
+}
+
+interface R30B2SceneAccess {
+  sim: SimState;
+  worldGfx: R30B2MockGraphics;
+  fxGfx: R30B2MockGraphics;
+  accessibility: AccessibilitySettings;
+  aimX: number;
+  aimY: number;
+  pointerDownLeft: boolean;
+  bossLawBadgeVisible: boolean;
+  bossPresentation: {
+    getState: () => {
+      bar: { visible: boolean; alpha: number };
+    };
+  };
+  aimPreviewScratch: {
+    aimX: number;
+    aimY: number;
+    clipTopY?: number;
+  };
+  overheatReticleLabel: {
+    x: number;
+    y: number;
+    visible: boolean;
+  };
+  muzzleFlash: { remainingMs: number };
+  particles: ParticleSlotAccess[];
+  impactRings: ImpactRingSlotAccess[];
+  renderInterp: { snap: (sim: SimState) => void };
+  consumeSimEvents: (events: readonly SimEvent[]) => void;
+  renderWorld: (renderAlpha?: number) => void;
+  events: { emit: (event: string) => void };
+}
+
+function createSceneHarness(): {
+  readonly scene: AshtideScene;
+  readonly s: R30B2SceneAccess;
+  readonly worldGfx: R30B2MockGraphics;
+  readonly fxGfx: R30B2MockGraphics;
+} {
+  const scene = new AshtideScene();
+  scene.create();
+  const s = scene as unknown as R30B2SceneAccess;
+  const worldGfx = new R30B2MockGraphics();
+  const fxGfx = new R30B2MockGraphics();
+  s.worldGfx = worldGfx;
+  s.fxGfx = fxGfx;
+  s.sim.phase = 'combat';
+  s.sim.ashers = [];
+  s.sim.tideState.pendingSpawns = [];
+  s.sim.projectiles = [];
+  s.sim.burnZones = [];
+  s.muzzleFlash.remainingMs = 0;
+  for (const p of s.particles) {
+    p.active = false;
+  }
+  for (const r of s.impactRings) {
+    r.active = false;
+  }
+  return { scene, s, worldGfx, fxGfx };
+}
+
+/** Extracts exact crosshair center from the 4 foreground reticle tick fillRects on fxGfx. */
+function extractReticleCenter(fxGfx: R30B2MockGraphics): { readonly x: number; readonly y: number } {
+  const horiz = fxGfx.fillRects.filter(
+    (r) => Math.abs(r.w - 9) < 0.05 && Math.abs(r.h - 1.6) < 0.05,
+  );
+  const vert = fxGfx.fillRects.filter(
+    (r) => Math.abs(r.w - 1.6) < 0.05 && Math.abs(r.h - 9) < 0.05,
+  );
+  expect(horiz.length).toBe(2);
+  expect(vert.length).toBe(2);
+  const minX = Math.min(horiz[0]!.x, horiz[1]!.x);
+  const maxX = Math.max(horiz[0]!.x + horiz[0]!.w, horiz[1]!.x + horiz[1]!.w);
+  const minY = Math.min(vert[0]!.y, vert[1]!.y);
+  const maxY = Math.max(vert[0]!.y + vert[0]!.h, vert[1]!.y + vert[1]!.h);
+  return { x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5 };
+}
+
+describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('[R28-A4 · P2] projects top-corner reticle and aimPreviewScratch along renderAimAngle for all 4 ray turrets (<= 1e-4 px ray error), preserves point-targeted raw aim, and keeps normal aiming bit-identical', () => {
+    const { s, worldGfx, fxGfx } = createSceneHarness();
+    const baseSpec = s.sim.turret.spec;
+    const bar = s.bossPresentation.getState().bar;
+    bar.visible = true;
+    bar.alpha = 1;
+
+    const corners: readonly { readonly label: string; readonly x: number; readonly y: number }[] = [
+      { label: 'top-left', x: 70, y: 70 },
+      { label: 'top-right', x: 470, y: 70 },
+    ];
+    const regimes: readonly {
+      readonly label: string;
+      readonly lawBadge: boolean;
+      readonly overheated: boolean;
+      readonly minY: number;
+    }[] = [
+      { label: 'bossBar-normal', lawBadge: false, overheated: false, minY: 126 },
+      { label: 'bossBar-overheat', lawBadge: false, overheated: true, minY: 131 },
+      { label: 'lawBadge-normal', lawBadge: true, overheated: false, minY: 146 },
+      { label: 'lawBadge-overheat', lawBadge: true, overheated: true, minY: 151 },
+    ];
+
+    // 1. All 4 ray-turret deliveries x 2 top corners x 4 Boss/Law/Overheat clearance regimes
+    for (const delivery of RAY_DELIVERIES) {
+      for (const corner of corners) {
+        for (const regime of regimes) {
+          s.sim.turret.spec = { ...baseSpec, delivery };
+          s.sim.turret.overheated = regime.overheated;
+          s.sim.turret.heat = regime.overheated ? baseSpec.maxHeat : 0;
+          s.bossLawBadgeVisible = regime.lawBadge;
+          s.aimX = corner.x;
+          s.aimY = corner.y;
+          const aimAngle = Math.atan2(
+            corner.y - s.sim.turret.y,
+            corner.x - s.sim.turret.x,
+          );
+          s.sim.turret.aimAngle = aimAngle;
+          s.renderInterp.snap(s.sim);
+
+          worldGfx.clear();
+          fxGfx.clear();
+          s.renderWorld(1);
+
+          const ctx = `${delivery} ${corner.label} ${regime.label}`;
+          const aimDirX = Math.cos(aimAngle);
+          const aimDirY = Math.sin(aimAngle);
+          const expectedT = (regime.minY - s.sim.turret.y) / aimDirY;
+          const expectedReticleX = Math.max(
+            0,
+            Math.min(WORLD_WIDTH, s.sim.turret.x + aimDirX * expectedT),
+          );
+
+          // Confirm top-corner projection genuinely moved X off raw corner.x (regression guard against no-op)
+          expect(Math.abs(expectedReticleX - corner.x), `${ctx}: non-trivial ray projection`).toBeGreaterThan(10);
+
+          // aimPreviewScratch aligns to projected ray intersection
+          expect(s.aimPreviewScratch.aimY, `${ctx}: preview aimY`).toBeCloseTo(regime.minY, 5);
+          expect(s.aimPreviewScratch.aimX, `${ctx}: preview aimX`).toBeCloseTo(expectedReticleX, 4);
+          expect(
+            perpDistToRay(
+              s.aimPreviewScratch.aimX,
+              s.aimPreviewScratch.aimY,
+              s.sim.turret.x,
+              s.sim.turret.y,
+              aimAngle,
+            ),
+            `${ctx}: preview perp dist to firing ray`,
+          ).toBeLessThanOrEqual(1e-4);
+
+          // Rendered crosshair reticle on fxGfx aligns to projected ray intersection
+          const center = extractReticleCenter(fxGfx);
+          expect(center.y, `${ctx}: reticle Y`).toBeCloseTo(regime.minY, 3);
+          expect(center.x, `${ctx}: reticle X`).toBeCloseTo(expectedReticleX, 3);
+          expect(
+            perpDistToRay(center.x, center.y, s.sim.turret.x, s.sim.turret.y, aimAngle),
+            `${ctx}: crosshair perp dist to firing ray`,
+          ).toBeLessThanOrEqual(1e-4);
+
+          if (regime.overheated) {
+            const expectedLabelX = Math.max(46, Math.min(WORLD_WIDTH - 46, expectedReticleX));
+            expect(s.overheatReticleLabel.visible, `${ctx}: overheat label visible`).toBe(true);
+            expect(s.overheatReticleLabel.x, `${ctx}: overheat label X tracks projected reticle`).toBeCloseTo(
+              expectedLabelX,
+              3,
+            );
+          }
+        }
+      }
+    }
+
+    // 2. Point-targeted deliveries keep raw aimPreviewScratch (0px aligned with stepSim) while clipTopY clips behind Boss bar
+    for (const delivery of POINT_TARGETED_DELIVERIES) {
+      s.sim.turret.spec = { ...baseSpec, delivery };
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = 0;
+      s.bossLawBadgeVisible = true;
+      s.aimX = 70;
+      s.aimY = 70;
+      s.sim.turret.aimAngle = Math.atan2(70 - s.sim.turret.y, 70 - s.sim.turret.x);
+      s.renderInterp.snap(s.sim);
+
+      worldGfx.clear();
+      fxGfx.clear();
+      s.renderWorld(1);
+
+      expect(s.aimPreviewScratch.aimX, `${delivery}: raw aimX`).toBe(70);
+      expect(s.aimPreviewScratch.aimY, `${delivery}: raw aimY`).toBe(70);
+      expect(s.aimPreviewScratch.clipTopY, `${delivery}: clipTopY clears Law Badge`).toBeGreaterThanOrEqual(134);
+      const center = extractReticleCenter(fxGfx);
+      expect(center.x, `${delivery}: crosshair X stays at raw aimX`).toBeCloseTo(70, 3);
+      expect(center.y, `${delivery}: crosshair Y clears Law Badge`).toBeCloseTo(146, 3);
+    }
+
+    // 3. Normal non-Boss aiming & Boss aiming below clearance remain bit-identical
+    s.sim.turret.spec = { ...baseSpec, delivery: 'rapid_stream' };
+    s.sim.turret.overheated = false;
+    s.bossLawBadgeVisible = false;
+
+    // 3a. Boss bar active, aimY = 300 >= 126
+    s.aimX = 70;
+    s.aimY = 300;
+    s.sim.turret.aimAngle = Math.atan2(300 - s.sim.turret.y, 70 - s.sim.turret.x);
+    s.renderInterp.snap(s.sim);
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+    expect(s.aimPreviewScratch.aimX).toBe(70);
+    expect(s.aimPreviewScratch.aimY).toBe(300);
+    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 300 });
+
+    // 3b. Boss bar hidden, aimY = 70
+    bar.visible = false;
+    bar.alpha = 0;
+    s.aimX = 70;
+    s.aimY = 70;
+    s.sim.turret.aimAngle = Math.atan2(70 - s.sim.turret.y, 70 - s.sim.turret.x);
+    s.renderInterp.snap(s.sim);
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+    expect(s.aimPreviewScratch.aimX).toBe(70);
+    expect(s.aimPreviewScratch.aimY).toBe(70);
+    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 70 });
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R30-F3 · P2] remaps Cinderlob mortar_detonate 0xff6b2b spark in Flash-OFF/ON with >= 3.0:1 WCAG CR and strict float + 8-bit luminance monotonicity across all 3 dark surfaces', () => {
+    const { s, fxGfx } = createSceneHarness();
+
+    // 1. Confirm mortar_detonate event genuinely spawns 0xff6b2b sparks in the particle pool
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+    s.consumeSimEvents([
+      {
+        type: 'mortar_detonate',
+        tick: 10,
+        x: 270,
+        y: 420,
+        radius: 70,
+        damage: 45,
+        burnDurationTicks: 156,
+        hitCount: 2,
+      },
+    ]);
+    const spawnedEmberSparks = s.particles.filter(
+      (p) => p.active && p.kind === 'spark' && p.color === 0xff6b2b,
+    );
+    expect(spawnedEmberSparks.length).toBeGreaterThanOrEqual(4);
+
+    // 2. Isolate one canonical 0xff6b2b spark at (270, 420) for exact color/alpha inspection
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    for (const p of s.particles) {
+      p.active = false;
+    }
+    const spark = s.particles[0]!;
+    spark.active = true;
+    spark.kind = 'spark';
+    spark.x = 270;
+    spark.y = 420;
+    spark.vx = 180;
+    spark.vy = -120;
+    spark.size = 4.5;
+    spark.color = 0xff6b2b;
+    spark.elapsedMs = 0;
+    spark.lifeMs = 260;
+
+    const surfaces = [
+      { name: 'asphalt', hex: SURFACE_ASPHALT_HEX },
+      { name: 'bunker', hex: SURFACE_BUNKER_HEX },
+      { name: 'lane', hex: SURFACE_LANE_DASH_HEX },
+    ] as const;
+    const tiers = [
+      { label: '0%', flashEnabled: false, flashIntensity: 0 },
+      { label: '1%', flashEnabled: true, flashIntensity: 0.01 },
+      { label: '5%', flashEnabled: true, flashIntensity: 0.05 },
+      { label: '25%', flashEnabled: true, flashIntensity: 0.25 },
+      { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+      { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    for (const pAlpha of [1.0, 0.5, 0.25]) {
+      spark.alpha = pAlpha;
+      const samples: Array<{ readonly label: string; readonly color: number; readonly alpha: number }> = [];
+
+      for (const tier of tiers) {
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: tier.flashEnabled,
+          flashIntensity: tier.flashIntensity,
+        };
+        fxGfx.clear();
+        s.renderWorld(1);
+
+        const sparkTris = fxGfx.triangles.filter((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return Math.hypot(cx - 270, cy - 420) < 25;
+        });
+        expect(sparkTris.length, `pAlpha=${pAlpha} ${tier.label}: spark triangles emitted`).toBe(2);
+        const tri = sparkTris[0]!;
+
+        const expectedColor = !tier.flashEnabled
+          ? 0xd98632
+          : lerpColorHex(0xd98632, 0xfb923c, tier.flashIntensity);
+        const expectedAlpha = !tier.flashEnabled
+          ? pAlpha * 0.77
+          : pAlpha * (0.78 + 0.22 * tier.flashIntensity);
+
+        expect(tri.color, `pAlpha=${pAlpha} ${tier.label}: remapped spark color (no raw 0xff6b2b)`).toBe(expectedColor);
+        expect(tri.color).not.toBe(0xff6b2b);
+        expect(tri.alpha, `pAlpha=${pAlpha} ${tier.label}: remapped spark alpha`).toBeCloseTo(expectedAlpha, 5);
+        samples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
+      }
+
+      for (const surface of surfaces) {
+        let prevFloatLum = -1;
+        let prev8BitLum = -1;
+        for (const sample of samples) {
+          const fLum = blendedLuminance(sample.color, sample.alpha, surface.hex);
+          const bLum = blendedLuminance8Bit(sample.color, sample.alpha, surface.hex);
+
+          if (pAlpha === 1.0) {
+            const fCr = blendedContrast(sample.color, sample.alpha, surface.hex);
+            const bCr = blendedContrast8Bit(sample.color, sample.alpha, surface.hex);
+            expect(
+              fCr,
+              `onset float CR over ${surface.name} at ${sample.label} (${fCr.toFixed(3)}) >= 3.0`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              bCr,
+              `onset 8-bit CR over ${surface.name} at ${sample.label} (${bCr.toFixed(3)}) >= 3.0`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+
+          if (prevFloatLum >= 0) {
+            expect(
+              fLum,
+              `pAlpha=${pAlpha} ${surface.name} float lum monotonic at ${sample.label}`,
+            ).toBeGreaterThanOrEqual(prevFloatLum - 1e-9);
+            expect(
+              bLum,
+              `pAlpha=${pAlpha} ${surface.name} 8-bit lum monotonic at ${sample.label}`,
+            ).toBeGreaterThanOrEqual(prev8BitLum - 1e-9);
+          }
+          prevFloatLum = fLum;
+          prev8BitLum = bLum;
+        }
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R30-F4 · P2] lifts aim sightline WCAG 1.4.11 contrast >= 3.0:1 over bunker/lane & >= 3.41:1 over center ochre stripe with 3.2px dark backing, zero strokePath, strict highway clip, and monotonic Flash', () => {
+    const { s, worldGfx } = createSceneHarness();
+    s.aimX = 270;
+    s.aimY = 360;
+    s.sim.turret.aimAngle = -Math.PI / 2;
+    s.renderInterp.snap(s.sim);
+
+    const darkSurfaces = [
+      { name: 'asphalt', hex: SURFACE_ASPHALT_HEX },
+      { name: 'bunker', hex: SURFACE_BUNKER_HEX },
+      { name: 'lane', hex: SURFACE_LANE_DASH_HEX },
+    ] as const;
+
+    interface SightProbe {
+      readonly fgColor: number;
+      readonly fgAlpha: number;
+      readonly backingCount: number;
+      readonly fgCount: number;
+      readonly backingWidthPx: number;
+      readonly fgWidthPx: number;
+    }
+
+    const probeSightline = (config: {
+      readonly overheated: boolean;
+      readonly pointerDownLeft: boolean;
+      readonly hasLiveAsher: boolean;
+      readonly flashEnabled: boolean;
+      readonly flashIntensity: number;
+    }): SightProbe => {
+      s.sim.turret.overheated = config.overheated;
+      s.sim.turret.heat = config.overheated ? s.sim.turret.spec.maxHeat : 0;
+      s.pointerDownLeft = config.pointerDownLeft;
+      s.sim.ashers = config.hasLiveAsher
+        ? [
+            {
+              id: 901,
+              kind: 'crawler',
+              name: 'crawler',
+              archetype: 'crawler',
+              x: 180,
+              y: 300,
+              vx: 0,
+              vy: 40,
+              radius: 18,
+              hp: 100,
+              maxHp: 100,
+              shield: 0,
+              maxShield: 0,
+              armor: 0,
+              hardness: 0,
+              speed: 40,
+              contactDamage: 10,
+              reward: 5,
+              isBoss: false,
+              formIndex: 0,
+              hitFlashMs: 0,
+            },
+          ]
+        : [];
+      s.accessibility = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: config.flashEnabled,
+        flashIntensity: config.flashIntensity,
+      };
+
+      worldGfx.clear();
+      s.renderWorld(1);
+      expect(worldGfx.strokePathCalls, 'WebGL sightline must emit zero strokePath').toBe(0);
+
+      // Isolate sightline band along x = 270 between y = 460 and y = 740
+      const bandTris = worldGfx.triangles
+        .map((tri, index) => ({ tri, index }))
+        .filter(({ tri }) => {
+          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+          return Math.abs(cx - 270) < 3 && cy > 460 && cy < 740;
+        });
+
+      const backTris = bandTris.filter(
+        ({ tri }) => tri.color === SIGHT_BACKING_HEX && Math.abs(tri.alpha - SIGHT_BACKING_ALPHA) < 1e-4,
+      );
+      const fgTris = bandTris.filter(({ tri }) => tri.color !== SIGHT_BACKING_HEX);
+
+      expect(backTris.length, '3.2px dark backing triangles emitted under sightline dashes').toBeGreaterThanOrEqual(20);
+      expect(fgTris.length, '1.5px foreground sightline triangles emitted').toBe(backTris.length);
+
+      // Every foreground dash pair must be immediately preceded by its dark backing pair (painted under!)
+      for (let i = 0; i < fgTris.length; i += 2) {
+        expect(
+          backTris[i]!.index,
+          `backing dash ${i / 2} must be drawn before foreground dash`,
+        ).toBeLessThan(fgTris[i]!.index);
+      }
+
+      const backSpanX = (tri: RecordedTri) =>
+        Math.max(tri.x0, tri.x1, tri.x2) - Math.min(tri.x0, tri.x1, tri.x2);
+
+      return {
+        fgColor: fgTris[0]!.tri.color,
+        fgAlpha: fgTris[0]!.tri.alpha,
+        backingCount: backTris.length,
+        fgCount: fgTris.length,
+        backingWidthPx: backSpanX(backTris[0]!.tri),
+        fgWidthPx: backSpanX(fgTris[0]!.tri),
+      };
+    };
+
+    const states = [
+      {
+        label: 'overheated',
+        cfg: { overheated: true, pointerDownLeft: false, hasLiveAsher: false, flashEnabled: false, flashIntensity: 0 },
+        expectedColor: 0xf87171,
+        expectedAlpha: 0.78,
+      },
+      {
+        label: 'cooling',
+        cfg: { overheated: false, pointerDownLeft: false, hasLiveAsher: false, flashEnabled: false, flashIntensity: 0 },
+        expectedColor: 0x60a5fa,
+        expectedAlpha: 0.72,
+      },
+      {
+        label: 'holdFire-OFF',
+        cfg: { overheated: false, pointerDownLeft: true, hasLiveAsher: false, flashEnabled: false, flashIntensity: 0 },
+        expectedColor: 0xf0ba45,
+        expectedAlpha: 0.58,
+      },
+      {
+        label: 'holdFire-ON',
+        cfg: { overheated: false, pointerDownLeft: true, hasLiveAsher: false, flashEnabled: true, flashIntensity: 1.0 },
+        expectedColor: 0xfde047,
+        expectedAlpha: 0.58,
+      },
+      {
+        label: 'autoFire',
+        cfg: { overheated: false, pointerDownLeft: false, hasLiveAsher: true, flashEnabled: false, flashIntensity: 0 },
+        expectedColor: 0xe2e8f0,
+        expectedAlpha: 0.48,
+      },
+    ] as const;
+
+    for (const st of states) {
+      const p = probeSightline(st.cfg);
+      expect(p.fgColor, `${st.label}: color`).toBe(st.expectedColor);
+      expect(p.fgAlpha, `${st.label}: alpha`).toBeCloseTo(st.expectedAlpha, 4);
+      expect(p.backingWidthPx, `${st.label}: backing width 3.2px`).toBeCloseTo(3.2, 2);
+      expect(p.fgWidthPx, `${st.label}: foreground width 1.5px`).toBeCloseTo(1.5, 2);
+
+      // Direct foreground contrast >= 3.0:1 across all 3 dark road surfaces
+      for (const surface of darkSurfaces) {
+        const cr = blendedContrast(p.fgColor, p.fgAlpha, surface.hex);
+        expect(
+          cr,
+          `${st.label} direct CR vs ${surface.name} (${cr.toFixed(3)}) >= 3.0`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+
+      // Backed contrast >= 3.41:1 directly over the center ochre highway stripe (#685434)
+      const stripe = backedCompositeMetrics(
+        p.fgColor,
+        p.fgAlpha,
+        SIGHT_BACKING_HEX,
+        SIGHT_BACKING_ALPHA,
+        SURFACE_CENTER_STRIPE_HEX,
+      );
+      expect(
+        stripe.crVsBack,
+        `${st.label} backed CR over #685434 stripe (${stripe.crVsBack.toFixed(3)}) >= 3.41`,
+      ).toBeGreaterThanOrEqual(3.41);
+    }
+
+    // Hold-fire Flash monotonicity: 0% <= 1% <= 50% <= 100% over all 3 dark surfaces & backed stripe
+    const flashTiers = [
+      { label: '0%', flashEnabled: false, flashIntensity: 0 },
+      { label: '1%', flashEnabled: true, flashIntensity: 0.01 },
+      { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+      { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    const holdProbes = flashTiers.map((t) => ({
+      label: t.label,
+      probe: probeSightline({
+        overheated: false,
+        pointerDownLeft: true,
+        hasLiveAsher: false,
+        flashEnabled: t.flashEnabled,
+        flashIntensity: t.flashIntensity,
+      }),
+    }));
+
+    for (const surface of [...darkSurfaces, { name: 'stripe', hex: SURFACE_CENTER_STRIPE_HEX }]) {
+      let prevF = -1;
+      let prevB = -1;
+      for (const entry of holdProbes) {
+        const m = backedCompositeMetrics(
+          entry.probe.fgColor,
+          entry.probe.fgAlpha,
+          SIGHT_BACKING_HEX,
+          SIGHT_BACKING_ALPHA,
+          surface.hex,
+        );
+        if (prevF >= 0) {
+          expect(m.lumFloat, `${surface.name} float lum monotonic at ${entry.label}`).toBeGreaterThanOrEqual(
+            prevF - 1e-9,
+          );
+          expect(m.lum8Bit, `${surface.name} 8-bit lum monotonic at ${entry.label}`).toBeGreaterThanOrEqual(
+            prevB - 1e-9,
+          );
+        }
+        prevF = m.lumFloat;
+        prevB = m.lum8Bit;
+      }
+    }
+
+    // Steep lateral aim clipping: 3.2px backing dashes must NOT leak past [roadLeft, roadRight]
+    const { roadLeft, roadRight, defenseLineY } = s.sim.world;
+    s.sim.ashers = [];
+    s.sim.turret.overheated = false;
+    s.pointerDownLeft = false;
+    for (const aim of [
+      { label: 'steep-left', x: roadLeft, y: 650 },
+      { label: 'steep-right', x: roadRight, y: 650 },
+    ]) {
+      s.aimX = aim.x;
+      s.aimY = aim.y;
+      s.sim.turret.aimAngle = Math.atan2(aim.y - s.sim.turret.y, aim.x - s.sim.turret.x);
+      s.renderInterp.snap(s.sim);
+      worldGfx.clear();
+      s.renderWorld(1);
+      for (const tri of worldGfx.triangles) {
+        const minY = Math.min(tri.y0, tri.y1, tri.y2);
+        const maxY = Math.max(tri.y0, tri.y1, tri.y2);
+        if (maxY < defenseLineY - 2 && minY > 0) {
+          for (const vx of [tri.x0, tri.x1, tri.x2]) {
+            expect(vx, `${aim.label} backing/fg vx >= roadLeft`).toBeGreaterThanOrEqual(roadLeft - 1e-3);
+            expect(vx, `${aim.label} backing/fg vx <= roadRight`).toBeLessThanOrEqual(roadRight + 1e-3);
+          }
+        }
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+});

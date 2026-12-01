@@ -2285,7 +2285,7 @@ export class AshtideScene extends Phaser.Scene {
       this.releaseHpTrailEntry(id);
     }
   };
-  private readonly pruneStaleIdStringEntry = (_key: string, id: number): void => {
+  private readonly pruneStaleIdStringEntry = (_cachedId: string, id: number): void => {
     if (!this.aliveIdScratch.has(id)) {
       this.idStringCache.delete(id);
     }
@@ -9329,7 +9329,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs #25282f, [B]-monotonic, zero strokePath)
+    // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs bunker/lane & >= 3.41:1 over center stripe, [B]-monotonic, zero strokePath)
     const sightFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     const aimDirX = Math.cos(renderAimAngle);
     const aimDirY = Math.sin(renderAimAngle);
@@ -9347,9 +9347,9 @@ export class AshtideScene extends Phaser.Scene {
     const sightAlpha = turret.overheated
       ? 0.78
       : !holdFire
-        ? 0.64
+        ? 0.72
         : this.pointerDownLeft
-          ? 0.5
+          ? 0.58
           : 0.48;
 
     let sightLen = 460;
@@ -9368,15 +9368,31 @@ export class AshtideScene extends Phaser.Scene {
     if (typeof g.fillTriangle === 'function') {
       for (let d = 0; d < sightLen; d += 22) {
         const dEnd = Math.min(sightLen, d + 10);
+        const dashX0 = sightStartX + aimDirX * d;
+        const dashY0 = sightStartY + aimDirY * d;
+        const dashX1 = sightStartX + aimDirX * dEnd;
+        const dashY1 = sightStartY + aimDirY * dEnd;
         fillThickLineFast(
           g,
-          sightStartX + aimDirX * d,
-          sightStartY + aimDirY * d,
-          sightStartX + aimDirX * dEnd,
-          sightStartY + aimDirY * dEnd,
+          dashX0,
+          dashY0,
+          dashX1,
+          dashY1,
+          3.2,
+          0x0d1015,
+          0.55,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        fillThickLineFast(
+          g,
+          dashX0,
+          dashY0,
+          dashX1,
+          dashY1,
           1.5,
           sightColor,
           sightAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
     } else {
@@ -9404,6 +9420,25 @@ export class AshtideScene extends Phaser.Scene {
 
     // 6-turret bespoke tactical aim preview on the asphalt ground layer (zero-earcut, zero-strokePath, WCAG >= 3.0:1)
     const previewDelivery = turret.spec.delivery;
+    const isPointTargetedDelivery =
+      previewDelivery === 'delayed_mortar' || previewDelivery === 'returning_blade';
+    const clampedReticleY = clamp(
+      this.aimY,
+      bossBarActive ? bossBarMinReticleY : 0,
+      turret.y - AIM_Y_MIN_OFFSET,
+    );
+    let reticleX = clamp(this.aimX, 0, WORLD_WIDTH);
+    if (
+      bossBarActive &&
+      !isPointTargetedDelivery &&
+      this.aimY < clampedReticleY &&
+      aimDirY < -1e-6
+    ) {
+      const projT = (clampedReticleY - turret.y) / aimDirY;
+      if (projT > 0) {
+        reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
+      }
+    }
     if (
       previewDelivery !== undefined &&
       !this.armoryOpen &&
@@ -9415,13 +9450,11 @@ export class AshtideScene extends Phaser.Scene {
       prev.delivery = previewDelivery;
       prev.turretX = turret.x;
       prev.turretY = turret.y;
-      const isPointTargetedPreview =
-        previewDelivery === 'delayed_mortar' || previewDelivery === 'returning_blade';
-      prev.aimX = this.aimX;
-      // Point-targeted deliveries (mortar/blade) keep raw sim aimY so blast/hover previews stay 0px aligned
-      // with stepSim while clipTopY clips behind the Boss HP bar; ray/bracket deliveries track clamped reticle Y.
+      prev.aimX = isPointTargetedDelivery ? this.aimX : reticleX;
+      // Point-targeted deliveries (mortar/blade) keep raw sim aimX/aimY so blast/hover previews stay 0px aligned
+      // with stepSim while clipTopY clips behind the Boss HP bar; ray/bracket deliveries track ray-projected reticle.
       prev.aimY =
-        bossBarActive && !isPointTargetedPreview
+        bossBarActive && !isPointTargetedDelivery
           ? Math.max(this.aimY, bossBarMinReticleY)
           : this.aimY;
       prev.aimAngle = renderAimAngle;
@@ -10176,6 +10209,7 @@ export class AshtideScene extends Phaser.Scene {
           p.color === 0xa3e635;
         const isAmberWarmSpark = p.color === 0xffb347 || p.color === 0xf59e0b;
         const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc;
+        const isMortarEmberSpark = p.color === 0xff6b2b;
         const sparkColor =
           !flashVisible && p.color === 0xa3e635
             ? 0x94a3b8
@@ -10183,9 +10217,9 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x5ea3cc
               : flashVisible && isCyanSpark
                 ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
-                : !flashVisible && p.color === 0xfb923c
+                : !flashVisible && (p.color === 0xfb923c || isMortarEmberSpark)
                   ? 0xd98632
-                  : flashVisible && p.color === 0xfb923c
+                  : flashVisible && (p.color === 0xfb923c || isMortarEmberSpark)
                     ? lerpColor(0xd98632, 0xfb923c, flashIntensity)
                     : !flashVisible && p.color === 0xf87171
                       ? 0xf47070
@@ -10197,16 +10231,19 @@ export class AshtideScene extends Phaser.Scene {
                             ? 0xd99226
                             : p.color;
         // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum across all 4 dark surfaces
-        // (#181c23..#333845) for all flashIntensity > 0; Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f.
+        // (#181c23..#333845) for all flashIntensity > 0; mortar ember 0xff6b2b remaps cleanly to >= 3.0:1 across
+        // asphalt/bunker/lane with strict 8-bit monotonicity across all Flash tiers.
         const sparkAlpha = !flashVisible
-          ? p.alpha * 0.68
-          : isUltraWhiteSpark
-            ? p.alpha * (0.44 + 0.4 * flashIntensity)
-            : isBrightSpark
-              ? p.alpha * (0.54 + 0.42 * flashIntensity)
-              : isAmberWarmSpark
-                ? p.alpha * (0.64 + 0.36 * flashIntensity)
-                : p.alpha * (0.68 + 0.32 * flashIntensity);
+          ? p.alpha * (isMortarEmberSpark ? 0.77 : 0.68)
+          : isMortarEmberSpark
+            ? p.alpha * (0.78 + 0.22 * flashIntensity)
+            : isUltraWhiteSpark
+              ? p.alpha * (0.44 + 0.4 * flashIntensity)
+              : isBrightSpark
+                ? p.alpha * (0.54 + 0.42 * flashIntensity)
+                : isAmberWarmSpark
+                  ? p.alpha * (0.64 + 0.36 * flashIntensity)
+                  : p.alpha * (0.68 + 0.32 * flashIntensity);
         fillThickLineFast(
           fx,
           p.x,
@@ -10282,17 +10319,11 @@ export class AshtideScene extends Phaser.Scene {
       this.drawBossDeathExplosions(fx, flashVisible);
     }
 
-    // Reticle & real-time overheat cooldown ring (rendered above entities so never occluded)
+    // Reticle & real-time overheat cooldown ring (rendered above entities so never occluded; reuses ray-projected reticleX/clampedReticleY)
     const overlayActive =
       this.sim.phase === 'upgrade' ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat';
-    const reticleX = clamp(this.aimX, 0, WORLD_WIDTH);
-    const clampedReticleY = clamp(
-      this.aimY,
-      bossBarActive ? bossBarMinReticleY : 0,
-      turret.y - AIM_Y_MIN_OFFSET,
-    );
 
     const activeDamageNumbers = this.damageNumberPool.getActiveView();
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
