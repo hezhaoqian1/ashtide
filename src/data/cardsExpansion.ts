@@ -228,7 +228,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
       return `热量≥${formatOneLinerPct(eff.minHeatRatio)}切 0 档（冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）：泄热 ${formatOneLinerNumber(eff.minVentHeat)}–${formatOneLinerNumber(eff.maxVentHeat)} 点并按泄热量造成约 ${minDmg}–${maxDmg} 锥形伤害（${formatOneLinerNumber(eff.coneHalfAngleDeg * 2)}° 急冻锥、${formatOneLinerPct(eff.armorShred)} 破甲、${formatOneLinerNumber(eff.slowDurationSec)} 秒减速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)}）· 0 档与卸压后 ${formatOneLinerNumber(eff.recoveryDurationSec)} 秒射速降为 ${formatOneLinerPct(eff.coolTierFireRateMultiplier)}`;
     }
     case 'casing_bypass_core':
-      return `2/3 档或贯穿命中：+${formatOneLinerPct(eff.heavyArmorShredBonus)} 破甲且 ${formatOneLinerPct(eff.shieldBypassRatio)} 伤透盾直扣本体（重甲/带盾/执潮者免降伤）· 仅低档未贯穿命中无盾常规灰者伤 ${formatOneLinerPct(eff.unshieldedDamageMultiplier)} · 禁用碎盾联动`;
+      return `2/3 档或贯穿命中：+${formatOneLinerPct(eff.heavyArmorShredBonus)} 破甲且 ${formatOneLinerPct(eff.shieldBypassRatio)} 伤透盾直扣本体（重甲/带盾/执潮者免降伤）· 仅低档未贯穿命中无盾常规灰者伤 ${formatOneLinerPct(eff.unshieldedDamageMultiplier)} · 禁用碎盾联动，与破甲熔炉互斥`;
     case 'scorch_fuel_air_blast':
       return `命中已预热 ${formatOneLinerNumber(eff.armingGraceSec)} 秒焦区立即引爆并吞噬焦区（爆径 ${formatOneLinerPct(eff.blastRadiusMultiplier)}、剩余灼烧 ${formatOneLinerPct(eff.remainingBurnDamageRatio)}+${formatOneLinerNumber(eff.flatBonusDamage)} 伤、伤上限 45–${formatOneLinerNumber(eff.minDamageCap)}、${formatOneLinerPct(eff.armorShred)} 破甲，同目标 0.25 秒受爆间隔，迫炮引爆焦区时不留新火区）· 主炮产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 迫炮常态爆径 ${formatOneLinerPct(eff.mortarBlastRadiusMultiplier)}`;
     case 'pain_shackle_link':
@@ -374,7 +374,7 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'arc_conductor_web';
-      /** 常规直击伤害倍率（代价），默认 0.84 */
+      /** 常规直击伤害倍率（代价），默认 0.88 */
       readonly directDamageMultiplier: number;
       /** 导弧锚存续时间（秒），默认 4.50 */
       readonly anchorDurationSec: number;
@@ -384,7 +384,7 @@ export type ExpansionCardEffect =
       readonly chainSearchRadiusRoadUnits: number;
       /** 单次电弧最大跳跃次数，默认 4 */
       readonly maxHops: number;
-      /** 每跳电弧造成仅抵消本卡直伤税触发基伤（封顶 2.0x 单发基伤）的比例，默认 0.40 */
+      /** 每跳电弧造成仅抵消本卡直伤税触发基伤（封顶 2.0x 单发基伤）的比例，默认 0.45 */
       readonly arcDamageRatio: number;
       /** 电弧破甲比例，默认 0.45 */
       readonly armorShred: number;
@@ -609,6 +609,8 @@ export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
 export interface ExpansionDraftPolicy extends DraftPolicy {
   /** 为 true 时，仅在炮台固有焦区（burnDurationSec > 0）或已持有焦区生成卡（#36）时允许入池 */
   readonly requiresBurnSource?: boolean;
+  /** 与指定卡牌 ID 双向互斥（任一方已持有时另一方不可抽取或应用，不修改基线 cards.ts） */
+  readonly conflictsWithCardIds?: readonly string[];
 }
 
 export interface ExpansionUpgradeCardDef
@@ -882,20 +884,20 @@ const ARC_CONDUCTOR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者转锚近邻；同帧拉弧后不补锚）。再击带锚目标且冷却（0.20 秒）就绪时，向附近其余带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成 40% 基伤（45% 破甲、不递归）并消耗参与锚；主炮直伤降至 84%（焦区不受影响）。',
+      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者转锚近邻；同帧拉弧后不补锚）。再击带锚目标且冷却（0.20 秒）就绪时，向附近其余带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成 45% 基伤（45% 破甲、不递归）并消耗参与锚；主炮直伤降至 88%（焦区不受影响）。',
     playstyleShift:
       '把传统单点射击变成「电路布线艺术」——先横扫给 3~5 只灰者挂上导弧节点（重炮秒杀小怪也会自动把锚甩给近邻），再一发高伤重炮击中核心节点拉亮横跨全屏的高压电弧网。',
     tradeoffSummary:
-      '常规直击永久缩水 16%，且面对无护卫的孤立执潮者时因缺乏第二目标而无法拉弧（需借护卫或主动射塔折射破局）。',
+      '常规直击永久缩水 12%，且面对无护卫的孤立执潮者时因缺乏第二目标而无法拉弧（需借护卫或主动射塔折射破局）。',
     effects: [
       {
         kind: 'arc_conductor_web',
-        directDamageMultiplier: 0.84,
+        directDamageMultiplier: 0.88,
         anchorDurationSec: 4.5,
         maxGlobalAnchors: 8,
         chainSearchRadiusRoadUnits: 165,
         maxHops: 4,
-        arcDamageRatio: 0.4,
+        arcDamageRatio: 0.45,
         armorShred: 0.45,
         dischargeCooldownSec: 0.2,
       },
@@ -1097,7 +1099,7 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时触发穿芯：附加 +25% 破甲，命中带盾灰者时 55% 伤害无视护盾与护盾减伤直扣本体 HP（可直接透盾斩杀熔甲重灰，执潮者仍遵守换相锁血）；仅在低档未贯穿命中无盾常规灰者时伤害降至 94%（重甲、带盾与执潮者不受降伤，焦区与跳弹不受影响），禁用碎盾联动（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时触发穿芯：附加 +25% 破甲，命中带盾灰者时 55% 伤害无视护盾与护盾减伤直扣本体 HP（可直接透盾斩杀熔甲重灰，执潮者仍遵守换相锁血）；仅在低档未贯穿命中无盾常规灰者时伤害降至 94%（重甲、带盾与执潮者不受降伤，焦区与跳弹不受影响），禁用碎盾联动且与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '主动推入 2/3 高速档位或排队串穿激活穿芯破甲，专精透壳点杀熔甲重灰与执潮者护盾期，不再被高额护盾减伤与厚甲拖死。',
     tradeoffSummary:
@@ -1117,6 +1119,7 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
     maxStacks: 1,
     powerBudget: 7,
     excludedTurrets: ['cinderlob'],
+    conflictsWithCardIds: ['tide-armor-salvage-bounty'],
   },
 };
 
@@ -1323,7 +1326,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'thermal',
     rarity: CARD_BY_ID['survival-redline-adrenaline']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('survival-redline-adrenaline'),
-    cardSummary: '防线越残射速越狂暴，但产热同步攀升，潮间自动修复减半。',
+    cardSummary: '防线越残射速越狂暴，但产热同步攀升，潮间自动修复锐减。',
     detailSummary: getDynamicBaseDetailSummary('survival-redline-adrenaline'),
     synergyPartnerIds: ['survival-ablative-plates'],
   },
@@ -1411,7 +1414,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-recoil-bulwark']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('survival-recoil-bulwark'),
-    cardSummary: '交战中主动停火片刻就能持续焊接回血，但潮间自动修复大幅减少。',
+    cardSummary: '交战中主动停火片刻就能持续焊接回血，但潮间自动修复减少。',
     detailSummary: getDynamicBaseDetailSummary('survival-recoil-bulwark'),
     synergyPartnerIds: [
       'ballistics-ember-detonator',

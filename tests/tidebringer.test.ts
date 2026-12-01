@@ -21,6 +21,7 @@ import {
   TURRET_X,
   applyUpgradeCard,
   createSimState,
+  getBossEngageY,
   getDefaultTideConfig,
   getTideHpScale,
   hashSimState,
@@ -1201,7 +1202,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       }
     }
     expect(arrivedTick).toBeGreaterThan(0);
-    expect(boss.y).toBe(BOSS_ENGAGE_Y);
+    expect(boss.y).toBe(getBossEngageY(boss));
+    expect(boss.y - boss.radius).toBeGreaterThanOrEqual(108);
     expect(boss.entranceComplete).toBe(true);
     expect(isBossEntering(boss)).toBe(false);
     expect(boss.vy).toBe(boss.speed);

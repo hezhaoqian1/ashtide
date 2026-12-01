@@ -421,6 +421,8 @@ const pylonRelayCandidatesScratch: Asher[] = [];
 const pylonRelayDistSqScratch: number[] = [];
 const pylonRelayHitIdsScratch: number[] = [];
 const pylonRelayAnchoredTargetsScratch: Asher[] = [];
+const pylonRelayAnchoredXScratch: number[] = [];
+const pylonRelayAnchoredYScratch: number[] = [];
 const quenchTargetsScratch: Asher[] = [];
 const fuelAirTargetsScratch: Asher[] = [];
 const shacklePartnerIdsScratch: number[] = [];
@@ -635,15 +637,17 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
 
 function isAsherInvulnerable(asher: Asher): boolean {
   let engageY = BOSS_ENGAGE_Y;
-  if (asher.isBoss && asher.tidebringerId !== undefined) {
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-    const phaseIdx = (asher.formIndex ?? 1) - 1;
-    if (def?.phases[phaseIdx]?.ruleOverride !== undefined) {
-      const safeRadius = Number.isFinite(asher.radius)
-        ? Math.max(0, Math.min(200, asher.radius))
-        : 0;
-      engageY = Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
+  if (asher.isBoss) {
+    const safeRadius = Number.isFinite(asher.radius)
+      ? Math.max(0, Math.min(200, asher.radius))
+      : 0;
+    let hasRuleOverride = false;
+    if (asher.tidebringerId !== undefined) {
+      const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      const phaseIdx = (asher.formIndex ?? 1) - 1;
+      hasRuleOverride = def?.phases[phaseIdx]?.ruleOverride !== undefined;
     }
+    engageY = Math.max(BOSS_ENGAGE_Y, (hasRuleOverride ? 130 : 108) + safeRadius);
   }
   const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < engageY;
   return (asher.phaseTransitionTicks ?? 0) > 0 || entering;
@@ -1040,7 +1044,7 @@ export function applyExpansionCardEffect(
     case 'arc_conductor_web': {
       em.hasArcConductor = true;
       em.arcDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier, 0.84, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
       );
       em.arcAnchorDurationTicks = Math.max(
         1,
@@ -1055,7 +1059,7 @@ export function applyExpansionCardEffect(
       );
       em.arcMaxHops = Math.max(1, Math.trunc(sanitizeFinite(effect.maxHops, 4, 1, 20)));
       em.arcDamageRatio = round4(
-        sanitizeFinite(effect.arcDamageRatio, 0.4, 0, 10),
+        sanitizeFinite(effect.arcDamageRatio, 0.45, 0, 10),
       );
       em.arcArmorShred = round4(
         clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
@@ -2190,7 +2194,7 @@ export function computeExpansionShotMods(
     out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   if (em.hasArcConductor === true) {
-    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
     out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
@@ -3014,7 +3018,7 @@ function triggerArcConductorChain(
   );
   const cappedTriggerDmg =
     specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
-  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.4, 0.4, 0, 10);
+  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
 
   arcVisitedAsherIdsScratch.length = 0;
@@ -3058,8 +3062,10 @@ function triggerArcConductorChain(
         }
         reboundTarget.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(reboundTarget.id);
-        const dx = reboundTarget.x - curX;
-        const dy = reboundTarget.y - curY;
+        const hitX = reboundTarget.x;
+        const hitY = reboundTarget.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3067,8 +3073,8 @@ function triggerArcConductorChain(
           reboundTarget,
           arcDamage,
           arcShred,
-          reboundTarget.x,
-          reboundTarget.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3083,14 +3089,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: reboundTarget.x,
-          toY: reboundTarget.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: true,
           arcSource: 'conductor',
         });
-        curX = reboundTarget.x;
-        curY = reboundTarget.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
         continue;
@@ -3178,8 +3184,10 @@ function triggerArcConductorChain(
       if (pickAsher && bestAsher !== null) {
         bestAsher.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(bestAsher.id);
-        const dx = bestAsher.x - curX;
-        const dy = bestAsher.y - curY;
+        const hitX = bestAsher.x;
+        const hitY = bestAsher.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3187,8 +3195,8 @@ function triggerArcConductorChain(
           bestAsher,
           arcDamage,
           arcShred,
-          bestAsher.x,
-          bestAsher.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3203,14 +3211,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: bestAsher.x,
-          toY: bestAsher.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: false,
           arcSource: 'conductor',
         });
-        curX = bestAsher.x;
-        curY = bestAsher.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
       } else if (bestPylon !== null) {
@@ -3570,6 +3578,7 @@ function triggerFuelAirForCircleOverlap(
   overlapRadiusPx: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  requireEngageableTarget = false,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3585,6 +3594,8 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
   const zones = state.burnZones;
@@ -3601,6 +3612,12 @@ function triggerFuelAirForCircleOverlap(
     const dy = cy - z.y;
     const reach = z.radius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
+      if (
+        requireEngageableTarget &&
+        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+      ) {
+        continue;
+      }
       if (z.id < bestId) {
         bestId = z.id;
         bestIdx = i;
@@ -3621,7 +3638,7 @@ export function checkMortarFuelAirDetonationExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
-  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks);
+  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks, true);
 }
 
 function handlePainShackleMainHit(
@@ -3741,13 +3758,17 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
+            const initialCooldownTicks =
+              prevTick === state.tick
+                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+                : inheritedCooldownTicks;
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
               bId: target.id,
               remainingTicks: durationTicks,
               maxTicks: durationTicks,
-              cooldownTicksLeft: inheritedCooldownTicks,
+              cooldownTicksLeft: initialCooldownTicks,
             });
           }
         }
@@ -3804,6 +3825,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
+      const sourceX = target.x;
+      const sourceY = target.y;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -3828,8 +3851,10 @@ function handlePainShackleMainHit(
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
-        const dx = partner.x - target.x;
-        const dy = partner.y - target.y;
+        const hitX = partner.x;
+        const hitY = partner.y;
+        const dx = hitX - sourceX;
+        const dy = hitY - sourceY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const shackleArmorShred = clamp(
           sanitizeFinite(em.shackleArmorShred ?? 0.5, 0.5, 0, 1),
@@ -3842,8 +3867,8 @@ function handlePainShackleMainHit(
           partner,
           transferDmg,
           shackleArmorShred,
-          partner.x,
-          partner.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3856,10 +3881,10 @@ function handlePainShackleMainHit(
         events.push({
           type: 'arc_chain',
           tick: state.tick,
-          fromX: target.x,
-          fromY: target.y,
-          toX: partner.x,
-          toY: partner.y,
+          fromX: sourceX,
+          fromY: sourceY,
+          toX: hitX,
+          toY: hitY,
           damage: transferDmg,
           viaPylon: false,
           arcSource: 'shackle',
@@ -4176,7 +4201,7 @@ export function onMainHitAsherExpansion(
         const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
-        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
@@ -4768,8 +4793,10 @@ export function stepDeployablesExpansion(
               continue;
             }
             pulsedAny = true;
-            const dx = target.x - d.x;
-            const dy = target.y - d.y;
+            const hitX = target.x;
+            const hitY = target.y;
+            const dx = hitX - d.x;
+            const dy = hitY - d.y;
             const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             invokeExpansionApplyDamage(
               callbacks,
@@ -4777,8 +4804,8 @@ export function stepDeployablesExpansion(
               target,
               pylonPulseDmg,
               pylonPulseShred,
-              target.x,
-              target.y,
+              hitX,
+              hitY,
               angle,
               'arc_chain',
               events,
@@ -4792,8 +4819,8 @@ export function stepDeployablesExpansion(
               tick: state.tick,
               fromX: d.x,
               fromY: d.y,
-              toX: target.x,
-              toY: target.y,
+              toX: hitX,
+              toY: hitY,
               damage: pylonPulseDmg,
               viaPylon: true,
               arcSource: 'pylon',
@@ -4887,6 +4914,8 @@ function triggerArcPylonRelay(
   pylonRelayDistSqScratch.length = 0;
   pylonRelayHitIdsScratch.length = 0;
   pylonRelayAnchoredTargetsScratch.length = 0;
+  pylonRelayAnchoredXScratch.length = 0;
+  pylonRelayAnchoredYScratch.length = 0;
   try {
     collectNearestAshersInRadius(
       state,
@@ -4913,8 +4942,10 @@ function triggerArcPylonRelay(
         continue;
       }
       const wasAnchored = (target.arcAnchorTicksLeft ?? 0) > 0;
-      const dx = target.x - pylon.x;
-      const dy = target.y - pylon.y;
+      const hitX = target.x;
+      const hitY = target.y;
+      const dx = hitX - pylon.x;
+      const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
       invokeExpansionApplyDamage(
         callbacks,
@@ -4922,8 +4953,8 @@ function triggerArcPylonRelay(
         target,
         relayDmg,
         relayShred,
-        target.x,
-        target.y,
+        hitX,
+        hitY,
         angle,
         'arc_chain',
         events,
@@ -4939,8 +4970,8 @@ function triggerArcPylonRelay(
         tick: state.tick,
         fromX: pylon.x,
         fromY: pylon.y,
-        toX: target.x,
-        toY: target.y,
+        toX: hitX,
+        toY: hitY,
         damage: relayDmg,
         viaPylon: true,
         arcSource: 'pylon',
@@ -4948,6 +4979,8 @@ function triggerArcPylonRelay(
       relayArcsEmitted += 1;
       if (wasAnchored) {
         pylonRelayAnchoredTargetsScratch.push(target);
+        pylonRelayAnchoredXScratch.push(hitX);
+        pylonRelayAnchoredYScratch.push(hitY);
       }
     }
 
@@ -4969,8 +5002,8 @@ function triggerArcPylonRelay(
         const anchoredTarget = pylonRelayAnchoredTargetsScratch[k]!;
         const used = triggerArcConductorChain(
           state,
-          anchoredTarget.x,
-          anchoredTarget.y,
+          pylonRelayAnchoredXScratch[k]!,
+          pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
           safePreRelayDmg,
           events,
@@ -4988,6 +5021,8 @@ function triggerArcPylonRelay(
     pylonRelayDistSqScratch.length = 0;
     pylonRelayHitIdsScratch.length = 0;
     pylonRelayAnchoredTargetsScratch.length = 0;
+    pylonRelayAnchoredXScratch.length = 0;
+    pylonRelayAnchoredYScratch.length = 0;
   }
 }
 

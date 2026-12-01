@@ -54,7 +54,7 @@ export interface TurretStats {
   readonly coolPerSec: number;
   /** Forced silence window (sec) when heat reaches HEAT_MAX. */
   readonly overheatLockSec: number;
-  /** Pushback along the highway (road units) on impact. */
+  /** Pushback on impact (1D balance sim treats as road units; live 60Hz src/sim applies directly in world-px without 0.75x scaling, i.e., 50 = 50px ≈ 66.7 road units). */
   readonly knockback: number;
   /** Fraction (0..1) of enemy shield damage-reduction bypassed on hit. */
   readonly armorShred: number;
@@ -737,7 +737,7 @@ export interface TidebringerPhaseDef {
   readonly hpThresholdRatio: number;
   /** Brief morph stagger halt upon entering this phase (sec; 0 for phase 1). */
   readonly transitionStaggerSec: number;
-  /** Forward movement speed along the highway (road units / sec). */
+  /** Forward movement speed along the highway (live 60Hz src/sim applies directly in world-px/sec without 0.75x scaling, so speed=30 equals 30px/s = 40 road units/sec, unlike regular AshlingDef.speed which multiplies by 0.75). */
   readonly speed: number;
   /** Hold distance from defense wall in road units (0 = march to breach; must stay reachable in 2D). */
   readonly stopRange: number;

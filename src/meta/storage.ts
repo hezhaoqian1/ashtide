@@ -4,6 +4,7 @@ import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
   META_CARD_UNLOCK_BY_ID,
+  META_GATED_CARD_IDS,
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
@@ -262,6 +263,9 @@ interface InternalMigrationResult {
   readonly data: MetaSaveData;
   readonly sourceVersion: number;
   readonly salvagedAnyField: boolean;
+  readonly hasValidAsh: boolean;
+  readonly hasValidSelectedTurret: boolean;
+  readonly rawSelectedTurretId: TurretId | null;
 }
 
 function inspectAndMigrateMetaSave(
@@ -273,6 +277,9 @@ function inspectAndMigrateMetaSave(
       data: createDefaultMetaSaveData(),
       sourceVersion: 0,
       salvagedAnyField: false,
+      hasValidAsh: false,
+      hasValidSelectedTurret: false,
+      rawSelectedTurretId: null,
     };
   }
 
@@ -325,15 +332,24 @@ function inspectAndMigrateMetaSave(
   const unlockedTurretIds: TurretId[] = Array.from(unlockedTurretSet);
 
   let selectedTurretId: TurretId = STARTER_TURRET_ID;
+  let hasValidSelectedTurret = false;
+  let rawSelectedTurretId: TurretId | null = null;
   const selectedTurretKeys = ['selectedTurretId', 'selectedTurret'] as const;
   for (let i = 0; i < selectedTurretKeys.length; i += 1) {
     const key = selectedTurretKeys[i]!;
     if (hasOwn(src, key)) {
       const candidate = src[key];
-      if (isValidTurretId(candidate) && unlockedTurretSet.has(candidate)) {
-        selectedTurretId = candidate;
-        salvagedAnyField = true;
-        break;
+      if (isValidTurretId(candidate)) {
+        if (rawSelectedTurretId === null) {
+          rawSelectedTurretId = candidate;
+        }
+        if (unlockedTurretSet.has(candidate)) {
+          selectedTurretId = candidate;
+          hasValidSelectedTurret = true;
+          salvagedAnyField = true;
+          rawSelectedTurretId = candidate;
+          break;
+        }
       }
     }
   }
@@ -546,6 +562,9 @@ function inspectAndMigrateMetaSave(
     },
     sourceVersion,
     salvagedAnyField,
+    hasValidAsh: ashParsed.valid,
+    hasValidSelectedTurret,
+    rawSelectedTurretId,
   };
 }
 
@@ -1225,6 +1244,23 @@ export interface CorruptedMetaSaveSalvageResult {
   readonly salvagedAnyField: boolean;
 }
 
+function hasAnyMetaProgress(data: MetaSaveData): boolean {
+  return (
+    data.ash > 0 ||
+    data.totalAshEarned > 0 ||
+    data.unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
+    data.unlockedCardIds.some((id) => META_GATED_CARD_IDS.has(id)) ||
+    data.bonusLevels.hull_reinforce > 0 ||
+    data.bonusLevels.barrel_calibration > 0 ||
+    data.bonusLevels.cooling_manifold > 0 ||
+    data.bonusLevels.ash_salvage > 0 ||
+    data.stats.runsCompleted > 0 ||
+    data.stats.victories > 0 ||
+    data.stats.bestTide > 0 ||
+    data.stats.totalKills > 0
+  );
+}
+
 /**
  * Pure read-only best-effort partial-field salvage from corrupted/tampered raw primary & backup JSON strings.
  * Shared between boot `loadMetaSaveWithRaw()` and `MetaProgressionStore.recoverFromReadError()`.
@@ -1236,25 +1272,101 @@ export function salvageCorruptedMetaSavePair(
   const parsedPrimary = safeParseJson(rawPrimary);
   const parsedBackup = safeParseJson(rawBackup);
 
-  if (parsedPrimary.ok && isPlainObject(parsedPrimary.value)) {
-    const candidate = inspectAndMigrateMetaSave(parsedPrimary.value);
-    if (candidate.salvagedAnyField) {
-      return {
-        data: candidate.data,
-        sourceVersion: candidate.sourceVersion,
-        salvagedAnyField: true,
-      };
-    }
+  const primaryCandidate =
+    parsedPrimary.ok && isPlainObject(parsedPrimary.value)
+      ? inspectAndMigrateMetaSave(parsedPrimary.value)
+      : null;
+  const backupCandidate =
+    parsedBackup.ok && isPlainObject(parsedBackup.value)
+      ? inspectAndMigrateMetaSave(parsedBackup.value)
+      : null;
+
+  const hasPrimary = primaryCandidate !== null && primaryCandidate.salvagedAnyField;
+  const hasBackup = backupCandidate !== null && backupCandidate.salvagedAnyField;
+
+  if (hasPrimary && hasBackup) {
+    const merged = mergeMonotonicMetaSave(primaryCandidate.data, backupCandidate.data);
+    const primaryHasProgress = hasAnyMetaProgress(primaryCandidate.data);
+    const shouldTakeBackupAsh =
+      backupCandidate.hasValidAsh &&
+      (!primaryCandidate.hasValidAsh ||
+        (primaryCandidate.data.ash === 0 &&
+          !primaryHasProgress &&
+          backupCandidate.data.ash > 0));
+    const nextAsh = shouldTakeBackupAsh ? backupCandidate.data.ash : merged.ash;
+    const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
+    const primarySelected =
+      primaryCandidate.rawSelectedTurretId !== null &&
+      merged.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId)
+        ? primaryCandidate.rawSelectedTurretId
+        : null;
+    const backupSelected =
+      backupCandidate.rawSelectedTurretId !== null &&
+      merged.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId)
+        ? backupCandidate.rawSelectedTurretId
+        : null;
+    const shouldTakeBackupSelectedTurret =
+      backupSelected !== null &&
+      (primarySelected === null ||
+        (primarySelected === STARTER_TURRET_ID &&
+          !primaryHasProgress &&
+          backupSelected !== STARTER_TURRET_ID));
+    const nextSelectedTurretId = shouldTakeBackupSelectedTurret
+      ? backupSelected
+      : (primarySelected ?? merged.selectedTurretId);
+
+    const combinedData: MetaSaveData =
+      nextAsh === merged.ash &&
+      nextTotalAshEarned === merged.totalAshEarned &&
+      nextSelectedTurretId === merged.selectedTurretId
+        ? merged
+        : {
+            ...merged,
+            ash: nextAsh,
+            totalAshEarned: nextTotalAshEarned,
+            selectedTurretId: nextSelectedTurretId,
+          };
+
+    return {
+      data: combinedData,
+      sourceVersion: Math.max(primaryCandidate.sourceVersion, backupCandidate.sourceVersion),
+      salvagedAnyField: true,
+    };
   }
-  if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
-    const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
-    if (backupCandidate.salvagedAnyField) {
-      return {
-        data: backupCandidate.data,
-        sourceVersion: backupCandidate.sourceVersion,
-        salvagedAnyField: true,
-      };
+
+  if (hasPrimary) {
+    let data = primaryCandidate.data;
+    if (
+      !primaryCandidate.hasValidSelectedTurret &&
+      backupCandidate !== null &&
+      backupCandidate.rawSelectedTurretId !== null &&
+      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId) &&
+      data.selectedTurretId !== backupCandidate.rawSelectedTurretId
+    ) {
+      data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
     }
+    return {
+      data,
+      sourceVersion: primaryCandidate.sourceVersion,
+      salvagedAnyField: true,
+    };
+  }
+  if (hasBackup) {
+    let data = backupCandidate.data;
+    if (
+      primaryCandidate !== null &&
+      primaryCandidate.rawSelectedTurretId !== null &&
+      primaryCandidate.rawSelectedTurretId !== STARTER_TURRET_ID &&
+      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId) &&
+      data.selectedTurretId !== primaryCandidate.rawSelectedTurretId
+    ) {
+      data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+    }
+    return {
+      data,
+      sourceVersion: backupCandidate.sourceVersion,
+      salvagedAnyField: true,
+    };
   }
   return {
     data: createDefaultMetaSaveData(),

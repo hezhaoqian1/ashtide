@@ -5,6 +5,7 @@ import {
   isTurretDelivery,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
+  resolveBossAudioProfile,
 } from './types.ts';
 import type {
   AudioBufferLike,
@@ -21,6 +22,7 @@ import type {
   BiquadFilterNodeLike,
   BladeAudioPhase,
   BladePhaseEventLike,
+  BossAudioProfile,
   BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
@@ -45,6 +47,143 @@ const DEFAULT_AUDIO_SEED = 0x41534854;
 const NOISE_BUFFER_SEED_SALT = 0x9e3779b9;
 const MIN_EXP_VALUE = 0.0001;
 const MIN_FREQ_HZ = 20;
+
+interface BossWarningAudioRecipe {
+  readonly durationSec: number;
+  readonly attackSec: number;
+  readonly hornFilter: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly midHz: number;
+    readonly midRatio: number;
+    readonly endHz: number;
+    readonly q: number;
+  };
+  readonly airFilter: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly midHz: number;
+    readonly midRatio: number;
+    readonly endHz: number;
+    readonly q: number;
+  };
+  readonly chord: ReadonlyArray<{ readonly shape: AudioToneShape; readonly hz: number }>;
+}
+
+const BOSS_WARNING_RECIPES: Readonly<Record<BossAudioProfile, BossWarningAudioRecipe>> = {
+  ironspine_horn: {
+    durationSec: 1.05,
+    attackSec: 0.14,
+    hornFilter: { type: 'lowpass', startHz: 180, midHz: 420, midRatio: 0.28, endHz: 140, q: 1.6 },
+    airFilter: { type: 'lowpass', startHz: 160, midHz: 300, midRatio: 0.28, endHz: 110, q: 1.0 },
+    chord: [
+      { shape: 'sawtooth', hz: 55 },
+      { shape: 'sawtooth', hz: 55.6 },
+      { shape: 'triangle', hz: 82.5 },
+      { shape: 'triangle', hz: 110 },
+    ],
+  },
+  molten_siren: {
+    durationSec: 1.08,
+    attackSec: 0.12,
+    hornFilter: { type: 'lowpass', startHz: 260, midHz: 720, midRatio: 0.3, endHz: 220, q: 2.2 },
+    airFilter: { type: 'lowpass', startHz: 240, midHz: 480, midRatio: 0.3, endHz: 180, q: 1.1 },
+    chord: [
+      { shape: 'triangle', hz: 73.4 },
+      { shape: 'triangle', hz: 74.1 },
+      { shape: 'sine', hz: 110 },
+      { shape: 'triangle', hz: 146.8 },
+    ],
+  },
+  abyss_drone: {
+    durationSec: 1.15,
+    attackSec: 0.16,
+    hornFilter: { type: 'lowpass', startHz: 150, midHz: 480, midRatio: 0.26, endHz: 120, q: 2.3 },
+    airFilter: { type: 'lowpass', startHz: 130, midHz: 260, midRatio: 0.26, endHz: 95, q: 1.1 },
+    chord: [
+      { shape: 'sawtooth', hz: 46 },
+      { shape: 'sawtooth', hz: 46.6 },
+      { shape: 'square', hz: 69 },
+      { shape: 'triangle', hz: 92 },
+    ],
+  },
+  finale_brass_choir: {
+    durationSec: 1.25,
+    attackSec: 0.18,
+    hornFilter: { type: 'lowpass', startHz: 200, midHz: 640, midRatio: 0.3, endHz: 170, q: 1.8 },
+    airFilter: { type: 'lowpass', startHz: 180, midHz: 380, midRatio: 0.3, endHz: 130, q: 1.0 },
+    chord: [
+      { shape: 'sawtooth', hz: 36.7 },
+      { shape: 'sawtooth', hz: 73.4 },
+      { shape: 'triangle', hz: 110 },
+      { shape: 'triangle', hz: 146.8 },
+    ],
+  },
+};
+
+interface BossSpawnAudioRecipe {
+  readonly shape: AudioToneShape;
+  readonly freqs: readonly [number, number];
+  readonly hornFilter: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly midHz: number;
+    readonly midRatio: number;
+    readonly endHz: number;
+    readonly q: number;
+  };
+  readonly noiseStartHz: number;
+}
+
+const BOSS_SPAWN_RECIPES: Readonly<Record<BossAudioProfile, BossSpawnAudioRecipe>> = {
+  ironspine_horn: {
+    shape: 'sawtooth',
+    freqs: [55, 55.8],
+    hornFilter: { type: 'lowpass', startHz: 240, midHz: 620, midRatio: 0.32, endHz: 200, q: 2.0 },
+    noiseStartHz: 320,
+  },
+  molten_siren: {
+    shape: 'triangle',
+    freqs: [73.4, 74.3],
+    hornFilter: { type: 'lowpass', startHz: 320, midHz: 860, midRatio: 0.34, endHz: 260, q: 2.2 },
+    noiseStartHz: 420,
+  },
+  abyss_drone: {
+    shape: 'sawtooth',
+    freqs: [46, 46.8],
+    hornFilter: { type: 'lowpass', startHz: 190, midHz: 520, midRatio: 0.3, endHz: 155, q: 2.4 },
+    noiseStartHz: 260,
+  },
+  finale_brass_choir: {
+    shape: 'sawtooth',
+    freqs: [36.7, 73.4],
+    hornFilter: { type: 'lowpass', startHz: 280, midHz: 780, midRatio: 0.32, endHz: 220, q: 2.1 },
+    noiseStartHz: 360,
+  },
+};
+
+const BOSS_SPAWN_NOISE_FILTERS: Readonly<
+  Record<
+    BossAudioProfile,
+    Readonly<{
+      readonly type: BiquadFilterType;
+      readonly startHz: number;
+      readonly q: number;
+    }>
+  >
+> = {
+  ironspine_horn: { type: 'lowpass', startHz: 320, q: 1.0 },
+  molten_siren: { type: 'lowpass', startHz: 420, q: 1.0 },
+  abyss_drone: { type: 'lowpass', startHz: 260, q: 1.0 },
+  finale_brass_choir: { type: 'lowpass', startHz: 360, q: 1.0 },
+};
+
+const BOSS_PHASE_PITCH_MULT: Readonly<Record<BossAudioProfile, number>> = {
+  ironspine_horn: 1,
+  molten_siren: 1.18,
+  abyss_drone: 0.84,
+  finale_brass_choir: 1.08,
+};
 const TAIL_FADE_SEC = 0.005;
 const STOP_PAD_SEC = 0.005;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
@@ -147,76 +286,6 @@ export const FUEL_AIR_BLAST_THROTTLE_MS = 95;
 export const BULWARK_SLAM_THROTTLE_MS = 130;
 export const PAIN_SHACKLE_LINK_THROTTLE_MS = 85;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
-
-const BOSS_WARNING_HORN_FILTER: Readonly<{
-  readonly type: BiquadFilterType;
-  readonly startHz: number;
-  readonly midHz: number;
-  readonly midRatio: number;
-  readonly endHz: number;
-  readonly q: number;
-}> = {
-  type: 'lowpass',
-  startHz: 180,
-  midHz: 420,
-  midRatio: 0.28,
-  endHz: 140,
-  q: 1.6,
-};
-
-const BOSS_WARNING_CHORD_SPECS: ReadonlyArray<{
-  readonly shape: AudioToneShape;
-  readonly hz: number;
-}> = [
-  { shape: 'sawtooth', hz: 55 },
-  { shape: 'sawtooth', hz: 55.6 },
-  { shape: 'triangle', hz: 82.5 },
-  { shape: 'triangle', hz: 110 },
-];
-
-const BOSS_WARNING_AIR_FILTER: Readonly<{
-  readonly type: BiquadFilterType;
-  readonly startHz: number;
-  readonly midHz: number;
-  readonly midRatio: number;
-  readonly endHz: number;
-  readonly q: number;
-}> = {
-  type: 'lowpass',
-  startHz: 160,
-  midHz: 300,
-  midRatio: 0.28,
-  endHz: 110,
-  q: 1.0,
-};
-
-const BOSS_SPAWN_HORN_FILTER: Readonly<{
-  readonly type: BiquadFilterType;
-  readonly startHz: number;
-  readonly midHz: number;
-  readonly midRatio: number;
-  readonly endHz: number;
-  readonly q: number;
-}> = {
-  type: 'lowpass',
-  startHz: 240,
-  midHz: 620,
-  midRatio: 0.32,
-  endHz: 200,
-  q: 2.0,
-};
-
-const BOSS_SPAWN_HORN_FREQS: readonly [number, number] = [55, 55.8];
-
-const BOSS_SPAWN_NOISE_FILTER: Readonly<{
-  readonly type: BiquadFilterType;
-  readonly startHz: number;
-  readonly q: number;
-}> = {
-  type: 'lowpass',
-  startHz: 320,
-  q: 1.0,
-};
 
 interface AudioContextConstructorLike {
   new (): AudioContextLike;
@@ -894,13 +963,15 @@ export class ProceduralSoundEngine {
           this.playTurretHit();
           break;
         case 'boss_warning':
-          this.playBossWarningHorn();
+          this.playBossWarningHorn(
+            event.name ?? ('bossName' in event ? event.bossName : undefined) ?? event.tide,
+          );
           break;
         case 'boss_spawn':
-          this.playBossSpawn();
+          this.playBossSpawn(event.name);
           break;
         case 'boss_phase_change':
-          this.playBossPhaseChange(event.toForm);
+          this.playBossPhaseChange(event.toForm, event.kind);
           break;
         case 'boss_ability':
           this.playBossAbility(event.abilityKind, event.phase, event.value);
@@ -1709,7 +1780,7 @@ export class ProceduralSoundEngine {
       if (kind === 'tidebringer-ashencrown') {
         return this.playBossClimaxDeath();
       }
-      return this.playBossDeathExplosion();
+      return this.playBossDeathExplosion(kind);
     }
 
     if (!this.canSynthesize()) {
@@ -1905,7 +1976,7 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
   }
 
-  playBossDeathExplosion(): boolean {
+  playBossDeathExplosion(bossKind?: string): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -1916,14 +1987,31 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-4.5);
+    const profile = resolveBossAudioProfile(bossKind);
+    const isHeavy = profile === 'molten_siren';
+    const isAbyssal = profile === 'abyss_drone';
+    const subStart = isAbyssal ? 58 : isHeavy ? 74 : 68;
+    const subEnd = isAbyssal ? 22 : isHeavy ? 28 : 26;
+    const tailStart = isAbyssal ? 48 : isHeavy ? 62 : 56;
+    const tailEnd = isAbyssal ? 20 : 24;
+    const coreStart = isAbyssal ? 122 : isHeavy ? 185 : 145;
+    const coreEnd = isAbyssal ? 32 : isHeavy ? 48 : 38;
+    const coreLpStart = isAbyssal ? 640 : isHeavy ? 960 : 780;
+    const coreLpEnd = isAbyssal ? 125 : isHeavy ? 190 : 150;
+    const d1Start = isAbyssal ? 1280 : isHeavy ? 2240 : 1720;
+    const d1End = isAbyssal ? 880 : isHeavy ? 1620 : 1280;
+    const d2Start = isAbyssal ? 1820 : isHeavy ? 2960 : 2380;
+    const d2End = isAbyssal ? 1260 : isHeavy ? 2180 : 1760;
+    const d3Start = isAbyssal ? 1120 : isHeavy ? 1880 : 1490;
+    const d3End = isAbyssal ? 740 : isHeavy ? 1320 : 1080;
 
     return this.renderVoice(
       [
-        // Heavy primary sub-bass drop (68 Hz -> 26 Hz)
+        // Heavy primary sub-bass drop (Ironspine 68->26 / Veilcaster 74->28 / Breachfang 58->22)
         {
           shape: 'sine',
-          startHz: 68,
-          endHz: 26,
+          startHz: subStart,
+          endHz: subEnd,
           startOffsetSec: 0,
           durationSec: 0.32,
           attackSec: 0.003,
@@ -1932,8 +2020,8 @@ export class ProceduralSoundEngine {
         // Deep hull-collapse sub tail extending past secondary detonation
         {
           shape: 'sine',
-          startHz: 56,
-          endHz: 24,
+          startHz: tailStart,
+          endHz: tailEnd,
           startOffsetSec: 0.06,
           durationSec: 0.56,
           attackSec: 0.02,
@@ -1943,59 +2031,59 @@ export class ProceduralSoundEngine {
         // Staggered secondary blast core punch (+140ms)
         {
           shape: 'sawtooth',
-          startHz: 145,
-          endHz: 38,
+          startHz: coreStart,
+          endHz: coreEnd,
           startOffsetSec: 0.14,
           durationSec: 0.26,
           attackSec: 0.002,
           peakGain: base * 0.36,
           filter: {
             type: 'lowpass',
-            startHz: 780,
-            endHz: 150,
+            startHz: coreLpStart,
+            endHz: coreLpEnd,
             q: 1.4,
           },
         },
-        // High-passed metallic debris clatter transients (+260ms..+480ms)
+        // High-passed metallic/prism/anvil debris clatter transients (+260ms..+480ms)
         {
           shape: 'triangle',
-          startHz: 1720,
-          endHz: 1280,
+          startHz: d1Start,
+          endHz: d1End,
           startOffsetSec: 0.26,
           durationSec: 0.075,
           attackSec: 0.001,
           peakGain: base * 0.18,
           filter: {
             type: 'highpass',
-            startHz: 1100,
+            startHz: isAbyssal ? 820 : isHeavy ? 1350 : 1100,
             q: 1.6,
           },
         },
         {
-          shape: 'square',
-          startHz: 2380,
-          endHz: 1760,
+          shape: isHeavy ? 'sine' : 'square',
+          startHz: d2Start,
+          endHz: d2End,
           startOffsetSec: 0.355,
           durationSec: 0.08,
           attackSec: 0.001,
           peakGain: base * 0.13,
           filter: {
             type: 'highpass',
-            startHz: 1500,
+            startHz: isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
             q: 2.0,
           },
         },
         {
           shape: 'triangle',
-          startHz: 1490,
-          endHz: 1080,
+          startHz: d3Start,
+          endHz: d3End,
           startOffsetSec: 0.465,
           durationSec: 0.095,
           attackSec: 0.001,
           peakGain: base * 0.15,
           filter: {
             type: 'highpass',
-            startHz: 1000,
+            startHz: isAbyssal ? 760 : isHeavy ? 1250 : 1000,
             q: 1.8,
           },
         },
@@ -2332,7 +2420,7 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[3], this.noisesViews[0], slot);
   }
 
-  playBossWarningHorn(): boolean {
+  playBossWarningHorn(bossHint?: string | number): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -2362,14 +2450,15 @@ export class ProceduralSoundEngine {
     const acquiredGeneration = record.generation;
     const now = slot.nowSec;
     const base = dbToGain(-4.5);
-    const durationSec = 1.05;
-    const attackSec = 0.14;
+    const recipe = BOSS_WARNING_RECIPES[resolveBossAudioProfile(bossHint)];
+    const durationSec = recipe.durationSec;
+    const attackSec = recipe.attackSec;
     const nodes = record.nodes;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
       nodes.push(hornFilter);
-      this.configureFilter(hornFilter, BOSS_WARNING_HORN_FILTER, now, durationSec);
+      this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
@@ -2384,8 +2473,8 @@ export class ProceduralSoundEngine {
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
-      for (let i = 0; i < BOSS_WARNING_CHORD_SPECS.length; i += 1) {
-        const voice = BOSS_WARNING_CHORD_SPECS[i]!;
+      for (let i = 0; i < recipe.chord.length; i += 1) {
+        const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
         this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = voice.shape;
@@ -2397,7 +2486,7 @@ export class ProceduralSoundEngine {
 
       const airFilter = ctx.createBiquadFilter();
       nodes.push(airFilter);
-      this.configureFilter(airFilter, BOSS_WARNING_AIR_FILTER, now, durationSec);
+      this.configureFilter(airFilter, recipe.airFilter, now, durationSec);
 
       const airGain = ctx.createGain();
       nodes.push(airGain);
@@ -2434,7 +2523,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playBossSpawn(): boolean {
+  playBossSpawn(bossHint?: string | number): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -2464,6 +2553,8 @@ export class ProceduralSoundEngine {
     const acquiredGeneration = record.generation;
     const now = slot.nowSec;
     const base = dbToGain(-4);
+    const profile = resolveBossAudioProfile(bossHint);
+    const recipe = BOSS_SPAWN_RECIPES[profile];
     const durationSec = 1.67;
     const attackSec = 0.22;
     const sustainSec = 0.9;
@@ -2472,7 +2563,7 @@ export class ProceduralSoundEngine {
     try {
       const hornFilter = ctx.createBiquadFilter();
       nodes.push(hornFilter);
-      this.configureFilter(hornFilter, BOSS_SPAWN_HORN_FILTER, now, durationSec);
+      this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
@@ -2487,11 +2578,11 @@ export class ProceduralSoundEngine {
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
-      for (let i = 0; i < BOSS_SPAWN_HORN_FREQS.length; i += 1) {
-        const hz = BOSS_SPAWN_HORN_FREQS[i]!;
+      for (let i = 0; i < recipe.freqs.length; i += 1) {
+        const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
         this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
-        osc.type = 'sawtooth';
+        osc.type = recipe.shape;
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
@@ -2500,7 +2591,7 @@ export class ProceduralSoundEngine {
 
       const noiseFilter = ctx.createBiquadFilter();
       nodes.push(noiseFilter);
-      this.configureFilter(noiseFilter, BOSS_SPAWN_NOISE_FILTER, now, durationSec);
+      this.configureFilter(noiseFilter, BOSS_SPAWN_NOISE_FILTERS[profile], now, durationSec);
 
       const noiseGain = ctx.createGain();
       nodes.push(noiseGain);
@@ -2537,7 +2628,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playBossPhaseChange(toForm = 2): boolean {
+  playBossPhaseChange(toForm = 2, bossKind?: string): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -2549,13 +2640,14 @@ export class ProceduralSoundEngine {
 
     const base = dbToGain(-5);
     const isForm3 = Number.isFinite(toForm) && toForm >= 3;
+    const pm = BOSS_PHASE_PITCH_MULT[resolveBossAudioProfile(bossKind)];
 
     const tones: ToneLayerSpec[] = [
       // Deep pitch-drop sub impact
       {
         shape: 'sine',
-        startHz: isForm3 ? 92 : 84,
-        endHz: 30,
+        startHz: (isForm3 ? 92 : 84) * pm,
+        endHz: 30 * pm,
         startOffsetSec: 0,
         durationSec: 0.46,
         attackSec: 0.004,
@@ -2564,46 +2656,46 @@ export class ProceduralSoundEngine {
       // Heavy armored hydraulic growl
       {
         shape: 'sawtooth',
-        startHz: isForm3 ? 124 : 110,
-        endHz: 44,
+        startHz: (isForm3 ? 124 : 110) * pm,
+        endHz: 44 * pm,
         startOffsetSec: 0,
         durationSec: 0.48,
         attackSec: 0.012,
         peakGain: base * 0.38,
         filter: {
           type: 'lowpass',
-          startHz: isForm3 ? 760 : 640,
-          endHz: 160,
+          startHz: (isForm3 ? 760 : 640) * pm,
+          endHz: 160 * pm,
           q: 2.0,
         },
       },
       // Metallic armor-shear clang pair
       {
         shape: 'square',
-        startHz: isForm3 ? 1180 : 980,
-        endHz: isForm3 ? 520 : 440,
+        startHz: (isForm3 ? 1180 : 980) * pm,
+        endHz: (isForm3 ? 520 : 440) * pm,
         startOffsetSec: 0.015,
         durationSec: 0.16,
         attackSec: 0.002,
         peakGain: base * 0.2,
         filter: {
           type: 'bandpass',
-          startHz: 1850,
-          endHz: 780,
+          startHz: 1850 * pm,
+          endHz: 780 * pm,
           q: 3.6,
         },
       },
       {
         shape: 'triangle',
-        startHz: isForm3 ? 1735 : 1440,
-        endHz: isForm3 ? 860 : 720,
+        startHz: (isForm3 ? 1735 : 1440) * pm,
+        endHz: (isForm3 ? 860 : 720) * pm,
         startOffsetSec: 0.02,
         durationSec: 0.14,
         attackSec: 0.002,
         peakGain: base * 0.16,
         filter: {
           type: 'highpass',
-          startHz: 900,
+          startHz: 900 * pm,
           q: 1.4,
         },
       },
@@ -2614,8 +2706,8 @@ export class ProceduralSoundEngine {
       tones.push(
         {
           shape: 'sawtooth',
-          startHz: 74,
-          endHz: 148,
+          startHz: 74 * pm,
+          endHz: 148 * pm,
           startOffsetSec: 0.12,
           durationSec: 0.56,
           attackSec: 0.14,
@@ -2623,17 +2715,17 @@ export class ProceduralSoundEngine {
           peakGain: base * 0.36,
           filter: {
             type: 'lowpass',
-            startHz: 220,
-            midHz: 540,
+            startHz: 220 * pm,
+            midHz: 540 * pm,
             midRatio: 0.65,
-            endHz: 280,
+            endHz: 280 * pm,
             q: 2.4,
           },
         },
         {
           shape: 'triangle',
-          startHz: 111,
-          endHz: 222,
+          startHz: 111 * pm,
+          endHz: 222 * pm,
           startOffsetSec: 0.14,
           durationSec: 0.52,
           attackSec: 0.14,
@@ -2641,8 +2733,8 @@ export class ProceduralSoundEngine {
           peakGain: base * 0.24,
           filter: {
             type: 'bandpass',
-            startHz: 320,
-            endHz: 680,
+            startHz: 320 * pm,
+            endHz: 680 * pm,
             q: 1.8,
           },
         },

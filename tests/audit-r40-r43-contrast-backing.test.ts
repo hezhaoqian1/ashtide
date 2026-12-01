@@ -316,6 +316,12 @@ class RecordingGraphics implements GraphicsLike {
   public opSeq = 0;
   public triangles: RecordedTri[] = [];
   public strokes: RecordedStroke[] = [];
+  public fills: Array<{
+    readonly order: number;
+    readonly color: number;
+    readonly alpha: number;
+    readonly points: ReadonlyArray<readonly [number, number]>;
+  }> = [];
   public strokePathCalls = 0;
   public fillPathCalls = 0;
   public depth = 0;
@@ -325,6 +331,7 @@ class RecordingGraphics implements GraphicsLike {
     this.opSeq = 0;
     this.triangles.length = 0;
     this.strokes.length = 0;
+    this.fills.length = 0;
     this.strokePathCalls = 0;
     this.fillPathCalls = 0;
     this.curPoints = [];
@@ -392,6 +399,12 @@ class RecordingGraphics implements GraphicsLike {
   }
   public fillPath(): this {
     this.fillPathCalls += 1;
+    this.fills.push({
+      order: this.opSeq++,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      points: this.curPoints.slice(),
+    });
     return this;
   }
   public strokePath(): this {
@@ -897,27 +910,74 @@ describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
           `${c.archetype} (${pos.label}) prow chevron 8-bit CR=${chevronRes.min8Bit.toFixed(3)} at ${chevronRes.worstCaseLabel} >= 3.8`,
         ).toBeGreaterThanOrEqual(3.8);
 
-        // 2b. Canvas2D fallback parity: dark 0x0d1015 @ 0.88 strokes drawn strictly before foreground strokes
+        // 2b. Canvas2D fallback parity:
+        // - Boss (warden) keeps strokePath with dark 0x0d1015 @ 0.88 strokes strictly before foreground strokes.
+        // - Non-Boss elites route through Commit 14 highway-clipped Canvas2D quads (fillThickLineFast -> fillPath),
+        //   preserving 0x0d1015 @ 0.88 (+2.0px) dark backing quads strictly before foreground quads.
         const fallbackGfx = createCanvas2DFallbackGraphics();
         s.drawAsher(fallbackGfx, asher, pos.x, pos.y, 1, 'elite', true);
-        const fbBracketBack = fallbackGfx.strokes.find(
-          (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - (c.bracketW + 2.0)) < 0.05,
-        );
-        const fbBracketFg = fallbackGfx.strokes.find(
-          (st) => st.color === marker.rimColor && Math.abs(st.alpha - expectedBracketAlpha) < 1e-4 && Math.abs(st.width - c.bracketW) < 0.05,
-        );
-        const fbChevBack = fallbackGfx.strokes.find(
-          (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - 3.8) < 0.05 && st.points.length === 3,
-        );
-        const fbChevFg = fallbackGfx.strokes.find(
-          (st) => st.color === marker.accentColor && Math.abs(st.alpha - 0.92) < 1e-4 && Math.abs(st.width - 1.8) < 0.05 && st.points.length === 3,
-        );
-        expect(fbBracketBack, `${c.archetype} Canvas2D bracket backing stroke`).toBeDefined();
-        expect(fbBracketFg, `${c.archetype} Canvas2D bracket foreground stroke`).toBeDefined();
-        expect(fbBracketBack!.order).toBeLessThan(fbBracketFg!.order);
-        expect(fbChevBack, `${c.archetype} Canvas2D chevron backing stroke`).toBeDefined();
-        expect(fbChevFg, `${c.archetype} Canvas2D chevron foreground stroke`).toBeDefined();
-        expect(fbChevBack!.order).toBeLessThan(fbChevFg!.order);
+        if (c.isBoss) {
+          const fbBracketBack = fallbackGfx.strokes.find(
+            (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - (c.bracketW + 2.0)) < 0.05,
+          );
+          const fbBracketFg = fallbackGfx.strokes.find(
+            (st) => st.color === marker.rimColor && Math.abs(st.alpha - expectedBracketAlpha) < 1e-4 && Math.abs(st.width - c.bracketW) < 0.05,
+          );
+          const fbChevBack = fallbackGfx.strokes.find(
+            (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - 3.8) < 0.05 && st.points.length === 3,
+          );
+          const fbChevFg = fallbackGfx.strokes.find(
+            (st) => st.color === marker.accentColor && Math.abs(st.alpha - 0.92) < 1e-4 && Math.abs(st.width - 1.8) < 0.05 && st.points.length === 3,
+          );
+          expect(fbBracketBack, `${c.archetype} Canvas2D bracket backing stroke`).toBeDefined();
+          expect(fbBracketFg, `${c.archetype} Canvas2D bracket foreground stroke`).toBeDefined();
+          expect(fbBracketBack!.order).toBeLessThan(fbBracketFg!.order);
+          expect(fbChevBack, `${c.archetype} Canvas2D chevron backing stroke`).toBeDefined();
+          expect(fbChevFg, `${c.archetype} Canvas2D chevron foreground stroke`).toBeDefined();
+          expect(fbChevBack!.order).toBeLessThan(fbChevFg!.order);
+        } else {
+          const fbQuadSegs: ReconstructedSegment[] = fallbackGfx.fills
+            .filter((f) => f.points.length === 4)
+            .map((f) => {
+              const p0 = f.points[0]!;
+              const p1 = f.points[1]!;
+              const p2 = f.points[2]!;
+              return {
+                firstOrder: f.order,
+                lastOrder: f.order,
+                midX: (p0[0] + p2[0]) * 0.5,
+                midY: (p0[1] + p2[1]) * 0.5,
+                length: Math.hypot(p1[0] - p0[0], p1[1] - p0[1]),
+                width: Math.hypot(p2[0] - p1[0], p2[1] - p1[1]),
+                color: f.color,
+                alpha: f.alpha,
+              };
+            });
+          const fbBracketFgs = fbQuadSegs.filter(
+            (seg) =>
+              seg.color === marker.rimColor &&
+              Math.abs(seg.alpha - expectedBracketAlpha) < 1e-4 &&
+              Math.abs(seg.width - c.bracketW) < 0.15,
+          );
+          const fbChevFgs = fbQuadSegs.filter(
+            (seg) =>
+              seg.color === marker.accentColor &&
+              Math.abs(seg.alpha - 0.92) < 1e-4 &&
+              Math.abs(seg.width - 1.8) < 0.15,
+          );
+          expect(fbBracketFgs.length, `${c.archetype} Canvas2D emits 8 clipped bracket quads`).toBe(8);
+          expect(fbChevFgs.length, `${c.archetype} Canvas2D emits 2 clipped chevron quads`).toBe(2);
+          for (const fg of fbBracketFgs) {
+            const bk = findMatchingBackingSegment(fbQuadSegs, fg, 0x0d1015, 2.0);
+            expect(bk, `${c.archetype} Canvas2D bracket clipped backing quad`).not.toBeNull();
+            expect(bk!.alpha).toBeCloseTo(0.88, 4);
+          }
+          for (const fg of fbChevFgs) {
+            const bk = findMatchingBackingSegment(fbQuadSegs, fg, 0x0d1015, 2.0);
+            expect(bk, `${c.archetype} Canvas2D chevron clipped backing quad`).not.toBeNull();
+            expect(bk!.alpha).toBeCloseTo(0.88, 4);
+          }
+        }
       }
     }
 

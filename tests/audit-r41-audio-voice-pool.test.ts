@@ -650,12 +650,9 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
         /\bfunction\b/,
       );
     }
-    expect(source).toContain('const BOSS_WARNING_HORN_FILTER');
-    expect(source).toContain('const BOSS_WARNING_CHORD_SPECS');
-    expect(source).toContain('const BOSS_WARNING_AIR_FILTER');
-    expect(source).toContain('const BOSS_SPAWN_HORN_FILTER');
-    expect(source).toContain('const BOSS_SPAWN_HORN_FREQS');
-    expect(source).toContain('const BOSS_SPAWN_NOISE_FILTER');
+    expect(source).toContain('const BOSS_WARNING_RECIPES');
+    expect(source).toContain('const BOSS_SPAWN_RECIPES');
+    expect(source).toContain('const BOSS_SPAWN_NOISE_FILTERS');
 
     // 3. Constructor preallocates fixed voice record pool + free queue, cleaned in dispose & teardown
     expect(source).toContain('private readonly voiceRecordPool:');

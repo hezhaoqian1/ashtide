@@ -37,6 +37,7 @@ import {
   getBossEngageY,
   hashSimState,
   hasTidebringerRuleOverride,
+  isAsherEngageable,
   isBossEntering,
   makeDataAsherSpec,
   makeWardenSpec,
@@ -337,7 +338,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       stepSim(stateZero, IDLE_INPUT);
     }
     expect(zeroBoss.entranceComplete).toBe(true);
-    expect(zeroBoss.y).toBe(BOSS_ENGAGE_Y);
+    expect(zeroBoss.y).toBe(getBossEngageY(zeroBoss));
+    expect(zeroBoss.y - zeroBoss.radius).toBeGreaterThanOrEqual(108);
 
     // 2) Snare must not slow down invulnerable Boss entrance
     const normalSpec = makeWardenSpec(5);
@@ -4571,7 +4573,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(ashBoss.y - ashBoss.radius).toBe(130); // Upper hull strictly clears Law Badge y=109..129
     expect(getActiveTidebringerRuleOverride(ashState)?.kind).toBe('thermal_suppression');
 
-    // 2. Non-law Bosses (Ironspine / Veilcaster / Breachfang) stay bit-identical at BOSS_ENGAGE_Y (148)
+    // 2. [R20-2] Non-law Bosses (Ironspine r=44 / Veilcaster r=46 / Breachfang r=49) complete entrance at max(BOSS_ENGAGE_Y, 108+radius) = 152/154/157
+    //    so upper hull clears opaque Top Boss HP Bar (y=66..108) before invulnerability lifts and combat begins
     for (const tideNumber of [5, 10, 15] as const) {
       const st = createSimState(8120 + tideNumber, {
         maxHp: 500,
@@ -4580,7 +4583,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       });
       stepSim(st, IDLE_INPUT);
       const b = st.ashers.find((a) => a.isBoss)!;
-      expect(getBossEngageY(b)).toBe(BOSS_ENGAGE_Y);
+      const expectedNonLawEngageY = Math.max(BOSS_ENGAGE_Y, 108 + b.radius);
+      expect(getBossEngageY(b)).toBe(expectedNonLawEngageY);
       let nonLawArrival = -1;
       for (let t = 0; t < 300; t += 1) {
         const wasEntering = isBossEntering(b);
@@ -4590,7 +4594,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           break;
         }
       }
-      expect(nonLawArrival).toBe(BOSS_ENGAGE_Y);
+      expect(nonLawArrival).toBe(expectedNonLawEngageY);
+      expect(b.y - b.radius).toBeGreaterThanOrEqual(108);
     }
   });
 
@@ -4987,5 +4992,45 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     });
     expect(wallParkRes.won).toBe(true);
     expect(wallParkRes.telemetry.hullDamageTaken).toBeLessThan(50);
+  });
+
+  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no secondary card leaks above opaque Top Boss HP Bar)', () => {
+    for (const { tideNumber, expectedEngageY } of [
+      { tideNumber: 5, expectedEngageY: 152 },
+      { tideNumber: 10, expectedEngageY: 154 },
+      { tideNumber: 15, expectedEngageY: 157 },
+      { tideNumber: 20, expectedEngageY: 181 },
+    ]) {
+      const st = createSimState(9200 + tideNumber, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeSingleGroupProvider(makeWardenSpec(tideNumber), tideNumber, true, TURRET_X),
+      });
+      stepSim(st, IDLE_INPUT);
+      const b = st.ashers.find((a) => a.isBoss)!;
+      expect(getBossEngageY(b)).toBe(expectedEngageY);
+
+      // At y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), Boss hull still overlaps HUD bar and must remain invulnerable & unengageable
+      b.entranceComplete = false;
+      b.y = expectedEngageY - 1;
+      expect(isBossEntering(b)).toBe(true);
+      expect(isAsherEngageable(b, st.tick)).toBe(false);
+      const hpBefore = b.hp;
+      const shBefore = b.shield;
+      // Fire directly at Boss during last pixel under Top Boss HP Bar -> 0 HP/shield loss
+      st.turret.fireCooldown = 0;
+      stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
+      if (b.y < expectedEngageY) {
+        expect(b.hp).toBe(hpBefore);
+        expect(b.shield).toBe(shBefore);
+      }
+
+      // Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar
+      b.y = expectedEngageY;
+      b.entranceComplete = true;
+      expect(isBossEntering(b)).toBe(false);
+      expect(isAsherEngageable(b, st.tick)).toBe(true);
+      expect(b.y - b.radius).toBeGreaterThanOrEqual(tideNumber === 20 ? 130 : 108);
+    }
   });
 });

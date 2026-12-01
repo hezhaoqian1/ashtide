@@ -1453,9 +1453,9 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     worldGfx.clear();
     s.drawAsher(worldGfx, surgingBoss, 270, 300, 1, 'elite', true);
     expect(
-      worldGfx.fillRects.some((r) => r.color === 0xd99226 && Math.abs(r.alpha - 0.68) < 1e-4) ||
-        worldGfx.triangles.some((t) => t.color === 0xd99226 && Math.abs(t.alpha - 0.68) < 1e-4),
-      'Boss isWarden lunge_surge stays untouched at 0xd99226 @ 0.68',
+      worldGfx.fillRects.some((r) => r.color === 0xf4ad48 && Math.abs(r.alpha - 0.88) < 1e-4) ||
+        worldGfx.triangles.some((t) => t.color === 0xf4ad48 && Math.abs(t.alpha - 0.88) < 1e-4),
+      'Boss isWarden lunge_surge reflects Boss Commit #43 canonical 0xf4ad48 @ 0.88',
     ).toBe(true);
 
     // 6B. Enemy overhead shield bar outer rim lifted to 0x7dd3fc @ 0.94 (>= 3.10:1 over 0/1/2x Bulwark)
@@ -1494,7 +1494,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     const { s, worldGfx } = createHarness();
     const volatileAsher = makeAsher({
       id: 4430,
-      kind: 'flare-skitter',
+      kind: 'ash-mite',
       archetype: 'sprinter',
       radius: 16,
       hp: 80,

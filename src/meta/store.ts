@@ -207,7 +207,9 @@ export class MetaProgressionStore {
       loaded.persistResult !== undefined &&
       !loaded.persistResult.ok &&
       loaded.persistResult.primarySaved !== true &&
-      (loaded.sourceVersion === undefined || loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION);
+      (loaded.status === 'repaired_corrupt' ||
+        loaded.sourceVersion === undefined ||
+        loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION);
   }
 
   public isReadOnly(): boolean {
@@ -1175,7 +1177,11 @@ export class MetaProgressionStore {
         if (
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
-          (clearedFutureConflict || (wasPendingStorageHeal && !this.lastSaveResult.ok))
+          (clearedFutureConflict ||
+            (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
+            (!this.lastSaveResult.ok &&
+              this.lastSaveResult.primarySaved === true &&
+              this.lastSaveResult.backupSaved === false))
         ) {
           this.lastSaveResult = { ok: true };
         }
@@ -1207,10 +1213,25 @@ export class MetaProgressionStore {
             (!this.readOnly && !wasExternalFuture),
         };
       }
-      case 'corrupted':
+      case 'corrupted': {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
-        return { synced: false };
+        let clearedFutureConflict = false;
+        if (this.externalFutureVersion !== null) {
+          this.externalFutureVersion = null;
+          clearedFutureConflict =
+            this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
+        }
+        if (!this.readOnly && this.pendingMutations.length === 0 && clearedFutureConflict) {
+          this.lastSaveResult = { ok: true };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error,
+        };
+      }
       case 'ok':
       case 'migrated':
       case 'recovered_from_backup': {
@@ -1218,7 +1239,6 @@ export class MetaProgressionStore {
         this.lastSyncedBackupRaw = rawBackup;
         const externalHealthy =
           inspected.status === 'ok' && rawPrimary !== null && rawPrimary === rawBackup;
-        const wasPendingStorageHeal = this.pendingStorageHeal;
         if (externalHealthy) {
           this.pendingStorageHeal = false;
         }
@@ -1232,8 +1252,7 @@ export class MetaProgressionStore {
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
           !this.pendingStorageHeal &&
-          (clearedFutureConflict ||
-            (externalHealthy && wasPendingStorageHeal && !this.lastSaveResult.ok))
+          (clearedFutureConflict || (externalHealthy && !this.lastSaveResult.ok))
         ) {
           this.lastSaveResult = { ok: true };
         }

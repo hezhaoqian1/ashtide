@@ -48,7 +48,12 @@ export interface AshlingTideReplacementRule {
   readonly addGroups: readonly TideSpawnGroup[];
 }
 
-export const EXPANSION_ASHLING_IDS = ['slag-aegis', 'scorch-hexer'] as const;
+export const EXPANSION_ASHLING_IDS = [
+  'slag-aegis',
+  'scorch-hexer',
+  'ash-warder',
+  'flare-skitter',
+] as const;
 export type ExpansionAshlingId = (typeof EXPANSION_ASHLING_IDS)[number];
 
 const SLAG_AEGIS: ExpansionAshlingDef = {
@@ -58,7 +63,7 @@ const SLAG_AEGIS: ExpansionAshlingDef = {
   hp: 42,
   shield: 155,
   shieldDamageReduction: 0.78,
-  speed: 44,
+  speed: 50,
   contactDamage: 11,
   attackRange: 0,
   attackCooldownSec: 1.5,
@@ -82,7 +87,7 @@ const SCORCH_HEXER: ExpansionAshlingDef = {
   hp: 42,
   shield: 0,
   shieldDamageReduction: 0,
-  speed: 58,
+  speed: 115,
   contactDamage: 3,
   attackRange: 540,
   attackCooldownSec: 2.65,
@@ -98,11 +103,68 @@ const SCORCH_HEXER: ExpansionAshlingDef = {
   debutSteadyAccentHex: 0xd99226,
 };
 
-export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [SLAG_AEGIS, SCORCH_HEXER];
+const ASH_WARDER: ExpansionAshlingDef = {
+  id: 'ash-warder',
+  name: '灰幕护卫',
+  archetype: 'armored',
+  hp: 72,
+  shield: 48,
+  shieldDamageReduction: 0.38,
+  speed: 38,
+  contactDamage: 6,
+  attackRange: 0,
+  attackCooldownSec: 1.6,
+  bulwarkAura: {
+    radius: 135,
+    damageReduction: 0.32,
+  },
+  armorHardness: 0.62,
+  knockbackResist: 0.4,
+  threatWeight: 2.2,
+  visualRadius: 20,
+  debutTide: 8,
+  debutTitle: '新灰者登场 · 灰幕护卫',
+  debutCue: '展开群体护幕令队友减伤32% · 先点杀拆核',
+  debutAccentHex: 0x2dd4bf,
+  debutSteadyAccentHex: 0x38a89d,
+};
+
+const FLARE_SKITTER: ExpansionAshlingDef = {
+  id: 'flare-skitter',
+  name: '燃爆疾虫',
+  archetype: 'sprinter',
+  hp: 26,
+  shield: 0,
+  shieldDamageReduction: 0,
+  speed: 112,
+  contactDamage: 14,
+  attackRange: 0,
+  attackCooldownSec: 0.6,
+  turretHeatOnHit: 10,
+  selfDestructOnAttack: true,
+  armorHardness: 0.12,
+  knockbackResist: 0.1,
+  threatWeight: 1.55,
+  visualRadius: 11,
+  debutTide: 11,
+  debutTitle: '新灰者登场 · 燃爆疾虫',
+  debutCue: '高速触墙自爆14伤+10炮热 · 务必半路拦截',
+  debutAccentHex: 0xfbbf24,
+  debutSteadyAccentHex: 0xd99226,
+};
+
+export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [
+  SLAG_AEGIS,
+  SCORCH_HEXER,
+  ASH_WARDER,
+  FLARE_SKITTER,
+];
 
 export const EXPANSION_ASHLING_BY_ID: Readonly<Record<string, ExpansionAshlingDef>> = {
   [SLAG_AEGIS.id]: SLAG_AEGIS,
   [SCORCH_HEXER.id]: SCORCH_HEXER,
+  [ASH_WARDER.id]: ASH_WARDER,
+  [FLARE_SKITTER.id]: FLARE_SKITTER,
 };
 
 export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> = {
@@ -123,6 +185,24 @@ export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> =
     cue: SCORCH_HEXER.debutCue,
     accentHex: SCORCH_HEXER.debutAccentHex,
     steadyAccentHex: SCORCH_HEXER.debutSteadyAccentHex,
+  },
+  [ASH_WARDER.debutTide]: {
+    ashlingId: ASH_WARDER.id,
+    name: ASH_WARDER.name,
+    debutTide: ASH_WARDER.debutTide,
+    title: ASH_WARDER.debutTitle,
+    cue: ASH_WARDER.debutCue,
+    accentHex: ASH_WARDER.debutAccentHex,
+    steadyAccentHex: ASH_WARDER.debutSteadyAccentHex,
+  },
+  [FLARE_SKITTER.debutTide]: {
+    ashlingId: FLARE_SKITTER.id,
+    name: FLARE_SKITTER.name,
+    debutTide: FLARE_SKITTER.debutTide,
+    title: FLARE_SKITTER.debutTitle,
+    cue: FLARE_SKITTER.debutCue,
+    accentHex: FLARE_SKITTER.debutAccentHex,
+    steadyAccentHex: FLARE_SKITTER.debutSteadyAccentHex,
   },
 };
 
@@ -150,6 +230,67 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 3,
         startDelaySec: 1.0,
         intervalSec: 1.15,
+      },
+    ],
+  },
+  8: {
+    tideNumber: 8,
+    introducedIds: ['ash-warder'],
+    reduceCounts: { 'slag-carapace': 2, 'ember-spitter': 2, 'ash-dragger': 6 },
+    addGroups: [
+      {
+        ashlingId: 'slag-aegis',
+        count: 2,
+        startDelaySec: 0.4,
+        intervalSec: 4.2,
+      },
+      {
+        ashlingId: 'ash-warder',
+        count: 2,
+        startDelaySec: 1.0,
+        intervalSec: 4.4,
+      },
+      {
+        ashlingId: 'scorch-hexer',
+        count: 2,
+        startDelaySec: 1.4,
+        intervalSec: 1.8,
+      },
+    ],
+  },
+  11: {
+    tideNumber: 11,
+    introducedIds: ['flare-skitter', 'slag-aegis', 'ash-warder', 'scorch-hexer'],
+    reduceCounts: {
+      'cinder-dart': 8,
+      'ash-dragger': 8,
+      'slag-carapace': 2,
+      'ember-spitter': 2,
+    },
+    addGroups: [
+      {
+        ashlingId: 'flare-skitter',
+        count: 5,
+        startDelaySec: 1.2,
+        intervalSec: 1.35,
+      },
+      {
+        ashlingId: 'slag-aegis',
+        count: 2,
+        startDelaySec: 0.4,
+        intervalSec: 4.5,
+      },
+      {
+        ashlingId: 'ash-warder',
+        count: 2,
+        startDelaySec: 1.0,
+        intervalSec: 4.4,
+      },
+      {
+        ashlingId: 'scorch-hexer',
+        count: 2,
+        startDelaySec: 1.4,
+        intervalSec: 1.8,
       },
     ],
   },

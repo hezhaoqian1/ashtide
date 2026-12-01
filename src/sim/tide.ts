@@ -156,11 +156,9 @@ export function getBossEngageY(
   asher: Pick<Asher, 'isBoss'> &
     Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
 ): number {
-  if (hasTidebringerRuleOverride(asher)) {
-    const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
-    return Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
-  }
-  return BOSS_ENGAGE_Y;
+  const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
+  const hudBottomY = hasTidebringerRuleOverride(asher) ? 130 : 108;
+  return Math.max(BOSS_ENGAGE_Y, hudBottomY + safeRadius);
 }
 
 export function isBossEntering(

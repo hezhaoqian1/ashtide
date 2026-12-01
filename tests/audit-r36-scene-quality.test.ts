@@ -769,10 +769,11 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     fxGfx.clear();
     s.renderWorld(1);
     expect(fxGfx.strokePathCalls).toBe(0);
-    // Unthrottled Flash-ON peak hues rendered
+    // Unthrottled Flash-ON peak hues rendered (synced with bcc469e [R42-X2] Bulwark contrast lift)
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(true); // bankshot bright core
-    expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(true); // overkill/ember bright outer (2f82162)
+    expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(true); // overkill & ember bright outer/ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(true); // overkill bright inner
+    expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(true); // fuel_air bright outer ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(true); // fuel_air bright inner glow
 
     // 2. Advance 200ms (5 Hz cadence < 340ms): cooldowns still 140ms > 0
@@ -808,9 +809,11 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     // Throttled entries stay visibly rendered in steady Flash-OFF colors with ZERO Flash-ON peak strobe hues!
     expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(true); // bankshot steady core
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(false);
-    expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring (2f82162)
+    expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(false);
+    expect(fxGfx.triangles.some((t) => t.color === 0xf69248)).toBe(true); // fuel_air steady outer ring
+    expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(true); // fuel_air steady inner glow
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(false);
 
@@ -1457,7 +1460,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     s.drawAsher(worldGfx, rightSwarm, rightSwarm.x, rightSwarm.y, 12, 'swarm_lod');
 
     // Every Bulwark chevron triangle stays strictly inside [ROAD_LEFT, ROAD_RIGHT] x [130, DEFENSE_LINE_Y]
-    const bulwarkTris = worldGfx.triangles.filter((t) => t.color === 0x7dd3fc || t.color === 0x67e8f9 || t.color === 0x38bdf8 || t.color === 0x5ea3cc);
+    // (accepts both Boss sky-blue escort_bulwark and #9 ash-warder emerald-teal 0x38a89d/0x2dd4bf)
+    const bulwarkTris = worldGfx.triangles.filter(
+      (t) =>
+        t.color === 0x7dd3fc ||
+        t.color === 0x67e8f9 ||
+        t.color === 0x38bdf8 ||
+        t.color === 0x5ea3cc ||
+        t.color === 0x38a89d ||
+        t.color === 0x2dd4bf,
+    );
     expect(bulwarkTris.length, 'swarm_lod bulwark chevron rendered').toBeGreaterThan(0);
     for (const tri of bulwarkTris) {
       for (const vx of [tri.x0, tri.x1, tri.x2]) {

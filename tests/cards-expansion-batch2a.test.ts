@@ -910,7 +910,11 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     salvageWithBypass.tide = 5;
     salvageWithBypass.hp = 100;
     expect(applyUpgradeCard(salvageWithBypass, 'tide-armor-salvage-bounty')).toBe(true);
-    expect(applyUpgradeCard(salvageWithBypass, 'ballistics-casing-bypass')).toBe(true);
+    // Bidirectional conflict prevents co-drafting #31 + #17; also verify defense-in-depth runtime guard directly
+    expect(applyUpgradeCard(salvageWithBypass, 'ballistics-casing-bypass')).toBe(false);
+    const salvageEm = getOrCreateExpansionMods(salvageWithBypass);
+    salvageEm.hasCasingBypass = true;
+    salvageEm.casingSuppressShieldBreak = true;
     const targetBreak = makeTestAsher({
       id: 318,
       x: TURRET_X,
@@ -1197,7 +1201,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     });
     keepCombatOpen(bossSim);
     applyUpgradeCard(bossSim, 'ballistics-pain-shackle');
-    applyUpgradeCard(bossSim, 'ballistics-arc-conductor'); // #42 (0.84x direct tax)
+    applyUpgradeCard(bossSim, 'ballistics-arc-conductor'); // #42 (0.88x direct tax)
     applyUpgradeCard(bossSim, 'ballistics-ember-detonator'); // #36 (0.80x direct tax)
     const minion = makeTestAsher({ id: 441, x: TURRET_X - 50, y: 480, hp: 5000, maxHp: 5000 });
     const bossTarget = makeTestAsher({
@@ -1214,9 +1218,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     bossSim.painShackles = [
       { id: 9001, aId: minion.id, bId: bossTarget.id, remainingTicks: 300, maxTicks: 300 },
     ];
-    // Hit minion with guaranteed crit -> pre-crit raw direct = 100 * 0.84 * 0.80 * 0.94 -> Boss receives strictly 25%!
+    // Hit minion with guaranteed crit -> pre-crit raw direct = 100 * 0.88 * 0.80 * 0.94 -> Boss receives strictly 25%!
     stepAndCollect(bossSim, 25, (t) => ({ aimX: minion.x, aimY: minion.y, holdFire: t === 0 }));
-    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.84 * 0.8 * 0.94 * 0.25, 2);
+    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.88 * 0.8 * 0.94 * 0.25, 2);
     // Boss MUST NOT receive #42 arc anchor or #36 ember charges from shackle transfer!
     expect(bossTarget.arcAnchorTicksLeft ?? 0).toBe(0);
     expect(bossTarget.emberChargeCount ?? 0).toBe(0);

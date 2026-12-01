@@ -157,6 +157,7 @@ class AuditMockGraphics {
   public strokePathCount = 0;
   public strokeRectCount = 0;
   public pathYs: number[] = [];
+  public pathXs: number[] = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -195,6 +196,7 @@ class AuditMockGraphics {
     this.strokePathCount = 0;
     this.strokeRectCount = 0;
     this.pathYs = [];
+    this.pathXs = [];
     return this;
   }
 
@@ -225,13 +227,19 @@ class AuditMockGraphics {
   public beginPath(): this {
     return this;
   }
-  public moveTo(_x?: number, y?: number): this {
+  public moveTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
     return this;
   }
-  public lineTo(_x?: number, y?: number): this {
+  public lineTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
@@ -5801,12 +5809,21 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
 
-      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge
+      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge (drawn on worldGfx in Pass 2 so Pass 3 Boss stays strictly on top)
+      s.aimX = 270;
+      s.aimY = 760;
       s.sim.ashers = [topEscort];
+      s.worldGfx.clear();
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(internals.asherMarkerClipScratch.minY, 'marker clip minY clears Law Badge (131)').toBe(131);
-      const markerTris = s.fxGfx.ops.filter((o) => o.op === 'tri');
+      const leakedEscortFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
+      expect(leakedEscortFxTris.length, '[R20-3] non-Boss grunt markers must not leak onto depth-20 fxGfx').toBe(0);
+      const markerTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.y ?? 0) >= 130 && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
       expect(markerTris.length).toBeGreaterThan(0);
       for (const tri of markerTris) {
         for (const vy of [tri.y, tri.y1, tri.y2].filter((v): v is number => v !== undefined)) {
@@ -6413,11 +6430,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       renderWorld(1);
       expect(s.worldGfx.strokePathCount, 'Ironspine bulwark render emits 0 strokePath').toBe(0);
-      // Verify grunt draws cyan bulwark protection rim (BULWARK_MEMBER_RIM_STEADY_COLOR = 0x68c4e4 / 0x7dd3fc after dev-juice R36-D)
+      // Verify grunt draws cyan bulwark protection rim (BULWARK_MEMBER_RIM_STEADY_COLOR = 0x72d0ee / 0x7dd3fc after dev-juice R41-A)
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const cyanProtectedTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) => o.op === 'tri' && (o.color === 0x72d0ee || o.color === 0x68c4e4 || o.color === 0x7dd3fc),
       );
       expect(
         cyanProtectedTris.length,
@@ -6431,7 +6448,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const enteringCyanTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) => o.op === 'tri' && (o.color === 0x72d0ee || o.color === 0x68c4e4 || o.color === 0x7dd3fc),
       );
       expect(enteringCyanTris.length, 'entering Boss must NOT grant escort_bulwark cue').toBe(0);
 
@@ -9615,12 +9632,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
         const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
         const coreRimOp = s.fxGfx.ops.find(
-          (o) => o.op === 'tri' && o.color === coreRimColor && (o.alpha ?? 0) >= 0.65,
+          (o) =>
+            o.op === 'tri' &&
+            o.color === coreRimColor &&
+            (o.alpha ?? 0) >= (fi > 0 ? 0.65 : 0.61) &&
+            (fi > 0 || (o.alpha ?? 0) <= 0.63),
         );
-        expect(coreRimOp, `fi=${fi} core silhouette rim drawn with elevated alpha >= 0.65`).toBeDefined();
+        expect(coreRimOp, `fi=${fi} core silhouette rim drawn cleanly`).toBeDefined();
+        const coreRimBg = fi === 0 ? blendOverBg(0x0d1015, 0.8, laneDashHex) : laneDashHex;
         expect(
-          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, laneDashHex),
-          `fi=${fi} core rim CR >= 3.40:1 vs #333845`,
+          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, coreRimBg),
+          `fi=${fi} core rim CR >= 3.40:1 vs ${fi === 0 ? 'backed ' : ''}#333845`,
         ).toBeGreaterThanOrEqual(3.4);
         const coreRimLum = relativeLuminance(blendOverBg(coreRimOp!.color, coreRimOp!.alpha, BOSS_ASPHALT_HEX));
         expect(coreRimLum).toBeGreaterThanOrEqual(prevCoreRimLum - 1e-6);
@@ -9770,11 +9792,13 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
       expect(s.worldGfx.strokePathCount).toBe(0);
       const safeDangerTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0xfc8181 || o.color === 0xfda4af),
+        (o) => o.op === 'tri' && (o.color === 0xff9494 || o.color === 0xffb4be || o.color === 0xfc8181 || o.color === 0xfda4af),
       );
       expect(safeDangerTris.length, 'safe heat_flare renders zero overheat-danger coral geometry').toBe(0);
 
-      // Imminent overheat: 88 + 16 = 104 >= 100 -> renders ring (40 tris) + 2 downward chevrons (8 tris) = 48 tris, strictly monotonic across 6 Flash levels
+      // Imminent overheat: 88 + 16 = 104 >= 100 -> renders dark 0x0d1015@0.88 backing + coral-rose ring + 2 downward chevrons
+      // strictly outside Breachfang P2 molten pincer fangs (71.89px) & shrinking amber ring (r+31.25=80.25px),
+      // WCAG >= 3.0:1 raw AND >= 6.5:1 over dark backing against #685434 highway centerline across all 6 Flash levels
       s.sim.turret.heat = 88;
       let prevLum = -1;
       for (const fi of [0, 0.25, 0.5, 0.75, 0.9, 1.0]) {
@@ -9783,21 +9807,32 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
         expect(s.worldGfx.strokePathCount).toBe(0);
-        // Coral-rose lerps strictly from 0xfc8181 (fi=0) to 0xfda4af (fi=1)
+        // [R19-1] Dark 0x0d1015 @ 0.88 backing ring + 2 chevron backings (>= 44 tris)
+        const darkBackingTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs((o.alpha ?? 0) - 0.88) < 1e-4,
+        );
+        expect(darkBackingTris.length, `fi=${fi}: [R19-1] dark 0x0d1015@0.88 backing >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // Coral-rose lerps strictly from 0xff9494 (fi=0) to 0xffb4be (fi=1)
         const coralTris = s.worldGfx.ops.filter((o) => {
           if (o.op !== 'tri' || o.color === undefined) return false;
           const rCh = (o.color >> 16) & 255;
           const gCh = (o.color >> 8) & 255;
           const bCh = o.color & 255;
-          return rCh >= 252 && gCh >= 129 && gCh <= 164 && bCh >= 129 && bCh <= 175;
+          return rCh === 255 && gCh >= 148 && gCh <= 180 && bCh >= 148 && bCh <= 190;
         });
         expect(coralTris.length, `fi=${fi}: danger ring + 2 chevrons >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // [R19-2] Every danger ring / chevron vertex clears Breachfang P2 fangs (71.89px) & shrinking amber ring (r+31.25=80.25px)
+        const minPolarDist = Math.min(
+          ...coralTris.map((o) => Math.hypot((o.x ?? bfP2.x) - bfP2.x, (o.y ?? bfP2.y) - bfP2.y)),
+        );
+        expect(minPolarDist, `fi=${fi}: [R19-2] danger ring clears Breachfang P2 fangs (71.89px) & amber ring (80.25px)`).toBeGreaterThanOrEqual(81.5);
         const sample = coralTris[0]!;
-        const crRoad = blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x333845);
-        const crLane = blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x3d4252);
-        expect(crRoad, `fi=${fi}: CR vs #333845 >= 3.5:1`).toBeGreaterThanOrEqual(3.5);
-        expect(crLane, `fi=${fi}: CR vs #3d4252 >= 3.4:1`).toBeGreaterThanOrEqual(3.4);
-        const curLum = relativeLuminance(blendOverBg(sample.color!, sample.alpha ?? 1, 0x333845));
+        const backedStripe = blendOverBg(0x0d1015, 0.88, 0x685434);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, backedStripe), `fi=${fi}: [R19-1] backed CR vs #685434 >= 6.5:1`).toBeGreaterThanOrEqual(6.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x685434), `fi=${fi}: [R19-1] raw CR vs #685434 >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x333845), `fi=${fi}: CR vs #333845 >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x3d4252), `fi=${fi}: CR vs #3d4252 >= 4.0:1`).toBeGreaterThanOrEqual(4.0);
+        const curLum = relativeLuminance(blendOverBg(sample.color!, sample.alpha ?? 1, backedStripe));
         if (prevLum >= 0) {
           expect(curLum, `fi=${fi}: strictly monotonic luminance`).toBeGreaterThan(prevLum);
         }
@@ -9824,7 +9859,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
-      const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xfc8181);
+      const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
       expect(govDangerTris.length, 'T20 P1 +8 flare crossing #22 90% governor cap triggers Flash-OFF danger ring').toBeGreaterThanOrEqual(44);
     });
 
@@ -9993,6 +10028,223 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.impactRings.filter((r) => r.active).length, 'Breachfang pushback interrupt preserves exact 2 base rings').toBe(2);
       expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length, 'Breachfang pushback preserves exact 10 sparks').toBe(10);
       expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length, 'Breachfang pushback preserves exact 6 drag shards').toBe(6);
+    });
+  });
+
+  describe('Commit #43: [R44-J5 Boss 侧] lunge_surge speed streaks 8-tier WCAG >= 3.2:1 over 2x Bulwark & centerline', () => {
+    it('1. lifts outer & inner lunge_surge speed streaks to CR >= 3.2:1 over #333845, 2x Bulwark cyan/gold, and #685434 across all 8 Flash levels with strict monotonicity (0 strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeBreachfangAsher({
+        id: 4301,
+        formIndex: 3,
+        x: 270,
+        y: 360,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 30,
+      });
+      const road = 0x333845;
+      const bulwCyan2 = blendOverBg(0x38bdf8, 0.12, blendOverBg(0x38bdf8, 0.12, road));
+      const bulwGold2 = blendOverBg(0xfbbf24, 0.12, blendOverBg(0xfbbf24, 0.12, road));
+      const stripe = 0x685434;
+      const worstBgs = [road, bulwCyan2, bulwGold2, stripe];
+
+      let prevOuterLum = -1;
+      let prevInnerLum = -1;
+      for (const fi of [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const streakRects = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'rect' &&
+            (o.y ?? 999) < boss.y - boss.radius &&
+            (Math.abs((o.w ?? 0) - 3.2) < 0.05 || Math.abs((o.w ?? 0) - 1.8) < 0.05),
+        );
+        const outerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 3.2) < 0.05);
+        const innerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 1.8) < 0.05);
+        expect(outerRect, `fi=${fi}: outer 3.2px surge streak exists`).toBeDefined();
+        expect(innerRect, `fi=${fi}: inner 1.8px surge streak exists`).toBeDefined();
+        for (const bg of worstBgs) {
+          expect(
+            blendedContrastRatio(outerRect!.color!, outerRect!.alpha ?? 1, bg),
+            `fi=${fi} outer CR vs 0x${bg.toString(16)} >= 3.2:1`,
+          ).toBeGreaterThanOrEqual(3.2);
+          expect(
+            blendedContrastRatio(innerRect!.color!, innerRect!.alpha ?? 1, bg),
+            `fi=${fi} inner CR vs 0x${bg.toString(16)} >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+        const outerLum = relativeLuminance(blendOverBg(outerRect!.color!, outerRect!.alpha ?? 1, road));
+        const innerLum = relativeLuminance(blendOverBg(innerRect!.color!, innerRect!.alpha ?? 1, road));
+        if (prevOuterLum >= 0) {
+          expect(outerLum, `fi=${fi}: outer luminance monotonic`).toBeGreaterThanOrEqual(prevOuterLum - 1e-6);
+          expect(innerLum, `fi=${fi}: inner luminance monotonic`).toBeGreaterThanOrEqual(prevInnerLum - 1e-6);
+        }
+        prevOuterLum = outerLum;
+        prevInnerLum = innerLum;
+      }
+    });
+  });
+
+  describe('Commit #44 (R20 Audit Closure): Pass 2/3 z-order separation & Canvas2D highway clipping', () => {
+    it('1. [R20-3] renders non-Boss expansion markers on depth-10 worldGfx BEFORE Pass 3 Boss (0 grunt marker leak onto depth-20 fxGfx), while Boss markers render on fxGfx', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const taggedGrunt = makeIronspineAsher({
+        id: 4401,
+        isBoss: false,
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 360,
+        radius: 17,
+        emberChargeCount: 3,
+        ruptureMarkTicksLeft: 30,
+        arcAnchorTicksLeft: 30,
+      });
+      const overlappingBoss = makeBreachfangAsher({
+        id: 4402,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        entranceComplete: true,
+        emberChargeCount: 0,
+        ruptureMarkTicksLeft: 0,
+        arcAnchorTicksLeft: 0,
+      });
+      s.aimX = 270;
+      s.aimY = 760;
+      s.sim.ashers = [taggedGrunt, overlappingBoss];
+      (s as unknown as { renderInterp: { snap: (sim: unknown) => void } }).renderInterp.snap(s.sim);
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+
+      const gruntFxTrisNearBoss = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 60,
+      );
+      expect(
+        gruntFxTrisNearBoss.length,
+        '[R20-3] overlapping tagged grunt emits ZERO depth-20 fxGfx triangles above Boss',
+      ).toBe(0);
+
+      // Control: when Boss itself carries expansion markers, Boss's own markers still render on depth-20 fxGfx
+      overlappingBoss.emberChargeCount = 2;
+      overlappingBoss.ruptureMarkTicksLeft = 30;
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const bossOwnFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 75,
+      );
+      expect(
+        bossOwnFxTris.length,
+        'Boss own expansion markers still render cleanly on depth-20 fxGfx',
+      ).toBeGreaterThan(0);
+    });
+
+    it('2. [R20-4] clips Canvas2D fallback lunge_surge streaks, dorsal spikes, and lunge chevrons strictly inside WORLD_HIGHWAY_CLIP_BOUNDS', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 2A. lunge_surge speed streaks near top highway edge (y = 155 -> cy - r*2.95 would be ~10 without clipping!)
+      const surgeTop = makeBreachfangAsher({
+        id: 4403,
+        formIndex: 3,
+        x: 270,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 25,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, surgeTop, 270, 155, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge streak X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge streak X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // 2B. lunge_surge chevrons hugging left highway wall (cx = ROAD_LEFT + 12 -> cx - r*0.58 would exit left guardrail!)
+      const wallLunge = makeIronspineAsher({
+        id: 4404,
+        formIndex: 3,
+        x: ROAD_LEFT + 12,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 45,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, wallLunge, ROAD_LEFT + 12, 155, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #45: R21 Canvas2D Breachfang fangs & Ashencrown spires highway clipping', () => {
+    it('1. [R21-1] clips Breachfang Canvas2D molten pincer fang blades strictly <= DEFENSE_LINE_Y at melee contact (y = 820)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const meleeBreachfang = makeBreachfangAsher({
+        id: 4501,
+        formIndex: 3,
+        x: 270,
+        y: DEFENSE_LINE_Y,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, meleeBreachfang, 270, DEFENSE_LINE_Y, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-1] Canvas2D Breachfang fang X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-1] Canvas2D Breachfang fang X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+    });
+
+    it('2. [R21-2] clips Ashencrown Canvas2D drawAshencrownSpire crown petals strictly >= TOP_ENGAGE_Y during walk-in (y = 128)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const walkInAshen = makeAshencrownAsher({
+        id: 4502,
+        formIndex: 3,
+        x: 270,
+        y: 128,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: false,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, walkInAshen, 270, 128, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
     });
   });
 });
