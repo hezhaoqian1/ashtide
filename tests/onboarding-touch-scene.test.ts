@@ -3685,7 +3685,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
-      ash: 10,
+      ash: 0,
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     scene.create();
@@ -3696,7 +3696,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Run 1 defeat (+17 Ash -> 27 Ash total, affordableCount === 0)
+    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 24 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
@@ -4466,11 +4466,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially at 25 Ash), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 24 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
-      ash: 25,
+      ash: 5,
       unlockedTurretIds: ['ashrain'],
       selectedTurretId: 'ashrain',
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
@@ -4539,10 +4539,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5; // 270
     const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5; // 636
 
-    // --- Part A: hasAffordableUnlock === false (Run 1: 27 Ash -> slate SETTLEMENT_CTA_BTN) ---
+    // --- Part A: hasAffordableUnlock === false (Early Run 1: 0 + 17 = 17 Ash < 24 cheapest -> slate SETTLEMENT_CTA_BTN) ---
     const sceneSlate = new AshtideScene();
     sceneSlate.getMetaStore().resetForTesting({
-      ash: 10,
+      ash: 0,
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     sceneSlate.create();

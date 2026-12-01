@@ -3232,18 +3232,18 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   });
 
   it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Run 1 defeat (+27 Ash -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 24 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
-    scene.getMetaStore().resetForTesting({ ash: 10 });
+    scene.getMetaStore().resetForTesting({ ash: 0 });
     scene.create();
     const s = scene as unknown as SceneTestAccess;
 
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 27 (< 40 cheapest)
+      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 17 (< 24 cheapest)
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
     ]);
-    expect(scene.getMetaStore().getState().ash).toBe(27);
+    expect(scene.getMetaStore().getState().ash).toBe(17);
     expect(s.endCooldownMs).toBe(300);
 
     // Geometry & visual check on Run 1 defeat (hasAffordableUnlock === false)
@@ -3652,8 +3652,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode -> touch 轻点「出击」开战
-    scene.getMetaStore().resetForTesting({ ash: 50 });
+    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (35 - 24 = 11 < 24 cheapest) -> touch 轻点「出击」开战
+    scene.getMetaStore().resetForTesting({ ash: 35 });
     s.input.emit('pointerdown', {
       x: 120,
       y: 640,

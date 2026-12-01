@@ -1,5 +1,5 @@
 import type { TurretDef, TurretId, UpgradeCardDef } from '../data/types.ts';
-import type { CreateSimOptions, TurretSpec } from '../sim/types.ts';
+import type { AnyUpgradeCardDef, CreateSimOptions, TurretSpec } from '../sim/types.ts';
 
 export const META_SAVE_SCHEMA_VERSION = 2 as const;
 export const MAX_SAFE_META_INT = 1_000_000_000;
@@ -218,7 +218,7 @@ export interface ResolvedMetaSimOptions extends CreateSimOptions {
   readonly maxHp: number;
   readonly clearHealAmount: number;
   readonly baseArmorShred: number;
-  readonly upgradeCards: readonly UpgradeCardDef[];
+  readonly upgradeCards: readonly AnyUpgradeCardDef[];
   readonly damageBonusRatio: number;
   readonly coolRateBonusRatio: number;
   readonly maxHpBonus: number;
