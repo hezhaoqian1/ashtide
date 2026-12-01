@@ -8608,6 +8608,17 @@ function stepAshersAndBreaches(
             }
           } else {
             if (
+              !asher.isBoss &&
+              asher.tidebringerId === undefined &&
+              (asher.turretHeatOnHit ?? 0) > 0 &&
+              (asher.rangedAttackIntervalTicks ?? 0) > 0
+            ) {
+              asher.rangedCooldownTicks = clampRangedReentryCooldown(
+                asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
+                asher.rangedAttackIntervalTicks!,
+              );
+            }
+            if (
               asher.tidebringerId === undefined &&
               asher.speed > 0 &&
               (asher.vy === 0 || (asher.isBoss && asher.vy > asher.speed))
@@ -8618,17 +8629,6 @@ function stepAshersAndBreaches(
             asher.y = Math.min(stopY, asher.y + asher.vy * effectiveMoveMult * FIXED_DT);
             if (asher.y >= stopY) {
               asher.vy = 0;
-              if (
-                !asher.isBoss &&
-                asher.tidebringerId === undefined &&
-                (asher.turretHeatOnHit ?? 0) > 0 &&
-                (asher.rangedAttackIntervalTicks ?? 0) > 0
-              ) {
-                asher.rangedCooldownTicks = clampRangedReentryCooldown(
-                  asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
-                  asher.rangedAttackIntervalTicks!,
-                );
-              }
             }
           }
         } else {
