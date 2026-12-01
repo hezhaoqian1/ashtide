@@ -47,6 +47,7 @@ import {
   type TideConfig,
   type TideProvider,
 } from '../../src/sim/index.ts';
+import { getBossEngageY } from '../../src/sim/tide.ts';
 
 function createQuietTideProvider(): TideProvider {
   return (tide: number): TideConfig => ({
@@ -1389,22 +1390,26 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     }
     expect(boss.tidebringerId).toBe('tidebringer-ironspine');
     expect(isBossEntering(boss)).toBe(true);
+    const ironspineEngageY = getBossEngageY(boss);
+    expect(ironspineEngageY).toBe(Math.max(BOSS_ENGAGE_Y, 108 + boss.radius));
+    expect(ironspineEngageY).toBe(152);
 
-    // Wait until Ironspine's body is past TOP_ENGAGE_Y (so non-immune units WOULD take hits) yet still < BOSS_ENGAGE_Y,
+    // Wait until Ironspine's body is past TOP_ENGAGE_Y (so non-immune units WOULD take hits) yet still < ironspineEngageY,
     // then fire directly up center lane through Ironspine and assert complete entrance immunity.
     for (let t = 0; t < 300 && boss.y < 90; t += 1) {
       stepSim(sim, { aimX: 270, aimY: 100, holdFire: false, throttleTier: 0 });
     }
     expect(boss.y).toBeGreaterThanOrEqual(90);
     expect(boss.y).toBeGreaterThan(TOP_ENGAGE_Y);
-    expect(boss.y).toBeLessThan(BOSS_ENGAGE_Y);
+    expect(boss.y).toBeLessThan(ironspineEngageY);
     // Remove non-boss fodder so center-lane shots pass directly through Ironspine's bounding circle.
     sim.ashers = sim.ashers.filter((a) => a.id === boss.id);
 
     let projectilesCrossedBoss = 0;
     let bossHitEventsWhileEntering = 0;
+    let verifiedOverlapBandImmunity = false;
 
-    for (let t = 0; t < 200 && boss.y < BOSS_ENGAGE_Y && isBossEntering(boss); t += 1) {
+    for (let t = 0; t < 200 && boss.y < ironspineEngageY && isBossEntering(boss); t += 1) {
       const evs = stepSim(sim, { aimX: boss.x, aimY: 100, holdFire: true, throttleTier: 2 });
       for (const ev of evs) {
         if (ev.type === 'hit' && ev.targetId === boss.id) {
@@ -1418,12 +1423,17 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
           projectilesCrossedBoss += 1;
         }
       }
-      if (boss.y < BOSS_ENGAGE_Y) {
+      if (boss.y < ironspineEngageY) {
         expect(boss.hp).toBe(boss.maxHp);
         expect(boss.shield).toBe(boss.maxShield);
+        if (boss.y >= BOSS_ENGAGE_Y) {
+          expect(isBossEntering(boss)).toBe(true);
+          verifiedOverlapBandImmunity = true;
+        }
       }
     }
 
+    expect(verifiedOverlapBandImmunity).toBe(true);
     expect(boss.y + boss.radius).toBeGreaterThan(TOP_ENGAGE_Y);
     expect(projectilesCrossedBoss).toBeGreaterThanOrEqual(1);
     expect(bossHitEventsWhileEntering).toBe(0);
@@ -1431,7 +1441,7 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     expect(boss.shield).toBe(boss.maxShield);
     expect(boss.entranceComplete).toBe(true);
     expect(isBossEntering(boss)).toBe(false);
-    expect(boss.y).toBeGreaterThanOrEqual(BOSS_ENGAGE_Y);
+    expect(boss.y).toBeGreaterThanOrEqual(ironspineEngageY);
 
     // Once entrance completes, direct shots immediately deal real damage (immunity turns off cleanly).
     sim.ashers = [boss];
@@ -1463,12 +1473,12 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     const initEvents: SimEvent[] = [];
     beginTide(sim, 5, initEvents);
 
-    // Advance until Ironspine spawns and completes its entrance (y >= BOSS_ENGAGE_Y).
+    // Advance until Ironspine spawns and completes its entrance (y >= getBossEngageY(boss)).
     let boss: Asher | undefined;
     for (let t = 0; t < 500; t += 1) {
       stepSim(sim, { aimX: 270, aimY: 148, holdFire: false, throttleTier: 0 });
       boss = sim.ashers.find((a) => a.isBoss);
-      if (boss && boss.entranceComplete === true && boss.y >= BOSS_ENGAGE_Y) {
+      if (boss && boss.entranceComplete === true && boss.y >= getBossEngageY(boss)) {
         break;
       }
     }
@@ -1477,6 +1487,7 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
       return;
     }
     expect(boss.entranceComplete).toBe(true);
+    expect(boss.y).toBeGreaterThanOrEqual(getBossEngageY(boss));
     expect(boss.formIndex).toBe(1);
 
     // Keep only Ironspine on the road so our shots hit it directly with zero interception.
