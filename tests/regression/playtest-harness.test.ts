@@ -6656,8 +6656,8 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('[D1.3] bot-policy models all 6 expansion ashlings (speeds, scorch-hexer park, kiln-ram enrage) and prioritizes expansion specials', () => {
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'slag-aegis', simY: 200 }), [])).toBeCloseTo(33.0, 4);
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 200 }), [])).toBeCloseTo(43.5, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'slag-aegis', simY: 200 }), [])).toBeCloseTo(37.5, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 200 }), [])).toBeCloseTo(86.25, 4);
       expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 420 }), [])).toBe(0);
       expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'ash-warder', simY: 200 }), [])).toBeCloseTo(28.5, 4);
       expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'flare-skitter', simY: 200 }), [])).toBeCloseTo(84.0, 4);

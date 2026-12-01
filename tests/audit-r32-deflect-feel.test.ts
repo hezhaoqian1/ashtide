@@ -3051,12 +3051,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(blockSparks.length).toBe(6);
       }
 
-      // Case 2: Offset hover blade (dist = 42px > 4px -> bestBladeProj fallback path) hits shielded slag-aegis
+      // Case 2: Offset hover blade (dist = 42px > 4px -> bestBladeProj fallback path) hits front-most shielded slag-aegis before rear second enemy
       {
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
-        const aegis = makeSlagAegis(1103, 270, 378, 80, 140);
-        const second = makeSlagAegis(1104, 270, 455, 0, 100);
+        const aegis = makeSlagAegis(1103, 270, 462, 80, 140);
+        const second = makeSlagAegis(1104, 270, 385, 0, 100);
         s.sim.ashers = [aegis, second];
         const blade = makeHoverBlade(1202, 270, 420, 10, 3);
         s.sim.projectiles = [blade];
@@ -3086,8 +3086,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       {
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
-        const aegis = makeSlagAegis(1105, 270, 378, 80, 140);
-        const second = makeSlagAegis(1106, 270, 455, 0, 100);
+        const aegis = makeSlagAegis(1105, 270, 462, 80, 140);
+        const second = makeSlagAegis(1106, 270, 385, 0, 100);
         s.sim.ashers = [aegis, second];
         const blade = makeHoverBlade(1203, 270, 420, 1, 3);
         s.sim.projectiles = [blade];
@@ -3120,7 +3120,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.accessibility = makeA11y(true, 1.0);
         const first = makeSlagAegis(1107, 240, 420, 0, 100);
         const aegis = makeSlagAegis(1108, 300, 420, 80, 140);
-        const third = makeSlagAegis(1109, 270, 455, 0, 100);
+        const third = makeSlagAegis(1109, 270, 385, 0, 100);
         s.sim.ashers = [first, aegis, third];
         const blade = makeHoverBlade(1204, 270, 420, 1, 3);
         s.sim.projectiles = [blade];
@@ -3354,9 +3354,10 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         secondX: number;
         secondY: number;
       }> = [
-        // Offset 25px below slag-aegis (sliceAngle = -PI/2, opposite return's downward arc)
-        { label: '[return, hover] offset 25px below', order: 'return_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
-        { label: '[hover, return] offset 25px below', order: 'hover_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
+        // Offset 25px below slag-aegis (sliceAngle = -PI/2, opposite return's downward arc);
+        // second sits behind aegis (y=470 < 472, inside hoverReach=49, clear of return arc)
+        { label: '[return, hover] offset 25px below', order: 'return_first', hoverX: 255, hoverY: 497, secondX: 294, secondY: 470 },
+        { label: '[hover, return] offset 25px below', order: 'hover_first', hoverX: 255, hoverY: 497, secondX: 294, secondY: 470 },
         // Offset 25px above along return blade's exact velocity vector (-2.431, +25) -> collinear same angle!
         { label: '[return, hover] offset 25px above (collinear same angle)', order: 'return_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
         { label: '[hover, return] offset 25px above (collinear same angle)', order: 'hover_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
@@ -3826,7 +3827,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
         const aegis = { ...makeSlagAegis(1112, 270, 420, 120, 200), kbResist: 1 };
-        const behind = { ...makeSlagAegis(1113, 270, 468, 0, 100), kbResist: 1 };
+        const behind = { ...makeSlagAegis(1113, 308, 419.5, 0, 100), kbResist: 1 };
         s.sim.ashers = [aegis, behind];
         const sentryShot: Projectile = {
           ...makeLinearProjectile(1432, 270, 420.5, -1400, 0, 'ashrain', 'rapid_stream'),

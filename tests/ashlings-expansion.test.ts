@@ -12829,7 +12829,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         let overheatCount = 0;
         let skitterKills = 0;
         let skitterBreaches = 0;
-        for (let t = 0; t < 1100 && st.phase === 'combat'; t += 1) {
+        // Run 1350 ticks so late-spawning flare-skitters weaving cleanly behind slower front
+        // ranks under Commit B v11 separation (non-crushing, zero stalls) reach DEFENSE_LINE_Y.
+        for (let t = 0; t < 1350 && st.phase === 'combat'; t += 1) {
           const live = st.ashers.filter((a) => a.hp > 0 && a.y > 40);
           const skitters = live
             .filter((a) => a.kind === 'flare-skitter')
