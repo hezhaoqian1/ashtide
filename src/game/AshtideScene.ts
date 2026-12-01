@@ -60,6 +60,7 @@ import {
   shouldDeferOnboardingBanner,
 } from './onboardingTouchRenderer.ts';
 import {
+  TOUCH_AUDIO_PILL_LEFT_X,
   TOUCH_COOL_PAD_RECT,
   TouchInputTracker,
   createTouchAimFingerScratch,
@@ -322,9 +323,9 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
-const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
-const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
-const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
+const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
+const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
+const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
 const BOTTOM_BAR_A11Y_PILLS: readonly TouchRect[] = Object.freeze([
   AUDIO_PILL,
   SHAKE_PILL,
@@ -2347,6 +2348,10 @@ export class AshtideScene extends Phaser.Scene {
   private touchArmoryPillDownX = 0;
   private touchArmoryPillDownY = 0;
   private touchArmoryPillDownPointerId: number | null = null;
+  private touchA11yPillDownX = 0;
+  private touchA11yPillDownY = 0;
+  private touchA11yPillDownPointerId: number | null = null;
+  private touchA11yPillDownIndex: 0 | 1 | 2 | null = null;
   private touchSettlementDownX = 0;
   private touchSettlementDownY = 0;
   private touchSettlementDownPointerId: number | null = null;
@@ -4656,6 +4661,11 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryPillDownPointerId = null;
   }
 
+  private clearPendingTouchA11yPillTap(): void {
+    this.touchA11yPillDownPointerId = null;
+    this.touchA11yPillDownIndex = null;
+  }
+
   private clearPendingTouchSettlementTap(): void {
     this.touchSettlementDownPointerId = null;
     this.touchSettlementDownTargetId = null;
@@ -4673,6 +4683,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.clearPendingTouchArmoryPillTap();
+    this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchSettlementTap();
   }
 
@@ -4923,36 +4934,31 @@ export class AshtideScene extends Phaser.Scene {
     return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
   }
 
-  private tryHandleAccessibilityPillClick(px: number, py: number, isTouch = false): boolean {
+  private hitTestAccessibilityPillIndex(px: number, py: number, isTouch = false): 0 | 1 | 2 | -1 {
     if (isTouch) {
       const idx = hitTestTouchBottomBarPills(px, py, BOTTOM_BAR_A11Y_PILLS);
-      if (idx === 0) {
-        this.toggleAudioMute();
-        return true;
-      }
-      if (idx === 1) {
-        this.cycleShakeAccessibility();
-        return true;
-      }
-      if (idx === 2) {
-        this.cycleFlashAccessibility();
-        return true;
-      }
-      return false;
+      return idx === 0 || idx === 1 || idx === 2 ? idx : -1;
     }
     if (this.isPointInRect(px, py, AUDIO_PILL)) {
-      this.toggleAudioMute();
-      return true;
+      return 0;
     }
     if (this.isPointInRect(px, py, SHAKE_PILL)) {
-      this.cycleShakeAccessibility();
-      return true;
+      return 1;
     }
     if (this.isPointInRect(px, py, FLASH_PILL)) {
-      this.cycleFlashAccessibility();
-      return true;
+      return 2;
     }
-    return false;
+    return -1;
+  }
+
+  private activateAccessibilityPill(idx: 0 | 1 | 2): void {
+    if (idx === 0) {
+      this.toggleAudioMute();
+    } else if (idx === 1) {
+      this.cycleShakeAccessibility();
+    } else {
+      this.cycleFlashAccessibility();
+    }
   }
 
   private syncAccessibilityKeyColors(): void {
@@ -5431,6 +5437,34 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      if (
+        this.touchA11yPillDownPointerId !== null &&
+        this.touchA11yPillDownPointerId === pointerId
+      ) {
+        if (!wasTouch) {
+          return;
+        }
+        const moveEvent = this.touchMoveEventScratch;
+        moveEvent.pointerId = pointerId;
+        moveEvent.x = lx;
+        moveEvent.y = ly;
+        moveEvent.isDown = isDown;
+        moveEvent.wasTouch = wasTouch;
+        moveEvent.nowMs = nowMs;
+        this.touchTracker.onPointerMove(moveEvent, this.touchMoveScratch);
+        if (
+          !isDown ||
+          !isTouchTapWithinThreshold(this.touchA11yPillDownX, this.touchA11yPillDownY, lx, ly) ||
+          this.hitTestAccessibilityPillIndex(lx, ly, true) !== this.touchA11yPillDownIndex
+        ) {
+          this.clearPendingTouchA11yPillTap();
+        }
+        if (!this.touchTracker.isAimPointerActive() && !isDown) {
+          this.pillPointerCaptured = false;
+        }
+        return;
+      }
+
       if (this.armoryOpen) {
         if (this.turretShowcase.isOpen()) {
           if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT) && (!wasTouch || isDown)) {
@@ -5623,6 +5657,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchArmoryPillDownPointerId === pointerId) {
         this.clearPendingTouchArmoryPillTap();
       }
+      if (this.touchA11yPillDownPointerId === pointerId) {
+        this.clearPendingTouchA11yPillTap();
+      }
       const lx = this.toLogicalX(pointer.x);
       const ly = this.toLogicalY(pointer.y);
       if (
@@ -5682,14 +5719,30 @@ export class AshtideScene extends Phaser.Scene {
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
-      if (isLeftClick && this.tryHandleAccessibilityPillClick(lx, ly, useTouchHit)) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
-        if (!this.touchTracker.isAimPointerActive()) {
-          this.pillPointerCaptured = true;
-          this.pointerDownLeft = false;
-          this.leftClickBuffered = false;
+      if (isLeftClick) {
+        const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
+        if (a11yPillIdx !== -1) {
+          this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+          if (useTouchHit) {
+            if (
+              this.touchA11yPillDownPointerId === null ||
+              this.touchA11yPillDownPointerId === pointerId
+            ) {
+              this.touchA11yPillDownPointerId = pointerId;
+              this.touchA11yPillDownIndex = a11yPillIdx;
+              this.touchA11yPillDownX = lx;
+              this.touchA11yPillDownY = ly;
+            }
+          } else {
+            this.activateAccessibilityPill(a11yPillIdx);
+          }
+          if (!this.touchTracker.isAimPointerActive()) {
+            this.pillPointerCaptured = true;
+            this.pointerDownLeft = false;
+            this.leftClickBuffered = false;
+          }
+          return;
         }
-        return;
       }
 
       // Armory overlay captures pointer interaction exclusively while open
@@ -5788,7 +5841,13 @@ export class AshtideScene extends Phaser.Scene {
           this.sampleThrottleRedlineState().hasSimThrottle
         ) {
           const throttleHit = useTouchHit
-            ? hitTestTouchThrottleControl(lx, ly, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)
+            ? hitTestTouchThrottleControl(
+                lx,
+                ly,
+                DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+                true,
+                AUDIO_PILL.x,
+              )
             : hitTestThrottleControl(lx, ly, DEFAULT_THROTTLE_CONTROLS_LAYOUT);
           if (throttleHit !== null) {
             this.queueThrottleDelta(throttleHit === 'up' ? 1 : -1);
@@ -6000,6 +6059,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchUpgradeDownPointerId !== pointerId &&
         this.touchArmoryDownPointerId !== pointerId &&
         this.touchArmoryPillDownPointerId !== pointerId &&
+        this.touchA11yPillDownPointerId !== pointerId &&
         this.touchSettlementDownPointerId !== pointerId
       ) {
         return;
@@ -6140,6 +6200,26 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      if (
+        this.touchA11yPillDownPointerId !== null &&
+        this.touchA11yPillDownPointerId === pointerId
+      ) {
+        const downX = this.touchA11yPillDownX;
+        const downY = this.touchA11yPillDownY;
+        const downIdx = this.touchA11yPillDownIndex;
+        this.clearPendingTouchA11yPillTap();
+        if (
+          allowModalConfirm &&
+          !wasCanceled &&
+          !wasSuppressed &&
+          downIdx !== null &&
+          isTouchTapWithinThreshold(downX, downY, lx, ly) &&
+          this.hitTestAccessibilityPillIndex(lx, ly, true) === downIdx
+        ) {
+          this.activateAccessibilityPill(downIdx);
+        }
+      }
+
       if (wasCanceled) {
         if (nowMs - this.lastPhaserCancelMs > 100) {
           this.pendingWindowCancelDedupeCount = 0;
@@ -6220,6 +6300,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (this.touchArmoryPillDownPointerId === pointerId) {
         this.clearPendingTouchArmoryPillTap();
+      }
+      if (this.touchA11yPillDownPointerId === pointerId) {
+        this.clearPendingTouchA11yPillTap();
       }
       this.touchTracker.onPointerCancel(pointerId, nowMs);
       if (this.touchTracker.isAimPointerActive()) {
@@ -6325,6 +6408,9 @@ export class AshtideScene extends Phaser.Scene {
             if (this.touchArmoryPillDownPointerId === mappedId) {
               this.clearPendingTouchArmoryPillTap();
             }
+            if (this.touchA11yPillDownPointerId === mappedId) {
+              this.clearPendingTouchA11yPillTap();
+            }
             this.touchTracker.onPointerCancel(mappedId, nowMs);
           } else {
             unmatchedFiniteCount += 1;
@@ -6378,6 +6464,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
+          this.touchA11yPillDownPointerId !== null ||
           this.touchSettlementDownPointerId !== null
         ) {
           clearPointerButtons();
@@ -6403,6 +6490,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchUpgradeDownPointerId !== null ||
         this.touchArmoryDownPointerId !== null ||
         this.touchArmoryPillDownPointerId !== null ||
+        this.touchA11yPillDownPointerId !== null ||
         this.touchSettlementDownPointerId !== null
       ) {
         clearPointerButtons();
@@ -6420,6 +6508,7 @@ export class AshtideScene extends Phaser.Scene {
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
         const matchedArmoryPill = this.touchArmoryPillDownPointerId === rawId;
+        const matchedA11yPill = this.touchA11yPillDownPointerId === rawId;
         const matchedSettlement = this.touchSettlementDownPointerId === rawId;
         const prevAimId = this.touchTracker.getAimPointerId();
         const prevCoolId = this.touchTracker.getCoolPointerId();
@@ -6445,6 +6534,9 @@ export class AshtideScene extends Phaser.Scene {
         if (matchedArmoryPill) {
           this.clearPendingTouchArmoryPillTap();
         }
+        if (matchedA11yPill) {
+          this.clearPendingTouchA11yPillTap();
+        }
         if (matchedSettlement) {
           this.clearPendingTouchSettlementTap();
         }
@@ -6459,6 +6551,7 @@ export class AshtideScene extends Phaser.Scene {
           matchedUpgrade ||
           matchedArmory ||
           matchedArmoryPill ||
+          matchedA11yPill ||
           matchedSettlement ||
           matchedTracker ||
           trackerChanged ||
@@ -6499,6 +6592,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
+          this.touchA11yPillDownPointerId !== null ||
           this.touchSettlementDownPointerId !== null
         ) {
           clearPointerButtons();
@@ -11644,7 +11738,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.coolPadLabel = this.createManagedText(
       TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5,
-      TOUCH_COOL_PAD_RECT.y + 20,
+      TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5,
       '按住散热',
       {
         fontFamily,
@@ -22471,6 +22565,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.clearPendingTouchA11yPillTap();
     this.clearArmoryRestartConfirm();
     this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
@@ -22569,6 +22664,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.clearPendingTouchA11yPillTap();
     this.turretShowcase.close();
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
