@@ -6629,11 +6629,10 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
       ] as const) {
         const base = runExpansionHeatTrial(turretId, []);
-        const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
-        expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
-        // Under 546bbb8 (#22 redlineHeatMultiplier = 0.88), cinderlob's Tier-1 Redline shot costs
-        // 22.5 * 0.88 = 19.8 heat inside a 20-heat [70,90) window (pending tide-cards P0 exclusion).
+        // dev-cards@919d0f7 officially excluded cinderlob from #22 chassis-redline-governor
         if (turretId !== 'cinderlob') {
+          const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
+          expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
           expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.45);
           expect(
             gov.redlineShots,
@@ -6643,21 +6642,21 @@ describe('Playtest Harness Regression Suite', () => {
             gov.totalDamage,
             `${turretId} + #22 must not suffer sub-Redline DPS collapse (${gov.totalDamage.toFixed(0)} vs base ${base.totalDamage.toFixed(0)})`,
           ).toBeGreaterThan(base.totalDamage * 0.88);
-        }
 
-        const surgeGov = runExpansionHeatTrial(turretId, [
-          'chassis-gearshift-surge',
-          'chassis-redline-governor',
-        ]);
-        expect(surgeGov.overheats, `${turretId} overheated with #21 + #22`).toBe(0);
-        expect(
-          surgeGov.redlineRatio,
-          `${turretId} + #21 + #22 Redline collapsed (${(surgeGov.redlineRatio * 100).toFixed(1)}%)`,
-        ).toBeGreaterThan(0.4);
-        expect(
-          surgeGov.redlineShots,
-          `${turretId} + #21 + #22 must fire Redline shots (${surgeGov.redlineShots}/${surgeGov.totalShots})`,
-        ).toBeGreaterThan(0);
+          const surgeGov = runExpansionHeatTrial(turretId, [
+            'chassis-gearshift-surge',
+            'chassis-redline-governor',
+          ]);
+          expect(surgeGov.overheats, `${turretId} overheated with #21 + #22`).toBe(0);
+          expect(
+            surgeGov.redlineRatio,
+            `${turretId} + #21 + #22 Redline collapsed (${(surgeGov.redlineRatio * 100).toFixed(1)}%)`,
+          ).toBeGreaterThan(0.4);
+          expect(
+            surgeGov.redlineShots,
+            `${turretId} + #21 + #22 must fire Redline shots (${surgeGov.redlineShots}/${surgeGov.totalShots})`,
+          ).toBeGreaterThan(0);
+        }
 
         const combo = runExpansionHeatTrial(turretId, [
           'chassis-gearshift-surge',
@@ -6966,13 +6965,16 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
         'tidereel',
         'mawbore',
-        'cinderlob',
       ] as const) {
         expect(
           runScorchHexerTrial(turretId, ['chassis-redline-governor'], 1),
           `${turretId} + #22 overheated vs 1 parked scorch-hexer`,
         ).toBe(0);
       }
+      expect(
+        runScorchHexerTrial('cinderlob', [], 1),
+        'cinderlob overheated vs 1 parked scorch-hexer',
+      ).toBe(0);
       expect(
         runScorchHexerTrial('ridgebreaker', [], 2),
         'cardless ridgebreaker overheated vs 2 parked scorch-hexers',
@@ -6989,10 +6991,6 @@ describe('Playtest Harness Regression Suite', () => {
       expect(
         runScorchHexerTrial('cinderlob', ['chassis-gearshift-surge'], 1, 16),
         'cinderlob + #21 overheated vs scorch-hexer cd=16',
-      ).toBe(0);
-      expect(
-        runScorchHexerTrial('cinderlob', ['chassis-gearshift-surge', 'chassis-redline-governor'], 1, 60),
-        'cinderlob + #21 + #22 overheated vs scorch-hexer cd=60',
       ).toBe(0);
 
       // Scorch-hexer +9 spit pushing heat>=55% must NOT falsely arm #16 emergency-purge-shield

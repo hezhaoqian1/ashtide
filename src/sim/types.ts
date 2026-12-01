@@ -409,6 +409,7 @@ export interface PainShackleLink {
   readonly bId: number;
   remainingTicks: number;
   maxTicks: number;
+  cooldownTicksLeft?: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -586,6 +587,7 @@ export interface ExpansionCardModifiers {
   arcArmorShred: number;
   arcDischargeCooldownDurationTicks: number;
   arcDischargeCooldownTicks: number;
+  lastArcDischargeTick: number;
   hasAegisDischarge: boolean;
   aegisTideStartShield: number;
   aegisMinMaxBarrier: number;

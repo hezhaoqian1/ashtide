@@ -974,7 +974,7 @@ export function getEffectiveTurretBlastRadius(
     em.hasScorchFuelAir === true &&
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
-    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.85, 0.85, 0.1, 10);
+    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.9, 0.9, 0.1, 10);
   }
   return baseBlastRadius * blastRadiusMult;
 }
@@ -4962,13 +4962,14 @@ function resolveProjectileImpact(
   }
 
   // #31 破壳穿芯弹: non-ricochet main hits that neither satisfy firing Tier 2/3 or pierce>=1
-  // nor target armored/shielded ashers suffer 0.90x direct damage (#05 ricochet excluded)
+  // nor target armored/shielded/Tidebringer ashers suffer 0.94x direct damage (#05 ricochet excluded)
   const em = state.expansionMods;
   if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
     const conditionActive = isHighThrottleShot || piercedCount >= 1;
-    const targetProtected = asher.shield > 0 || asher.armor > 0;
+    const targetProtected =
+      asher.shield > 0 || asher.armor > 0 || asher.isBoss || asher.archetype === 'armored';
     if (!conditionActive || !targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.9, 0.9, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
     }
   }
 
@@ -5658,7 +5659,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         proj.isCrit,
       );
 
-      checkMortarFuelAirDetonationExpansion(
+      const triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
         state,
         tx,
         ty,
@@ -5737,11 +5738,17 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         y: ty,
         radius: blastR,
         damage: detDamage,
-        burnDurationTicks: burnDurTicks,
+        burnDurationTicks: triggeredFuelAir ? 0 : burnDurTicks,
         hitCount,
       });
 
-      if (state.phase === 'combat' && burnDps > 0 && burnDurTicks > 0 && blastR > 0) {
+      if (
+        !triggeredFuelAir &&
+        state.phase === 'combat' &&
+        burnDps > 0 &&
+        burnDurTicks > 0 &&
+        blastR > 0
+      ) {
         const zoneId = state.nextEntityId;
         state.nextEntityId += 1;
         while (state.burnZones.length >= MAX_BURN_ZONES) {
