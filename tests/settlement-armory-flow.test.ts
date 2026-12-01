@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import {
+  CARD_VISUAL_META_BY_ID,
+  getCardVisualMeta,
+  type CardVisualMeta,
+} from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   createDefaultMetaSaveData,
@@ -29,7 +34,12 @@ import {
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
-import { applyUpgradeCard, rollUpgradeChoices, type createSimState } from '../src/sim/index.ts';
+import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
+  applyUpgradeCard,
+  rollUpgradeChoices,
+  type createSimState,
+} from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -236,9 +246,15 @@ const { MockSceneBase } = vi.hoisted(() => {
     public alpha = 1;
     public depth = 0;
     public width = 80;
+    public height = 18;
     public fontSizePx = 14;
     public lineSpacing = 0;
+    public cjkWidthScale = 1;
+    public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
+    public readonly context: {
+      measureText: (s: string) => { width: number };
+    };
     public readonly style: {
       color: string;
       wordWrap?: {
@@ -277,6 +293,37 @@ const { MockSceneBase } = vi.hoisted(() => {
       if (typeof style?.lineSpacing === 'number') {
         this.lineSpacing = style.lineSpacing;
       }
+      this.context = {
+        measureText: (s: string) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i += 1) {
+            const code = s.charCodeAt(i);
+            w +=
+              code > 0xff
+                ? this.fontSizePx * this.cjkWidthScale
+                : code === 32
+                  ? this.fontSizePx * 0.34
+                  : this.fontSizePx * 0.6;
+          }
+          return { width: w };
+        },
+      };
+      this.recomputeMetrics();
+    }
+
+    private recomputeMetrics(): void {
+      if (this.text.length === 0) {
+        this.height = 0;
+        return;
+      }
+      const wrapped = this.style.wordWrap?.callback
+        ? this.style.wordWrap.callback(this.text, this)
+        : this.text;
+      const lines = wrapped.split('\n');
+      const lineCount = Math.max(1, lines.length);
+      this.height =
+        lineCount * (this.fontSizePx * this.cjkLineHeightRatio) +
+        Math.max(0, lineCount - 1) * this.lineSpacing;
     }
 
     public setOrigin(): this {
@@ -303,6 +350,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public setText(t: string): this {
       this.setTextCalls += 1;
       this.text = t;
+      this.recomputeMetrics();
       return this;
     }
     public setColor(c: string): this {
@@ -318,11 +366,13 @@ const { MockSceneBase } = vi.hoisted(() => {
       const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
       if (Number.isFinite(parsed)) {
         this.fontSizePx = parsed;
+        this.recomputeMetrics();
       }
       return this;
     }
     public setLineSpacing(v: number): this {
       this.lineSpacing = v;
+      this.recomputeMetrics();
       return this;
     }
     public setScale(): this {
@@ -5963,5 +6013,292 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
     }
+  });
+
+  it('35. [Wave-10 BUG-5] 4-card compact detail panel clears Step 3 onboarding rim (>= 4px) & bottom bar (< 906), fits ALL 35 real cards at >= 10px with 0 truncation, and ellipsis-clamps 260-char overflow stress cards cleanly', () => {
+    type CompactDetailSceneAccess = SceneTestAccess & {
+      upgradeInputLockMs: number;
+      upgradeDetailAppliedText: string;
+      upgradeSubHint: { y: number; visible: boolean };
+      upgradeDetailTitle: {
+        x: number;
+        y: number;
+        text: string;
+        visible: boolean;
+        fontSizePx: number;
+      };
+      upgradeDetailBody: {
+        x: number;
+        y: number;
+        text: string;
+        visible: boolean;
+        height: number;
+        fontSizePx: number;
+        lineSpacing: number;
+        cjkWidthScale: number;
+        cjkLineHeightRatio: number;
+        setTextCalls: number;
+      };
+      upgradeHighlightRectScratch: { x: number; y: number; w: number; h: number };
+      getUpgradeCardLayout: (choiceCount: number) => {
+        readonly compact: boolean;
+        readonly cardH: number;
+        readonly startY: number;
+        readonly gap: number;
+      };
+      hitTestUpgradeCard: (px: number, py: number) => number;
+    };
+
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(35);
+    const allIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
+    for (const keyId of [
+      'survival-kinetic-bulwark-slam',
+      'survival-aegis-discharge',
+      'ballistics-scorch-fuel-air',
+      'ballistics-ember-detonator',
+    ] as const) {
+      expect(allIds.has(keyId), `ALL_IMPLEMENTED_UPGRADE_CARDS contains ${keyId}`).toBe(true);
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as CompactDetailSceneAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.upgradeInputLockMs = 0;
+
+    const layout = s.getUpgradeCardLayout(4);
+    expect(layout.compact).toBe(true);
+    expect(layout.cardH).toBe(144);
+    expect(layout.gap).toBeGreaterThanOrEqual(10);
+
+    const makeChoice = (id: string, name: string, summary: string) => ({
+      id,
+      name,
+      category: '规则改写',
+      summary,
+      kind: 'rule_card' as const,
+    });
+
+    // Seed initial 4-card compact draft with the 4 longest expansion cards and hover Card 0
+    const longest4 = [
+      'survival-kinetic-bulwark-slam',
+      'survival-aegis-discharge',
+      'ballistics-scorch-fuel-air',
+      'ballistics-ember-detonator',
+    ].map((id) => {
+      const card = ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)!;
+      return makeChoice(card.id, card.name, card.ruleHook.ruleChangeSummary);
+    });
+    s.sim.upgradeChoices = longest4;
+
+    // Verify 100% SSOT consistency between compact rendering geometry and hitTestUpgradeCard
+    for (let i = 0; i < 4; i += 1) {
+      const cardY = layout.startY + i * (layout.cardH + layout.gap);
+      expect(s.hitTestUpgradeCard(270, cardY + 2), `compact card ${i} top hit`).toBe(i);
+      expect(
+        s.hitTestUpgradeCard(270, cardY + layout.cardH - 2),
+        `compact card ${i} bottom hit`,
+      ).toBe(i);
+      if (i < 3) {
+        expect(
+          s.hitTestUpgradeCard(270, cardY + layout.cardH + layout.gap * 0.5),
+          `inter-card gap ${i}->${i + 1} misses`,
+        ).toBe(-1);
+      }
+    }
+
+    s.aimX = 270;
+    s.aimY = layout.startY + layout.cardH * 0.5;
+    s.renderOverlays();
+
+    // Verify Step 3 onboarding rim is active, clears upgradeSubHint (y=186, 15px), and clears compact detail panel by >= 4px
+    const rim = s.upgradeHighlightRectScratch;
+    const expectedTotalH = 4 * layout.cardH + 3 * layout.gap;
+    expect(rim.y).toBe(layout.startY - 4);
+    expect(rim.h).toBe(expectedTotalH + 8);
+    expect(
+      rim.y,
+      'Step 3 highlight top clears upgradeSubHint (y=186, 15px at 1.32x)',
+    ).toBeGreaterThan(s.upgradeSubHint.y + 15 * 1.32 * 0.5);
+
+    const panelRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 48 && r.w === 444 && r.color === 0x0d121a && r.y >= 750,
+    );
+    expect(panelRect, 'compact detail panel background rendered').toBeDefined();
+    const panelY = panelRect!.y;
+    const panelH = panelRect!.h;
+    const panelBottom = panelY + panelH;
+    const rimBottom = rim.y + rim.h;
+
+    expect(
+      panelY - rimBottom,
+      `compact detail panel top (${panelY}) must clear Step 3 rim bottom (${rimBottom}) by >= 4px`,
+    ).toBeGreaterThanOrEqual(4);
+    expect(
+      panelBottom,
+      `compact detail panel bottom (${panelBottom}) must stay <= 902 and well above BOTTOM_BAR_TOP_Y (906)`,
+    ).toBeLessThanOrEqual(902);
+    expect(906 - panelBottom).toBeGreaterThanOrEqual(4);
+    expect(s.upgradeDetailTitle.y).toBeGreaterThan(820);
+    expect(s.upgradeDetailTitle.y - 12.5 * 0.5).toBeGreaterThan(panelY + 1.5);
+    expect(s.upgradeDetailBody.y).toBeGreaterThan(s.upgradeDetailTitle.y + 12.5 * 0.5);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.arcCalls).toBe(0);
+
+    // Exhaustively verify ALL 35 implemented cards under both standard 1.32x CJK metrics
+    // and realistic Windows YaHei 1.45x line height (including 1.15x wider glyph width)
+    const metricProfiles: ReadonlyArray<{
+      readonly label: string;
+      readonly cjkLineHeightRatio: number;
+      readonly cjkWidthScale: number;
+    }> = [
+      { label: '1.32x/1.00w', cjkLineHeightRatio: 1.32, cjkWidthScale: 1.0 },
+      { label: '1.45x/1.15w', cjkLineHeightRatio: 1.45, cjkWidthScale: 1.15 },
+    ];
+    for (const profile of metricProfiles) {
+      s.upgradeDetailBody.cjkLineHeightRatio = profile.cjkLineHeightRatio;
+      s.upgradeDetailBody.cjkWidthScale = profile.cjkWidthScale;
+
+      for (let baseIdx = 0; baseIdx < ALL_IMPLEMENTED_UPGRADE_CARDS.length; baseIdx += 4) {
+        const batch = Array.from({ length: 4 }, (_, slotIdx) => {
+          const card =
+            ALL_IMPLEMENTED_UPGRADE_CARDS[
+              (baseIdx + slotIdx) % ALL_IMPLEMENTED_UPGRADE_CARDS.length
+            ]!;
+          return makeChoice(card.id, card.name, card.ruleHook.ruleChangeSummary);
+        });
+        s.sim.upgradeChoices = batch;
+
+        for (let slotIdx = 0; slotIdx < 4; slotIdx += 1) {
+          const choice = batch[slotIdx]!;
+          const meta = getCardVisualMeta(choice.id)!;
+          expect(meta, `${choice.id} has visual meta`).toBeDefined();
+
+          const cardY = layout.startY + slotIdx * (layout.cardH + layout.gap);
+          s.upgradeDetailAppliedText = '';
+          s.aimX = 270;
+          s.aimY = cardY + layout.cardH * 0.5;
+          s.renderOverlays();
+
+          expect(s.upgradeDetailTitle.visible, `${profile.label} ${choice.id} title visible`).toBe(true);
+          expect(s.upgradeDetailBody.visible, `${profile.label} ${choice.id} body visible`).toBe(true);
+          expect(
+            s.upgradeDetailBody.text,
+            `${profile.label} ${choice.id} must NOT truncate real card detailSummary`,
+          ).toBe(meta.detailSummary);
+          expect(s.upgradeDetailBody.text.endsWith('…')).toBe(false);
+          expect(
+            s.upgradeDetailBody.fontSizePx,
+            `${profile.label} ${choice.id} keeps readable >= 10px font`,
+          ).toBeGreaterThanOrEqual(10);
+          expect(
+            s.upgradeDetailBody.y + s.upgradeDetailBody.height,
+            `${profile.label} ${choice.id} fits inside compact detail bottom safe margin (${panelBottom - 5})`,
+          ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
+        }
+      }
+    }
+
+    // Synthetic 260-char overflow stress card: defensive ellipsis guard clamps strictly inside panelBottom - 5
+    const syntheticId = 'synthetic-wave10-overflow-stress';
+    const syntheticSummary =
+      '开潮保底 14 护罩并跨潮保留（单持上限 24、搭泄压罩上限 36）· 低档每 2 击蓄 4 盾且单潮铸盾封顶 36 · 高档耗 6 盾启 0.4 秒超压重轰并附带 132% 伤、+18% 破甲与强震退 · 命中已预热焦区触发油气爆燃，对半径 145% 内目标造成剩余灼烧 165%+34 伤害与 50% 破甲，同目标受爆间隔 0.25 秒 · 过载连击两怪拴 5 秒痛链传导 50% 直伤，并在吸伤满 14 或护罩碎裂时放出半圆反震波（基础 65 + 1.2×吸伤，吸伤封顶 48，45% 破甲），附加高热卸压急冻锥与双哨近防测试超长文案防溢出保护条款。';
+    expect(syntheticSummary.length).toBeGreaterThanOrEqual(260);
+
+    const mutableMetaMap = CARD_VISUAL_META_BY_ID as Record<string, CardVisualMeta>;
+    s.upgradeDetailBody.cjkLineHeightRatio = 1.32;
+    s.upgradeDetailBody.cjkWidthScale = 1.0;
+    try {
+      mutableMetaMap[syntheticId] = {
+        archetype: 'shield',
+        rarity: 'relic',
+        oneLiner: '超长压力测试',
+        cardSummary: '超长详情溢出压力测试卡片。',
+        detailSummary: syntheticSummary,
+        synergyPartnerIds: [],
+      };
+      s.sim.upgradeChoices = [
+        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+        longest4[1]!,
+        longest4[2]!,
+        longest4[3]!,
+      ];
+      s.upgradeDetailAppliedText = '';
+      s.aimX = 270;
+      s.aimY = layout.startY + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      expect(s.upgradeDetailBody.visible).toBe(true);
+      expect(s.upgradeDetailBody.fontSizePx).toBe(9);
+      expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+      expect(/[，、；：·（《【「]…$/.test(s.upgradeDetailBody.text)).toBe(false);
+      expect(s.upgradeDetailBody.text.length).toBeGreaterThan(20);
+      expect(s.upgradeDetailBody.text.length).toBeLessThan(syntheticSummary.length);
+      expect(
+        s.upgradeDetailBody.y + s.upgradeDetailBody.height,
+        `synthetic 260-char stress summary must clamp <= ${panelBottom - 5}`,
+      ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
+
+      // Subsequent animated frame (advancing visualTimeMs so renderUpgradeOverlay actually redraws)
+      // performs 0 extra setText calls on the cached truncated detail text!
+      const clearCallsBeforeRedraw = s.overlayGfx.clearCalls;
+      const setTextCallsAfterFit = s.upgradeDetailBody.setTextCalls;
+      (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
+      expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+
+      // Switching the SAME card from 4-card compact -> 3-card standard invalidates upgradeDetailAppliedCompact & refits in taller 118px box
+      s.sim.upgradeChoices = [
+        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+        longest4[1]!,
+        longest4[2]!,
+      ];
+      const standardLayout = s.getUpgradeCardLayout(3);
+      expect(standardLayout.compact).toBe(false);
+      s.aimX = 270;
+      s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
+      s.renderOverlays();
+      expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+
+      // UTF-16 surrogate pair safety + double-ellipsis strip on compact 4-card overflow
+      const surrogateId = 'synthetic-wave10-surrogate-overflow';
+      const surrogateSummary = `${'🔥热浪连锁…'.repeat(38)}🔥终结`;
+      mutableMetaMap[surrogateId] = {
+        ...mutableMetaMap[syntheticId]!,
+        detailSummary: surrogateSummary,
+      };
+      try {
+        s.sim.upgradeChoices = [
+          makeChoice(surrogateId, '代理对压测卡', surrogateSummary),
+          longest4[1]!,
+          longest4[2]!,
+          longest4[3]!,
+        ];
+        s.aimX = 270;
+        s.aimY = layout.startY + layout.cardH * 0.5;
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+        expect(s.upgradeDetailBody.text.endsWith('……')).toBe(false);
+        expect(/[\uD800-\uDBFF]…$/.test(s.upgradeDetailBody.text)).toBe(false);
+        expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(
+          panelBottom - 5 + 1e-4,
+        );
+      } finally {
+        delete mutableMetaMap[surrogateId];
+      }
+    } finally {
+      delete mutableMetaMap[syntheticId];
+    }
+
+    s.events.emit('shutdown');
   });
 });

@@ -398,12 +398,13 @@ const UPGRADE_CARD_H = 164;
 const UPGRADE_CARD_START_Y = 216;
 const UPGRADE_CARD_GAP = 18;
 const UPGRADE_CARD_COMPACT_H = 144;
-const UPGRADE_CARD_COMPACT_START_Y = 204;
-const UPGRADE_CARD_COMPACT_GAP = 12;
+const UPGRADE_CARD_COMPACT_START_Y = 201;
+const UPGRADE_CARD_COMPACT_GAP = 10;
 const UPGRADE_CARD_CHAMFER = 10;
 const UPGRADE_SUMMARY_TEXT_OFFSET_X = 20;
 const UPGRADE_SUMMARY_WRAP_W = UPGRADE_CARD_W - 34;
 const UPGRADE_DETAIL_WRAP_W = UPGRADE_CARD_W - 28;
+const UPGRADE_DETAIL_ELLIPSIS_TRAILING_PUNCT_RE = /[\s，、；：·（《【「…]+$/;
 const UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO = 1.32;
 const UPGRADE_KEY_HINTS = ['1', '1 / 2', '1 / 2 / 3', '1 / 2 / 3 / 4'] as const;
 const UPGRADE_SUMMARY_STANDARD_TIERS: readonly (readonly [number, number])[] = Object.freeze([
@@ -25376,8 +25377,8 @@ export class AshtideScene extends Phaser.Scene {
         : undefined;
     if (detailChoice !== undefined && detailMeta !== undefined && detailMeta.detailSummary.length > 0) {
       const detailStyle = getArchetypeVisualStyle(detailMeta.archetype);
-      const panelY = layout.compact ? 820 : 754;
-      const panelH = layout.compact ? 82 : 118;
+      const panelY = layout.compact ? 815 : 754;
+      const panelH = layout.compact ? 87 : 118;
       const panelX = UPGRADE_CARD_X;
       const panelW = UPGRADE_CARD_W;
       g.fillStyle(0x0d121a, 0.96);
@@ -25386,9 +25387,10 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(panelX, panelY, 4, panelH);
       drawRectTrimFast(g, panelX, panelY, panelW, panelH, 1.5, detailStyle.borderHex, 0.85);
 
-      const titleY = layout.compact ? panelY + 12 : panelY + 17;
-      const bodyY = layout.compact ? panelY + 23 : panelY + 33;
-      const availDetailH = Math.max(28, panelY + panelH - 6 - bodyY);
+      const titleY = layout.compact ? panelY + 11 : panelY + 17;
+      const bodyY = layout.compact ? panelY + 21 : panelY + 33;
+      const bottomPad = layout.compact ? 5 : 6;
+      const availDetailH = Math.max(28, panelY + panelH - bottomPad - bodyY);
       this.upgradeDetailTitle.setPosition(panelX + 14, titleY);
       this.setTextIfChanged(this.upgradeDetailTitle, `精确数值 · ${detailChoice.name}`);
       this.setColorIfChanged(this.upgradeDetailTitle, detailStyle.textCss);
@@ -25415,6 +25417,42 @@ export class AshtideScene extends Phaser.Scene {
           this.upgradeDetailBody.setFontSize(detailFs);
           this.upgradeDetailBody.setLineSpacing(detailLs);
           this.upgradeDetailBody.setText(detailMeta.detailSummary);
+        }
+        // Defensive overflow ellipsis guard at the 9px floor so ultra-long copy never bleeds past panel bottom
+        if (
+          typeof this.upgradeDetailBody.height === 'number' &&
+          Number.isFinite(this.upgradeDetailBody.height) &&
+          this.upgradeDetailBody.height > availDetailH
+        ) {
+          const raw = detailMeta.detailSummary;
+          let lo = 1;
+          let hi = raw.length - 1;
+          let best = '…';
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            let end = mid;
+            if (end > 0) {
+              const tailCode = raw.charCodeAt(end - 1);
+              if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
+                end -= 1;
+              }
+            }
+            const candidate = `${raw
+              .slice(0, end)
+              .replace(UPGRADE_DETAIL_ELLIPSIS_TRAILING_PUNCT_RE, '')}…`;
+            this.upgradeDetailBody.setText(candidate);
+            if (
+              typeof this.upgradeDetailBody.height === 'number' &&
+              Number.isFinite(this.upgradeDetailBody.height) &&
+              this.upgradeDetailBody.height <= availDetailH
+            ) {
+              best = candidate;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          this.upgradeDetailBody.setText(best);
         }
         this.upgradeDetailAppliedText = detailMeta.detailSummary;
         this.upgradeDetailAppliedCompact = layout.compact;
