@@ -1967,15 +1967,15 @@ export class BossDeathFxController {
       // (5%/10%) never hard-switches to a darker raw hue and inverts lum(0%) > lum(5%) (R24-4).
       slot.color = lerpHexColor(this.activeNonFlashRingColor, meta.flashColor, flashIntensity);
       slot.innerColor = this.activeNonFlashRingColor;
-      // Floor 0.58 keeps 5%..100% flash >= 3.18:1 over #25282f and strictly monotonic 0% <= 5% <= 10% <= 25% <= 50% <= 100%
-      slot.alpha = (0.58 + 0.2 * flashIntensity) * Math.pow(1 - progress, 1.3);
+      // Floor 0.72 keeps 1%..100% flash >= 3.48:1 over #333845 lane dash and strictly monotonic 0% < 1% < ... <= 100% (R43-J3)
+      slot.alpha = (0.72 + 0.22 * flashIntensity) * Math.pow(1 - progress, 1.3);
     } else {
       slot.isNonFlashSilhouette = true;
       slot.color = this.activeNonFlashRingColor;
       slot.innerColor = SCRAP_RIM_COLORS[2];
-      // 0xd4a56a @ 0.58 over #25282f = 3.19:1 (WCAG >= 3.0:1); exponent 1.3 matches flash decay
+      // 0xd4a56a @ 0.72 over #333845 lane dash = 3.49:1 (WCAG >= 3.0:1, R43-J3); exponent 1.3 matches flash decay
       // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime.
-      slot.alpha = 0.58 * Math.pow(1 - progress, 1.3);
+      slot.alpha = 0.72 * Math.pow(1 - progress, 1.3);
     }
   }
 

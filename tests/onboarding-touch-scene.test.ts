@@ -560,6 +560,7 @@ interface SceneTestAccess {
   touchArmoryDownPointerId: number | null;
   touchArmoryPressedTargetId: string | null;
   touchArmoryPillDownPointerId: number | null;
+  touchA11yPillDownPointerId: number | null;
   touchThrottleDownPointerId: number | null;
   pendingThrottleDelta: number;
   touchSettlementDownPointerId: number | null;
@@ -607,6 +608,8 @@ interface SceneTestAccess {
     isAimPointerActive(): boolean;
     isUiPointerCaptured(id: number): boolean;
     isPointerSuppressed(id: number): boolean;
+    isTouchPointerTracked(id: number): boolean;
+    beginModalSession(nowMs?: number): void;
     getAimPointerId(): number | null;
   };
   onboardingFlow: {
@@ -1652,12 +1655,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(steadySettlementClears);
     getStateSpy.mockRestore();
 
-    // Open Armory in touch mode -> defaultNotice uses touch-friendly wording <= 410px, and idle Armory stays 0-redraw
+    // Open Armory in touch mode (22 Ash -> 3 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
     s.input.emit('pointerdown', makePointer(2, 270, 580, true, true)); // SETTLEMENT_CTA_BTN
     s.input.emit('pointerup', makePointer(2, 270, 580, true, false));
     expect(s.armoryOpen).toBe(true);
     scene.update(3000, 16.67);
-    expect(s.armoryNoticeLabel.text).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 3 项 · 轻点金框强化');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(410);
 
     const steadyArmoryClears = s.overlayGfx.clearCalls;
@@ -6706,5 +6710,237 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s2.input.emit('pointerup', makePointer(2, 55, 903, true, false));
     s2.events.emit('shutdown');
     (globalThis as unknown as { window: { location: { search: string } } }).window.location.search = '';
+  });
+
+  it('40. [Wave-9 BUG-2] Colliding hybrid non-touch mouse pointermove/pointerup/pointercancel/window.pointercancel NEVER prematurely confirms or cancels Upgrade/Armory/ArmoryPill/A11yPill/Settlement taps or active touch aim/Cool Pad', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Upgrade card long-press inspection (< 320ms): colliding mouse pointerId=1 MUST NOT mis-pick card or cancel press!
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true, 1));
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false, 1));
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50); // clear upgrade entry lock (450ms)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.pendingCardIndex).toBeNull();
+    // Colliding mouse pointerup on-card at < 320ms MUST NOT mis-pick card 0!
+    nowClockMs += 60;
+    s.input.emit('pointerup', makePointer(0, 270, 280, false, false, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.pendingCardIndex).toBeNull();
+    // Advance past TOUCH_MODE_MOUSE_EXIT_QUIET_MS while Finger #1 is still held
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 1));
+    s.input.emit('pointerup', makePointer(0, 270, 280, false, false, 1));
+    s.input.emit('pointerupoutside', makePointer(0, 10, 10, false, false, 1));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 1));
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 999 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse' });
+    emitWindowEvent('pointercancel', { pointerType: 'pen' });
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    // Genuine touch pointerup after >=320ms opens long-press detail cleanly; follow-up short tap (<320ms) picks card 0
+    s.input.emit('pointerup', makePointer(1, 270, 280, true, false, 1));
+    expect(s.touchUpgradeDetailIndex).toBe(0);
+    expect(s.pendingCardIndex).toBeNull();
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    nowClockMs += 50;
+    // Colliding mouse pointerdown / pointerup during short hold MUST NOT exit touch mode or prematurely pick!
+    s.input.emit('pointerdown', makePointer(0, 270, 280, false, true, 1));
+    s.input.emit('pointerup', makePointer(0, 270, 280, false, false, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.pendingCardIndex).toBeNull();
+    s.input.emit('pointerup', makePointer(1, 270, 280, true, false, 1));
+    expect(s.pendingCardIndex).toBe(0);
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+
+    // 2. Active touch combat aim (primary pid=21 + secondary pid=23) + dual Cool Pad (pid=22 + pid=24):
+    //    colliding mouse events AND unmatched finite-ID pen cancel MUST NOT drop ANY primary or secondary finger!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 260, 480, true, true, 21));
+    s.input.emit('pointerdown', makePointer(3, 300, 440, true, true, 23)); // secondary touch aim
+    s.input.emit('pointerdown', makePointer(2, 470, 875, true, true, 22)); // 1st Cool Pad finger
+    s.input.emit('pointerdown', makePointer(4, 480, 875, true, true, 24)); // 2nd Cool Pad finger
+    expect(s.touchTracker.getAimPointerId()).toBe(21);
+    expect(s.touchTracker.isTouchPointerTracked(23)).toBe(true);
+    expect(s.touchTracker.isTouchPointerTracked(24)).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 21));
+    s.input.emit('pointerup', makePointer(0, 10, 10, false, false, 21));
+    s.input.emit('pointerup', makePointer(0, 10, 10, false, false, 23)); // secondary aim collision
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 22));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 24)); // 2nd Cool Pad collision
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 21 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 22 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 23 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 24 });
+    emitWindowEvent('pointercancel', { pointerType: 'mouse' });
+    emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 999 }); // unmatched finite-ID pen cancel!
+    expect(s.touchTracker.getAimPointerId()).toBe(21);
+    expect(s.touchTracker.isTouchPointerTracked(23)).toBe(true);
+    expect(s.touchTracker.isTouchPointerTracked(24)).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    // Lifting primary aim (21) promotes secondary aim (23); lifting 1st Cool Pad (22) keeps 2nd Cool Pad (24) held!
+    s.input.emit('pointerup', makePointer(1, 260, 480, true, false, 21));
+    expect(s.touchTracker.getAimPointerId()).toBe(23);
+    s.input.emit('pointerup', makePointer(2, 470, 875, true, false, 22));
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    s.input.emit('pointerup', makePointer(4, 480, 875, true, false, 24));
+    s.input.emit('pointerup', makePointer(3, 300, 440, true, false, 23));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+    // 2b. Bottom-bar throttle [+] pending tap (pid=29): colliding window.pointercancel (mouse) & unmatched pen MUST NOT cancel!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 353, 950, true, true, 29));
+    expect(s.touchThrottleDownPointerId).toBe(29);
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 29 });
+    emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 999 });
+    expect(s.touchThrottleDownPointerId).toBe(29);
+    s.input.emit('pointerup', makePointer(1, 353, 950, true, false, 29));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    expect(s.pendingThrottleDelta).toBe(1);
+    s.pendingThrottleDelta = 0;
+
+    // 3. Bottom-bar [M] A11y pill pending tap (pid=31): colliding mouse events MUST NOT toggle mute or cancel!
+    const mutedBefore = s.audioMuted;
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 31));
+    expect(s.touchA11yPillDownPointerId).toBe(31);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 31));
+    s.input.emit('pointerup', makePointer(0, 412, 933, false, false, 31));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 31));
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 31 });
+    expect(s.touchA11yPillDownPointerId).toBe(31);
+    expect(s.audioMuted).toBe(mutedBefore);
+    s.input.emit('pointerup', makePointer(1, 412, 933, true, false, 31));
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+    expect(s.audioMuted).toBe(!mutedBefore);
+
+    // 4. Armory Pill pending tap (pid=32): colliding mouse events MUST NOT open Armory early or cancel!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 55, 866, true, true, 32));
+    expect(s.touchArmoryPillDownPointerId).toBe(32);
+    expect(s.armoryOpen).toBe(false);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 32));
+    s.input.emit('pointerup', makePointer(0, 55, 866, false, false, 32));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 32));
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 32 });
+    expect(s.touchArmoryPillDownPointerId).toBe(32);
+    expect(s.armoryOpen).toBe(false);
+    s.input.emit('pointerup', makePointer(1, 55, 866, true, false, 32));
+    expect(s.armoryOpen).toBe(true);
+
+    // 5. Armory unlock tile pending tap (pid=33): colliding mouse events MUST NOT spend Ash early or cancel!
+    advanceMs(scene, 240, 60); // clear armory entry lock
+    const ashBefore = scene.getMetaStore().getState().ash;
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 147, 634, true, true, 33)); // 壁垒补强 Lv.1 (-20 Ash)
+    expect(s.touchArmoryDownPointerId).toBe(33);
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 33));
+    s.input.emit('pointerup', makePointer(0, 147, 634, false, false, 33));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 33));
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 33 });
+    expect(s.touchArmoryDownPointerId).toBe(33);
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
+    s.input.emit('pointerup', makePointer(1, 147, 634, true, false, 33));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore - 20);
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // 6. Settlement CTA pending tap (pid=34): colliding mouse events MUST NOT open Armory early or cancel!
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60); // clear endCooldownMs
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 270, 580, true, true, 34));
+    expect(s.touchSettlementDownPointerId).toBe(34);
+    expect(s.armoryOpen).toBe(false);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 34));
+    s.input.emit('pointerup', makePointer(0, 270, 580, false, false, 34));
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 34));
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 34 });
+    expect(s.touchSettlementDownPointerId).toBe(34);
+    expect(s.armoryOpen).toBe(false);
+    s.input.emit('pointerup', makePointer(1, 270, 580, true, false, 34));
+    expect(s.armoryOpen).toBe(true);
+
+    // 7. Genuine desktop mouse pointercancel outside touch mode AND pre-touch desktop mouse uiCaptured/suppressed
+    //    release/cancel after concurrent touch activates touchMode MUST BOTH clean up cleanly (zero false positive)!
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    s.startNewRun(20261129);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 1));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.input.emit('pointerdown', makePointer(0, 270, 420, false, true, 1));
+    expect(s.pointerDownLeft).toBe(true);
+    emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+    expect(s.pointerDownLeft).toBe(false);
+
+    // 7b. Pre-touch desktop mouse uiCaptured (Top HUD pid=51) + concurrent touch finger (pid=52) -> mouse pointerup cleans uiCaptured!
+    s.input.emit('pointerdown', makePointer(0, 270, 30, false, true, 51));
+    expect(s.touchTracker.isUiPointerCaptured(51)).toBe(true);
+    expect(s.touchTracker.isTouchPointerTracked(51)).toBe(false);
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, 52));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.input.emit('pointerup', makePointer(0, 270, 30, false, false, 51));
+    expect(s.touchTracker.isUiPointerCaptured(51)).toBe(false);
+    expect(s.touchTracker.getAimPointerId()).toBe(52);
+    s.input.emit('pointerup', makePointer(1, 270, 460, true, false, 52));
+
+    // 7c. Pre-touch desktop mouse suppressed (held LMB pid=53 -> beginModalSession) + concurrent touch -> mouse pointercancel clears suppressed!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 53));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.input.emit('pointerdown', makePointer(0, 270, 420, false, true, 53));
+    s.touchTracker.beginModalSession(nowClockMs);
+    expect(s.touchTracker.isPointerSuppressed(53)).toBe(true);
+    expect(s.touchTracker.isTouchPointerTracked(53)).toBe(false);
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true, 54)); // flips touchMode = true
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.input.emit('pointercancel', makePointer(0, 420, 420, false, false, 53));
+    expect(s.touchTracker.isPointerSuppressed(53)).toBe(false);
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false, 54));
+
+    // 7d. Dropped touch pointerup after beginModalSession(nowMs) + quiet window elapsed -> direct desktop mouse
+    //     pointerdown with colliding pointerId=1 (NO prior pointermove!) MUST exit touchMode cleanly instead of locking out!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, 1));
+    s.touchTracker.beginModalSession(nowClockMs); // suppresses touch pid=1, drops pointerup
+    expect(s.touchTracker.isTouchPointerTracked(1)).toBe(true);
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointerdown', makePointer(0, 270, 420, false, true, 1));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makePointer(0, 270, 420, false, false, 1));
+
+    s.events.emit('shutdown');
   });
 });

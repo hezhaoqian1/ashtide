@@ -110,7 +110,7 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
       'chassis-redline-governor',
       'ballistics-skewer-rupture',
     ],
-    turrets: ['ashlance', 'ridgebreaker'],
+    turrets: ['ashlance', 'tidereel'],
   },
   {
     id: 'high-voltage-pylon-grid',
@@ -1738,13 +1738,15 @@ export function chooseExpansionBotInput(
       Math.max(shieldCost * 2, shieldCost + refillAmount * (hitsPerRefill <= 2 ? 2 : 1)),
     );
     const urgentDefense = hasUrgent || maxEnemyY >= AEGIS_FORGE_DANGER_Y;
+    const canForgeMoreShield =
+      (em?.aegisForgedInTide ?? 0) < (em?.aegisMaxShieldForgedPerTide ?? 36) - 1e-9;
     const hasActiveEmpowerSpan =
       (em?.aegisEmpoweredRemainingTicks ?? 0) > 0 &&
       (em?.aegisEmpoweredShotsLeft ?? 0) > 0;
     const hasShieldReserve =
       hasActiveEmpowerSpan ||
       cm.ventBarrierHp >= forgeFloorShield ||
-      (urgentDefense && cm.ventBarrierHp >= shieldCost);
+      ((urgentDefense || !canForgeMoreShield) && cm.ventBarrierHp >= shieldCost);
     if (hasShieldReserve) {
       if (heatRatio < 0.74) {
         tier = 3;
@@ -1753,7 +1755,7 @@ export function chooseExpansionBotInput(
       } else {
         tier = 0;
       }
-    } else if (urgentDefense) {
+    } else if (urgentDefense || !canForgeMoreShield) {
       // Emergency defense guard: hold full redline-surfing DPS instead of locking into Tier 0
       const tier2Ceiling = wantCasingHighTier ? 0.85 : 0.78;
       if (heatRatio < 0.7) {
