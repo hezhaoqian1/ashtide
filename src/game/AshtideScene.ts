@@ -6101,6 +6101,23 @@ export class AshtideScene extends Phaser.Scene {
       });
     }
 
+    const hasPendingTouchTap = (): boolean =>
+      this.touchUpgradeDownPointerId !== null ||
+      this.touchArmoryDownPointerId !== null ||
+      this.touchArmoryPillDownPointerId !== null ||
+      this.touchA11yPillDownPointerId !== null ||
+      this.touchThrottleDownPointerId !== null ||
+      this.touchSettlementDownPointerId !== null;
+
+    const isTouchOwnedPointerId = (pid: number): boolean =>
+      this.touchUpgradeDownPointerId === pid ||
+      this.touchArmoryDownPointerId === pid ||
+      this.touchArmoryPillDownPointerId === pid ||
+      this.touchA11yPillDownPointerId === pid ||
+      this.touchThrottleDownPointerId === pid ||
+      this.touchSettlementDownPointerId === pid ||
+      this.touchTracker.isTouchPointerTracked(pid);
+
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
@@ -6110,12 +6127,15 @@ export class AshtideScene extends Phaser.Scene {
       const lx = this.toLogicalX(pointer.x);
       const ly = this.toLogicalY(pointer.y);
 
-      if (!wasTouch && !isDown) {
+      if (!wasTouch && !isDown && !hasPendingTouchTap()) {
         this.touchTracker.exitTouchModeOnMouse(nowMs);
         if (!this.touchTracker.isTouchModeActive()) {
           this.touchUpgradeDetailIndex = -1;
           this.touchUpgradeLongPressTriggered = false;
         }
+      }
+      if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
+        return;
       }
 
       if (
@@ -6365,8 +6385,11 @@ export class AshtideScene extends Phaser.Scene {
       const pointerId = this.getPointerId(pointer);
       const touchId = wasTouch ? this.getTouchIdentifier(pointer) : null;
       if (!wasTouch) {
+        if (hasPendingTouchTap()) {
+          return;
+        }
         this.touchTracker.exitTouchModeOnMouse(nowMs);
-        if (this.touchTracker.isTouchModeActive()) {
+        if (this.touchTracker.isTouchModeActive() || isTouchOwnedPointerId(pointerId)) {
           return;
         }
         this.touchUpgradeDetailIndex = -1;
@@ -6792,11 +6815,7 @@ export class AshtideScene extends Phaser.Scene {
       const lx = this.toLogicalX(pointer.x);
       const ly = this.toLogicalY(pointer.y);
       const wasSuppressed = this.touchTracker.isPointerSuppressed(pointerId);
-      if (
-        !wasTouch &&
-        this.touchThrottleDownPointerId !== null &&
-        this.touchThrottleDownPointerId === pointerId
-      ) {
+      if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
@@ -6804,15 +6823,7 @@ export class AshtideScene extends Phaser.Scene {
         !wasTouch &&
         this.touchTracker.isTouchModeActive() &&
         !wasKnownActive &&
-        !wasSuppressed &&
-        this.touchTracker.getAimPointerId() !== pointerId &&
-        this.touchTracker.getCoolPointerId() !== pointerId &&
-        !this.touchTracker.isUiPointerCaptured(pointerId) &&
-        this.touchUpgradeDownPointerId !== pointerId &&
-        this.touchArmoryDownPointerId !== pointerId &&
-        this.touchArmoryPillDownPointerId !== pointerId &&
-        this.touchA11yPillDownPointerId !== pointerId &&
-        this.touchSettlementDownPointerId !== pointerId
+        !wasSuppressed
       ) {
         return;
       }
@@ -7057,14 +7068,14 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
       const pointerId = this.getPointerId(pointer);
-      if (
-        !wasTouch &&
-        this.touchThrottleDownPointerId !== null &&
-        this.touchThrottleDownPointerId === pointerId
-      ) {
+      const wasSuppressed = this.touchTracker.isPointerSuppressed(pointerId);
+      if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
-      this.activePointerIds.delete(pointerId);
+      const wasKnownActive = this.activePointerIds.delete(pointerId);
+      if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
+        return;
+      }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
       if (nowMs - this.lastPhaserCancelMs > 100) {
         this.pendingWindowCancelDedupeCount = 0;
@@ -7300,6 +7311,21 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const rawId = (event as { readonly pointerId?: number } | undefined)?.pointerId;
       if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+        if (pType === 'mouse' && isTouchOwnedPointerId(rawId)) {
+          return;
+        }
+        if (
+          (pType === 'mouse' || pType === 'pen') &&
+          !this.activePointerIds.has(rawId) &&
+          !isTouchOwnedPointerId(rawId) &&
+          !this.touchTracker.isPointerSuppressed(rawId) &&
+          !this.touchTracker.isUiPointerCaptured(rawId) &&
+          this.touchTracker.getAimPointerId() !== rawId &&
+          this.touchTracker.getCoolPointerId() !== rawId &&
+          (this.touchTracker.isTouchModeActive() || hasPendingTouchTap())
+        ) {
+          return;
+        }
         const wasKnownActive = this.activePointerIds.delete(rawId);
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
@@ -7399,6 +7425,13 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           clearPointerButtons();
         }
+        return;
+      }
+
+      if (
+        (pType === 'mouse' || pType === 'pen') &&
+        (this.touchTracker.isTouchModeActive() || hasPendingTouchTap())
+      ) {
         return;
       }
 
