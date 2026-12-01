@@ -403,9 +403,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
       fireRate *= 0.6;
     }
-    // [R30-2] #55 shoulder-autocannon applies 0.92x main turret fire rate
+    // [R30-2] #55 shoulder-autocannon applies 0.90x main turret fire rate (1e36192)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      fireRate *= 0.92;
+      fireRate *= 0.9;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -438,11 +438,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       heatPerShot *= 1.66;
     }
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
-      heatPerShot *= 1.12;
+      heatPerShot *= 1.08;
     }
-    // [R30-2] #55 shoulder-autocannon applies 1.12x main turret heat per shot
+    // [R30-2] #55 shoulder-autocannon applies 1.15x main turret heat per shot (1e36192)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      heatPerShot *= 1.12;
+      heatPerShot *= 1.15;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -467,14 +467,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (hasCard(appliedCardIds, 'chassis-gearshift-surge')) {
       heatPerShot *= 1.3;
     }
-    // [R30-2] #22 redline-governor grants 0.60x shot heat ONLY when heatRatioBeforeShot >= 0.70
+    // [R30-2] #22 redline-governor grants 0.76x shot heat (1e36192) ONLY when heatRatioBeforeShot >= 0.70
     // (leave un-discounted when currentHeatRatio < 0.70 or for upshift surcharges passed as -1)
     if (
       hasCard(appliedCardIds, 'chassis-redline-governor') &&
       currentHeatRatio >= 0.7 &&
       currentHeatRatio < 0.9
     ) {
-      heatPerShot *= 0.6;
+      heatPerShot *= 0.76;
     }
     return heatPerShot;
   }

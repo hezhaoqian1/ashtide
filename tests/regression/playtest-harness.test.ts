@@ -3713,7 +3713,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(mawboreDecision.holdFire).toBe(false);
     });
 
-    it('achieves zero overheats across all 6 turrets and cinderlob+overheat-blast in real createSimState trials', () => {
+    it('achieves zero overheats across all 6 turrets and ridgebreaker+overheat-blast in real createSimState trials', () => {
       for (const turretId of PLAYTEST_TURRET_IDS) {
         const trial = runRealSimThrottleTrial({
           turretId,
@@ -3722,13 +3722,13 @@ describe('Playtest Harness Regression Suite', () => {
         });
         expect(trial.overheatCount).toBe(0);
       }
-      const cinderBlast = runRealSimThrottleTrial({
-        turretId: 'cinderlob',
+      const ridgeBlast = runRealSimThrottleTrial({
+        turretId: 'ridgebreaker',
         policy: 'tactical',
         cardIds: ['chassis-overheat-blast'],
         totalTicks: 900,
       });
-      expect(cinderBlast.overheatCount).toBe(0);
+      expect(ridgeBlast.overheatCount).toBe(0);
     });
 
     it('Node native stripTypeScriptTypes produces browser-executable createBotPolicyRuntime with zero TS remnants', () => {
@@ -4967,7 +4967,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeCloseTo(0.9, 6);
       expect(
         redlineGov?.kind === 'redline_governor_valve' ? redlineGov.redlineHeatMultiplier : null,
-      ).toBeCloseTo(0.6, 6);
+      ).toBeCloseTo(0.76, 6);
       const gearshift = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']?.ruleHook.effects.find(
         (e) => e.kind === 'throttle_gearshift_surge',
       );
@@ -4979,10 +4979,16 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(
         shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretHeatMultiplier : null,
-      ).toBeCloseTo(1.12, 6);
+      ).toBeCloseTo(1.15, 6);
       expect(
         shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretFireRateMultiplier : null,
-      ).toBeCloseTo(0.92, 6);
+      ).toBeCloseTo(0.9, 6);
+      const overheatBlast = UPGRADE_CARDS.find(
+        (c) => c.id === 'chassis-overheat-blast',
+      )?.ruleHook.effects.find((e) => e.kind === 'overheat_blast');
+      expect(
+        overheatBlast?.kind === 'overheat_blast' ? overheatBlast.heatPerShotMultiplier : null,
+      ).toBeCloseTo(1.08, 6);
       const trifurcate = UPGRADE_CARDS.find(
         (c) => c.id === 'ballistics-trifurcate-prism',
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');

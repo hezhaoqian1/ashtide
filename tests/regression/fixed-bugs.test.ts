@@ -252,10 +252,16 @@ describe('Guardian 1: Net-Heat 4-tier throttle exploit & cooldown scaling (3c5f1
     expect(highWaterSim.turret.heat).toBeCloseTo(heatAfterFirstUpshift, 5);
 
     // Surcharge-induced overheat entry tick keeps full maxHeat and full extraLockTicks without premature cooling.
+    // (Use ridgebreaker since 97a57cc excludes cinderlob/mawbore from chassis-overheat-blast.)
+    const ridgeOpts = {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    };
     const surchargeOhSim = createSimState(104, {
-      ...cinderlobOpts,
+      ...ridgeOpts,
       turretSpec: {
-        ...cinderlobOpts.turretSpec,
+        ...ridgeOpts.turretSpec,
         coolRate: 0,
       },
     });
@@ -1192,41 +1198,80 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(burnDrop3Zones).toBeCloseTo(expectedRedlineDps * FIXED_DT, 5);
     expect(burnDrop3Zones).toBeLessThan((baseBurnDps + expectedRedlineDps) * FIXED_DT * 0.8);
 
-    // Part B: Tightly packed full-road multi-asher mortar + overheat_blast knockback saturates the
-    // lateral-shift clamp (reaching > 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
-    const crowdSim = createSimState(809, {
+    // Part B1: Tightly packed full-road multi-asher mortar knockback (cinderlob) strictly keeps |dx| <= 72/tick & in road bounds.
+    const spawnDenseCrowd = (sim: SimState): void => {
+      const setupEventsB: SimEvent[] = [];
+      for (let row = 0; row < 6; row += 1) {
+        for (let col = 0; col < 11; col += 1) {
+          spawnAsherFromSpec(
+            sim,
+            makeTargetSpec({
+              id: `dense_horde_${row}_${col}`,
+              maxHp: 2000,
+              speed: 22,
+              radius: 20,
+              kbResist: 0,
+            }),
+            72 + col * 39.5,
+            setupEventsB,
+            540 + row * 38,
+          );
+        }
+      }
+    };
+
+    const mortarCrowdSim = createSimState(809, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob),
       maxHp: 50_000,
       enableUpgrades: false,
       tideProvider: createQuietTideProvider(),
     });
-    expect(applyUpgradeCard(crowdSim, 'chassis-overheat-blast')).toBe(true);
+    spawnDenseCrowd(mortarCrowdSim);
 
-    const setupEventsB: SimEvent[] = [];
-    // Pack 6 dense rows x 11 cols (radius=20, 39.5px spacing spanning full road width) so knockback
-    // genuinely hits congestion fallback and exercises MAX_KNOCKBACK_LATERAL_SHIFT_PX / originX clamping.
-    for (let row = 0; row < 6; row += 1) {
-      for (let col = 0; col < 11; col += 1) {
-        spawnAsherFromSpec(
-          crowdSim,
-          makeTargetSpec({
-            id: `dense_horde_${row}_${col}`,
-            maxHp: 2000,
-            speed: 22,
-            radius: 20,
-            kbResist: 0,
-          }),
-          72 + col * 39.5,
-          setupEventsB,
-          540 + row * 38,
-        );
+    let mortarDetonations = 0;
+    let mortarKnockbackOccurred = false;
+    for (let t = 0; t < 150; t += 1) {
+      const prevPos = new Map<number, { readonly x: number; readonly y: number }>();
+      for (const a of mortarCrowdSim.ashers) {
+        prevPos.set(a.id, { x: a.x, y: a.y });
+      }
+      const evs = stepSim(mortarCrowdSim, {
+        aimX: 270 + ((t % 3) - 1) * 60,
+        aimY: 700,
+        holdFire: true,
+        throttleTier: 3,
+      });
+      for (const ev of evs) {
+        if (ev.type === 'mortar_detonate') mortarDetonations += 1;
+      }
+      for (const a of mortarCrowdSim.ashers) {
+        expect(a.x).toBeGreaterThanOrEqual(mortarCrowdSim.world.roadLeft + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(mortarCrowdSim.world.roadRight - a.radius + 1e-6);
+        const prev = prevPos.get(a.id);
+        if (prev) {
+          const dx = Math.abs(a.x - prev.x);
+          expect(dx, `mortar tick ${mortarCrowdSim.tick} asher ${a.id} lateral shift ${dx} exceeded 72`).toBeLessThanOrEqual(72 + 1e-6);
+          if (a.y < prev.y - 5) mortarKnockbackOccurred = true;
+        }
       }
     }
+    expect(mortarDetonations).toBeGreaterThanOrEqual(2);
+    expect(mortarKnockbackOccurred).toBe(true);
+
+    // Part B2: Tightly packed full-road overheat_blast knockback (ridgebreaker, eligible after 97a57cc)
+    // saturates the lateral-shift clamp (> 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
+    const crowdSim = createSimState(810, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      maxHp: 50_000,
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    expect(applyUpgradeCard(crowdSim, 'chassis-overheat-blast')).toBe(true);
+    spawnDenseCrowd(crowdSim);
 
     let maxLateralShift = 0;
     let knockbackOccurred = false;
     let overheatBlastFired = false;
-    let mortarDetonations = 0;
 
     for (let t = 0; t < 150; t += 1) {
       const prevPos = new Map<number, { readonly x: number; readonly y: number }>();
@@ -1244,8 +1289,6 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
       for (const ev of evs) {
         if (ev.type === 'overheat_blast') {
           overheatBlastFired = true;
-        } else if (ev.type === 'mortar_detonate') {
-          mortarDetonations += 1;
         }
       }
 
@@ -1270,7 +1313,6 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     }
 
     expect(overheatBlastFired).toBe(true);
-    expect(mortarDetonations).toBeGreaterThanOrEqual(2);
     expect(knockbackOccurred).toBe(true);
     // Verify congested knockback genuinely exercised the lateral clamp (instead of a sparse crowd with tiny dx).
     expect(maxLateralShift).toBeGreaterThan(45);
