@@ -451,6 +451,9 @@ interface R30B2SceneAccess {
   currentRenderAlpha: number;
   pointerDownLeft: boolean;
   bossLawBadgeVisible: boolean;
+  bannerTimerMs: number;
+  bannerLabel: { setVisible: (v: boolean) => void };
+  onboardingFlow: { syncExternalProgress(progress: { completed: boolean }): boolean };
   bossPresentation: {
     getState: () => {
       bar: { visible: boolean; alpha: number };
@@ -549,6 +552,9 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
   it('[R28-A4 · P2] projects top-corner reticle and aimPreviewScratch along renderAimAngle for all 4 ray turrets (<= 1e-4 px ray error), preserves point-targeted raw aim, and keeps normal aiming bit-identical', () => {
     const { s, worldGfx, fxGfx } = createSceneHarness();
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     const baseSpec = s.sim.turret.spec;
     const bar = s.bossPresentation.getState().bar;
     bar.visible = true;
@@ -678,19 +684,19 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
     expect(s.aimPreviewScratch.aimY).toBe(300);
     expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 300 });
 
-    // 3b. Boss bar hidden, aimY = 70
+    // 3b. Boss bar hidden (bare highway), aimY = 85 (matching intentional topBarMinReticleY = 85 floor)
     bar.visible = false;
     bar.alpha = 0;
     s.aimX = 70;
-    s.aimY = 70;
-    s.sim.turret.aimAngle = Math.atan2(70 - s.sim.turret.y, 70 - s.sim.turret.x);
+    s.aimY = 85;
+    s.sim.turret.aimAngle = Math.atan2(85 - s.sim.turret.y, 70 - s.sim.turret.x);
     s.renderInterp.snap(s.sim);
     worldGfx.clear();
     fxGfx.clear();
     s.renderWorld(1);
     expect(s.aimPreviewScratch.aimX).toBe(70);
-    expect(s.aimPreviewScratch.aimY).toBe(70);
-    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 70 });
+    expect(s.aimPreviewScratch.aimY).toBe(85);
+    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 85 });
 
     s.events.emit('shutdown');
   });
@@ -1245,6 +1251,9 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
   it('[R33-D2] ray-projects touchFingerScratch.aimX in renderHud to match renderWorld reticleX (<= 0.01px) under Boss Bar & Law Badge on ray turrets while preserving exact rawAimX on point-targeted turrets', () => {
     const { s, worldGfx, fxGfx, hudGfx } = createSceneHarness();
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     const bar = s.bossPresentation.getState().bar;
     bar.visible = true;
     bar.alpha = 1;
@@ -1418,14 +1427,14 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
     expect(s.touchFingerScratch.aimX).toBe(lowAim.x);
     expect(s.touchFingerScratch.aimY).toBe(lowAim.y);
 
-    // 3b. Boss bar hidden, finger at (54, 116) -> rawAimY = 74
+    // 3b. Boss bar hidden (bare highway), finger at (54, 128) -> rawAimY = 86 >= 85 (matching intentional topBarMinReticleY = 85 floor)
     bar.visible = false;
     bar.alpha = 0;
     s.touchTracker.resetAllPointers();
     s.touchTracker.onPointerDown({
       pointerId: pointerSeq++,
       x: 54,
-      y: 116,
+      y: 128,
       wasTouch: true,
       role: 'aim',
       nowMs: pointerSeq * 10,
@@ -1437,6 +1446,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
     s.renderInterp.snap(s.sim);
     hudGfx.clear();
     s.renderHud();
+    expect(hiddenBarAim.y).toBe(86);
     expect(s.touchFingerScratch.aimX).toBe(hiddenBarAim.x);
     expect(s.touchFingerScratch.aimY).toBe(hiddenBarAim.y);
 

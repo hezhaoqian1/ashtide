@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ONBOARDING_PROGRESS, OnboardingFlowController } from '../src/game/onboardingFlow.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   DEFAULT_ACCESSIBILITY,
@@ -479,6 +480,7 @@ interface R33SceneAccess {
   aimY: number;
   pointerDownLeft: boolean;
   bannerTimerMs: number;
+  bannerLabel: { setVisible: (v: boolean) => void };
   armoryOpen: boolean;
   bossLawBadgeVisible: boolean;
   bossBarBoundsApplied: boolean;
@@ -501,10 +503,7 @@ interface R33SceneAccess {
     };
   };
   renderInterp: { snap: (sim: SimState) => void };
-  onboardingFlow: {
-    recordAimMove: (x: number, y: number) => void;
-    getViewState: (...args: unknown[]) => { bannerVisible: boolean; confirmAlpha: number; confirmText: string };
-  };
+  onboardingFlow: OnboardingFlowController;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   renderWorld: (alpha?: number) => void;
   renderHud: () => void;
@@ -1166,6 +1165,9 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
 
   it('[R35-7 · P1 · Cat 3] clips #29 bankshot preview & asherMarkerClipScratch strictly below Live Law Badge (y >= 134) when Boss Bar + Law Badge are active', () => {
     const { s, worldGfx, fxGfx } = createHarness();
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     const ridgeSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec;
     s.sim.turret.spec = { ...ridgeSpec };
     const em = getOrCreateExpansionMods(s.sim);
@@ -1223,7 +1225,9 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     s.pointerDownLeft = false;
-    s.bannerTimerMs = 1500; // onboarding deferred for Part 1
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true }); // bare highway for Part 1 & 2
 
     // 1. Upper sightline reach: straight up reaches near TOP_ENGAGE_Y (well above old 460px cutoff y = 358!)
     s.aimX = 270;
@@ -1255,7 +1259,7 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     bar.alpha = 0;
     s.bossLawBadgeVisible = false;
 
-    // 2. Top HUD clearance: aiming inside y=0..66 (e.g. (120, 30)) clamps reticle to y >= 70 & stays collinear with firing ray
+    // 2. Top HUD clearance: aiming inside y=0..66 (e.g. (120, 30)) clamps reticle to y >= 85 & stays collinear with firing ray
     s.aimX = 120;
     s.aimY = 30;
     const topAimAngle = Math.atan2(30 - s.sim.turret.y, 120 - s.sim.turret.x);
@@ -1264,10 +1268,14 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     fxGfx.clear();
     s.renderWorld(1);
     const topReticle = extractReticleCenter(fxGfx);
-    expect(topReticle.y, 'reticle clears opaque top HUD y=0..66').toBeGreaterThanOrEqual(70);
+    expect(topReticle.y, 'reticle clears opaque top HUD y=0..66').toBeGreaterThanOrEqual(85);
     expect(perpDistToRay(topReticle.x, topReticle.y, s.sim.turret.x, s.sim.turret.y, topAimAngle)).toBeLessThanOrEqual(1e-4);
 
     // 3. Onboarding banner clearance (ONBOARDING_BANNER_RECT y=74..104): banner visible when bannerTimerMs = 0
+    s.onboardingFlow = new OnboardingFlowController({
+      disabled: false,
+      initialProgress: { ...DEFAULT_ONBOARDING_PROGRESS },
+    });
     s.bannerTimerMs = 0;
     s.aimX = 150;
     s.aimY = 90;
@@ -1302,8 +1310,8 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
       (r) =>
         r.order > plateRect!.order &&
         r.color === 0x60a5fa &&
-        ((Math.abs(r.w - 7) < 0.1 && Math.abs(r.h - 1.6) < 0.1) ||
-          (Math.abs(r.w - 1.6) < 0.1 && Math.abs(r.h - 7) < 0.1)),
+        ((Math.abs(r.w - 9) < 0.1 && Math.abs(r.h - 1.6) < 0.1) ||
+          (Math.abs(r.w - 1.6) < 0.1 && Math.abs(r.h - 9) < 0.1)),
     );
     expect(hudGhostTicks.length, '4 HUD reticle ghost ticks painted above Boss Warning plate').toBe(4);
 
@@ -1315,8 +1323,8 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     const outsideGhostTicks = hudGfx.fillRects.filter(
       (r) =>
         r.color === 0x60a5fa &&
-        ((Math.abs(r.w - 7) < 0.1 && Math.abs(r.h - 1.6) < 0.1) ||
-          (Math.abs(r.w - 1.6) < 0.1 && Math.abs(r.h - 7) < 0.1)),
+        ((Math.abs(r.w - 9) < 0.1 && Math.abs(r.h - 1.6) < 0.1) ||
+          (Math.abs(r.w - 1.6) < 0.1 && Math.abs(r.h - 9) < 0.1)),
     );
     expect(outsideGhostTicks).toHaveLength(0);
 

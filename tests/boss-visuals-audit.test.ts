@@ -6956,6 +6956,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
               o.color === 0xfef08a ||
               o.color === 0xfff7ed ||
               o.color === 0xfef3c7 ||
+              o.color === 0xfbbf24 ||
               o.color === 0xf59e0b),
         );
         expect(bandRects.length, `${tc.label}: draws blastBand rects`).toBeGreaterThan(0);

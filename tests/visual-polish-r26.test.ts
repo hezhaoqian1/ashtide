@@ -411,6 +411,7 @@ interface R26SceneAccess {
     recordHit(): unknown;
     recordRedlineEntered(): unknown;
     recordCardPicked(): unknown;
+    syncExternalProgress(progress: { completed: boolean }): boolean;
     step(dtMs: number, phase: string): boolean;
   };
   syncDamageNumberTopBound(
@@ -861,9 +862,12 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       }
     }
 
-    // 3. When Boss HP bar is HIDDEN, reticle at aimY = 92 remains unshifted around y = 92 (preserving non-Boss behavior)
+    // 3. When Boss HP bar is HIDDEN (bare highway without startup/onboarding banner), reticle at aimY = 92 remains unshifted around y = 92 (preserving non-Boss behavior)
     bar.visible = false;
     bar.alpha = 0;
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     s.sim.turret.spec = baseSpec;
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
