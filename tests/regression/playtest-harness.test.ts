@@ -5233,7 +5233,7 @@ describe('Playtest Harness Regression Suite', () => {
       )?.ruleHook.effects.find((e) => e.kind === 'overheat_blast');
       expect(
         overheatBlast?.kind === 'overheat_blast' ? overheatBlast.heatPerShotMultiplier : null,
-      ).toBeCloseTo(1.08, 6);
+      ).toBeCloseTo(1.04, 6);
       const trifurcate = UPGRADE_CARDS.find(
         (c) => c.id === 'ballistics-trifurcate-prism',
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
@@ -5262,8 +5262,8 @@ describe('Playtest Harness Regression Suite', () => {
       const killVent = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-kill-vent',
       )?.ruleHook.effects.find((e) => e.kind === 'kill_heat_vent');
-      expect(killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : null).toBeCloseTo(0.62, 6);
-      expect(killVent?.kind === 'kill_heat_vent' ? killVent.maxHeatRefundPerSec : null).toBeCloseTo(10.2, 6);
+      expect(killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : null).toBeCloseTo(0.66, 6);
+      expect(killVent?.kind === 'kill_heat_vent' ? killVent.maxHeatRefundPerSec : null).toBeCloseTo(10.0, 6);
       const scorchHexerDef = EXPANSION_ASHLING_BY_ID['scorch-hexer'];
       expect(scorchHexerDef?.turretHeatOnHit).toBe(9);
       expect(scorchHexerDef?.attackRange).toBe(540);

@@ -768,7 +768,7 @@ describe('Headless balance simulator', () => {
     const lrEff = lrCard.ruleHook.effects.find((e) => e.kind === 'long_range_acceleration')!;
     const lrFarTurret: TurretDef = {
       ...ridgeBase,
-      stats: { ...ridgeBase.stats, damage: 115, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
+      stats: { ...ridgeBase.stats, damage: 120, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
     };
     const lrNearTurret: TurretDef = {
       ...lrFarTurret,
@@ -776,7 +776,7 @@ describe('Headless balance simulator', () => {
     };
     const draggerNear: AshlingDef = {
       ...dragger155,
-      hp: Math.ceil(2 * 115 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (230 >= hp), 2 penalized near shots cannot
+      hp: Math.ceil(2 * 120 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (240 >= hp), 2 penalized near shots cannot
     };
     const lrCardId = lrCard.id;
     expect(
@@ -5083,6 +5083,214 @@ describe('Headless balance simulator', () => {
       });
       // Wall-parked melee only (10 dmg / 5s -> 500 HP survives ~250s -> hits 240s timecap); if ranged_barrage fires at wall (150 dmg / 0.6s), dies in <3s!
       expect(wallBarrageRes.tideStats[0]!.durationSec).toBeGreaterThan(20);
+    });
+
+    it('[R11-Audit] enforces redline-adrenaline non-inverted low-HP burst, sniper-horizon close-threat priority, and overheat-blast long-lock non-suicide AI', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // 1. [C3-3] survival-redline-adrenaline at 50% HP must NOT invert sustained heat efficiency below 0.85x (old 0.058 crashed to 0.775x)
+      const redlineEff = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.ruleHook.effects[0] as Extract<
+        CardEffect,
+        { kind: 'missing_hp_overdrive' }
+      >;
+      const sustainedEfficiencyAt50Hp = 1 / (1 + 5 * redlineEff.heatPerShotPer10PctMissing);
+      expect(sustainedEfficiencyAt50Hp).toBeGreaterThanOrEqual(0.85);
+      // And in a low-HP burst race (50 HP lost from opener spitter), redline-adrenaline must clear faster than naked baseline
+      const burstTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 20,
+          fireRate: 4,
+          heatPerShot: 2,
+          coolPerSec: 30,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const openerChipper: AshlingDef = {
+        ...spitterBase,
+        hp: 40,
+        shield: 0,
+        speed: 40000,
+        attackRange: 600,
+        contactDamage: 50,
+        attackCooldownSec: 0.4,
+      };
+      const burstTarget: AshlingDef = {
+        ...draggerBase,
+        hp: 800,
+        shield: 0,
+        speed: 10,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const burstBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ashrain' ? burstTurret : t)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'ember-spitter' ? openerChipper : a.id === 'ash-dragger' ? burstTarget : a,
+        ),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·濒死狂振半血爆发验证',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [
+              { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+              { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0.3, intervalSec: 1 },
+            ],
+          },
+        ],
+      };
+      const baseBurst = simulateRun({
+        data: burstBundle,
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [],
+        enableDraft: false,
+      });
+      const redlineBurst = simulateRun({
+        data: burstBundle,
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['survival-redline-adrenaline'],
+        enableDraft: false,
+      });
+      expect(redlineBurst.tideStats[0]!.durationSec).toBeLessThan(baseBurst.tideStats[0]!.durationSec - 2.0);
+
+      // 2. [C3-1b] Long-lock turret (ridgebreaker, 4.4s lock) with overheat-blast must NOT intentionally suicide-overheat when 5 slow draggers are at x~150
+      const blastTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 60,
+          fireRate: 3.0,
+          pierce: 1,
+          heatPerShot: 20,
+          coolPerSec: 15,
+          overheatLockSec: 4.4,
+          critChance: 0,
+          knockback: 25,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 200, tideClearRepair: 0 },
+      };
+      const fivePackDragger: AshlingDef = {
+        ...draggerBase,
+        hp: 150,
+        shield: 0,
+        speed: 120,
+        contactDamage: 5,
+        attackCooldownSec: 2,
+      };
+      const noSuicideRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? blastTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? fivePackDragger : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·长锁炮不自杀过热',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 5, startDelaySec: 0, intervalSec: 0.05 }],
+            },
+          ],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-overheat-blast'],
+        enableDraft: false,
+      });
+      expect(noSuicideRes.telemetry.overheats).toBe(0);
+
+      // 3. [C1-1b] With ballistics-sniper-horizon, ace must NOT abandon an approaching mid-close dragger (<380u) to shoot a harmless far decoy (>650u)
+      const sniperTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 1.0,
+          pierce: 1,
+          heatPerShot: 5,
+          coolPerSec: 20,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const closeRusher: AshlingDef = {
+        ...draggerBase,
+        hp: 100,
+        shield: 0,
+        speed: 90,
+        contactDamage: 30,
+        attackCooldownSec: 1.0,
+      };
+      const farDecoy: AshlingDef = {
+        ...draggerBase,
+        id: 'fissure-husk',
+        hp: 5000,
+        shield: 0,
+        speed: 5,
+        splitCount: 0,
+        contactDamage: 1,
+        attackCooldownSec: 5.0,
+      };
+      const sniperSafetyRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? sniperTurret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? closeRusher : a.id === 'fissure-husk' ? farDecoy : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·远界惯性禁放走中近威胁',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'fissure-husk', count: 1, startDelaySec: 6.5, intervalSec: 1 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-sniper-horizon'],
+        enableDraft: false,
+      });
+      // At t=6.5s, closeRusher is at x = 1000 - 6.5*90 = 415u -> crosses 370u at t=7.0s while farDecoy spawns at x=1000u.
+      // Ace must finish closeRusher before it hits wall (0 hull damage)!
+      expect(sniperSafetyRes.telemetry.hullDamageTaken).toBe(0);
     });
   });
 });

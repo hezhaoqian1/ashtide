@@ -477,7 +477,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       heatPerShot *= 1.66;
     }
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
-      heatPerShot *= 1.08;
+      heatPerShot *= 1.04;
     }
     // [R30-2] #55 shoulder-autocannon applies 1.15x main turret heat per shot (1e36192)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
