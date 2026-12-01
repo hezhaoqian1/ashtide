@@ -9615,12 +9615,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
         const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
         const coreRimOp = s.fxGfx.ops.find(
-          (o) => o.op === 'tri' && o.color === coreRimColor && (o.alpha ?? 0) >= 0.65,
+          (o) =>
+            o.op === 'tri' &&
+            o.color === coreRimColor &&
+            (o.alpha ?? 0) >= (fi > 0 ? 0.65 : 0.61) &&
+            (fi > 0 || (o.alpha ?? 0) <= 0.63),
         );
-        expect(coreRimOp, `fi=${fi} core silhouette rim drawn with elevated alpha >= 0.65`).toBeDefined();
+        expect(coreRimOp, `fi=${fi} core silhouette rim drawn cleanly`).toBeDefined();
+        const coreRimBg = fi === 0 ? blendOverBg(0x0d1015, 0.8, laneDashHex) : laneDashHex;
         expect(
-          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, laneDashHex),
-          `fi=${fi} core rim CR >= 3.40:1 vs #333845`,
+          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, coreRimBg),
+          `fi=${fi} core rim CR >= 3.40:1 vs ${fi === 0 ? 'backed ' : ''}#333845`,
         ).toBeGreaterThanOrEqual(3.4);
         const coreRimLum = relativeLuminance(blendOverBg(coreRimOp!.color, coreRimOp!.alpha, BOSS_ASPHALT_HEX));
         expect(coreRimLum).toBeGreaterThanOrEqual(prevCoreRimLum - 1e-6);
@@ -10006,6 +10011,63 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.impactRings.filter((r) => r.active).length, 'Breachfang pushback interrupt preserves exact 2 base rings').toBe(2);
       expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length, 'Breachfang pushback preserves exact 10 sparks').toBe(10);
       expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length, 'Breachfang pushback preserves exact 6 drag shards').toBe(6);
+    });
+  });
+
+  describe('Commit #43: [R44-J5 Boss 侧] lunge_surge speed streaks 8-tier WCAG >= 3.2:1 over 2x Bulwark & centerline', () => {
+    it('1. lifts outer & inner lunge_surge speed streaks to CR >= 3.2:1 over #333845, 2x Bulwark cyan/gold, and #685434 across all 8 Flash levels with strict monotonicity (0 strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeBreachfangAsher({
+        id: 4301,
+        formIndex: 3,
+        x: 270,
+        y: 360,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 30,
+      });
+      const road = 0x333845;
+      const bulwCyan2 = blendOverBg(0x38bdf8, 0.12, blendOverBg(0x38bdf8, 0.12, road));
+      const bulwGold2 = blendOverBg(0xfbbf24, 0.12, blendOverBg(0xfbbf24, 0.12, road));
+      const stripe = 0x685434;
+      const worstBgs = [road, bulwCyan2, bulwGold2, stripe];
+
+      let prevOuterLum = -1;
+      let prevInnerLum = -1;
+      for (const fi of [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const streakRects = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'rect' &&
+            (o.y ?? 999) < boss.y - boss.radius &&
+            (Math.abs((o.w ?? 0) - 3.2) < 0.05 || Math.abs((o.w ?? 0) - 1.8) < 0.05),
+        );
+        const outerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 3.2) < 0.05);
+        const innerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 1.8) < 0.05);
+        expect(outerRect, `fi=${fi}: outer 3.2px surge streak exists`).toBeDefined();
+        expect(innerRect, `fi=${fi}: inner 1.8px surge streak exists`).toBeDefined();
+        for (const bg of worstBgs) {
+          expect(
+            blendedContrastRatio(outerRect!.color!, outerRect!.alpha ?? 1, bg),
+            `fi=${fi} outer CR vs 0x${bg.toString(16)} >= 3.2:1`,
+          ).toBeGreaterThanOrEqual(3.2);
+          expect(
+            blendedContrastRatio(innerRect!.color!, innerRect!.alpha ?? 1, bg),
+            `fi=${fi} inner CR vs 0x${bg.toString(16)} >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+        const outerLum = relativeLuminance(blendOverBg(outerRect!.color!, outerRect!.alpha ?? 1, road));
+        const innerLum = relativeLuminance(blendOverBg(innerRect!.color!, innerRect!.alpha ?? 1, road));
+        if (prevOuterLum >= 0) {
+          expect(outerLum, `fi=${fi}: outer luminance monotonic`).toBeGreaterThanOrEqual(prevOuterLum - 1e-6);
+          expect(innerLum, `fi=${fi}: inner luminance monotonic`).toBeGreaterThanOrEqual(prevInnerLum - 1e-6);
+        }
+        prevOuterLum = outerLum;
+        prevInnerLum = innerLum;
+      }
     });
   });
 });

@@ -13994,7 +13994,7 @@ export class AshtideScene extends Phaser.Scene {
         bossState.warning.justTriggeredWarningHorn &&
         !this.sim.tideState.bossWarningEmitted
       ) {
-        this.soundEngine.playBossWarningHorn();
+        this.soundEngine.playBossWarningHorn(this.sim.tide);
       }
       // Sync Boss HUD damage-number & reticle top clearance BEFORE renderWorld() so appearance/slide-in frames have 0 lag
       const warnBannerVis =
@@ -18401,11 +18401,12 @@ export class AshtideScene extends Phaser.Scene {
     const surgeActive = isWarden && (asher.surgeTicksLeft ?? 0) > 0;
     if (surgeActive) {
       const surgeFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-      // 0%: #d99226 @ 0.68 (lum 0.1912, CR 3.39:1) <= 50%: #fb923c @ 0.83 (lum 0.3019, CR 4.95:1) <= 100%: #fb923c @ 0.92 (lum 0.3599, CR 5.76:1)
-      const outerColor = flashVisible ? 0xfb923c : 0xd99226;
-      const outerAlpha = flashVisible ? 0.74 + 0.18 * surgeFlashIntensity : 0.68;
-      const innerColor = flashVisible ? 0xfbbf24 : 0xd99226;
-      const innerAlpha = flashVisible ? 0.76 + 0.16 * surgeFlashIntensity : 0.72;
+      // [R44-J5 Boss 侧] CR >= 3.28:1 (outer) / >= 3.64:1 (inner) across road, 2x Bulwark cyan/gold & #685434 stripe,
+      // strictly monotonic across all 8 Flash tiers [0..1] while preserving Flash-ON 0xfbbf24 compatibility.
+      const outerColor = flashVisible ? 0xfbbf24 : 0xf4ad48;
+      const outerAlpha = flashVisible ? 0.84 + 0.12 * surgeFlashIntensity : 0.88;
+      const innerColor = flashVisible ? 0xfbbf24 : 0xf6b850;
+      const innerAlpha = flashVisible ? 0.88 + 0.1 * surgeFlashIntensity : 0.9;
       if (typeof g.fillTriangle === 'function') {
         g.fillStyle(outerColor, outerAlpha);
         fillClippedRectFast(g, cx - r * 0.72 - 1.6, cy - r * 2.55, 3.2, r * 1.65, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -23866,7 +23867,8 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       } else {
-        // Non-flash charred core + high-contrast amber silhouette ring (0xd4a56a @ 0.72 -> CR 3.49:1 over #333845 lane dash, strictly < Flash-ON 1%..100%; R43-J3)
+        // Non-flash charred core + dark-backed amber silhouette ring (0xd4a56a @ <=0.62 over 0x0d1015 @ 0.80 ->
+        // CR 3.81:1 over #333845 lane dash [R43-J3] while preserving R13-8a 0% <= 50% <= 100% monotonicity at t=0/16ms)
         fx.fillStyle(0x3b2f26, b.alpha * 0.52);
         fillPolyDisk(fx, b.x, b.y, b.radius * 0.48, 12, WORLD_HIGHWAY_CLIP_BOUNDS);
         drawPrecomputedRingFast(
@@ -23875,9 +23877,20 @@ export class AshtideScene extends Phaser.Scene {
           b.y,
           b.radius * 0.48,
           12,
+          4.2,
+          0x0d1015,
+          clamp(b.alpha * 0.8, 0, 0.8),
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        drawPrecomputedRingFast(
+          fx,
+          b.x,
+          b.y,
+          b.radius * 0.48,
+          12,
           2.2,
           0xd4a56a,
-          clamp(b.alpha * 0.72, 0, 0.72),
+          clamp(b.alpha * 0.62, 0, 0.62),
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
