@@ -8088,5 +8088,26 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
     });
+
+    it('[R32-6] docs/PLAYTEST.md screenshot links exist on disk, pool ratio matches live catalog, and forbidden terminology is absent', () => {
+      const playtestMd = readFileSync(resolve(process.cwd(), 'docs/PLAYTEST.md'), 'utf8');
+      expect(playtestMd).not.toMatch(/\bwave\b/i);
+      expect(playtestMd).not.toMatch(/\bzombie\b/i);
+      expect(playtestMd).not.toContain('僵尸');
+
+      const totalImplemented = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedDefault = totalImplemented - META_GATED_CARD_IDS.size;
+      expect(playtestMd).toContain(`${expectedDefault}/${totalImplemented}`);
+
+      const imageMatches = [...playtestMd.matchAll(/!\[[^\]]*\]\((\.\.\/tools\/playtest\/screens\/[^)]+\.png)\)/g)];
+      expect(imageMatches.length).toBeGreaterThanOrEqual(6);
+      for (const match of imageMatches) {
+        const relPath = match[1]!;
+        const absPath = resolve(process.cwd(), 'docs', relPath);
+        expect(existsSync(absPath), `missing screenshot referenced in docs/PLAYTEST.md: ${relPath}`).toBe(true);
+        const bytes = readFileSync(absPath);
+        expect(bytes.length, `screenshot too small: ${relPath}`).toBeGreaterThan(10_000);
+      }
+    });
   });
 });
