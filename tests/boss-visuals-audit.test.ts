@@ -9770,11 +9770,13 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
       expect(s.worldGfx.strokePathCount).toBe(0);
       const safeDangerTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0xfc8181 || o.color === 0xfda4af),
+        (o) => o.op === 'tri' && (o.color === 0xff9494 || o.color === 0xffb4be || o.color === 0xfc8181 || o.color === 0xfda4af),
       );
       expect(safeDangerTris.length, 'safe heat_flare renders zero overheat-danger coral geometry').toBe(0);
 
-      // Imminent overheat: 88 + 16 = 104 >= 100 -> renders ring (40 tris) + 2 downward chevrons (8 tris) = 48 tris, strictly monotonic across 6 Flash levels
+      // Imminent overheat: 88 + 16 = 104 >= 100 -> renders dark 0x0d1015@0.88 backing + coral-rose ring + 2 downward chevrons
+      // strictly outside Breachfang P2 molten pincer fangs (71.89px) & shrinking amber ring (r+31.25=80.25px),
+      // WCAG >= 3.0:1 raw AND >= 6.5:1 over dark backing against #685434 highway centerline across all 6 Flash levels
       s.sim.turret.heat = 88;
       let prevLum = -1;
       for (const fi of [0, 0.25, 0.5, 0.75, 0.9, 1.0]) {
@@ -9783,21 +9785,32 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
         expect(s.worldGfx.strokePathCount).toBe(0);
-        // Coral-rose lerps strictly from 0xfc8181 (fi=0) to 0xfda4af (fi=1)
+        // [R19-1] Dark 0x0d1015 @ 0.88 backing ring + 2 chevron backings (>= 44 tris)
+        const darkBackingTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs((o.alpha ?? 0) - 0.88) < 1e-4,
+        );
+        expect(darkBackingTris.length, `fi=${fi}: [R19-1] dark 0x0d1015@0.88 backing >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // Coral-rose lerps strictly from 0xff9494 (fi=0) to 0xffb4be (fi=1)
         const coralTris = s.worldGfx.ops.filter((o) => {
           if (o.op !== 'tri' || o.color === undefined) return false;
           const rCh = (o.color >> 16) & 255;
           const gCh = (o.color >> 8) & 255;
           const bCh = o.color & 255;
-          return rCh >= 252 && gCh >= 129 && gCh <= 164 && bCh >= 129 && bCh <= 175;
+          return rCh === 255 && gCh >= 148 && gCh <= 180 && bCh >= 148 && bCh <= 190;
         });
         expect(coralTris.length, `fi=${fi}: danger ring + 2 chevrons >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // [R19-2] Every danger ring / chevron vertex clears Breachfang P2 fangs (71.89px) & shrinking amber ring (r+31.25=80.25px)
+        const minPolarDist = Math.min(
+          ...coralTris.map((o) => Math.hypot((o.x ?? bfP2.x) - bfP2.x, (o.y ?? bfP2.y) - bfP2.y)),
+        );
+        expect(minPolarDist, `fi=${fi}: [R19-2] danger ring clears Breachfang P2 fangs (71.89px) & amber ring (80.25px)`).toBeGreaterThanOrEqual(81.5);
         const sample = coralTris[0]!;
-        const crRoad = blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x333845);
-        const crLane = blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x3d4252);
-        expect(crRoad, `fi=${fi}: CR vs #333845 >= 3.5:1`).toBeGreaterThanOrEqual(3.5);
-        expect(crLane, `fi=${fi}: CR vs #3d4252 >= 3.4:1`).toBeGreaterThanOrEqual(3.4);
-        const curLum = relativeLuminance(blendOverBg(sample.color!, sample.alpha ?? 1, 0x333845));
+        const backedStripe = blendOverBg(0x0d1015, 0.88, 0x685434);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, backedStripe), `fi=${fi}: [R19-1] backed CR vs #685434 >= 6.5:1`).toBeGreaterThanOrEqual(6.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x685434), `fi=${fi}: [R19-1] raw CR vs #685434 >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x333845), `fi=${fi}: CR vs #333845 >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x3d4252), `fi=${fi}: CR vs #3d4252 >= 4.0:1`).toBeGreaterThanOrEqual(4.0);
+        const curLum = relativeLuminance(blendOverBg(sample.color!, sample.alpha ?? 1, backedStripe));
         if (prevLum >= 0) {
           expect(curLum, `fi=${fi}: strictly monotonic luminance`).toBeGreaterThan(prevLum);
         }
@@ -9824,7 +9837,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
-      const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xfc8181);
+      const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
       expect(govDangerTris.length, 'T20 P1 +8 flare crossing #22 90% governor cap triggers Flash-OFF danger ring').toBeGreaterThanOrEqual(44);
     });
 
