@@ -115,10 +115,11 @@ export function normalizeHp(hp: number, maxHp: number): number {
   const safeMax = sanitizeFinite(maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
   const clamped = clamp(sanitizeFinite(hp, 0, 0, safeMax), 0, safeMax);
   const rounded = Math.round(clamped * 100) / 100;
-  if (rounded <= 0) {
+  const guarded = clamped > 1e-9 && rounded === 0 ? 0.01 : rounded;
+  if (guarded <= 0) {
     return 0;
   }
-  return rounded > safeMax ? Math.floor(safeMax * 100) / 100 : rounded;
+  return guarded > safeMax ? Math.floor(safeMax * 100) / 100 : guarded;
 }
 
 function round4(value: number): number {
@@ -1274,9 +1275,21 @@ export function applyFieldTuning(
         1_000_000,
       );
       const capBonus = sanitizeFinite(effect.heatCapacityBonus, 0, 0, 100_000);
+      const nextMaxHeat = round2(baseMaxHeat + capBonus);
+      const baseOverheatCoolRate = sanitizeFinite(
+        spec.overheatCoolRate,
+        DEFAULT_TURRET_SPEC.overheatCoolRate,
+        0,
+        1_000_000,
+      );
+      const nextOverheatCoolRate =
+        baseMaxHeat > 0 && capBonus > 0
+          ? round4(Math.min(1_000_000, baseOverheatCoolRate * (nextMaxHeat / baseMaxHeat)))
+          : baseOverheatCoolRate;
       state.turret.spec = {
         ...spec,
-        maxHeat: round2(baseMaxHeat + capBonus),
+        maxHeat: nextMaxHeat,
+        overheatCoolRate: nextOverheatCoolRate,
       };
       break;
     }

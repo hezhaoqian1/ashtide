@@ -1012,7 +1012,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(fullHit?.damage).toBe(12);
     expect(hpBeforeFull - state.hp).toBe(12);
 
-    // With breachDamageMultiplier = 1.5 and Aegis ready: total 18, 1 bolt = round(4.5) = 5 -> 13 dmg
+    // With breachDamageMultiplier = 1.5 and Aegis ready: total 18, 1 bolt = round2(4.5) = 4.5 -> 13.5 dmg
     state.cardMods.breachDamageMultiplier = 1.5;
     state.cardMods.aegisReady = true;
     state.cardMods.aegisCooldownTicks = 0;
@@ -1023,8 +1023,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       multHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
-    expect(multHit?.damage).toBe(13);
-    expect(hpBeforeMult - state.hp).toBe(13);
+    expect(multHit?.damage).toBe(13.5);
+    expect(hpBeforeMult - state.hp).toBe(13.5);
   });
 
   it('8. Tide 20 Climax Kill Banishment cancels pendingSpawns, banishes surviving splitters with 0 splits/0 kill-scrap inflation/0 hull damage (incl. re-entrant corpseShrapnel kill), and leaves non-climax T15 untouched', () => {

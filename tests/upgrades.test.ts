@@ -964,8 +964,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       breachEvent = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
     expect(breachEvent).toBeDefined();
-    expect(breachEvent!.damage).toBe(Math.round(20 * wagerEff.breachDamageTakenMultiplier));
-    expect(state.hp).toBe(hpBeforeBreach - Math.round(20 * wagerEff.breachDamageTakenMultiplier));
+    const expectedBreachDamage = Number((20 * wagerEff.breachDamageTakenMultiplier).toFixed(2));
+    expect(breachEvent!.damage).toBe(expectedBreachDamage);
+    expect(state.hp).toBe(Number((hpBeforeBreach - expectedBreachDamage).toFixed(2)));
 
     // Finish remaining Tide 2 asher cleanly by shooting it down -> Tide 2 clear enters field_tuning draft with 3 choices
     advanceUntilPhase(state, 'upgrade', 600, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -3392,24 +3393,31 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const breachEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const breach = breachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(breach).toBeDefined();
-    expect(breach!.damage).toBe(Math.round(20 * glassEff.incomingDamageMultiplier));
-    expect(state.hp).toBe(hpBefore - Math.round(20 * glassEff.incomingDamageMultiplier));
+    const expectedGlassBreach = Number((20 * glassEff.incomingDamageMultiplier).toFixed(2));
+    expect(breach!.damage).toBe(expectedGlassBreach);
+    expect(state.hp).toBe(Number((hpBefore - expectedGlassBreach).toFixed(2)));
 
-    // Stacking with tide-blood-surge multiplies breach damage (1.85 * 1.40) and speed (1.18 * 1.08)
+    // Stacking with tide-blood-surge multiplies breach damage with 2dp precision and speed
     expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
     boss.y = DEFENSE_LINE_Y - 0.1;
     const hpBeforeBossBreach = state.hp;
     const stackedEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const bossBreach = stackedEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(bossBreach).toBeDefined();
-    const expectedStacked = Math.round(
-      boss.contactDamage *
+    const expectedStacked = Number(
+      (
+        boss.contactDamage *
         wagerEff.breachDamageTakenMultiplier *
-        glassEff.incomingDamageMultiplier,
+        glassEff.incomingDamageMultiplier
+      ).toFixed(2),
+    );
+    const expectedHpAfterBossBreach = Math.max(
+      0,
+      Number((hpBeforeBossBreach - expectedStacked).toFixed(2)),
     );
     expect(bossBreach!.damage).toBe(expectedStacked);
-    expect(bossBreach!.remainingHp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
-    expect(state.hp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
+    expect(bossBreach!.remainingHp).toBe(expectedHpAfterBossBreach);
+    expect(state.hp).toBe(expectedHpAfterBossBreach);
   });
 
   it('maintains 100% deterministic tick-by-tick hashes and JSON/structuredClone parity with all 4 newly wired rule cards + capped field tunings active', () => {
