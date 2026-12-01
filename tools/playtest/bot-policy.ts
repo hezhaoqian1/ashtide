@@ -412,7 +412,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           speed *= 1.04;
         }
         if (hasCard(appliedCardIds, 'tide-glass-bounty')) {
-          speed *= 1.06;
+          speed *= 1.1;
         }
       }
       if (ashencrownForm === 2) {
@@ -451,7 +451,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   ): number {
     let fireRate = BASE_FIRE_RATE[turretId] ?? 2.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
-      fireRate *= 0.6;
+      fireRate *= 0.62;
     }
     // [R30-2] #55 shoulder-autocannon applies 0.90x main turret fire rate (1e36192)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
@@ -512,7 +512,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         maxHp > 0
           ? clamp(1 - hp / maxHp, 0, 1)
           : 0;
-      heatPerShot *= 1 + 0.58 * missingHpRatio;
+      heatPerShot *= 1 + 0.95 * missingHpRatio;
     }
     // [R28-D1.2 / R29-D1-2] Ashencrown Phase 3 (redline_brinkmanship) multiplies shot & surcharge heat by 1.18x
     if (ashencrownForm === 3) {
@@ -1194,13 +1194,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return clampAimResult(emergency.simX, emergency.simY, true, false);
     }
 
-    // 2. With ballistics-sniper-horizon and no emergency threat, prefer long-range targets (dist > 420)
+    // 2. With ballistics-sniper-horizon and no emergency threat, prefer long-range targets
+    // (dist > 488 world px covers both 590*0.75=442.5px and dev-sys@dae7fcb 650*0.75=487.5px)
     if (hasCard(appliedCardIds, 'ballistics-sniper-horizon') && maxSimY < 620) {
       const farPool: TelemetryAsherSnapshot[] = [];
       for (let i = 0; i < engageable.length; i += 1) {
         const a = engageable[i]!;
         const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
-        if (dist > 420) {
+        if (dist > 488) {
           farPool.push(a);
         }
       }

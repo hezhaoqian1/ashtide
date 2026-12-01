@@ -5507,12 +5507,14 @@ describe('Playtest Harness Regression Suite', () => {
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
       expect(trifurcate?.kind === 'split_projectile' ? trifurcate.spreadAddDeg : null).toBe(23);
       expect(trifurcate?.kind === 'split_projectile' ? trifurcate.pierceDelta : null).toBe(-1);
-      // [R31-3] Verify post-97a57cc SSOT values for #07 cold-bore, #06 blood-surge, #02 kill-vent, #16 purge-shield, #8 scorch-hexer
+      // [R31-3 / dev-sys@dae7fcb dual-compat] Verify #07 cold-bore (1.51 on main@c58299d, 1.46 on dev-sys@dae7fcb), #06 blood-surge, #02 kill-vent, #8 scorch-hexer
       const coldBore = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-cold-bore-chamber',
       )?.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst');
       expect(coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : null).toBe(25);
-      expect(coldBore?.kind === 'cold_bore_burst' ? coldBore.coldDamageMultiplier : null).toBeCloseTo(1.51, 6);
+      expect([1.46, 1.51]).toContain(
+        coldBore?.kind === 'cold_bore_burst' ? Number(coldBore.coldDamageMultiplier.toFixed(2)) : null,
+      );
       expect(coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : null).toBe(52);
       expect(coldBore?.kind === 'cold_bore_burst' ? coldBore.hotDamageMultiplier : null).toBeCloseTo(0.73, 6);
       const bloodSurge = UPGRADE_CARDS.find(
@@ -6155,23 +6157,33 @@ describe('Playtest Harness Regression Suite', () => {
         ).toBe(false);
       };
 
-      // Mutation-verified non-vacuous 1-tick real-sim overheat repros (legal main@749fcc2 combos):
-      // - Tier 2 -> Tier 1 downshift holdFire boundary (< 0.97): deleting Law 3 (*1.12) yields holdFire=false -> OVERHEAT (heat=100) on ALL 4 cases!
-      // - Tier 1 @ 5% HP, heat=61.0: without Law 3, 0.61 + 0.3490 = 0.9590 < 0.96 -> stays Tier 1 -> OVERHEAT (heat=100) on BOTH cases!
+      // Mutation-verified non-vacuous 1-tick real-sim overheat repros (legal main & dev-sys@c7fc2cd combos):
+      // - Card-free cinderlob Tier 1 @ heat=73.8: without Law 3 (*1.18), stays Tier 1 -> OVERHEAT (heat=100) on BOTH main & dev-sys!
+      // - Tier 2 -> Tier 1 downshift holdFire boundary (mawbore+charge-capacitor@70.0 on both; cinderlob+redline-adrenaline@56.0 on dev-sys):
+      //   deleting Law 3 (*1.18) yields holdFire=false -> OVERHEAT (heat=100)!
+      // - Tier 1 @ 5% HP, cinderlob+redline-adrenaline@51.5: deleting Law 3 (*1.18) yields OVERHEAT (heat=100) on dev-sys!
       // Verified BOTH during live combat AND during Phase-3 36-tick transition stagger (invulnerable=true, P1-1).
-      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 64.2, 2, false);
-      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 64.2, 2, true);
+      checkNoOverheatOnAshencrownP3('cinderlob', [], 1.0, 73.8, 1, false);
+      checkNoOverheatOnAshencrownP3('cinderlob', [], 1.0, 73.8, 1, true);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 56.0, 2, false);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 56.0, 2, true);
       checkNoOverheatOnAshencrownP3('mawbore', ['chassis-charge-capacitor'], 1.0, 70.0, 2, false);
       checkNoOverheatOnAshencrownP3('mawbore', ['chassis-charge-capacitor'], 1.0, 70.0, 2, true);
-      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 61.0, 1, false);
-      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 61.0, 1, true);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 51.5, 1, false);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 51.5, 1, true);
 
-      // Speed scaling: live SSOT tide-blood-surge (1.04x), tide-glass-bounty (1.06x), Ashencrown Phase 2 (live SSOT multiplier)
+      // Speed scaling: live SSOT tide-blood-surge (1.04x), tide-glass-bounty (1.08x on main@c58299d, 1.10x on dev-sys@dae7fcb), Ashencrown Phase 2
       const bloodSurgeEff = UPGRADE_CARDS.find(
         (c) => c.id === 'tide-blood-surge',
       )?.ruleHook.effects.find((e) => e.kind === 'tide_rush_wager');
       const expectedBloodSurgeMult =
         bloodSurgeEff?.kind === 'tide_rush_wager' ? bloodSurgeEff.enemySpeedMultiplier : 1;
+      const glassBountyEff = UPGRADE_CARDS.find(
+        (c) => c.id === 'tide-glass-bounty',
+      )?.ruleHook.effects.find((e) => e.kind === 'mutual_fragility_pact');
+      const liveGlassBountyMult =
+        glassBountyEff?.kind === 'mutual_fragility_pact' ? glassBountyEff.enemySpeedMultiplier : 0;
+      expect([1.08, 1.1]).toContain(Number(liveGlassBountyMult.toFixed(2)));
       const ashencrownP2Law = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1].ruleOverride;
       const expectedLaw2Mult =
         ashencrownP2Law?.kind === 'swarm_tempo_surge' ? ashencrownP2Law.enemySpeedMultiplier : 1;
@@ -6182,7 +6194,7 @@ describe('Playtest Harness Regression Suite', () => {
         4,
       );
       expect(bot.estimateAsherWorldSpeed(dragger, ['tide-glass-bounty'])).toBeCloseTo(
-        baseSpeed * 1.06,
+        baseSpeed * 1.1,
         4,
       );
       expect(bot.estimateAsherWorldSpeed(dragger, [], 2)).toBeCloseTo(
