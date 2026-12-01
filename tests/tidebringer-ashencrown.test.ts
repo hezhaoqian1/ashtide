@@ -203,11 +203,11 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(t20.isBossTide).toBe(true);
     const bossGroup = t20.groups.find((g) => g.spec.isBoss);
     expect(bossGroup?.spec.id).toBe('tidebringer-ashencrown');
-    expect(bossGroup?.spec.maxHp).toBe(672); // 420 * 1.60 — strictly highest HP Tidebringer (> 665 Breachfang)
-    expect(bossGroup?.spec.maxShield).toBe(34); // round(672 * 0.05)
+    expect(bossGroup?.spec.maxHp).toBe(10_880); // 6800 * 1.60 — strictly highest HP Tidebringer (> 2100 Breachfang)
+    expect(bossGroup?.spec.maxShield).toBe(653); // round(10880 * 0.06)
     expect(bossGroup?.spec.radius).toBe(51); // round(44 * 0.75 * 1.54) — strictly largest radius (> 49)
-    expect(bossGroup?.spec.contactDamage).toBe(24);
-    expect(bossGroup?.spec.attackCooldownSec).toBe(2.0);
+    expect(bossGroup?.spec.contactDamage).toBe(18);
+    expect(bossGroup?.spec.attackCooldownSec).toBe(2.1);
     expect(bossGroup?.spec.reward).toBe(220);
     expect(bossGroup?.startDelayTicks).toBe(Math.round(1.5 * TICK_RATE)); // 90 ticks
 
@@ -261,9 +261,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(boss.kind).toBe('tidebringer-ashencrown');
     expect(boss.tidebringerId).toBe('tidebringer-ashencrown');
     expect(boss.radius).toBe(51);
-    expect(boss.hp).toBe(672);
-    expect(boss.shield).toBe(34);
-    expect(boss.pressureCooldownTicks).toBe(Math.max(1, Math.round(8.5 * 0.35 * TICK_RATE)));
+    expect(boss.hp).toBe(10_880);
+    expect(boss.shield).toBe(653);
+    expect(boss.pressureCooldownTicks).toBe(Math.max(1, Math.round(8.0 * 0.35 * TICK_RATE)));
     expect(isBossEntering(boss)).toBe(true);
     // Global law MUST remain inactive strictly while Boss is still entering
     expect(getActiveTidebringerRuleOverride(state)).toBeNull();
@@ -273,7 +273,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(enteringBossSnap?.deathTier).toBe('climax');
   });
 
-  it('2. executes P1 一律·熄冷压膛 (thermal_suppression): emits rule_override(1) once on entrance, slows passive cooling to 0.88x without altering overheat recovery, summons ember-spitter, and fires +6 heat_flare', () => {
+  it('2. executes P1 一律·熄冷压膛 (thermal_suppression): emits rule_override(1) once on entrance, slows passive cooling to 0.80x without altering overheat recovery, summons ember-spitter, and fires +10 heat_flare', () => {
     const coolRate = 40;
     const overheatCoolRate = 36;
     const state = createSimState(20002, {
@@ -319,8 +319,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(activeLaw).toEqual({
       kind: 'thermal_suppression',
       label: '热律封锁',
-      summary: '炮台被动散热降至 88%',
-      coolRateMultiplier: 0.88,
+      summary: '炮台被动散热降至 80%',
+      coolRateMultiplier: 0.8,
     });
 
     // Clear escorts and pause boss pressure so heat measurement is isolated
@@ -335,8 +335,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(
       normalCoolEvs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'rule_override'),
     ).toBe(false);
-    // Passive cooling strictly reduced to 0.88x
-    expect(state.turret.heat).toBeCloseTo(60 - coolRate * 0.88 * FIXED_DT, 6);
+    // Passive cooling strictly reduced to 0.80x
+    expect(state.turret.heat).toBeCloseTo(60 - coolRate * 0.8 * FIXED_DT, 6);
 
     // Overheat lock recovery MUST remain 100% UNCHANGED (never extends overheat penalty!)
     state.turret.heat = 80;
@@ -344,7 +344,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(state.turret.heat).toBeCloseTo(80 - overheatCoolRate * FIXED_DT, 6);
 
-    // Trigger P1 heat_flare (+6 heat) and verify telegraph -> trigger
+    // Trigger P1 heat_flare (+10 heat) and verify telegraph -> trigger
     state.turret.overheated = false;
     state.turret.heat = 20;
     boss.pressureCooldownTicks = 2;
@@ -362,7 +362,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       );
     }
     expect(teleEv).toBeDefined();
-    expect(flareEv?.value).toBe(6);
+    expect(flareEv?.value).toBe(10);
 
     // While overheated, heat_flare must NOT add heat (heat keeps cooling monotonically on the trigger tick)
     state.turret.overheated = true;
@@ -390,13 +390,13 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(sawOverheatedFlare).toBe(true);
   });
 
-  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (444 HP), lifts thermal_suppression, speeds non-bosses +5% (Boss unaffected), grants non-stacking 5% DR even with 0 aura emitters, summons fissure-husk, and fires 2x2 ranged_barrage', () => {
+  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (7181 HP), lifts thermal_suppression, speeds non-bosses +16% (Boss unaffected), grants non-stacking 16% DR even with 0 aura emitters, summons 2 fissure-husks, and fires 5x4 ranged_barrage', () => {
     const coolRate = 40;
     const state = createSimState(20003, {
       totalTides: 1,
       enableUpgrades: false,
       maxHp: 2000,
-      turretSpec: makePrecisionTurret({ damage: 600, coolRate }),
+      turretSpec: makePrecisionTurret({ damage: 15_000, coolRate }),
       tideProvider: makeAshencrownSoloTide(),
     });
 
@@ -410,7 +410,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     boss.pressureCooldownTicks = 500;
     boss.summonCooldownTicks = 500;
 
-    // Massive overkill shot clamps cleanly at ceil(672 * 0.66) = 444 and enters Phase 2
+    // Massive overkill shot clamps cleanly at ceil(10880 * 0.66) = 7181 and enters Phase 2
     let p2Ev: BossPhaseChangeEvent | undefined;
     let law2Ev: BossAbilityEvent | undefined;
     for (let t = 0; t < 15 && !p2Ev; t += 1) {
@@ -426,21 +426,21 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(p2Ev?.toForm).toBe(2);
     expect(law2Ev?.value).toBe(2);
     expect(boss.formIndex).toBe(2);
-    expect(boss.hp).toBe(Math.ceil(672 * 0.66)); // 444
-    expect(boss.shield).toBe(Math.round(672 * 0.04)); // 27
+    expect(boss.hp).toBe(Math.ceil(10_880 * 0.66)); // 7181
+    expect(boss.shield).toBe(Math.round(10_880 * 0.16)); // 1741
     expect(boss.phaseTransitionTicks).toBe(Math.round(0.55 * TICK_RATE)); // 33
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'swarm_tempo_surge',
       label: '灰潮沸腾',
-      summary: '全场灰者移速 +5% 且获 5% 护幕',
-      enemySpeedMultiplier: 1.05,
-      escortDamageReduction: 0.05,
+      summary: '全场灰者移速 +16% 且获 16% 护幕',
+      enemySpeedMultiplier: 1.16,
+      escortDamageReduction: 0.16,
     });
     expect(
       state.ashers.filter(
         (a) => !a.isBoss && a.kind === 'fissure-husk' && a.summonerBossId === boss.id,
       ).length,
-    ).toBe(1);
+    ).toBe(2);
 
     // Wait out 33-tick phase stagger, then verify Law 1 thermal_suppression is IMMEDIATELY lifted (1.0x cooling)
     for (let t = 0; t < 35; t += 1) {
@@ -452,7 +452,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(state.turret.heat).toBeCloseTo(60 - coolRate * FIXED_DT, 6);
 
-    // Spawn a test non-boss runner far from boss and verify 1.05x speed (while boss moves at exact 1.0x speed)
+    // Spawn a test non-boss runner far from boss and verify 1.16x speed (while boss moves at exact 1.0x speed)
     state.ashers = [boss];
     boss.x = 120;
     boss.y = 260;
@@ -487,9 +487,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const runnerYBefore = runner.y;
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(boss.y - bossYBefore).toBeCloseTo(boss.speed * FIXED_DT, 5); // Boss unaffected by swarm_tempo_surge!
-    expect(runner.y - runnerYBefore).toBeCloseTo(60 * 1.05 * FIXED_DT, 5); // Non-boss +5% speed!
+    expect(runner.y - runnerYBefore).toBeCloseTo(60 * 1.16 * FIXED_DT, 5); // Non-boss +16% speed!
 
-    // Verify 5% non-boss DR applies with ZERO aura emitters present
+    // Verify 16% non-boss DR applies with ZERO aura emitters present
     state.turret.spec = makePrecisionTurret({ damage: 100, coolRate });
     state.turret.fireCooldown = 0;
     let hitNoAura: HitEvent | undefined;
@@ -497,9 +497,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const evs = stepSim(state, { aimX: runner.x, aimY: runner.y, holdFire: t === 0 });
       hitNoAura = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === runner.id);
     }
-    expect(hitNoAura?.hpDamage).toBeCloseTo(95, 4); // 100 * (1 - 0.05)
+    expect(hitNoAura?.hpDamage).toBeCloseTo(84, 4); // 100 * (1 - 0.16)
 
-    // Verify NON-STACKING max(auraDr, lawDr): add a 20% bulwarkAura carrier nearby -> 20% DR (NOT 25% or 24%)
+    // Verify NON-STACKING max(auraDr, lawDr): add a 20% bulwarkAura carrier nearby -> 20% DR (NOT 36% or 32.8%)
     const auraCarrier: Asher = {
       ...runner,
       id: 9002,
@@ -519,12 +519,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const evs = stepSim(state, { aimX: runner.x, aimY: runner.y, holdFire: t === 0 });
       hitWithAura = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === runner.id);
     }
-    expect(hitWithAura?.hpDamage).toBeCloseTo(80, 4); // max(0.20, 0.05) = 0.20!
+    expect(hitWithAura?.hpDamage).toBeCloseTo(80, 4); // max(0.20, 0.16) = 0.20!
 
-    // Verify P2 ranged_barrage fires 2x2 = 4 hull damage
+    // Verify P2 ranged_barrage fires 5x4 = 20 hull damage
     state.ashers = [boss];
     boss.x = TURRET_X;
-    boss.y = 500; // within ranged_barrage range (500 * 0.75 = 375 from 820 -> y >= 445)
+    boss.y = 500; // within ranged_barrage range (600 * 0.75 = 450 from 820 -> y >= 370)
     boss.pressureCooldownTicks = 2;
     const hpBeforeBarrage = state.hp;
     let barrageEv: BossAbilityEvent | undefined;
@@ -537,17 +537,17 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       );
       turretHitEv ??= evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
-    expect(barrageEv?.value).toBe(2); // projectileCount = 2
-    expect(turretHitEv?.damage).toBe(4); // 2 * 2 = 4 hull damage
-    expect(hpBeforeBarrage - state.hp).toBe(4);
+    expect(barrageEv?.value).toBe(5); // projectileCount = 5
+    expect(turretHitEv?.damage).toBe(20); // 5 * 4 = 20 hull damage
+    expect(hpBeforeBarrage - state.hp).toBe(20);
   });
 
-  it('4. executes P3 三律·红线死斗 (redline_brinkmanship): clamps at 33% (222 HP), lifts swarm_tempo_surge, scales shot heat +12% (incl. throttle upshift), grants +35% dmg at >=50% heat stacking multiplicatively with redline (1.9575x) across direct/burnZone/blade, and clears immediately on Boss death', () => {
+  it('4. executes P3 三律·红线死斗 (redline_brinkmanship): clamps at 33% (3591 HP), lifts swarm_tempo_surge, scales shot heat +20% (incl. throttle upshift), grants +35% dmg at >=50% heat stacking multiplicatively with redline (1.9575x) across direct/burnZone/blade, and clears immediately on Boss death', () => {
     const state = createSimState(20004, {
       totalTides: 1,
       enableUpgrades: false,
       maxHp: 2000,
-      turretSpec: makePrecisionTurret({ damage: 1000, heatPerShot: 0 }),
+      turretSpec: makePrecisionTurret({ damage: 15_000, heatPerShot: 0 }),
       tideProvider: makeAshencrownSoloTide(),
     });
 
@@ -587,18 +587,18 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(p3Ev?.toForm).toBe(3);
     expect(law3Ev?.value).toBe(3);
     expect(boss.formIndex).toBe(3);
-    expect(boss.hp).toBe(Math.ceil(672 * 0.33)); // 222
-    expect(boss.shield).toBe(Math.round(672 * 0.03)); // 20
+    expect(boss.hp).toBe(Math.ceil(10_880 * 0.33)); // 3591
+    expect(boss.shield).toBe(Math.round(10_880 * 0.24)); // 2611
     expect(
       state.ashers.filter(
         (a) => !a.isBoss && a.kind === 'cinder-dart' && a.summonerBossId === boss.id,
       ).length,
-    ).toBe(1);
+    ).toBe(2);
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'redline_brinkmanship',
       label: '红线死斗',
-      summary: '单发产热 +12%，热量≥50% 伤害 +35%',
-      heatPerShotMultiplier: 1.12,
+      summary: '单发产热 +20%，热量≥50% 伤害 +35%',
+      heatPerShotMultiplier: 1.2,
       heatThresholdRatio: 0.5,
       hotDamageBonusRatio: 0.35,
     });
@@ -642,7 +642,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(dummy.y - dummyY0).toBeCloseTo(60 * FIXED_DT, 5);
 
-    // Verify Law 3 heatPerShot (+12%) & damage scaling at heat=40 (1.00x), heat=50 (1.35x), heat=75 (1.45*1.35=1.9575x)
+    // Verify Law 3 heatPerShot (+20%) & damage scaling at heat=40 (1.00x), heat=50 (1.35x), heat=75 (1.45*1.35=1.9575x)
     const shootDummyAtHeat = (startHeat: number, damage = 100, heatPerShot = 10): {
       dmg: number;
       heatDelta: number;
@@ -665,18 +665,18 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     };
 
     const coldShot = shootDummyAtHeat(40);
-    expect(coldShot.heatDelta).toBeCloseTo(10 * 1.12, 5); // +12% heatPerShot
+    expect(coldShot.heatDelta).toBeCloseTo(10 * 1.2, 5); // +20% heatPerShot
     expect(coldShot.dmg).toBeCloseTo(100, 4); // Below 50% threshold -> 1.00x (also confirms Law 2 DR lifted!)
 
     const warmShot = shootDummyAtHeat(50);
-    expect(warmShot.heatDelta).toBeCloseTo(10 * 1.12, 5);
+    expect(warmShot.heatDelta).toBeCloseTo(10 * 1.2, 5);
     expect(warmShot.dmg).toBeCloseTo(135, 4); // >=50% heat -> 1.35x
 
     const redlineShot = shootDummyAtHeat(75);
-    expect(redlineShot.heatDelta).toBeCloseTo(10 * 1.12, 5);
+    expect(redlineShot.heatDelta).toBeCloseTo(10 * 1.2, 5);
     expect(redlineShot.dmg).toBeCloseTo(100 * (1 + REDLINE_DAMAGE_BONUS) * 1.35, 4); // 1.45 * 1.35 = 1.9575x!
 
-    // Verify mid-cooldown throttle upshift heat top-up ALSO scales by 1.12x
+    // Verify mid-cooldown throttle upshift heat top-up ALSO scales by 1.20x
     state.turret.spec = makePrecisionTurret({ damage: 10, heatPerShot: 10, coolRate: 0, fireRate: 2 });
     state.turret.heat = 0;
     state.turret.overheated = false;
@@ -684,10 +684,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.turret.throttleTier = 0; // Tier 0 heatMult = 0.45
     stepSim(state, { aimX: dummy.x, aimY: dummy.y, holdFire: true, throttleTier: 0 });
     const heatTier0 = state.turret.heat;
-    expect(heatTier0).toBeCloseTo(10 * 0.45 * 1.12, 5);
-    // Upshift to Tier 3 (heatMult = 1.90) on the very next tick while still on cooldown -> top-up = 10 * (1.90 - 0.45) * 1.12
+    expect(heatTier0).toBeCloseTo(10 * 0.45 * 1.2, 5);
+    // Upshift to Tier 3 (heatMult = 1.90) on the very next tick while still on cooldown -> top-up = 10 * (1.90 - 0.45) * 1.20
     stepSim(state, { aimX: dummy.x, aimY: dummy.y, holdFire: false, throttleTier: 3 });
-    expect(state.turret.heat).toBeCloseTo(10 * 1.9 * 1.12, 5);
+    expect(state.turret.heat).toBeCloseTo(10 * 1.9 * 1.2, 5);
 
     // Verify cinderlob delayed_mortar direct blast hit AND burnZone DPS both inherit Law 3 +35% damage at >=50% heat
     dummy.speed = 0;
@@ -801,10 +801,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(state.turret.overheated).toBe(true);
     state.turret.overheated = false;
 
-    // Verify P3 lunge_surge fires with surgeKbResist = 0.92
+    // Verify P3 lunge_surge fires with surgeKbResist = 0.96
     boss.pressureCooldownTicks = 2;
     let surgeEv: BossAbilityEvent | undefined;
-    for (let t = 0; t < 65 && !surgeEv; t += 1) {
+    for (let t = 0; t < 70 && !surgeEv; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       surgeEv ??= evs.find(
         (e): e is BossAbilityEvent =>
@@ -813,10 +813,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(surgeEv).toBeDefined();
     expect(boss.surgeTicksLeft).toBeGreaterThan(0);
-    expect(boss.kbResist).toBeCloseTo(0.92, 6);
+    expect(boss.kbResist).toBeCloseTo(0.96, 6);
 
-    // Kill Boss -> Law 3 MUST clear IMMEDIATELY to null with ZERO residue on the very next shot!
-    state.turret.spec = makePrecisionTurret({ damage: 500, heatPerShot: 10, coolRate: 0 });
+    // Kill Boss -> Law 3 MUST clear IMMEDIATELY to null with ZERO residue, AND climax kill banishes surviving non-boss dummy!
+    state.turret.spec = makePrecisionTurret({ damage: 15_000, heatPerShot: 10, coolRate: 0 });
     state.turret.fireCooldown = 0;
     state.turret.heat = 55;
     state.turret.throttleTier = 1;
@@ -825,11 +825,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(state.ashers.some((a) => a.isBoss)).toBe(false);
     expect(getActiveTidebringerRuleOverride(state)).toBeNull();
-
-    // Very next shot at heat=55 must revert strictly to 1.00x heatPerShot (10) & 1.00x damage (100)!
-    const postKillShot = shootDummyAtHeat(55, 100, 10);
-    expect(postKillShot.heatDelta).toBeCloseTo(10, 5);
-    expect(postKillShot.dmg).toBeCloseTo(100, 4);
+    // Climax Kill Banishment cleared the non-boss dummy cleanly on the same kill tick
+    expect(state.ashers.length).toBe(0);
+    expect(state.phase).toBe('victory');
   });
 
   it('5. maintains bit-identical Tide 20 determinism (hashSimState), simAdapter activeRuleOverride/deathTier forwarding, and tools/balance/sim.ts 3-law parity', () => {
@@ -961,4 +959,212 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(t20.phase3ReachRate).toBeGreaterThan(0);
     expect(t20.bossKillRate).toBeGreaterThan(0);
   }, 30_000);
+
+  it('7. multi-bolt ranged_barrage consumes single-hit Aegis to block exactly 1 bolt (4 of 5 bolts land) and leaves single-bolt or non-Aegis paths untouched', () => {
+    const state = createSimState(20007, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    // Push into Phase 2 (ranged_barrage 5x4 = 20 dmg)
+    for (let t = 0; t < 15 && boss.formIndex < 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    state.ashers = [boss];
+    boss.phaseTransitionTicks = 0;
+    boss.y = 500;
+    boss.pressureCooldownTicks = 2;
+
+    // Enable ablative-plates Aegis (ready) -> 5-bolt salvo (5x4=20) MUST consume Aegis and block ONLY 1 bolt (4 dmg), dealing 16 dmg!
+    state.cardMods.aegisRechargeSec = 8.5;
+    state.cardMods.aegisReady = true;
+    state.cardMods.aegisCooldownTicks = 0;
+    const hpBefore = state.hp;
+    let barrageHit: TurretHitEvent | undefined;
+    for (let t = 0; t < 80 && !barrageHit; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      barrageHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+    }
+    expect(barrageHit).toBeDefined();
+    expect(barrageHit?.damage).toBe(16); // 20 - 4 (1 bolt blocked)
+    expect(hpBefore - state.hp).toBe(16);
+    expect(state.cardMods.aegisReady).toBe(false);
+    expect(state.cardMods.aegisCooldownTicks).toBe(Math.round(8.5 * TICK_RATE));
+
+    // Next barrage while Aegis is recharging deals full 20 dmg
+    boss.pressureCooldownTicks = 2;
+    const hpBeforeFull = state.hp;
+    let fullHit: TurretHitEvent | undefined;
+    for (let t = 0; t < 80 && !fullHit; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      fullHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+    }
+    expect(fullHit?.damage).toBe(20);
+    expect(hpBeforeFull - state.hp).toBe(20);
+
+    // With breachDamageMultiplier = 1.5 and Aegis ready: total 30, 1 bolt = 6 -> 24 dmg
+    state.cardMods.breachDamageMultiplier = 1.5;
+    state.cardMods.aegisReady = true;
+    state.cardMods.aegisCooldownTicks = 0;
+    boss.pressureCooldownTicks = 2;
+    const hpBeforeMult = state.hp;
+    let multHit: TurretHitEvent | undefined;
+    for (let t = 0; t < 80 && !multHit; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      multHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+    }
+    expect(multHit?.damage).toBe(24);
+    expect(hpBeforeMult - state.hp).toBe(24);
+  });
+
+  it('8. Tide 20 Climax Kill Banishment cancels pendingSpawns, banishes surviving splitters with 0 splits/0 kill-scrap inflation/0 hull damage (incl. re-entrant corpseShrapnel kill), and leaves non-climax T15 untouched', () => {
+    const state = createSimState(20008, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 200,
+      turretSpec: makePrecisionTurret({ damage: 25_000 }),
+      tideProvider: () => ({ ...getDefaultTideConfig(20), tide: 20, intermissionTicks: 0 }),
+    });
+    // Step until Ashencrown spawns and completes entrance
+    for (let t = 0; t < 400; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const b = state.ashers.find((a) => a.isBoss);
+      if (b && !isBossEntering(b)) {
+        break;
+      }
+    }
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.shield = 0;
+    boss.formIndex = 3;
+    boss.hp = 100;
+    boss.phaseTransitionTicks = 0;
+
+    // Seed a fissure-husk splitter (which would normally split into 3 ash-mites on death) + keep pendingSpawns non-empty!
+    const husk: Asher = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 9501,
+      kind: 'fissure-husk',
+      name: '裂腔母灰',
+      archetype: 'splitter',
+      x: 120,
+      y: 420,
+      vx: 0,
+      vy: 30,
+      radius: 15,
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 30,
+      contactDamage: 9,
+      reward: 8,
+      splitIntoId: 'ash-mite',
+      splitCount: 3,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    state.ashers.push(husk);
+    expect(state.tideState.pendingSpawns.length).toBeGreaterThan(0);
+
+    const hpBeforeKill = state.hp;
+    const killsBefore = state.kills;
+    const scrapBefore = state.scrap;
+    let sawVictoryRunEnd = false;
+    for (let t = 0; t < 15 && !sawVictoryRunEnd; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'run_end' && e.outcome === 'victory')) {
+        sawVictoryRunEnd = true;
+      }
+    }
+    expect(sawVictoryRunEnd).toBe(true);
+    expect(state.phase).toBe('victory');
+    expect(state.tideState.pendingSpawns.length).toBe(0);
+    expect(state.ashers.length).toBe(0); // Zero surviving escorts and ZERO spawned ash-mite splits!
+    expect(state.hp).toBe(hpBeforeKill);
+    expect(state.kills).toBe(killsBefore + 1); // Boss kill ONLY, zero kill inflation from banished units
+    expect(state.scrap).toBe(scrapBefore + boss.reward); // Boss reward ONLY, zero scrap inflation
+
+    // Re-entrant regression (Commit #18 DiffReviewer #3): killing a fissure-husk whose corpseShrapnel kills
+    // Ashencrown inside the recursive call MUST suppress the husk's own split offspring on unwind!
+    const shrapState = createSimState(20009, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 200,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    shrapState.cardMods.corpseShrapnelRadius = 200;
+    shrapState.cardMods.corpseShrapnelMaxHpRatio = 2.0;
+    shrapState.cardMods.corpseShrapnelArmorShred = 1.0;
+    stepSim(shrapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const sBoss = findBoss(shrapState);
+    sBoss.x = TURRET_X;
+    sBoss.y = 320;
+    stepSim(shrapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    sBoss.shield = 0;
+    sBoss.formIndex = 3;
+    sBoss.hp = 50;
+    sBoss.phaseTransitionTicks = 0;
+    const shrapHusk: Asher = {
+      ...husk,
+      id: 9502,
+      x: TURRET_X + 70,
+      y: 350,
+      hp: 80,
+      maxHp: 80,
+    };
+    shrapState.ashers = [sBoss, shrapHusk];
+    shrapState.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && shrapState.phase === 'combat'; t += 1) {
+      stepSim(shrapState, { aimX: shrapHusk.x, aimY: shrapHusk.y, holdFire: t === 0 });
+    }
+    expect(shrapState.phase).toBe('victory');
+    expect(shrapState.ashers.length).toBe(0); // Zero leaked ash-mite splits after unwind!
+
+    // Non-climax Tide 15 Breachfang kill MUST NOT banish surviving non-bosses or clear pendingSpawns
+    const t15State = createSimState(20010, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 200,
+      turretSpec: makePrecisionTurret({ damage: 25_000 }),
+      tideProvider: () => ({ ...getDefaultTideConfig(15), tide: 15, intermissionTicks: 0 }),
+    });
+    for (let t = 0; t < 500; t += 1) {
+      stepSim(t15State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const b = t15State.ashers.find((a) => a.isBoss);
+      if (b && !isBossEntering(b)) {
+        break;
+      }
+    }
+    const bf = findBoss(t15State);
+    bf.x = TURRET_X;
+    bf.y = 320;
+    bf.shield = 0;
+    bf.formIndex = 3;
+    bf.hp = 50;
+    bf.phaseTransitionTicks = 0;
+    const bystander: Asher = { ...husk, id: 9503, x: 120, y: 400, hp: 500, maxHp: 500 };
+    t15State.ashers.push(bystander);
+    for (let t = 0; t < 15 && t15State.ashers.some((a) => a.isBoss); t += 1) {
+      stepSim(t15State, { aimX: bf.x, aimY: bf.y, holdFire: t === 0 });
+    }
+    expect(t15State.ashers.some((a) => a.isBoss)).toBe(false);
+    expect(t15State.ashers.some((a) => a.id === bystander.id && a.hp > 0)).toBe(true);
+    expect(t15State.phase).toBe('combat');
+  });
 });

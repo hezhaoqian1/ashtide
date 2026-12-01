@@ -61,6 +61,7 @@ import {
   computeShieldTetherReduction,
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
+  isClimaxTidebringer,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   resolveTidebringerPhaseGate,
@@ -1474,6 +1475,22 @@ function applyDamageToAsher(
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
     notifySummonedEscortKilled(state, asher, events);
+
+    // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
+    // non-boss ashers and cancels remaining pending spawns so the Ash Tide recedes cleanly on victory
+    // without post-Boss straggler mop-up or cheap post-climax hull defeats.
+    if (isClimaxTidebringer(asher) && state.hp > 0) {
+      state.tideState.pendingSpawns.length = 0;
+      for (let m = 0; m < state.ashers.length; m += 1) {
+        const other = state.ashers[m]!;
+        if (other.id !== asher.id && !other.isBoss) {
+          other.hp = 0;
+          other.shield = 0;
+          other.splitCount = 0;
+          other.splitIntoId = undefined;
+        }
+      }
+    }
 
     if (asher.isOffspring === true) {
       const cm = state.cardMods;
@@ -6587,6 +6604,41 @@ function separateMovingAshers(
                     }
                   }
                 }
+                // R28-A1 guard: during proactive approach-envelope steering (!hasDirectOverlap),
+                // never shove laterally into an adjacent moving neighbor below a safe 0.78*sumR
+                // cushion (ignoring vertical-only |mDy| >= 0.78*sumR and behind dxToOther <= 0).
+                if (!hasDirectOverlap && pushX > 0 && movingLen >= 2) {
+                  const searchDist = (a.radius + maxRadius) * 0.78 + pushX + 8;
+                  const cMinX = gridCellX(a.x - searchDist);
+                  const cMaxX = gridCellX(a.x + searchDist);
+                  const cMinY = gridCellY(a.y - searchDist);
+                  const cMaxY = gridCellY(a.y + searchDist);
+                  for (let cy = cMinY; cy <= cMaxY && pushX > 0; cy += 1) {
+                    const rowOffset = cy * GRID_COLS;
+                    for (let cx = cMinX; cx <= cMaxX && pushX > 0; cx += 1) {
+                      let mIdx = gridHead[rowOffset + cx]!;
+                      while (mIdx !== -1) {
+                        if (mIdx !== i) {
+                          const other = movingScratch[mIdx]!;
+                          const mMinDist = (a.radius + other.radius) * 0.78;
+                          const mDy = a.y - other.y;
+                          const dxToOther = (other.x - a.x) * dirX;
+                          if (Math.abs(mDy) < mMinDist && dxToOther > 1e-3) {
+                            const clearDx = Math.sqrt(Math.max(0, mMinDist * mMinDist - mDy * mDy));
+                            const safeGap = Math.max(0, dxToOther - clearDx);
+                            if (safeGap < pushX) {
+                              pushX = safeGap;
+                              if (pushX <= 0) {
+                                break;
+                              }
+                            }
+                          }
+                        }
+                        mIdx = gridNext[mIdx]!;
+                      }
+                    }
+                  }
+                }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
                 } else if (blockedByMember && deepestPenU !== null) {
@@ -7502,7 +7554,11 @@ function applyRangedBarrageDamage(
   source: Asher,
   rawDamage: number,
   events: SimEvent[],
+  projectileCount = 1,
 ): void {
+  if (state.hp <= 0 || state.phase === 'defeat') {
+    return;
+  }
   const safeBase = sanitizeFinite(rawDamage, 0, 0, 1_000_000);
   if (safeBase <= 0) {
     return;
@@ -7510,10 +7566,24 @@ function applyRangedBarrageDamage(
   const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveBreachMult = breachMult * incomingMult;
-  const damage =
+  let damage =
     effectiveBreachMult === 1 ? safeBase : Math.round(safeBase * effectiveBreachMult);
   if (damage <= 0) {
     return;
+  }
+  // Multi-bolt Boss ranged_barrage: single-hit Aegis blocks 1 bolt instead of erasing the entire salvo.
+  const safeBolts = Math.max(1, Math.trunc(sanitizeFinite(projectileCount, 1, 1, 32)));
+  const aegisTicks = getAegisRechargeTicks(state);
+  if (safeBolts > 1 && aegisTicks > 0 && state.cardMods.aegisReady) {
+    state.cardMods.aegisReady = false;
+    state.cardMods.aegisCooldownTicks = aegisTicks;
+    const singleBoltRaw = safeBase / safeBolts;
+    const singleBoltDmg =
+      effectiveBreachMult === 1 ? singleBoltRaw : Math.round(singleBoltRaw * effectiveBreachMult);
+    damage = Math.max(0, round2(damage - singleBoltDmg));
+    if (damage <= 0) {
+      return;
+    }
   }
   resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
 }
