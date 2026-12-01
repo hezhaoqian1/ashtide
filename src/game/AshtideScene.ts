@@ -5428,6 +5428,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastKillClusterCount = 0;
     this.lastAggregatedHits = 0;
     this.lastAggregatedSpawns = 0;
+    this.aimX = TURRET_X;
+    this.aimY = 300;
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
@@ -14751,7 +14753,6 @@ export class AshtideScene extends Phaser.Scene {
 
   private getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number {
     if (
-      bossBarVisible ||
       this.armoryOpen ||
       this.stressTargetCount > 0 ||
       this.isDevJumpMode() ||
@@ -14778,7 +14779,10 @@ export class AshtideScene extends Phaser.Scene {
     if (!view.bannerVisible && !showingConfirm) {
       return 0;
     }
-    const rect = getOnboardingBannerRect(bossBarVisible);
+    const rect = getOnboardingBannerRect(
+      bossBarVisible,
+      bossBarVisible && this.bossLawBadgeVisible,
+    );
     return rect.y + rect.h;
   }
 
