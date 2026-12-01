@@ -263,6 +263,7 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  telegraphShieldDamageTaken?: number;
   chargeInterruptThresholdRatio?: number;
   chargeInterruptStaggerTicks?: number;
   chargeInterruptPushbackPx?: number;
@@ -733,6 +734,7 @@ export interface TurretHitEvent {
   readonly sourceY: number;
   readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
   readonly isSelfBurn?: boolean;
+  readonly blockedByAegis?: boolean;
 }
 
 export interface TideStartEvent {

@@ -135,20 +135,20 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       {
         ashlingId: 'slag-aegis',
         count: 2,
-        startDelaySec: 1.2,
-        intervalSec: 4.8,
+        startDelaySec: 0.4,
+        intervalSec: 4.5,
       },
     ],
   },
   7: {
     tideNumber: 7,
     introducedIds: ['scorch-hexer'],
-    reduceCounts: { 'ember-spitter': 2, 'ash-dragger': 2 },
+    reduceCounts: { 'ember-spitter': 3 },
     addGroups: [
       {
         ashlingId: 'scorch-hexer',
         count: 3,
-        startDelaySec: 1.3,
+        startDelaySec: 1.0,
         intervalSec: 1.15,
       },
     ],
