@@ -97,6 +97,7 @@ export interface BotPolicyRuntime {
     readonly BOSS_ENGAGE_Y: number;
     readonly MAX_AIM_Y: number;
   };
+  readonly CARD_CONSTANTS: Required<BotCardConstants>;
   readonly KNOWN_RULE_CARD_IDS: readonly string[];
   readonly KNOWN_TUNING_IDS: readonly string[];
   readonly KNOWN_ASHLING_IDS: readonly string[];
@@ -1571,7 +1572,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisForgedShots = 0;
     }
 
-    // [R33-2 / R34-1B] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 1.0s (60t) 0.45x fire-rate recovery;
+    // [R33-2 / R34-1B / R36-5] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 0.70s (42t) 0.55x fire-rate recovery;
     // cardsExpansion.ts:1771 skips quench when state.turret.overheated, and clears ventBarrierArmed on real quench.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
@@ -2065,6 +2066,43 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     };
 
+    // [R36-1 / R36-2] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
+    // fire an unsurged currentTier shot on tick T followed by a full-cooldown surcharge on tick T+1,
+    // causing either an overheat (#21 + adrenaline/#37) or an immediate T2->T1 ceiling bounce (#49 + #22).
+    const shouldHoldFireOnUpshift = (
+      targetTier: number,
+      multOverride = activeGearshiftMult,
+    ): boolean => {
+      const curMult = TIER_HEAT_MULT[currentTier] ?? 1.0;
+      const nextMult = TIER_HEAT_MULT[targetTier] ?? 1.0;
+      const preShiftSurcharge =
+        nextMult > curMult ? ((nextMult - curMult) * effHeatPerShot) / maxHeatSafe : 0;
+      const worstPostHeat = heatRatio + nextShotCurrent + preShiftSurcharge;
+      const upshiftHoldMargin = hasRedlineGov ? 0.012 : 0.025;
+      if (worstPostHeat + flareMargin >= overheatLimit - upshiftHoldMargin) {
+        return true;
+      }
+      if (targetTier >= 2) {
+        const targetCeiling = computeSafeCeiling(
+          turretId,
+          targetTier,
+          turret.maxHeat,
+          appliedCardIds,
+          snapshot.hp,
+          snapshot.maxHp,
+          hasHeatFlareTelegraph,
+          ashencrownForm,
+          flareMargin,
+          worstPostHeat,
+          multOverride,
+        );
+        if (worstPostHeat >= targetCeiling - 0.005) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2 / R33-6] While a heavy cannon (reloadTicks >= 16) is mid-reload
     // after a verified shot, cool passively in that tier instead of dropping on tick +1 (which expands
     // remaining cooldown and cools heavy cannons below 0.70 Redline).
@@ -2086,7 +2124,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       asherHeatMargin === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1 / R31-2 / R35-6] Cold-bore-chamber (main@6c367f6: <25% heat = 1.46x dmg + 24% shred,
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5] Cold-bore-chamber (main@aa00a66: <25% heat = 1.46x dmg + 24% shred,
     // >52% heat = 0.73x, 0.90x passiveCool; beats Ashencrown P3 Redline 1.45*1.35*0.73 = 1.429x):
     // Stay in Tier 1 (avoiding Tier-0 starvation) and feather RMB above 24.5% so shots land strictly <25%.
     if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber')) {
@@ -2118,7 +2156,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
-        return finish('up', false);
+        return finish('up', shouldHoldFireOnUpshift(1));
       }
       if (
         currentTier === 1 &&
@@ -2129,7 +2167,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 2;
-        return finish('up', false);
+        return finish('up', shouldHoldFireOnUpshift(2));
       }
       const holdForColdBore =
         heatRatio >= 0.245 && (heatRatio >= 0.5 || maxAsherSimY < 680);
@@ -2141,9 +2179,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     }
 
-    // [R33-2 / R34-1B / R35-3] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown dumps -25 heat
-    // out of Redline and locks all tiers to 0.45x fire rate for 1.0s. Unless an engageable enemy lies inside the
-    // directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency vent, stay in Tier 1 & feather RMB.
+    // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
+    // dumps dynamic 10-28 heat out of Redline and locks all tiers to 0.55x fire rate for 0.70s (42t). Unless an
+    // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
+    // vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
       hasQuenchDischarge &&
       currentTier === 1 &&
@@ -2200,7 +2239,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) - 0.04,
       );
 
-    // [R31-2 / R35-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.65x heat,
+    // [R31-2 / R35-2 / R36-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.65x heat,
     // 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     if (
       hasGearshiftSurge &&
@@ -2216,7 +2255,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
-          return finish('up', false);
+          return finish('up', shouldHoldFireOnUpshift(2, 0.65));
         }
         if (
           !avoidBlindQuenchDump &&
@@ -2230,7 +2269,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       } else if (currentTier === 0 && canSafelyUpshiftTo(1, 0.65)) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
-        return finish('up', false);
+        return finish('up', shouldHoldFireOnUpshift(1, 0.65));
       } else if (currentTier >= 2) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
@@ -2269,7 +2308,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (canSafelyUpshiftTo(nextTier)) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = nextTier;
-          return finish('up', false);
+          return finish('up', shouldHoldFireOnUpshift(nextTier));
         }
         return finish('none', false);
       }
@@ -2295,32 +2334,37 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     // Cruise inside Redline sweet spot [0.68, safeCeiling) without Tier-0 lock-in (C1-1)
-    // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2 / R35-2).
-    // [R34-1C / R35-2] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging and hold Tier 2
-    // until an empowered discharge fires (provided nextShotCurrent stays safely below overheatLimit).
+    // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2 / R35-2 / R36-2).
+    // [R34-1C / R35-2 / R36-2] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging and hold Tier 2
+    // until an empowered discharge fires, with strict upshift->hold hysteresis so #49+#22 never bounces 0-shot.
     const postSurchargeHeatT2 = heatRatio + estimateUpshiftSurcharge(2);
     const remReloadTicks = Math.ceil(remFrac * lastReloadTicks);
     const surgeSafeTicksLeft = controller.gearshiftSurgeEndTick - 6 - tick;
+    const aegisHoldBuf = hasRedlineGov ? 0.012 : 0.025;
+    const aegisUpshiftBuf = hasRedlineGov ? 0.018 : 0.032;
     if (
       ((hasGearshiftSurge &&
         activeGearshiftMult < 0.8 &&
         surgeSafeTicksLeft > remReloadTicks &&
         heatRatio < 0.78 &&
         postSurchargeHeatT2 < tier2CruiseDownshiftAt(activeGearshiftMult) - 0.005) ||
-        (hasAegisDischarge && controller.aegisForgedShots >= 2 && heatRatio < 0.81)) &&
+        (hasAegisDischarge &&
+          controller.aegisForgedShots >= 2 &&
+          heatRatio < 0.81 &&
+          postSurchargeHeatT2 + nextShot2 + flareMargin < overheatLimit - aegisUpshiftBuf)) &&
       currentTier === 1 &&
       snapshot.hasEngageable &&
       canSafelyUpshiftTo(2)
     ) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = 2;
-      return finish('up', false);
+      return finish('up', shouldHoldFireOnUpshift(2));
     }
     const holdTier2ForAegisDischarge =
       hasAegisDischarge &&
       controller.aegisForgedShots >= 2 &&
       currentTier === 2 &&
-      heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.025;
+      heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
     if (
       !inSafeMidReload &&
       !holdTier2ForAegisDischarge &&
@@ -2343,7 +2387,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = 1;
-      return finish('up', false);
+      return finish('up', shouldHoldFireOnUpshift(1));
     }
 
     return finish('none', holdFireAtT0);
@@ -2377,7 +2421,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           return (tide >= 6 ? 88 : 58) + lowShredBonus;
         }
         case 'tuning-cooling-fins': {
-          // [R30-4] 82fc510 capped cooling-fins to +0.7%/+1; rank below feed-servo & barrel-rifling
+          // [R30-4 / R36-5] cooling-fins (+0.75%/+3) ranks below feed-servo & barrel-rifling
           const heavyHeatBonus =
             turretId === 'cinderlob' ||
             turretId === 'ridgebreaker' ||
@@ -2512,7 +2556,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'survival-reactive-counterbarrage':
         return 60;
       case 'survival-recoil-bulwark':
-        // [R25-1.3 / R35-6] Pure -55% tide-clear heal trap without an active hold-fire repair camping loop
+        // [R25-1.3 / R35-6 / R36-5] Pure -60% tide-clear heal (0.4x) trap without an active hold-fire repair camping loop
         return 10;
       case 'tide-blood-surge':
         return 40;
@@ -2551,21 +2595,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5)
       case 'chassis-quench-discharge': {
-        // Quench instant vent dumps -25 heat out of Redline (anti-synergy with #22) and disarms #16
+        // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16
         if (ownsRedlineGov) return 12;
         return ownsPurgeShield ? 44 : 74;
       }
       case 'ballistics-casing-bypass':
-        // [R33-3 / R34-1D] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
-        // low-pierce turrets (spec.pierce=1 on ashrain/mawbore) pay 0.94x unshielded tax on every primary hit
+        // [R33-3 / R34-1D / R36-5] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
+        // post-04f7efb (engine.ts:4972 && + 55% shield bypass), armored/shielded/Boss & T2/3 hits avoid tax,
+        // while low-pierce turrets (spec.pierce=1 on ashrain/mawbore) in T0/1 still pay 0.94x on unshielded unarmored trash.
         if (ownsArmorSalvage) return 14;
         return turretId === 'ashlance' || turretId === 'ridgebreaker'
           ? 84
           : turretId === 'tidereel'
             ? 74
-            : 42;
+            : 54;
       case 'ballistics-scorch-fuel-air':
         // [R34-1E] Non-cinderlob turrets only see #37 via #36, whose burn zone requires a 30t hold-fire pause the bot never takes
         return turretId === 'cinderlob' ? 88 : 12;
@@ -2617,6 +2662,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       TOP_ENGAGE_Y,
       BOSS_ENGAGE_Y,
       MAX_AIM_Y,
+    },
+    CARD_CONSTANTS: {
+      adrenalineFireRatePer10PctMissing: ADRENALINE_FR_SCALE / 10,
+      adrenalineHeatPer10PctMissing: ADRENALINE_HEAT_SCALE / 10,
+      chargeCapacitorFireRateMult: CHARGE_CAP_FR_MULT,
+      chargeCapacitorHeatMult: CHARGE_CAP_HEAT_MULT,
+      glassBountySpeedMult: GLASS_BOUNTY_SPEED_MULT,
+      sniperFarWorldPx: SNIPER_FAR_WORLD_PX,
+      quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
+      quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
+      fuelAirHeatMult: FUEL_AIR_HEAT_MULT,
+      fuelAirBlastRadiusMult: FUEL_AIR_BLAST_MULT,
     },
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,
