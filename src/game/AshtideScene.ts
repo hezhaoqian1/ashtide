@@ -5170,32 +5170,42 @@ export class AshtideScene extends Phaser.Scene {
           : this.devCardsMode === 'expansion'
             ? EXPANSION_IMPLEMENTED_CARDS
             : null;
-      const simOptions: CreateSimOptions =
-        this.devTurretOverride !== null ||
-        this.devStartTide !== null ||
-        cardsOverride !== null
+      const baseMetaCards = metaOptions.upgradeCards ?? IMPLEMENTED_UPGRADE_CARDS;
+      const defaultNormalCards =
+        cardsOverride === null && this.devStartTide === null
+          ? [
+              ...baseMetaCards,
+              ...EXPANSION_IMPLEMENTED_CARDS.filter(
+                (exp) => !baseMetaCards.some((base) => base.id === exp.id),
+              ),
+            ]
+          : null;
+      const simOptions: CreateSimOptions = {
+        ...metaOptions,
+        ...(this.devTurretOverride !== null
+          ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
+              damageBonusRatio: metaOptions.damageBonusRatio,
+              coolRateBonusRatio: metaOptions.coolRateBonusRatio,
+              maxHpBonus: metaOptions.maxHpBonus,
+            })
+          : {}),
+        ...(this.devStartTide !== null
           ? {
-              ...metaOptions,
-              ...(this.devTurretOverride !== null
-                ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
-                    damageBonusRatio: metaOptions.damageBonusRatio,
-                    coolRateBonusRatio: metaOptions.coolRateBonusRatio,
-                    maxHpBonus: metaOptions.maxHpBonus,
-                  })
-                : {}),
-              ...(this.devStartTide !== null
-                ? {
-                    startTide: this.devStartTide,
-                    upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
-                  }
-                : {}),
-              ...(cardsOverride !== null
-                ? {
-                    upgradeCards: cardsOverride,
-                  }
-                : {}),
+              startTide: this.devStartTide,
+              upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
             }
-          : metaOptions;
+          : {}),
+        ...(defaultNormalCards !== null
+          ? {
+              upgradeCards: defaultNormalCards,
+            }
+          : {}),
+        ...(cardsOverride !== null
+          ? {
+              upgradeCards: cardsOverride,
+            }
+          : {}),
+      };
       this.sim = createSimState(seed, simOptions);
     }
     this.accumulatorMs = 0;

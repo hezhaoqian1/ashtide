@@ -4,7 +4,9 @@ import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import type { TurretId } from '../src/data/types.ts';
 import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_MAX_TIDES,
+  EXPANSION_IMPLEMENTED_CARDS,
   IMPLEMENTED_UPGRADE_CARDS,
   RULE_CARD_DRAFT_TIDES,
   TURRET_X,
@@ -1133,7 +1135,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
       'tide-glass-bounty',
     ] as const;
 
-    // 1. Fresh storage with ?tide=10&turret=tidereel has full IMPLEMENTED_UPGRADE_CARDS eligibility
+    // 1. Fresh storage with ?tide=10&turret=tidereel has full ALL_IMPLEMENTED_UPGRADE_CARDS eligibility (baseline + expansion)
     const devStorage = new Map<string, string>();
     const devWin = createMockWindow('?seed=42&tide=10&turret=tidereel', devStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
@@ -1143,14 +1145,24 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     const devInternals = devScene as unknown as { sim: SimState };
     const remainingDevChoices = rollUpgradeChoices(
       devInternals.sim,
-      IMPLEMENTED_UPGRADE_CARDS.length,
+      ALL_IMPLEMENTED_UPGRADE_CARDS.length,
     );
+    const allCardIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
     const devEligibleUnion = new Set<string>([
-      ...devInternals.sim.appliedUpgrades.filter((id) => id in CARD_BY_ID),
+      ...devInternals.sim.appliedUpgrades.filter((id) => allCardIds.has(id)),
       ...remainingDevChoices.map((c) => c.id),
     ]);
-    const expectedFullTidereelCards = IMPLEMENTED_UPGRADE_CARDS.filter(
-      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel'),
+    const appliedExclusiveGroups = new Set(
+      devInternals.sim.appliedUpgrades
+        .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
+        .filter((g): g is string => typeof g === 'string' && g.length > 0),
+    );
+    const expectedFullTidereelCards = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
+      (c) =>
+        !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
+        (devEligibleUnion.has(c.id) ||
+          !c.draftPolicy.exclusiveGroup ||
+          !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
     );
 
     expect(devEligibleUnion.size).toBe(expectedFullTidereelCards.length);
@@ -1160,7 +1172,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     expect(devStorage.size).toBe(0);
     devScene.events.emit('shutdown');
 
-    // 2. Fresh storage normal run keeps starter metaOptions.upgradeCards pool unchanged (locked cards excluded)
+    // 2. Fresh storage normal run combines starter metaOptions.upgradeCards + expansion cards while keeping locked baseline cards locked
     const normalStorage = new Map<string, string>();
     const normalWin = createMockWindow('', normalStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;
@@ -1172,16 +1184,28 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     normalInternals.sim.tide = 10;
     const normalChoices = rollUpgradeChoices(
       normalInternals.sim,
-      IMPLEMENTED_UPGRADE_CARDS.length,
+      ALL_IMPLEMENTED_UPGRADE_CARDS.length,
     );
     const normalPoolIds = new Set(normalChoices.map((c) => c.id));
     for (const lockedId of lockedMetaCardIds) {
       expect(normalPoolIds.has(lockedId), `normal run must keep ${lockedId} locked`).toBe(false);
     }
+    const expectedNormalCards = [
+      ...starterMetaCards,
+      ...EXPANSION_IMPLEMENTED_CARDS.filter(
+        (exp) => !starterMetaCards.some((base) => base.id === exp.id),
+      ),
+    ];
     expect(countEligibleUpgrades(normalInternals.sim)).toBe(
-      starterMetaCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
+      expectedNormalCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
         .length,
     );
+    const eligibleExpansionForAshrain = EXPANSION_IMPLEMENTED_CARDS.filter(
+      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'),
+    );
+    for (const expCard of eligibleExpansionForAshrain) {
+      expect(normalPoolIds.has(expCard.id), `normal run should include ${expCard.id}`).toBe(true);
+    }
     normalScene.events.emit('shutdown');
   });
 

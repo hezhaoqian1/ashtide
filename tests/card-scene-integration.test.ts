@@ -14,7 +14,6 @@ import {
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS,
-  IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
@@ -24,6 +23,7 @@ import {
   getCardVisualMeta,
   getOrCreateExpansionMods,
   rollUpgradeChoices,
+  stepSim,
   type Asher,
   type DeployableEntity,
   type Projectile,
@@ -947,38 +947,119 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         );
       }
 
-      // 3. Empty query -> exact starter metaStore pool, zero expansion leaks
+      // 3. Empty query -> starter metaStore pool + eligible expansion cards (locked baseline cards stay locked)
       const normalScene = mountScene('');
       const normalInt = asInternals(normalScene);
       const starterCards = normalScene.getMetaStore().buildSimOptions().upgradeCards;
       normalInt.sim.tide = 10;
+      const expectedNormalPool = [
+        ...starterCards,
+        ...EXPANSION_IMPLEMENTED_CARDS.filter(
+          (exp) => !starterCards.some((base) => base.id === exp.id),
+        ),
+      ];
       expect(countEligibleUpgrades(normalInt.sim)).toBe(
-        starterCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain')).length,
+        expectedNormalPool.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
+          .length,
       );
       const normalRolled = rollUpgradeChoices(normalInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
-      for (const c of normalRolled) {
-        expect(c.id in EXPANSION_CARD_BY_ID).toBe(false);
+      const normalRolledIds = new Set(normalRolled.map((c) => c.id));
+      for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
+        const excludedOnAshrain = (expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain');
+        expect(normalRolledIds.has(expCard.id)).toBe(!excludedOnAshrain);
       }
 
-      // 4. Bare ?seed=42&tide=10&turret=tidereel -> exact 20 baseline cards, zero expansion leaks
+      // 4. Bare ?seed=42&tide=10&turret=tidereel -> full ALL_IMPLEMENTED_UPGRADE_CARDS (baseline + expansion)
       const bareDevScene = mountScene('?seed=42&tide=10&turret=tidereel');
       const bareDevInt = asInternals(bareDevScene);
       const bareDevRolled = rollUpgradeChoices(
         bareDevInt.sim,
         ALL_IMPLEMENTED_UPGRADE_CARDS.length,
       );
+      const allIdSet = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
       const bareDevUnion = new Set<string>([
-        ...bareDevInt.sim.appliedUpgrades.filter((id) => id in CARD_BY_ID),
+        ...bareDevInt.sim.appliedUpgrades.filter((id) => allIdSet.has(id)),
         ...bareDevRolled.map((c) => c.id),
       ]);
-      const expectedBaselineTidereel = IMPLEMENTED_UPGRADE_CARDS.filter(
-        (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel'),
+      const appliedExclGroups = new Set(
+        bareDevInt.sim.appliedUpgrades
+          .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
+          .filter((g): g is string => typeof g === 'string' && g.length > 0),
       );
-      expect(bareDevUnion.size).toBe(expectedBaselineTidereel.length);
-      for (const id of bareDevUnion) {
-        expect(id in EXPANSION_CARD_BY_ID).toBe(false);
-      }
+      const expectedAllTidereel = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
+        (c) =>
+          !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
+          (bareDevUnion.has(c.id) ||
+            !c.draftPolicy.exclusiveGroup ||
+            !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)),
+      );
+      expect(bareDevUnion.size).toBe(expectedAllTidereel.length);
+      expect(
+        EXPANSION_IMPLEMENTED_CARDS.some(
+          (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') && bareDevUnion.has(c.id),
+        ),
+      ).toBe(true);
     });
+
+    it('normal-start runs across 10 seeds (+ seed=11) with fresh save surface avg >= 4 new cards per run with zero back-to-back repeats and zero 0-new runs', () => {
+      const expIdSet = new Set(EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id));
+      let totalExpOffers = 0;
+      let totalUniqueExp = 0;
+      let backToBackRepeats = 0;
+      const seeds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
+
+      for (const seed of seeds) {
+        const scene = mountScene(`?seed=${seed}`);
+        const internals = asInternals(scene);
+        const sim = internals.sim;
+        const uniqueExp = new Set<string>();
+        let prevOfferedRuleIds: readonly string[] = [];
+
+        for (let tick = 0; tick < 60 * 480 && sim.tide <= 12 && sim.phase !== 'defeat' && sim.phase !== 'victory'; tick += 1) {
+          if (sim.phase === 'upgrade') {
+            if (sim.activeDraftKind === 'rule_card') {
+              const curIds = sim.upgradeChoices.map((c) => c.id);
+              if (prevOfferedRuleIds.length > 0) {
+                for (const id of curIds) {
+                  if (prevOfferedRuleIds.includes(id)) {
+                    backToBackRepeats += 1;
+                  }
+                }
+              }
+              prevOfferedRuleIds = curIds;
+              for (const id of curIds) {
+                if (expIdSet.has(id)) {
+                  totalExpOffers += 1;
+                  uniqueExp.add(id);
+                }
+              }
+            }
+            stepSim(sim, { aimX: 270, aimY: 220, holdFire: false, throttleTier: 2, selectedCardIndex: 0 });
+          } else {
+            let ax = 270;
+            let ay = 220;
+            if (sim.ashers.length > 0) {
+              let best = sim.ashers[0]!;
+              for (let i = 1; i < sim.ashers.length; i += 1) {
+                if (sim.ashers[i]!.y > best.y) {
+                  best = sim.ashers[i]!;
+                }
+              }
+              ax = best.x;
+              ay = best.y;
+            }
+            const fire = !sim.turret.overheated && sim.turret.heat < 85;
+            stepSim(sim, { aimX: ax, aimY: ay, holdFire: fire, throttleTier: fire ? 2 : 0 });
+          }
+        }
+        expect(uniqueExp.size, `seed=${seed} must surface at least 3 distinct expansion cards`).toBeGreaterThanOrEqual(3);
+        totalUniqueExp += uniqueExp.size;
+      }
+
+      expect(totalExpOffers / seeds.length).toBeGreaterThanOrEqual(4);
+      expect(totalUniqueExp / seeds.length).toBeGreaterThanOrEqual(4);
+      expect(backToBackRepeats).toBe(0);
+    }, 30_000);
   });
 
   describe('2. Procedural Card Face Upgrade, Synergy Pills, 4-Choice Compact Fit & Flash-OFF Cache', () => {

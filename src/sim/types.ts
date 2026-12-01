@@ -613,6 +613,8 @@ export interface ExpansionCardModifiers {
   pylonGlobalRelayCooldownTicks: number;
   pylonDirectDamageMult: number;
   pylonHeatAccumulator: number;
+  lastOfferedRuleCardIds: string[];
+  consecutiveNoExpansionDrafts: number;
 }
 
 export interface UpgradeChoiceView {

@@ -100,6 +100,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createDefaultCardModifiers,
+  recordOfferedRuleCards,
   registerFieldTunings,
   registerUpgradeCards,
 } from './upgrades.ts';
@@ -9036,9 +9037,18 @@ export function stepSim(
     stepAshersAndBreaches(state, events, cardPoolOverride);
   }
 
+  let ranTideSpawnerFromLive = false;
   if (state.phase === 'combat' || state.phase === 'intermission') {
+    ranTideSpawnerFromLive = true;
     const provider = resolveTideProvider(state, tideProviderOverride);
     stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+  }
+  if (
+    ranTideSpawnerFromLive &&
+    (state.phase as SimState['phase']) === 'upgrade' &&
+    state.activeDraftKind === 'rule_card'
+  ) {
+    recordOfferedRuleCards(state, state.upgradeChoices, cardPoolOverride);
   }
 
   if (state.tide !== prevTide) {

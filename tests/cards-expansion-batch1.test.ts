@@ -2158,8 +2158,12 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
       const copy = structuredClone(probe);
       const em = copy.expansionMods!;
       const cur = em[key];
-      (em as unknown as Record<string, number | boolean>)[key] =
-        typeof cur === 'boolean' ? !cur : cur + 1;
+      (em as unknown as Record<string, number | boolean | string[]>)[key] =
+        typeof cur === 'boolean'
+          ? !cur
+          : Array.isArray(cur)
+            ? [...cur, 'probe-id']
+            : cur + 1;
       expect(hashSimState(copy)).not.toBe(probeBaseHash);
     }
   });
