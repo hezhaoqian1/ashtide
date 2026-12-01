@@ -2059,7 +2059,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     let maxGlobalChargesSeen = 0;
     let maxBurnZonesSeen = 0;
 
-    for (let t = 0; t < 720; t += 1) {
+    for (let t = 0; t < 780; t += 1) {
       const holdFire = t % 120 < 80; // periodic 40-tick pauses to trigger mass ember detonations
       const tier = ((Math.floor(t / 70) % 3) + 1) as 1 | 2 | 3;
       const aimX = ROAD_LEFT + ((t * 17) % (ROAD_RIGHT - ROAD_LEFT));

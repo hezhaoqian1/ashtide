@@ -676,6 +676,22 @@ export class TouchInputTracker {
     return this.suppressedPointerIds.has(pointerId);
   }
 
+  /**
+   * Returns true iff `pointerId` is currently tracked with verified `wasTouch: true` provenance
+   * (active primary/secondary aim, any Cool Pad finger, touch-originated UI capture, or touch-originated
+   * modal-suppressed finger). Never matches desktop mouse pointers even if a concurrent touch enters touchMode.
+   */
+  isTouchPointerTracked(pointerId: number): boolean {
+    if (!Number.isFinite(pointerId)) {
+      return false;
+    }
+    const normalizedId = normalizeZero(pointerId);
+    return (
+      this.activeTouchPointerIds.has(normalizedId) ||
+      this.suppressedPointerIds.get(normalizedId) === true
+    );
+  }
+
   getLastAimPoint(): TouchPoint {
     return { x: this.lastAimX, y: this.lastAimY };
   }

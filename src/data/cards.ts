@@ -10,17 +10,17 @@ const TRIFURCATE_PRISM: UpgradeCardDef = {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '每次开火将弹道折射为 3 束 23° 中近距扇形齐射，单束伤害与击退均降至 47%，贯穿层数 -1（最低 1）（仅适用于断脊重轨炮与贯灰长矛，不适用于骤雨、余烬、裂口与折潮；与断桥窄道互斥）。',
+      '每次开火将弹道折射为 3 束 23° 中近距扇形齐射，单束伤害与击退均降至 42%，贯穿层数 -1（最低 1）（仅适用于断脊重轨炮与贯灰长矛，不适用于骤雨、余烬、裂口与折潮；与断桥窄道互斥）。',
     playstyleShift:
       '把远程单点重轨/磁针改造成 23° 三束扇面横扫武器，既能覆盖公路宽幅又保留近中距多束交叠，奖励择机收口扫群而非死盯单线狙击。',
     tradeoffSummary:
-      '仅命中 1 束时单目标伤害与击退骤降至 47%，点杀孤立烬喉远吐或贴脸单只重甲效率明显下滑，且单束贯穿层数净减 1 层（削弱末段深穿与贯灰递进倍率）。',
+      '仅命中 1 束时单目标伤害与击退骤降至 42%，点杀孤立烬喉远吐或贴脸单只重甲效率明显下滑，且单束贯穿层数净减 1 层（削弱末段深穿与贯灰递进倍率）。',
     effects: [
       {
         kind: 'split_projectile',
         countMultiplier: 3,
         spreadAddDeg: 23,
-        damageMultiplier: 0.47,
+        damageMultiplier: 0.42,
         pierceDelta: -1,
         blastRadiusMultiplier: 1,
       },
@@ -78,17 +78,17 @@ const REDLINE_ADRENALINE: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 8%，且潮间自动修复量降至 50%（不适用于近距顶线换血的裂口霰炮）。',
+      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 8%，且潮间自动修复量大幅降至 30%（不适用于近距顶线换血的裂口霰炮）。',
     playstyleShift:
       '把耐久条从纯容错槽变成可主动控血的爆发燃料，鼓励老手精准卖血卡在半血以下换取高射速爆发，同时严控加速攀升的热槽。',
     tradeoffSummary:
-      '高速倾泻叠加每发 +8% 增热会令每秒产热迅速冲顶（同步封堵 0 档省热红线零过热白嫖，同时确保残血不倒挂低于白板），加上潮间修复永久降至 50%，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
+      '高速倾泻叠加每发 +8% 增热会令每秒产热迅速冲顶（同步封堵 0 档省热红线零过热白嫖，同时确保残血不倒挂低于白板），加上潮间修复永久折损至仅余 30%，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
     effects: [
       {
         kind: 'missing_hp_overdrive',
         fireRatePer10PctMissing: 0.13,
         heatPerShotPer10PctMissing: 0.08,
-        tideRepairMultiplier: 0.5,
+        tideRepairMultiplier: 0.3,
       },
     ],
   },
@@ -146,7 +146,7 @@ const RICOCHET_EDGE: UpgradeCardDef = {
     targetRule: 'projectile_trajectory',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '所有直接命中伤害降至 72%；每发弹体由首个命中灰者向 68 单位（约 1/3 路宽）内另一目标弹跳 1 次，弹射造成折减前 88% 伤害并继承完整击退与命中特效（不适用于燃雷迫炮、折潮投刃与贯灰长矛）。',
+      '所有直接命中伤害降至 72%；每发弹体可向 68 路距基值（实机 1.15x 换算为 78.2px，约 104 路距）内另一目标弹跳 1 次（首击未触时可由后续贯穿命中补触），弹射造成折减前 88% 伤害并继承击退与基线命中特效（不触发多数扩展规则特效；不适用于燃雷迫炮、折潮投刃与贯灰长矛）。',
     playstyleShift:
       '不再一味先打最高血量目标，而是优先寻找紧凑编组或借前排肉盾作跳板，用高于直击的 88% 弹射伤与传导特效收割紧随其后的脆皮与高危目标。',
     tradeoffSummary:
@@ -214,7 +214,7 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量低于 25% 时开火伤害提升至 146% 并额外获得 +24% 破甲；但被动散热速率降至 90%，且热量高于 52% 时开火伤害跌至 73%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
+      '热量低于 25% 时开火伤害提升至 146% 并额外获得 +18% 破甲；但被动散热速率降至 90%，且热量高于 52% 时开火伤害跌至 73%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
     playstyleShift:
       '把按住不放的持续倾泻与红线巡航改写为严苛的「冷膛点射循环」：在 25% 冰冷热量线以下换取高破甲、低散布与充裕抗热涌余量，同时以更慢回冷作为代价。',
     tradeoffSummary:
@@ -224,7 +224,7 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
         kind: 'cold_bore_burst',
         coldThreshold: 25,
         coldDamageMultiplier: 1.46,
-        coldArmorShredBonus: 0.24,
+        coldArmorShredBonus: 0.18,
         hotThreshold: 52,
         hotDamageMultiplier: 0.73,
         passiveCoolMultiplier: 0.9,
@@ -248,18 +248,18 @@ const CHARGE_CAPACITOR: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '射速降至 62%，将每次击发蓄压为 155% 伤害、贯穿 +1、击退 155% 的重型贯穿荷载，但单发产热同步升至 166%（仅适用于骤雨机炮与裂口霰炮）。',
+      '射速降至 62%，将每次击发蓄压为 161% 伤害、贯穿 +2、击退 185% 的重型深穿荷载，但单发产热同步升至 166%（仅适用于骤雨机炮与裂口霰炮）。',
     playstyleShift:
-      '把高频倾泻或近距多弹片炮台重塑为沉稳的蓄压穿线重炮：放弃高频容错，耐心等灰者排成纵列后用额外贯穿与重击退一发砸退整条战线。',
+      '把高频倾泻或近距多弹片炮台彻底重塑为 4 层深穿重炮：放弃高频容错，耐心等灰者排成纵列后用贯穿 +2 与 185% 重击退一发贯退整条战线。',
     tradeoffSummary:
-      '单目标裸 DPS 净降至 96.1% 且单发热效降至 93.4%（单发产热 166%）、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
+      '单目标裸 DPS 净降至 99.8% 且单发热效降至 97.0%（单发产热 166%）、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
     effects: [
       {
         kind: 'charge_release_cadence',
         fireRateMultiplier: 0.62,
-        damageMultiplier: 1.55,
-        pierceBonus: 1,
-        knockbackMultiplier: 1.55,
+        damageMultiplier: 1.61,
+        pierceBonus: 2,
+        knockbackMultiplier: 1.85,
         heatPerShotMultiplier: 1.66,
       },
     ],
@@ -282,7 +282,7 @@ const ALTERNATING_BARRELS: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '奇数发为破甲膛（85% 伤害、+65% 破甲、击退归零），偶数发为重轰膛（115% 伤害、击退倍率 2.60x、全层破甲归零），两膛严格交替击发（第 5 潮解禁，常规自第 5 潮清潮起可抽取；不适用于高频骤雨与高破甲重击退断脊，不影响燃雷留地焦区）。',
+      '奇数发为破甲膛（85% 伤害、+65% 破甲、击退归零），偶数发为重轰膛（115% 伤害、击退倍率 2.60x、全层破甲归零），两膛严格交替击发（第 5 潮解禁；不适用于高频骤雨与重轨断脊，不影响燃雷留地焦区）。',
     playstyleShift:
       '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发喂给带盾的熔甲重灰掀壳，下一拍立刻把 115% 高伤重击退的偶数发甩向无甲高危目标或贴脸疾足。',
     tradeoffSummary:
@@ -317,17 +317,17 @@ const SHRAPNEL_DEATHBURST: UpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '击杀灰者时在其 48 单位（约 1/4 路宽）内引爆碎壳弹片，造成被击杀者最大生命 14.5% 的范围伤害（45% 破甲，触发初爆与至多 1 次连锁二次引爆，合计 2 层）；但直击血量高于 72% 的目标（含护盾未破前的满血目标）时伤害降至 84%（不含跳弹；不适用于余烬燃雷迫炮）。',
+      '击杀灰者时在 40 路距基础半径（30px 世界半径并叠加双方体型半径）内引爆碎壳，造成死者最大生命 11.5% 范围伤害（32% 破甲，至多连锁 2 层）；直击血量高于 72% 目标（含护盾未破前）时伤害降至 84%（不含跳弹；不适用于余烬迫炮）。',
     playstyleShift:
-      '反转常规单点顺序：优先压低并处决挤在敌群中的高血量熔甲重灰或密集前排集群，借其最大生命引爆大范围碎壳连锁收割贴身残血灰潮。',
+      '反转常规单点顺序：优先压低并处决挤在敌群中的高血量熔甲重灰或密集前排集群，借其最大生命引爆碎壳连锁收割贴身残血灰潮。',
     tradeoffSummary:
       '面对血量高于 72% 的健康目标（含护盾尚未击破时的满血重甲、盾卫与执潮者）时直击固定衰减至 84%，遭遇孤立满血硬目标或独自站桩的烬喉远吐时开局破血明显迟钝。',
     effects: [
       {
         kind: 'corpse_shrapnel_burst',
-        radius: 48,
-        maxHpDamageRatio: 0.145,
-        armorShred: 0.45,
+        radius: 40,
+        maxHpDamageRatio: 0.115,
+        armorShred: 0.32,
         healthyTargetThreshold: 0.72,
         healthyTargetDamageMultiplier: 0.84,
       },
@@ -447,17 +447,17 @@ const RECOIL_BULWARK: UpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '射程内存在灰者、本潮已开火或已受击且非过热状态下，主动连续停火满 0.70 秒后启动野战焊修，每秒回复 6.8 炮体耐久（单潮焊修上限 18 点，开火或反制击发均会重置计时）；但潮间自动修复大幅削减至 40%。',
+      '射程内存在灰者、本潮已开火或已受击且非过热状态下，主动连续停火满 0.50 秒后启动野战焊修，每秒回复 6.8 炮体耐久（单潮焊修上限 18 点，开火或反制击发重置计时）；但潮间自动修复削减至 60%。',
     playstyleShift:
-      '大幅削减过关保底回血，把「交战后的主动停火静默」变成主要焊枪：在潮末或间隙刻意留住射程内慢速灰者、主动停火焊修后再收尾清潮（单潮上限 18 点，防止远距无限拖怪白嫖满血）。',
+      '削减过关保底回血，把「交战后的短暂主动停火」变成快速焊枪：仅需 0.50 秒停火即刻起修，鼓励在潮末或战斗间隙留住慢速灰者主动停火焊修后再收尾清潮（单潮上限 18 点）。',
     tradeoffSummary:
-      '潮间免费修复永久折损 60%，且单潮焊修上限 18 点、未开火也未受击前的开潮空等、过热锁死或无怪空窗均无法触发自修；高潮期一旦被迫全程连射或失手过热，血线将迅速告急。',
+      '潮间免费修复永久折损 40%，且单潮焊修上限 18 点、未开火也未受击前的开潮空等、过热锁死或无怪空窗均无法触发自修；高潮期一旦被迫全程连射或失手过热，血线将迅速告急。',
     effects: [
       {
         kind: 'hold_fire_field_repair',
-        holdDelaySec: 0.7,
+        holdDelaySec: 0.5,
         repairPerSec: 6.8,
-        tideRepairMultiplier: 0.4,
+        tideRepairMultiplier: 0.6,
         maxRepairPerTide: 18,
       },
     ],
@@ -548,9 +548,9 @@ const ARMOR_SALVAGE_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_armor_break',
     ruleChangeSummary:
-      '第 5 潮解禁（常规自第 5 潮清潮起可抽取），持有时自第 5 潮起每潮额外增派 2 名熔甲重灰；每击碎任意灰者护盾时，向周围 215 单位释放大范围蚀甲脉冲剥离邻近 62% 剩余护盾，并回收修复 3 点炮体耐久。',
+      '第 5 潮解禁（常规自第 5 潮清潮起可抽取），持有时自第 5 潮起每潮额外增派 2 名熔甲重灰；每击碎任意灰者护盾时，向周围 215 单位释放蚀甲脉冲剥离邻近 54% 剩余护盾，并回收修复 3 点炮体耐久。',
     playstyleShift:
-      '主动邀来更多覆甲前锋，把熔甲重灰改造成「大范围蚀盾弹与修船箱」：刻意等重甲集群贴近再引爆 215 单位破盾连锁，借 62% 大额范围剥盾与耐久回收稳住防线。',
+      '主动邀来更多覆甲前锋，把熔甲重灰改造成「范围蚀盾弹与修船箱」：刻意等重甲集群贴近再引爆 215 单位破盾连锁，借 54% 范围剥盾与耐久回收稳住防线。',
     tradeoffSummary:
       '自第 5 潮起每潮额外多出 2 只高减伤高伤害熔甲重灰，若本炮缺乏破甲手段打不穿护盾，不仅颗粒无收还会被成对增派重甲正面碾线。',
     effects: [
@@ -559,7 +559,7 @@ const ARMOR_SALVAGE_BOUNTY: UpgradeCardDef = {
         extraArmoredPerTide: 2,
         minExtraTide: 5,
         pulseRadius: 215,
-        nearbyShieldStripRatio: 0.62,
+        nearbyShieldStripRatio: 0.54,
         hullHealOnBreak: 3,
       },
     ],
@@ -648,16 +648,16 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 82%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 140%（不适用于高单发溢出断脊重轨炮）。',
+      '全局灰者生命与护盾降至 78%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 128%（不适用于高单发溢出断脊重轨炮）。',
     playstyleShift:
-      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.40 倍剧痛瞬间惩罚。',
+      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.28 倍剧痛瞬间惩罚。',
     tradeoffSummary:
-      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.40 倍痛击结算，高压终潮容错大幅收紧。',
+      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.28 倍痛击结算，高压终潮容错大幅收紧。',
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.82,
-        incomingDamageMultiplier: 1.4,
+        enemyHpMultiplier: 0.78,
+        incomingDamageMultiplier: 1.28,
         enemySpeedMultiplier: 1.1,
       },
     ],

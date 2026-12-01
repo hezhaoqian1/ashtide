@@ -37,18 +37,9 @@ const ONBOARDING_BANNER_LAW_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDIN
 export const ONBOARDING_STEP_BADGE_WIDTH = 34;
 export const ONBOARDING_STEP_BADGE_HEIGHT = 20;
 
-const ONBOARDING_STEP_BADGE_RECT: TouchRect = Object.freeze({
-  x: ONBOARDING_BANNER_RECT.x + 6, y: ONBOARDING_BANNER_RECT.y + 5,
-  w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT,
-});
-const ONBOARDING_STEP_BADGE_BOSS_RECT: TouchRect = Object.freeze({
-  x: ONBOARDING_BANNER_BOSS_RECT.x + 6, y: ONBOARDING_BANNER_BOSS_RECT.y + 5,
-  w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT,
-});
-const ONBOARDING_STEP_BADGE_LAW_BADGE_RECT: TouchRect = Object.freeze({
-  x: ONBOARDING_BANNER_LAW_BADGE_RECT.x + 6, y: ONBOARDING_BANNER_LAW_BADGE_RECT.y + 5,
-  w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT,
-});
+const ONBOARDING_STEP_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_RECT.x + 6, y: ONBOARDING_BANNER_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
+const ONBOARDING_STEP_BADGE_BOSS_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_BOSS_RECT.x + 6, y: ONBOARDING_BANNER_BOSS_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
+const ONBOARDING_STEP_BADGE_LAW_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_LAW_BADGE_RECT.x + 6, y: ONBOARDING_BANNER_LAW_BADGE_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
 
 /** Mid-highway Y for Step 1 horizontal aim-sweep chevrons (clears TOP_ENGAGE_Y=74 & DEFENSE_LINE_Y=820). */
 export const ONBOARDING_ROAD_GUIDE_Y = 470;
@@ -67,6 +58,8 @@ export const COMBAT_A11Y_TOAST_Y = 836;
 const ROAD_GUIDE_TRACK_HALF_W = 80;
 const ROAD_GUIDE_MAX_OFFSET_PX = 120;
 const TETHER_MIN_TICK_DIST_PX = 8;
+const TETHER_BACKING_PAD_PX = 1.8;
+const TETHER_BACKING_ALPHA = 0.88;
 
 /** WCAG 1.4.11 (>= 3.0:1 UI) and 1.4.3 (>= 4.5:1 text) verified color tokens. */
 export const ONBOARDING_TOUCH_COLORS = Object.freeze({
@@ -82,7 +75,7 @@ export const ONBOARDING_TOUCH_COLORS = Object.freeze({
   coolPadActiveFill: 0x17314a, coolPadActiveBorderSteady: 0x7dd3fc, coolPadActiveBorderFlash: 0xbae6fd, coolPadActiveText: 0xf0f9ff,
   coolPadOverheatFill: 0x2a1619, coolPadOverheatBorderSteady: 0xfca5a5, coolPadOverheatBorderFlash: 0xfee2e2, coolPadOverheatText: 0xfee2e2,
   coolPadHeatTrough: 0x0e1218, coolPadHeatNormal: 0x38bdf8, coolPadHeatRedline: 0xf59e0b, coolPadHeatOverheat: 0xf87171,
-  touchTetherSteady: 0x7cc7e8, touchTetherFlash: 0xbae6fd,
+  touchTetherBacking: 0x0d1015, touchTetherSteady: 0x7cc7e8, touchTetherFlash: 0xbae6fd,
 });
 
 const finiteOr = (v: number, fb: number): number => (Number.isFinite(v) ? (v === 0 ? 0 : v) : fb);
@@ -312,27 +305,34 @@ export function drawTouchAimTether(
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(flashEnabled, flashIntensity);
   const r = TOUCH_TETHER_DIAMOND_RADIUS;
+  const backR = r + TETHER_BACKING_PAD_PX;
 
-  const fx = clamp(finger.x, r, WORLD_WIDTH - r);
-  const fy = clamp(finger.y, r, WORLD_HEIGHT - r);
+  const fx = clamp(finger.x, backR, WORLD_WIDTH - backR);
+  const fy = clamp(finger.y, backR, WORLD_HEIGHT - backR);
   const ax = clamp(finger.aimX, 2, WORLD_WIDTH - 2);
-  const ay = clamp(finger.aimY, 2, WORLD_HEIGHT - 2);
+  const ay = clamp(finger.aimY, 3, WORLD_HEIGHT - 3);
+  const hasTicks = Math.hypot(ax - fx, ay - fy) >= TETHER_MIN_TICK_DIST_PX;
   const tetherColor = lerpColorHex(c.touchTetherSteady, c.touchTetherFlash, effFlash);
 
-  // Raw fingertip contact diamond (2 fillTriangles, r=5)
+  // Pass 1: crisp dark backing (0x0d1015 @ 0.88) behind contact diamond (r+1.8) & 4x6 guide ticks
+  g.fillStyle(c.touchTetherBacking, TETHER_BACKING_ALPHA);
+  g.fillTriangle(fx, fy - backR, fx + backR, fy, fx - backR, fy);
+  g.fillTriangle(fx, fy + backR, fx + backR, fy, fx - backR, fy);
+  if (hasTicks) {
+    for (let i = 1; i <= 3; i += 1) {
+      g.fillRect(fx + (ax - fx) * (i * 0.25) - 2, fy + (ay - fy) * (i * 0.25) - 3, 4, 6);
+    }
+  }
+
+  // Pass 2: colored contact diamond (r=5) + 3 evenly spaced 2x4 guide ticks
   g.fillStyle(tetherColor, clamp(0.68 + 0.24 * effFlash, 0.68, 0.92));
   g.fillTriangle(fx, fy - r, fx + r, fy, fx - r, fy);
   g.fillTriangle(fx, fy + r, fx + r, fy, fx - r, fy);
-
-  // 3 evenly spaced guide ticks leading upward toward the offset reticle
-  if (Math.hypot(ax - fx, ay - fy) >= TETHER_MIN_TICK_DIST_PX) {
+  if (hasTicks) {
     const flashScale = 0.8 + 0.2 * effFlash;
     for (let i = 1; i <= 3; i += 1) {
-      const t = i * 0.25;
-      const tx = fx + (ax - fx) * t;
-      const ty = fy + (ay - fy) * t;
       g.fillStyle(tetherColor, clamp((0.6 + 0.1 * i) * flashScale, 0, 0.96));
-      g.fillRect(tx - 1, ty - 2, 2, 4);
+      g.fillRect(fx + (ax - fx) * (i * 0.25) - 1, fy + (ay - fy) * (i * 0.25) - 2, 2, 4);
     }
   }
 }
