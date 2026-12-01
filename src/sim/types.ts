@@ -284,6 +284,7 @@ export interface Asher {
   snareTicksLeft?: number;
   snareSpeedMult?: number;
   isOffspring?: boolean;
+  offspringSpawnTick?: number;
   ruptureMarkTicksLeft?: number;
   ruptureBonusRatio?: number;
   emberChargeCount?: number;
@@ -292,6 +293,9 @@ export interface Asher {
   arcAnchorTicksLeft?: number;
   arcAnchorAttachedTick?: number;
   lastOverkillHitTick?: number;
+  quenchSlowTicksLeft?: number;
+  quenchSlowSpeedMult?: number;
+  lastFuelAirHitTick?: number;
 }
 
 export interface Projectile {
@@ -349,6 +353,8 @@ export interface Projectile {
   hasWallBounced?: boolean;
   isShieldEmpowered?: boolean;
   isAegisForgeShot?: boolean;
+  /** Snapshot of firing throttle tier >= 2 for #31 ballistics-casing-bypass (undefined outside #31). */
+  isHighThrottleShot?: boolean;
   isDeployableShot?: boolean;
   isRicochetShot?: boolean;
 }
@@ -387,6 +393,15 @@ export interface BurnZone {
   radius: number;
   dps: number;
   armorShred?: number;
+  remainingTicks: number;
+  maxTicks: number;
+  createdAtTick?: number;
+}
+
+export interface PainShackleLink {
+  readonly id: number;
+  readonly aId: number;
+  readonly bId: number;
   remainingTicks: number;
   maxTicks: number;
 }
@@ -613,8 +628,71 @@ export interface ExpansionCardModifiers {
   pylonGlobalRelayCooldownTicks: number;
   pylonDirectDamageMult: number;
   pylonHeatAccumulator: number;
+  hasQuenchDischarge: boolean;
+  quenchMinHeatRatio: number;
+  quenchCooldownResetTicks: number;
+  quenchCooldownTicks: number;
+  quenchMaxVentHeat: number;
+  quenchRangeRoadUnits: number;
+  quenchConeHalfAngleDeg: number;
+  quenchBaseDamage: number;
+  quenchDamagePerVentedHeat: number;
+  quenchArmorShred: number;
+  quenchSlowSpeedMult: number;
+  quenchSlowDurationTicks: number;
+  quenchCoolTierFireRateMult: number;
+  quenchRecoveryDurationTicks: number;
+  quenchRecoveryTicks: number;
+  hasCasingBypass: boolean;
+  casingBypassRatio: number;
+  casingHeavyArmorShredBonus: number;
+  casingUnshieldedDamageMult: number;
+  casingSuppressShieldBreak: boolean;
+  hasScorchFuelAir: boolean;
+  fuelAirArmingGraceTicks: number;
+  fuelAirBlastRadiusMult: number;
+  fuelAirMaxBlastRadiusPx: number;
+  fuelAirRemainingBurnRatio: number;
+  fuelAirFlatBonusDamage: number;
+  fuelAirMinDamageCap: number;
+  fuelAirMaxBaseDamageCapMult: number;
+  fuelAirArmorShred: number;
+  fuelAirMaxDetonationsPerTick: number;
+  fuelAirDetonationsThisTick: number;
+  fuelAirHeatMult: number;
+  fuelAirMortarBlastMult: number;
+  hasPainShackle: boolean;
+  shackleLinkTimeoutTicks: number;
+  shackleLinkMaxDistRoadUnits: number;
+  shackleDurationTicks: number;
+  shackleMaxActiveLinks: number;
+  shackleBreakDistRoadUnits: number;
+  shackleTransferRatio: number;
+  shackleBossTransferRatio: number;
+  shackleMaxBaseDamageCapMult: number;
+  shackleActiveHeatMult: number;
+  lastShackleTargetId: number;
+  lastShackleHitTick: number;
+  hasBulwarkSlam: boolean;
+  bulwarkTideStartShield: number;
+  bulwarkMinMaxBarrier: number;
+  bulwarkAbsorbThreshold: number;
+  bulwarkMinShatterAbsorb: number;
+  bulwarkCooldownResetTicks: number;
+  bulwarkCooldownTicks: number;
+  bulwarkMaxCycleAbsorbCap: number;
+  bulwarkSlamRadiusRoadUnits: number;
+  bulwarkBaseDamage: number;
+  bulwarkDamagePerAbsorbed: number;
+  bulwarkArmorShred: number;
+  bulwarkKnockbackRoadUnits: number;
+  bulwarkKbResistBypassRatio: number;
+  bulwarkNormalKnockbackMult: number;
+  bulwarkDirectDamageMult: number;
+  bulwarkAbsorbedAccum: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
+  poolCardIds: string[];
 }
 
 export interface UpgradeChoiceView {
@@ -665,6 +743,7 @@ export interface HitEvent {
   readonly angle: number;
   readonly flashMs: number;
   readonly isCounterSalvo?: boolean;
+  readonly bypassedShield?: boolean;
 }
 
 export interface KillEvent {
@@ -852,6 +931,7 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon';
 }
 
 export interface ShieldDischargeEvent {
@@ -881,6 +961,37 @@ export interface DeployableFireEvent {
   readonly targetY: number;
 }
 
+export interface QuenchConeEvent {
+  readonly type: 'quench_cone';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly rangePx: number;
+  readonly halfAngleRad: number;
+  readonly ventedHeat: number;
+  readonly hitCount: number;
+}
+
+export interface FuelAirBlastEvent {
+  readonly type: 'fuel_air_blast';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly damage: number;
+}
+
+export interface BulwarkSlamEvent {
+  readonly type: 'bulwark_slam';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly damage: number;
+  readonly hitCount: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -905,7 +1016,10 @@ export type SimEvent =
   | ArcChainEvent
   | ShieldDischargeEvent
   | DeployableSpawnEvent
-  | DeployableFireEvent;
+  | DeployableFireEvent
+  | QuenchConeEvent
+  | FuelAirBlastEvent
+  | BulwarkSlamEvent;
 
 export interface SimState {
   seed: number;
@@ -928,6 +1042,7 @@ export interface SimState {
   projectiles: Projectile[];
   burnZones: BurnZone[];
   deployables: DeployableEntity[];
+  painShackles?: PainShackleLink[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;

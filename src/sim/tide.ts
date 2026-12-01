@@ -32,6 +32,7 @@ import { nextFloat, nextRange } from './rng.ts';
 import {
   applyFieldTuning,
   applyUpgradeCard,
+  recordOfferedRuleCards,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -958,7 +959,13 @@ export function beginTide(
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
-  cm.ventBarrierHp = 0;
+  // Base #16 clears barrier across tides; #49/#50 grant cross-tide retention & preserve pick-time additive stacking
+  const preservesCrossTideBarrier =
+    state.expansionMods?.hasAegisDischarge === true ||
+    state.expansionMods?.hasBulwarkSlam === true;
+  if (!preservesCrossTideBarrier) {
+    cm.ventBarrierHp = 0;
+  }
   cm.ventBarrierArmed = false;
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
@@ -1143,6 +1150,9 @@ export function fastForwardSimToTide(
             ? rollFieldTuningChoices(state, draftCount, tuningPool)
             : [];
       if (draftKind !== null && choices.length > 0) {
+        if (draftKind === 'rule_card') {
+          recordOfferedRuleCards(state, choices, cardPool);
+        }
         let candidateChoices = choices;
         if (draftKind === 'rule_card' && choices.length > 1) {
           let minPenalty = Number.POSITIVE_INFINITY;
@@ -1279,6 +1289,9 @@ export function stepTideSpawner(
               ? rollFieldTuningChoices(state, draftCount, tuningPoolOverride)
               : [];
         if (draftKind !== null && choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';
@@ -1432,6 +1445,9 @@ export function stepTideSpawner(
             ? rollUpgradeChoices(state, draftCount, cardPoolOverride)
             : rollFieldTuningChoices(state, draftCount, tuningPoolOverride);
         if (choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';

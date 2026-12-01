@@ -153,9 +153,13 @@ import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
   drawArcChainBolt,
   drawAsherExpansionMarkers,
+  drawBulwarkSlamRing,
   drawConcussionShockRing,
   drawEmberDetonationBurst,
+  drawFuelAirDetonation,
   drawGuardrailBankshotSpark,
+  drawPainShackleTether,
+  drawQuenchCryoCone,
   drawUpgradeCardChrome,
   drawWorldDeployable,
   getArchetypeVisualStyle,
@@ -164,10 +168,14 @@ import {
   type AsherExpansionMarkersInput,
   type AsherMarkerDrawOptions,
   type BankshotSparkOptions,
+  type BulwarkSlamRingOptions,
   type ClipBoundsRect,
   type ConcussionRingOptions,
   type DeployableDrawOptions,
   type EmberDetonationOptions,
+  type FuelAirDetonationOptions,
+  type PainShackleTetherOptions,
+  type QuenchCryoConeOptions,
   type UpgradeCardChromeParams,
   type VisualCardArchetype,
   type VisualCardRarity,
@@ -178,6 +186,7 @@ import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
+  EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
   FIXED_DT_MS,
   IMPLEMENTED_UPGRADE_CARDS,
@@ -190,6 +199,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeExpansionThrottleFireRateMult,
   computeShieldTetherReduction,
   createSimState,
   createStressSimState,
@@ -259,6 +269,13 @@ const MAX_OVERKILL_RING_FX = 12;
 const OVERKILL_RING_FX_LIFE_MS = 240;
 const MAX_EMBER_BURST_FX = 16;
 const EMBER_BURST_FX_LIFE_MS = 280;
+const MAX_QUENCH_CONE_FX = 4;
+const QUENCH_CONE_FX_LIFE_MS = 340;
+const MAX_FUEL_AIR_FX = 6;
+const FUEL_AIR_FX_LIFE_MS = 380;
+const MAX_BULWARK_SLAM_FX = 3;
+const BULWARK_SLAM_FX_LIFE_MS = 420;
+const PAIN_SHACKLE_TENSION_MAX_DIST_PX = 195;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 const GUARDRAIL_MIN_UPWARD_SLOPE = 0.15;
 const SWEEP_CALLOUT_HALF_W = 54;
@@ -637,6 +654,37 @@ interface EmberBurstFxEntry {
   radius: number;
   charges: number;
   seed: number;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface QuenchConeFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  rangePx: number;
+  halfAngleRad: number;
+  seed: number;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface FuelAirFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  radiusPx: number;
+  seed: number;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface BulwarkSlamFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  radiusPx: number;
   remainingMs: number;
   lifeMs: number;
 }
@@ -2321,6 +2369,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastHudScrap = -1;
   private lastHudHpCeil = -1;
   private lastHudMaxHp = -1;
+  private lastHudBarrierCeil = -1;
   private lastHudLowHp = false;
   private lastHudDefeat = false;
   private lastBossBarHpCeil = -1;
@@ -2464,6 +2513,12 @@ export class AshtideScene extends Phaser.Scene {
   private overkillRingFxCursor = 0;
   private emberBurstFxPool: EmberBurstFxEntry[] = [];
   private emberBurstFxCursor = 0;
+  private quenchConeFxPool: QuenchConeFxEntry[] = [];
+  private quenchConeFxCursor = 0;
+  private fuelAirFxPool: FuelAirFxEntry[] = [];
+  private fuelAirFxCursor = 0;
+  private bulwarkSlamFxPool: BulwarkSlamFxEntry[] = [];
+  private bulwarkSlamFxCursor = 0;
   private aegisDischargeFlashMs = 0;
   private readonly upgradeCardChromeScratch: {
     x: number;
@@ -2615,6 +2670,48 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     seed: 0,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly quenchOptScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    clipBounds: ClipBoundsRect;
+    seed: number;
+  } = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    seed: 0,
+  };
+  private readonly fuelAirOptScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    clipBounds: ClipBoundsRect;
+    seed: number;
+  } = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    seed: 0,
+  };
+  private readonly bulwarkOptScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    clipBounds: ClipBoundsRect;
+  } = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly shackleOptScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    clipBounds: ClipBoundsRect;
+    alpha: number;
+  } = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    alpha: 1,
   };
   private readonly bankshotAimClipScratch: {
     minX: number;
@@ -5085,6 +5182,12 @@ export class AshtideScene extends Phaser.Scene {
       this.overkillRingFxCursor = 0;
       this.emberBurstFxPool.length = 0;
       this.emberBurstFxCursor = 0;
+      this.quenchConeFxPool.length = 0;
+      this.quenchConeFxCursor = 0;
+      this.fuelAirFxPool.length = 0;
+      this.fuelAirFxCursor = 0;
+      this.bulwarkSlamFxPool.length = 0;
+      this.bulwarkSlamFxCursor = 0;
       this.aegisDischargeFlashMs = 0;
 
       this.clearHpTrailMap();
@@ -5354,6 +5457,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastHudScrap = -1;
     this.lastHudHpCeil = -1;
     this.lastHudMaxHp = -1;
+    this.lastHudBarrierCeil = -1;
     this.lastHudLowHp = false;
     this.lastHudDefeat = false;
     this.overlayGfx?.clear();
@@ -5590,6 +5694,49 @@ export class AshtideScene extends Phaser.Scene {
         lifeMs: EMBER_BURST_FX_LIFE_MS,
       });
     }
+
+    this.quenchConeFxPool = [];
+    this.quenchConeFxCursor = 0;
+    for (let i = 0; i < MAX_QUENCH_CONE_FX; i += 1) {
+      this.quenchConeFxPool.push({
+        active: false,
+        x: TURRET_X,
+        y: TURRET_Y,
+        angle: -Math.PI * 0.5,
+        rangePx: 255,
+        halfAngleRad: (12 * Math.PI) / 180,
+        seed: 0,
+        remainingMs: 0,
+        lifeMs: QUENCH_CONE_FX_LIFE_MS,
+      });
+    }
+
+    this.fuelAirFxPool = [];
+    this.fuelAirFxCursor = 0;
+    for (let i = 0; i < MAX_FUEL_AIR_FX; i += 1) {
+      this.fuelAirFxPool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        radiusPx: 72,
+        seed: 0,
+        remainingMs: 0,
+        lifeMs: FUEL_AIR_FX_LIFE_MS,
+      });
+    }
+
+    this.bulwarkSlamFxPool = [];
+    this.bulwarkSlamFxCursor = 0;
+    for (let i = 0; i < MAX_BULWARK_SLAM_FX; i += 1) {
+      this.bulwarkSlamFxPool.push({
+        active: false,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y,
+        radiusPx: 240,
+        remainingMs: 0,
+        lifeMs: BULWARK_SLAM_FX_LIFE_MS,
+      });
+    }
   }
 
   private resetExpansionFxPools(): void {
@@ -5615,6 +5762,24 @@ export class AshtideScene extends Phaser.Scene {
     this.emberBurstFxCursor = 0;
     for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
       const entry = this.emberBurstFxPool[i]!;
+      entry.active = false;
+      entry.remainingMs = 0;
+    }
+    this.quenchConeFxCursor = 0;
+    for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
+      const entry = this.quenchConeFxPool[i]!;
+      entry.active = false;
+      entry.remainingMs = 0;
+    }
+    this.fuelAirFxCursor = 0;
+    for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
+      const entry = this.fuelAirFxPool[i]!;
+      entry.active = false;
+      entry.remainingMs = 0;
+    }
+    this.bulwarkSlamFxCursor = 0;
+    for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
+      const entry = this.bulwarkSlamFxPool[i]!;
       entry.active = false;
       entry.remainingMs = 0;
     }
@@ -5772,6 +5937,112 @@ export class AshtideScene extends Phaser.Scene {
       0;
     target.remainingMs = EMBER_BURST_FX_LIFE_MS;
     target.lifeMs = EMBER_BURST_FX_LIFE_MS;
+  }
+
+  private spawnQuenchConeFx(
+    x: number,
+    y: number,
+    angle: number,
+    rangePx: number,
+    halfAngleRad: number,
+    tick: number,
+  ): void {
+    const len = this.quenchConeFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
+      return;
+    }
+    let target: QuenchConeFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.quenchConeFxCursor + step) % len;
+      const entry = this.quenchConeFxPool[idx]!;
+      if (!entry.active) {
+        target = entry;
+        this.quenchConeFxCursor = (idx + 1) % len;
+        break;
+      }
+    }
+    if (target === null) {
+      target = this.quenchConeFxPool[this.quenchConeFxCursor]!;
+      this.quenchConeFxCursor = (this.quenchConeFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.angle = angle;
+    target.rangePx = Math.max(12, Number.isFinite(rangePx) && rangePx > 0 ? rangePx : 255);
+    target.halfAngleRad = clamp(
+      Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : (12 * Math.PI) / 180,
+      0.01,
+      Math.PI * 0.99,
+    );
+    target.seed =
+      (Math.imul(Math.trunc(tick) | 0, 73856093) ^
+        Math.imul(Math.trunc(x * 13) | 0, 19349663) ^
+        Math.imul(Math.trunc(y * 17) | 0, 83492791) ^
+        Math.imul(this.quenchConeFxCursor | 0, 2654435761)) >>>
+      0;
+    target.remainingMs = QUENCH_CONE_FX_LIFE_MS;
+    target.lifeMs = QUENCH_CONE_FX_LIFE_MS;
+  }
+
+  private spawnFuelAirFx(x: number, y: number, radiusPx: number, tick: number): void {
+    const len = this.fuelAirFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    let target: FuelAirFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.fuelAirFxCursor + step) % len;
+      const entry = this.fuelAirFxPool[idx]!;
+      if (!entry.active) {
+        target = entry;
+        this.fuelAirFxCursor = (idx + 1) % len;
+        break;
+      }
+    }
+    if (target === null) {
+      target = this.fuelAirFxPool[this.fuelAirFxCursor]!;
+      this.fuelAirFxCursor = (this.fuelAirFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.radiusPx = Math.max(12, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72);
+    target.seed =
+      (Math.imul(Math.trunc(tick) | 0, 73856093) ^
+        Math.imul(Math.trunc(x * 11) | 0, 19349663) ^
+        Math.imul(Math.trunc(y * 23) | 0, 83492791) ^
+        Math.imul(this.fuelAirFxCursor | 0, 2654435761)) >>>
+      0;
+    target.remainingMs = FUEL_AIR_FX_LIFE_MS;
+    target.lifeMs = FUEL_AIR_FX_LIFE_MS;
+  }
+
+  private spawnBulwarkSlamFx(x: number, y: number, radiusPx: number): void {
+    const len = this.bulwarkSlamFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    let target: BulwarkSlamFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.bulwarkSlamFxCursor + step) % len;
+      const entry = this.bulwarkSlamFxPool[idx]!;
+      if (!entry.active) {
+        target = entry;
+        this.bulwarkSlamFxCursor = (idx + 1) % len;
+        break;
+      }
+    }
+    if (target === null) {
+      target = this.bulwarkSlamFxPool[this.bulwarkSlamFxCursor]!;
+      this.bulwarkSlamFxCursor = (this.bulwarkSlamFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 240);
+    target.remainingMs = BULWARK_SLAM_FX_LIFE_MS;
+    target.lifeMs = BULWARK_SLAM_FX_LIFE_MS;
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
@@ -7094,6 +7365,25 @@ export class AshtideScene extends Phaser.Scene {
           this.aegisDischargeFlashMs = AEGIS_DISCHARGE_FLASH_MS;
           break;
         }
+        case 'quench_cone': {
+          this.spawnQuenchConeFx(
+            ev.x,
+            ev.y,
+            ev.angle,
+            ev.rangePx,
+            ev.halfAngleRad,
+            ev.tick,
+          );
+          break;
+        }
+        case 'fuel_air_blast': {
+          this.spawnFuelAirFx(ev.x, ev.y, ev.radiusPx, ev.tick);
+          break;
+        }
+        case 'bulwark_slam': {
+          this.spawnBulwarkSlamFx(ev.x, ev.y, ev.radiusPx);
+          break;
+        }
       }
     }
 
@@ -8130,6 +8420,42 @@ export class AshtideScene extends Phaser.Scene {
 
       for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
         const entry = this.emberBurstFxPool[i]!;
+        if (!entry.active) {
+          continue;
+        }
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) {
+          entry.active = false;
+          entry.remainingMs = 0;
+        }
+      }
+
+      for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
+        const entry = this.quenchConeFxPool[i]!;
+        if (!entry.active) {
+          continue;
+        }
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) {
+          entry.active = false;
+          entry.remainingMs = 0;
+        }
+      }
+
+      for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
+        const entry = this.fuelAirFxPool[i]!;
+        if (!entry.active) {
+          continue;
+        }
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) {
+          entry.active = false;
+          entry.remainingMs = 0;
+        }
+      }
+
+      for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
+        const entry = this.bulwarkSlamFxPool[i]!;
         if (!entry.active) {
           continue;
         }
@@ -10178,6 +10504,94 @@ export class AshtideScene extends Phaser.Scene {
     this.lastFrameSwarmLodCount = swarmLodCount;
     this.lastFrameEliteCount = eliteCount;
 
+    // #43 痛觉铁链: live molten-amber chain tethers linking engageable pairs (O(1) asherById lookup, strictly highway-clipped)
+    const painShackles = this.sim.painShackles;
+    if (Array.isArray(painShackles) && painShackles.length > 0 && activeCount > 0) {
+      this.ensureAsherByIdIndex();
+      const shackleTimeSec = this.visualTimeMs * 0.001;
+      this.shackleOptScratch.flashEnabled = this.accessibility.flashEnabled;
+      this.shackleOptScratch.flashIntensity = worldFlashIntensity;
+      this.shackleOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < painShackles.length; i += 1) {
+        const link = painShackles[i]!;
+        if (link.remainingTicks <= 0 || link.aId === link.bId) {
+          continue;
+        }
+        const asherA = this.asherById.get(link.aId) ?? null;
+        const asherB = this.asherById.get(link.bId) ?? null;
+        if (
+          asherA === null ||
+          asherB === null ||
+          !this.isAsherVisualEngageable(asherA) ||
+          !this.isAsherVisualEngageable(asherB)
+        ) {
+          continue;
+        }
+        const posA = this.renderInterp.getAsherPos(asherA, renderAlpha, this.interpPosScratch);
+        let ax = posA.x;
+        let ay = posA.y;
+        if (asherA.isBoss) {
+          ay = computeBossWalkInRenderY(
+            posA.y,
+            computeBossVisualRadius(asherA.radius),
+            undefined,
+            this.bossWalkInScratch,
+          ).renderY;
+        } else if (partingIntensity > 0.01) {
+          ax += computePartingVisualOffsetX(
+            posA.x,
+            posA.y,
+            false,
+            bossWarn.corridorLaneX,
+            partingIntensity,
+            this.sim.world.roadLeft,
+            this.sim.world.roadRight,
+            asherA.radius,
+          );
+        }
+        const posB = this.renderInterp.getAsherPos(asherB, renderAlpha, this.interpPosScratch);
+        let bx = posB.x;
+        let by = posB.y;
+        if (asherB.isBoss) {
+          by = computeBossWalkInRenderY(
+            posB.y,
+            computeBossVisualRadius(asherB.radius),
+            undefined,
+            this.bossWalkInScratch,
+          ).renderY;
+        } else if (partingIntensity > 0.01) {
+          bx += computePartingVisualOffsetX(
+            posB.x,
+            posB.y,
+            false,
+            bossWarn.corridorLaneX,
+            partingIntensity,
+            this.sim.world.roadLeft,
+            this.sim.world.roadRight,
+            asherB.radius,
+          );
+        }
+        const tensionRatio = clamp(
+          Math.hypot(bx - ax, by - ay) / PAIN_SHACKLE_TENSION_MAX_DIST_PX,
+          0,
+          1,
+        );
+        const lifeRatio =
+          link.maxTicks > 0 ? clamp(link.remainingTicks / link.maxTicks, 0, 1) : 1;
+        this.shackleOptScratch.alpha = lifeRatio < 0.15 ? clamp(lifeRatio / 0.15, 0.25, 1) : 1;
+        drawPainShackleTether(
+          fx,
+          ax,
+          ay,
+          bx,
+          by,
+          tensionRatio,
+          shackleTimeSec,
+          this.shackleOptScratch as PainShackleTetherOptions,
+        );
+      }
+    }
+
     // Draw projectiles at interpolated positions (zero-earcut, zero-batchLine triangle quads)
     const projRedlineState = this.sampleThrottleRedlineState();
     this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
@@ -10640,6 +11054,68 @@ export class AshtideScene extends Phaser.Scene {
         entry.toX,
         entry.toY,
         this.arcBoltOptScratch as ArcChainBoltOptions,
+      );
+    }
+
+    // Batch 2A expansion transient FX pools (#50 bulwark slam, #37 fuel-air blast, #23 quench cryo cone)
+    this.bulwarkOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.bulwarkOptScratch.flashIntensity = flashIntensity;
+    this.bulwarkOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
+      const entry = this.bulwarkSlamFxPool[i]!;
+      if (!entry.active) {
+        continue;
+      }
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      drawBulwarkSlamRing(
+        fx,
+        entry.x,
+        entry.y,
+        entry.radiusPx,
+        progress,
+        this.bulwarkOptScratch as BulwarkSlamRingOptions,
+      );
+    }
+
+    this.fuelAirOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.fuelAirOptScratch.flashIntensity = flashIntensity;
+    this.fuelAirOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
+      const entry = this.fuelAirFxPool[i]!;
+      if (!entry.active) {
+        continue;
+      }
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.fuelAirOptScratch.seed = entry.seed;
+      drawFuelAirDetonation(
+        fx,
+        entry.x,
+        entry.y,
+        entry.radiusPx,
+        progress,
+        this.fuelAirOptScratch as FuelAirDetonationOptions,
+      );
+    }
+
+    this.quenchOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.quenchOptScratch.flashIntensity = flashIntensity;
+    this.quenchOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
+      const entry = this.quenchConeFxPool[i]!;
+      if (!entry.active) {
+        continue;
+      }
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.quenchOptScratch.seed = entry.seed;
+      drawQuenchCryoCone(
+        fx,
+        entry.x,
+        entry.y,
+        entry.angle,
+        entry.rangePx,
+        entry.halfAngleRad,
+        progress,
+        this.quenchOptScratch as QuenchCryoConeOptions,
       );
     }
 
@@ -11254,6 +11730,15 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(sil.x + eyeSpan - 0.9, eyeY, 1.8, 1.8);
       }
     }
+  }
+
+  private isAsherVisualEngageable(asher: Asher): boolean {
+    return (
+      asher.hp > 0 &&
+      asher.y + asher.radius > TOP_ENGAGE_Y &&
+      (asher.phaseTransitionTicks ?? 0) <= 0 &&
+      (!asher.isBoss || !isBossEntering(asher))
+    );
   }
 
   private resolveShieldTetherMaxLinks(boss: Asher): number {
@@ -14155,20 +14640,25 @@ export class AshtideScene extends Phaser.Scene {
     const hpRatio = this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 0;
     const isLowHp = hpRatio <= 0.3;
     const hpCeil = Math.ceil(this.sim.hp);
+    const rawHudBarrierHp = this.sim.cardMods.ventBarrierHp;
+    const hudBarrierHp = Number.isFinite(rawHudBarrierHp) ? Math.max(0, rawHudBarrierHp) : 0;
+    const barrierCeil = hudBarrierHp > 0 ? Math.ceil(hudBarrierHp) : 0;
 
     if (
       hpCeil !== this.lastHudHpCeil ||
       this.sim.maxHp !== this.lastHudMaxHp ||
+      barrierCeil !== this.lastHudBarrierCeil ||
       isLowHp !== this.lastHudLowHp ||
       isDefeat !== this.lastHudDefeat
     ) {
       this.lastHudHpCeil = hpCeil;
       this.lastHudMaxHp = this.sim.maxHp;
+      this.lastHudBarrierCeil = barrierCeil;
       this.lastHudLowHp = isLowHp;
       this.lastHudDefeat = isDefeat;
       this.setTextIfChanged(
         this.hpLabel,
-        `${isLowHp ? '危急 · ' : ''}防线耐久 ${hpCeil} / ${this.sim.maxHp}`,
+        `${isLowHp ? '危急 · ' : ''}防线耐久 ${hpCeil} / ${this.sim.maxHp}${barrierCeil > 0 ? ` · 盾 ${barrierCeil}` : ''}`,
       );
       this.setColorIfChanged(
         this.hpLabel,
@@ -14197,8 +14687,6 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // #49 / #16 Live ventBarrierHp teal-cyan shield overlay strip on top-right defense HP bar (pure fillRect, Flash-OFF monotonic)
-    const rawHudBarrierHp = this.sim.cardMods.ventBarrierHp;
-    const hudBarrierHp = Number.isFinite(rawHudBarrierHp) ? Math.max(0, rawHudBarrierHp) : 0;
     if (hudBarrierHp > 0) {
       const rawHudBarrierMax = this.sim.cardMods.ventBarrierMax;
       const hudBarrierMax =
@@ -15058,14 +15546,23 @@ export class AshtideScene extends Phaser.Scene {
     const tuningCoolMult =
       1 + (Number.isFinite(cm.tuningCoolRateBonus) ? clamp(cm.tuningCoolRateBonus, 0, 100) : 0);
 
+    // Reflects #23 Quench Discharge holding fire rate at quenchCoolTierFireRateMult (0.45x)
+    // whenever throttleTier === 0 OR (em.quenchRecoveryTicks ?? 0) > 0
+    const tierFireRateMult = computeExpansionThrottleFireRateMult(
+      this.sim,
+      turret.throttleTier,
+      tierSpec.fireRateMult,
+    );
     const effectiveFireRate = clamp(
-      baseFireRate * tierSpec.fireRateMult * tuningFireRateMult * (1 + missingTenPct * missingFrBonus),
+      baseFireRate * tierFireRateMult * tuningFireRateMult * (1 + missingTenPct * missingFrBonus),
       0.01,
       1_000,
     );
     let expansionHeatMult = 1;
     const em = this.sim.expansionMods;
     if (em !== undefined) {
+      // Note: #37 焦域油气爆 (hasScorchFuelAir / fuelAirHeatMult) permanently scales spec.heatPerShot
+      // on card acquisition (like #55), so baseHeatPerShot already includes its +10% heat tax.
       if (em.hasRedlineGovernor === true) {
         const heatRatio = clamp(Number.isFinite(turret.heat) ? turret.heat / spec.maxHeat : 0, 0, 1);
         const redlineMin = Number.isFinite(turret.redlineMinRatio)
@@ -15085,7 +15582,7 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           const govMult = Number.isFinite(em.redlineGovHeatMult)
             ? clamp(em.redlineGovHeatMult, 0, 10)
-            : 0.76;
+            : 0.88;
           expansionHeatMult *= govMult;
         }
       }
@@ -15122,7 +15619,7 @@ export class AshtideScene extends Phaser.Scene {
         if (surgeApplies) {
           const surgeMult = Number.isFinite(em.gearshiftSurgeHeatMult)
             ? clamp(em.gearshiftSurgeHeatMult, 0.05, 10)
-            : 0.55;
+            : 0.65;
           expansionHeatMult *= surgeMult;
         } else if (sameTierTicks >= staleThreshold) {
           const staleMult = Number.isFinite(em.gearshiftStaleHeatMult)
@@ -15130,6 +15627,20 @@ export class AshtideScene extends Phaser.Scene {
             : 1.3;
           expansionHeatMult *= staleMult;
         }
+      }
+      // Match sim #21 x #22 heat reduction floor >= 0.65 before #43 surcharge
+      if (expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
+        expansionHeatMult = EXPANSION_HEAT_MULT_FLOOR;
+      }
+      if (
+        em.hasPainShackle === true &&
+        Array.isArray(this.sim.painShackles) &&
+        this.sim.painShackles.length > 0
+      ) {
+        const shackleHeatMult = Number.isFinite(em.shackleActiveHeatMult)
+          ? clamp(em.shackleActiveHeatMult, 1, 10)
+          : 1.12;
+        expansionHeatMult *= shackleHeatMult;
       }
     }
     const effectiveHeatPerShot = clamp(
