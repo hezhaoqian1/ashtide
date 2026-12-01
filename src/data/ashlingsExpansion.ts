@@ -48,7 +48,7 @@ export interface AshlingTideReplacementRule {
   readonly addGroups: readonly TideSpawnGroup[];
 }
 
-export const EXPANSION_ASHLING_IDS = ['slag-aegis', 'scorch-hexer'] as const;
+export const EXPANSION_ASHLING_IDS = ['slag-aegis', 'scorch-hexer', 'ash-warder'] as const;
 export type ExpansionAshlingId = (typeof EXPANSION_ASHLING_IDS)[number];
 
 const SLAG_AEGIS: ExpansionAshlingDef = {
@@ -98,11 +98,42 @@ const SCORCH_HEXER: ExpansionAshlingDef = {
   debutSteadyAccentHex: 0xd99226,
 };
 
-export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [SLAG_AEGIS, SCORCH_HEXER];
+const ASH_WARDER: ExpansionAshlingDef = {
+  id: 'ash-warder',
+  name: '灰幕护卫',
+  archetype: 'armored',
+  hp: 72,
+  shield: 48,
+  shieldDamageReduction: 0.38,
+  speed: 38,
+  contactDamage: 6,
+  attackRange: 0,
+  attackCooldownSec: 1.6,
+  bulwarkAura: {
+    radius: 135,
+    damageReduction: 0.32,
+  },
+  armorHardness: 0.62,
+  knockbackResist: 0.4,
+  threatWeight: 2.2,
+  visualRadius: 20,
+  debutTide: 8,
+  debutTitle: '新灰者登场 · 灰幕护卫',
+  debutCue: '展开群体护幕令队友减伤32% · 先点杀拆核',
+  debutAccentHex: 0x2dd4bf,
+  debutSteadyAccentHex: 0x38a89d,
+};
+
+export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [
+  SLAG_AEGIS,
+  SCORCH_HEXER,
+  ASH_WARDER,
+];
 
 export const EXPANSION_ASHLING_BY_ID: Readonly<Record<string, ExpansionAshlingDef>> = {
   [SLAG_AEGIS.id]: SLAG_AEGIS,
   [SCORCH_HEXER.id]: SCORCH_HEXER,
+  [ASH_WARDER.id]: ASH_WARDER,
 };
 
 export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> = {
@@ -123,6 +154,15 @@ export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> =
     cue: SCORCH_HEXER.debutCue,
     accentHex: SCORCH_HEXER.debutAccentHex,
     steadyAccentHex: SCORCH_HEXER.debutSteadyAccentHex,
+  },
+  [ASH_WARDER.debutTide]: {
+    ashlingId: ASH_WARDER.id,
+    name: ASH_WARDER.name,
+    debutTide: ASH_WARDER.debutTide,
+    title: ASH_WARDER.debutTitle,
+    cue: ASH_WARDER.debutCue,
+    accentHex: ASH_WARDER.debutAccentHex,
+    steadyAccentHex: ASH_WARDER.debutSteadyAccentHex,
   },
 };
 
@@ -150,6 +190,31 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 3,
         startDelaySec: 1.0,
         intervalSec: 1.15,
+      },
+    ],
+  },
+  8: {
+    tideNumber: 8,
+    introducedIds: ['ash-warder'],
+    reduceCounts: { 'slag-carapace': 2, 'ember-spitter': 2, 'ash-dragger': 6 },
+    addGroups: [
+      {
+        ashlingId: 'slag-aegis',
+        count: 2,
+        startDelaySec: 0.4,
+        intervalSec: 4.2,
+      },
+      {
+        ashlingId: 'ash-warder',
+        count: 2,
+        startDelaySec: 1.0,
+        intervalSec: 4.4,
+      },
+      {
+        ashlingId: 'scorch-hexer',
+        count: 2,
+        startDelaySec: 1.4,
+        intervalSec: 1.8,
       },
     ],
   },
