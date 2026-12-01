@@ -4821,7 +4821,7 @@ describe('Ashtide game data validation', () => {
         a.id === 'ember-spitter' ? { ...a, attackRange: 100 } : a,
       ),
       turrets: baseClone.turrets.map((t) =>
-        t.id === 'mawbore' ? { ...t, stats: { ...t.stats, range: 200, optimalRangeMax: 200 } } : t,
+        t.id === 'mawbore' ? { ...t, stats: { ...t.stats, range: 200, optimalRangeMax: 100 } } : t,
       ),
     };
     expect(
@@ -4899,6 +4899,7 @@ describe('Ashtide game data validation', () => {
 
     // 3. [SYS-6] charge-capacitor rescued via +2 pierce & 1.61x/1.85x payload while preserving QA SSOT 0.62/1.66
     const capEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')!.ruleHook.effects[0]!;
+    expect(capEff.kind).toBe('charge_release_cadence');
     if (capEff.kind === 'charge_release_cadence') {
       expect(capEff.pierceBonus, '[SYS-6] charge-capacitor grants +2 deep pierce transformation').toBeGreaterThanOrEqual(2);
       expect(capEff.damageMultiplier).toBeGreaterThanOrEqual(1.6);
@@ -4915,12 +4916,14 @@ describe('Ashtide game data validation', () => {
     const coldEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!.ruleHook.effects[0]!;
     expect(coldEff.kind === 'cold_bore_burst' ? coldEff.coldArmorShredBonus : 9).toBeLessThanOrEqual(0.2);
     const glassEff = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
+    expect(glassEff.kind).toBe('mutual_fragility_pact');
     if (glassEff.kind === 'mutual_fragility_pact') {
       expect(glassEff.enemyHpMultiplier).toBeLessThanOrEqual(0.79);
       expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.3);
       expect(glassEff.enemyHpMultiplier * glassEff.enemySpeedMultiplier).toBeGreaterThanOrEqual(0.85 - 1e-9);
     }
     const bulwarkEff = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!.ruleHook.effects[0]!;
+    expect(bulwarkEff.kind).toBe('hold_fire_field_repair');
     if (bulwarkEff.kind === 'hold_fire_field_repair') {
       expect(bulwarkEff.holdDelaySec).toBeLessThanOrEqual(0.5);
       expect(bulwarkEff.tideRepairMultiplier).toBeGreaterThanOrEqual(0.6);
@@ -4939,5 +4942,214 @@ describe('Ashtide game data validation', () => {
     expect(lob.strengths[0], '[SYS-12] cinderlob strength must use 70px matching weakness').toContain('70px');
     const reel = TURRETS.find((t) => t.id === 'tidereel')!;
     expect(reel.strengths[1], '[SYS-12] tidereel strength must distinguish 14.3px cut vs 26px hover').toContain('14.3px');
+  });
+
+  it('[R43-D2 & R16-P2] enforces aegis_shield_discharge maxShieldForgedPerTide bounds and isolated R16 validator guards', () => {
+    const withMutatedCard = (
+      cardId: string,
+      mutate: (c: UpgradeCardDef) => UpgradeCardDef,
+    ): GameDataBundle => {
+      const b = cloneBundle();
+      return {
+        ...b,
+        cards: b.cards.map((c) => (c.id === cardId ? mutate(c) : c)),
+      };
+    };
+
+    const withMutatedAegis = (patch: Record<string, number>): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        if (c.id !== 'survival-aegis-discharge') return c;
+        const firstEff = c.ruleHook.effects[0]!;
+        if (firstEff.kind !== 'aegis_shield_discharge') return c;
+        return {
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ ...firstEff, ...patch }],
+          },
+        };
+      }),
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+    });
+
+    // 1. [R43-D2] maxShieldForgedPerTide must reject NaN / -5 / 0 / Infinity / < shieldRefillAmount / > 72 / 1_000_000
+    for (const invalidCap of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY, 2, 73, 1_000_000]) {
+      const res = validateGameData(withMutatedAegis({ maxShieldForgedPerTide: invalidCap }));
+      expect(
+        res.errors.some((e) => e.includes('maxShieldForgedPerTide')),
+        `[R43-D2] must reject maxShieldForgedPerTide=${String(invalidCap)}`,
+      ).toBe(true);
+    }
+    for (const validCap of [4, 36, 72]) {
+      const res = validateGameData(withMutatedAegis({ maxShieldForgedPerTide: validCap }));
+      expect(
+        res.errors.some((e) => e.includes('maxShieldForgedPerTide')),
+        `[R43-D2] must accept maxShieldForgedPerTide=${validCap}`,
+      ).toBe(false);
+    }
+
+    // 2. [SYS-1f] isolated shieldRefillAmount > shieldCostPerTrigger (7 > 6, both individually in-range)
+    const badRefillGtCost = validateGameData(
+      withMutatedAegis({ shieldRefillAmount: 7, shieldCostPerTrigger: 6, maxShieldForgedPerTide: 36 }),
+    );
+    expect(
+      badRefillGtCost.errors.some((e) => e.includes('shieldRefillAmount') && e.includes('shieldCostPerTrigger')),
+      '[SYS-1f] must isolate shieldRefillAmount > shieldCostPerTrigger bypass',
+    ).toBe(true);
+
+    // 3. [SYS-1d] isolated strong-snare guard (slowSpeedMultiplier < 0.50 caps knockbackMultiplier <= 0.10, while 0.15 passes <= 0.20)
+    const strongSnareKbLeak = withMutatedCard('ballistics-gravity-tether', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'impact_snare_anchor',
+            slowSpeedMultiplier: 0.44,
+            durationSec: 3.6,
+            knockbackMultiplier: 0.15,
+            directDamageMultiplier: 0.96,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(strongSnareKbLeak).errors.some(
+        (e) => e.includes('impact_snare_anchor') && e.includes('0.10'),
+      ),
+      '[SYS-1d] must isolate strong-snare knockbackMultiplier <= 0.10 guard',
+    ).toBe(true);
+
+    // 4. [SYS-1b] isolated alternating_salvo_polarity avg KB > 1.35 (0.2 + 2.6 = 2.8 => avg 1.40)
+    const avgKbLeak = withMutatedCard('chassis-alternating-barrels', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'alternating_salvo_polarity',
+            oddDamageMultiplier: 0.85,
+            oddArmorShredBonus: 0.65,
+            oddKnockbackMultiplier: 0.2,
+            evenDamageMultiplier: 1.15,
+            evenKnockbackMultiplier: 2.6,
+            evenArmorShredMultiplier: 0,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(avgKbLeak).errors.some(
+        (e) => e.includes('alternating_salvo_polarity') && e.includes('average knockback'),
+      ),
+      '[SYS-1b] must isolate average knockback <= 1.35 guard',
+    ).toBe(true);
+
+    // 5. [SYS-6] isolated charge_release_cadence guards (fireRate > 0.75 & dmg/heat > 0.98)
+    const fastCharge = withMutatedCard('chassis-charge-capacitor', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'charge_release_cadence',
+            fireRateMultiplier: 0.85,
+            damageMultiplier: 1.15,
+            pierceBonus: 2,
+            knockbackMultiplier: 1.85,
+            heatPerShotMultiplier: 1.35,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(fastCharge).errors.some(
+        (e) => e.includes('charge_release_cadence') && e.includes('fireRateMultiplier'),
+      ),
+      '[SYS-6] must reject charge_release_cadence fireRateMultiplier=0.85 > 0.75',
+    ).toBe(true);
+
+    const cheapHeatCharge = withMutatedCard('chassis-charge-capacitor', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'charge_release_cadence',
+            fireRateMultiplier: 0.62,
+            damageMultiplier: 1.4,
+            pierceBonus: 2,
+            knockbackMultiplier: 1.85,
+            heatPerShotMultiplier: 1.4,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(cheapHeatCharge).errors.some(
+        (e) =>
+          e.includes('charge_release_cadence') &&
+          e.includes('damageMultiplier / heatPerShotMultiplier'),
+      ),
+      '[SYS-6] must reject charge_release_cadence dmg/heat=1.00 > 0.98',
+    ).toBe(true);
+
+    // 6. [H6] isolated dual kill-vent bounds (baseMaxCool > maxTuningCool & baseMaxCool < Tier-1 gross)
+    const weakKillVentVsTuning: GameDataBundle = {
+      ...withMutatedCard('chassis-kill-vent', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: [
+            {
+              kind: 'kill_heat_vent',
+              heatRefund: 4.4,
+              maxHeatRefundPerSec: 10.0,
+              overheatLockCutSec: 0.14,
+              maxLockCutRatio: 0.5,
+              passiveCoolMultiplier: 0.65,
+            },
+          ],
+        },
+      })),
+      tunings: [...FIELD_TUNINGS],
+    };
+    expect(
+      validateGameData(weakKillVentVsTuning).errors.some(
+        (e) => e.includes('kill_heat_vent') && e.includes('max-stacked cooling_capacity'),
+      ),
+      '[H6] must reject kill-vent passiveCoolMultiplier=0.65 where ashlance baseMaxCool <= maxTuningCool',
+    ).toBe(true);
+
+    const excessKillVentGross: GameDataBundle = {
+      ...withMutatedCard('chassis-kill-vent', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: [
+            {
+              kind: 'kill_heat_vent',
+              heatRefund: 4.4,
+              maxHeatRefundPerSec: 10.6,
+              overheatLockCutSec: 0.14,
+              maxLockCutRatio: 0.5,
+              passiveCoolMultiplier: 0.66,
+            },
+          ],
+        },
+      })),
+      tunings: [...FIELD_TUNINGS],
+    };
+    expect(
+      validateGameData(excessKillVentGross).errors.some(
+        (e) => e.includes('kill_heat_vent') && e.includes('gross fire heat'),
+      ),
+      '[H6] must reject kill-vent maxHeatRefundPerSec=10.6 exceeding tidereel Tier-1 gross fire heat',
+    ).toBe(true);
+
+    // 7. [R16-P2] CODEX cinderlob 3-field spec cell parity
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[R16-P2] CODEX cinderlob table row must keep 3rd slash field `0`').toContain('**`0.50s`** / **`70px`** / `0`');
   });
 });
