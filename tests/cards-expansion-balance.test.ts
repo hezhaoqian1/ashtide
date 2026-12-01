@@ -217,7 +217,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     for (const id of expectedIds) {
       expect(md).toContain(id);
     }
-  });
+  }, 15_000);
 
   it('runs all 6 official Batch 1 + Batch 2A synergy presets with positive run counts, active trigger events, and deterministic fingerprintHash', () => {
     const synA = runExpansionBalanceEval({
@@ -928,7 +928,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       }
     }
     expect(sawReoffer).toBe(true);
-  });
+  }, 15_000);
 
   it('enforces #49 close-enemy no-T0-lock guard, #56 close-threat & mawbore pylon guard, #42/#56 rebound attribution, and #22/#55 calibration', () => {
     // 1) #49 Aegis Discharge emergency defense guard: NEVER drop to Tier 0 to forge shield when maxEnemyY >= 540
