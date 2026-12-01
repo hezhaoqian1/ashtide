@@ -589,7 +589,13 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
         worldGfx.clear();
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-        const expectedColor = lvl.flashEnabled && lvl.flashIntensity > 0 ? 0xff6b2b : 0xe87a38;
+        const expectedColor =
+          lvl.flashEnabled && lvl.flashIntensity > 0
+            ? (((Math.round(0xf0 + (0xff - 0xf0) * lvl.flashIntensity) << 16) |
+                (Math.round(0x7a + (0x8c - 0x7a) * lvl.flashIntensity) << 8) |
+                Math.round(0x38 + (0x3a - 0x38) * lvl.flashIntensity)) >>>
+              0)
+            : 0xe87a38;
         const tri = fxGfx.triangles.find((tr) => tr.color === expectedColor);
         expect(tri, `redline muzzle outer star @ t=${t} ${lvl.label}`).toBeDefined();
         return { label: lvl.label, color: tri!.color, alpha: tri!.alpha };

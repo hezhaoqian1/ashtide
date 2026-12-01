@@ -1169,21 +1169,29 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       s.drawAsher(worldGfx, carapace, carapace.x, carapace.y, 1, 'standard');
       expect(worldGfx.strokePathCalls).toBe(0);
 
-      const glowTri = worldGfx.triangles.find((t) => t.color === 0x38bdf8)!;
-      expect(glowTri, `shield glow @ ${tier.label}`).toBeDefined();
+      const casingTri = worldGfx.triangles.find(
+        (t) => t.color === 0x0d1015 && (Math.abs(t.alpha - 0.78) < 1e-4 || Math.abs(t.alpha - 0.82) < 1e-4),
+      )!;
+      expect(casingTri, `shield dark casing @ ${tier.label}`).toBeDefined();
       const rimTri = worldGfx.triangles.find((t) => t.color === 0x5ea3cc || t.color === 0x7dd3fc)!;
       expect(rimTri, `shield rim @ ${tier.label}`).toBeDefined();
 
       if (!tier.flashEnabled) {
         expect(rimTri.color, 'non-Boss Flash-OFF must NOT leak raw 0x7dd3fc').toBe(0x5ea3cc);
         expect(rimTri.alpha).toBeCloseTo(0.92, 5);
-        expect(glowTri.alpha).toBeCloseTo(0.22, 5);
+        expect(casingTri.alpha).toBeCloseTo(0.78, 5);
       } else {
         expect(rimTri.color).toBe(0x7dd3fc);
         expect(rimTri.alpha).toBeCloseTo(0.96, 5);
-        expect(glowTri.alpha).toBeCloseTo(0.3, 5);
+        expect(casingTri.alpha).toBeCloseTo(0.82, 5);
       }
-      rimSamples.push({ tierLabel: tier.label, color: rimTri.color, alpha: rimTri.alpha });
+      rimSamples.push({
+        tierLabel: tier.label,
+        color: rimTri.color,
+        alpha: rimTri.alpha,
+        backingColor: casingTri.color,
+        backingAlpha: casingTri.alpha,
+      });
     }
     assertAuraContrastAndMonotonicity('nonBossShieldRim', rimSamples, auraPhases, MIN_WCAG_CR);
 

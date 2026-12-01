@@ -826,7 +826,7 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
         s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline, bright: true };
         s.fxGfx.clear();
         s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
-        const starFill = s.fxGfx.fillCalls[0]!;
+        const starFill = s.fxGfx.fillCalls.find((f) => f.color !== 0x0d1015)!;
         outerLums.push(hexRelLum(blendOverBg(starFill.color, starFill.alpha, 0x25282f)));
       }
       expect(outerLums[0]!).toBeLessThanOrEqual(outerLums[1]! + 1e-5);
