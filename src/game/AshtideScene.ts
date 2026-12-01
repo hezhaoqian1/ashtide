@@ -12358,9 +12358,10 @@ export class AshtideScene extends Phaser.Scene {
     const isMite = !isWarden && asher.kind === 'ash-mite';
     const isSprinter = !isWarden && !isMite && asher.archetype === 'sprinter';
     const isArmored = !isWarden && asher.archetype === 'armored';
+    const rawAsherFlash = this.accessibility.flashIntensity;
     const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const asherFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+      this.accessibility.flashEnabled && Number.isFinite(rawAsherFlash) && rawAsherFlash > 0;
+    const asherFlashIntensity = flashVisible ? clamp(rawAsherFlash, 0, 1) : 0;
     const hasFastTri = typeof g.fillTriangle === 'function';
 
     const hullFill = isWarden
@@ -13052,6 +13053,7 @@ export class AshtideScene extends Phaser.Scene {
           false,
           false,
           this.barLayoutScratch,
+          isKilnRamLod ? 10 : 8,
         );
         if (barLayout.visible) {
           const barW = Math.max(28, r * 2);
@@ -13080,6 +13082,15 @@ export class AshtideScene extends Phaser.Scene {
               g.fillStyle(hpRatio > 0.5 ? 0xf43f5e : hpRatio >= 0.25 ? 0xf97316 : 0xfacc15, 1);
               g.fillRect(barX, barY, barW * hpRatio, barH);
             }
+          }
+          if (asher.enrage !== undefined && Number.isFinite(asher.enrage.hpThresholdRatio)) {
+            const enrageRatio = clamp(asher.enrage.hpThresholdRatio, 0, 1);
+            if (enrageRatio > 0 && enrageRatio < 1) {
+              g.fillStyle(0x06080c, 0.92);
+              g.fillRect(barX + barW * enrageRatio - 0.75, barY, 1.5, barH);
+            }
+          }
+          if (!hasFastTri) {
             // Preserve WCAG 1.4.11 >= 3.0:1 outer HP bar border in swarm_lod
             g.lineStyle(1, lodHpRimColor, lodHpRimAlpha);
             g.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
@@ -13135,18 +13146,36 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Enraged non-Boss (e.g. kiln-ram <= 50% HP) twin speed-wake chevrons trailing behind hull (zero strokePath, WCAG >= 3.0:1)
+    // Enraged non-Boss (e.g. kiln-ram <= 50% HP) twin speed-wake chevrons trailing behind hull (zero strokePath, WCAG >= 3.01:1 across 2x #9 aura, clear of HP bar & Bulwark crown)
     const isEnragedNonBoss = !isWarden && asher.enraged === true;
     if (isEnragedNonBoss) {
-      const eTone = fillEnragedVisualTone(
-        this.enragedToneScratch,
-        flashVisible,
-        asherFlashIntensity,
-        this.visualTimeMs,
+      const wakeTimeSec = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0;
+      const wakePulse01 =
+        asherFlashIntensity > 0 ? 0.5 + 0.5 * Math.sin(wakeTimeSec * Math.PI * 2 * 1.75) : 0;
+      const wakeColor =
+        asherFlashIntensity > 0 ? lerpColor(0xe5a432, 0xfde047, asherFlashIntensity) : 0xe5a432;
+      const wakeAlpha = clamp(
+        0.86 + (0.06 + 0.06 * wakePulse01) * asherFlashIntensity,
+        0,
+        0.98,
       );
+      const wakeHasShield = asher.maxShield > 0 && asher.shield > 0;
+      const wakeHasOverheadBar =
+        shouldDrawEntityHealthBar(asher, lodTier, activeCount) &&
+        computeAsherBarLayout(
+          renderY,
+          r,
+          false,
+          wakeHasShield,
+          this.barLayoutScratch,
+        ).visible &&
+        !this.barLayoutScratch.flippedBelow;
+      const wakeBaseY = wakeHasOverheadBar
+        ? this.barLayoutScratch.topEdge - 7.5
+        : cy - r - 12;
       const wakeSpan = r * 0.68;
       for (let w = 0; w < 2; w += 1) {
-        const wy = cy - r * (1.28 + w * 0.56);
+        const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
         const wThick = w === 0 ? 2.2 : 1.8;
         fillThickLineFast(
@@ -13156,8 +13185,8 @@ export class AshtideScene extends Phaser.Scene {
           cx,
           wy + 2.5,
           wThick,
-          eTone.wakeColor,
-          eTone.wakeAlpha,
+          wakeColor,
+          wakeAlpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         fillThickLineFast(
@@ -13167,8 +13196,8 @@ export class AshtideScene extends Phaser.Scene {
           cx + wakeSpan * wScale,
           wy - 5.5,
           wThick,
-          eTone.wakeColor,
-          eTone.wakeAlpha,
+          wakeColor,
+          wakeAlpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
@@ -14635,7 +14664,12 @@ export class AshtideScene extends Phaser.Scene {
 
     // Non-Boss enraged dorsal furnace exhaust vents & heated crimson flank rims (generic enragers; #12 kiln-ram renders its bespoke slag grate bars & rear furnace vents inside drawKilnRamDetailOverlay)
     if (isEnragedNonBoss && asher.kind !== 'kiln-ram') {
-      const eTone = this.enragedToneScratch;
+      const eTone = fillEnragedVisualTone(
+        this.enragedToneScratch,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+      );
       fillThickLineFast(
         g,
         cx - r * 0.92,
@@ -16569,7 +16603,11 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private drawHordeSpecialFx(fx: Phaser.GameObjects.Graphics, flashVisible: boolean): void {
-    const effFlash = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const rawFlashIntensity = this.accessibility.flashIntensity;
+    const effFlash =
+      flashVisible && Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0
+        ? clamp(rawFlashIntensity, 0, 1)
+        : 0;
     // 1. Ranged ember-spitter traveling acid-spit bolts + muzzle flares + impact rings
     const spits = this.hordeSpecialFx.getActiveSpitsView();
     for (let i = 0; i < spits.length; i += 1) {
@@ -16940,6 +16978,12 @@ export class AshtideScene extends Phaser.Scene {
       if (!pulse || pulse.alpha <= 0.01) {
         continue;
       }
+      const pulseClip =
+        pulse.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+      const pulseBright = (pulse as { readonly bright?: boolean }).bright ?? true;
+      const drawPulseAlpha = pulseBright ? boostHeatBoltAlpha(pulse.alpha) : pulse.alpha;
+      const drawRingColor = effFlash > 0 ? lerpColor(0xe5a432, 0xfba83c, effFlash) : 0xe5a432;
+      const drawSparkColor = effFlash > 0 ? lerpColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
       drawPrecomputedRingFast(
         fx,
         pulse.x,
@@ -16947,9 +16991,9 @@ export class AshtideScene extends Phaser.Scene {
         pulse.ringRadius,
         16,
         2.6,
-        pulse.ringColor,
-        pulse.alpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
+        drawRingColor,
+        drawPulseAlpha,
+        pulseClip,
       );
       const ventStart = Math.max(4, pulse.radius * 0.45);
       const ventEnd = Math.max(ventStart + 4, pulse.sparkDist);
@@ -16963,14 +17007,14 @@ export class AshtideScene extends Phaser.Scene {
           pulse.x + ux * ventEnd,
           pulse.y + uy * ventEnd,
           2.4,
-          pulse.sparkColor,
-          pulse.alpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          drawSparkColor,
+          drawPulseAlpha,
+          pulseClip,
         );
       }
-      if (flashVisible && pulse.coreAlpha > 0.01) {
-        fx.fillStyle(pulse.sparkColor, pulse.coreAlpha);
-        fillPolyDisk(fx, pulse.x, pulse.y, Math.max(4, pulse.radius * 0.46), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+      if (effFlash > 0 && pulseBright && pulse.coreAlpha > 0.01) {
+        fx.fillStyle(drawSparkColor, pulse.coreAlpha);
+        fillPolyDisk(fx, pulse.x, pulse.y, Math.max(4, pulse.radius * 0.46), 8, pulseClip);
       }
     }
   }

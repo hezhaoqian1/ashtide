@@ -700,6 +700,12 @@ interface SceneProbe {
       accessibility?: AccessibilitySettings,
       heatAdded?: number,
     ) => void;
+    triggerEnrageIgnition: (
+      x: number,
+      y: number,
+      radius: number,
+      accessibility?: AccessibilitySettings,
+    ) => void;
     update: (dtMs: number, accessibility?: AccessibilitySettings) => void;
     syncAccessibility: (accessibility?: AccessibilitySettings) => void;
     getActiveSpitsView: () => readonly {
@@ -710,7 +716,17 @@ interface SceneProbe {
     }[];
     getActiveSplitsView: () => readonly { readonly splitCount: number }[];
     getActiveVolatileDetonationsView: () => readonly { readonly hasHeatSpike: boolean }[];
-    getActiveEnrageIgnitionsView: () => readonly unknown[];
+    getActiveEnrageIgnitionsView: () => readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly radius: number;
+      readonly ringRadius: number;
+      readonly ringColor: number;
+      readonly sparkColor: number;
+      alpha: number;
+      readonly coreAlpha: number;
+      bright?: boolean;
+    }[];
     reset: () => void;
   };
   aegisDeflectedBolts: readonly {
@@ -18719,8 +18735,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         debutTide: 13,
         debutTitle: '新灰者登场 · 焦炉撞角',
         debutCue: '高抗击退重锤 · 半血狂暴2.2×冲线，集火收尾勿留残',
-        debutAccentHex: 0xfb923c,
-        debutSteadyAccentHex: 0xd97706,
+        debutAccentHex: 0xfba83c,
+        debutSteadyAccentHex: 0xe5a432,
       });
 
       // Debut banner accent WCAG >= 3.01:1 on banner dark plate (0x0c0f15) & asphalt (0x25282f) + strict monotonicity
@@ -18753,8 +18769,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         debutTide: 13,
         title: '新灰者登场 · 焦炉撞角',
         cue: '高抗击退重锤 · 半血狂暴2.2×冲线，集火收尾勿留残',
-        accentHex: 0xfb923c,
-        steadyAccentHex: 0xd97706,
+        accentHex: 0xfba83c,
+        steadyAccentHex: 0xe5a432,
       });
 
       // Sim spec forwarding via makeDataAsherSpec & makeAsherSpecFromDef
@@ -20217,8 +20233,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
 
         const view = s13.ashlingDebutBanner.getViewState();
         expect(view.ashlingId).toBe('kiln-ram');
-        expect(view.accentHex).toBe(0xfb923c);
-        expect(view.steadyAccentHex).toBe(0xd97706);
+        expect(view.accentHex).toBe(0xfba83c);
+        expect(view.steadyAccentHex).toBe(0xe5a432);
 
         // Plate draws cleanly with zero strokePath
         const plateGfx = new RecordingWebGLGraphics();
@@ -22754,6 +22770,577 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           expect(s.fxGfx.triangles).toEqual(brightOnTris);
         } finally {
           s.hordeSpecialFx.getActiveSpitsView = origGetActiveSpits;
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & T8 Metadata Parity', () => {
+    const BOTTOM_BAR_TOP_Y = 906;
+    const ROAD_LINE_HEX = 0x333845;
+    const SIX_FLASH_LEVELS: ReadonlyArray<readonly [boolean, number]> = [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ];
+
+    const lerpHexColor = (a: number, b: number, t: number): number => {
+      const k = Math.max(0, Math.min(1, t));
+      const r8 = Math.round(((a >>> 16) & 0xff) + (((b >>> 16) & 0xff) - ((a >>> 16) & 0xff)) * k);
+      const g8 = Math.round(((a >>> 8) & 0xff) + (((b >>> 8) & 0xff) - ((a >>> 8) & 0xff)) * k);
+      const b8 = Math.round((a & 0xff) + ((b & 0xff) - (a & 0xff)) * k);
+      return ((r8 << 16) | (g8 << 8) | b8) >>> 0;
+    };
+
+    const buildFourAuditSurfaces = (effFlash: number): readonly [number, number, number, number] => {
+      const discHex = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+      const auraAlpha = 0.06 + 0.08 * effFlash;
+      const bg1 = blendOverBg(discHex, auraAlpha, ROAD_LINE_HEX);
+      const bg2 = blendOverBg(discHex, auraAlpha, bg1);
+      return [ASPHALT_HEX, ROAD_LINE_HEX, bg1, bg2];
+    };
+
+    const makeKilnRam = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 32001,
+      kind: 'kiln-ram',
+      name: '焦炉撞角',
+      archetype: 'crawler',
+      x: 270,
+      y: 300,
+      vx: 0,
+      vy: 42.9,
+      radius: 18,
+      hp: 110,
+      maxHp: 260,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.8,
+      speed: 42.9,
+      contactDamage: 24,
+      reward: 37,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+      enraged: true,
+      ...overrides,
+    });
+
+    it('32.1 [Bug 1 · P1 Class 2] Enraged #12 kiln-ram wake chevrons clear WCAG >= 3.01:1 across 6 flash levels x 4 surfaces, smooth 0%->5% ramp (<=25%), Flash-OFF time-invariant, clear HP bar & Bulwark crown, and clip cleanly inside highway', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+
+        const ram = makeKilnRam({ x: 270, y: 300 });
+        const warderEmitter: Asher = {
+          id: 32002,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 270,
+          y: 300,
+          vx: 0,
+          vy: 28,
+          speed: 28,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          armor: 0,
+          shield: 48,
+          maxShield: 48,
+          hardness: 0.62,
+          contactDamage: 6,
+          reward: 26,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          bulwarkAura: { radius: 135, damageReduction: 0.32 },
+        };
+        s.sim.ashers = [warderEmitter];
+        s.renderWorld(1);
+
+        // A. 6 flash levels x 4 surfaces x 3 pulse phases (trough / mid / peak) + Flash-OFF time invariance
+        const offSnapshots: Array<{ color: number; alpha: number }> = [];
+        for (const timeMs of [0, 143, 428] as const) {
+          s.visualTimeMs = timeMs;
+          const lumsOnStripe: number[] = [];
+          const lumsOnAsphalt: number[] = [];
+          for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+            const effFlash = fOn ? fInt : 0;
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, ram, 270, 300, 1, 'elite');
+            expect(s.worldGfx.strokePathCount).toBe(0);
+
+            // Wake chevrons are the first 8 triangles emitted (2 chevrons x 2 arms x 2 tris), all above cy - 1.05*r
+            const wakeTris = s.worldGfx.triangles.slice(0, 8);
+            expect(wakeTris).toHaveLength(8);
+            const expectedColor = effFlash > 0 ? lerpHexColor(0xe5a432, 0xfde047, effFlash) : 0xe5a432;
+            const bgs = buildFourAuditSurfaces(effFlash);
+
+            for (const wt of wakeTris) {
+              expect(wt.color).toBe(expectedColor);
+              const centroidY = (wt.y0 + wt.y1 + wt.y2) / 3;
+              expect(centroidY).toBeLessThan(300 - ram.radius * 1.05);
+
+              // Strict clearance above overhead HP bar [cy - 34.5, cy - 25.5] AND Bulwark crown [cy - 25.0, cy - 20.45]
+              const triMaxY = Math.max(wt.y0, wt.y1, wt.y2);
+              expect(
+                triMaxY,
+                `wake triMaxY=${triMaxY.toFixed(3)} must clear HP bar top ${300 - 34.5} at t=${timeMs} f=${effFlash}`,
+              ).toBeLessThan(300 - 34.5);
+              expect(triMaxY).toBeLessThan(300 - 25.0);
+
+              for (const bg of bgs) {
+                expect(
+                  contrastRatioHex(wt.color, wt.alpha, bg),
+                  `wake WCAG @ t=${timeMs} f=${effFlash} bg=#${bg.toString(16)}`,
+                ).toBeGreaterThanOrEqual(3.01);
+              }
+            }
+
+            if (!fOn) {
+              offSnapshots.push({ color: wakeTris[0]!.color, alpha: wakeTris[0]!.alpha });
+            }
+            lumsOnAsphalt.push(hexRelLum(blendOverBg(wakeTris[0]!.color, wakeTris[0]!.alpha, ASPHALT_HEX)));
+            lumsOnStripe.push(hexRelLum(blendOverBg(wakeTris[0]!.color, wakeTris[0]!.alpha, ROAD_LINE_HEX)));
+          }
+
+          for (const series of [lumsOnAsphalt, lumsOnStripe]) {
+            for (let i = 1; i < series.length; i += 1) {
+              expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+            }
+            const jump = (series[1]! - series[0]!) / (series[5]! - series[0]!);
+            expect(jump, `wake 0%->5% jump <= 25% at t=${timeMs}`).toBeLessThanOrEqual(0.25);
+          }
+        }
+
+        // Flash-OFF strictly time-invariant across t = 0, 143, 428
+        expect(offSnapshots).toHaveLength(3);
+        expect(offSnapshots[1]).toEqual(offSnapshots[0]);
+        expect(offSnapshots[2]).toEqual(offSnapshots[0]);
+
+        // B. Non-finite flashIntensity degrades safely to Flash-OFF steady tone (zero NaN)
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: Number.NaN };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, ram, 270, 300, 1, 'elite');
+        const nanWakeTris = s.worldGfx.triangles.slice(0, 8);
+        expect(nanWakeTris).toHaveLength(8);
+        expect(nanWakeTris[0]!.color).toBe(0xe5a432);
+        expect(Number.isFinite(nanWakeTris[0]!.alpha)).toBe(true);
+        expect(nanWakeTris[0]!.alpha).toBeCloseTo(0.86, 6);
+
+        // C. Top-border HP-bar flip below (y = 104 < 108) keeps wake chevrons above hull, clears Bulwark crown, and clips cleanly inside WORLD_HIGHWAY_CLIP_BOUNDS
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const topWarder: Asher = { ...warderEmitter, id: 32003, x: 270, y: 104 };
+        s.sim.ashers = [topWarder];
+        s.renderWorld(1);
+        for (const [px, py] of [
+          [270, 104],
+          [ROAD_LEFT + 4, 104],
+          [ROAD_RIGHT - 4, 300],
+          [270, TOP_ENGAGE_Y],
+        ] as const) {
+          const edgeRam = makeKilnRam({ id: 32010, x: px, y: py });
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, edgeRam, px, py, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          for (const tri of s.worldGfx.triangles) {
+            for (const vx of [tri.x0, tri.x1, tri.x2]) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          if (px === 270 && py === 104) {
+            const topWakeTris = s.worldGfx.triangles.filter((t) => t.color === 0xfde047 && Math.max(t.y0, t.y1, t.y2) < 104 - 18);
+            expect(topWakeTris.length).toBeGreaterThanOrEqual(4);
+            for (const wt of topWakeTris) {
+              // Strictly clears Bulwark crown top (104 - 25.0 = 79.0)
+              expect(Math.max(wt.y0, wt.y1, wt.y2)).toBeLessThan(104 - 25.0);
+            }
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('32.2 [Bug 2 · P1 Class 2] Enrage ignition pulse clears WCAG >= 3.01:1 across 6 flash levels x 4 surfaces, smooth 0%->5% ramp (<=25%), monotonic, !bright skips boost & core-flash disk, non-finite flash degrades cleanly, and clips cleanly', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        const ringLums: number[] = [];
+        const sparkLums: number[] = [];
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          const a11y: AccessibilitySettings = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          s.accessibility = a11y;
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerEnrageIgnition(270, 320, 18, a11y);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+
+          const expectedRingColor = effFlash > 0 ? lerpHexColor(0xe5a432, 0xfba83c, effFlash) : 0xe5a432;
+          const expectedSparkColor = effFlash > 0 ? lerpHexColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
+          const ringTris = s.fxGfx.triangles.slice(0, 32);
+          const sparkTris = s.fxGfx.triangles.slice(32, 40);
+          expect(ringTris).toHaveLength(32);
+          expect(sparkTris).toHaveLength(8);
+          expect(ringTris.every((t) => t.color === expectedRingColor)).toBe(true);
+          expect(sparkTris.every((t) => t.color === expectedSparkColor)).toBe(true);
+          expect(ringTris[0]!.alpha).toBeGreaterThanOrEqual(0.86);
+
+          const bgs = buildFourAuditSurfaces(effFlash);
+          for (const bg of bgs) {
+            expect(
+              contrastRatioHex(ringTris[0]!.color, ringTris[0]!.alpha, bg),
+              `enrage ring WCAG @ f=${effFlash} bg=#${bg.toString(16)}`,
+            ).toBeGreaterThanOrEqual(3.01);
+            expect(
+              contrastRatioHex(sparkTris[0]!.color, sparkTris[0]!.alpha, bg),
+              `enrage spark WCAG @ f=${effFlash} bg=#${bg.toString(16)}`,
+            ).toBeGreaterThanOrEqual(3.01);
+          }
+
+          ringLums.push(hexRelLum(blendOverBg(ringTris[0]!.color, ringTris[0]!.alpha, ROAD_LINE_HEX)));
+          sparkLums.push(hexRelLum(blendOverBg(sparkTris[0]!.color, sparkTris[0]!.alpha, ROAD_LINE_HEX)));
+        }
+
+        for (let i = 1; i < SIX_FLASH_LEVELS.length; i += 1) {
+          expect(ringLums[i]!).toBeGreaterThan(ringLums[i - 1]!);
+          expect(sparkLums[i]!).toBeGreaterThan(sparkLums[i - 1]!);
+        }
+        const ringJump = (ringLums[1]! - ringLums[0]!) / (ringLums[5]! - ringLums[0]!);
+        const sparkJump = (sparkLums[1]! - sparkLums[0]!) / (sparkLums[5]! - sparkLums[0]!);
+        expect(ringJump, 'enrage ring 0%->5% jump <= 25%').toBeLessThanOrEqual(0.25);
+        expect(sparkJump, 'enrage spark 0%->5% jump <= 25%').toBeLessThanOrEqual(0.25);
+
+        // Forward-compatible !bright throttled pulse MUST NOT boost raw pulse.alpha AND MUST suppress core-flash disk
+        const fullFlash: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const offFlash: AccessibilitySettings = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+        s.accessibility = fullFlash;
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerEnrageIgnition(270, 320, 18, fullFlash);
+        s.hordeSpecialFx.update(120, fullFlash);
+        const activePulse = s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!;
+        const rawAlpha = activePulse.alpha;
+        expect(rawAlpha).toBeGreaterThan(0.2);
+        expect(rawAlpha).toBeLessThan(0.8);
+        expect(activePulse.coreAlpha).toBeGreaterThan(0.01);
+
+        // Default (bright undefined => true): boosted above rawAlpha + emits 6-tri 8-gon core-flash disk (32 + 8 + 6 = 46)
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(s.fxGfx.triangles).toHaveLength(46);
+        expect(s.fxGfx.triangles[0]!.alpha).toBeGreaterThan(rawAlpha + 0.05);
+
+        // Throttled bright=false: preserves exact rawAlpha without boost AND strictly 0 core-flash disk tris (32 + 8 = 40)
+        activePulse.bright = false;
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(s.fxGfx.triangles).toHaveLength(40);
+        expect(s.fxGfx.triangles[0]!.alpha).toBeCloseTo(rawAlpha, 6);
+        expect(s.fxGfx.triangles[32]!.alpha).toBeCloseTo(rawAlpha, 6);
+
+        // Low-alpha throttled !bright pulse (alpha = 0.25): stays delta-L < 0.09 with zero Flash-OFF inversion (L(f=1) > L(f=0))
+        activePulse.alpha = 0.25;
+        s.accessibility = fullFlash;
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(s.fxGfx.triangles).toHaveLength(40);
+        const throttledRingF1 = s.fxGfx.triangles[0]!;
+        const throttledSparkF1 = s.fxGfx.triangles[32]!;
+        expect(throttledRingF1.alpha).toBeCloseTo(0.25, 6);
+        expect(throttledSparkF1.alpha).toBeCloseTo(0.25, 6);
+
+        s.accessibility = offFlash;
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, false);
+        expect(s.fxGfx.triangles).toHaveLength(40);
+        const throttledRingF0 = s.fxGfx.triangles[0]!;
+        const throttledSparkF0 = s.fxGfx.triangles[32]!;
+
+        for (const bg of [ASPHALT_HEX, ROAD_LINE_HEX] as const) {
+          const bgLum = hexRelLum(bg);
+          const ringLumF1 = hexRelLum(blendOverBg(throttledRingF1.color, throttledRingF1.alpha, bg));
+          const ringLumF0 = hexRelLum(blendOverBg(throttledRingF0.color, throttledRingF0.alpha, bg));
+          const sparkLumF1 = hexRelLum(blendOverBg(throttledSparkF1.color, throttledSparkF1.alpha, bg));
+          const sparkLumF0 = hexRelLum(blendOverBg(throttledSparkF0.color, throttledSparkF0.alpha, bg));
+          expect(ringLumF1 - bgLum, `throttled !bright ring delta-L < 0.09 over #${bg.toString(16)}`).toBeLessThan(0.09);
+          expect(sparkLumF1 - bgLum, `throttled !bright spark delta-L < 0.09 over #${bg.toString(16)}`).toBeLessThan(0.09);
+          expect(ringLumF1, `throttled !bright ring L(f=1) > L(f=0) over #${bg.toString(16)}`).toBeGreaterThan(ringLumF0);
+          expect(sparkLumF1, `throttled !bright spark L(f=1) > L(f=0) over #${bg.toString(16)}`).toBeGreaterThan(sparkLumF0);
+        }
+        delete activePulse.bright;
+
+        // Non-finite flashIntensity (NaN & +Infinity) with drawHordeSpecialFx(fx, true): steady Flash-OFF colors & zero core-flash disk (40 tris)
+        for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY] as const) {
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerEnrageIgnition(270, 320, 18, fullFlash);
+          expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!.coreAlpha).toBeGreaterThan(0.01);
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: badFlash };
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          expect(s.fxGfx.triangles).toHaveLength(40);
+          expect(s.fxGfx.triangles.slice(0, 32).every((t) => t.color === 0xe5a432)).toBe(true);
+          expect(s.fxGfx.triangles.slice(32, 40).every((t) => t.color === 0xd9a838)).toBe(true);
+        }
+
+        // Highway vs defense-line clipping parity: y < DEFENSE_LINE_Y stays <= 820, y >= DEFENSE_LINE_Y clips to <= 906
+        s.accessibility = fullFlash;
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerEnrageIgnition(270, DEFENSE_LINE_Y - 4, 18, fullFlash);
+        s.hordeSpecialFx.update(100, fullFlash);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        const highwayMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(highwayMaxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerEnrageIgnition(270, DEFENSE_LINE_Y, 18, fullFlash);
+        s.hordeSpecialFx.update(100, fullFlash);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        const breachMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(breachMaxY).toBeGreaterThan(DEFENSE_LINE_Y + 1);
+        expect(breachMaxY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y + 1e-6);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('32.3 [Bug 3 · P2 Class 2] #12 kiln-ram debut banner (ASHLING_DEBUT_BY_TIDE[13]) border & left bar clear WCAG >= 3.01:1 across #0c0f15/#25282f/#333845 + 1x/2x #9 peak teal aura and stay strictly monotonic across 6 levels', () => {
+      const meta = ASHLING_DEBUT_BY_TIDE[13];
+      expect(meta).toBeDefined();
+      expect(meta!.ashlingId).toBe('kiln-ram');
+      expect(meta!.accentHex).toBe(0xfba83c);
+      expect(meta!.steadyAccentHex).toBe(0xe5a432);
+
+      const ctrl = new AshlingDebutBannerController();
+      expect(
+        ctrl.onSpeciesEmerged(
+          13,
+          [{ kind: 'kiln-ram', hp: 260, y: 200, radius: 18 }],
+          ASHLING_DEBUT_CLEAR_Y,
+          false,
+        ),
+      ).toBe(true);
+      ctrl.update(ASHLING_DEBUT_FADE_IN_MS);
+      const view = ctrl.getViewState();
+      expect(view.active).toBe(true);
+      expect(view.alpha).toBeCloseTo(1, 6);
+
+      const borderLums: number[] = [];
+      const barLums: number[] = [];
+      for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+        const g = new RecordingWebGLGraphics();
+        drawAshlingDebutBannerPlate(g, view, 540, fOn && fInt > 0, fInt);
+        expect(g.strokePathCount).toBe(0);
+        // rects: [0]=backdrop, [1]=5px left bar, [2..4]=1.5px top/bottom border & 2px right cap
+        expect(g.rects.length).toBeGreaterThanOrEqual(5);
+        const leftBar = g.rects[1]!;
+        const topBorder = g.rects[2]!;
+        expect(leftBar.w).toBe(5);
+        expect(topBorder.h).toBe(1.5);
+
+        for (const bg of [0x0c0f15, ...buildFourAuditSurfaces(fOn ? fInt : 0)] as const) {
+          expect(
+            contrastRatioHex(topBorder.color, topBorder.alpha, bg),
+            `debut border WCAG @ f=${fOn ? fInt : 0} bg=#${bg.toString(16)}`,
+          ).toBeGreaterThanOrEqual(3.01);
+          expect(
+            contrastRatioHex(leftBar.color, leftBar.alpha, bg),
+            `debut bar WCAG @ f=${fOn ? fInt : 0} bg=#${bg.toString(16)}`,
+          ).toBeGreaterThanOrEqual(3.01);
+        }
+        borderLums.push(hexRelLum(blendOverBg(topBorder.color, topBorder.alpha, ROAD_LINE_HEX)));
+        barLums.push(hexRelLum(blendOverBg(leftBar.color, leftBar.alpha, ROAD_LINE_HEX)));
+      }
+
+      for (let i = 1; i < SIX_FLASH_LEVELS.length; i += 1) {
+        expect(borderLums[i]!).toBeGreaterThan(borderLums[i - 1]!);
+        expect(barLums[i]!).toBeGreaterThan(barLums[i - 1]!);
+      }
+    });
+
+    it('32.4 [Bug 4 · P2 Class 1] Every EXPANSION_TIDE_REPLACEMENTS rule satisfies Set(introducedIds) === Set(addGroups.map(g => g.ashlingId)), including T8', () => {
+      const entries = Object.entries(EXPANSION_TIDE_REPLACEMENTS);
+      expect(entries.length).toBeGreaterThanOrEqual(15);
+
+      for (const [tideKey, rule] of entries) {
+        const introSet = new Set(rule.introducedIds);
+        const addSet = new Set(rule.addGroups.map((g) => g.ashlingId));
+        expect(
+          [...introSet].sort(),
+          `Tide ${tideKey} introducedIds must match addGroups species set`,
+        ).toEqual([...addSet].sort());
+      }
+
+      expect(EXPANSION_TIDE_REPLACEMENTS[8]!.introducedIds).toEqual([
+        'ash-warder',
+        'slag-aegis',
+        'scorch-hexer',
+      ]);
+    });
+
+    it('32.5 [Bug 5 · P2 Class 2] swarm_lod #12 kiln-ram HP bar uses belowOffsetPx=10 near top edge, emits 1.5px 0x06080c 50% enrage threshold notch, and suppresses notch on invalid/boundary ratios', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const kilnRam80 = makeKilnRam({
+          id: 32501,
+          x: 270,
+          y: 300,
+          hp: 208,
+          maxHp: 260,
+          enraged: false,
+        });
+
+        // A. Mid-highway (renderY = 300): WebGL swarm_lod draws 1.5px x 4px 0x06080c @ 0.92 enrage notch at 50%
+        const webglGfx = new RecordingWebGLGraphics();
+        s.drawAsher(webglGfx, kilnRam80, 270, 300, 150, 'swarm_lod');
+        expect(webglGfx.strokePathCount).toBe(0);
+
+        const expectedBarW = Math.max(28, kilnRam80.radius * 2); // 36
+        const expectedBarX = 270 - expectedBarW * 0.5; // 252
+        const expectedBarY = 300 - kilnRam80.radius - 15; // 267
+        const notchRect = webglGfx.rects.find(
+          (rc) =>
+            rc.color === 0x06080c &&
+            Math.abs(rc.w - 1.5) < 1e-6 &&
+            Math.abs(rc.h - 4) < 1e-6 &&
+            Math.abs(rc.y - expectedBarY) < 1e-6,
+        );
+        expect(notchRect, 'swarm_lod kiln-ram must emit 1.5px 50% enrage notch rect').toBeDefined();
+        expect(notchRect!.x).toBeCloseTo(expectedBarX + expectedBarW * 0.5 - 0.75, 6);
+        expect(notchRect!.alpha).toBeCloseTo(0.92, 6);
+
+        // B. Canvas2D fallback swarm_lod also emits the 1.5px enrage notch rect cleanly
+        const c2dRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> = [];
+        let curColor = 0;
+        let curAlpha = 1;
+        const c2dGfx: AshlingVisualGraphicsLike & { strokeRect: () => void } = {
+          fillStyle: (c: number, a = 1) => {
+            curColor = c;
+            curAlpha = a;
+          },
+          lineStyle: () => {},
+          fillRect: (x, y, w, h) => {
+            c2dRects.push({ x, y, w, h, color: curColor, alpha: curAlpha });
+          },
+          strokeRect: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          fillPath: () => {},
+          strokePath: () => {},
+        };
+        s.drawAsher(c2dGfx as unknown as RecordingWebGLGraphics, kilnRam80, 270, 300, 150, 'swarm_lod');
+        const c2dNotch = c2dRects.find(
+          (rc) =>
+            rc.color === 0x06080c &&
+            Math.abs(rc.w - 1.5) < 1e-6 &&
+            Math.abs(rc.h - 4) < 1e-6 &&
+            Math.abs(rc.y - expectedBarY) < 1e-6,
+        );
+        expect(c2dNotch, 'Canvas2D swarm_lod kiln-ram must emit 1.5px 50% enrage notch rect').toBeDefined();
+        expect(c2dNotch!.x).toBeCloseTo(expectedBarX + expectedBarW * 0.5 - 0.75, 6);
+        expect(c2dNotch!.alpha).toBeCloseTo(0.92, 6);
+
+        // C. Near top edge (renderY = 95, kilnRam.y = 150 >= SWARM_LOD_HP_BAR_MIN_Y): flips below with belowOffsetPx = 10 (y = 95 + 18 + 10 = 123) vs non-kiln-ram belowOffsetPx = 8 (y = 121)
+        const topKilnRam = makeKilnRam({
+          id: 32502,
+          x: 270,
+          y: 150,
+          hp: 208,
+          maxHp: 260,
+          enraged: false,
+        });
+        const topDragger: Asher = {
+          ...topKilnRam,
+          id: 32503,
+          kind: 'ash-dragger',
+          enrage: undefined,
+        };
+
+        const ramTopGfx = new RecordingWebGLGraphics();
+        s.drawAsher(ramTopGfx, topKilnRam, 270, 95, 150, 'swarm_lod');
+        const ramTopTrough = ramTopGfx.rects.find(
+          (rc) => rc.color === 0x06080c && Math.abs(rc.w - expectedBarW) < 1e-6 && Math.abs(rc.h - 4) < 1e-6,
+        );
+        expect(ramTopTrough).toBeDefined();
+        expect(ramTopTrough!.y).toBe(95 + 18 + 10); // 123 (belowOffsetPx = 10 parity)
+
+        const ramTopNotch = ramTopGfx.rects.find(
+          (rc) =>
+            rc.color === 0x06080c &&
+            Math.abs(rc.w - 1.5) < 1e-6 &&
+            Math.abs(rc.h - 4) < 1e-6 &&
+            Math.abs(rc.y - 123) < 1e-6,
+        );
+        expect(ramTopNotch).toBeDefined();
+
+        const draggerTopGfx = new RecordingWebGLGraphics();
+        s.drawAsher(draggerTopGfx, topDragger, 270, 95, 150, 'swarm_lod');
+        const draggerTopTrough = draggerTopGfx.rects.find(
+          (rc) => rc.color === 0x06080c && Math.abs(rc.w - expectedBarW) < 1e-6 && Math.abs(rc.h - 4) < 1e-6,
+        );
+        expect(draggerTopTrough).toBeDefined();
+        expect(draggerTopTrough!.y).toBe(95 + 18 + 8); // 121 (baseline belowOffsetPx = 8)
+
+        // D. Invalid & boundary enrage.hpThresholdRatio values emit zero 1.5px notch rects (WebGL & Canvas2D)
+        for (const badRatio of [Number.NaN, 0, 1, -0.5] as const) {
+          const badRatioRam = makeKilnRam({
+            id: 32510,
+            x: 270,
+            y: 300,
+            hp: 208,
+            maxHp: 260,
+            enraged: false,
+            enrage: { hpThresholdRatio: badRatio, speedMultiplier: 2.2 },
+          });
+          const badWebglGfx = new RecordingWebGLGraphics();
+          s.drawAsher(badWebglGfx, badRatioRam, 270, 300, 150, 'swarm_lod');
+          expect(badWebglGfx.strokePathCount).toBe(0);
+          const badWebglNotches = badWebglGfx.rects.filter(
+            (rc) => rc.color === 0x06080c && Math.abs(rc.w - 1.5) < 1e-6 && Math.abs(rc.h - 4) < 1e-6,
+          );
+          expect(
+            badWebglNotches,
+            `WebGL hpThresholdRatio=${String(badRatio)} must emit zero 1.5px notch rects`,
+          ).toHaveLength(0);
+
+          c2dRects.length = 0;
+          s.drawAsher(c2dGfx as unknown as RecordingWebGLGraphics, badRatioRam, 270, 300, 150, 'swarm_lod');
+          const badC2dNotches = c2dRects.filter(
+            (rc) => rc.color === 0x06080c && Math.abs(rc.w - 1.5) < 1e-6 && Math.abs(rc.h - 4) < 1e-6,
+          );
+          expect(
+            badC2dNotches,
+            `Canvas2D hpThresholdRatio=${String(badRatio)} must emit zero 1.5px notch rects`,
+          ).toHaveLength(0);
         }
       } finally {
         s.events.emit('shutdown');
