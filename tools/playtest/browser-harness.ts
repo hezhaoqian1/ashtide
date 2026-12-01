@@ -668,6 +668,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return entry;
   }
 
+  const GENERIC_BOSS_TITLE = '执潮者';
+  function isSpecificBossName(name) {
+    return typeof name === 'string' && name.length > 0 && name !== GENERIC_BOSS_TITLE;
+  }
+
   function buildDeathContext(sourceT, defeatTick, defeatTide) {
     const ashers = Array.isArray(sourceT.ashers) ? sourceT.ashers : [];
     const alive = [];
@@ -714,6 +719,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           ? round4(Math.max(0, Math.min(1, sourceT.boss.hpRatio)))
           : null;
 
+    const defeatEnc = bossEncounterMap.get(defeatTide);
+    const resolvedDeathBossName = !bossAlive
+      ? null
+      : isSpecificBossName(defeatEnc && defeatEnc.displayName)
+        ? defeatEnc.displayName
+        : isSpecificBossName(sourceT.boss && sourceT.boss.displayName)
+          ? sourceT.boss.displayName
+          : isSpecificBossName(bossAsher && bossAsher.name)
+            ? bossAsher.name
+            : isSpecificBossName(bossDisplayName)
+              ? bossDisplayName
+              : GENERIC_BOSS_TITLE;
+
     return {
       tick: defeatTick,
       tide: defeatTide,
@@ -731,12 +749,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       activeByKind: { ...activeByKind },
       nearDefenseLineTop5,
       bossAlive,
-      bossDisplayName:
-        bossAlive && sourceT.boss && typeof sourceT.boss.displayName === 'string' && sourceT.boss.displayName.length > 0
-          ? sourceT.boss.displayName
-          : bossAsher && typeof bossAsher.name === 'string'
-            ? bossAsher.name
-            : null,
+      bossDisplayName: resolvedDeathBossName,
       bossFormIndex: bossAsher
         ? bossAsher.formIndex
         : bossAlive && sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
@@ -926,16 +939,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
     if (bossUiActive || hasBossAsher) {
       bossEncountered = true;
+      // [R30-3] Never let bossPresentation.reset() generic '执潮者' on defeat overwrite a specific title
+      const specificUiName =
+        bossUiActive && t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
+      const specificAsherName =
+        liveBossAsher && isSpecificBossName(liveBossAsher.name) ? liveBossAsher.name : '';
+      const fallbackSpecificUiName =
+        t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
       const explicitName =
-        t.boss && typeof t.boss.displayName === 'string' && t.boss.displayName.length > 0
-          ? t.boss.displayName
-          : liveBossAsher && typeof liveBossAsher.name === 'string' && liveBossAsher.name.length > 0
-            ? liveBossAsher.name
-            : '';
+        specificUiName || specificAsherName || fallbackSpecificUiName;
       if (explicitName.length > 0) {
-        bossDisplayName = explicitName;
+        if (specificUiName.length > 0 || !isSpecificBossName(bossDisplayName)) {
+          bossDisplayName = explicitName;
+        }
       } else if (bossDisplayName === null) {
-        bossDisplayName = '执潮者';
+        bossDisplayName = GENERIC_BOSS_TITLE;
       }
       if (t.boss && t.boss.barVisible) {
         bossBarVisibleFrames += 1;
@@ -944,7 +962,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (!enc) {
         enc = {
           tide: t.tide,
-          displayName: explicitName.length > 0 ? explicitName : '执潮者',
+          displayName: explicitName.length > 0 ? explicitName : GENERIC_BOSS_TITLE,
           firstSeenTick: t.tick,
           defeatedTick: null,
           defeated: false,
@@ -952,7 +970,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           maxFormSeen: 1,
         };
         bossEncounterMap.set(t.tide, enc);
-      } else if (explicitName.length > 0) {
+      } else if (explicitName.length > 0 && (specificUiName.length > 0 || !isSpecificBossName(enc.displayName))) {
         enc.displayName = explicitName;
       }
       if (hasBossAsher) {
@@ -1006,8 +1024,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         endPhaseSettleFrames += 1;
         const settlementReady = Boolean(t.meta && t.meta.settlementRollComplete);
         const isDevJump = typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide);
-        const maxSettleFrames = t.phase === 'victory' && !isDevJump ? 240 : 60;
-        if (endPhaseSettleFrames >= 2 && (settlementReady || endPhaseSettleFrames >= maxSettleFrames)) {
+        // [R30-1] 793ec6b Tide 20 3-act Grand Climax Victory Outro holds settlement for 3500ms (210f)
+        // followed by a 900ms (54-56f) ash roll (~266-268f total), including on ?tide=20 dev-jump.
+        const isClimaxOutroHolding = Boolean(t.climaxOutroHoldingSettlement);
+        const isClimaxOutro =
+          isClimaxOutroHolding ||
+          t.climaxOutroAct === 'detonation' ||
+          t.climaxOutroAct === 'tide_recede' ||
+          t.climaxOutroAct === 'settlement';
+        const maxSettleFrames =
+          t.phase === 'victory' && (isClimaxOutro || !isDevJump || t.tide >= 20) ? 320 : 60;
+        if (
+          endPhaseSettleFrames >= 2 &&
+          ((settlementReady && !isClimaxOutroHolding) || endPhaseSettleFrames >= maxSettleFrames)
+        ) {
           finished = true;
           outcome = t.phase;
           reachedEnd = true;

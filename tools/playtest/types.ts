@@ -143,6 +143,8 @@ export interface TelemetrySnapshot {
   readonly devStartTide?: number | null;
   readonly appliedUpgrades?: readonly string[];
   readonly upgradeChoices?: readonly TelemetryUpgradeChoice[];
+  readonly climaxOutroAct?: 'idle' | 'detonation' | 'tide_recede' | 'settlement';
+  readonly climaxOutroHoldingSettlement?: boolean;
 }
 
 export interface UpgradePickRecord {
