@@ -779,10 +779,10 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
         const expectedColor = !tier.flashEnabled
           ? 0xd98632
-          : lerpColorHex(0xd98632, 0xfb923c, tier.flashIntensity);
+          : lerpColorHex(0xd98632, 0xfdba74, tier.flashIntensity);
         const expectedAlpha = !tier.flashEnabled
-          ? pAlpha * 0.77
-          : pAlpha * (0.78 + 0.22 * tier.flashIntensity);
+          ? pAlpha * 0.93
+          : pAlpha * (0.94 + 0.06 * tier.flashIntensity);
 
         expect(tri.color, `pAlpha=${pAlpha} ${tier.label}: remapped spark color (no raw 0xff6b2b)`).toBe(expectedColor);
         expect(tri.color).not.toBe(0xff6b2b);

@@ -85,7 +85,7 @@ const COLOR_RAPID_WARM_FLASH = 0xfccf4d;
 
 const COLOR_REDLINE_STEADY = 0xf2a33c;
 const COLOR_REDLINE_FLASH = 0xfde047;
-const COLOR_OVERHEAT_STEADY = 0xf58458;
+const COLOR_OVERHEAT_STEADY = 0xfca474;
 const COLOR_OVERHEAT_FLASH = 0xffb48a;
 
 function buildUnitCircleTable(segs: number): Float32Array {

@@ -580,9 +580,9 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
       lums.push(relativeLuminanceHex(blendOverHex(tri.color, tri.alpha, ASPHALT_HEX)));
     }
 
-    // 0% floor clears WCAG >= 3.6:1 over #25282f asphalt
+    // 0% floor clears WCAG >= 3.05:1 over bare + 1x/2x Bulwark aura (and >= 3.6:1 over #25282f asphalt)
     expect(shardColors[0]).toBe(0xc98a3a);
-    expect(shardAlphas[0]).toBeCloseTo(0.78, 3);
+    expect(shardAlphas[0]).toBeCloseTo(0.95, 3);
     expect(wcagContrast(shardColors[0]!, shardAlphas[0]!, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.6);
     // 25% must NOT jump straight to raw 0xffd84a and must keep L(25%) <= 0.45
     expect(shardColors[1]).not.toBe(0xffd84a);
@@ -705,12 +705,12 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
       const tri = sparkTris[0]!;
       if (idx === 0) {
         expect(tri.color).toBe(0xf47070);
-        // R32-Q lifted crimson Flash-OFF spark alpha 0.68 -> 0.77 so 0xf47070 clears WCAG >= 3.0:1 over
-        // asphalt (#25282f), bunker (#2f343e), and lane marks (#333845) while staying strictly below Flash-ON 1%..100%.
-        expect(tri.alpha).toBeCloseTo(0.77, 3);
+        // R40-J4 lifted crimson Flash-OFF spark alpha 0.77 -> 0.94 so 0xf47070 clears WCAG >= 3.05:1 over
+        // asphalt (#25282f), bunker (#2f343e), lane marks (#333845), and 1x/2x Bulwark aura while staying strictly below Flash-ON 1%..100%.
+        expect(tri.alpha).toBeCloseTo(0.94, 3);
         expect(wcagContrast(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
       } else if (idx === 3 || idx === 4) {
-        expect(tri.color).not.toBe(0xf87171);
+        expect(tri.color).not.toBe(0xfca5a5);
       }
       crimsonLums.push(relativeLuminanceHex(blendOverHex(tri.color, tri.alpha, ASPHALT_HEX)));
     }

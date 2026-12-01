@@ -2616,9 +2616,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(remappedTris.length, `0xf87171 spark tris at fi=${fi}`).toBeGreaterThanOrEqual(2);
         if (fi === 0) {
           expect(remappedTris.every((o) => o.color === 0xf47070)).toBe(true);
-          expect(remappedTris.some((o) => o.color === 0xf87171)).toBe(false);
+          expect(remappedTris.some((o) => o.color === 0xf87171 || o.color === 0xfca5a5)).toBe(false);
         } else if (fi === 1) {
-          expect(remappedTris.every((o) => o.color === 0xf87171)).toBe(true);
+          expect(remappedTris.every((o) => o.color === 0xfca5a5)).toBe(true);
         }
         const op = remappedTris[0]!;
         expect(
@@ -3001,7 +3001,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           ).toBeGreaterThanOrEqual(prevMax - 1e-6);
           if (fi === 0 && particlesOnly) {
             expect(res.tris.some((t) => t.color === 0x38bdf8), 'Flash-OFF must not emit un-attenuated 0x38bdf8 shards').toBe(false);
-            expect(res.tris.every((t) => t.color === 0x5ea3cc && Math.abs(t.alpha - 0.72) < 1e-4)).toBe(true);
+            expect(res.tris.every((t) => t.color === 0x7cc7e8 && Math.abs(t.alpha - 0.78) < 1e-4)).toBe(true);
           }
           prevMin = res.minLum;
           prevMax = res.maxLum;
@@ -3042,7 +3042,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const critOffTris = sCrit.fxGfx.ops.filter((o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 400) <= 20);
       expect(critOffTris.length).toBe(2);
       expect(critOffTris[0]!.color).toBe(0xc98a3a);
-      expect(critOffTris[0]!.alpha).toBeCloseTo(0.78, 5);
+      expect(critOffTris[0]!.alpha).toBeCloseTo(0.95, 5);
     });
 
     it('2. [R25-7] resolves isHeatHex from PreStepAsherSnap (turretHeatOnHit & kind) when a ranged scorch-hexer self-destructs before spit event handling', () => {
@@ -5935,8 +5935,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(onTri.color, `fi=${fi} 0xfbbf24 & 0xd99226 shards match live color`).toBe(offTri.color);
         expect(onTri.alpha, `fi=${fi} 0xfbbf24 & 0xd99226 shards match live alpha`).toBeCloseTo(offTri.alpha, 5);
         if (fi === 0) {
-          expect(onTri.color).toBe(0xd99226);
-          expect(onTri.alpha).toBeCloseTo(0.72, 5);
+          expect(onTri.color).toBe(0xedb424);
+          expect(onTri.alpha).toBeCloseTo(0.78, 5);
         } else if (fi === 1) {
           expect(onTri.color).toBe(0xfbbf24);
           expect(onTri.alpha).toBeCloseTo(1.0, 5);

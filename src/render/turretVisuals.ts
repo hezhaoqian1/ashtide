@@ -205,7 +205,7 @@ const BLADE_HOT_FLASH = 0xfef08a;
 
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
-const BURN_RIM_STEADY = 0xea8b38;
+const BURN_RIM_STEADY = 0xf2ab44;
 const BURN_RIM_FLASH = 0xfde047;
 const BURN_FLECK_STEADY = 0xf09d3e;
 const BURN_FLECK_FLASH = 0xfef08a;
