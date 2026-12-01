@@ -7138,30 +7138,72 @@ function computeStationaryPackedBound(
     }
   }
 
-  // Coexisting other moving Bosses are laterally immovable anchors on the target side.
+  // Coexisting other moving Bosses and rail-pinned non-boss movers are laterally immovable anchors
+  // on the target side.
   for (let mi = 0; mi < movingLen; mi += 1) {
     const m = moving[mi]!;
-    if (!m.isBoss || m.id === bossId || isBossEntering(m)) {
+    if (m.id === bossId) {
+      continue;
+    }
+    if (!m.isBoss) {
+      const mMaxX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
+      const mRailRoom = (mMaxX - m.x) * dir;
+      const sumR = s.radius + m.radius;
+      if (sumR <= 0 || mRailRoom >= sumR * 0.65) {
+        continue;
+      }
+      const clearDist = sumR * 0.60;
+      if (m.y >= s.y + clearDist || m.y < s.y - (sumR * 1.8 + 24)) {
+        continue;
+      }
+      if ((m.x - s.x) * dir <= 1e-6) {
+        continue;
+      }
+      const clearX =
+        m.y > s.y
+          ? Math.sqrt(Math.max(0, clearDist * clearDist - (m.y - s.y) * (m.y - s.y)))
+          : clearDist;
+      const mFloor = mMaxX - dir * clearX;
+      if (dir < 0 ? mFloor > anchorEdgeX : mFloor < anchorEdgeX) {
+        anchorEdgeX = mFloor;
+        nearestImmovX = m.x;
+        hasImmov = true;
+        nearestBoss = null;
+      }
+      continue;
+    }
+    if (isBossEntering(m)) {
       continue;
     }
     const sumR = s.radius + m.radius;
     if (sumR <= 0) {
       continue;
     }
-    const mStepY = Math.max(m.vy, m.speed) * FIXED_DT;
-    const mBand = sumR * ASHER_SEPARATION_RATIO + Math.max(24, mStepY * 45) + 40;
-    if (m.y > s.y + sumR * ASHER_SEPARATION_RATIO || m.y < s.y - mBand) {
+    const dxDir = (m.x - s.x) * dir;
+    if (dxDir <= 1e-6) {
       continue;
     }
-    const dxDir = (m.x - s.x) * dir;
-    if (dxDir > 1e-6) {
-      const mFloor = m.x - dir * (sumR * 0.62);
-      if (dir < 0 ? mFloor > anchorEdgeX : mFloor < anchorEdgeX) {
-        anchorEdgeX = mFloor;
-        nearestImmovX = m.x;
-        hasImmov = true;
-        nearestBoss = m;
+    const mStepY = Math.max(m.vy, m.speed) * FIXED_DT;
+    const mBand = sumR * ASHER_SEPARATION_RATIO + Math.max(24, mStepY * 45) + 40;
+    if (m.y < s.y - mBand) {
+      continue;
+    }
+    const clearDist = sumR * 0.62;
+    let clearX = clearDist;
+    if (m.y > s.y) {
+      const estTicks = Math.max(0, (dxDir - clearDist) / MAX_TICK_LATERAL_STEP);
+      const futureDy = m.y + mStepY * estTicks - s.y;
+      if (futureDy >= clearDist) {
+        continue;
       }
+      clearX = Math.sqrt(Math.max(0, clearDist * clearDist - futureDy * futureDy));
+    }
+    const mFloor = m.x - dir * clearX;
+    if (dir < 0 ? mFloor > anchorEdgeX : mFloor < anchorEdgeX) {
+      anchorEdgeX = mFloor;
+      nearestImmovX = m.x;
+      hasImmov = true;
+      nearestBoss = m.y <= s.y ? m : null;
     }
   }
 
@@ -7280,11 +7322,109 @@ function computeStationaryPackedBound(
   return anchorEdgeX - dir * sepWidth;
 }
 
+function computeRailPinnedMoverDirectOverlapRoom(
+  uIdx: number,
+  u: Asher,
+  m: Asher,
+  boss: Asher,
+  bossSource: Asher,
+  dir: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  const mSumR = u.radius + m.radius;
+  const mMaxX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
+  const mRailRoom = Math.max(0, (mMaxX - m.x) * dir);
+  const mFloorDist = mSumR * 0.60;
+  const mdy = m.y - u.y;
+  if (mdy >= mFloorDist || mdy <= -mFloorDist) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const mdx = (m.x - u.x) * dir;
+  if (mdx <= -1e-3) {
+    return Number.POSITIVE_INFINITY;
+  }
+  let reqDxM = Math.sqrt(Math.max(0, mFloorDist * mFloorDist - mdy * mdy));
+  if (mdy < 0 && -mdy < mSumR * 0.55) {
+    const upperFloor = mSumR * 0.58;
+    if (upperFloor > reqDxM) {
+      reqDxM = upperFloor;
+    }
+  }
+  const effDx =
+    mRailRoom <= mSumR * 0.5
+      ? mdx + Math.min(mRailRoom, MAX_SEPARATION_X_STEP * 0.75)
+      : (mMaxX - u.x) * dir;
+  if (effDx - reqDxM >= MAX_TICK_LATERAL_STEP) {
+    return effDx - reqDxM;
+  }
+  const corridor = (mMaxX - boss.x) * dir;
+  if (corridor > 1e-3) {
+    let innerChainWidth = 0;
+    for (let k = 0; k < stationaryLen; k += 1) {
+      if (k === uIdx) {
+        continue;
+      }
+      const w = stationary[k]!;
+      if (!canStationaryLateralSeparate(w) || statPartDirScratch[k] === -dir) {
+        continue;
+      }
+      const wSumR = u.radius + w.radius;
+      if (wSumR <= 0 || Math.abs(w.y - u.y) >= wSumR) {
+        continue;
+      }
+      if ((w.x - boss.x) * dir > -1e-3 && (u.x - w.x) * dir > 1e-6) {
+        innerChainWidth += 2 * w.radius * 0.68;
+      }
+    }
+    const bossSumR = boss.radius + bossSource.radius;
+    const bossDy = bossSource.y - boss.y;
+    const bossFloorDist = bossSumR * 0.60;
+    const bossFloorDx =
+      Math.sqrt(Math.max(0, bossFloorDist * bossFloorDist - bossDy * bossDy)) + innerChainWidth;
+    const totalFloor = bossFloorDx + reqDxM;
+    if (totalFloor > corridor && totalFloor > 1e-6) {
+      if (mdy <= -mSumR * 0.56) {
+        reqDxM = 0;
+      } else {
+        // Equalize clearance ratio between Boss and rail-pinned mover when corridor cannot hold
+        // 0.60 for both, preventing disproportionate Boss starvation when the mover is exiting.
+        const effMdy =
+          mdy > 0 ? mdy + Math.max(m.vy, m.speed) * FIXED_DT * 0.5 : mdy;
+        let lo = 0;
+        let hi = 0.60;
+        for (let iter = 0; iter < 8; iter += 1) {
+          const mid = (lo + hi) * 0.5;
+          const bDist = bossSumR * mid;
+          const mDist = mSumR * mid;
+          const bNeed =
+            Math.sqrt(Math.max(0, bDist * bDist - bossDy * bossDy)) + innerChainWidth;
+          const mNeed = Math.sqrt(Math.max(0, mDist * mDist - effMdy * effMdy));
+          if (bNeed + mNeed <= corridor) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        const eqMDist = mSumR * lo;
+        const eqReqDxM = Math.sqrt(Math.max(0, eqMDist * eqMDist - effMdy * effMdy));
+        if (eqReqDxM < reqDxM) {
+          reqDxM = eqReqDxM;
+        }
+      }
+    }
+  }
+  return effDx - reqDxM;
+}
+
 function tryCompressStationaryChainForBoss(
   sourceIdx: number,
   dir: number,
   chainNeed: number,
-  bossId: number,
+  boss: Asher,
+  sourceDirectOverlap: boolean,
   stationary: readonly Asher[],
   stationaryLen: number,
   stationaryPreXs: Float64Array,
@@ -7424,7 +7564,28 @@ function tryCompressStationaryChainForBoss(
     // Respect all movers except the parting Boss itself (including other moving Bosses and regular movers).
     for (let mi = 0; mi < movingLen; mi += 1) {
       const m = moving[mi]!;
-      if (m.id === bossId) {
+      if (m.id === boss.id) {
+        continue;
+      }
+      if (!m.isBoss && sourceDirectOverlap) {
+        const moverRoom = computeRailPinnedMoverDirectOverlapRoom(
+          uIdx,
+          u,
+          m,
+          boss,
+          source,
+          dir,
+          stationary,
+          stationaryLen,
+          roadLeft,
+          roadRight,
+        );
+        if (moverRoom < step) {
+          step = moverRoom > 0 ? moverRoom : 0;
+          if (step <= 1e-6) {
+            break;
+          }
+        }
         continue;
       }
       const mSumR = u.radius + m.radius;
@@ -7444,7 +7605,7 @@ function tryCompressStationaryChainForBoss(
           let reqDx = inBossCorridor
             ? minClear
             : Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
-          if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.62) {
+          if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.55) {
             const mMaxX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
             const mRailRoom = Math.max(0, (mMaxX - m.x) * dir);
             if (mRailRoom < mSumR * 0.35) {
@@ -7546,6 +7707,28 @@ function partStationarySpittersForMovingBosses(
       if (!directOverlap && !inApproachBand) {
         continue;
       }
+      // If this Boss has already cleared more than 0.62 * sumR below the spitter and is moving
+      // strictly away, yield whenever another moving Boss is actively approaching/overlapping
+      // this spitter band so the departing Boss never traps spitters in the oncoming Boss's lane.
+      if (dy <= -sumR * 0.62 && moving.length > 1) {
+        let otherBossActive = false;
+        for (let om = 0; om < moving.length; om += 1) {
+          const m2 = moving[om]!;
+          if (!m2.isBoss || m2.id === boss.id || isBossEntering(m2)) {
+            continue;
+          }
+          const m2SumR = s.radius + m2.radius;
+          const m2StepY = Math.max(m2.vy, m2.speed) * FIXED_DT;
+          const m2Band = m2SumR * ASHER_SEPARATION_RATIO + Math.max(24, m2StepY * 45) + 40;
+          if (m2.y <= s.y + m2SumR * 0.62 && m2.y >= s.y - m2Band) {
+            otherBossActive = true;
+            break;
+          }
+        }
+        if (otherBossActive) {
+          continue;
+        }
+      }
       const minRoadX = roadLeft + s.radius;
       const maxRoadX = roadRight - s.radius;
       const targetAbsDx = directOverlap
@@ -7599,9 +7782,10 @@ function partStationarySpittersForMovingBosses(
             dirX = -1;
           } else if (fitRight || rightAvailDx > leftAvailDx + sumR * 0.08) {
             const minCrossDist = (fastStepX * dy + bossStepY * dx) * invCrossHypot;
+            const stayLeftClear = Math.max(leftAvailDx, -dx);
             if (
               minCrossDist >= safeBossClear - 1e-3 ||
-              (leftAvailDx < sumR * 0.57 && minCrossDist > leftAvailDx + 1e-3)
+              (stayLeftClear < sumR * 0.57 && minCrossDist > stayLeftClear + 1e-3)
             ) {
               dirX = 1;
               isCrossing = true;
@@ -7616,9 +7800,10 @@ function partStationarySpittersForMovingBosses(
             dirX = 1;
           } else if (fitLeft || leftAvailDx > rightAvailDx + sumR * 0.08) {
             const minCrossDist = (fastStepX * dy - bossStepY * dx) * invCrossHypot;
+            const stayRightClear = Math.max(rightAvailDx, dx);
             if (
               minCrossDist >= safeBossClear - 1e-3 ||
-              (rightAvailDx < sumR * 0.57 && minCrossDist > rightAvailDx + 1e-3)
+              (stayRightClear < sumR * 0.57 && minCrossDist > stayRightClear + 1e-3)
             ) {
               dirX = -1;
               isCrossing = true;
@@ -7747,43 +7932,24 @@ function partStationarySpittersForMovingBosses(
             const mdy = m.y - s.y;
             if (!m.isBoss && directOverlap) {
               // Never crush a rail-pinned non-boss mover against the road guardrail during Boss
-              // directOverlap; maintain a >= 0.60 * mSumR floor (splitting corridor proportionally
-              // between Boss and wall-pinned mover only if the corridor cannot hold 0.60 for both).
-              const mMaxX = dirX > 0 ? roadRight - m.radius : roadLeft + m.radius;
-              const mRailRoom = Math.max(0, (mMaxX - m.x) * dirX);
-              const mFloorDist = mSumR * 0.60;
-              if (mdy < mFloorDist && mdy > -mFloorDist) {
-                const mdx = (m.x - s.x) * dirX;
-                if (mdx > -1e-3) {
-                  let reqDxM = Math.sqrt(Math.max(0, mFloorDist * mFloorDist - mdy * mdy));
-                  if (mdy < 0 && -mdy < mSumR * 0.58) {
-                    const upperFloor = mSumR * 0.58;
-                    if (upperFloor > reqDxM) {
-                      reqDxM = upperFloor;
-                    }
-                  }
-                  const corridor = (mMaxX - boss.x) * dirX;
-                  if (corridor > 1e-3) {
-                    const bossFloorDist = sSumR * 0.60;
-                    const bossFloorDx = Math.sqrt(
-                      Math.max(0, bossFloorDist * bossFloorDist - sdy * sdy),
-                    );
-                    const totalFloor = bossFloorDx + reqDxM;
-                    if (totalFloor > corridor && totalFloor > 1e-6) {
-                      reqDxM *= corridor / totalFloor;
-                    }
-                  }
-                  const effDx =
-                    mRailRoom <= mSumR * 0.5
-                      ? mdx + Math.min(mRailRoom, MAX_SEPARATION_X_STEP * 0.75)
-                      : (mMaxX - s.x) * dirX;
-                  const room = effDx - reqDxM;
-                  if (room < pushX) {
-                    pushX = room > 0 ? room : 0;
-                    if (pushX <= 1e-6) {
-                      break;
-                    }
-                  }
+              // directOverlap; maintain a >= 0.60 * mSumR floor (equalizing corridor ratios or
+              // yielding under a vertically-clear stalled mover when the corridor is tight).
+              const room = computeRailPinnedMoverDirectOverlapRoom(
+                sIdx,
+                s,
+                m,
+                boss,
+                s,
+                dirX,
+                stationary,
+                stationaryLen,
+                roadLeft,
+                roadRight,
+              );
+              if (room < pushX) {
+                pushX = room > 0 ? room : 0;
+                if (pushX <= 1e-6) {
+                  break;
                 }
               }
               continue;
@@ -7803,7 +7969,7 @@ function partStationarySpittersForMovingBosses(
                 let reqDx = inOtherBossCorridor
                   ? minClear
                   : Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
-                if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.62) {
+                if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.55) {
                   const mMaxX = dirX > 0 ? roadRight - m.radius : roadLeft + m.radius;
                   const mRailRoom = Math.max(0, (mMaxX - m.x) * dirX);
                   if (mRailRoom < mSumR * 0.35) {
@@ -7868,7 +8034,8 @@ function partStationarySpittersForMovingBosses(
                   sIdx,
                   dirX,
                   chainNeed,
-                  boss.id,
+                  boss,
+                  directOverlap,
                   stationary,
                   stationaryLen,
                   stationaryPreXs,
@@ -9808,8 +9975,15 @@ function separateMovingAshers(
           let neededDx: number;
           if (weightA === 0 && weightB === 1) {
             const dxBA = -dx;
-            const canPassLeft = a.x - minDist >= roadLeft + b.radius - 1e-3;
-            const canPassRight = a.x + minDist <= roadRight - b.radius + 1e-3;
+            const dyBA = -dy;
+            const leftGap = a.x - (roadLeft + b.radius);
+            const rightGap = roadRight - b.radius - a.x;
+            const canPassLeft =
+              leftGap >= minDist - 1e-3 ||
+              (dxBA < -1e-3 && dyBA > -sumR * 0.56 && leftGap >= sumR * 0.56);
+            const canPassRight =
+              rightGap >= minDist - 1e-3 ||
+              (dxBA > 1e-3 && dyBA > -sumR * 0.56 && rightGap >= sumR * 0.56);
             let bDirX: number;
             if (!canPassLeft && canPassRight) {
               bDirX = 1;
@@ -9834,8 +10008,14 @@ function separateMovingAshers(
             }
             dirX = -bDirX;
           } else if (weightA === 1 && weightB === 0) {
-            const canPassLeft = b.x - minDist >= roadLeft + a.radius - 1e-3;
-            const canPassRight = b.x + minDist <= roadRight - a.radius + 1e-3;
+            const leftGap = b.x - (roadLeft + a.radius);
+            const rightGap = roadRight - a.radius - b.x;
+            const canPassLeft =
+              leftGap >= minDist - 1e-3 ||
+              (dx < -1e-3 && dy > -sumR * 0.56 && leftGap >= sumR * 0.56);
+            const canPassRight =
+              rightGap >= minDist - 1e-3 ||
+              (dx > 1e-3 && dy > -sumR * 0.56 && rightGap >= sumR * 0.56);
             if (!canPassLeft && canPassRight) {
               dirX = 1;
               neededDx = Math.max(0, targetAbsDx - dx);
