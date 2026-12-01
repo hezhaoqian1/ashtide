@@ -247,6 +247,9 @@ const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 export const HEAT_HEX_BOLT_THROTTLE_MS = 120;
 export const VOLATILE_DETONATE_THROTTLE_MS = 130;
 export const ASHER_ENRAGE_THROTTLE_MS = 220;
+export const FLARE_SKITTER_POUNCE_THROTTLE_MS = 110;
+export const FLARE_SKITTER_DETONATE_THROTTLE_MS = 130;
+export const CINDER_BROOD_SPLIT_THROTTLE_MS = 140;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
 export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
@@ -3802,6 +3805,163 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
+  playFlareSkitterPounce(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'flare_skitter_pounce',
+      FLARE_SKITTER_POUNCE_THROTTLE_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Nimble upward spring-coil leap chirp (390Hz -> 1180Hz triangle, bandpass 720 -> 1950Hz, 105ms)
+    this.setScratchTone(0, 'triangle', 390 * pitch, 1180 * pitch, 0.105, 0.002, 0.145, 0);
+    this.setScratchToneFilter(0, 'bandpass', 720 * pitch, 1950 * pitch, 2.2);
+    // Sharp metallic-spring ignition glint (+12ms upward sawtooth 860Hz -> 1840Hz, 68ms)
+    this.setScratchTone(1, 'sawtooth', 860 * pitch, 1840 * pitch, 0.068, 0.001, 0.088, 0.012);
+    this.setScratchToneFilter(1, 'bandpass', 1450 * pitch, 2900 * pitch, 3.1);
+    // High-tension volatile fuse sizzle (white noise upward bandpass 2400 -> 4600Hz, Q = 2.8, 105ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.105,
+      0.002,
+      0.165,
+      'bandpass',
+      2400 * pitch,
+      4600 * pitch,
+      2.8,
+      0,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
+  playFlareSkitterDetonate(hasHeatSpike = true): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'flare_skitter_detonate',
+      FLARE_SKITTER_DETONATE_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const withHeatSpike = Boolean(hasHeatSpike);
+
+    // Tight pressurized ember pop (sine 235Hz -> 68Hz, 155ms)
+    this.setScratchTone(0, 'sine', 235 * pitch, 68 * pitch, 0.155, 0.001, 0.25, 0);
+    // Snappy flash-bang ignition crack (sawtooth 1580Hz -> 390Hz, bandpass 2250 -> 760Hz, 58ms)
+    this.setScratchTone(1, 'sawtooth', 1580 * pitch, 390 * pitch, 0.058, 0.001, 0.185, 0);
+    this.setScratchToneFilter(1, 'bandpass', 2250 * pitch, 760 * pitch, 2.1);
+    if (withHeatSpike) {
+      // Crisp high-mid heat-sting harmonic (+14ms triangle 1920Hz -> 1240Hz, resonant bandpass Q = 3.4)
+      this.setScratchTone(2, 'triangle', 1920 * pitch, 1240 * pitch, 0.145, 0.002, 0.135, 0.014);
+      this.setScratchToneFilter(2, 'bandpass', 2150 * pitch, 1420 * pitch, 3.4);
+    }
+    // Sharp flash-bang air-snap crack (white noise highpass 2900 -> 1650Hz, Q = 1.5, 65ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.065,
+      0.001,
+      0.195,
+      'highpass',
+      2900 * pitch,
+      1650 * pitch,
+      1.5,
+      0,
+    );
+    // Pressurized thermal hiss tail (+18ms white noise bandpass 4200 -> 1350Hz, Q = 2.3, ends at 230ms)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.212,
+      0.003,
+      0.175,
+      'bandpass',
+      4200 * pitch,
+      1350 * pitch,
+      2.3,
+      0.018,
+    );
+    return this.renderVoice(
+      withHeatSpike ? this.tonesViews[3] : this.tonesViews[2],
+      this.noisesViews[2],
+      slot,
+    );
+  }
+
+  playCinderBroodSplit(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'cinder_brood_split',
+      CINDER_BROOD_SPLIT_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Heavy armored carapace collapse drop (sine 118Hz -> 38Hz, 215ms)
+    this.setScratchTone(0, 'sine', 118 * pitch, 38 * pitch, 0.215, 0.002, 0.27, 0);
+    // Crisp percussive chitinous shell fracture transient (sawtooth 1120Hz -> 290Hz, 52ms)
+    this.setScratchTone(1, 'sawtooth', 1120 * pitch, 290 * pitch, 0.052, 0.001, 0.165, 0);
+    this.setScratchToneFilter(1, 'bandpass', 1480 * pitch, 520 * pitch, 2.6);
+    // Resonant low-mid organic sac rupture pulse #1 (+20ms triangle 310Hz -> 135Hz, Q = 3.0)
+    this.setScratchTone(2, 'triangle', 310 * pitch, 135 * pitch, 0.165, 0.004, 0.16, 0.02);
+    this.setScratchToneFilter(2, 'bandpass', 460 * pitch, 210 * pitch, 3.0);
+    // Subtle 55ms staggered twin-sac echo pulse #2 (+75ms triangle 275Hz -> 118Hz, ends at 260ms)
+    this.setScratchTone(3, 'triangle', 275 * pitch, 118 * pitch, 0.185, 0.004, 0.135, 0.075);
+    this.setScratchToneFilter(3, 'bandpass', 410 * pitch, 185 * pitch, 3.2);
+    // Brittle chitin shell crack burst (white noise bandpass 2150 -> 780Hz, Q = 2.2, 75ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.075,
+      0.001,
+      0.185,
+      'bandpass',
+      2150 * pitch,
+      780 * pitch,
+      2.2,
+      0,
+    );
+    // Staggered twin-sac organic cinder release wash (+55ms pink noise bandpass 880 -> 290Hz, ends at 260ms)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.205,
+      0.004,
+      0.17,
+      'bandpass',
+      880 * pitch,
+      290 * pitch,
+      1.9,
+      0.055,
+    );
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
   playBarrierDeflect(): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -4573,6 +4733,7 @@ export class ProceduralSoundEngine {
       this.masterGain = masterGain;
       this.whiteNoiseBuffer = whiteBuffer;
       this.pinkNoiseBuffer = pinkBuffer;
+      this.lastPlayedMs.clear();
     } catch (err) {
       safeDisconnect(voiceBus);
       safeDisconnect(compressor);
@@ -4683,6 +4844,7 @@ export class ProceduralSoundEngine {
       this.isUnlocked &&
       this.ctx !== null &&
       this.voiceBus !== null &&
+      this.masterGain !== null &&
       this.ctx.state === 'running' &&
       !this.currentSettings.muted &&
       this.currentSettings.masterVolume > 0
