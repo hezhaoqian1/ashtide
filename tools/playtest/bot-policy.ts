@@ -186,6 +186,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const ROAD_RIGHT = 490;
   const TOP_ENGAGE_Y = 74;
   const BOSS_ENGAGE_Y = 148;
+  const BOSS_HUD_BOTTOM_Y = 108;
   const LAW_BOSS_HUD_BOTTOM_Y = 130;
   const ASHENCROWN_DEFAULT_RADIUS = 51;
   const BOSS_RADIUS_MAX = 200;
@@ -438,7 +439,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           : ASHENCROWN_DEFAULT_RADIUS;
       return Math.max(BOSS_ENGAGE_Y, LAW_BOSS_HUD_BOTTOM_Y + radius);
     }
-    return BOSS_ENGAGE_Y;
+    const radius =
+      typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0
+        ? Math.min(BOSS_RADIUS_MAX, a.radius)
+        : 0;
+    return Math.max(BOSS_ENGAGE_Y, BOSS_HUD_BOTTOM_Y + radius);
   }
 
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
