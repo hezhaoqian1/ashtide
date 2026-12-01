@@ -51,7 +51,10 @@ export function resolveUnshieldedHardness(
   const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, def.id)
     ? EXPANSION_ASHLING_BY_ID[def.id]
     : undefined;
-  const raw = def.unshieldedHardness ?? expansionDef?.unshieldedHardness;
+  const raw =
+    def.unshieldedHardness !== undefined && Number.isFinite(def.unshieldedHardness)
+      ? def.unshieldedHardness
+      : expansionDef?.unshieldedHardness;
   if (raw === undefined || !Number.isFinite(raw)) {
     return undefined;
   }
@@ -113,7 +116,10 @@ export function computeAshlingEffectiveHardness(
     const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, target.kind)
       ? EXPANSION_ASHLING_BY_ID[target.kind]
       : undefined;
-    const rawUnshielded = target.unshieldedHardness ?? expansionDef?.unshieldedHardness;
+    const rawUnshielded =
+      target.unshieldedHardness !== undefined && Number.isFinite(target.unshieldedHardness)
+        ? target.unshieldedHardness
+        : expansionDef?.unshieldedHardness;
     if (rawUnshielded !== undefined && Number.isFinite(rawUnshielded)) {
       return Math.max(clampUnit(rawUnshielded), computeBaseHardness(target.armor, 0));
     }
