@@ -218,6 +218,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let hitstopFrozenFrames = 0;
   let firstTelemetryWallMs = null;
   let measuredStartWallMs = null;
+  let lastActiveEndWallMs = null;
+  let screenshotPauseMsAtLastActive = 0;
+  let frozeFromLastActive = false;
+  let endPhaseEnteredWallMs = null;
+  let inEndPhase = false;
   let combatWallDurationMs = 0;
   let finishedWallMs = null;
   let prevRealRafMs = null;
@@ -246,6 +251,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let upgradePhaseElapsedMs = 0;
   let pendingUpgradePick = null;
   const appliedCardIds = [];
+  const preAppliedUpgrades = [];
 
   let prevOverheated = false;
   let prevThrottleTier = null;
@@ -275,6 +281,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const knownAshlingIdSet = new Set(
     Array.isArray(botPolicy.KNOWN_ASHLING_IDS) ? botPolicy.KNOWN_ASHLING_IDS : [],
   );
+  const stressSyntheticAshlingIds = new Set(['ash_crawler', 'ash_sprinter', 'ash_armored']);
   const knownCardOrTuningIdSet = new Set([
     ...(Array.isArray(botPolicy.KNOWN_RULE_CARD_IDS) ? botPolicy.KNOWN_RULE_CARD_IDS : []),
     ...(Array.isArray(botPolicy.KNOWN_TUNING_IDS) ? botPolicy.KNOWN_TUNING_IDS : []),
@@ -361,6 +368,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
               bootMaxLongTaskMs = entry.duration;
             }
           } else if (
+            !inEndPhase &&
             lastPhase === 'combat' &&
             startTime >= firstTelemetryWallMs &&
             (cfg.warmupFrames === 0 ||
@@ -597,7 +605,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function requestScreenshotPause(key, t) {
     const pauseNow = realPerfNow();
     screenshotPauseWindows.push({ start: pauseNow, end: null });
-    if (!finished && measuredStartWallMs !== null) {
+    if (!finished && !inEndPhase && measuredStartWallMs !== null) {
       screenshotPauseStartMs = pauseNow;
     }
     pausedForScreenshot = {
@@ -980,7 +988,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (t.phase === 'victory' || t.phase === 'defeat') {
         endPhaseSettleFrames += 1;
         const settlementReady = Boolean(t.meta && t.meta.settlementRollComplete);
-        if (endPhaseSettleFrames >= 2 && (settlementReady || endPhaseSettleFrames >= 60)) {
+        const isDevJump = typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide);
+        const maxSettleFrames = t.phase === 'victory' && !isDevJump ? 240 : 60;
+        if (endPhaseSettleFrames >= 2 && (settlementReady || endPhaseSettleFrames >= maxSettleFrames)) {
           finished = true;
           outcome = t.phase;
           reachedEnd = true;
@@ -1202,6 +1212,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       const bootTelemetry = readTelemetry();
       lastTelemetry = bootTelemetry;
       syncAppliedUpgrades(bootTelemetry);
+      preAppliedUpgrades.length = 0;
+      for (let i = 0; i < appliedCardIds.length; i += 1) {
+        preAppliedUpgrades.push(appliedCardIds[i]);
+      }
       if (bootTelemetry && Number.isFinite(bootTelemetry.kills)) {
         prevKills = bootTelemetry.kills;
       }
@@ -1268,10 +1282,25 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     // B1: Single telemetry read per frame, strictly AFTER tAfter
     const telemetryAfter = readTelemetry();
 
-    if (!isWarmupFrame) {
+    const isEndPhase = telemetryAfter.phase === 'victory' || telemetryAfter.phase === 'defeat';
+    if (isEndPhase && !inEndPhase) {
+      inEndPhase = true;
+      if (endPhaseEnteredWallMs === null) {
+        if (lastActiveEndWallMs !== null) {
+          endPhaseEnteredWallMs = lastActiveEndWallMs;
+          frozeFromLastActive = true;
+        } else {
+          endPhaseEnteredWallMs = tBefore;
+        }
+      }
+    }
+
+    if (!isWarmupFrame && !isEndPhase && !inEndPhase) {
       if (measuredStartWallMs === null) {
         measuredStartWallMs = tBefore;
       }
+      lastActiveEndWallMs = tAfter;
+      screenshotPauseMsAtLastActive = totalScreenshotPauseMs;
       measuredFrames += 1;
       // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
       // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
@@ -1385,10 +1414,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const t =
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
-    const endWall = finishedWallMs ?? realPerfNow();
+    const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
     const startWall = measuredStartWallMs ?? firstTelemetryWallMs;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
-    const wallDurationMs = Math.max(0, rawWallMs - totalScreenshotPauseMs);
+    const effectivePauseMs = frozeFromLastActive
+      ? screenshotPauseMsAtLastActive
+      : totalScreenshotPauseMs;
+    const wallDurationMs = Math.max(0, rawWallMs - effectivePauseMs);
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)
@@ -1440,7 +1472,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     const unrecognizedAshlingKinds = Array.from(seenNonBossAshlingKinds)
-      .filter((k) => !knownAshlingIdSet.has(k))
+      .filter((k) => !knownAshlingIdSet.has(k) && !(cfg.mode === 'stress' && stressSyntheticAshlingIds.has(k)))
       .sort();
     const unrecognizedOfferedCardIds = offeredKeys
       .filter((k) => !knownCardOrTuningIdSet.has(k))
@@ -1480,6 +1512,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         throttleTierFrames[3],
       ],
       upgradesPicked,
+      appliedUpgrades: appliedCardIds.slice(),
+      preAppliedUpgrades: preAppliedUpgrades.slice(),
       seenAshlingKinds: sortedSeenAshlingKinds,
       offeredCardIds: sortedOfferedCardIds,
       unrecognizedAshlingKinds,

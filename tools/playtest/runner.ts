@@ -122,6 +122,16 @@ interface RuntimeRemoteArg {
   readonly type?: string;
 }
 
+export function computeHitstopFrozenFrameRatio(
+  hitstopFrozenFrames: number,
+  combatFrames: number,
+): number {
+  if (!Number.isFinite(hitstopFrozenFrames) || !Number.isFinite(combatFrames) || combatFrames <= 0) {
+    return 0;
+  }
+  return roundMetric(Math.max(0, hitstopFrozenFrames) / combatFrames, 4);
+}
+
 export function getProjectRoot(): string {
   const currentFile = fileURLToPath(import.meta.url);
   return resolve(dirname(currentFile), '..', '..');
@@ -474,6 +484,7 @@ export interface BootTimeoutProbe {
   readonly frames: number;
   readonly href?: string;
   readonly readyState?: string;
+  readonly bindingSilent?: boolean;
 }
 
 export interface BootNetworkFailure {
@@ -495,6 +506,9 @@ export function formatBootTimeoutMessage(
     `href=${String(probe?.href ?? 'unknown')}`,
     `errors=${consoleErrorCount}`,
   ];
+  if (probe?.bindingSilent === true) {
+    parts.push('bindingSilent=true');
+  }
   if (networkFailures.length > 0) {
     const sample = networkFailures
       .slice(0, 3)
@@ -606,11 +620,13 @@ async function executeIsolatedChromeRun(
     let screenshotQueue: Promise<void> = Promise.resolve();
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
+    let cdpPostGcStartFrame: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
       let receivedAnyActivity = false;
+      let bootNetworkStopped = false;
       const bootRequestUrls = new Map<string, string>();
       const bootNetworkFailures: BootNetworkFailure[] = [];
 
@@ -642,10 +658,38 @@ async function executeIsolatedChromeRun(
         });
       };
 
+      const onResponseReceived = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const resp = params['response'] as Record<string, unknown> | undefined;
+        const status = resp && typeof resp['status'] === 'number' ? resp['status'] : 0;
+        if (status < 400) {
+          return;
+        }
+        const respUrl = resp && typeof resp['url'] === 'string' ? resp['url'] : '';
+        const statusText = resp && typeof resp['statusText'] === 'string' ? resp['statusText'] : '';
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        bootNetworkFailures.push({
+          url: respUrl || bootRequestUrls.get(reqId) || reqId || 'unknown',
+          errorText: `HTTP ${status}${statusText.length > 0 ? ` ${statusText}` : ''}`,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
       const stopBootNetworkListeners = (): void => {
+        if (bootNetworkStopped) {
+          return;
+        }
+        bootNetworkStopped = true;
         cdp.off('Network.requestWillBeSent', onRequestWillBeSent);
         cdp.off('Network.loadingFailed', onLoadingFailed);
+        cdp.off('Network.responseReceived', onResponseReceived);
         bootRequestUrls.clear();
+        void cdp.send('Network.disable').catch(() => {
+          // Ignore if CDP socket is already closing
+        });
       };
 
       const finishOk = (): void => {
@@ -681,18 +725,17 @@ async function executeIsolatedChromeRun(
               '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
             )
             .then((probe) => {
-              if (!probe || !probe.hasTelemetry || probe.frames === 0) {
-                finishErr(
-                  new Error(
-                    formatBootTimeoutMessage(
-                      DEFAULT_BOOT_TIMEOUT_MS,
-                      probe ?? null,
-                      consoleErrors.length,
-                      bootNetworkFailures,
-                    ),
+              const bindingSilent = Boolean(probe && probe.hasTelemetry && probe.frames > 0);
+              finishErr(
+                new Error(
+                  formatBootTimeoutMessage(
+                    DEFAULT_BOOT_TIMEOUT_MS,
+                    probe ? { ...probe, ...(bindingSilent ? { bindingSilent: true } : {}) } : null,
+                    consoleErrors.length,
+                    bootNetworkFailures,
                   ),
-                );
-              }
+                ),
+              );
             })
             .catch((err) => {
               finishErr(err instanceof Error ? err : new Error(String(err)));
@@ -721,11 +764,15 @@ async function executeIsolatedChromeRun(
         if (msg.type === 'warmup-complete') {
           // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
           // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          const startFrame = msg.frame;
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
             }
             cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
+            if (cdpPostGcStartMb !== null) {
+              cdpPostGcStartFrame = startFrame;
+            }
             if (!settled) {
               await cdp.evaluate('window.__playtestResume()');
             }
@@ -806,6 +853,7 @@ async function executeIsolatedChromeRun(
 
       cdp.on('Network.requestWillBeSent', onRequestWillBeSent);
       cdp.on('Network.loadingFailed', onLoadingFailed);
+      cdp.on('Network.responseReceived', onResponseReceived);
       cdp.on('Runtime.bindingCalled', onBindingCalled);
       const offCdpClose = cdp.onClose((err) => {
         finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
@@ -896,12 +944,14 @@ async function executeIsolatedChromeRun(
     const combatWallDurationMs = roundMetric(rawResult.combatWallDurationMs ?? rawResult.wallDurationMs, 2);
     const screenshotPauseMs = roundMetric(rawResult.screenshotPauseMs ?? 0, 2);
     const measuredFrames = rawResult.measuredFrames ?? rawResult.renderedFrames;
+    const combatFrames = rawResult.combatFrames ?? 0;
     const hitstopFrozenFrames = rawResult.hitstopFrozenFrames ?? 0;
-    const hitstopFrozenFrameRatio =
-      measuredFrames > 0 ? roundMetric(hitstopFrozenFrames / measuredFrames, 4) : 0;
+    const hitstopFrozenFrameRatio = computeHitstopFrozenFrameRatio(
+      hitstopFrozenFrames,
+      combatFrames,
+    );
     const effectiveFps =
       wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
-    const combatFrames = rawResult.combatFrames ?? 0;
     const combatEffectiveFps =
       combatWallDurationMs > 0
         ? roundMetric(((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs, 2)
@@ -968,6 +1018,8 @@ async function executeIsolatedChromeRun(
       throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
       upgradesPickedCount: rawResult.upgradesPicked.length,
       upgradesPicked: rawResult.upgradesPicked,
+      appliedUpgrades: rawResult.appliedUpgrades ?? [],
+      preAppliedUpgrades: rawResult.preAppliedUpgrades ?? [],
       seenAshlingKinds: rawResult.seenAshlingKinds ?? {},
       offeredCardIds: rawResult.offeredCardIds ?? {},
       unrecognizedAshlingKinds: rawResult.unrecognizedAshlingKinds ?? [],
@@ -1000,7 +1052,7 @@ async function executeIsolatedChromeRun(
         gameDirty: gitMeta.gameDirty,
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
-        unlockAllCards: Boolean(options.unlockAllCards),
+        unlockAllCards: Boolean(options.unlockAllCards) || requestedStartTide !== null,
         startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
@@ -1055,6 +1107,7 @@ async function executeIsolatedChromeRun(
         cdpJsHeapUsedMb: cdpHeap.usedMb,
         cdpJsHeapTotalMb: cdpHeap.totalMb,
         cdpPostGcStartMb,
+        cdpPostGcStartFrame,
         cdpPostGcEndMb,
         cdpRetainedDeltaMb,
         cdpHeapTimeline,
@@ -1143,6 +1196,12 @@ export function normalizeRunOptions(
     }
     startTide = partial.startTide;
   }
+  if (mode === 'normal' && partial.noHitstop === true) {
+    throw new Error(
+      'noHitstop=true is only supported in mode="stress" (AshtideScene ignores ?nohitstop in normal mode)',
+    );
+  }
+  const effectiveUnlockAllCards = startTide !== null ? true : partial.unlockAllCards;
 
   return {
     turret: partial.turret ?? 'ashrain',
@@ -1152,7 +1211,7 @@ export function normalizeRunOptions(
     // [C3-3] Default stress runs to noHitstop=true so measured stress frames are 100% active sim load
     // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
     noHitstop: partial.noHitstop ?? mode === 'stress',
-    ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
+    ...(effectiveUnlockAllCards !== undefined ? { unlockAllCards: effectiveUnlockAllCards } : {}),
     startTide,
     maxFrames:
       partial.maxFrames !== undefined &&

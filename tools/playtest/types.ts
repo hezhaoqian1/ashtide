@@ -322,6 +322,8 @@ export interface PlaytestGameplayMetrics {
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPickedCount: number;
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly appliedUpgrades: readonly string[];
+  readonly preAppliedUpgrades: readonly string[];
   readonly seenAshlingKinds: Readonly<Record<string, number>>;
   readonly offeredCardIds: Readonly<Record<string, number>>;
   readonly unrecognizedAshlingKinds: readonly string[];
@@ -368,6 +370,7 @@ export interface PlaytestPerfMetrics {
   readonly cdpJsHeapUsedMb: number | null;
   readonly cdpJsHeapTotalMb: number | null;
   readonly cdpPostGcStartMb: number | null;
+  readonly cdpPostGcStartFrame: number | null;
   readonly cdpPostGcEndMb: number | null;
   readonly cdpRetainedDeltaMb: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
@@ -485,6 +488,8 @@ export interface HarnessResultPayload {
   readonly overheatedFrames: number;
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly appliedUpgrades: readonly string[];
+  readonly preAppliedUpgrades: readonly string[];
   readonly seenAshlingKinds: Readonly<Record<string, number>>;
   readonly offeredCardIds: Readonly<Record<string, number>>;
   readonly unrecognizedAshlingKinds: readonly string[];
