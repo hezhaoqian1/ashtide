@@ -13,6 +13,12 @@ import {
   BOSS_KILL_HITSTOP_MS,
   BossDeathFxController,
   BossPresentationController,
+  CLIMAX_OUTRO_BANNER_SUBTITLE,
+  CLIMAX_OUTRO_BANNER_TITLE,
+  CLIMAX_OUTRO_CREST_BOUNDS,
+  CLIMAX_OUTRO_DETONATION_END_MS,
+  CLIMAX_OUTRO_TOTAL_MS,
+  ClimaxVictoryOutroController,
   DEFAULT_ACCESSIBILITY,
   HitstopController,
   MAX_SCRAP_PIECES,
@@ -29,6 +35,12 @@ import {
   type BossPresentationInput,
   type BossSnapshot,
 } from '../src/render/index';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers';
+import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
+import {
+  CLIMAX_VICTORY_SUBTITLE_TEXT,
+  CLIMAX_VICTORY_TITLE_TEXT,
+} from '../src/game/settlementFlow';
 import {
   ASHENCROWN_BUNDLE,
   BREACHFANG_BUNDLE,
@@ -135,6 +147,8 @@ interface DrawRecord {
   y1?: number;
   x2?: number;
   y2?: number;
+  w?: number;
+  h?: number;
 }
 
 class AuditMockGraphics {
@@ -196,8 +210,8 @@ class AuditMockGraphics {
     return this;
   }
 
-  public fillRect(x: number, y: number): this {
-    this.ops.push({ op: 'rect', color: this.lastFillColor, alpha: this.lastFillAlpha, x, y });
+  public fillRect(x: number, y: number, w?: number, h?: number): this {
+    this.ops.push({ op: 'rect', color: this.lastFillColor, alpha: this.lastFillAlpha, x, y, w, h });
     return this;
   }
 
@@ -363,8 +377,20 @@ interface SceneAccess {
   worldGfx: AuditMockGraphics;
   fxGfx: AuditMockGraphics;
   hudGfx: AuditMockGraphics;
+  overlayGfx: AuditMockGraphics;
   bossDeathFx: BossDeathFxController;
   bossPresentation: BossPresentationController;
+  climaxVictoryOutro: ClimaxVictoryOutroController;
+  climaxVictoryTriggeredThisRun: boolean;
+  banishedAsherPhantoms: Array<{ active: boolean; x: number; y: number; radius: number; alpha: number }>;
+  activeBanishedPhantomCount: number;
+  overlayTitle: AuditMockText;
+  settlementClimaxSubtitleLabel: AuditMockText;
+  climaxBannerTitleLabel: AuditMockText;
+  climaxBannerSubLabel: AuditMockText;
+  settlementRollMs: number;
+  endCooldownMs: number;
+  devStartTide: number | null;
   bossBarNameLabel: AuditMockText;
   bossBarHpLabel: AuditMockText;
   bossLawBadgeLabel: AuditMockText;
@@ -382,9 +408,39 @@ interface SceneAccess {
     remainingMs: number;
     reset: () => void;
   };
+  hitFlashController: {
+    trigger: (targetId: string, kind: 'normal' | 'crit' | 'armored') => void;
+    getFlashState: (targetId: string, a11y: AccessibilitySettings) => { active: boolean };
+  };
   hordeSpecialFx: {
+    isActive: () => boolean;
     triggerSpitterAttack: (...args: unknown[]) => void;
   };
+  touchTracker: {
+    onPointerDown: (ev: {
+      pointerId: number;
+      x: number;
+      y: number;
+      wasTouch: boolean;
+      role: 'aim' | 'cool' | 'ui';
+      nowMs: number;
+    }) => void;
+  };
+  input: {
+    emit: (event: string, ...args: unknown[]) => void;
+  };
+  keysByCode: Map<number, { emit: (event: string, ...args: unknown[]) => void }>;
+  getMetaStore: () => {
+    getState: () => {
+      ash: number;
+      totalAshEarned: number;
+      stats: { runsCompleted: number; victories: number; bestTide: number };
+    };
+  };
+  cycleFlashAccessibility: () => void;
+  renderHud: () => void;
+  renderOverlays: () => void;
+  update: (time: number, delta: number) => void;
   soundEngine: {
     playSpitterAcidSpit: () => void;
     playHeatHexBolt: () => void;
@@ -481,7 +537,19 @@ function attachSceneMocks(scene: AshtideScene, fastWebGL = true): SceneAccess {
     textBaseline: 'middle',
   };
 
+  const inputListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const keysByCode = new Map<
+    number,
+    {
+      isDown: boolean;
+      on: (ev: string, fn: (...args: unknown[]) => void) => void;
+      off: (ev: string, fn: (...args: unknown[]) => void) => void;
+      emit: (ev: string, ...args: unknown[]) => void;
+    }
+  >();
+
   Object.assign(scene as unknown as Record<string, unknown>, {
+    keysByCode,
     add: {
       graphics: () => new AuditMockGraphics(fastWebGL),
       text: (x: number, y: number, text: string) => new AuditMockText(x, y, text),
@@ -532,10 +600,43 @@ function attachSceneMocks(scene: AshtideScene, fastWebGL = true): SceneAccess {
     input: {
       activePointer: { x: 270, y: 360 },
       mouse: { disableContextMenu() {} },
-      on() {},
-      off() {},
+      on(ev: string, fn: (...args: unknown[]) => void) {
+        let set = inputListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          inputListeners.set(ev, set);
+        }
+        set.add(fn);
+      },
+      off(ev: string, fn: (...args: unknown[]) => void) {
+        inputListeners.get(ev)?.delete(fn);
+      },
+      emit(ev: string, ...args: unknown[]) {
+        inputListeners.get(ev)?.forEach((fn) => fn(...args));
+      },
       keyboard: {
-        addKey: () => ({ isDown: false, on() {}, off() {} }),
+        addKey: (code: number) => {
+          const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+          const keyObj = {
+            isDown: false,
+            on(ev: string, fn: (...args: unknown[]) => void) {
+              let set = listeners.get(ev);
+              if (!set) {
+                set = new Set();
+                listeners.set(ev, set);
+              }
+              set.add(fn);
+            },
+            off(ev: string, fn: (...args: unknown[]) => void) {
+              listeners.get(ev)?.delete(fn);
+            },
+            emit(ev: string, ...args: unknown[]) {
+              listeners.get(ev)?.forEach((fn) => fn(...args));
+            },
+          };
+          keysByCode.set(code, keyObj);
+          return keyObj;
+        },
         on() {},
         off() {},
         resetKeys() {},
@@ -653,6 +754,35 @@ function makeBreachfangAsher(overrides: Partial<Asher> = {}): Asher {
     chargeInterruptThresholdRatio: 0.06,
     chargeInterruptStaggerTicks: 0,
     chargeInterruptPushbackPx: 95,
+    ...overrides,
+  };
+}
+
+function makeAshencrownAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 2001,
+    kind: 'tidebringer-ashencrown',
+    name: '终烬执潮者',
+    archetype: 'warden',
+    x: 270,
+    y: 260,
+    vx: 0,
+    vy: 38,
+    speed: 38,
+    radius: 51,
+    hp: 672,
+    maxHp: 672,
+    shield: 34,
+    maxShield: 34,
+    armor: 0,
+    hardness: 0.65,
+    contactDamage: 24,
+    reward: 220,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 1,
+    hitFlashMs: 0,
+    tidebringerId: 'tidebringer-ashencrown',
     ...overrides,
   };
 }
@@ -3656,35 +3786,6 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
   describe('8. Commit #16: Ashencrown #4 Visuals, Live Law Badge, Climax 6-Stage Death & 145ms Hitstop', () => {
     const BG_1B_HEX = 0x1b1f27;
 
-    function makeAshencrownAsher(overrides: Partial<Asher> = {}): Asher {
-      return {
-        id: 2001,
-        kind: 'tidebringer-ashencrown',
-        name: '终烬执潮者',
-        archetype: 'warden',
-        x: 270,
-        y: 260,
-        vx: 0,
-        vy: 38,
-        speed: 38,
-        radius: 51,
-        hp: 672,
-        maxHp: 672,
-        shield: 34,
-        maxShield: 34,
-        armor: 0,
-        hardness: 0.65,
-        contactDamage: 24,
-        reward: 220,
-        isBoss: true,
-        entranceComplete: true,
-        formIndex: 1,
-        hitFlashMs: 0,
-        tidebringerId: 'tidebringer-ashencrown',
-        ...overrides,
-      };
-    }
-
     it('1. returns dedicated frozen ASHENCROWN_BUNDLE (preserving TIER4_BUNDLE for omitted ID), WCAG >= 3.0:1 & monotonic across forms/warning/death, and BossPresentation parity', () => {
       // Locked contract: omitted tidebringerId on Tide 20 still returns TIER4_BUNDLE (tidebringer-sovereign)
       const tier4 = getTidebringerVisualBundle(20);
@@ -4106,6 +4207,585 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS)).toBe(false);
       hs.setConfig({ enabled: false, scale: 1 });
       expect(hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS)).toBe(false);
+    });
+  });
+
+  describe('9. R5 Grand Climax Victory Outro & Render/HUD Audit Fixes', () => {
+    it('1. executes full 3-act Tide 20 Grand Climax Victory Outro (zero save loss, preserved 145ms hitstop & collapse shake, banished phantoms, Act 2 banner, Act 3 crest/subtitle, ?tide=20 parity, skip & [R] reset)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.tide = 20;
+
+      // Seed living Ashencrown + 4 non-boss ashers pre-step so banished phantoms are captured cleanly
+      const ashen = makeAshencrownAsher({ id: 2001, formIndex: 3, x: 270, y: 340 });
+      const escort1: Asher = {
+        ...makeIronspineAsher({ id: 2101, isBoss: false, kind: 'cinder-dart', name: '炭镖', x: 180, y: 380, radius: 14 }),
+        tidebringerId: undefined,
+      };
+      const escort2: Asher = {
+        ...makeIronspineAsher({ id: 2102, isBoss: false, kind: 'ember-spitter', name: '烬吐者', x: 360, y: 420, radius: 16 }),
+        tidebringerId: undefined,
+      };
+      s.sim.ashers = [ashen, escort1, escort2];
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 900, pendingSpawns: [], activeBoss: ashen },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.capturePreStepAsherSnapshots();
+
+      const ashBefore = s.getMetaStore().getState().ash;
+      const runsBefore = s.getMetaStore().getState().stats.runsCompleted;
+      const victoriesBefore = s.getMetaStore().getState().stats.victories;
+      const shakeSpy = vi.spyOn(s.cameraShake, 'addImpulse');
+
+      // Climax kill + victory run_end arrive on the same tick
+      s.sim.ashers = [];
+      s.sim.phase = 'victory';
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 901,
+          targetId: 2001,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 40,
+          isCrit: true,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        {
+          type: 'run_end',
+          tick: 901,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 240,
+          score: 7200,
+        },
+      ]);
+      s.freezeEndPhaseVisuals('victory');
+
+      // ZERO SAVE LOSS: meta store settled IMMEDIATELY on run_end before Act 3 opens
+      expect(s.getMetaStore().getState().stats.runsCompleted).toBe(runsBefore + 1);
+      expect(s.getMetaStore().getState().stats.victories).toBe(victoriesBefore + 1);
+      expect(s.getMetaStore().getState().ash).toBeGreaterThan(ashBefore);
+
+      // Act 1 (detonation): 145ms hitstop, BossDeathFx, BossPresentation drain & banished phantoms all preserved!
+      expect(s.climaxVictoryTriggeredThisRun).toBe(true);
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+      expect(s.hitstopController.remainingMs).toBeCloseTo(BOSS_CLIMAX_KILL_HITSTOP_MS, 4);
+      expect(s.bossDeathFx.isActive()).toBe(true);
+      expect(s.bossPresentation.getState().bar.visible).toBe(true);
+      expect(s.activeBanishedPhantomCount).toBe(2);
+      expect(s.settlementRollMs).toBe(0);
+
+      // Telemetry exposes climaxOutroAct & climaxOutroHoldingSettlement
+      const telemAct1 = (window as unknown as { __ashtideTelemetry?: () => Record<string, unknown> }).__ashtideTelemetry?.();
+      expect(telemAct1?.climaxOutroAct).toBe('detonation');
+      expect(telemAct1?.climaxOutroHoldingSettlement).toBe(true);
+      expect((telemAct1?.meta as { settlementOpen: boolean }).settlementOpen).toBe(false);
+
+      // Act 1 overlay stays 100% unobstructed; banished phantoms render on fxGfx with 0 strokePath
+      s.overlayGfx.clear();
+      s.renderOverlays();
+      expect(s.overlayGfx.ops.length).toBe(0);
+      expect(s.overlayTitle.visible).toBe(false);
+      expect(s.climaxBannerTitleLabel.visible).toBe(false);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      expect(s.fxGfx.strokeRectCount).toBe(0);
+
+      // Advance past 145ms climax hitstop through Act 1 collapse stages -> camera shake fires cleanly!
+      for (let step = 0; step < 25; step += 1) {
+        s.update(1000 + step * 30, 30);
+      }
+      expect(s.hitstopController.remainingMs).toBe(0);
+      expect(shakeSpy).toHaveBeenCalled();
+      expect(s.settlementRollMs).toBe(0);
+
+      // Advance into Act 2 (tide_recede: 1500..3500ms)
+      let tMs = 1750;
+      while (s.climaxVictoryOutro.getSnapshot().elapsedMs < CLIMAX_OUTRO_DETONATION_END_MS + 500) {
+        s.update(tMs, 50);
+        tMs += 50;
+      }
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('tide_recede');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      expect(s.settlementRollMs).toBe(0);
+      expect(s.overlayTitle.visible).toBe(false);
+      expect(s.climaxBannerTitleLabel.visible).toBe(true);
+      expect(s.climaxBannerTitleLabel.text).toBe(CLIMAX_OUTRO_BANNER_TITLE);
+      expect(s.climaxBannerSubLabel.visible).toBe(true);
+      expect(s.climaxBannerSubLabel.text).toBe(CLIMAX_OUTRO_BANNER_SUBTITLE);
+      expect(s.overlayGfx.strokePathCount).toBe(0);
+      expect(s.overlayGfx.strokeRectCount).toBe(0);
+
+      // Step cleanly onto the exact natural Act 2 -> Act 3 boundary (elapsedMs = 3500ms, fadeAlpha = 0):
+      // (a) natural transition MUST arm a >= 150ms input cooldown to prevent late skip-click click-through;
+      // (b) milestone extras (green bar / new-best badge) MUST NOT float naked while card fadeAlpha < 0.35!
+      while (s.climaxVictoryOutro.getSnapshot().elapsedMs < CLIMAX_OUTRO_TOTAL_MS) {
+        const rem = CLIMAX_OUTRO_TOTAL_MS - s.climaxVictoryOutro.getSnapshot().elapsedMs;
+        const stepDt = Math.min(50, rem);
+        s.update(tMs, stepDt);
+        tMs += stepDt;
+      }
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha).toBeCloseTo(0, 6);
+      expect((s as unknown as { endCooldownMs: number }).endCooldownMs).toBeGreaterThanOrEqual(150);
+      const orphanMilestoneOps = s.overlayGfx.ops.filter(
+        (o) => o.op === 'rect' && o.y !== undefined && o.y >= 525 && o.y <= 555,
+      );
+      expect(orphanMilestoneOps.length).toBe(0);
+
+      // Advance past 3500ms -> Act 3 (settlement) unlocks with crest, molten-gold double border, title & subtitle
+      while (s.climaxVictoryOutro.getSnapshot().elapsedMs < CLIMAX_OUTRO_TOTAL_MS + 300) {
+        s.update(tMs, 50);
+        tMs += 50;
+      }
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(s.bossPresentation.getState().bar.visible).toBe(false);
+      expect(s.climaxBannerTitleLabel.visible).toBe(false);
+      expect(s.settlementRollMs).toBeGreaterThan(0);
+      expect(s.overlayTitle.visible).toBe(true);
+      expect(s.overlayTitle.text).toBe(CLIMAX_VICTORY_TITLE_TEXT);
+      expect(s.overlayTitle.y).toBe(322);
+      expect(s.settlementClimaxSubtitleLabel.visible).toBe(true);
+      expect(s.settlementClimaxSubtitleLabel.text).toBe(CLIMAX_VICTORY_SUBTITLE_TEXT);
+      expect(s.settlementClimaxSubtitleLabel.y).toBe(355);
+      // Crest rendered cleanly in y=156..204 above the settlement card with zero strokePath/strokeRect
+      const crestOps = s.overlayGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.y !== undefined &&
+          o.y >= CLIMAX_OUTRO_CREST_BOUNDS.y - 1 &&
+          o.y <= CLIMAX_OUTRO_CREST_BOUNDS.y + CLIMAX_OUTRO_CREST_BOUNDS.h + 1,
+      );
+      expect(crestOps.length).toBeGreaterThan(10);
+      expect(s.overlayGfx.strokePathCount).toBe(0);
+      expect(s.overlayGfx.strokeRectCount).toBe(0);
+
+      // [R] resets outro, phantom pool, and ceremonial labels immediately
+      s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(s.climaxVictoryTriggeredThisRun).toBe(false);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('idle');
+      expect(s.activeBanishedPhantomCount).toBe(0);
+      expect(s.climaxBannerTitleLabel.visible).toBe(false);
+      expect(s.settlementClimaxSubtitleLabel.visible).toBe(false);
+
+      // Instant skip via [Space] & ?tide=20 dev-jump parity (lastRunSettlement === null still shows Grand Victory visuals!)
+      const sJump = attachSceneMocks(new AshtideScene(), true);
+      sJump.devStartTide = 20;
+      sJump.sim.tide = 20;
+      sJump.sim.phase = 'victory';
+      sJump.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 910,
+          targetId: 2002,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 20,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        {
+          type: 'run_end',
+          tick: 910,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 30,
+          score: 1800,
+        },
+      ]);
+      expect(sJump.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      sJump.endCooldownMs = 0;
+      sJump.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(sJump.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(sJump.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      sJump.overlayGfx.clear();
+      sJump.renderOverlays();
+      expect(sJump.overlayTitle.visible).toBe(true);
+      expect(sJump.overlayTitle.text).toBe(CLIMAX_VICTORY_TITLE_TEXT);
+      expect(sJump.settlementClimaxSubtitleLabel.visible).toBe(true);
+      expect(sJump.settlementClimaxSubtitleLabel.text).toBe(CLIMAX_VICTORY_SUBTITLE_TEXT);
+      sJump.cleanupSceneLifecycle?.();
+      expect(sJump.climaxVictoryOutro.getSnapshot().act).toBe('idle');
+    });
+
+    it('2. [Audit #4] dynamically distributes ranged_barrage sightlines, muzzle sparks & defense-line impact rings for count=3 and count=5, and aligns Breachfang F3 interrupt fallback to 0.07', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const defY = s.sim.world.defenseLineY;
+
+      // Helper: count distinct lock-on crossbar centers at defenseLineY (each beam has vertical crossbar from defY-6..defY+6)
+      const collectCrossbarXs = (ops: DrawRecord[]): number[] => {
+        const xs = new Set<number>();
+        for (const op of ops) {
+          if (
+            op.op === 'tri' &&
+            op.color !== 0x0b0e14 &&
+            op.x !== undefined &&
+            op.x1 !== undefined &&
+            op.x2 !== undefined &&
+            op.y !== undefined &&
+            op.y1 !== undefined &&
+            op.y2 !== undefined
+          ) {
+            const minY = Math.min(op.y, op.y1, op.y2);
+            const maxY = Math.max(op.y, op.y1, op.y2);
+            if (Math.abs(minY - (defY - 6)) <= 1.5 && Math.abs(maxY - (defY + 6)) <= 1.5) {
+              const minX = Math.min(op.x, op.x1, op.x2);
+              const maxX = Math.max(op.x, op.x1, op.x2);
+              xs.add(Math.round((minX + maxX) * 0.5));
+            }
+          }
+        }
+        return Array.from(xs).sort((a, b) => a - b);
+      };
+
+      // A. Veilcaster 3-bolt sightlines -> exact 3 evenly spaced crossbars [-36, 0, +36] around stride-shifted cx
+      const veil = makeVeilcasterAsher({
+        formIndex: 2,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veil, 270, 260, 1, 'elite');
+      const veilXs = collectCrossbarXs(s.worldGfx.ops);
+      expect(veilXs.length).toBe(3);
+      expect(Math.abs(veilXs[1]! - 270)).toBeLessThanOrEqual(2);
+      expect(veilXs[1]! - veilXs[0]!).toBe(36);
+      expect(veilXs[2]! - veilXs[1]!).toBe(36);
+      expect(s.worldGfx.strokePathCount).toBe(0);
+
+      // B. Ashencrown dynamic 5-bolt sightlines (driven by bossDef phase pressure.projectileCount -> [-52, -26, 0, +26, +52])
+      const ashenPhase2Pressure = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1].pressure as {
+        projectileCount: number;
+      };
+      const origCount = ashenPhase2Pressure.projectileCount;
+      try {
+        ashenPhase2Pressure.projectileCount = 5;
+        const ashen = makeAshencrownAsher({
+          formIndex: 2,
+          telegraphKind: 'ranged_barrage',
+          telegraphTicksLeft: 25,
+          telegraphTotalTicks: 50,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, ashen, 270, 260, 1, 'elite');
+        const ashenXs = collectCrossbarXs(s.worldGfx.ops);
+        expect(ashenXs.length).toBe(5);
+        expect(Math.abs(ashenXs[2]! - 270)).toBeLessThanOrEqual(2);
+        for (let k = 1; k < ashenXs.length; k += 1) {
+          expect(ashenXs[k]! - ashenXs[k - 1]!).toBe(26);
+        }
+        expect(s.worldGfx.strokePathCount).toBe(0);
+      } finally {
+        ashenPhase2Pressure.projectileCount = origCount;
+      }
+
+      // C. Trigger muzzle sparks (ev.value=3 vs ev.value=5) & defense-line impact rings (count=3 vs count=5)
+      for (const p of s.particles) p.active = false;
+      for (const r of s.impactRings) r.active = false;
+      const bossAshen = makeAshencrownAsher({ id: 2201, formIndex: 2, x: 270, y: 340 });
+      s.sim.ashers = [bossAshen];
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 700,
+          targetId: 2201,
+          kind: 'tidebringer-ashencrown',
+          abilityKind: 'ranged_barrage',
+          phase: 'trigger',
+          x: 270,
+          y: 340,
+          value: 5,
+        },
+        {
+          type: 'turret_hit',
+          tick: 700,
+          targetId: 2201,
+          damage: 10,
+          remainingHp: 90,
+          sourceX: 270,
+          sourceY: 340,
+          attackKind: 'barrage',
+        },
+      ]);
+      const muzzleXs = Array.from(
+        new Set(
+          s.particles
+            .filter((p) => p.active && Math.abs(p.y - 365) < 12)
+            .map((p) => Math.round(p.x)),
+        ),
+      ).sort((a, b) => a - b);
+      expect(muzzleXs).toEqual([246, 258, 270, 282, 294]);
+      const wallRingXs = s.impactRings
+        .filter((r) => r.active && Math.abs(r.y - defY) <= 1)
+        .map((r) => Math.round(r.x))
+        .sort((a, b) => a - b);
+      expect(wallRingXs).toEqual([218, 244, 270, 296, 322]);
+
+      // D. Breachfang Form 3 interrupt threshold fallback: 0.07 (not 0.08) reaches 100% fill at 7% maxHp damage
+      const bf7 = makeBreachfangAsher({
+        formIndex: 3,
+        maxHp: 1000,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 54,
+        chargeInterruptThresholdRatio: undefined,
+        telegraphDamageTaken: 70, // exact 0.07 * 1000
+      });
+      const bf8 = makeBreachfangAsher({
+        formIndex: 3,
+        maxHp: 1000,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 54,
+        chargeInterruptThresholdRatio: undefined,
+        telegraphDamageTaken: 80, // 0.08 * 1000 -> clamped to same 100% fill if threshold is 0.07
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bf7, 270, 320, 1, 'elite');
+      const ops7 = s.worldGfx.ops.length;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bf8, 270, 320, 1, 'elite');
+      const ops8 = s.worldGfx.ops.length;
+      expect(ops7).toBe(ops8);
+    });
+
+    it('3. [Audit #5] retains Boss formIndex & formLabel across kill-frame and 350ms drain in BossPresentationController and clears hordeSpecialFx/hitFlashController in freezeEndPhaseVisuals', () => {
+      // A. Veilcaster & Ashencrown Form 3 kill-frame + 350ms drain NEVER flash back to 'Ⅰ 铁脊坚壁'
+      for (const [id, name, expectedLabel] of [
+        ['tidebringer-veilcaster', '灰幕铸潮者', 'Ⅲ 孤幕崩压'],
+        ['tidebringer-ashencrown', '终烬执潮者', 'Ⅲ 三律·红线死斗'],
+      ] as const) {
+        const ctrl = new BossPresentationController();
+        const bossSnap: BossSnapshot = {
+          id: 500,
+          name,
+          x: 270,
+          y: 340,
+          radius: 44,
+          hp: 100,
+          maxHp: 1000,
+          shield: 0,
+          maxShield: 0,
+          formIndex: 3,
+          tidebringerId: id,
+        };
+        const alive = ctrl.update(
+          { tide: 20, tideTick: 300, pendingSpawns: [], activeBoss: bossSnap },
+          16,
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(alive.bar.formIndex).toBe(3);
+        expect(alive.bar.formLabel).toBe(expectedLabel);
+
+        // Kill tick (activeBoss = null)
+        const killTick = ctrl.update(
+          { tide: 20, tideTick: 301, pendingSpawns: [], activeBoss: null },
+          16,
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(killTick.bar.visible).toBe(true);
+        expect(killTick.bar.formIndex).toBe(3);
+        expect(killTick.bar.formLabel).toBe(expectedLabel);
+
+        // Mid 350ms drain
+        const midDrain = ctrl.update(
+          { tide: 20, tideTick: 310, pendingSpawns: [], activeBoss: null },
+          150,
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(midDrain.bar.visible).toBe(true);
+        expect(midDrain.bar.formIndex).toBe(3);
+        expect(midDrain.bar.formLabel).toBe(expectedLabel);
+        expect(midDrain.bar.formLabel).not.toBe('Ⅰ 铁脊坚壁');
+      }
+
+      // B. freezeEndPhaseVisuals resets active hordeSpecialFx & hitFlashController so spits/flashes never linger over victory
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.hordeSpecialFx.triggerSpitterAttack(270, 300, 270, DEFENSE_LINE_Y, DEFAULT_ACCESSIBILITY, 'acid');
+      s.hitFlashController.trigger('9001', 'crit');
+      expect(s.hordeSpecialFx.isActive()).toBe(true);
+      expect(s.hitFlashController.getFlashState('9001', DEFAULT_ACCESSIBILITY).active).toBe(true);
+      s.sim.phase = 'victory';
+      s.freezeEndPhaseVisuals('victory');
+      expect(s.hordeSpecialFx.isActive()).toBe(false);
+      expect(s.hitFlashController.getFlashState('9001', DEFAULT_ACCESSIBILITY).active).toBe(false);
+    });
+
+    it('4. [R29-D5, R4-B P1-2/P1-3, @tide-juice 06:04] enforces Law 3 Flash-OFF WCAG >= 3.2:1, immediate cycleFlashAccessibility sync, touch aim tether Boss clamp, and highway clipping on aura/lunge/death FX', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+
+      // A. [R29-D5] Ashencrown Law 3 non-hot Flash-OFF border (0xe8677a @ 0.88): WCAG >= 3.2:1 vs BOTH trough & asphalt + 6-level monotonicity
+      s.sim.tide = 20;
+      const ashenL3 = makeAshencrownAsher({ id: 2301, formIndex: 3, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashenL3];
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = 0; // non-hot Law 3 state
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 500, pendingSpawns: [], activeBoss: ashenL3 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      let prevLum = -1;
+      for (const fi of [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const capOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 52 && o.y === 109 && o.color !== 0x0b0e14,
+        );
+        expect(capOp).toBeDefined();
+        if (fi === 0) {
+          expect(capOp!.color).toBe(0xe8677a);
+          expect(capOp!.alpha).toBeCloseTo(0.88, 3);
+        }
+        expect(blendedContrastRatio(capOp!.color, capOp!.alpha, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.2);
+        expect(blendedContrastRatio(capOp!.color, capOp!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.2);
+        const lum = relativeLuminance(blendOverBg(capOp!.color, capOp!.alpha, BOSS_BAR_TROUGH_HEX));
+        expect(lum).toBeGreaterThanOrEqual(prevLum - 1e-6);
+        prevLum = lum;
+      }
+
+      // B. [R4-B P1-2] cycleFlashAccessibility immediately syncs active bossDeathFx & bossPresentation
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.bossDeathFx.triggerBossDeath(270, 340, 44, ROAD_BOUNDS, 77, s.accessibility);
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 501, pendingSpawns: [], activeBoss: ashenL3 },
+        16,
+        s.accessibility,
+      );
+      const flashTrim = s.bossPresentation.getState().bar.profile.barTrim;
+      s.cycleFlashAccessibility(); // 100% -> 50%
+      s.cycleFlashAccessibility(); // 50% -> OFF
+      expect(s.accessibility.flashEnabled).toBe(false);
+      expect(s.bossPresentation.getState().bar.profile.barTrim).not.toBe(flashTrim);
+      expect(s.bossDeathFx.getActiveRingsView().every((r) => r.isNonFlashSilhouette)).toBe(true);
+      s.bossDeathFx.reset();
+
+      // C. [R4-B P1-3] Touch aim tether Y clamped to bossBarMinReticleY (never pierces Boss HP bar / Law Badge)
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY };
+      s.bossLawBadgeVisible = true;
+      s.sim.turret.overheated = false;
+      s.touchTracker.onPointerDown({
+        pointerId: 7,
+        x: 270,
+        y: 120,
+        wasTouch: true,
+        role: 'aim',
+        nowMs: 100,
+      });
+      s.hudGfx.clear();
+      s.renderHud();
+      const tetherTris = s.hudGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xbae6fd);
+      expect(tetherTris.length).toBeGreaterThanOrEqual(2);
+      for (const op of tetherTris) {
+        const minY = Math.min(op.y ?? 999, op.y1 ?? 999, op.y2 ?? 999);
+        expect(minY).toBeGreaterThanOrEqual(146 - 5 - 1e-3);
+      }
+
+      // D. [@tide-juice 06:04] 3 Boss Boundary Clips strictly inside WORLD_HIGHWAY_CLIP_BOUNDS ([50, 490] x [74, 820])
+      const assertAllOpsInsideHighway = (ops: DrawRecord[], label: string): void => {
+        for (const op of ops) {
+          if (op.op === 'tri') {
+            for (const x of [op.x, op.x1, op.x2]) {
+              expect(x, `${label} tri x`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+              expect(x, `${label} tri x`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+            }
+            for (const y of [op.y, op.y1, op.y2]) {
+              expect(y, `${label} tri y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+              expect(y, `${label} tri y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+            }
+          } else if (op.op === 'rect') {
+            expect(op.x, `${label} rect x`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+            expect((op.x ?? 0) + (op.w ?? 0), `${label} rect right`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+            expect(op.y, `${label} rect y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+            expect((op.y ?? 0) + (op.h ?? 0), `${label} rect bottom`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+          }
+        }
+      };
+
+      // D1: Escort bulwark ground aura clipped near left wall & top engage boundary
+      const wallVeil = makeVeilcasterAsher({
+        id: 2401,
+        x: 90,
+        y: 120,
+        escortAuraRadius: 170,
+        entranceComplete: true,
+      });
+      s.sim.ashers = [wallVeil];
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, wallVeil, 90, 120, true);
+      expect(s.worldGfx.ops.length).toBeGreaterThan(20);
+      assertAllOpsInsideHighway(s.worldGfx.ops, 'drawBossGroundLayer aura');
+
+      // D2: Boss lunge_surge chevrons clipped/skipped cleanly past DEFENSE_LINE_Y=820
+      // At y=710 (r=44, interruptArcR=58), Boss hull/arcs end <= 774 while Chevron 2 straddles y=814..826 -> clipped <= 820!
+      const wallBreach = makeBreachfangAsher({
+        id: 2402,
+        formIndex: 3,
+        x: 270,
+        y: 710,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 54,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, wallBreach, 270, 710, 1, 'elite');
+      const breachChevTris = s.worldGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          Math.max(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0) >= 780,
+      );
+      expect(breachChevTris.length).toBeGreaterThan(0);
+      for (const op of breachChevTris) {
+        const maxY = Math.max(op.y ?? 0, op.y1 ?? 0, op.y2 ?? 0);
+        expect(maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+
+      // Also verify Ironspine strokePath chevrons skip any chevron extending past DEFENSE_LINE_Y=820
+      const wallIron = makeIronspineAsher({
+        id: 2403,
+        formIndex: 3,
+        x: 270,
+        y: 745,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 45,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, wallIron, 270, 745, 1, 'elite');
+      for (const py of s.worldGfx.pathYs) {
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+
+      // D3: Boss death explosions / shockwave rings / spark rays clipped to WORLD_HIGHWAY_CLIP_BOUNDS
+      s.bossDeathFx.triggerBossDeath(95, 130, 44, ROAD_BOUNDS, 123, DEFAULT_ACCESSIBILITY);
+      s.bossDeathFx.update(180, DEFAULT_ACCESSIBILITY);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      // Filter Boss death ops via dedicated call on fresh fxGfx
+      s.fxGfx.clear();
+      (s as unknown as { drawBossDeathExplosions: (g: AuditMockGraphics, fv: boolean) => void }).drawBossDeathExplosions(
+        s.fxGfx,
+        true,
+      );
+      expect(s.fxGfx.ops.length).toBeGreaterThan(30);
+      assertAllOpsInsideHighway(s.fxGfx.ops, 'drawBossDeathExplosions');
     });
   });
 });
