@@ -361,10 +361,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let combatWinCount = 0;
   let combatWinStart = new Float64Array(combatWinCap);
   let combatWinEnd = new Float64Array(combatWinCap);
+  let combatWinMinStart = new Float64Array(combatWinCap);
   let combatWinFrame = new Int32Array(combatWinCap);
   let combatWinTide = new Int32Array(combatWinCap);
   let combatWinContiguous = new Uint8Array(combatWinCap);
   let lastWindowWasCombat = false;
+  let lastNonCombatEndWallMs = 0;
+  let lastClosedPauseEndWallMs = 0;
   let warmupResumeWallMs = null;
   let longTaskObserver = null;
   // [R33-4] Zero-GC growable Float64Array buffer for raw PerformanceObserver longtasks so classification
@@ -399,13 +402,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
-  function recordCombatWallFrame(startMs, endMs, frameNum, tideNum, contiguous) {
+  function recordCombatWallFrame(startMs, endMs, minEnclosingStartMs, frameNum, tideNum, contiguous) {
     if (combatWinCount >= combatWinCap) {
       const nextCap = combatWinCap * 2;
       const nextStart = new Float64Array(nextCap);
       nextStart.set(combatWinStart);
       const nextEnd = new Float64Array(nextCap);
       nextEnd.set(combatWinEnd);
+      const nextMinStart = new Float64Array(nextCap);
+      nextMinStart.set(combatWinMinStart);
       const nextFrame = new Int32Array(nextCap);
       nextFrame.set(combatWinFrame);
       const nextTide = new Int32Array(nextCap);
@@ -414,6 +419,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       nextContig.set(combatWinContiguous);
       combatWinStart = nextStart;
       combatWinEnd = nextEnd;
+      combatWinMinStart = nextMinStart;
       combatWinFrame = nextFrame;
       combatWinTide = nextTide;
       combatWinContiguous = nextContig;
@@ -422,6 +428,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const idx = combatWinCount;
     combatWinStart[idx] = startMs;
     combatWinEnd[idx] = endMs;
+    combatWinMinStart[idx] = minEnclosingStartMs;
     combatWinFrame[idx] = frameNum;
     combatWinTide[idx] = tideNum;
     combatWinContiguous[idx] = contiguous ? 1 : 0;
@@ -494,19 +501,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         break;
       }
       const overlap = Math.max(0, Math.min(endTime, e) - Math.max(startTime, s));
-      // [R35-5B] Allow enclosing pre-rAF Blink LongTasks of arbitrary >16ms pre-rAF duration,
-      // clamped strictly at the latest non-combat boundary (warmup resume / prior screenshot pause / boot)
-      // so warmup or pause stalls can never bleed into combat attribution.
-      let minEnclosingStart = firstTelemetryWallMs !== null ? firstTelemetryWallMs : 0;
-      if (warmupResumeWallMs !== null && warmupResumeWallMs > minEnclosingStart) {
-        minEnclosingStart = warmupResumeWallMs;
-      }
-      for (let p = 0; p < screenshotPauseWindows.length; p += 1) {
-        const win = screenshotPauseWindows[p];
-        if (win.end !== null && win.end <= s && win.end > minEnclosingStart) {
-          minEnclosingStart = win.end;
-        }
-      }
+      // [R35-5B / R36-3] Allow enclosing pre-rAF Blink LongTasks of arbitrary >16ms pre-rAF duration,
+      // clamped strictly at combatWinMinStart[i] (latest boot / warmup resume / prior screenshot pause /
+      // prior non-combat upgrade-or-intermission end / upgrade->combat entry tBefore) in O(1) with 0 GC.
+      const minEnclosingStart = combatWinMinStart[i];
       if (
         overlap >= 10 ||
         (startTime >= minEnclosingStart && startTime <= s && endTime >= e && e > s) ||
@@ -1592,10 +1590,35 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (measuredStartWallMs === null) {
         measuredStartWallMs = tBefore;
       }
-      recordCombatWallFrame(tBefore, tAfter, renderedFrames, combatFrameTide, lastWindowWasCombat);
+      let minEnclosingStart = firstTelemetryWallMs !== null ? firstTelemetryWallMs : 0;
+      if (warmupResumeWallMs !== null && warmupResumeWallMs > minEnclosingStart) {
+        minEnclosingStart = warmupResumeWallMs;
+      }
+      if (lastClosedPauseEndWallMs > minEnclosingStart) {
+        minEnclosingStart = lastClosedPauseEndWallMs;
+      }
+      if (lastNonCombatEndWallMs > minEnclosingStart) {
+        minEnclosingStart = lastNonCombatEndWallMs;
+      }
+      // [R36-3] When transitioning from a non-combat phase (e.g. upgrade/intermission) into combat,
+      // wall-clock work before tBefore occurred in that non-combat phase and must not enclose this frame.
+      if (lastPhase !== 'combat' && tBefore > minEnclosingStart) {
+        minEnclosingStart = tBefore;
+      }
+      recordCombatWallFrame(
+        tBefore,
+        tAfter,
+        minEnclosingStart,
+        renderedFrames,
+        combatFrameTide,
+        lastWindowWasCombat,
+      );
       lastWindowWasCombat = true;
     } else {
       lastWindowWasCombat = false;
+      if (tAfter > lastNonCombatEndWallMs) {
+        lastNonCombatEndWallMs = tAfter;
+      }
     }
 
     // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
@@ -1709,6 +1732,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       const openWin = screenshotPauseWindows[screenshotPauseWindows.length - 1];
       if (openWin && openWin.end === null) {
         openWin.end = resumeNow;
+        if (resumeNow > lastClosedPauseEndWallMs) {
+          lastClosedPauseEndWallMs = resumeNow;
+        }
       }
     }
     if (!wasFinished && screenshotPauseStartMs !== null) {

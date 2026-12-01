@@ -781,7 +781,7 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(firstDetonatedTick).toBeGreaterThan(0);
 
     // Immediately fire Mortar #2 once cooldown completes (~10 ticks later, detonating ~40 ticks = 0.67s after #1)
-    // into a fresh 15-asher cluster: leaky-bucket refill limits refund to elapsedSec * 11, strictly below 11.
+    // into a fresh 15-asher cluster: leaky-bucket refill limits refund to elapsedSec * 10, strictly below 10.
     spawnCluster('burst_b');
     let secondShotFired = false;
     let secondDetonated = false;
