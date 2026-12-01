@@ -1,5 +1,6 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
+  EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
@@ -16,6 +17,7 @@ import type {
 } from '../data/types.ts';
 import {
   applyExpansionCardEffect,
+  getOrCreateExpansionMods,
   isImplementedExpansionEffect,
 } from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
@@ -383,6 +385,57 @@ export function countEligibleUpgrades(
   return count;
 }
 
+function isExpansionCardId(cardId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId);
+}
+
+function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
+  for (let i = 0; i < pool.length; i += 1) {
+    if (isExpansionCardId(pool[i]!.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shuffleDeterministic(state: SimState, items: AnyUpgradeCardDef[]): void {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextFloat(state) * (i + 1));
+    const tmp = items[i]!;
+    items[i] = items[j]!;
+    items[j] = tmp;
+  }
+}
+
+export function recordOfferedRuleCards(
+  state: SimState,
+  choices: readonly UpgradeChoiceView[],
+  cardPool?: readonly AnyUpgradeCardDef[],
+): void {
+  if (choices.length === 0) {
+    return;
+  }
+  const pool = resolveCardPool(state, cardPool);
+  if (!poolHasExpansionCards(pool)) {
+    return;
+  }
+  const em = getOrCreateExpansionMods(state);
+  const offeredIds: string[] = [];
+  let offeredExpansion = false;
+  for (let i = 0; i < choices.length; i += 1) {
+    const id = choices[i]!.id;
+    offeredIds.push(id);
+    if (isExpansionCardId(id)) {
+      offeredExpansion = true;
+    }
+  }
+  em.lastOfferedRuleCardIds = offeredIds;
+  const prevDry = Number.isFinite(em.consecutiveNoExpansionDrafts)
+    ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+    : 0;
+  em.consecutiveNoExpansionDrafts = offeredExpansion ? 0 : Math.min(1_000, prevDry + 1);
+}
+
 export function rollUpgradeChoices(
   state: SimState,
   count = 3,
@@ -406,17 +459,60 @@ export function rollUpgradeChoices(
     return [];
   }
 
-  for (let i = eligible.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(nextFloat(state) * (i + 1));
-    const tmp = eligible[i]!;
-    eligible[i] = eligible[j]!;
-    eligible[j] = tmp;
+  const take = Math.min(targetCount, eligible.length);
+  let ordered: AnyUpgradeCardDef[];
+
+  if (take < eligible.length && poolHasExpansionCards(pool)) {
+    const em = state.expansionMods;
+    const recentIds =
+      em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
+        ? em.lastOfferedRuleCardIds
+        : [];
+    const fresh: AnyUpgradeCardDef[] = [];
+    const recent: AnyUpgradeCardDef[] = [];
+    for (let i = 0; i < eligible.length; i += 1) {
+      const card = eligible[i]!;
+      if (recentIds.includes(card.id)) {
+        recent.push(card);
+      } else {
+        fresh.push(card);
+      }
+    }
+    shuffleDeterministic(state, fresh);
+    shuffleDeterministic(state, recent);
+    ordered = fresh.concat(recent);
+
+    const dryStreak =
+      em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
+        ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+        : 0;
+    if (dryStreak >= 1) {
+      let hasExpInTake = false;
+      for (let i = 0; i < take; i += 1) {
+        if (isExpansionCardId(ordered[i]!.id)) {
+          hasExpInTake = true;
+          break;
+        }
+      }
+      if (!hasExpInTake) {
+        for (let k = take; k < ordered.length; k += 1) {
+          if (isExpansionCardId(ordered[k]!.id)) {
+            const tmp = ordered[take - 1]!;
+            ordered[take - 1] = ordered[k]!;
+            ordered[k] = tmp;
+            break;
+          }
+        }
+      }
+    }
+  } else {
+    shuffleDeterministic(state, eligible);
+    ordered = eligible;
   }
 
-  const take = Math.min(targetCount, eligible.length);
   const choices: UpgradeChoiceView[] = [];
   for (let i = 0; i < take; i += 1) {
-    const card = eligible[i]!;
+    const card = ordered[i]!;
     const visualMeta = getCardVisualMeta(card.id);
     choices.push({
       id: card.id,

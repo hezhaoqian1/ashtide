@@ -198,6 +198,8 @@ export class CdpClient {
         }
       }, timeoutMs);
 
+      let opened = false;
+
       const handleOpen = (): void => {
         if (settled) {
           return;
@@ -207,6 +209,7 @@ export class CdpClient {
           return;
         }
         settled = true;
+        opened = true;
         cleanupHandshake();
         this.ws = ws;
         resolve();
@@ -242,7 +245,7 @@ export class CdpClient {
               : 'CDP WebSocket closed unexpectedly',
           );
           this.rejectAllPending(closeErr);
-          if (!wasIntentional) {
+          if (!wasIntentional && opened) {
             this.notifyCloseListeners(closeErr);
           }
         }

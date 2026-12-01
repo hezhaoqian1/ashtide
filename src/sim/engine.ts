@@ -75,6 +75,7 @@ import {
   computeHardness,
   computeHitFlashMs,
   fastForwardSimToTide,
+  getBossEngageY,
   getDefaultTideConfig,
   getTideHpScale,
   isBossCorridorActive,
@@ -110,6 +111,7 @@ import {
   applyUpgradeCard,
   createDefaultCardModifiers,
   normalizeHp,
+  recordOfferedRuleCards,
   registerFieldTunings,
   registerUpgradeCards,
 } from './upgrades.ts';
@@ -1475,6 +1477,36 @@ const DEFAULT_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
   applyImmediateKnockback: applyImmediateExpansionKnockback,
 };
 
+let projExpStateScratch: SimState | null = null;
+let projExpEventsScratch: SimEvent[] | null = null;
+let projExpAnyAsherKilled = false;
+let projExpPendingCandidateRevalidate = false;
+
+const PROJ_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
+  applyDamage(state, asher, params, events): void {
+    applyDamageToAsher(state, asher, params, events);
+  },
+  queueKnockback(asher, rawKnockbackPx): void {
+    const state = projExpStateScratch;
+    if (state !== null) {
+      queueProjectileKnockback(asher, rawKnockbackPx, state.tick);
+    }
+  },
+  applyImmediateKnockback: applyImmediateExpansionKnockback,
+  markAsherKilled(): void {
+    projExpAnyAsherKilled = true;
+  },
+  syncGridAdditions(): void {
+    const state = projExpStateScratch;
+    const events = projExpEventsScratch;
+    if (state !== null && events !== null) {
+      if (syncProjectileGridAdditions(state.ashers, events, state.tick)) {
+        projExpPendingCandidateRevalidate = true;
+      }
+    }
+  },
+};
+
 const auraEmittersScratch: Asher[] = [];
 const activeRuleBossesScratch: Asher[] = [];
 let auraEmittersPrepared = false;
@@ -1907,9 +1939,20 @@ function applyDamageToAsher(
         const dy = other.y - asher.y;
         const hitReach = pulseWorldR + otherRadius;
         if (dx * dx + dy * dy <= hitReach * hitReach) {
-          other.shield = Math.max(0, other.shield * (1 - stripRatio));
+          const prevOtherShield = other.shield;
+          other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
           if (other.tidebringerId === undefined) {
             other.hardness = computeEffectiveHardness(other);
+          }
+          if (other.isBoss && prevOtherShield > other.shield) {
+            maybeTriggerTidebringerChargeInterrupt(
+              state,
+              other,
+              prevOtherShield,
+              prevOtherShield - other.shield,
+              events,
+              resolveChargeInterruptPushbackClearance,
+            );
           }
         }
       }
@@ -1977,6 +2020,7 @@ function applyDamageToAsher(
       for (let m = 0; m < state.ashers.length; m += 1) {
         const other = state.ashers[m]!;
         if (other.id !== asher.id && !other.isBoss) {
+          releaseAsherEmberCharges(state, other);
           other.hp = 0;
           other.shield = 0;
           other.splitCount = 0;
@@ -3086,13 +3130,14 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
 
     ensureGridCapacity(asherLen);
     let maxSettledRadius = buildKnockbackSpatialGrid(chargeClearSettledScratch);
+    const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
 
     for (let i = 0; i < chargeClearOverlappedScratch.length; i += 1) {
       const other = chargeClearOverlappedScratch[i]!;
       const r = other.radius;
       const minX = roadLeft + r;
       const maxX = roadRight - r;
-      const minY = TOP_ENGAGE_Y + r;
+      const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + r + 2;
       const hasStopRange = (other.stopRange ?? 0) > 0;
       const isHeatRanged =
         hasStopRange &&
@@ -3343,6 +3388,8 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
       if (a.hp > 0) {
         ashers[aliveWrite] = a;
         aliveWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = aliveWrite;
@@ -4720,6 +4767,8 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       if (a.hp > 0) {
         ashers[asherWrite] = a;
         asherWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = asherWrite;
@@ -5182,10 +5231,24 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const ashers = state.ashers;
   const asherLen = ashers.length;
   const acquiredAuras = asherLen > 0 ? collectActiveAuraEmitters(state) : false;
+  const prevProjExpState = projExpStateScratch;
+  const prevProjExpEvents = projExpEventsScratch;
+  const prevProjExpAnyAsherKilled = projExpAnyAsherKilled;
+  const prevProjExpPendingCandidateRevalidate = projExpPendingCandidateRevalidate;
+  const prevActiveProjExpansionCallbacks = activeProjExpansionCallbacks;
+  projExpStateScratch = state;
+  projExpEventsScratch = events;
+  projExpAnyAsherKilled = false;
+  projExpPendingCandidateRevalidate = false;
+  activeProjExpansionCallbacks = PROJ_EXPANSION_CALLBACKS;
   try {
     return stepProjectilesAndDamageBody(state, events);
   } finally {
-    activeProjExpansionCallbacks = null;
+    projExpStateScratch = prevProjExpState;
+    projExpEventsScratch = prevProjExpEvents;
+    projExpAnyAsherKilled = prevProjExpAnyAsherKilled;
+    projExpPendingCandidateRevalidate = prevProjExpPendingCandidateRevalidate;
+    activeProjExpansionCallbacks = prevActiveProjExpansionCallbacks;
     ricochetVelScratch.target = null;
     for (let i = 0; i < pendingRicochetCount; i += 1) {
       pendingRicochetProjsScratch[i] = null as unknown as Projectile;
@@ -5251,30 +5314,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   spawnedRicochetCount = 0;
   pendingRicochetCount = 0;
   let survivingWrite = 0;
-  let anyAsherKilled = false;
-  let pendingCandidateRevalidate = false;
-  const projExpansionCallbacks: ExpansionDamageCallbacks = {
-    applyDamage(s, a, params, evs): void {
-      applyDamageToAsher(s, a, params, evs);
-    },
-    queueKnockback(a, rawKnockbackPx): void {
-      queueProjectileKnockback(a, rawKnockbackPx, state.tick);
-    },
-    applyImmediateKnockback: applyImmediateExpansionKnockback,
-    markAsherKilled(): void {
-      anyAsherKilled = true;
-    },
-    syncGridAdditions(): void {
-      if (syncProjectileGridAdditions(ashers, events, state.tick)) {
-        pendingCandidateRevalidate = true;
-      }
-    },
-  };
-  activeProjExpansionCallbacks = projExpansionCallbacks;
 
   for (let i = 0; i < projLen; i += 1) {
     const proj = projectiles[i]!;
-    pendingCandidateRevalidate = false;
+    projExpPendingCandidateRevalidate = false;
 
     // 1. Delayed mortar shell: flies over ashers without mid-flight collision, detonates on fuse expiry
     if (proj.delivery === 'delayed_mortar') {
@@ -5406,7 +5449,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           0,
           false,
           events,
-          projExpansionCallbacks,
+          PROJ_EXPANSION_CALLBACKS,
           emberChargesBeforeHit,
           proj.isAegisForgeShot === true,
           projHitOutcomeScratch.isCrit,
@@ -5415,13 +5458,13 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
         if (asher.hp <= 0) {
-          anyAsherKilled = true;
+          projExpAnyAsherKilled = true;
         } else if (detKnockback > 0) {
           const lateralScatter = dist > 1e-6 ? (dx / dist) * (detKnockback * 0.45) : 0;
           queueProjectileKnockback(asher, detKnockback, state.tick, lateralScatter);
         }
         syncProjectileGridAdditions(ashers, events, state.tick);
-        pendingCandidateRevalidate = false;
+        projExpPendingCandidateRevalidate = false;
       }
       blastTargetsScratch.length = 0;
 
@@ -5432,7 +5475,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         blastR,
         detDamage,
         events,
-        projExpansionCallbacks,
+        PROJ_EXPANSION_CALLBACKS,
         proj.isCrit,
       );
 
@@ -5583,15 +5626,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state,
                 proj,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 undefined,
                 candidate.tHit,
               );
               if (outboundPylonRes === 'consumed') {
                 break;
               }
-              if (pendingCandidateRevalidate) {
-                pendingCandidateRevalidate = false;
+              if (projExpPendingCandidateRevalidate) {
+                projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
                   break;
@@ -5634,21 +5677,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 true,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 emberChargesBeforeHit,
                 proj.isAegisForgeShot === true,
                 projHitOutcomeScratch.isCrit,
                 proj.isRicochetShot === true || proj.bouncedCount > 0,
               );
               if (asher.hp <= 0) {
-                anyAsherKilled = true;
+                projExpAnyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueProjectileKnockback(asher, proj.knockback, state.tick);
               }
               const displaced =
                 syncProjectileGridAdditions(ashers, events, state.tick) ||
-                pendingCandidateRevalidate;
-              pendingCandidateRevalidate = false;
+                projExpPendingCandidateRevalidate;
+              projExpPendingCandidateRevalidate = false;
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
@@ -5726,7 +5769,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
         }
 
-        checkProjectilePylonRelayExpansion(state, proj, events, projExpansionCallbacks);
+        checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (reachedApex) {
           proj.bladePhase = 'hover';
@@ -5832,7 +5875,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               piercedSoFar,
               true,
               events,
-              projExpansionCallbacks,
+              PROJ_EXPANSION_CALLBACKS,
               emberChargesBeforeHit,
               proj.isAegisForgeShot === true,
               projHitOutcomeScratch.isCrit,
@@ -5840,12 +5883,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
-              anyAsherKilled = true;
+              projExpAnyAsherKilled = true;
             } else if (proj.knockback !== undefined && proj.knockback > 0) {
               queueProjectileKnockback(asher, proj.knockback, state.tick);
             }
             syncProjectileGridAdditions(ashers, events, state.tick);
-            pendingCandidateRevalidate = false;
+            projExpPendingCandidateRevalidate = false;
             if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
               proj.pierceLeft = 0;
             }
@@ -5863,7 +5906,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           state,
           proj,
           events,
-          projExpansionCallbacks,
+          PROJ_EXPANSION_CALLBACKS,
           hoverRadius,
         );
 
@@ -5951,15 +5994,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state,
                 proj,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 undefined,
                 candidate.tHit,
               );
               if (outboundPylonRes === 'consumed') {
                 break;
               }
-              if (pendingCandidateRevalidate) {
-                pendingCandidateRevalidate = false;
+              if (projExpPendingCandidateRevalidate) {
+                projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
                   break;
@@ -6001,21 +6044,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 true,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 emberChargesBeforeHit,
                 proj.isAegisForgeShot === true,
                 projHitOutcomeScratch.isCrit,
                 proj.isRicochetShot === true || proj.bouncedCount > 0,
               );
               if (asher.hp <= 0) {
-                anyAsherKilled = true;
+                projExpAnyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueProjectileKnockback(asher, proj.knockback, state.tick);
               }
               const displaced =
                 syncProjectileGridAdditions(ashers, events, state.tick) ||
-                pendingCandidateRevalidate;
-              pendingCandidateRevalidate = false;
+                projExpPendingCandidateRevalidate;
+              projExpPendingCandidateRevalidate = false;
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
@@ -6086,7 +6129,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
         }
 
-        checkProjectilePylonRelayExpansion(state, proj, events, projExpansionCallbacks);
+        checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (nextProgress >= 1 - 1e-9) {
           consumed = true;
@@ -6190,7 +6233,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             state,
             proj,
             events,
-            projExpansionCallbacks,
+            PROJ_EXPANSION_CALLBACKS,
             undefined,
             candidate.tHit,
           );
@@ -6202,8 +6245,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           if (pylonRes === 'relayed') {
             pylonChecked = true;
           }
-          if (pendingCandidateRevalidate) {
-            pendingCandidateRevalidate = false;
+          if (projExpPendingCandidateRevalidate) {
+            projExpPendingCandidateRevalidate = false;
             candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
             if (k >= candCount) {
               break;
@@ -6284,7 +6327,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             piercedSoFar,
             true,
             events,
-            projExpansionCallbacks,
+            PROJ_EXPANSION_CALLBACKS,
             emberChargesBeforeHit,
             proj.isAegisForgeShot === true,
             projHitOutcomeScratch.isCrit,
@@ -6292,13 +6335,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
         }
         if (asher.hp <= 0) {
-          anyAsherKilled = true;
+          projExpAnyAsherKilled = true;
         } else if (proj.knockback !== undefined && proj.knockback > 0) {
           queueProjectileKnockback(asher, proj.knockback, state.tick);
         }
         const displaced =
-          syncProjectileGridAdditions(ashers, events, state.tick) || pendingCandidateRevalidate;
-        pendingCandidateRevalidate = false;
+          syncProjectileGridAdditions(ashers, events, state.tick) ||
+          projExpPendingCandidateRevalidate;
+        projExpPendingCandidateRevalidate = false;
         if (displaced) {
           candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
         }
@@ -6462,7 +6506,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         state,
         proj,
         events,
-        projExpansionCallbacks,
+        PROJ_EXPANSION_CALLBACKS,
       );
       if (postPylonRes === 'consumed') {
         consumed = true;
@@ -6509,13 +6553,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     }
   }
 
-  if (anyAsherKilled) {
+  if (projExpAnyAsherKilled) {
     let asherWrite = 0;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
       if (a.hp > 0) {
         ashers[asherWrite] = a;
         asherWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = asherWrite;
@@ -9404,6 +9450,7 @@ function stepAshersAndBreaches(
           asher.vx = 0;
           asher.vy = 0;
         } else if (isBossEntering(asher)) {
+          const bossEngageY = getBossEngageY(asher);
           const safeBossSpeed = sanitizeFinite(asher.speed, 0, 0, 5_000);
           const entranceVy =
             safeBossSpeed > 0 || asher.tidebringerId !== undefined
@@ -9420,12 +9467,12 @@ function stepAshersAndBreaches(
             );
             const nextCombatY = asher.y + combatStep;
             const nextEntranceY = asher.y + entranceStep;
-            if (nextCombatY >= BOSS_ENGAGE_Y) {
-              asher.y = BOSS_ENGAGE_Y;
+            if (nextCombatY >= bossEngageY) {
+              asher.y = bossEngageY;
               asher.entranceComplete = true;
               asher.vy = safeBossSpeed;
-            } else if (nextEntranceY >= BOSS_ENGAGE_Y) {
-              // Smooth deceleration into BOSS_ENGAGE_Y so the final arrival step never exceeds 1.0x combat speed
+            } else if (nextEntranceY >= bossEngageY) {
+              // Smooth deceleration into bossEngageY so the final arrival step never exceeds 1.0x combat speed
               asher.vy = entranceVy;
               asher.y = nextCombatY;
             } else {
@@ -9658,7 +9705,11 @@ function stepAshersAndBreaches(
           applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
           resetCounterSalvoKbScratch();
         }
-        if (pendingHeatOnHit > 0 && state.hp > 0) {
+        if (
+          pendingHeatOnHit > 0 &&
+          state.hp > 0 &&
+          (ashers.length > 0 || state.tideState.pendingSpawns.length > 0)
+        ) {
           applyTurretHeatFlare(state, pendingHeatOnHit, events);
           let aliveWrite = 0;
           for (let i = 0; i < ashers.length; i += 1) {
@@ -9666,6 +9717,8 @@ function stepAshersAndBreaches(
             if (a.hp > 0) {
               ashers[aliveWrite] = a;
               aliveWrite += 1;
+            } else {
+              releaseAsherEmberCharges(state, a);
             }
           }
           ashers.length = aliveWrite;
@@ -9936,6 +9989,16 @@ function advanceSimTickClock(state: SimState): void {
     : Math.round((nextTick * 1000) / TICK_RATE);
 }
 
+function isFinalTideClearedForVictory(state: SimState): boolean {
+  return (
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    state.tide >= state.totalTides &&
+    state.tideState.pendingSpawns.length === 0 &&
+    state.ashers.length === 0
+  );
+}
+
 export function stepSim(
   state: SimState,
   input: SimInput,
@@ -10062,7 +10125,7 @@ export function stepSim(
           Math.trunc(sanitizeFinite(asher.chargeInterruptStaggerTicks!, 0, 0, 1_000_000)) - 1,
         );
       }
-      if (asher.isBoss && asher.entranceComplete !== true && asher.y >= BOSS_ENGAGE_Y) {
+      if (asher.isBoss && asher.entranceComplete !== true && asher.y >= getBossEngageY(asher)) {
         asher.entranceComplete = true;
         if (
           (asher.phaseTransitionTicks ?? 0) <= 0 &&
@@ -10097,20 +10160,52 @@ export function stepSim(
     syncTidebringerPhase1Entrance(state, events, TIDEBRINGER_SUMMON_HELPERS);
 
     const prevTide = state.tide;
+    const hadEntitiesAtTickStart =
+      state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
+    const provider = resolveTideProvider(state, tideProviderOverride);
+    let finalizedEarlyVictory = false;
     stepBurnZones(state, events);
-    updateTurretAim(state, input);
-    stepTurret(state, input, events, cardPoolOverride);
-    stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
-    if (state.phase === 'combat' || state.phase === 'intermission') {
-      stepProjectilesAndDamage(state, events);
+    if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+      stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+      finalizedEarlyVictory = true;
     }
-    if (state.phase === 'combat') {
+    if (!finalizedEarlyVictory) {
+      updateTurretAim(state, input);
+      stepTurret(state, input, events, cardPoolOverride);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory) {
+      stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+      stepProjectilesAndDamage(state, events);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory && state.phase === 'combat') {
       stepAshersAndBreaches(state, events, cardPoolOverride);
     }
 
-    if (state.phase === 'combat' || state.phase === 'intermission') {
-      const provider = resolveTideProvider(state, tideProviderOverride);
+    let ranTideSpawnerFromLive = false;
+    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+      ranTideSpawnerFromLive = true;
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+    }
+    if (
+      ranTideSpawnerFromLive &&
+      (state.phase as SimState['phase']) === 'upgrade' &&
+      state.activeDraftKind === 'rule_card'
+    ) {
+      recordOfferedRuleCards(state, state.upgradeChoices, cardPoolOverride);
     }
 
     if (state.tide !== prevTide) {
