@@ -2500,6 +2500,8 @@ export class AshtideScene extends Phaser.Scene {
   private onboardingHintLabel!: Phaser.GameObjects.Text;
   private a11yToastLabel!: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
+  private bossPhaseSubLabel?: Phaser.GameObjects.Text;
+  private bannerSubtitleText = '';
   private sweepCalloutLabel!: Phaser.GameObjects.Text;
   private bossBarNameLabel!: Phaser.GameObjects.Text;
   private bossBarFormLabel!: Phaser.GameObjects.Text;
@@ -4236,7 +4238,9 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
     this.bannerTimerMs = 0;
+    this.bannerSubtitleText = '';
     this.bannerLabel.setVisible(false);
+    this.bossPhaseSubLabel?.setVisible(false);
     this.damageAggregator.clear();
     this.killClusterer.reset();
     this.bossPresentation.reset();
@@ -6761,6 +6765,8 @@ export class AshtideScene extends Phaser.Scene {
       this.barrageBoltPool.length = 0;
       this.barrageBoltCursor = 0;
       this.activeLaw2TempoSurge = false;
+      this.bannerSubtitleText = '';
+      this.bossPhaseSubLabel = undefined;
       this.arcChainBrightCooldownMs = 0;
       this.arcChainBrightBurstTick = -1;
       this.arcChainBrightBurstState = false;
@@ -9578,12 +9584,16 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'boss_phase_change': {
           const formCn = ev.toForm === 2 ? '二' : ev.toForm === 3 ? '三' : String(ev.toForm);
-          this.showBanner(`${ev.name} · 形态${formCn}：${ev.phaseName}`, 2200);
           this.bossPresentation.onPhaseChange(
             ev.fromForm,
             ev.toForm,
             this.accessibility,
             ev.kind,
+          );
+          this.showBanner(
+            `${ev.name} · 形态${formCn}：${ev.phaseName}`,
+            2200,
+            this.resolveBossPhaseBannerSubtitle(ev.kind, ev.toForm),
           );
           this.considerShake('boss_phase_change', Math.PI / 2);
           const boss = this.findAsherById(ev.targetId);
@@ -9914,7 +9924,9 @@ export class AshtideScene extends Phaser.Scene {
           this.sweepCalloutBossKind = null;
           this.sweepCalloutLabel.setVisible(false);
           this.bannerTimerMs = 0;
+          this.bannerSubtitleText = '';
           this.bannerLabel.setVisible(false);
+          this.bossPhaseSubLabel?.setVisible(false);
           break;
         }
         case 'arc_chain': {
@@ -10813,11 +10825,51 @@ export class AshtideScene extends Phaser.Scene {
     this.soundEngine.consumeSimEvents(filtered);
   }
 
-  private showBanner(message: string, durationMs: number): void {
+  private resolveBossPhaseBannerSubtitle(kind: string, toForm: number): string {
+    const def = Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, kind)
+      ? TIDEBRINGER_BY_ID[kind as TidebringerId]
+      : undefined;
+    const phaseDef = def?.phases[Math.max(0, Math.trunc(toForm) - 1)];
+    if (phaseDef?.ruleOverride !== undefined) {
+      return phaseDef.ruleOverride.summary;
+    }
+    if (phaseDef?.shieldTether !== undefined) {
+      return '护盾链结：优先清侧翼随从';
+    }
+    const pressureKind = phaseDef?.pressure?.kind;
+    if (pressureKind === 'heat_flare') {
+      return '热浪预警：注意控温防过热';
+    }
+    if (pressureKind === 'lunge_surge') {
+      return '蓄力冲锋：集火破招打断';
+    }
+    if (pressureKind === 'ranged_barrage') {
+      return '远程齐射：蓄力期高伤可打断';
+    }
+    if (pressureKind === 'escort_bulwark') {
+      return '坚壁护卫：优先击破外围随从';
+    }
+    return this.bossPresentation.getState().bar.phaseCalloutText;
+  }
+
+  private showBanner(message: string, durationMs: number, subtitle = ''): void {
     this.setTextIfChanged(this.bannerLabel, message);
-    this.bannerLabel.setPosition(WORLD_WIDTH / 2, this.getBannerCenterY());
+    this.bannerSubtitleText = subtitle;
+    const hasSub = subtitle.length > 0 && this.bossPhaseSubLabel !== undefined;
+    const bannerY = this.getBannerCenterY();
+    this.bannerLabel.setPosition(WORLD_WIDTH / 2, hasSub ? bannerY - 5 : bannerY);
     this.bannerLabel.setVisible(true);
     this.bannerLabel.setAlpha(1);
+    if (this.bossPhaseSubLabel) {
+      if (hasSub) {
+        this.setTextIfChanged(this.bossPhaseSubLabel, subtitle);
+        this.bossPhaseSubLabel.setPosition(WORLD_WIDTH / 2, bannerY + 18);
+        this.bossPhaseSubLabel.setAlpha(1);
+        this.bossPhaseSubLabel.setVisible(true);
+      } else {
+        this.bossPhaseSubLabel.setVisible(false);
+      }
+    }
     this.bannerTimerMs = durationMs;
     this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     // Keep any already-active sweep callout cleanly below the newly displayed banner plate
@@ -11072,8 +11124,13 @@ export class AshtideScene extends Phaser.Scene {
       this.bannerTimerMs = Math.max(0, this.bannerTimerMs - rawDtMs);
       const fade = this.bannerTimerMs < 350 ? this.bannerTimerMs / 350 : 1;
       this.bannerLabel.setAlpha(fade);
+      if (this.bossPhaseSubLabel && this.bannerSubtitleText.length > 0) {
+        this.bossPhaseSubLabel.setAlpha(fade);
+      }
       if (this.bannerTimerMs <= 0) {
+        this.bannerSubtitleText = '';
         this.bannerLabel.setVisible(false);
+        this.bossPhaseSubLabel?.setVisible(false);
         this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
       }
     }
@@ -12147,6 +12204,19 @@ export class AshtideScene extends Phaser.Scene {
       color: '#fef3c7',
       stroke: '#111827',
       strokeThickness: 4,
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(50)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.bossPhaseSubLabel = this.createManagedText(WORLD_WIDTH / 2, 114, '', {
+      fontFamily,
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: '#fde68a',
+      stroke: '#0c0e13',
+      strokeThickness: 3,
     })
       .setOrigin(0.5, 0.5)
       .setDepth(50)
@@ -19568,15 +19638,17 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private getBannerPlateBottomY(): number {
+    const hasSub = this.bannerSubtitleText.length > 0 && this.bossPhaseSubLabel !== undefined;
     const routineBottom =
       this.bannerTimerMs <= 0 || !this.bannerLabel?.visible || this.bannerLabel.alpha <= 0.02
         ? 0
-        : this.getBannerCenterY() + 17;
+        : this.getBannerCenterY() + (hasSub ? 31 : 17);
     return Math.max(routineBottom, this.getAshlingDebutPlateBottomY());
   }
 
   private drawBannerPlate(g: Phaser.GameObjects.Graphics): void {
     if (this.bannerTimerMs <= 0 || !this.bannerLabel) {
+      this.bossPhaseSubLabel?.setVisible(false);
       return;
     }
     const phase = this.sim?.phase;
@@ -19584,6 +19656,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.bannerLabel.visible) {
         this.bannerLabel.setVisible(false);
       }
+      this.bossPhaseSubLabel?.setVisible(false);
       return;
     }
     const bossState = this.bossPresentation.getState();
@@ -19597,19 +19670,41 @@ export class AshtideScene extends Phaser.Scene {
       if (this.bannerLabel.visible) {
         this.bannerLabel.setVisible(false);
       }
+      this.bossPhaseSubLabel?.setVisible(false);
       return;
     }
     const alpha = clamp(this.bannerLabel.alpha, 0, 1);
     if (alpha <= 0.02) {
+      this.bossPhaseSubLabel?.setVisible(false);
       return;
     }
+    const hasSub = this.bannerSubtitleText.length > 0 && this.bossPhaseSubLabel !== undefined;
     if (!this.bannerLabel.visible) {
       this.bannerLabel.setVisible(true);
       this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     }
     const bannerY = this.getBannerCenterY();
-    if (this.bannerLabel.y !== bannerY) {
-      this.bannerLabel.setPosition(WORLD_WIDTH / 2, bannerY);
+    const titleY = hasSub ? bannerY - 5 : bannerY;
+    if (this.bannerLabel.y !== titleY) {
+      this.bannerLabel.setPosition(WORLD_WIDTH / 2, titleY);
+    }
+    if (this.bossPhaseSubLabel) {
+      if (hasSub) {
+        const subFlashVis =
+          this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+        this.setTextIfChanged(this.bossPhaseSubLabel, this.bannerSubtitleText);
+        this.setColorIfChanged(this.bossPhaseSubLabel, subFlashVis ? '#fde68a' : '#e5c87b');
+        const subY = bannerY + 18;
+        if (this.bossPhaseSubLabel.y !== subY) {
+          this.bossPhaseSubLabel.setPosition(WORLD_WIDTH / 2, subY);
+        }
+        this.bossPhaseSubLabel.setAlpha(alpha);
+        if (!this.bossPhaseSubLabel.visible) {
+          this.bossPhaseSubLabel.setVisible(true);
+        }
+      } else if (this.bossPhaseSubLabel.visible) {
+        this.bossPhaseSubLabel.setVisible(false);
+      }
     }
     let measuredW = Number.isFinite(this.bannerLabel.width) && this.bannerLabel.width > 0
       ? this.bannerLabel.width
@@ -19620,10 +19715,26 @@ export class AshtideScene extends Phaser.Scene {
         measuredW += txt.charCodeAt(i) > 0x7f ? 20 : 11;
       }
     }
+    if (hasSub && this.bossPhaseSubLabel) {
+      let subW =
+        Number.isFinite(this.bossPhaseSubLabel.width) && this.bossPhaseSubLabel.width > 0
+          ? this.bossPhaseSubLabel.width
+          : 0;
+      if (subW <= 0) {
+        const subTxt = this.bannerSubtitleText;
+        for (let i = 0; i < subTxt.length; i += 1) {
+          subW += subTxt.charCodeAt(i) > 0x7f ? 13 : 7;
+        }
+      }
+      if (subW > measuredW) {
+        measuredW = subW;
+      }
+    }
     const plateW = clamp(Math.ceil(measuredW + 32), 240, WORLD_WIDTH - 36);
-    const plateH = 34;
+    const plateH = hasSub ? 48 : 34;
     const plateX = (WORLD_WIDTH - plateW) * 0.5;
-    const plateY = bannerY - plateH * 0.5;
+    // Keep top edge pinned at bannerY - 17 so expanded 48px plate grows cleanly downward without touching Boss HP bar or Law Badge
+    const plateY = bannerY - 17;
     // Keep any already-active sweep callout clear if Boss bar shifts the banner down mid-lifetime
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
       const minCalloutY = plateY + plateH + 18;
@@ -20535,6 +20646,7 @@ export class AshtideScene extends Phaser.Scene {
     // Suppress routine tide toast while the dedicated Ashling debut banner owns y=[74..120]
     if (this.bannerTimerMs > 0 && this.bannerLabel?.visible) {
       this.bannerLabel.setVisible(false);
+      this.bossPhaseSubLabel?.setVisible(false);
     }
 
     const flashVisible =
@@ -21130,6 +21242,7 @@ export class AshtideScene extends Phaser.Scene {
       // Suppress routine tide/card toast while the dramatic Boss Warning Banner owns the top corridor
       if (this.bannerTimerMs > 0 && this.bannerLabel.visible) {
         this.bannerLabel.setVisible(false);
+        this.bossPhaseSubLabel?.setVisible(false);
         this.syncDamageNumberTopBound(this.bossBarBoundsApplied, warningPlateBottomY);
       }
       // Keep any already-active sweep callout cleanly below the opaque Boss Warning plate (y=216..284)
