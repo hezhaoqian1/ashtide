@@ -5,6 +5,15 @@ import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
 
+/**
+ * Compact T20 Climax Victory headline (4 CJK chars, ~142px at 34px bold + 6px stroke),
+ * centered at x=270 so its right edge (~341px) clears `SETTLEMENT_NEW_BEST_BADGE` (x=374) by >= 30px.
+ */
+export const CLIMAX_VICTORY_TITLE_TEXT = '终烬崩落';
+
+/** Full dramatic subtitle displayed beneath the T20 Climax Victory headline inside the 412px panel width. */
+export const CLIMAX_VICTORY_SUBTITLE_TEXT = '三律灰冠已覆灭 · 二十潮全清';
+
 /** Maximum logical width (px) for an Armory card tile subtext line at 11px CJK sizing. */
 export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
 
@@ -65,7 +74,11 @@ export interface RunSettlementViewState {
   readonly score: number;
   readonly settlement: RunAshSettlement | null;
   readonly roll: RunSettlementRollDisplay;
+  /** True only when T20 climax victory flag is enabled on a valid non-stress victory settlement. */
+  readonly isClimaxVictory: boolean;
   readonly titleText: string;
+  /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
+  readonly climaxSubtitleText: string | null;
   readonly primaryCtaLabel: string;
   readonly secondaryHintText: string;
   readonly ashBreakdownText: string;
@@ -91,6 +104,8 @@ export interface BuildRunSettlementViewInput {
   readonly durationMs?: number;
   /** When true, switches Settlement secondary hint copy to touch-first wording without PC key hints. */
   readonly isTouchMode?: boolean;
+  /** When true on a valid non-stress victory settlement, enables T20 Climax Victory presentation. */
+  readonly isClimaxVictory?: boolean;
 }
 
 export type RunSettlementViewInput = BuildRunSettlementViewInput;
@@ -463,6 +478,13 @@ export function buildRunSettlementViewState(
   }
 
   const isTouchMode = input.isTouchMode === true;
+  const isClimaxVictory =
+    input.isClimaxVictory === true &&
+    !input.isStressMode &&
+    input.outcome === 'victory' &&
+    input.settlement !== null &&
+    input.settlement !== undefined &&
+    input.settlement.outcome === 'victory';
 
   return {
     active: input.active,
@@ -475,7 +497,13 @@ export function buildRunSettlementViewState(
     score: sanitizeNonNegInt(input.score),
     settlement: input.settlement,
     roll,
-    titleText: input.outcome === 'victory' ? '二十潮全清' : '防线失守',
+    isClimaxVictory,
+    titleText: isClimaxVictory
+      ? CLIMAX_VICTORY_TITLE_TEXT
+      : input.outcome === 'victory'
+        ? '二十潮全清'
+        : '防线失守',
+    climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
     secondaryHintText: isTouchMode
       ? input.isStressMode

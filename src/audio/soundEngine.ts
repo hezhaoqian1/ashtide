@@ -71,8 +71,11 @@ export const MORTAR_DETONATE_COOLDOWN_MS = 90;
 export const BLADE_PHASE_COOLDOWN_MS = 110;
 
 const HIT_NORMAL_THROTTLE_MS = 35;
+export const HIT_PIERCE_THROTTLE_MS = 18;
 const HIT_ARMORED_THROTTLE_MS = 40;
 const HIT_CRIT_THROTTLE_MS = 45;
+const MAX_PIERCE_ESCALATION_COUNT = 6;
+const PIERCE_PITCH_STEP = 0.06;
 const KILL_THROTTLE_MS = 45;
 const TURRET_HIT_THROTTLE_MS = 120;
 const BOSS_WARNING_THROTTLE_MS = 1000;
@@ -211,6 +214,14 @@ function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1
     return 2;
   }
   return 3;
+}
+
+function sanitizePiercedCount(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  return floored >= MAX_PIERCE_ESCALATION_COUNT ? MAX_PIERCE_ESCALATION_COUNT : floored;
 }
 
 function dbToGain(db: number): number {
@@ -495,6 +506,7 @@ export class ProceduralSoundEngine {
             isCrit: event.isCrit,
             armorMitigated: event.armorMitigated > 0,
             hardness: event.hardness,
+            piercedCount: event.piercedCount,
           });
           break;
         case 'kill':
@@ -1200,7 +1212,7 @@ export class ProceduralSoundEngine {
     const slot = this.prepareVoiceSlot({
       throttleKey: `blade:${resolvedPhase}`,
       throttleMs: BLADE_PHASE_COOLDOWN_MS,
-      priority: 1,
+      priority: 2,
       singleVoice: true,
     });
     if (!slot) {
@@ -1401,39 +1413,61 @@ export class ProceduralSoundEngine {
       );
     }
 
+    const pierceCount = sanitizePiercedCount(opts.piercedCount);
+    const isPiercedHit = pierceCount >= 1;
     const slot = this.prepareVoiceSlot({
-      throttleKey: 'hit:normal',
-      throttleMs: HIT_NORMAL_THROTTLE_MS,
+      throttleKey: isPiercedHit ? 'hit:pierce' : 'hit:normal',
+      throttleMs: isPiercedHit ? HIT_PIERCE_THROTTLE_MS : HIT_NORMAL_THROTTLE_MS,
       priority: 1,
     });
     if (!slot) {
       return false;
     }
-    const pitch = this.nextPitchFactor();
+    const pierceScale = 1 + pierceCount * PIERCE_PITCH_STEP;
+    const effectivePitch = isPiercedHit ? pierceScale : this.nextPitchFactor();
     const base = dbToGain(-9);
     const hardness = opts.hardness !== undefined ? clamp01(opts.hardness) : 0.35;
     const noiseMix = 0.45 + hardness * 0.2;
+    const hasHarmonicPing = pierceCount >= 2;
+
+    const tones: ToneLayerSpec[] = [
+      {
+        shape: 'triangle',
+        startHz: 260 * effectivePitch,
+        endHz: 110 * effectivePitch,
+        durationSec: 0.045,
+        attackSec: 0.001,
+        peakGain: hasHarmonicPing ? base * 0.6 : base * 0.8,
+      },
+    ];
+
+    if (hasHarmonicPing) {
+      const pingGainFactor = 0.16 + Math.min(4, pierceCount - 2) * 0.025;
+      tones.push({
+        shape: 'sine',
+        startHz: 880 * pierceScale,
+        durationSec: 0.06,
+        attackSec: 0.001,
+        peakGain: base * pingGainFactor,
+        filter: {
+          type: 'bandpass',
+          startHz: 880 * pierceScale,
+          q: 6.0,
+        },
+      });
+    }
 
     return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 260 * pitch,
-          endHz: 110 * pitch,
-          durationSec: 0.045,
-          attackSec: 0.001,
-          peakGain: base * 0.8,
-        },
-      ],
+      tones,
       [
         {
           color: 'white',
           durationSec: 0.045,
           attackSec: 0.001,
-          peakGain: base * noiseMix,
+          peakGain: hasHarmonicPing ? base * noiseMix * 0.72 : base * noiseMix,
           filter: {
             type: 'bandpass',
-            startHz: 1400 * pitch,
+            startHz: 1400 * effectivePitch,
             q: 1.6,
           },
         },

@@ -3877,7 +3877,12 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
     });
 
     it('3. renders Live Law Badge at y=109..129 (flush 436px), syncs damageNumberTopBound=140 before renderWorld (0-frame lag), shifts banner/reticle cleanly, dims badge text in Flash-OFF, and resets cleanly', () => {
-      const s = attachSceneMocks(new AshtideScene(), true);
+      const rawScene = new AshtideScene();
+      // Tide 20 players have long finished Tide 1-2 onboarding; isolate Boss Bar (118) vs Law Badge (140) top bounds cleanly
+      rawScene.getMetaStore().resetForTesting({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const s = attachSceneMocks(rawScene, true);
       s.sim.tide = 20;
       // Clear initial 1.5s tide-start toast banner so Boss Bar (118) vs Law Badge (140) top bounds are isolated
       s.bannerTimerMs = 0;
