@@ -327,6 +327,16 @@ function clampFiniteRange(
   return value;
 }
 
+function coalesceMaxFinite(hasPrev: boolean, prev: number, next: number): number {
+  if (!hasPrev) {
+    return next;
+  }
+  if (Number.isFinite(next) && (!Number.isFinite(prev) || next > prev)) {
+    return next;
+  }
+  return prev;
+}
+
 function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1 | 2 | 3 {
   if (!Number.isFinite(value)) {
     return fallback;
@@ -684,6 +694,28 @@ export class ProceduralSoundEngine {
     }
 
     let tideChimedInBatch = false;
+    let hasGuardrailBounce = false;
+    let guardrailSide: 'left' | 'right' | undefined = undefined;
+    let hasOverkillBlast = false;
+    let maxOverkillRadius = 0;
+    let hasEmberDetonate = false;
+    let maxEmberCharges = 0;
+    let hasArcChain = false;
+    let arcChainViaPylon = false;
+    let hasPainShackle = false;
+    let hasShieldDischarge = false;
+    let maxShieldSpent = 0;
+    let hasDeployableSpawn = false;
+    let deployableSpawnKind: DeployableKind | undefined = undefined;
+    let hasDeployableFire = false;
+    let deployableFireKind: DeployableKind | undefined = undefined;
+    let hasQuenchCone = false;
+    let maxQuenchVentedHeat = 0;
+    let hasFuelAirBlast = false;
+    let maxFuelAirRadius = 0;
+    let hasBulwarkSlam = false;
+    let maxBulwarkSlamRadius = 0;
+
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
       if (event === undefined) {
@@ -759,39 +791,115 @@ export class ProceduralSoundEngine {
           this.playThrottleChange(event.tier, event.prevTier);
           break;
         case 'guardrail_bounce':
-          this.playGuardrailBounce(event.side);
+          if (!hasGuardrailBounce) {
+            hasGuardrailBounce = true;
+            guardrailSide = event.side;
+          } else if (guardrailSide === undefined && event.side !== undefined) {
+            guardrailSide = event.side;
+          }
           break;
         case 'overkill_blast':
-          this.playOverkillBlast(event.radiusPx);
+          maxOverkillRadius = coalesceMaxFinite(hasOverkillBlast, maxOverkillRadius, event.radiusPx);
+          hasOverkillBlast = true;
           break;
         case 'ember_detonate':
-          this.playEmberDetonate(event.charges);
+          maxEmberCharges = coalesceMaxFinite(hasEmberDetonate, maxEmberCharges, event.charges);
+          hasEmberDetonate = true;
           break;
         case 'arc_chain':
-          this.playArcChain(event.viaPylon);
+          if (event.arcSource === 'shackle') {
+            hasPainShackle = true;
+          } else {
+            hasArcChain = true;
+            if (event.viaPylon || event.arcSource === 'pylon') {
+              arcChainViaPylon = true;
+            }
+          }
           break;
         case 'shield_discharge':
-          this.playShieldDischarge(event.shieldSpent);
+          maxShieldSpent = coalesceMaxFinite(hasShieldDischarge, maxShieldSpent, event.shieldSpent);
+          hasShieldDischarge = true;
           break;
         case 'deployable_spawn':
-          this.playDeployableSpawn(event.kind);
+          if (!hasDeployableSpawn) {
+            hasDeployableSpawn = true;
+            deployableSpawnKind = event.kind;
+          } else if (
+            event.kind === 'arc_pylon' ||
+            (deployableSpawnKind === undefined && event.kind !== undefined)
+          ) {
+            deployableSpawnKind = event.kind;
+          }
           break;
         case 'deployable_fire':
-          this.playDeployableFire(event.kind);
+          if (!hasDeployableFire) {
+            hasDeployableFire = true;
+            deployableFireKind = event.kind;
+          } else if (
+            event.kind === 'arc_pylon' ||
+            (deployableFireKind === undefined && event.kind !== undefined)
+          ) {
+            deployableFireKind = event.kind;
+          }
           break;
         case 'quench_cone':
-          this.playQuenchCone(event.ventedHeat);
+          maxQuenchVentedHeat = coalesceMaxFinite(
+            hasQuenchCone,
+            maxQuenchVentedHeat,
+            event.ventedHeat,
+          );
+          hasQuenchCone = true;
           break;
         case 'fuel_air_blast':
-          this.playFuelAirBlast(event.radiusPx);
+          maxFuelAirRadius = coalesceMaxFinite(hasFuelAirBlast, maxFuelAirRadius, event.radiusPx);
+          hasFuelAirBlast = true;
           break;
         case 'bulwark_slam':
-          this.playBulwarkSlam(event.radiusPx);
+          maxBulwarkSlamRadius = coalesceMaxFinite(
+            hasBulwarkSlam,
+            maxBulwarkSlamRadius,
+            event.radiusPx,
+          );
+          hasBulwarkSlam = true;
           break;
         case 'upgrade_offered':
         case 'run_end':
           break;
       }
+    }
+
+    if (hasQuenchCone) {
+      this.playQuenchCone(maxQuenchVentedHeat);
+    }
+    if (hasFuelAirBlast) {
+      this.playFuelAirBlast(maxFuelAirRadius);
+    }
+    if (hasBulwarkSlam) {
+      this.playBulwarkSlam(maxBulwarkSlamRadius);
+    }
+    if (hasShieldDischarge) {
+      this.playShieldDischarge(maxShieldSpent);
+    }
+    if (hasDeployableSpawn) {
+      this.playDeployableSpawn(deployableSpawnKind);
+    }
+    if (hasEmberDetonate) {
+      this.playEmberDetonate(maxEmberCharges);
+    }
+    if (hasOverkillBlast) {
+      this.playOverkillBlast(maxOverkillRadius);
+    }
+    if (hasArcChain) {
+      this.playArcChain(arcChainViaPylon);
+    }
+    if (hasPainShackle) {
+      this.playPainShackleLink();
+    }
+    if (hasGuardrailBounce) {
+      this.playGuardrailBounce(guardrailSide);
+    }
+    if (hasDeployableFire) {
+      this.playDeployableFire(deployableFireKind);
     }
   }
 
