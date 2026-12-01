@@ -3198,11 +3198,30 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
     const unlockableMetaCards = META_CARD_UNLOCKS.filter((c) => !c.starter);
     expect(unlockableMetaCards).toHaveLength(4);
 
+    const formatExpectedExclTag = (excludedTurrets?: readonly TurretId[]): string => {
+      if (!excludedTurrets || excludedTurrets.length === 0) {
+        return '';
+      }
+      const names: string[] = [];
+      for (const tid of excludedTurrets) {
+        const name = TURRET_BY_ID[tid]?.name;
+        if (name && !names.includes(name)) {
+          names.push(name);
+        }
+      }
+      return names.length > 0 ? `不适${names.join('/')}` : '';
+    };
+
+    const glassExclTag = formatExpectedExclTag(
+      CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets,
+    );
+    expect(glassExclTag).toContain('不适断脊');
+
     const expectedLockedSubtext: Readonly<Record<string, string>> = {
       'chassis-cold-bore-chamber': '65灰 · 冷枪首弹增伤',
       'survival-recoil-bulwark': '75灰 · 停火缓慢修墙',
       'ballistics-shrapnel-deathburst': '85灰 · 不适余烬 · 击杀溅射爆炸',
-      'tide-glass-bounty': '95灰 · 不适断脊 · 脆皮高回报',
+      'tide-glass-bounty': `95灰 · ${glassExclTag} · 脆皮高回报`,
     };
 
     for (const entry of unlockableMetaCards) {
@@ -3239,11 +3258,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         if (excluded.includes(turret.id)) {
           expect(unlockedText).toBe('已入池（当前炮型不抽取）');
         } else if (excluded.length > 0) {
-          expect(unlockedText).toBe(
-            entry.id === 'ballistics-shrapnel-deathburst'
-              ? '已入池 · 不适余烬'
-              : '已入池 · 不适断脊',
-          );
+          expect(unlockedText).toBe(`已入池 · ${formatExpectedExclTag(excluded)}`);
         } else {
           expect(unlockedText).toBe('已入池 · 局内可抽取');
         }
@@ -9620,6 +9635,605 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     } finally {
       parseSpyPartial.mockRestore();
     }
+  });
+
+  it('Wave-10 BUG-1 [P1]: future_version_conflict -> corrupted clears externalFutureVersion with 0 writes when idle, flushes pendingMutations when queued, and preserves 0-write corrupted sync without prior conflict', () => {
+    const makeV3Raw = (ash: number): string => {
+      const payload = {
+        ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+        schemaVersion: 3,
+      };
+      return JSON.stringify({
+        v: 3,
+        checksum: computeMetaChecksum(payload),
+        payload,
+      });
+    };
+
+    // (a) 0-pending: v2 -> external v3 future_version_conflict -> both primary & .bak corrupted
+    const backingIdle = createMemoryStorage();
+    saveMetaSave(
+      backingIdle,
+      migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }),
+    );
+    let idleWrites = 0;
+    const idleStorage: StorageLike = {
+      getItem: (key) => backingIdle.getItem(key),
+      setItem: (key, value) => {
+        idleWrites += 1;
+        backingIdle.setItem(key, value);
+      },
+      removeItem: (key) => backingIdle.removeItem(key),
+    };
+    const idleStore = new MetaProgressionStore(idleStorage);
+    const idleNotifs: Array<{ readonly rev: number; readonly ok: boolean; readonly error?: string }> =
+      [];
+    idleStore.subscribe(() => {
+      const r = idleStore.getLastSaveResult();
+      idleNotifs.push({ rev: idleStore.getRevision(), ok: r.ok, error: r.error });
+    });
+
+    const v3Raw = makeV3Raw(350);
+    backingIdle.setItem(META_SAVE_KEY, v3Raw);
+    backingIdle.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    idleWrites = 0;
+    expect(idleStore.syncFromStorage()).toBe(false);
+    expect(idleStore.getLastSaveResult().ok).toBe(false);
+    expect(idleStore.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(idleWrites).toBe(0);
+
+    // Corrupt BOTH primary & .bak -> syncFromStorage() clears future_version_conflict with 0 writes & notifies!
+    backingIdle.setItem(META_SAVE_KEY, '{corrupt-primary');
+    backingIdle.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    const revBeforeClear = idleStore.getRevision();
+    const notifsBeforeClear = idleNotifs.length;
+    idleWrites = 0;
+    expect(idleStore.syncFromStorage()).toBe(false);
+    expect(idleWrites).toBe(0);
+    expect(backingIdle.getItem(META_SAVE_KEY)).toBe('{corrupt-primary');
+    expect(backingIdle.getItem(META_SAVE_BACKUP_KEY)).toBe('{corrupt-bak');
+    expect(idleStore.getLastSaveResult()).toEqual({ ok: true });
+    expect(idleStore.getRevision()).toBe(revBeforeClear + 1);
+    expect(idleNotifs.length).toBe(notifsBeforeClear + 1);
+    expect(idleNotifs[idleNotifs.length - 1]).toEqual({
+      rev: revBeforeClear + 1,
+      ok: true,
+      error: undefined,
+    });
+
+    // Steady-state repeat syncFromStorage() while still identically corrupted -> O(1) 0 parse, 0 writes, 0 notifies
+    const parseSpyIdle = vi.spyOn(JSON, 'parse');
+    try {
+      expect(idleStore.syncFromStorage()).toBe(false);
+      expect(parseSpyIdle).not.toHaveBeenCalled();
+      expect(idleWrites).toBe(0);
+      expect(idleStore.getRevision()).toBe(revBeforeClear + 1);
+      expect(idleNotifs.length).toBe(notifsBeforeClear + 1);
+    } finally {
+      parseSpyIdle.mockRestore();
+    }
+
+    // Next settleRun() & purchaseBonus() write cleanly to disk (deadlock broken!)
+    idleStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 120
+    expect(idleStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const bonusRes = idleStore.purchaseBonus('hull_reinforce'); // cost 20 -> 100
+    expect(bonusRes.ok).toBe(true);
+    expect(idleStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloadedIdle = loadMetaSave(backingIdle, { readOnly: true });
+    expect(reloadedIdle.status).toBe('ok');
+    expect(reloadedIdle.data.ash).toBe(100);
+    expect(reloadedIdle.data.bonusLevels.hull_reinforce).toBe(1);
+    expect(backingIdle.getItem(META_SAVE_BACKUP_KEY)).toBe(backingIdle.getItem(META_SAVE_KEY));
+
+    // (b) With queued pendingMutations during future_version_conflict -> corrupted -> syncFromStorage() flushes to disk!
+    const backingQueued = createMemoryStorage();
+    saveMetaSave(
+      backingQueued,
+      migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }),
+    );
+    let queuedWrites = 0;
+    const queuedStorage: StorageLike = {
+      getItem: (key) => backingQueued.getItem(key),
+      setItem: (key, value) => {
+        queuedWrites += 1;
+        backingQueued.setItem(key, value);
+      },
+      removeItem: (key) => backingQueued.removeItem(key),
+    };
+    const queuedStore = new MetaProgressionStore(queuedStorage);
+    backingQueued.setItem(META_SAVE_KEY, v3Raw);
+    backingQueued.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    expect(queuedStore.syncFromStorage()).toBe(false);
+    expect(queuedStore.getLastSaveResult().error).toContain('future_version_conflict');
+
+    // Queue mutations while blocked by future_version_conflict -> 0 disk writes
+    queuedWrites = 0;
+    queuedStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 120
+    const queuedBonus = queuedStore.purchaseBonus('hull_reinforce'); // -20 -> 100, lv 1
+    expect(queuedBonus.ok).toBe(true);
+    expect(queuedWrites).toBe(0);
+    expect(queuedStore.getLastSaveResult().ok).toBe(false);
+    expect(queuedStore.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(backingQueued.getItem(META_SAVE_KEY)).toBe(v3Raw);
+
+    // Both keys become corrupted -> syncFromStorage() clears conflict and flushes queued mutations cleanly!
+    const queuedNotifs: Array<{ readonly ok: boolean; readonly error?: string }> = [];
+    queuedStore.subscribe(() => {
+      const r = queuedStore.getLastSaveResult();
+      queuedNotifs.push({ ok: r.ok, error: r.error });
+    });
+    const revBeforeFlush = queuedStore.getRevision();
+    backingQueued.setItem(META_SAVE_KEY, '{corrupt-primary-queued');
+    backingQueued.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak-queued');
+    expect(queuedStore.syncFromStorage()).toBe(false);
+    expect(queuedWrites).toBe(2);
+    expect(queuedStore.getRevision()).toBe(revBeforeFlush + 1);
+    expect(queuedStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(queuedNotifs).toEqual([{ ok: true, error: undefined }]);
+    const reloadedQueued = loadMetaSave(backingQueued, { readOnly: true });
+    expect(reloadedQueued.status).toBe('ok');
+    expect(reloadedQueued.data.ash).toBe(100);
+    expect(reloadedQueued.data.bonusLevels.hull_reinforce).toBe(1);
+    expect(reloadedQueued.data.stats.runsCompleted).toBe(1);
+    expect(backingQueued.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      backingQueued.getItem(META_SAVE_KEY),
+    );
+
+    // (c) Direct mutation after future_version_conflict -> corrupted (without prior syncFromStorage()) persists cleanly
+    const backingDirect = createMemoryStorage();
+    saveMetaSave(
+      backingDirect,
+      migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }),
+    );
+    const directStore = new MetaProgressionStore(backingDirect);
+    backingDirect.setItem(META_SAVE_KEY, v3Raw);
+    backingDirect.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    expect(directStore.syncFromStorage()).toBe(false);
+    expect(directStore.getLastSaveResult().error).toContain('future_version_conflict');
+    backingDirect.setItem(META_SAVE_KEY, '{corrupt-direct-primary');
+    backingDirect.setItem(META_SAVE_BACKUP_KEY, '{corrupt-direct-bak');
+    directStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 120
+    expect(directStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloadedDirect = loadMetaSave(backingDirect, { readOnly: true });
+    expect(reloadedDirect.status).toBe('ok');
+    expect(reloadedDirect.data.ash).toBe(120);
+
+    // (d) Existing 0-write corrupted sync WITHOUT prior future conflict remains strictly 0 writes & 0 notifies
+    const backingNormal = createMemoryStorage();
+    saveMetaSave(
+      backingNormal,
+      migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }),
+    );
+    let normalWrites = 0;
+    const normalStorage: StorageLike = {
+      getItem: (key) => backingNormal.getItem(key),
+      setItem: (key, value) => {
+        normalWrites += 1;
+        backingNormal.setItem(key, value);
+      },
+      removeItem: (key) => backingNormal.removeItem(key),
+    };
+    const normalStore = new MetaProgressionStore(normalStorage);
+    let normalNotifCount = 0;
+    normalStore.subscribe(() => {
+      normalNotifCount += 1;
+    });
+    const normalRev0 = normalStore.getRevision();
+    backingNormal.setItem(META_SAVE_KEY, '{corrupt-normal-primary');
+    backingNormal.setItem(META_SAVE_BACKUP_KEY, '{corrupt-normal-bak');
+    normalWrites = 0;
+    expect(normalStore.syncFromStorage()).toBe(false);
+    expect(normalWrites).toBe(0);
+    expect(normalNotifCount).toBe(0);
+    expect(normalStore.getRevision()).toBe(normalRev0);
+    expect(normalStore.getState().ash).toBe(100);
+    expect(backingNormal.getItem(META_SAVE_KEY)).toBe('{corrupt-normal-primary');
+  });
+
+  it('Wave-10 BUG-2 [P1]: salvageCorruptedMetaSavePair merges BOTH corrupted primary and .bak across stub defaults, explicit non-zero ash, explicit zero spend, and boot readError recovery', () => {
+    const richCorruptBackup = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_00',
+      payload: {
+        schemaVersion: 2,
+        ash: 420,
+        totalAshEarned: 1500,
+        selectedTurretId: 'ashlance',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance'],
+        unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber', 'tide-glass-bounty'],
+        bonusLevels: {
+          hull_reinforce: 4,
+          barrel_calibration: 3,
+          cooling_manifold: 2,
+          ash_salvage: 2,
+        },
+        stats: {
+          runsCompleted: 18,
+          victories: 6,
+          bestTide: 20,
+          totalKills: 2450,
+        },
+        onboarding: {
+          completed: true,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: true,
+        },
+      },
+    });
+
+    // (a) Primary has only default selectedTurretId: 'ashrain' + rich corrupted .bak -> preserves ash:420, selectedTurretId, and all .bak progress!
+    const storageA = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_prim_a',
+        payload: { selectedTurretId: 'ashrain' },
+      }),
+      [META_SAVE_BACKUP_KEY]: richCorruptBackup,
+    });
+    const loadedA = loadMetaSave(storageA);
+    expect(loadedA.status).toBe('repaired_corrupt');
+    expect(loadedA.data.ash).toBe(420);
+    expect(loadedA.data.totalAshEarned).toBe(1500);
+    expect(loadedA.data.selectedTurretId).toBe('ashlance');
+    expect(loadedA.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'ashlance']);
+    expect(loadedA.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(loadedA.data.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(loadedA.data.bonusLevels).toEqual({
+      hull_reinforce: 4,
+      barrel_calibration: 3,
+      cooling_manifold: 2,
+      ash_salvage: 2,
+    });
+    expect(loadedA.data.stats).toEqual({
+      runsCompleted: 18,
+      victories: 6,
+      bestTide: 20,
+      totalKills: 2450,
+    });
+    expect(loadedA.data.onboarding.completed).toBe(true);
+    const reloadedA = loadMetaSave(storageA, { readOnly: true });
+    expect(reloadedA.status).toBe('ok');
+    expect(reloadedA.data.ash).toBe(420);
+    expect(reloadedA.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'ashlance']);
+
+    // (b) Primary has only default stub { ash: 0 } (zero progress) + rich corrupted .bak -> preserves ash:420, selectedTurretId, and all .bak progress!
+    const storageB = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_prim_b',
+        payload: { ash: 0 },
+      }),
+      [META_SAVE_BACKUP_KEY]: richCorruptBackup,
+    });
+    const loadedB = loadMetaSave(storageB);
+    expect(loadedB.status).toBe('repaired_corrupt');
+    expect(loadedB.data.ash).toBe(420);
+    expect(loadedB.data.totalAshEarned).toBe(1500);
+    expect(loadedB.data.selectedTurretId).toBe('ashlance');
+    expect(loadedB.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'ashlance']);
+    expect(loadedB.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(loadedB.data.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(loadedB.data.bonusLevels).toEqual({
+      hull_reinforce: 4,
+      barrel_calibration: 3,
+      cooling_manifold: 2,
+      ash_salvage: 2,
+    });
+    expect(loadedB.data.stats).toEqual({
+      runsCompleted: 18,
+      victories: 6,
+      bestTide: 20,
+      totalKills: 2450,
+    });
+
+    // (c) Primary has explicit non-zero { ash: 500 } (missing unlocks/bonuses/stats) + rich corrupted .bak -> preserves ash:500 AND all .bak unlocks/bonuses/stats!
+    const storageC = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_prim_c',
+        payload: { ash: 500 },
+      }),
+      [META_SAVE_BACKUP_KEY]: richCorruptBackup,
+    });
+    const loadedC = loadMetaSave(storageC);
+    expect(loadedC.status).toBe('repaired_corrupt');
+    expect(loadedC.data.ash).toBe(500);
+    expect(loadedC.data.totalAshEarned).toBe(1500);
+    expect(loadedC.data.selectedTurretId).toBe('ashlance');
+    expect(loadedC.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'ashlance']);
+    expect(loadedC.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(loadedC.data.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(loadedC.data.bonusLevels).toEqual({
+      hull_reinforce: 4,
+      barrel_calibration: 3,
+      cooling_manifold: 2,
+      ash_salvage: 2,
+    });
+    expect(loadedC.data.stats).toEqual({
+      runsCompleted: 18,
+      victories: 6,
+      bestTide: 20,
+      totalKills: 2450,
+    });
+
+    // (c2) Explicit spend down to ash:0 WITH real progress in primary -> keeps ash:0 (never duplicates spent Ash) while unioning .bak!
+    const storageSpent = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_prim_spent',
+        payload: {
+          ash: 0,
+          totalAshEarned: 1500,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance', 'mawbore'],
+          selectedTurretId: 'mawbore',
+        },
+      }),
+      [META_SAVE_BACKUP_KEY]: richCorruptBackup,
+    });
+    const loadedSpent = loadMetaSave(storageSpent);
+    expect(loadedSpent.status).toBe('repaired_corrupt');
+    expect(loadedSpent.data.ash).toBe(0);
+    expect(loadedSpent.data.selectedTurretId).toBe('mawbore');
+    expect(loadedSpent.data.unlockedTurretIds).toEqual([
+      'ashrain',
+      'ridgebreaker',
+      'ashlance',
+      'mawbore',
+    ]);
+    expect(loadedSpent.data.bonusLevels.hull_reinforce).toBe(4);
+    expect(loadedSpent.data.stats.runsCompleted).toBe(18);
+
+    // (d) Boot readError recovery (recoverFromReadError) on same dual-corrupt pair salvages BOTH primary & .bak and heals disk!
+    const backingBootErr = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_prim_boot',
+        payload: { selectedTurretId: 'ashrain' },
+      }),
+      [META_SAVE_BACKUP_KEY]: richCorruptBackup,
+    });
+    let blockBootErr = true;
+    const bootErrStorage: StorageLike = {
+      getItem: (key) => {
+        if (blockBootErr) {
+          throw new DOMException('Boot read blocked', 'SecurityError');
+        }
+        return backingBootErr.getItem(key);
+      },
+      setItem: (key, value) => backingBootErr.setItem(key, value),
+      removeItem: (key) => backingBootErr.removeItem(key),
+    };
+    const bootErrStore = new MetaProgressionStore(bootErrStorage);
+    expect(bootErrStore.getLastSaveResult().ok).toBe(false);
+    expect(bootErrStore.getState().ash).toBe(0);
+
+    blockBootErr = false;
+    expect(bootErrStore.syncFromStorage()).toBe(true);
+    expect(bootErrStore.getState().ash).toBe(420);
+    expect(bootErrStore.getState().totalAshEarned).toBe(1500);
+    expect(bootErrStore.getState().unlockedTurretIds).toEqual([
+      'ashrain',
+      'ridgebreaker',
+      'ashlance',
+    ]);
+    expect(bootErrStore.getState().bonusLevels).toEqual({
+      hull_reinforce: 4,
+      barrel_calibration: 3,
+      cooling_manifold: 2,
+      ash_salvage: 2,
+    });
+    expect(bootErrStore.getState().stats).toEqual({
+      runsCompleted: 18,
+      victories: 6,
+      bestTide: 20,
+      totalKills: 2450,
+    });
+    expect(bootErrStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloadedBootErr = loadMetaSave(backingBootErr, { readOnly: true });
+    expect(reloadedBootErr.status).toBe('ok');
+    expect(reloadedBootErr.data.ash).toBe(420);
+    expect(reloadedBootErr.data.bonusLevels.hull_reinforce).toBe(4);
+    expect(reloadedBootErr.data.stats.runsCompleted).toBe(18);
+  });
+
+  it('Wave-10 Red-Team [P1-1/P1-2/P2-1/P2-2]: cross-key selectedTurretId salvage, META_GATED_CARD_IDS progress check, corrupted v3 .bak boot heal retry, and quota-blocked future->corrupted flush', () => {
+    const richBackupWithMawbore = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_crc',
+      payload: {
+        schemaVersion: 2,
+        ash: 420,
+        totalAshEarned: 1500,
+        selectedTurretId: 'ashlance',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance', 'mawbore'],
+        bonusLevels: { hull_reinforce: 4, barrel_calibration: 3, cooling_manifold: 2, ash_salvage: 2 },
+        stats: { runsCompleted: 18, victories: 6, bestTide: 20, totalKills: 2450 },
+      },
+    });
+
+    // P1-1a: Primary { ash: 500, selectedTurretId: 'mawbore' } (lost unlockedTurretIds) + .bak unlocks mawbore -> preserves mawbore!
+    const primaryMawboreWithAsh = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_1',
+      payload: { schemaVersion: 2, ash: 500, selectedTurretId: 'mawbore' },
+    });
+    const st1 = createMemoryStorage({
+      [META_SAVE_KEY]: primaryMawboreWithAsh,
+      [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+    });
+    const r1 = loadMetaSave(st1);
+    expect(r1.data.ash).toBe(500);
+    expect(r1.data.selectedTurretId).toBe('mawbore');
+    expect(r1.data.unlockedTurretIds).toContain('mawbore');
+
+    // P1-1b: Primary { selectedTurretId: 'mawbore' } only (hasPrimary=false) + .bak unlocks mawbore -> preserves mawbore!
+    const primaryMawboreOnly = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_2',
+      payload: { schemaVersion: 2, selectedTurretId: 'mawbore' },
+    });
+    const st2 = createMemoryStorage({
+      [META_SAVE_KEY]: primaryMawboreOnly,
+      [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+    });
+    const r2 = loadMetaSave(st2);
+    expect(r2.data.ash).toBe(420);
+    expect(r2.data.selectedTurretId).toBe('mawbore');
+
+    // P1-1c: Symmetric — Primary unlocks mawbore (no selectedTurretId) + .bak has only { selectedTurretId: 'mawbore' } -> preserves mawbore!
+    const st2Sym = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_pri_sym',
+        payload: { schemaVersion: 2, ash: 500, unlockedTurretIds: ['ashrain', 'mawbore'] },
+      }),
+      [META_SAVE_BACKUP_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_bak_sym',
+        payload: { schemaVersion: 2, selectedTurretId: 'mawbore' },
+      }),
+    });
+    const r2Sym = loadMetaSave(st2Sym);
+    expect(r2Sym.data.selectedTurretId).toBe('mawbore');
+    expect(r2Sym.data.ash).toBe(500);
+
+    // P1-1d: Anti-tamper — tidereel unlocked in NEITHER key is strictly rejected (falls back to .bak's unlocked ashlance)
+    const stAntiTamper = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_pri_tamper',
+        payload: { schemaVersion: 2, ash: 500, selectedTurretId: 'tidereel' },
+      }),
+      [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+    });
+    const rAntiTamper = loadMetaSave(stAntiTamper);
+    expect(rAntiTamper.data.selectedTurretId).toBe('ashlance');
+    expect(rAntiTamper.data.unlockedTurretIds).not.toContain('tidereel');
+
+    // P1-2a: Primary { ash: 0, unlockedCardIds: ['corrupt-card-id'] } + rich .bak -> NEVER wipes .bak ash=420!
+    for (const cardId of ['corrupt-card-id', 'ballistics-high-velocity'] as const) {
+      const stCardStub = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 2,
+          checksum: 'bad_pri_card',
+          payload: { schemaVersion: 2, ash: 0, selectedTurretId: 'ashrain', unlockedCardIds: [cardId] },
+        }),
+        [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+      });
+      const rCardStub = loadMetaSave(stCardStub);
+      expect(rCardStub.data.ash).toBe(420);
+      expect(rCardStub.data.selectedTurretId).toBe('ashlance');
+      expect(rCardStub.data.bonusLevels.hull_reinforce).toBe(4);
+    }
+
+    // P1-2b: Primary { ash: 0, onboarding: { completed: true } } + rich .bak -> rescues ash=420, keeps onboarding & totalAshEarned >= ash
+    const stOnbStub = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_pri_onb',
+        payload: { schemaVersion: 2, ash: 0, onboarding: { completed: true } },
+      }),
+      [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+    });
+    const rOnbStub = loadMetaSave(stOnbStub);
+    expect(rOnbStub.data.ash).toBe(420);
+    expect(rOnbStub.data.totalAshEarned).toBeGreaterThanOrEqual(420);
+    expect(rOnbStub.data.onboarding.completed).toBe(true);
+
+    // P2-1: Boot repaired_corrupt with corrupted bad-checksum v3 .bak under QuotaExceededError -> retries heal once quota clears!
+    const backingV3Bak = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: 'bad_v2_pri',
+        payload: { schemaVersion: 2, ash: 110, totalAshEarned: 110 },
+      }),
+      [META_SAVE_BACKUP_KEY]: JSON.stringify({
+        v: 3,
+        checksum: 'bad_v3_bak',
+        payload: { schemaVersion: 3, ash: 90, totalAshEarned: 90 },
+      }),
+    });
+    let blockBootV3Repair = true;
+    const v3RepairStorage: StorageLike = {
+      getItem: (key) => backingV3Bak.getItem(key),
+      setItem: (key, value) => {
+        if (blockBootV3Repair) {
+          throw new DOMException('Boot repair quota exceeded', 'QuotaExceededError');
+        }
+        backingV3Bak.setItem(key, value);
+      },
+      removeItem: (key) => backingV3Bak.removeItem(key),
+    };
+    const v3RepairStore = new MetaProgressionStore(v3RepairStorage);
+    expect(v3RepairStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(v3RepairStore.getLastSaveResult().ok).toBe(false);
+    blockBootV3Repair = false;
+    expect(v3RepairStore.syncFromStorage()).toBe(false);
+    expect(v3RepairStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(v3RepairStore.getLoadStatus()).toBe('ok');
+    expect(loadMetaSave(backingV3Bak, { readOnly: true }).status).toBe('ok');
+
+    // P2-2: future_version_conflict + queued pendingMutations -> corrupted under QuotaExceededError -> NEVER false-green, then flushes cleanly!
+    const backingQuotaFuture = createMemoryStorage();
+    saveMetaSave(backingQuotaFuture, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    let blockFlushAfterFuture = false;
+    const quotaFutureStorage: StorageLike = {
+      getItem: (key) => backingQuotaFuture.getItem(key),
+      setItem: (key, value) => {
+        if (blockFlushAfterFuture) {
+          throw new DOMException('Flush quota exceeded', 'QuotaExceededError');
+        }
+        backingQuotaFuture.setItem(key, value);
+      },
+      removeItem: (key) => backingQuotaFuture.removeItem(key),
+    };
+    const qfStore = new MetaProgressionStore(quotaFutureStorage);
+    const v3Payload = { ...migrateAndSanitizeMetaSave({ ash: 300, totalAshEarned: 300 }), schemaVersion: 3 };
+    const v3Raw = JSON.stringify({ v: 3, checksum: computeMetaChecksum(v3Payload), payload: v3Payload });
+    backingQuotaFuture.setItem(META_SAVE_KEY, v3Raw);
+    backingQuotaFuture.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    expect(qfStore.syncFromStorage()).toBe(false);
+    expect(qfStore.getLastSaveResult().error).toContain('future_version_conflict');
+    qfStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 queued -> 120
+    backingQuotaFuture.setItem(META_SAVE_KEY, '{corrupt');
+    backingQuotaFuture.setItem(META_SAVE_BACKUP_KEY, '{corrupt');
+    blockFlushAfterFuture = true;
+    expect(qfStore.syncFromStorage()).toBe(false);
+    expect(qfStore.getLastSaveResult().ok).toBe(false);
+    expect(qfStore.getLastSaveResult().error).toContain('QuotaExceededError');
+    blockFlushAfterFuture = false;
+    expect(qfStore.syncFromStorage()).toBe(false);
+    expect(qfStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(backingQuotaFuture, { readOnly: true }).data.ash).toBe(120);
   });
 });
 
