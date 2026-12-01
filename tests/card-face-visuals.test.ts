@@ -1214,6 +1214,61 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
     for (let i = 1; i < markerScores.length; i += 1) {
       expect(markerScores[i]!.weightedSum).toBeGreaterThanOrEqual(markerScores[i - 1]!.weightedSum);
     }
+
+    // Strict highway clipping for boundary ashers (right guardrail, left guardrail, bottom Boss near defense line, top emerge & Boss-bar minY=114)
+    const allMarkers = { ruptureActive: true, emberCharges: 4, arcAnchorActive: true };
+    const clipMarkerCases: ReadonlyArray<{
+      readonly label: string;
+      readonly x: number;
+      readonly y: number;
+      readonly r: number;
+      readonly bounds: typeof HIGHWAY_CLIP_BOUNDS;
+    }> = [
+      { label: 'right-edge asher', x: 490 - 17, y: 400, r: 17, bounds: HIGHWAY_CLIP_BOUNDS },
+      { label: 'left-edge asher', x: 50 + 17, y: 400, r: 17, bounds: HIGHWAY_CLIP_BOUNDS },
+      { label: 'bottom-edge Boss near defense line', x: 270, y: 816, r: 32, bounds: HIGHWAY_CLIP_BOUNDS },
+      { label: 'top-edge emerging asher', x: 270, y: 58, r: 17, bounds: HIGHWAY_CLIP_BOUNDS },
+      {
+        label: 'top-edge asher under Boss HP bar',
+        x: 270,
+        y: 102,
+        r: 17,
+        bounds: { minX: 50, maxX: 490, minY: 114, maxY: 820 },
+      },
+    ];
+    for (const fastTri of [true, false]) {
+      for (const tc of clipMarkerCases) {
+        const gClip = new RecordingMockGraphics(fastTri);
+        drawAsherExpansionMarkers(gClip, tc.x, tc.y, tc.r, allMarkers, {
+          flashEnabled: true,
+          flashIntensity: 0.75,
+          clipBounds: tc.bounds,
+        });
+        assertAllVerticesFinite(gClip);
+        if (fastTri) {
+          expect(gClip.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+        }
+        expect(gClip.ops.length, `${tc.label} should still draw visible clipped parts`).toBeGreaterThan(0);
+        assertVerticesInsideBounds(
+          gClip,
+          tc.bounds.minX,
+          tc.bounds.maxX,
+          tc.bounds.minY,
+          tc.bounds.maxY,
+        );
+      }
+    }
+
+    // Wholly outside clipBounds produces 0 ops and 0 redundant style/path commands
+    const gMarkerOut = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(gMarkerOut, 10, 10, 10, allMarkers, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gMarkerOut.ops.length).toBe(0);
+    expect(gMarkerOut.allVertices.length).toBe(0);
+    expect(gMarkerOut.styleAndPathCalls).toBe(0);
   });
 
   it('clips bankshot sparks, concussion rings, and ember detonation bursts strictly inside highway guardrails with monotonic flash levels', () => {
@@ -1227,10 +1282,17 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
           clipBounds: HIGHWAY_CLIP_BOUNDS,
         }),
       (g, fe, fi) =>
-        drawConcussionShockRing(g, 482, 410, 72, 0.45, {
+        drawConcussionShockRing(g, 482, 410, 86.25, 0.45, {
           flashEnabled: fe,
           flashIntensity: fi,
           clipBounds: HIGHWAY_CLIP_BOUNDS,
+        }),
+      (g, fe, fi) =>
+        drawConcussionShockRing(g, 476, 110, 86.25, 0.45, {
+          flashEnabled: fe,
+          flashIntensity: fi,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+          angle: -Math.PI * 0.25,
         }),
       (g, fe, fi) =>
         drawEmberDetonationBurst(g, 62, 795, 58, 4, 0.35, {
@@ -1355,6 +1417,28 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
       strokePolyArc(gPoly, 200, 300, 24, -Math.PI * 0.5, Math.PI * 0.5, 8);
       assertVerticesInsideBounds(gPoly, 175, 225, 275, 325);
       expect(gPoly.ops.length).toBeGreaterThanOrEqual(3);
+    }
+
+    // Directional 90-degree #35 concussion cone stays strictly within +/-45 deg of opts.angle (not a 360-deg circle)
+    const coneCx = 270;
+    const coneCy = 460;
+    const coneAngle = -Math.PI * 0.5;
+    const gCone = new RecordingMockGraphics(true);
+    drawConcussionShockRing(gCone, coneCx, coneCy, 86.25, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 0.75,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+      angle: coneAngle,
+    });
+    assertAllVerticesFinite(gCone);
+    expect(gCone.ops.length).toBeGreaterThanOrEqual(4);
+    expect(gCone.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    for (const v of gCone.allVertices) {
+      const a = Math.atan2(v.y - coneCy, v.x - coneCx);
+      let diff = a - coneAngle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      expect(Math.abs(diff)).toBeLessThanOrEqual(Math.PI * 0.25 + 1e-4);
     }
 
     // Zero-radius polygon helpers safely no-op
@@ -1492,7 +1576,7 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
       400,
       18,
       { ruptureActive: true, emberCharges: 4, arcAnchorActive: true },
-      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 0.5, clipBounds: HIGHWAY_CLIP_BOUNDS },
     );
     drawGuardrailBankshotSpark(g, 50, 380, 'left', {
       alpha: 0.9,
@@ -1507,12 +1591,13 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
       flashIntensity: 0,
       seed: 55,
     });
-    drawConcussionShockRing(g, 270, 400, 72, 0.4, {
+    drawConcussionShockRing(g, 270, 400, 86.25, 0.4, {
       flashEnabled: true,
       flashIntensity: 0.5,
       clipBounds: HIGHWAY_CLIP_BOUNDS,
+      angle: -Math.PI / 3,
     });
-    drawConcussionShockRing(g, 270, 400, 72, 0.4, {
+    drawConcussionShockRing(g, 270, 400, 86.25, 0.4, {
       flashEnabled: false,
       flashIntensity: 0,
     });

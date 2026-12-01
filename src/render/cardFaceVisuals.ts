@@ -120,6 +120,7 @@ export interface AsherExpansionMarkersInput {
 export interface AsherMarkerDrawOptions {
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly clipBounds?: ClipBoundsRect | undefined;
 }
 
 export interface BankshotSparkOptions {
@@ -134,6 +135,7 @@ export interface ConcussionRingOptions {
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly angle?: number | undefined;
 }
 
 export interface EmberDetonationOptions {
@@ -369,6 +371,7 @@ const EMBER_SPREAD_TABLES = Object.freeze([
 const ARC_BOLT_MAX_SEGS = 9;
 const ARC_BOLT_SCRATCH_XY = new Float64Array((ARC_BOLT_MAX_SEGS + 1) * 2);
 const CLIP_SEG_SCRATCH = new Float64Array(4);
+const MARKER_SEG_SCRATCH = new Float64Array(8);
 
 // ---------------------------------------------------------------------------
 // Math, Color & Accessibility Utilities
@@ -814,6 +817,107 @@ function fillClippedDiamond(
     }
     if (rightArea <= 1e-6 && leftArea <= 1e-6) {
       g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
+    }
+    return;
+  }
+  g.beginPath();
+  g.moveTo(topX, topY);
+  g.lineTo(rightX, rightY);
+  g.lineTo(botX, botY);
+  g.lineTo(leftX, leftY);
+  g.closePath();
+  g.fillPath();
+}
+
+function isDiamondVisibleInRect(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    rx <= 0 ||
+    ry <= 0
+  ) {
+    return false;
+  }
+  const clampedCx = clamp(cx, minX, maxX);
+  const clampedCy = clamp(cy, minY, maxY);
+  const dxOut = Math.abs(cx - clampedCx);
+  const dyOut = Math.abs(cy - clampedCy);
+  if (dxOut / rx + dyOut / ry >= 1 - 1e-6) {
+    return false;
+  }
+  const effRy = ry * (1 - dxOut / rx);
+  const effRx = rx * (1 - dyOut / ry);
+  const topY = clamp(cy - effRy, minY, maxY);
+  const botY = clamp(cy + effRy, minY, maxY);
+  const leftX = clamp(cx - effRx, minX, maxX);
+  const rightX = clamp(cx + effRx, minX, maxX);
+  const rightArea = Math.abs((rightX - clampedCx) * (botY - topY));
+  const leftArea = Math.abs((clampedCx - leftX) * (botY - topY));
+  return rightArea > 1e-6 || leftArea > 1e-6;
+}
+
+function fillClippedDiamondRect(
+  g: ProceduralGraphicsLike,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    rx <= 0 ||
+    ry <= 0
+  ) {
+    return;
+  }
+  const clampedCx = clamp(cx, minX, maxX);
+  const clampedCy = clamp(cy, minY, maxY);
+  const dxOut = Math.abs(cx - clampedCx);
+  const dyOut = Math.abs(cy - clampedCy);
+  if (dxOut / rx + dyOut / ry >= 1 - 1e-6) {
+    return;
+  }
+
+  const effRy = ry * (1 - dxOut / rx);
+  const effRx = rx * (1 - dyOut / ry);
+  const topX = clampedCx;
+  const topY = clamp(cy - effRy, minY, maxY);
+  const rightX = clamp(cx + effRx, minX, maxX);
+  const rightY = clampedCy;
+  const botX = clampedCx;
+  const botY = clamp(cy + effRy, minY, maxY);
+  const leftX = clamp(cx - effRx, minX, maxX);
+  const leftY = clampedCy;
+
+  const rightArea = Math.abs((rightX - topX) * (botY - topY) - (rightY - topY) * (botX - topX));
+  const leftArea = Math.abs((botX - topX) * (leftY - topY) - (botY - topY) * (leftX - topX));
+  if (rightArea <= 1e-6 && leftArea <= 1e-6) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    if (rightArea > 1e-6) {
+      g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
+    }
+    if (leftArea > 1e-6) {
+      g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
     }
     return;
   }
@@ -2270,34 +2374,89 @@ export function drawAsherExpansionMarkers(
   }
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const hasClip = hasValidBounds(opts.clipBounds);
+  const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
+  const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
+  const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
+  const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
-  // 1. #28 贯裂印记: cold-cyan twin diagonal fracture slashes on right flank (clear of HP bar)
+  // 1. #28 贯裂印记: cold-cyan twin diagonal fracture slashes on right flank (clear of HP bar, strictly clipped)
   if (markers.ruptureActive) {
     const mx = x + radius + 3.5;
     const my = y;
     const ruptureColor = lerpColorHex(0x569bc2, 0x90cbeb, effFlash);
     const ruptureAlpha = lerp(0.84, 0.98, effFlash);
 
-    // Subtle dark backing for readability against bright road markings
-    g.lineStyle(3.0, 0x13222a, 0.78);
-    g.beginPath();
-    g.moveTo(mx - 2.2, my - 4.2);
-    g.lineTo(mx + 2.6, my + 0.6);
-    g.moveTo(mx - 2.2, my + 0.2);
-    g.lineTo(mx + 2.6, my + 5.0);
-    g.strokePath();
+    if (hasClip) {
+      let segCount = 0;
+      if (clipSegmentToRect(mx - 2.2, my - 4.2, mx + 2.6, my + 0.6, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          MARKER_SEG_SCRATCH[0] = cx0;
+          MARKER_SEG_SCRATCH[1] = cy0;
+          MARKER_SEG_SCRATCH[2] = cx1;
+          MARKER_SEG_SCRATCH[3] = cy1;
+          segCount = 1;
+        }
+      }
+      if (clipSegmentToRect(mx - 2.2, my + 0.2, mx + 2.6, my + 5.0, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          const base = segCount * 4;
+          MARKER_SEG_SCRATCH[base] = cx0;
+          MARKER_SEG_SCRATCH[base + 1] = cy0;
+          MARKER_SEG_SCRATCH[base + 2] = cx1;
+          MARKER_SEG_SCRATCH[base + 3] = cy1;
+          segCount += 1;
+        }
+      }
+      if (segCount > 0) {
+        g.lineStyle(3.0, 0x13222a, 0.78);
+        g.beginPath();
+        for (let s = 0; s < segCount; s += 1) {
+          const base = s * 4;
+          g.moveTo(MARKER_SEG_SCRATCH[base]!, MARKER_SEG_SCRATCH[base + 1]!);
+          g.lineTo(MARKER_SEG_SCRATCH[base + 2]!, MARKER_SEG_SCRATCH[base + 3]!);
+        }
+        g.strokePath();
 
-    // Cold-cyan crisp twin diagonal fracture slashes
-    g.lineStyle(1.6, ruptureColor, ruptureAlpha);
-    g.beginPath();
-    g.moveTo(mx - 2.2, my - 4.2);
-    g.lineTo(mx + 2.6, my + 0.6);
-    g.moveTo(mx - 2.2, my + 0.2);
-    g.lineTo(mx + 2.6, my + 5.0);
-    g.strokePath();
+        g.lineStyle(1.6, ruptureColor, ruptureAlpha);
+        g.beginPath();
+        for (let s = 0; s < segCount; s += 1) {
+          const base = s * 4;
+          g.moveTo(MARKER_SEG_SCRATCH[base]!, MARKER_SEG_SCRATCH[base + 1]!);
+          g.lineTo(MARKER_SEG_SCRATCH[base + 2]!, MARKER_SEG_SCRATCH[base + 3]!);
+        }
+        g.strokePath();
+      }
+    } else {
+      // Subtle dark backing for readability against bright road markings
+      g.lineStyle(3.0, 0x13222a, 0.78);
+      g.beginPath();
+      g.moveTo(mx - 2.2, my - 4.2);
+      g.lineTo(mx + 2.6, my + 0.6);
+      g.moveTo(mx - 2.2, my + 0.2);
+      g.lineTo(mx + 2.6, my + 5.0);
+      g.strokePath();
+
+      // Cold-cyan crisp twin diagonal fracture slashes
+      g.lineStyle(1.6, ruptureColor, ruptureAlpha);
+      g.beginPath();
+      g.moveTo(mx - 2.2, my - 4.2);
+      g.lineTo(mx + 2.6, my + 0.6);
+      g.moveTo(mx - 2.2, my + 0.2);
+      g.lineTo(mx + 2.6, my + 5.0);
+      g.strokePath();
+    }
   }
 
-  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along bottom perimeter arc
+  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along bottom perimeter arc (strictly clipped)
   if (emberCount > 0) {
     const angles = EMBER_SPREAD_TABLES[emberCount - 1]!;
     const orbitR = radius + 4.5;
@@ -2313,36 +2472,98 @@ export function drawAsherExpansionMarkers(
       const a = Math.PI * 0.5 + angles[i]!;
       const px = x + Math.cos(a) * orbitR;
       const py = y + Math.sin(a) * orbitR;
-      g.fillStyle(0x2a1618, 0.92);
-      fillDiamond(g, px, py, outerR, outerR);
-      g.fillStyle(pipColor, pipAlpha);
-      fillDiamond(g, px, py, innerR, innerR);
+      if (hasClip) {
+        if (isDiamondVisibleInRect(px, py, outerR, outerR, loX, hiX, loY, hiY)) {
+          g.fillStyle(0x2a1618, 0.92);
+          fillClippedDiamondRect(g, px, py, outerR, outerR, loX, hiX, loY, hiY);
+        }
+        if (isDiamondVisibleInRect(px, py, innerR, innerR, loX, hiX, loY, hiY)) {
+          g.fillStyle(pipColor, pipAlpha);
+          fillClippedDiamondRect(g, px, py, innerR, innerR, loX, hiX, loY, hiY);
+        }
+      } else {
+        g.fillStyle(0x2a1618, 0.92);
+        fillDiamond(g, px, py, outerR, outerR);
+        g.fillStyle(pipColor, pipAlpha);
+        fillDiamond(g, px, py, innerR, innerR);
+      }
     }
   }
 
-  // 3. #42 导弧磁锚: sulfur-gold top crown diamond magnetic beacon (perched below overhead HP bar at y - r - 15)
+  // 3. #42 导弧磁锚: sulfur-gold top crown diamond magnetic beacon (perched below overhead HP bar at y - r - 15, strictly clipped)
   if (markers.arcAnchorActive) {
     const ax = x;
     const ay = y - radius - 4.5;
     const anchorColor = lerpColorHex(0xb9a83a, 0xe3d474, effFlash);
     const anchorAlpha = lerp(0.84, 0.98, effFlash);
 
-    // Dark backing diamond
-    g.fillStyle(0x262111, 0.92);
-    fillDiamond(g, ax, ay, 4.4, 4.2);
+    if (hasClip) {
+      if (isDiamondVisibleInRect(ax, ay, 4.4, 4.2, loX, hiX, loY, hiY)) {
+        g.fillStyle(0x262111, 0.92);
+        fillClippedDiamondRect(g, ax, ay, 4.4, 4.2, loX, hiX, loY, hiY);
+      }
 
-    // Flanking magnetic dipole antenna ticks
-    g.lineStyle(1.3, anchorColor, anchorAlpha);
-    g.beginPath();
-    g.moveTo(ax - 6.0, ay);
-    g.lineTo(ax - 3.0, ay);
-    g.moveTo(ax + 3.0, ay);
-    g.lineTo(ax + 6.0, ay);
-    g.strokePath();
+      let tickCount = 0;
+      if (clipSegmentToRect(ax - 6.0, ay, ax - 3.0, ay, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          MARKER_SEG_SCRATCH[0] = cx0;
+          MARKER_SEG_SCRATCH[1] = cy0;
+          MARKER_SEG_SCRATCH[2] = cx1;
+          MARKER_SEG_SCRATCH[3] = cy1;
+          tickCount = 1;
+        }
+      }
+      if (clipSegmentToRect(ax + 3.0, ay, ax + 6.0, ay, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          const base = tickCount * 4;
+          MARKER_SEG_SCRATCH[base] = cx0;
+          MARKER_SEG_SCRATCH[base + 1] = cy0;
+          MARKER_SEG_SCRATCH[base + 2] = cx1;
+          MARKER_SEG_SCRATCH[base + 3] = cy1;
+          tickCount += 1;
+        }
+      }
+      if (tickCount > 0) {
+        g.lineStyle(1.3, anchorColor, anchorAlpha);
+        g.beginPath();
+        for (let s = 0; s < tickCount; s += 1) {
+          const base = s * 4;
+          g.moveTo(MARKER_SEG_SCRATCH[base]!, MARKER_SEG_SCRATCH[base + 1]!);
+          g.lineTo(MARKER_SEG_SCRATCH[base + 2]!, MARKER_SEG_SCRATCH[base + 3]!);
+        }
+        g.strokePath();
+      }
 
-    // Inner sulfur-gold magnetic diamond core
-    g.fillStyle(anchorColor, anchorAlpha);
-    fillDiamond(g, ax, ay, 3.2, 3.0);
+      if (isDiamondVisibleInRect(ax, ay, 3.2, 3.0, loX, hiX, loY, hiY)) {
+        g.fillStyle(anchorColor, anchorAlpha);
+        fillClippedDiamondRect(g, ax, ay, 3.2, 3.0, loX, hiX, loY, hiY);
+      }
+    } else {
+      // Dark backing diamond
+      g.fillStyle(0x262111, 0.92);
+      fillDiamond(g, ax, ay, 4.4, 4.2);
+
+      // Flanking magnetic dipole antenna ticks
+      g.lineStyle(1.3, anchorColor, anchorAlpha);
+      g.beginPath();
+      g.moveTo(ax - 6.0, ay);
+      g.lineTo(ax - 3.0, ay);
+      g.moveTo(ax + 3.0, ay);
+      g.lineTo(ax + 6.0, ay);
+      g.strokePath();
+
+      // Inner sulfur-gold magnetic diamond core
+      g.fillStyle(anchorColor, anchorAlpha);
+      fillDiamond(g, ax, ay, 3.2, 3.0);
+    }
   }
 }
 
@@ -2395,6 +2616,67 @@ function strokeClippedPolyRing(
     }
   }
   if (drewAny) {
+    g.strokePath();
+  }
+}
+
+function strokeClippedPolyArc(
+  g: ProceduralGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  startAngle: number,
+  endAngle: number,
+  segs: number,
+  bounds: ClipBoundsRect | undefined,
+): void {
+  const span = endAngle - startAngle;
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(span) ||
+    Math.abs(span) <= 1e-6
+  ) {
+    return;
+  }
+  const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
+  if (!hasValidBounds(bounds)) {
+    strokePolyArc(g, cx, cy, r, startAngle, endAngle, count);
+    return;
+  }
+  const loX = Math.min(bounds.minX, bounds.maxX);
+  const hiX = Math.max(bounds.minX, bounds.maxX);
+  const loY = Math.min(bounds.minY, bounds.maxY);
+  const hiY = Math.max(bounds.minY, bounds.maxY);
+
+  const step = span / count;
+  let prevX = cx + Math.cos(startAngle) * r;
+  let prevY = cy + Math.sin(startAngle) * r;
+  let drew = false;
+  for (let i = 1; i <= count; i += 1) {
+    const a = startAngle + i * step;
+    const nextX = cx + Math.cos(a) * r;
+    const nextY = cy + Math.sin(a) * r;
+    if (clipSegmentToRect(prevX, prevY, nextX, nextY, loX, hiX, loY, hiY)) {
+      const cx0 = CLIP_SEG_SCRATCH[0]!;
+      const cy0 = CLIP_SEG_SCRATCH[1]!;
+      const cx1 = CLIP_SEG_SCRATCH[2]!;
+      const cy1 = CLIP_SEG_SCRATCH[3]!;
+      if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+        if (!drew) {
+          g.beginPath();
+          drew = true;
+        }
+        g.moveTo(cx0, cy0);
+        g.lineTo(cx1, cy1);
+      }
+    }
+    prevX = nextX;
+    prevY = nextY;
+  }
+  if (drew) {
     g.strokePath();
   }
 }
@@ -2479,7 +2761,7 @@ export function drawGuardrailBankshotSpark(
   }
 }
 
-/** #35 溢伤震爆: clipped octagonal concussion shock ring with Flash-OFF monotonic intensity. */
+/** #35 溢伤震爆: clipped directional 90-degree concussion cone (when opts.angle is finite) or full octagonal shock ring, Flash-OFF monotonic. */
 export function drawConcussionShockRing(
   g: ProceduralGraphicsLike,
   x: number,
@@ -2508,6 +2790,143 @@ export function drawConcussionShockRing(
 
   const outerColor = lerpColorHex(0xc8555c, 0xf5959b, effFlash);
   const innerColor = lerpColorHex(0xd98040, 0xf7cb8a, effFlash);
+
+  if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
+    const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
+    const startAngle = opts.angle - halfCone;
+    const endAngle = opts.angle + halfCone;
+    const hasClip = hasValidBounds(opts.clipBounds);
+    const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
+    const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
+    const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
+    const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
+
+    // 1. Primary 90-degree outer shock front arc
+    g.lineStyle(
+      lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+      outerColor,
+      fade * lerp(0.58, 0.92, effFlash),
+    );
+    strokeClippedPolyArc(g, x, y, curR, startAngle, endAngle, 8, opts.clipBounds);
+
+    // 2. Flanking 90-degree directional cone boundary rails
+    const flankStartR = curR * 0.16;
+    const cosL = Math.cos(startAngle);
+    const sinL = Math.sin(startAngle);
+    const cosR = Math.cos(endAngle);
+    const sinR = Math.sin(endAngle);
+    const lx0 = x + cosL * flankStartR;
+    const ly0 = y + sinL * flankStartR;
+    const lx1 = x + cosL * curR;
+    const ly1 = y + sinL * curR;
+    const rx0 = x + cosR * flankStartR;
+    const ry0 = y + sinR * flankStartR;
+    const rx1 = x + cosR * curR;
+    const ry1 = y + sinR * curR;
+
+    if (hasClip) {
+      let flankSegs = 0;
+      if (clipSegmentToRect(lx0, ly0, lx1, ly1, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          MARKER_SEG_SCRATCH[0] = cx0;
+          MARKER_SEG_SCRATCH[1] = cy0;
+          MARKER_SEG_SCRATCH[2] = cx1;
+          MARKER_SEG_SCRATCH[3] = cy1;
+          flankSegs = 1;
+        }
+      }
+      if (clipSegmentToRect(rx0, ry0, rx1, ry1, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          const base = flankSegs * 4;
+          MARKER_SEG_SCRATCH[base] = cx0;
+          MARKER_SEG_SCRATCH[base + 1] = cy0;
+          MARKER_SEG_SCRATCH[base + 2] = cx1;
+          MARKER_SEG_SCRATCH[base + 3] = cy1;
+          flankSegs += 1;
+        }
+      }
+      if (flankSegs > 0) {
+        g.lineStyle(
+          lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade),
+          outerColor,
+          fade * lerp(0.42, 0.72, effFlash),
+        );
+        g.beginPath();
+        for (let s = 0; s < flankSegs; s += 1) {
+          const base = s * 4;
+          g.moveTo(MARKER_SEG_SCRATCH[base]!, MARKER_SEG_SCRATCH[base + 1]!);
+          g.lineTo(MARKER_SEG_SCRATCH[base + 2]!, MARKER_SEG_SCRATCH[base + 3]!);
+        }
+        g.strokePath();
+      }
+    } else {
+      g.lineStyle(
+        lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade),
+        outerColor,
+        fade * lerp(0.42, 0.72, effFlash),
+      );
+      g.beginPath();
+      g.moveTo(lx0, ly0);
+      g.lineTo(lx1, ly1);
+      g.moveTo(rx0, ry0);
+      g.lineTo(rx1, ry1);
+      g.strokePath();
+    }
+
+    // 3. Secondary inner 90-degree shock front arc
+    g.lineStyle(
+      lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+      innerColor,
+      fade * lerp(0.45, 0.80, effFlash),
+    );
+    strokeClippedPolyArc(g, x, y, innerR, startAngle, endAngle, 6, opts.clipBounds);
+
+    // 4. Center directional impulse spine along opts.angle
+    const cosC = Math.cos(opts.angle);
+    const sinC = Math.sin(opts.angle);
+    const sx0 = x + cosC * (curR * 0.22);
+    const sy0 = y + sinC * (curR * 0.22);
+    const sx1 = x + cosC * (curR * 0.90);
+    const sy1 = y + sinC * (curR * 0.90);
+    if (hasClip) {
+      if (clipSegmentToRect(sx0, sy0, sx1, sy1, loX, hiX, loY, hiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          g.lineStyle(
+            lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade),
+            innerColor,
+            fade * lerp(0.40, 0.72, effFlash),
+          );
+          g.beginPath();
+          g.moveTo(cx0, cy0);
+          g.lineTo(cx1, cy1);
+          g.strokePath();
+        }
+      }
+    } else {
+      g.lineStyle(
+        lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade),
+        innerColor,
+        fade * lerp(0.40, 0.72, effFlash),
+      );
+      g.beginPath();
+      g.moveTo(sx0, sy0);
+      g.lineTo(sx1, sy1);
+      g.strokePath();
+    }
+    return;
+  }
 
   g.lineStyle(lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade), outerColor, fade * lerp(0.58, 0.92, effFlash));
   strokeClippedPolyRing(g, x, y, curR, 12, opts.clipBounds);
