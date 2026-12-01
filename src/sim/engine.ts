@@ -40,8 +40,10 @@ import {
   isInRedlineZone,
 } from './constants.ts';
 import {
+  SCORCH_HEXER_STOP_TOLERANCE_PX,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
+  isHeatRangedChargingBraced,
   shouldShieldBlockPierce,
 } from './ashlings.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
@@ -195,6 +197,7 @@ const sweptCandidatePool: MutableSweptHitCandidate[] = [];
 let sweptCandidatePoolPeak = 0;
 const blastTargetsScratch: Asher[] = [];
 const blastHitIdsScratch: number[] = [];
+const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
 const hoverTargetsScratch: Asher[] = [];
 const burnZoneTargetsScratch: Asher[] = [];
@@ -2661,9 +2664,15 @@ function applySafeKnockbackBatch(
   let usedHitSet = false;
   try {
     let validCount = 0;
+    const defenseLineY = state.world.defenseLineY;
     for (let i = 0; i < candidateCount; i += 1) {
       const entry = knockbackCandidates[i]!;
-      if (entry.asher.hp > 0 && !isAsherInvulnerable(entry.asher) && entry.push > 0) {
+      if (
+        entry.asher.hp > 0 &&
+        !isAsherInvulnerable(entry.asher) &&
+        !isHeatRangedChargingBraced(entry.asher, defenseLineY) &&
+        entry.push > 0
+      ) {
         if (i !== validCount) {
           const tmp = knockbackCandidates[validCount]!;
           knockbackCandidates[validCount] = entry;
@@ -3161,7 +3170,12 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
-        if (asher.hp > 0 && worldKnockback > 0 && !isAsherInvulnerable(asher)) {
+        if (
+          asher.hp > 0 &&
+          worldKnockback > 0 &&
+          !isAsherInvulnerable(asher) &&
+          !isHeatRangedChargingBraced(asher, blastOriginY)
+        ) {
           const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
           const effectivePush = worldKnockback * (1 - kbResist);
           if (effectivePush > 0) {
@@ -4370,14 +4384,14 @@ function collectReservedPierceIds(
 
 function buildChildExcludeIds(hitIds: readonly number[], reservedCount: number): number[] {
   const hitLen = hitIds.length;
-  const out = new Array<number>(hitLen + reservedCount);
+  childExcludeIdsScratch.length = hitLen + reservedCount;
   for (let i = 0; i < hitLen; i += 1) {
-    out[i] = hitIds[i]!;
+    childExcludeIdsScratch[i] = hitIds[i]!;
   }
   for (let i = 0; i < reservedCount; i += 1) {
-    out[hitLen + i] = reservedRayIdScratch[i]!;
+    childExcludeIdsScratch[hitLen + i] = reservedRayIdScratch[i]!;
   }
-  return out;
+  return childExcludeIdsScratch;
 }
 
 function resolveRicochetVelocity(
@@ -4783,8 +4797,18 @@ function syncProjectileGridAdditions(
   return false;
 }
 
-function queueProjectileKnockback(asher: Asher, rawKnockback: number, lateralShift = 0): void {
-  if (!(rawKnockback > 0) || asher.hp <= 0 || isAsherInvulnerable(asher)) {
+function queueProjectileKnockback(
+  asher: Asher,
+  rawKnockback: number,
+  defenseLineY: number,
+  lateralShift = 0,
+): void {
+  if (
+    !(rawKnockback > 0) ||
+    asher.hp <= 0 ||
+    isAsherInvulnerable(asher) ||
+    isHeatRangedChargingBraced(asher, defenseLineY)
+  ) {
     return;
   }
   const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
@@ -5008,6 +5032,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     if (blastHitIdsScratch.length > 0) {
       blastHitIdsScratch.length = 0;
     }
+    if (childExcludeIdsScratch.length > 0) {
+      childExcludeIdsScratch.length = 0;
+    }
     if (hoverTargetsScratch.length > 0) {
       hoverTargetsScratch.length = 0;
     }
@@ -5182,7 +5209,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           anyAsherKilled = true;
         } else if (detKnockback > 0) {
           const lateralScatter = dist > 1e-6 ? (dx / dist) * (detKnockback * 0.45) : 0;
-          queueProjectileKnockback(asher, detKnockback, lateralScatter);
+          queueProjectileKnockback(asher, detKnockback, state.world.defenseLineY, lateralScatter);
         }
         syncProjectileGridAdditions(ashers, events);
       }
@@ -5349,7 +5376,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (asher.hp <= 0) {
                 anyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
-                queueProjectileKnockback(asher, proj.knockback);
+                queueProjectileKnockback(asher, proj.knockback, state.world.defenseLineY);
               }
               if (syncProjectileGridAdditions(ashers, events)) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1);
@@ -5400,7 +5427,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
                       : {}),
-                    hitIds: childExcludeIds,
+                    hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
                     ...(proj.knockback !== undefined && proj.knockback > 0
                       ? { knockback: proj.knockback }
@@ -5526,7 +5553,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (asher.hp <= 0) {
               anyAsherKilled = true;
             } else if (proj.knockback !== undefined && proj.knockback > 0) {
-              queueProjectileKnockback(asher, proj.knockback);
+              queueProjectileKnockback(asher, proj.knockback, state.world.defenseLineY);
             }
             syncProjectileGridAdditions(ashers, events);
             if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
@@ -5641,7 +5668,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (asher.hp <= 0) {
                 anyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
-                queueProjectileKnockback(asher, proj.knockback);
+                queueProjectileKnockback(asher, proj.knockback, state.world.defenseLineY);
               }
               if (syncProjectileGridAdditions(ashers, events)) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1);
@@ -5688,7 +5715,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
                       : {}),
-                    hitIds: childExcludeIds,
+                    hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
                   };
                   spawnedRicochetsScratch[spawnedRicochetCount] = childProj;
@@ -5875,7 +5902,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         if (asher.hp <= 0) {
           anyAsherKilled = true;
         } else if (proj.knockback !== undefined && proj.knockback > 0) {
-          queueProjectileKnockback(asher, proj.knockback);
+          queueProjectileKnockback(asher, proj.knockback, state.world.defenseLineY);
         }
         if (syncProjectileGridAdditions(ashers, events)) {
           candCount = revalidateRemainingSweptCandidates(proj, k + 1);
@@ -5928,7 +5955,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 ...(proj.armorShredMult !== undefined
                   ? { armorShredMult: proj.armorShredMult }
                   : {}),
-                hitIds: childExcludeIds,
+                hitIds: childExcludeIds.slice(),
                 lifeTicks: 0,
                 ...(proj.knockback !== undefined && proj.knockback > 0
                   ? { knockback: proj.knockback }
@@ -7159,7 +7186,11 @@ function separateMovingAshers(
                     const mSumR = a.radius + other.radius;
                     const mSep = mSumR * ASHER_SEPARATION_RATIO;
                     const mDy = other.y - a.y;
-                    if (Math.abs(mDy) < mSep && Math.abs(other.x - localGapX) < mSumR * 0.85) {
+                    if (
+                      Math.abs(mDy) < mSep &&
+                      Math.abs(other.x - localGapX) < mSumR * 0.85 &&
+                      Math.abs(other.x - localGapX) <= Math.abs(a.x - localGapX) + 2
+                    ) {
                       const otherLeads =
                         mDy > 0.5 || (Math.abs(mDy) <= 0.5 && other.id < a.id);
                       if (otherLeads) {
@@ -7481,11 +7512,21 @@ function separateMovingAshers(
                   const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
                   const allowSqueeze = alignedInGap && bestClearance >= -worstMinDist * 0.35;
                   if (dyAfter < 0 && !allowSqueeze && distAfter < worstMinDist * 0.90) {
-                    const brakeY = Math.min(
-                      worstMinDist - distAfter,
-                      Math.max(MAX_SEPARATION_Y_STEP * 1.5, origAY - minAY),
-                    );
-                    a.y = clamp(origAY - brakeY, minAY, maxAY);
+                    if (alignedInGap) {
+                      // Widest gap on a road-spanning row is tighter than the comfort squeeze band:
+                      // slow down on sepPass 0 rather than zeroing forward motion back to preYA.
+                      if (sepPass === 0) {
+                        const tickStep = Math.max(0, origAY - minAY);
+                        const brakeY = Math.min(worstMinDist - distAfter, tickStep * 0.55);
+                        a.y = clamp(origAY - brakeY, minAY, maxAY);
+                      }
+                    } else {
+                      const brakeY = Math.min(
+                        worstMinDist - distAfter,
+                        Math.max(MAX_SEPARATION_Y_STEP * 1.5, origAY - minAY),
+                      );
+                      a.y = clamp(origAY - brakeY, minAY, maxAY);
+                    }
                   } else if (dyAfter >= 0 && sepPass === 0) {
                     const pushY = Math.min(MAX_SEPARATION_Y_STEP, (worstMinDist - distAfter) * 0.5);
                     a.y = clamp(origAY + pushY, origAY, maxAY);
@@ -7650,7 +7691,7 @@ function separateMovingAshers(
               const u = stationaryScratch[si]!;
               const uMinDist = (b.radius + u.radius) * ASHER_SEPARATION_RATIO;
               if (
-                Math.abs(b.y - u.y) < uMinDist * 0.65 &&
+                Math.abs(b.y - u.y) < uMinDist * 0.58 &&
                 (u.x - b.x) * bEscapeDir > -2 &&
                 Math.abs(u.x - b.x) < uMinDist + 4
               ) {
@@ -7664,7 +7705,7 @@ function separateMovingAshers(
                 const other = movingScratch[mi]!;
                 const mMinDist = (b.radius + other.radius) * ASHER_SEPARATION_RATIO;
                 if (
-                  Math.abs(other.y - b.y) < mMinDist &&
+                  Math.abs(other.y - b.y) < mMinDist * 0.62 &&
                   (other.x - b.x) * bEscapeDir > 0 &&
                   Math.abs(other.x - b.x) < mMinDist + 4
                 ) {
@@ -7680,7 +7721,7 @@ function separateMovingAshers(
               const u = stationaryScratch[si]!;
               const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
               if (
-                Math.abs(a.y - u.y) < uMinDist * 0.65 &&
+                Math.abs(a.y - u.y) < uMinDist * 0.58 &&
                 (u.x - a.x) * aEscapeDir > -2 &&
                 Math.abs(u.x - a.x) < uMinDist + 4
               ) {
@@ -7694,7 +7735,7 @@ function separateMovingAshers(
                 const other = movingScratch[mi]!;
                 const mMinDist = (a.radius + other.radius) * ASHER_SEPARATION_RATIO;
                 if (
-                  Math.abs(other.y - a.y) < mMinDist &&
+                  Math.abs(other.y - a.y) < mMinDist * 0.62 &&
                   (other.x - a.x) * aEscapeDir > 0 &&
                   Math.abs(other.x - a.x) < mMinDist + 4
                 ) {
@@ -8051,7 +8092,7 @@ function separateMovingAshers(
                         const u = stationaryScratch[si]!;
                         const uMinDist = (b.radius + u.radius) * ASHER_SEPARATION_RATIO;
                         if (
-                          Math.abs(b.y - u.y) < uMinDist * 0.65 &&
+                          Math.abs(b.y - u.y) < uMinDist * 0.58 &&
                           (u.x - b.x) * bEscapeDir > -2 &&
                           Math.abs(u.x - b.x) < uMinDist + 4
                         ) {
@@ -8290,7 +8331,12 @@ function applyCounterSalvoImpact(
   app.isCounterSalvo = true;
   applyDamageToAsher(state, hitTarget, app, events);
 
-  if (hitTarget.hp > 0 && ctx.counterKb > 0 && !isAsherInvulnerable(hitTarget)) {
+  if (
+    hitTarget.hp > 0 &&
+    ctx.counterKb > 0 &&
+    !isAsherInvulnerable(hitTarget) &&
+    !isHeatRangedChargingBraced(hitTarget, state.world.defenseLineY)
+  ) {
     const kbResist = clamp(sanitizeFinite(hitTarget.kbResist ?? 0, 0, 0, 1), 0, 1);
     const effectivePush = ctx.counterKb * (1 - kbResist);
     if (effectivePush > 0) {
@@ -8776,7 +8822,7 @@ function stepAshersAndBreaches(
           }
         } else if ((asher.stopRange ?? 0) > 0) {
           const stopY = state.world.defenseLineY - asher.stopRange!;
-          if (asher.y >= stopY) {
+          if (asher.y >= stopY - SCORCH_HEXER_STOP_TOLERANCE_PX) {
             asher.vy = 0;
             if (!asher.isBoss && (asher.rangedAttackIntervalTicks ?? 0) > 0) {
               const nextCd = (asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!) - 1;

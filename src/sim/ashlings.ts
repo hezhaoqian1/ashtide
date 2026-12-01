@@ -307,7 +307,7 @@ export function resolveAshlingDebutForTide(tideNumber: number): AshlingDebutMeta
  */
 export const SCORCH_HEXER_CHARGE_SEC = 0.65;
 export const SCORCH_HEXER_CHARGE_TICKS = Math.round(SCORCH_HEXER_CHARGE_SEC * TICK_RATE);
-export const SCORCH_HEXER_STOP_TOLERANCE_PX = 2;
+export const SCORCH_HEXER_STOP_TOLERANCE_PX = 1e-6;
 export const SCORCH_HEXER_TELEGRAPH_TICKS = SCORCH_HEXER_CHARGE_TICKS;
 
 export type ScorchHexerChargeSnapshot = Pick<
@@ -370,6 +370,56 @@ export function computeScorchHexerChargeRatio(
     return 0;
   }
   return clampUnit((windowTicks - cd + 1) / windowTicks);
+}
+
+/**
+ * Pure deterministic predicate returning true when a non-Boss heat-inflicting ranged Ashling
+ * is stationed at its firing line (`y >= defenseLineY - stopRange - 1e-6`) and actively inside
+ * its `0.65s` pre-fire charge window (`0 < rangedCooldownTicks <= windowTicks`).
+ * While braced in this window, ordinary combat knockback is ignored so micro-knockback cannot
+ * charge-lock it indefinitely; only killing it or a Boss `charge_interrupt` pushback cancels the shot.
+ */
+export function isHeatRangedChargingBraced(
+  asher: {
+    readonly isBoss?: boolean;
+    readonly turretHeatOnHit?: number;
+    readonly stopRange?: number;
+    readonly rangedAttackIntervalTicks?: number;
+    readonly rangedCooldownTicks?: number;
+    readonly y: number;
+  },
+  defenseLineY: number,
+): boolean {
+  if (asher.isBoss) {
+    return false;
+  }
+  const heatOnHit = asher.turretHeatOnHit;
+  const stopRange = asher.stopRange;
+  const interval = asher.rangedAttackIntervalTicks;
+  const cd = asher.rangedCooldownTicks;
+  if (
+    heatOnHit === undefined ||
+    !Number.isFinite(heatOnHit) ||
+    heatOnHit <= 0 ||
+    stopRange === undefined ||
+    !Number.isFinite(stopRange) ||
+    stopRange <= 0 ||
+    interval === undefined ||
+    !Number.isFinite(interval) ||
+    interval <= 0 ||
+    cd === undefined ||
+    !Number.isFinite(cd) ||
+    !Number.isFinite(defenseLineY) ||
+    !Number.isFinite(asher.y)
+  ) {
+    return false;
+  }
+  const windowTicks = Math.min(SCORCH_HEXER_TELEGRAPH_TICKS, Math.max(1, Math.trunc(interval)));
+  return (
+    asher.y >= defenseLineY - stopRange - SCORCH_HEXER_STOP_TOLERANCE_PX &&
+    cd > 0 &&
+    cd <= windowTicks
+  );
 }
 
 /**

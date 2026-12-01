@@ -202,7 +202,7 @@
 #### 行为状态机与边界不变量
 1. **三态行为流（`marching` → `charging` → `firing`）**：
    - `marching`：`y < 415px` 时以 `86.25 px/s` 推进；到达 `stopY = 415px` 后 `vy = 0` 进入驻停；入场首次攻击冷却为 `round(2.65 × 60 × 0.5) = 80 ticks`（`1.33s`，遵循 `src/sim/tide.ts L885`），避免抵达当帧无预警秒射；若被击退至 `y < stopY` 后重新步入 `stopY`，由 `clampRangedReentryCooldown` 将 `rangedCooldownTicks` 保底钳位至 `>= 39 ticks`（`0.65s`），确保每次重新就位均保留完整蓄力前摇、杜绝偷袭秒射。
-   - `charging`（最后 `0.65s` 蓄力前摇）：当 `y >= stopY` 且 `0 < rangedCooldownTicks <= 39` 时，渲染层通过纯只读函数 `computeScorchHexerChargeRatio(asher)`（`src/sim/ashlings.ts`）读取 `[0, 1]` 蓄力进度，驱动音叉角与热炉囊膨胀收束预警。**若玩家在 `0.65s` 内击杀它，本次灌热弹完全取消**。
+   - `charging`（最后 `0.65s` 蓄力前摇）：当 `y >= stopY` 且 `0 < rangedCooldownTicks <= 39` 时，渲染层通过纯只读函数 `computeScorchHexerChargeRatio(asher)`（`src/sim/ashlings.ts`）读取 `[0, 1]` 蓄力进度，驱动音叉角与热炉囊膨胀收束预警。**蓄力期间其音叉底足扎地锚定、免疫常规战斗击退（杜绝轻击退无限重置蓄力锁死）；仅在 `0.65s` 内击杀或触发执潮者 `charge_interrupt` 冲撞退让时才会打断本次灌热弹**。
    - `firing`：`rangedCooldownTicks` 归零瞬间发射热蚀弹（`attackKind: 'spit'`），对防线造成 `3 × effectiveBreachMult` 伤害并累加 `pendingHeatOnHit += 9`；若当前炮台 `heat + 9 >= maxHeat` 且未处于过热，则当帧拉入标准过热锁死（发 `overheat(entered: true)`）。若炮台已处于过热锁死中，热量仍钳位至 `maxHeat`、不重复重置锁死计时器（防止无限锁死软锁）。
 2. **确定性与规则卡交互**：
    - **确定性**：`rangedCooldownTicks` 与 `turretHeatOnHit` 已全量纳入 `src/sim/hash.ts`（`L234–238`）；视觉前摇直接由 `rangedCooldownTicks` 纯函数推导，零新增可变状态。

@@ -2468,10 +2468,13 @@ export class AshtideScene extends Phaser.Scene {
   private hpTrailMap = new Map<number, HpTrailEntry>();
   private readonly hpTrailPool: HpTrailEntry[] = [];
   private readonly freshHpTrailIdsScratch = new DenseIntKeySet(64);
-  private readonly asherById = new Map<number, Asher>();
+  private readonly asherById = new DenseIntKeyMap<Asher>(128);
   private asherByIdRef: readonly Asher[] | null = null;
-  private asherByIdNextEntityId = -1;
   private asherByIdLen = -1;
+  private asherByIdFirstId = -1;
+  private asherByIdMidId = -1;
+  private asherByIdLastId = -1;
+  private asherByIdKills = -1;
   private readonly aliveIdScratch = new DenseIntKeySet(128);
   private readonly idStringCache = new Map<number, string>();
   private idCachePruneFrames = 0;
@@ -2624,6 +2627,18 @@ export class AshtideScene extends Phaser.Scene {
   private bannerSuppressedByDebut = false;
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
+  private readonly bossEscortAuraPool: Array<{
+    id: number;
+    simX: number;
+    simY: number;
+    radiusSq: number;
+  }> = [
+    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
+  ];
+  private activeBossEscortAuraCount = 0;
   private readonly bulwarkToneScratch: BulwarkAuraTone = createBulwarkAuraToneScratch();
   private readonly volatileToneScratch: VolatileCoreTone = createVolatileCoreToneScratch();
   private readonly enragedToneScratch: EnragedVisualTone = createEnragedVisualToneScratch();
@@ -3585,11 +3600,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.releaseReferences();
     this.clearPreStepProjectiles(true);
-    this.asherById.clear();
-    this.asherByIdRef = null;
-    this.asherByIdNextEntityId = -1;
-    this.asherByIdLen = -1;
+    this.resetAsherByIdIndex(true);
     this.activeBulwarkEmitterCount = 0;
+    this.activeBossEscortAuraCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutLabel.setVisible(false);
@@ -3644,11 +3657,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.releaseReferences();
     this.clearPreStepProjectiles(true);
-    this.asherById.clear();
-    this.asherByIdRef = null;
-    this.asherByIdNextEntityId = -1;
-    this.asherByIdLen = -1;
+    this.resetAsherByIdIndex(true);
     this.activeBulwarkEmitterCount = 0;
+    this.activeBossEscortAuraCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
@@ -3821,7 +3832,7 @@ export class AshtideScene extends Phaser.Scene {
   private isProtectedByBulwarkEmitter(asher: Asher): boolean {
     if (
       asher.isBoss ||
-      this.activeBulwarkEmitterCount <= 0 ||
+      (this.activeBulwarkEmitterCount <= 0 && this.activeBossEscortAuraCount <= 0) ||
       asher.y + asher.radius <= TOP_ENGAGE_Y
     ) {
       return false;
@@ -3834,6 +3845,17 @@ export class AshtideScene extends Phaser.Scene {
       const dx = asher.x - em.simX;
       const dy = asher.y - em.simY;
       if (dx * dx + dy * dy <= em.radiusSq) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.activeBossEscortAuraCount; i += 1) {
+      const bossEm = this.bossEscortAuraPool[i];
+      if (!bossEm || bossEm.id === asher.id) {
+        continue;
+      }
+      const dx = asher.x - bossEm.simX;
+      const dy = asher.y - bossEm.simY;
+      if (dx * dx + dy * dy <= bossEm.radiusSq) {
         return true;
       }
     }
@@ -4262,25 +4284,51 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
+  private resetAsherByIdIndex(releaseRefs = false): void {
+    if (releaseRefs) {
+      this.asherById.releaseReferences();
+    } else {
+      this.asherById.clear();
+    }
+    this.asherByIdRef = null;
+    this.asherByIdLen = -1;
+    this.asherByIdFirstId = -1;
+    this.asherByIdMidId = -1;
+    this.asherByIdLastId = -1;
+    this.asherByIdKills = -1;
+  }
+
   private syncAsherByIdIndex(): void {
     this.asherById.clear();
     const ashers = this.sim.ashers;
-    for (let i = 0; i < ashers.length; i += 1) {
+    const len = ashers.length;
+    for (let i = 0; i < len; i += 1) {
       const a = ashers[i];
       if (a) {
         this.asherById.set(a.id, a);
       }
     }
     this.asherByIdRef = ashers;
-    this.asherByIdNextEntityId = this.sim.nextEntityId;
-    this.asherByIdLen = ashers.length;
+    this.asherByIdLen = len;
+    this.asherByIdFirstId = len > 0 ? (ashers[0]?.id ?? -1) : -1;
+    this.asherByIdMidId = len > 0 ? (ashers[len >> 1]?.id ?? -1) : -1;
+    this.asherByIdLastId = len > 0 ? (ashers[len - 1]?.id ?? -1) : -1;
+    this.asherByIdKills = this.sim.kills;
   }
 
   private ensureAsherByIdIndex(): void {
+    const ashers = this.sim.ashers;
+    const len = ashers.length;
+    const firstId = len > 0 ? (ashers[0]?.id ?? -1) : -1;
+    const midId = len > 0 ? (ashers[len >> 1]?.id ?? -1) : -1;
+    const lastId = len > 0 ? (ashers[len - 1]?.id ?? -1) : -1;
     if (
-      this.asherByIdRef !== this.sim.ashers ||
-      this.asherByIdNextEntityId !== this.sim.nextEntityId ||
-      this.asherByIdLen !== this.sim.ashers.length
+      this.asherByIdRef !== ashers ||
+      this.asherByIdLen !== len ||
+      this.asherByIdFirstId !== firstId ||
+      this.asherByIdMidId !== midId ||
+      this.asherByIdLastId !== lastId ||
+      this.asherByIdKills !== this.sim.kills
     ) {
       this.syncAsherByIdIndex();
     }
@@ -5592,10 +5640,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sameTickFireRays.length = 0;
       this.sameTickFireRayCount = 0;
       this.killedEntityPool.length = 0;
-      this.asherById.clear();
-      this.asherByIdRef = null;
-      this.asherByIdNextEntityId = -1;
-      this.asherByIdLen = -1;
+      this.resetAsherByIdIndex(true);
       this.aliveIdScratch.clear();
       this.idStringCache.clear();
       this.idCachePruneFrames = 0;
@@ -5653,6 +5698,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherPool.length = 0;
       this.bulwarkEmitterPool.length = 0;
       this.activeBulwarkEmitterCount = 0;
+      this.activeBossEscortAuraCount = 0;
       this.hadRedlineProjectileInFlight = false;
       this.breachFlashTotalMs = 260;
       this.resetHeatTrendTracker();
@@ -5807,6 +5853,7 @@ export class AshtideScene extends Phaser.Scene {
     this.muzzleFlash.inRedline = false;
     this.muzzleFlash.bright = true;
     this.clearHpTrailMap();
+    this.resetAsherByIdIndex(true);
     this.ensureAsherByIdIndex();
     this.particleCursor = 0;
     this.impactRingCursor = 0;
@@ -5822,6 +5869,7 @@ export class AshtideScene extends Phaser.Scene {
     this.preStepAsherById.releaseReferences();
     this.preStepProjById.clear();
     this.activeBulwarkEmitterCount = 0;
+    this.activeBossEscortAuraCount = 0;
     this.lastBossDeathFeedback = null;
     this.wasInRedlineZone = false;
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
@@ -10000,14 +10048,43 @@ export class AshtideScene extends Phaser.Scene {
     const partingIntensity =
       !simPartingActive && bossWarn.warningActive ? bossWarn.warningIntensity : 0;
     let emitterCount = 0;
+    let bossEscortAuraCount = 0;
     for (let i = 0; i < activeCount; i += 1) {
       const asher = this.sim.ashers[i]!;
-      if (
-        asher.isBoss ||
-        asher.hp <= 0 ||
-        asher.bulwarkAura === undefined ||
-        asher.y + asher.radius <= TOP_ENGAGE_Y
-      ) {
+      if (asher.hp <= 0 || asher.y + asher.radius <= TOP_ENGAGE_Y) {
+        continue;
+      }
+      if (asher.isBoss) {
+        if (!isBossEntering(asher)) {
+          const escortR = asher.escortAuraRadius ?? 0;
+          const escortDr = asher.escortDamageReduction ?? 0;
+          if (
+            Number.isFinite(escortR) &&
+            escortR > 0 &&
+            Number.isFinite(escortDr) &&
+            escortDr > 0
+          ) {
+            let bSlot = this.bossEscortAuraPool[bossEscortAuraCount];
+            if (bSlot === undefined) {
+              bSlot = {
+                id: asher.id,
+                simX: asher.x,
+                simY: asher.y,
+                radiusSq: escortR * escortR,
+              };
+              this.bossEscortAuraPool.push(bSlot);
+            } else {
+              bSlot.id = asher.id;
+              bSlot.simX = asher.x;
+              bSlot.simY = asher.y;
+              bSlot.radiusSq = escortR * escortR;
+            }
+            bossEscortAuraCount += 1;
+          }
+        }
+        continue;
+      }
+      if (asher.bulwarkAura === undefined) {
         continue;
       }
       const auraR = asher.bulwarkAura.radius;
@@ -10054,82 +10131,85 @@ export class AshtideScene extends Phaser.Scene {
       emitterCount += 1;
     }
     this.activeBulwarkEmitterCount = emitterCount;
+    this.activeBossEscortAuraCount = bossEscortAuraCount;
 
-    if (emitterCount > 0) {
+    if (emitterCount > 0 || bossEscortAuraCount > 0) {
       const bTone = fillBulwarkAuraVisualTone(
         this.bulwarkToneScratch,
         flashVisible,
         worldFlashIntensity,
         this.visualTimeMs,
       );
-      const hasFastTri = typeof g.fillTriangle === 'function';
-      const tickLen = 6;
-      for (let i = 0; i < emitterCount; i += 1) {
-        const em = this.bulwarkEmitterPool[i]!;
-        g.fillStyle(bTone.fillColor, bTone.fillAlpha);
-        fillPolyDisk(g, em.drawX, em.drawY, em.radius, 24, WORLD_HIGHWAY_CLIP_BOUNDS);
-        drawPrecomputedRingFast(
-          g,
-          em.drawX,
-          em.drawY,
-          em.radius,
-          24,
-          2.0,
-          bTone.rimColor,
-          bTone.rimAlpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
-        if (hasFastTri) {
-          g.fillStyle(bTone.rimColor, bTone.rimAlpha);
-          fillClippedRectFast(g, em.drawX - em.radius - 1, em.drawY - tickLen, 2, tickLen * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillClippedRectFast(g, em.drawX + em.radius - 1, em.drawY - tickLen, 2, tickLen * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillClippedRectFast(g, em.drawX - tickLen, em.drawY - em.radius - 1, tickLen * 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillClippedRectFast(g, em.drawX - tickLen, em.drawY + em.radius - 1, tickLen * 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
-        } else {
-          fillThickLineFast(
+      if (emitterCount > 0) {
+        const hasFastTri = typeof g.fillTriangle === 'function';
+        const tickLen = 6;
+        for (let i = 0; i < emitterCount; i += 1) {
+          const em = this.bulwarkEmitterPool[i]!;
+          g.fillStyle(bTone.fillColor, bTone.fillAlpha);
+          fillPolyDisk(g, em.drawX, em.drawY, em.radius, 24, WORLD_HIGHWAY_CLIP_BOUNDS);
+          drawPrecomputedRingFast(
             g,
-            em.drawX - em.radius,
-            em.drawY - tickLen,
-            em.drawX - em.radius,
-            em.drawY + tickLen,
-            2,
+            em.drawX,
+            em.drawY,
+            em.radius,
+            24,
+            2.0,
             bTone.rimColor,
             bTone.rimAlpha,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
-          fillThickLineFast(
-            g,
-            em.drawX + em.radius,
-            em.drawY - tickLen,
-            em.drawX + em.radius,
-            em.drawY + tickLen,
-            2,
-            bTone.rimColor,
-            bTone.rimAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
-          fillThickLineFast(
-            g,
-            em.drawX - tickLen,
-            em.drawY - em.radius,
-            em.drawX + tickLen,
-            em.drawY - em.radius,
-            2,
-            bTone.rimColor,
-            bTone.rimAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
-          fillThickLineFast(
-            g,
-            em.drawX - tickLen,
-            em.drawY + em.radius,
-            em.drawX + tickLen,
-            em.drawY + em.radius,
-            2,
-            bTone.rimColor,
-            bTone.rimAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
+          if (hasFastTri) {
+            g.fillStyle(bTone.rimColor, bTone.rimAlpha);
+            fillClippedRectFast(g, em.drawX - em.radius - 1, em.drawY - tickLen, 2, tickLen * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillClippedRectFast(g, em.drawX + em.radius - 1, em.drawY - tickLen, 2, tickLen * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillClippedRectFast(g, em.drawX - tickLen, em.drawY - em.radius - 1, tickLen * 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillClippedRectFast(g, em.drawX - tickLen, em.drawY + em.radius - 1, tickLen * 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+          } else {
+            fillThickLineFast(
+              g,
+              em.drawX - em.radius,
+              em.drawY - tickLen,
+              em.drawX - em.radius,
+              em.drawY + tickLen,
+              2,
+              bTone.rimColor,
+              bTone.rimAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              g,
+              em.drawX + em.radius,
+              em.drawY - tickLen,
+              em.drawX + em.radius,
+              em.drawY + tickLen,
+              2,
+              bTone.rimColor,
+              bTone.rimAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              g,
+              em.drawX - tickLen,
+              em.drawY - em.radius,
+              em.drawX + tickLen,
+              em.drawY - em.radius,
+              2,
+              bTone.rimColor,
+              bTone.rimAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              g,
+              em.drawX - tickLen,
+              em.drawY + em.radius,
+              em.drawX + tickLen,
+              em.drawY + em.radius,
+              2,
+              bTone.rimColor,
+              bTone.rimAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+          }
         }
       }
     }
@@ -13025,8 +13105,17 @@ export class AshtideScene extends Phaser.Scene {
           asher.bulwarkAura.radius > 0 &&
           asher.bulwarkAura.damageReduction > 0);
       if (isBulwarkWarder) {
-        // Ash-warder cyan-steel dorsal bulwark emitter node + cyan-steel visors (WCAG >= 3.0:1)
+        // Ash-warder cyan-steel dorsal bulwark emitter node + cyan-steel visors
+        // (WCAG >= 3.0:1 vs #25282f asphalt & #475569 hull; strictly monotonic across 0%<=25%<=50%<=100%)
         const emitR = Math.max(3.6, r * 0.28);
+        const warderOuterColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0x60bcd8, 0x67e8f9, asherFlashIntensity)
+            : 0x60bcd8;
+        const warderInnerColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0x93c5d8, 0xecfeff, asherFlashIntensity)
+            : 0x93c5d8;
         g.fillStyle(0x243442, 1);
         fillQuadFast(
           g,
@@ -13040,7 +13129,7 @@ export class AshtideScene extends Phaser.Scene {
           cy - r * 0.14,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
-        g.fillStyle(0x67e8f9, 0.95);
+        g.fillStyle(warderOuterColor, 0.88 + 0.07 * asherFlashIntensity);
         fillQuadFast(
           g,
           cx,
@@ -13053,10 +13142,10 @@ export class AshtideScene extends Phaser.Scene {
           cy - r * 0.14,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
-        g.fillStyle(0x67e8f9, 1);
+        g.fillStyle(warderOuterColor, 0.90 + 0.10 * asherFlashIntensity);
         fillClippedRectFast(g, cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
         fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
-        g.fillStyle(0xecfeff, 0.95);
+        g.fillStyle(warderInnerColor, 0.85 + 0.10 * asherFlashIntensity);
         fillClippedRectFast(g, cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
         fillClippedRectFast(g, cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
