@@ -2599,8 +2599,8 @@ describe('Ashtide game data validation', () => {
       ),
     };
     expect(
-      validateGameData(bloatedRico).errors.some((e) => e.includes('ricochet_on_hit') && e.includes('1.62')),
-      'validator must reject ricochet_on_hit total bounce multiplier > 1.62',
+      validateGameData(bloatedRico).errors.some((e) => e.includes('ricochet_on_hit') && e.includes('1.55')),
+      'validator must reject ricochet_on_hit total bounce multiplier > 1.55',
     ).toBe(true);
 
     // 6. [P1-4a] regenerating_aegis_plate must exceed ranged_barrage intervalSec + telegraphSec (5.2 + 0.95 = 6.15s)
@@ -4537,11 +4537,13 @@ describe('Ashtide game data validation', () => {
     const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexText).toContain('独立缩锁');
 
-    // [R15-04] survival-reactive-counterbarrage rescues 78.6% stagger self-stun (<=0.35s stagger, >=5 heat refund; preserves 0.68x contract)
+    // [R15-04 / R17-4] survival-reactive-counterbarrage avoids self-stun (< 0.55s) while preventing dumb T15 cruise (<= 4 heat refund, >= 0.35s stagger; preserves 0.68x/0.70s contract)
     const liveCounter = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
     const liveCounterEff = liveCounter.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
-    expect(liveCounterEff.fireStaggerSec).toBeLessThanOrEqual(0.35 + 1e-9);
-    expect(liveCounterEff.heatRefundOnHit).toBeGreaterThanOrEqual(5 - 1e-9);
+    expect(liveCounterEff.fireStaggerSec).toBeLessThan(0.55);
+    expect(liveCounterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.35 - 1e-9);
+    expect(liveCounterEff.heatRefundOnHit).toBeGreaterThanOrEqual(2 - 1e-9);
+    expect(liveCounterEff.heatRefundOnHit).toBeLessThanOrEqual(4 + 1e-9);
 
     // [R15-05] alternating-barrels excludes ridgebreaker trap; armor-salvage-bounty buffed (215 radius / 62% strip); trifurcate-prism nudged for ashlance
     const liveAlt = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
@@ -4983,11 +4985,24 @@ describe('Ashtide game data validation', () => {
     }
     for (const validCap of [4, 36, 72]) {
       const res = validateGameData(withMutatedAegis({ maxShieldForgedPerTide: validCap }));
+      expect(res.ok, `[R43-D2] bundle with maxShieldForgedPerTide=${validCap} must pass validation`).toBe(true);
       expect(
         res.errors.some((e) => e.includes('maxShieldForgedPerTide')),
         `[R43-D2] must accept maxShieldForgedPerTide=${validCap}`,
       ).toBe(false);
     }
+    expect(
+      validateGameData(withMutatedAegis({ shieldRefillAmount: 0, maxShieldForgedPerTide: 0 })).errors.some((e) =>
+        e.includes('maxShieldForgedPerTide'),
+      ),
+      '[R43-D2] must still reject maxShieldForgedPerTide=0 even when shieldRefillAmount=0',
+    ).toBe(true);
+    expect(
+      validateGameData(withMutatedAegis({ shieldRefillAmount: Number.NaN, maxShieldForgedPerTide: 36 })).errors.some(
+        (e) => e.includes('maxShieldForgedPerTide'),
+      ),
+      '[R43-D2] must not spuriously flag valid maxShieldForgedPerTide=36 when shieldRefillAmount=NaN',
+    ).toBe(false);
 
     // 2. [SYS-1f] isolated shieldRefillAmount > shieldCostPerTrigger (7 > 6, both individually in-range)
     const badRefillGtCost = validateGameData(
@@ -5151,5 +5166,508 @@ describe('Ashtide game data validation', () => {
     // 7. [R16-P2] CODEX cinderlob 3-field spec cell parity
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codex, '[R16-P2] CODEX cinderlob table row must keep 3rd slash field `0`').toContain('**`0.50s`** / **`70px`** / `0`');
+  });
+
+  it('[R17-Audit & Commit 4I] closes cold-bore Redline/tuning-spike/split bypasses, R17 card rebalances, copy parity, and Boss/Batch2B validator hooks', () => {
+    const withMutatedCard = (
+      cardId: string,
+      mutate: (c: UpgradeCardDef) => UpgradeCardDef,
+    ): GameDataBundle => {
+      const b = cloneBundle();
+      return {
+        ...b,
+        cards: b.cards.map((c) => (c.id === cardId ? mutate(c) : c)),
+      };
+    };
+
+    // 1. [R17-1] cold_bore_burst must reject Redline-stacking thresholds (coldThreshold > 40) and narrow gaps (< 15)
+    const redlineStackCold = withMutatedCard('chassis-cold-bore-chamber', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'cold_bore_burst',
+            coldThreshold: 80,
+            coldDamageMultiplier: 1.15,
+            coldArmorShredBonus: 0.35,
+            hotThreshold: 81,
+            hotDamageMultiplier: 0.35,
+            passiveCoolMultiplier: 0.92,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(redlineStackCold).errors.some((e) => e.includes('cold_bore_burst') && e.includes('40')),
+      '[R17-1] must reject coldThreshold=80 stacking inside 70-90% Redline',
+    ).toBe(true);
+
+    const narrowGapCold = withMutatedCard('chassis-cold-bore-chamber', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'cold_bore_burst',
+            coldThreshold: 35,
+            coldDamageMultiplier: 1.3,
+            coldArmorShredBonus: 0.2,
+            hotThreshold: 45,
+            hotDamageMultiplier: 0.75,
+            passiveCoolMultiplier: 0.9,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(narrowGapCold).errors.some((e) => e.includes('cold_bore_burst') && e.includes('15')),
+      '[R17-1] must reject hotThreshold - coldThreshold < 15 knife-edge cliff',
+    ).toBe(true);
+
+    // 2. [R17-2] Field tuning single-stack spike bypass (maxStacks=1 packing entire pooled budget into 1 pick)
+    const spikedDmgTuning: GameDataBundle = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-barrel-rifling'
+          ? { ...t, maxStacks: 1, effect: { kind: 'barrel_damage' as const, damageBonusRatio: 0.08 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(spikedDmgTuning).errors.some((e) => e.includes('barrel_damage') && e.includes('0.03')),
+      '[R17-2] must reject single-stack +8% barrel_damage tuning spike',
+    ).toBe(true);
+
+    const spikedCoolTuning: GameDataBundle = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-cooling-fins'
+          ? { ...t, maxStacks: 1, effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.09, heatCapacityBonus: 20 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(spikedCoolTuning).errors.some((e) => e.includes('cooling_capacity') && e.includes('0.03')),
+      '[R17-2] must reject single-stack +9%/+20 cooling_capacity tuning spike',
+    ).toBe(true);
+
+    // 3. [R17-3] split_projectile tight boss-melter || loophole (pierceDelta=0 with 3 * 0.483 = 1.449x)
+    const tightSplitBypass = withMutatedCard('ballistics-trifurcate-prism', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 3,
+            spreadAddDeg: 18,
+            damageMultiplier: 0.483,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 1,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(tightSplitBypass).errors.some((e) => e.includes('split_projectile')),
+      '[R17-3] must reject pierceDelta=0 tight boss-melter split_projectile bypass',
+    ).toBe(true);
+
+    const fractionalPierceSplit = withMutatedCard('ballistics-trifurcate-prism', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 3,
+            spreadAddDeg: 10,
+            damageMultiplier: 0.416,
+            pierceDelta: -0.5,
+            blastRadiusMultiplier: 1,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(fractionalPierceSplit).errors.some(
+        (e) => e.includes('split_projectile') && e.includes('integer'),
+      ),
+      '[R17-3 / P1-2] must reject non-integer negative pierceDelta=-0.5 bypass',
+    ).toBe(true);
+
+    // 4. [R17-4..12] Rebalanced R17 base card invariants
+    const counterEff = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!.ruleHook.effects[0]!;
+    expect(counterEff.kind).toBe('hit_triggered_counter_salvo');
+    if (counterEff.kind === 'hit_triggered_counter_salvo') {
+      expect(counterEff.heatRefundOnHit).toBeLessThanOrEqual(3);
+      expect(counterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.45);
+    }
+
+    const ricoEff = UPGRADE_CARDS.find((c) => c.id === 'ballistics-ricochet-edge')!.ruleHook.effects[0]!;
+    expect(ricoEff.kind).toBe('ricochet_on_hit');
+    if (ricoEff.kind === 'ricochet_on_hit') {
+      expect(ricoEff.directDamageMultiplier + ricoEff.bounces * ricoEff.bouncedDamageMultiplier).toBeLessThanOrEqual(1.55);
+      expect(ricoEff.bouncedDamageMultiplier).toBeGreaterThan(ricoEff.directDamageMultiplier);
+    }
+
+    const altEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!.ruleHook.effects[0]!;
+    expect(altEff.kind).toBe('alternating_salvo_polarity');
+    if (altEff.kind === 'alternating_salvo_polarity') {
+      expect(altEff.oddArmorShredBonus).toBeGreaterThanOrEqual(0.75);
+      expect(altEff.evenDamageMultiplier).toBeGreaterThanOrEqual(1.25);
+      expect(altEff.oddDamageMultiplier + altEff.evenDamageMultiplier).toBeLessThanOrEqual(2.0 + 1e-9);
+    }
+
+    const snareEff = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')!.ruleHook.effects[0]!;
+    expect(snareEff.kind).toBe('impact_snare_anchor');
+    if (snareEff.kind === 'impact_snare_anchor') {
+      expect(snareEff.slowSpeedMultiplier).toBeLessThanOrEqual(0.35);
+      expect(snareEff.durationSec).toBeGreaterThanOrEqual(4.5);
+    }
+
+    const blastEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!.ruleHook.effects[0]!;
+    expect(blastEff.kind).toBe('overheat_blast');
+    if (blastEff.kind === 'overheat_blast') {
+      expect(blastEff.damage).toBeGreaterThanOrEqual(232);
+      expect(blastEff.radius).toBeGreaterThanOrEqual(295);
+      expect(blastEff.knockback).toBeGreaterThanOrEqual(220);
+    }
+
+    const bloodEff = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!.ruleHook.effects[0]!;
+    expect(bloodEff.kind).toBe('tide_rush_wager');
+    if (bloodEff.kind === 'tide_rush_wager') {
+      expect(bloodEff.spawnRateMultiplier).toBeLessThanOrEqual(1.1);
+      expect(bloodEff.breachDamageTakenMultiplier).toBeLessThanOrEqual(1.48);
+      expect(bloodEff.cleanClearNextTideDamageBonus).toBeGreaterThanOrEqual(0.22);
+    }
+
+    const sniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+    expect(sniperCard.draftPolicy.excludedTurrets).toContain('cinderlob');
+
+    // 5. [R17-13..16] Copy & CODEX parity
+    const bloodCard = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+    expect(bloodCard.ruleHook.tradeoffSummary, '[R17-13] must not leak 普通拖灰').not.toContain('普通拖灰');
+    expect(bloodCard.ruleHook.tradeoffSummary, '[R17-13] must use official name 痂灰蠕者').toContain('痂灰蠕者');
+    const killVentCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    expect(killVentCard.ruleHook.tradeoffSummary, '[R17-14] must specify 2/3 档高档连射').toContain('2/3 档');
+    const maw = TURRETS.find((t) => t.id === 'mawbore')!;
+    expect(maw.strengths[0], '[R17-15] mawbore must say 距炮台中心 220 像素').toContain('距炮台中心 220');
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[R17-13] CODEX must not leak 普通拖灰').not.toContain('普通拖灰');
+    expect(codex, '[R17-15] CODEX must say 距炮台中心 220px').toContain('距炮台中心 `220px`');
+
+    // 6. [Boss-Unblock] tidebringer.phases[].summon.ashlingId allows expansionAshlings IDs while rejecting bogus IDs
+    const expAshId = EXPANSION_ASHLINGS[0]!.id;
+    const withIronspineSummon = (ashlingId: string): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionAshlings: [...EXPANSION_ASHLINGS],
+      tidebringers: TIDEBRINGERS.map((tb) => {
+        if (tb.id !== 'tidebringer-ironspine') return tb;
+        const [p0, p1, p2] = tb.phases;
+        return {
+          ...tb,
+          phases: [
+            p0,
+            p1.summon !== undefined ? { ...p1, summon: { ...p1.summon, ashlingId } } : p1,
+            p2,
+          ] as const,
+        };
+      }),
+    });
+    expect(
+      validateGameData(withIronspineSummon(expAshId)).errors.some((e) =>
+        e.includes('does not exist in ashlings'),
+      ),
+      `[Boss-Unblock] must allow expansion ashling "${expAshId}" in tidebringer.phases[].summon`,
+    ).toBe(false);
+
+    expect(
+      validateGameData(withIronspineSummon('ghost-ashling-999')).errors.some((e) =>
+        e.includes('ghost-ashling-999'),
+      ),
+      '[Boss-Unblock] must still reject unknown summon ashlingId',
+    ).toBe(true);
+
+    // 7. [Cards-Batch2B-Unblock] Pre-registered Batch 2B expansion effect kinds validate bounds cleanly
+    const makeBatch2BCard = (
+      id: string,
+      name: string,
+      targetRule: UpgradeCardDef['ruleHook']['targetRule'],
+      trigger: UpgradeCardDef['ruleHook']['trigger'],
+      effect: Readonly<Record<string, unknown>>,
+      exclusiveGroup?: string,
+    ): ExpansionUpgradeCardDef =>
+      ({
+        id,
+        name,
+        category: 'chassis',
+        archetype: EXPANSION_UPGRADE_CARDS[0]!.archetype,
+        oneLiner: '改写开火节奏并引入明确代价，用于验证批二乙预置校验契约。',
+        rarity: 'rare',
+        tags: ['batch2b_probe'],
+        ruleHook: {
+          targetRule,
+          trigger,
+          ruleChangeSummary: '批二乙预置校验验证卡，用于确保新机制规则契约在合主前即受守门。',
+          playstyleShift: '通过全新操作节奏改变输出与控场习惯并承担明确代价。',
+          tradeoffSummary: '存在明确机制与数值代价，避免无条件白嫖。',
+          effects: [effect],
+        },
+        draftPolicy: {
+          minTide: 1,
+          maxStacks: 1,
+          powerBudget: 6,
+          ...(exclusiveGroup !== undefined ? { exclusiveGroup } : {}),
+        },
+      }) as unknown as ExpansionUpgradeCardDef;
+
+    const batch2bCards: ExpansionUpgradeCardDef[] = [
+      makeBatch2BCard(
+        'chassis-furnace-overpressure',
+        '窑压蓄爆膛',
+        'heat_cycle',
+        'on_overheat',
+        {
+          kind: 'furnace_overpressure_chamber',
+          heatPerStack: 20,
+          maxStacks: 5,
+          idleResetSec: 3.0,
+          directDamageBonusPerStack: 0.04,
+          blastRadiusRoadUnits: 240,
+          blastDamagePerStack: 55,
+          blastDamageCap: 280,
+          blastArmorShred: 0.5,
+          tier3SpreadAddDeg: 6,
+        },
+        'overheat_stance',
+      ),
+      makeBatch2BCard(
+        'ballistics-vacuum-slipstream',
+        '穿幕真空槽',
+        'projectile_trajectory',
+        'on_hit',
+        {
+          kind: 'vacuum_slipstream_lane',
+          minDistinctHits: 3,
+          laneDurationSec: 3.0,
+          laneWidthRoadUnits: 72,
+          maxActiveLanes: 2,
+          pullSpeedRoadUnitsPerSec: 80,
+          knockbackMultiplier: 0,
+          heatPerShotMultiplier: 1.08,
+        },
+      ),
+      makeBatch2BCard(
+        'ballistics-resonance-crater',
+        '同点共振坑',
+        'impact_trigger',
+        'on_hit',
+        {
+          kind: 'resonance_crater_anchor',
+          anchorRadiusRoadUnits: 64,
+          anchorDurationSec: 4.0,
+          requiredStacks: 4,
+          maxStacksPerVolley: 1,
+          cooldownSec: 1.2,
+          craterRadiusRoadUnits: 160,
+          damageScalePerStack: 0.45,
+          maxDamageCap: 240,
+          armorShred: 0.45,
+          knockbackRoadUnits: 90,
+          offAnchorDamageMultiplier: 0.88,
+        },
+      ),
+      makeBatch2BCard(
+        'ballistics-capacitor-strike',
+        '蓄荷五击雷',
+        'damage_scaling_condition',
+        'on_hit',
+        {
+          kind: 'capacitor_five_hit_strike',
+          hitsRequired: 5,
+          maxHitsPerVolley: 2,
+          cooldownSec: 0.5,
+          chainRadiusRoadUnits: 180,
+          maxHops: 3,
+          baseDamage: 45,
+          baseDamageScale: 0.8,
+          critConversionScale: 1.2,
+          damageCap: 260,
+          armorShred: 0.5,
+          stunDurationSec: 0.35,
+          stunImmunitySec: 2.0,
+        },
+      ),
+      makeBatch2BCard(
+        'survival-slag-mine-stake',
+        '震雷地桩',
+        'defense_response',
+        'on_fire',
+        {
+          kind: 'slag_mine_stake_deploy',
+          spawnIntervalSec: 3.2,
+          activeFireSpanSec: 1.5,
+          armingDelaySec: 0.6,
+          stakeLifetimeSec: 14,
+          maxActiveStakes: 3,
+          proximityTriggerRoadUnits: 65,
+          proximityDamage: 75,
+          proximityBlastRoadUnits: 110,
+          proximityArmorShred: 0.35,
+          empoweredDamage: 165,
+          empoweredBlastRoadUnits: 170,
+          empoweredArmorShred: 0.55,
+          empoweredKnockbackRoadUnits: 120,
+          burnDurationSec: 2.0,
+          burnDps: 14,
+          projectileSpeedMultiplier: 0.88,
+          mortarFuseAddSec: 0.08,
+          directDamageMultiplier: 0.94,
+        },
+      ),
+    ];
+
+    const batch2bBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...batch2bCards],
+    };
+    expect(
+      validateGameData(batch2bBundle).errors,
+      '[Cards-Batch2B-Unblock] all 5 valid Batch 2B expansion cards must pass validateGameData with 0 errors',
+    ).toEqual([]);
+
+    // Negative check: Batch 2B vacuum_slipstream_lane with free heat (<= 1.0) must be rejected
+    const badBatch2bBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        makeBatch2BCard('ballistics-vacuum-slipstream', '穿幕真空槽', 'projectile_trajectory', 'on_hit', {
+          kind: 'vacuum_slipstream_lane',
+          minDistinctHits: 3,
+          laneDurationSec: 3.0,
+          laneWidthRoadUnits: 72,
+          maxActiveLanes: 2,
+          pullSpeedRoadUnitsPerSec: 80,
+          knockbackMultiplier: 0,
+          heatPerShotMultiplier: 1.0,
+        }),
+      ],
+    };
+    expect(
+      validateGameData(badBatch2bBundle).errors.some(
+        (e) => e.includes('vacuum_slipstream_lane') && e.includes('heatPerShotMultiplier'),
+      ),
+      '[Cards-Batch2B-Unblock] must reject vacuum_slipstream_lane with heatPerShotMultiplier <= 1',
+    ).toBe(true);
+
+    // Additional Batch 2B & malformed-effect negative guards (P1-3, P2-1, P2-2)
+    const unknownExpKindBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        makeBatch2BCard('chassis-unknown-probe', '未知探测卡', 'heat_cycle', 'on_fire', {
+          kind: 'totally_unknown_effect',
+        }),
+      ],
+    };
+    expect(
+      validateGameData(unknownExpKindBundle).errors.some((e) => e.includes('unrecognized expansion effect kind')),
+      '[P2-1] must still reject truly unknown expansion effect kind',
+    ).toBe(true);
+
+    const nullExpEffectBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        makeBatch2BCard(
+          'chassis-null-effect-probe',
+          '空效果探测卡',
+          'heat_cycle',
+          'on_fire',
+          null as unknown as Readonly<Record<string, unknown>>,
+        ),
+      ],
+    };
+    expect(
+      validateGameData(nullExpEffectBundle).errors.some((e) => e.includes('non-null object')),
+      '[P1-3] must reject null expansion effect cleanly without throwing TypeError',
+    ).toBe(true);
+
+    const badFurnaceAndCrossFields: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        makeBatch2BCard('chassis-furnace-overpressure', '窑压蓄爆膛', 'heat_cycle', 'on_overheat', {
+          kind: 'furnace_overpressure_chamber',
+          heatPerStack: 20,
+          maxStacks: 5,
+          idleResetSec: 3.0,
+          directDamageBonusPerStack: 0.1,
+          blastRadiusRoadUnits: 240,
+          blastDamagePerStack: 55,
+          blastDamageCap: 280,
+          blastArmorShred: 0.5,
+          tier3SpreadAddDeg: 6,
+        }),
+        makeBatch2BCard('ballistics-resonance-crater', '同点共振坑', 'impact_trigger', 'on_hit', {
+          kind: 'resonance_crater_anchor',
+          anchorRadiusRoadUnits: 64,
+          anchorDurationSec: 4.0,
+          requiredStacks: 3,
+          maxStacksPerVolley: 3,
+          cooldownSec: 1.2,
+          craterRadiusRoadUnits: 160,
+          damageScalePerStack: 0.45,
+          maxDamageCap: 240,
+          armorShred: 0.45,
+          knockbackRoadUnits: 90,
+          offAnchorDamageMultiplier: 0.88,
+        }),
+        makeBatch2BCard('ballistics-capacitor-strike', '蓄荷五击雷', 'damage_scaling_condition', 'on_hit', {
+          kind: 'capacitor_five_hit_strike',
+          hitsRequired: 4,
+          maxHitsPerVolley: 4,
+          cooldownSec: 0.5,
+          chainRadiusRoadUnits: 180,
+          maxHops: 3,
+          baseDamage: 45,
+          baseDamageScale: 0.8,
+          critConversionScale: 1.2,
+          damageCap: 260,
+          armorShred: 0.5,
+          stunDurationSec: 1.0,
+          stunImmunitySec: 1.0,
+        }),
+        makeBatch2BCard('survival-slag-mine-stake', '震雷地桩', 'defense_response', 'on_fire', {
+          kind: 'slag_mine_stake_deploy',
+          spawnIntervalSec: 3.2,
+          activeFireSpanSec: 1.5,
+          armingDelaySec: 3.0,
+          stakeLifetimeSec: 2.5,
+          maxActiveStakes: 3,
+          proximityTriggerRoadUnits: 65,
+          proximityDamage: 75,
+          proximityBlastRoadUnits: 110,
+          proximityArmorShred: 0.35,
+          empoweredDamage: 165,
+          empoweredBlastRoadUnits: 170,
+          empoweredArmorShred: 0.55,
+          empoweredKnockbackRoadUnits: 120,
+          burnDurationSec: 2.0,
+          burnDps: 14,
+          projectileSpeedMultiplier: 0.88,
+          mortarFuseAddSec: 0.08,
+        }),
+      ],
+    };
+    const crossRes = validateGameData(badFurnaceAndCrossFields);
+    expect(crossRes.errors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('overheat_stance'))).toBe(true);
+    expect(crossRes.errors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('0.35'))).toBe(true);
+    expect(crossRes.errors.some((e) => e.includes('resonance_crater_anchor') && e.includes('maxStacksPerVolley'))).toBe(true);
+    expect(crossRes.errors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('maxHitsPerVolley'))).toBe(true);
+    expect(crossRes.errors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('stunImmunitySec'))).toBe(true);
+    expect(crossRes.errors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('stakeLifetimeSec'))).toBe(true);
   });
 });
