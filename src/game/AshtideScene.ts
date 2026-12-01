@@ -3206,7 +3206,10 @@ export class AshtideScene extends Phaser.Scene {
 
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
-      this.metaStore = new MetaProgressionStore();
+      this.metaStore = new MetaProgressionStore(
+        undefined,
+        this.isMetaPersistenceDisabled() ? { readOnly: true } : undefined,
+      );
     }
     return this.metaStore;
   }
@@ -3281,6 +3284,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngineDisposed = false;
     }
     this.soundEngine.setMuted(this.audioMuted);
+    this.readStressQueryConfig();
     const store = this.getMetaStore();
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
@@ -3291,7 +3295,13 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
-      this.devCardsSelectedTurretId = null;
+      if (
+        this.devCardsMode === null ||
+        (this.devCardsSelectedTurretId !== null &&
+          !nextState.unlockedTurretIds.includes(this.devCardsSelectedTurretId))
+      ) {
+        this.devCardsSelectedTurretId = null;
+      }
       if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
         if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
           if (
@@ -3356,7 +3366,6 @@ export class AshtideScene extends Phaser.Scene {
     this.createChainSweepPool();
     this.createExpansionFxPools();
     this.bindInput();
-    this.readStressQueryConfig();
     this.touchTracker.resetAllPointers();
     this.clearPendingTouchModalTaps();
     const isMetaDisabled = this.isMetaPersistenceDisabled();

@@ -27,6 +27,7 @@ import {
   createMetaSaveEnvelope,
   isValidMetaCardId,
   loadMetaSave,
+  loadMetaSaveWithRaw,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
   readMetaSaveBackupRaw,
@@ -7845,6 +7846,203 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       parseSpy.mockClear();
       expect(healTab.syncFromStorage()).toBe(false);
       expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('Wave-6 BUG-1: readOnly loadMetaSaveWithRaw & MetaProgressionStore perform zero storage writes, show zero fake lastSaveFailed, and keep O(1) syncFromStorage accurate', () => {
+    const createTrackedStorage = () => {
+      const backing = createMemoryStorage();
+      let setItemCalls = 0;
+      let removeItemCalls = 0;
+      const storage: StorageLike = {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          setItemCalls += 1;
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => {
+          removeItemCalls += 1;
+          backing.removeItem(key);
+        },
+      };
+      return {
+        backing,
+        storage,
+        getSetItemCalls: () => setItemCalls,
+        getRemoveItemCalls: () => removeItemCalls,
+        resetCounters: () => {
+          setItemCalls = 0;
+          removeItemCalls = 0;
+        },
+      };
+    };
+
+    const makeEnvelopedRaw = (version: number, overrides: Record<string, unknown>): string => {
+      const payload = {
+        ...migrateAndSanitizeMetaSave(overrides),
+        schemaVersion: version,
+      };
+      const checksum = computeMetaChecksum(payload);
+      return JSON.stringify({ v: version, checksum, payload });
+    };
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      // 1. Legacy v1 primary save (no .bak): migrates in memory with 0 writes, ok save result, exact raw tracking, O(1) sync
+      const v1Track = createTrackedStorage();
+      const v1Raw = makeEnvelopedRaw(1, { ash: 145, totalAshEarned: 145 });
+      v1Track.backing.setItem(META_SAVE_KEY, v1Raw);
+      const v1Loaded = loadMetaSaveWithRaw(v1Track.storage, { readOnly: true });
+      expect(v1Loaded.loadResult.status).toBe('migrated');
+      expect(v1Loaded.loadResult.data.ash).toBe(145);
+      expect(v1Loaded.loadResult.persistResult).toBeUndefined();
+      expect(v1Loaded.primaryRaw).toBe(v1Raw);
+      expect(v1Loaded.backupRaw).toBeNull();
+      expect(v1Track.getSetItemCalls()).toBe(0);
+      expect(v1Track.getRemoveItemCalls()).toBe(0);
+      expect(v1Track.backing.getItem(META_SAVE_KEY)).toBe(v1Raw);
+      expect(v1Track.backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      const v1Store = new MetaProgressionStore(v1Track.storage, { readOnly: true });
+      expect(v1Store.getState().ash).toBe(145);
+      expect(v1Store.getLastSaveResult().ok).toBe(true);
+      expect(v1Track.getSetItemCalls()).toBe(0);
+      expect(v1Track.getRemoveItemCalls()).toBe(0);
+
+      // O(1) zero-parse when disk unchanged
+      parseSpy.mockClear();
+      expect(v1Store.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Another tab upgrades disk to v2 -> syncFromStorage() detects immediately without writing
+      const v2FromOtherTab = makeEnvelopedRaw(META_SAVE_SCHEMA_VERSION, {
+        ash: 310,
+        totalAshEarned: 310,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      });
+      v1Track.backing.setItem(META_SAVE_KEY, v2FromOtherTab);
+      v1Track.backing.setItem(META_SAVE_BACKUP_KEY, v2FromOtherTab);
+      expect(v1Store.syncFromStorage()).toBe(true);
+      expect(v1Store.getState().ash).toBe(310);
+      expect(v1Store.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(v1Store.getLastSaveResult().ok).toBe(true);
+      expect(v1Track.getSetItemCalls()).toBe(0);
+      expect(v1Track.getRemoveItemCalls()).toBe(0);
+      parseSpy.mockClear();
+      expect(v1Store.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 2. Valid v2 primary + missing .bak: skips .bak self-heal (0 writes), ok save result, O(1) sync
+      const missingBakTrack = createTrackedStorage();
+      const v2PrimaryOnly = makeEnvelopedRaw(META_SAVE_SCHEMA_VERSION, {
+        ash: 220,
+        totalAshEarned: 220,
+      });
+      missingBakTrack.backing.setItem(META_SAVE_KEY, v2PrimaryOnly);
+      const missingBakStore = new MetaProgressionStore(missingBakTrack.storage, { readOnly: true });
+      expect(missingBakStore.getState().ash).toBe(220);
+      expect(missingBakStore.getLastSaveResult().ok).toBe(true);
+      expect(missingBakTrack.getSetItemCalls()).toBe(0);
+      expect(missingBakTrack.getRemoveItemCalls()).toBe(0);
+      expect(missingBakTrack.backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+      parseSpy.mockClear();
+      expect(missingBakStore.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 2b. Valid v2 primary + future v3 .bak: skips future.bak archive & .bak heal (0 writes)
+      const futureBakTrack = createTrackedStorage();
+      const v3FutureRaw = makeEnvelopedRaw(META_SAVE_SCHEMA_VERSION + 1, {
+        ash: 999,
+        totalAshEarned: 999,
+      });
+      futureBakTrack.backing.setItem(META_SAVE_KEY, v2PrimaryOnly);
+      futureBakTrack.backing.setItem(META_SAVE_BACKUP_KEY, v3FutureRaw);
+      const futureBakStore = new MetaProgressionStore(futureBakTrack.storage, { readOnly: true });
+      expect(futureBakStore.getState().ash).toBe(220);
+      expect(futureBakStore.getLastSaveResult().ok).toBe(true);
+      expect(futureBakTrack.getSetItemCalls()).toBe(0);
+      expect(futureBakTrack.getRemoveItemCalls()).toBe(0);
+      expect(futureBakTrack.backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3FutureRaw);
+      expect(futureBakTrack.backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      parseSpy.mockClear();
+      expect(futureBakStore.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 3a. Corrupt primary + valid v2 .bak: recovers in memory with 0 writes, exact raw tracking, O(1) sync
+      const corruptPrimaryTrack = createTrackedStorage();
+      const validBakRaw = makeEnvelopedRaw(META_SAVE_SCHEMA_VERSION, {
+        ash: 180,
+        totalAshEarned: 180,
+      });
+      corruptPrimaryTrack.backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      corruptPrimaryTrack.backing.setItem(META_SAVE_BACKUP_KEY, validBakRaw);
+      const recoveredStore = new MetaProgressionStore(corruptPrimaryTrack.storage, {
+        readOnly: true,
+      });
+      expect(recoveredStore.getLoadStatus()).toBe('recovered_from_backup');
+      expect(recoveredStore.getState().ash).toBe(180);
+      expect(recoveredStore.getLastSaveResult().ok).toBe(true);
+      expect(corruptPrimaryTrack.getSetItemCalls()).toBe(0);
+      expect(corruptPrimaryTrack.getRemoveItemCalls()).toBe(0);
+      expect(corruptPrimaryTrack.backing.getItem(META_SAVE_KEY)).toBe('{corrupt-primary');
+      parseSpy.mockClear();
+      expect(recoveredStore.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 3b. Corrupt primary + no .bak (repaired_corrupt): 0 writes, ok save result, O(1) sync
+      const bothCorruptTrack = createTrackedStorage();
+      bothCorruptTrack.backing.setItem(META_SAVE_KEY, '{"ash":75,"corrupt":true');
+      const repairedStore = new MetaProgressionStore(bothCorruptTrack.storage, { readOnly: true });
+      expect(repairedStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(repairedStore.getLastSaveResult().ok).toBe(true);
+      expect(bothCorruptTrack.getSetItemCalls()).toBe(0);
+      expect(bothCorruptTrack.getRemoveItemCalls()).toBe(0);
+      expect(bothCorruptTrack.backing.getItem(META_SAVE_KEY)).toBe('{"ash":75,"corrupt":true');
+      parseSpy.mockClear();
+      expect(repairedStore.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 3c. Corrupt primary + future v3 .bak: recovers in memory without writing primary
+      const corruptFutureBakTrack = createTrackedStorage();
+      corruptFutureBakTrack.backing.setItem(META_SAVE_KEY, '{corrupt');
+      corruptFutureBakTrack.backing.setItem(META_SAVE_BACKUP_KEY, v3FutureRaw);
+      const futureRecoveredStore = new MetaProgressionStore(corruptFutureBakTrack.storage, {
+        readOnly: true,
+      });
+      expect(futureRecoveredStore.getLoadStatus()).toBe('recovered_from_backup');
+      expect(futureRecoveredStore.getState().ash).toBe(999);
+      expect(futureRecoveredStore.getLastSaveResult().ok).toBe(true);
+      expect(corruptFutureBakTrack.getSetItemCalls()).toBe(0);
+      expect(corruptFutureBakTrack.getRemoveItemCalls()).toBe(0);
+      expect(corruptFutureBakTrack.backing.getItem(META_SAVE_KEY)).toBe('{corrupt');
+
+      // 4. Direct mutations, future-version cross-tab sync, and null storage in readOnly mode: 0 writes & ok=true
+      const roMutTrack = createTrackedStorage();
+      roMutTrack.backing.setItem(META_SAVE_KEY, v2PrimaryOnly);
+      const roMutStore = new MetaProgressionStore(roMutTrack.storage, { readOnly: true });
+      roMutStore.settleRun({ outcome: 'victory', finalTide: 10, kills: 100 });
+      roMutStore.purchaseBonus('hull_reinforce');
+      roMutStore.markOnboardingProgress({ aimed: true });
+      roMutStore.resetForTesting({ ash: 50 });
+      expect(roMutTrack.getSetItemCalls()).toBe(0);
+      expect(roMutTrack.getRemoveItemCalls()).toBe(0);
+      expect(roMutStore.getLastSaveResult().ok).toBe(true);
+      expect(roMutTrack.backing.getItem(META_SAVE_KEY)).toBe(v2PrimaryOnly);
+
+      // External v3 write in readOnly mode must not show fake lastSaveFailed error
+      roMutTrack.backing.setItem(META_SAVE_KEY, v3FutureRaw);
+      roMutTrack.backing.setItem(META_SAVE_BACKUP_KEY, v3FutureRaw);
+      expect(roMutStore.syncFromStorage()).toBe(false);
+      expect(roMutStore.getLastSaveResult().ok).toBe(true);
+      parseSpy.mockClear();
+      expect(roMutStore.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Null storage in readOnly mode does not surface fake no_storage save failure
+      const nullRoStore = new MetaProgressionStore(null, { readOnly: true });
+      expect(nullRoStore.getLastSaveResult().ok).toBe(true);
     } finally {
       parseSpy.mockRestore();
     }

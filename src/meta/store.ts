@@ -141,8 +141,13 @@ type PendingMetaMutation =
       readonly kills: number;
     };
 
+export interface MetaProgressionStoreOptions {
+  readonly readOnly?: boolean;
+}
+
 export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
+  private readonly readOnly: boolean;
   private state: MetaSaveData;
   private lastSyncedState: MetaSaveData;
   private pendingMutations: PendingMetaMutation[] = [];
@@ -155,16 +160,22 @@ export class MetaProgressionStore {
   private stateRevision = 0;
   private readonly listeners = new Set<MetaStoreListener>();
 
-  public constructor(storage?: StorageLike | null) {
+  public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
-    const { loadResult: loaded, primaryRaw, backupRaw } = loadMetaSaveWithRaw(this.storage);
+    this.readOnly = options?.readOnly === true;
+    const { loadResult: loaded, primaryRaw, backupRaw } = loadMetaSaveWithRaw(
+      this.storage,
+      this.readOnly ? { readOnly: true } : undefined,
+    );
     this.state = loaded.data;
     this.lastSyncedState = cloneMetaSaveData(loaded.data);
     this.loadStatus = loaded.status;
     this.readError = loaded.readError ?? null;
     this.lastSyncedRaw = primaryRaw;
     this.lastSyncedBackupRaw = backupRaw;
-    if (loaded.readError !== undefined) {
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+    } else if (loaded.readError !== undefined) {
       this.lastSaveResult =
         loaded.persistResult !== undefined && !loaded.persistResult.ok
           ? loaded.persistResult
@@ -186,6 +197,10 @@ export class MetaProgressionStore {
     } else {
       this.lastSaveResult = { ok: true };
     }
+  }
+
+  public isReadOnly(): boolean {
+    return this.readOnly;
   }
 
   public get revision(): number {
@@ -620,7 +635,7 @@ export class MetaProgressionStore {
   }
 
   public resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData {
-    if (this.storage !== null) {
+    if (!this.readOnly && this.storage !== null) {
       try {
         this.storage.removeItem(META_SAVE_KEY);
       } catch {
@@ -654,23 +669,27 @@ export class MetaProgressionStore {
       : base;
     this.readError = null;
     this.externalFutureVersion = null;
-    this.lastSyncedRaw = null;
-    this.lastSyncedBackupRaw = null;
     this.lastSyncedState = cloneMetaSaveData(this.state);
     this.pendingMutations = [];
     this.loadStatus = 'fresh';
-    this.lastSaveResult =
-      this.storage === null
-        ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
-        : { ok: true };
-    if (overrides !== undefined) {
-      const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
-      this.lastSaveResult = result;
-      if (result.ok || result.primarySaved === true) {
-        this.loadStatus = 'ok';
-        this.lastSyncedRaw = encoded;
-        this.lastSyncedBackupRaw = backupRaw;
-        this.lastSyncedState = cloneMetaSaveData(this.state);
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+    } else {
+      this.lastSyncedRaw = null;
+      this.lastSyncedBackupRaw = null;
+      this.lastSaveResult =
+        this.storage === null
+          ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
+          : { ok: true };
+      if (overrides !== undefined) {
+        const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+        this.lastSaveResult = result;
+        if (result.ok || result.primarySaved === true) {
+          this.loadStatus = 'ok';
+          this.lastSyncedRaw = encoded;
+          this.lastSyncedBackupRaw = backupRaw;
+          this.lastSyncedState = cloneMetaSaveData(this.state);
+        }
       }
     }
     this.stateRevision += 1;
@@ -705,7 +724,7 @@ export class MetaProgressionStore {
   }
 
   private recordPendingMutation(op: PendingMetaMutation): void {
-    if (this.storage === null || this.readError !== null) {
+    if (this.readOnly || this.storage === null || this.readError !== null) {
       return;
     }
     if (op.kind === 'settle_run') {
@@ -969,12 +988,14 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         this.externalFutureVersion = inspected.version;
-        this.lastSaveResult = {
-          ok: false,
-          error: `future_version_conflict: schema v${inspected.version} > v${META_SAVE_SCHEMA_VERSION}`,
-          primarySaved: false,
-          backupSaved: false,
-        };
+        if (!this.readOnly) {
+          this.lastSaveResult = {
+            ok: false,
+            error: `future_version_conflict: schema v${inspected.version} > v${META_SAVE_SCHEMA_VERSION}`,
+            primarySaved: false,
+            backupSaved: false,
+          };
+        }
         return { synced: false, saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok };
       case 'corrupted':
         this.lastSyncedRaw = rawPrimary;
@@ -1036,6 +1057,11 @@ export class MetaProgressionStore {
 
   private persistAndNotify(preSyncError?: string, pendingOp?: PendingMetaMutation): void {
     this.stateRevision += 1;
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+      this.notify();
+      return;
+    }
     if (this.readError !== null) {
       this.lastSaveResult = {
         ok: false,

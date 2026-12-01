@@ -5,6 +5,14 @@ import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId } from '../src/data/types.ts';
 import {
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  META_SAVE_SCHEMA_VERSION,
+  computeMetaChecksum,
+  createMetaSaveEnvelope,
+  migrateAndSanitizeMetaSave,
+} from '../src/meta/index.ts';
+import {
   computeRelativeLuminance,
   getArchetypeVisualStyle,
   getRarityVisualStyle,
@@ -643,6 +651,10 @@ interface SceneInternals {
     kills: number;
   }) => unknown;
   isDevJumpMode: () => boolean;
+  devCardsSelectedTurretId: TurretId | null;
+  getSelectedArmoryTurretId: () => TurretId;
+  handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+  cachedMetaSaveFailed: boolean;
   onboardingFlow: {
     isDisabled: () => boolean;
   };
@@ -658,13 +670,15 @@ interface MockWindowEnv {
     setItem(key: string, value: string): void;
     removeItem(key: string): void;
   };
-  readonly addEventListener: () => void;
-  readonly removeEventListener: () => void;
+  readonly addEventListener: (type: string, listener: (event?: Event) => void) => void;
+  readonly removeEventListener: (type: string, listener: (event?: Event) => void) => void;
+  readonly dispatchWindowEvent: (type: string, event?: unknown) => void;
   readonly devicePixelRatio: number;
   __ashtideTelemetry?: (() => unknown) | undefined;
 }
 
 function createMockWindow(search: string, storageMap = new Map<string, string>()): MockWindowEnv {
+  const listeners = new Map<string, Set<(event?: Event) => void>>();
   return {
     location: { search },
     localStorage: {
@@ -676,8 +690,26 @@ function createMockWindow(search: string, storageMap = new Map<string, string>()
         storageMap.delete(k);
       },
     },
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, listener: (event?: Event) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener: (type: string, listener: (event?: Event) => void) => {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatchWindowEvent: (type: string, event?: unknown) => {
+      const set = listeners.get(type);
+      if (!set) {
+        return;
+      }
+      for (const fn of Array.from(set)) {
+        fn(event as Event);
+      }
+    },
     devicePixelRatio: 2,
   };
 }
@@ -1077,6 +1109,174 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(totalUniqueExp / seeds.length).toBeGreaterThanOrEqual(4);
       expect(backToBackRepeats).toBe(0);
     }, 30_000);
+
+    it('Wave-6 BUG-1 Part A: read-only URL modes perform zero localStorage writes during create() even on v1 legacy, missing .bak, or corrupt saves', () => {
+      const makeV1Raw = (ash: number): string => {
+        const payload = {
+          ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+          schemaVersion: 1,
+        };
+        const checksum = computeMetaChecksum(payload);
+        return JSON.stringify({ v: 1, checksum, payload });
+      };
+      const makeV2Raw = (overrides: Parameters<typeof migrateAndSanitizeMetaSave>[0]): string =>
+        JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(overrides)));
+
+      const readOnlyQueries = [
+        '?cards=all',
+        '?cards=expansion',
+        '?stress=100',
+        '?tide=20',
+        '?turret=ashlance',
+      ] as const;
+
+      const fixtures: ReadonlyArray<{
+        readonly name: string;
+        readonly seed: () => Map<string, string>;
+        readonly expectedAsh: number;
+      }> = [
+        {
+          name: 'v1_legacy_save',
+          seed: () => new Map([[META_SAVE_KEY, makeV1Raw(160)]]),
+          expectedAsh: 160,
+        },
+        {
+          name: 'v2_missing_bak',
+          seed: () => new Map([[META_SAVE_KEY, makeV2Raw({ ash: 215, totalAshEarned: 215 })]]),
+          expectedAsh: 215,
+        },
+        {
+          name: 'corrupt_primary_with_valid_bak',
+          seed: () =>
+            new Map([
+              [META_SAVE_KEY, '{corrupt-primary'],
+              [META_SAVE_BACKUP_KEY, makeV2Raw({ ash: 190, totalAshEarned: 190 })],
+            ]),
+          expectedAsh: 190,
+        },
+        {
+          name: 'corrupt_primary_without_bak',
+          seed: () => new Map([[META_SAVE_KEY, '{corrupt-only']]),
+          expectedAsh: 0,
+        },
+      ];
+
+      for (const query of readOnlyQueries) {
+        for (const fixture of fixtures) {
+          const storageMap = fixture.seed();
+          const snapshotBefore = new Map(storageMap);
+          const win = createMockWindow(query, storageMap);
+          const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+          const removeItemSpy = vi.spyOn(win.localStorage, 'removeItem');
+          (globalThis as unknown as { window: MockWindowEnv }).window = win;
+
+          const scene = new AshtideScene();
+          scene.create();
+          activeScenes.push(scene);
+
+          expect(
+            setItemSpy,
+            `${query} (${fixture.name}): create() must not call localStorage.setItem`,
+          ).not.toHaveBeenCalled();
+          expect(
+            removeItemSpy,
+            `${query} (${fixture.name}): create() must not call localStorage.removeItem`,
+          ).not.toHaveBeenCalled();
+          expect(
+            Array.from(storageMap.entries()),
+            `${query} (${fixture.name}): storage contents must stay byte-for-byte identical`,
+          ).toEqual(Array.from(snapshotBefore.entries()));
+          expect(
+            scene.getMetaStore().getState().ash,
+            `${query} (${fixture.name}): loaded in-memory ash matches fixture`,
+          ).toBe(fixture.expectedAsh);
+          expect(
+            scene.getMetaStore().getLastSaveResult().ok,
+            `${query} (${fixture.name}): no fake lastSaveFailed banner`,
+          ).toBe(true);
+          expect(
+            scene.getMetaStore().syncFromStorage(),
+            `${query} (${fixture.name}): O(1) steady-state sync returns false`,
+          ).toBe(false);
+        }
+      }
+    });
+
+    it('Wave-6 BUG-1 Part B: cross-tab storage event under ?cards=all & ?cards=expansion preserves devCardsSelectedTurretId while still unlocked', () => {
+      const makeV2Raw = (overrides: Parameters<typeof migrateAndSanitizeMetaSave>[0]): string =>
+        JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(overrides)));
+
+      for (const query of ['?seed=42&cards=all', '?seed=42&cards=expansion'] as const) {
+        const storageMap = new Map<string, string>();
+        const initialRaw = makeV2Raw({
+          ash: 100,
+          totalAshEarned: 100,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        });
+        storageMap.set(META_SAVE_KEY, initialRaw);
+        storageMap.set(META_SAVE_BACKUP_KEY, initialRaw);
+
+        const win = createMockWindow(query, storageMap);
+        const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+        const removeItemSpy = vi.spyOn(win.localStorage, 'removeItem');
+        (globalThis as unknown as { window: MockWindowEnv }).window = win;
+
+        const scene = new AshtideScene();
+        scene.create();
+        activeScenes.push(scene);
+        const s = asInternals(scene);
+
+        // Select unlocked ridgebreaker in Armory (index 1 in META_TURRET_UNLOCKS)
+        const ridgeIndex = scene
+          .getMetaStore()
+          .getCatalogSnapshot()
+          .turrets.findIndex((t) => t.id === 'ridgebreaker');
+        expect(ridgeIndex).toBeGreaterThanOrEqual(0);
+        s.handleArmoryTurretAction(ridgeIndex);
+        expect(s.devCardsSelectedTurretId).toBe('ridgebreaker');
+        expect(s.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+        expect(setItemSpy).not.toHaveBeenCalled();
+
+        // Another tab writes updated v2 save (more Ash + new unlocked turret, primary selectedTurretId still ashrain)
+        const updatedRaw = makeV2Raw({
+          ash: 340,
+          totalAshEarned: 340,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance'],
+        });
+        storageMap.set(META_SAVE_KEY, updatedRaw);
+        storageMap.set(META_SAVE_BACKUP_KEY, updatedRaw);
+        win.dispatchWindowEvent('storage', { key: META_SAVE_KEY });
+
+        // Store synced cross-tab state AND preserved devCardsSelectedTurretId!
+        expect(scene.getMetaStore().getState().ash).toBe(340);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ashlance');
+        expect(
+          s.devCardsSelectedTurretId,
+          `${query}: cross-tab storage event must not wipe still-unlocked devCardsSelectedTurretId`,
+        ).toBe('ridgebreaker');
+        expect(s.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+        expect(setItemSpy).not.toHaveBeenCalled();
+        expect(removeItemSpy).not.toHaveBeenCalled();
+
+        // New run starts with preserved ridgebreaker override
+        s.startNewRun(43);
+        expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+        expect(META_SAVE_SCHEMA_VERSION).toBe(2);
+
+        // If a store update no longer includes the selected turret as unlocked, devCardsSelectedTurretId clears cleanly
+        scene.getMetaStore().resetForTesting({
+          ash: 0,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+        });
+        expect(s.devCardsSelectedTurretId).toBeNull();
+        expect(s.getSelectedArmoryTurretId()).toBe('ashrain');
+        expect(setItemSpy).not.toHaveBeenCalled();
+        expect(removeItemSpy).not.toHaveBeenCalled();
+      }
+    });
   });
 
   describe('2. Procedural Card Face Upgrade, Synergy Pills, 4-Choice Compact Fit & Flash-OFF Cache', () => {
