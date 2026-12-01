@@ -20685,4 +20685,305 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       }
     });
   });
+
+  describe('31. Defect 3: Cold-Turret #15 Counter-Salvo + chassis-kill-vent Heat Refund Parity', () => {
+    const FIXED_DT_SEC = FIXED_DT_MS / 1000;
+
+    const createComboSim = (
+      seed: number,
+      groups: Parameters<typeof makeSoloTide>[0],
+      turretOverrides: Partial<TurretSpec> = {},
+    ) => {
+      const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+      const killVentCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+      expect(counterCard).toBeDefined();
+      expect(killVentCard).toBeDefined();
+
+      const sim = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: makePrecisionTurret({
+          damage: 200,
+          critChance: 0,
+          maxHeat: 100,
+          coolRate: 0,
+          overheatCoolRate: 0,
+          overheatUnlockRatio: 0,
+          heatPerShot: 0,
+          range: 900,
+          ...turretOverrides,
+        }),
+        tideProvider: makeSoloTide(groups),
+      });
+      expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
+      expect(applyUpgradeCard(sim, killVentCard.id)).toBe(true);
+      expect(sim.cardMods.counterSalvoHeatRefund).toBeCloseTo(2, 6);
+      expect(sim.killHeatRefund).toBeCloseTo(3.0, 6);
+      expect(sim.cardMods.killHeatRefundMaxPerSec).toBeCloseTo(10.9, 6);
+      return sim;
+    };
+
+    const runHexerKillCase = (
+      seed: number,
+      initHeat: number,
+      opts?: {
+        readonly availableBudgetAtAttack?: number;
+        readonly overheated?: boolean;
+        readonly turretOverrides?: Partial<TurretSpec>;
+        readonly withRicochetVictim?: boolean;
+      },
+    ) => {
+      const hexerSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['scorch-hexer']!);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const hexerGroup = {
+        spec: hexerSpec,
+        count: 1,
+        spawnIntervalTicks: 1,
+        startDelayTicks: 0,
+        laneX: [TURRET_X],
+      };
+      const groups: Parameters<typeof makeSoloTide>[0] = opts?.withRicochetVictim
+        ? [
+            hexerGroup,
+            {
+              spec: { ...draggerSpec, maxHp: 40, speed: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X + 40],
+            },
+          ]
+        : [hexerGroup];
+      const sim = createComboSim(seed, groups, opts?.turretOverrides);
+      // Tick 1: spawn units
+      stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const hexer = sim.ashers.find((a) => a.kind === 'scorch-hexer')!;
+      expect(hexer).toBeDefined();
+      hexer.y = DEFENSE_LINE_Y - (hexer.stopRange ?? 0);
+      hexer.vy = 0;
+      hexer.rangedCooldownTicks = 1;
+      if (opts?.withRicochetVictim) {
+        const victim = sim.ashers.find((a) => a.kind === 'ash-dragger')!;
+        expect(victim).toBeDefined();
+        victim.y = hexer.y;
+        sim.cardMods.ricochetBounces = 1;
+        sim.cardMods.ricochetSearchRadius = 200;
+        sim.cardMods.ricochetBouncedDamageMult = 1;
+      }
+      sim.turret.heat = initHeat;
+      sim.turret.overheated = opts?.overheated === true;
+      sim.cardMods.counterSalvoCooldownTicks = 0;
+      const maxPerSec = sim.cardMods.killHeatRefundMaxPerSec;
+      if (opts?.availableBudgetAtAttack !== undefined) {
+        // Compensate for the single-tick leaky-bucket refill inside stepTurret before stepAshersAndBreaches
+        sim.cardMods.killHeatRefundBudget = Math.max(
+          0,
+          opts.availableBudgetAtAttack - maxPerSec * FIXED_DT_SEC,
+        );
+      } else {
+        sim.cardMods.killHeatRefundBudget = maxPerSec;
+      }
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      return { sim, evs, hexer };
+    };
+
+    const runSkitterBreachKillCase = (seed: number, initHeat: number) => {
+      const skitterSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['flare-skitter']!);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const sim = createComboSim(seed, [
+        { spec: skitterSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        {
+          spec: { ...draggerSpec, maxHp: 40, speed: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X + 60],
+        },
+      ]);
+      // Tick 1: spawn skitter + nearby dragger
+      stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const skitter = sim.ashers.find((a) => a.kind === 'flare-skitter')!;
+      const victim = sim.ashers.find((a) => a.kind === 'ash-dragger')!;
+      expect(skitter).toBeDefined();
+      expect(victim).toBeDefined();
+      victim.y = 480;
+      skitter.y = DEFENSE_LINE_Y - 0.5;
+      sim.turret.heat = initHeat;
+      sim.turret.overheated = false;
+      sim.cardMods.counterSalvoCooldownTicks = 0;
+      sim.cardMods.killHeatRefundBudget = sim.cardMods.killHeatRefundMaxPerSec;
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      return { sim, evs, victim };
+    };
+
+    it('31.1 Cold turret (heat=0) + #15 + chassis-kill-vent killing #8 scorch-hexer (+9 heat) finishes at heat=4 with exact 3.0 budget debit, matching warm (10->14) & partial (3->7) parity', () => {
+      const cold = runHexerKillCase(31001, 0);
+      const partial = runHexerKillCase(31002, 3);
+      const warm = runHexerKillCase(31003, 10);
+
+      for (const res of [cold, partial, warm]) {
+        expect(res.sim.kills).toBe(1);
+        expect(res.evs.some((e) => e.type === 'kill' && e.targetId === res.hexer.id)).toBe(true);
+        expect(res.sim.hp).toBe(500 - 3);
+      }
+
+      // Cold: 0 - 2 (#15) - 3 (kill-vent) + 9 (#8) = 4.0; budget: 10.9 - 3.0 = 7.9
+      expect(cold.sim.turret.heat).toBeCloseTo(4.0, 5);
+      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+
+      // Partial: 3 - 2 (#15 -> heat=1) - 1 immediate - 2 deferred + 9 = 7.0 (net +4.0); budget: 7.9
+      expect(partial.sim.turret.heat).toBeCloseTo(7.0, 5);
+      expect(partial.sim.turret.heat - 3).toBeCloseTo(4.0, 5);
+      expect(partial.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+
+      // Warm: 10 - 2 (#15) - 3 (kill-vent) + 9 (#8) = 14.0 (net +4.0); budget: 7.9
+      expect(warm.sim.turret.heat).toBeCloseTo(14.0, 5);
+      expect(warm.sim.turret.heat - 10).toBeCloseTo(4.0, 5);
+      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+    });
+
+    it('31.2 Cold turret (heat=0) + #15 + chassis-kill-vent killing nearby foe on #10 flare-skitter breach (+10 heat) finishes at heat=5 with exact 3.0 budget debit, matching warm (10->15) parity', () => {
+      const cold = runSkitterBreachKillCase(31011, 0);
+      const warm = runSkitterBreachKillCase(31012, 10);
+
+      for (const res of [cold, warm]) {
+        expect(res.sim.kills).toBe(1);
+        expect(res.evs.some((e) => e.type === 'kill' && e.targetId === res.victim.id)).toBe(true);
+        expect(res.sim.hp).toBe(500 - 14);
+      }
+
+      // Cold: 0 - 2 (#15) - 3 (kill-vent) + 10 (#10) = 5.0; budget: 7.9
+      expect(cold.sim.turret.heat).toBeCloseTo(5.0, 5);
+      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+
+      // Warm: 10 - 2 (#15) - 3 (kill-vent) + 10 (#10) = 15.0 (net +5.0); budget: 7.9
+      expect(warm.sim.turret.heat).toBeCloseTo(15.0, 5);
+      expect(warm.sim.turret.heat - 10).toBeCloseTo(5.0, 5);
+      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+    });
+
+    it('31.3 Leaky-bucket cap: single kill with budget=1.5 caps deferredKillVent at 1.5 (heat=5.5, budget=0); multi-kill (2 kills via ricochet) with budget=4.5 caps total deferredKillVent at 4.5 (heat=2.5, budget=0)', () => {
+      // Single kill capped at 1.5 < 3.0
+      const coldCapped = runHexerKillCase(31021, 0, { availableBudgetAtAttack: 1.5 });
+      const warmCapped = runHexerKillCase(31022, 10, { availableBudgetAtAttack: 1.5 });
+      expect(coldCapped.sim.kills).toBe(1);
+      expect(coldCapped.sim.turret.heat).toBeCloseTo(5.5, 5);
+      expect(coldCapped.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
+      expect(warmCapped.sim.turret.heat - 10).toBeCloseTo(5.5, 5);
+      expect(warmCapped.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
+
+      // Multi-kill (2 kills in 1 tick via counter-salvo ricochet) capped at 4.5 < 6.0
+      const coldMulti = runHexerKillCase(31023, 0, {
+        availableBudgetAtAttack: 4.5,
+        withRicochetVictim: true,
+      });
+      const warmMulti = runHexerKillCase(31024, 10, {
+        availableBudgetAtAttack: 4.5,
+        withRicochetVictim: true,
+      });
+      expect(coldMulti.sim.kills).toBe(2);
+      expect(warmMulti.sim.kills).toBe(2);
+      // Cold: 9 - 2 (#15) - 4.5 (2 kills capped by budget) = 2.5; budget = 0
+      expect(coldMulti.sim.turret.heat).toBeCloseTo(2.5, 5);
+      expect(coldMulti.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
+      // Warm parity: 10 - 2 - 4.5 + 9 = 12.5 (net +2.5); budget = 0
+      expect(warmMulti.sim.turret.heat - 10).toBeCloseTo(2.5, 5);
+      expect(warmMulti.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
+    });
+
+    it('31.4 Zero-heat kill-vent budget invariant: cold turret killing ember-spitter (heatOnHit=0) via #15 counter-salvo leaves killHeatRefundBudget untouched (0 debit)', () => {
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+
+      const runZeroHeatKill = (seed: number, startBudget: number) => {
+        const sim = createComboSim(seed, [
+          { spec: spitterSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ]);
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const spitter = sim.ashers.find((a) => a.kind === 'ember-spitter')!;
+        expect(spitter).toBeDefined();
+        expect(spitter.turretHeatOnHit ?? 0).toBe(0);
+        spitter.y = DEFENSE_LINE_Y - (spitter.stopRange ?? 0);
+        spitter.vy = 0;
+        spitter.rangedCooldownTicks = 1;
+        sim.turret.heat = 0;
+        sim.turret.overheated = false;
+        sim.cardMods.counterSalvoCooldownTicks = 0;
+        sim.cardMods.killHeatRefundBudget = startBudget;
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        return { sim, evs, spitter };
+      };
+
+      // Full bucket (10.9): stays exact 10.9 (zero debit!)
+      const fullRes = runZeroHeatKill(31031, 10.9);
+      expect(fullRes.sim.kills).toBe(1);
+      expect(fullRes.evs.some((e) => e.type === 'kill' && e.targetId === fullRes.spitter.id)).toBe(true);
+      expect(fullRes.sim.turret.heat).toBe(0);
+      expect(fullRes.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9, 6);
+
+      // Mid bucket (5.0): only gains the normal 1-tick stepTurret refill, ZERO kill-vent debit!
+      const midRes = runZeroHeatKill(31032, 5.0);
+      expect(midRes.sim.kills).toBe(1);
+      expect(midRes.sim.turret.heat).toBe(0);
+      expect(midRes.sim.cardMods.killHeatRefundBudget).toBeCloseTo(
+        5.0 + midRes.sim.cardMods.killHeatRefundMaxPerSec * FIXED_DT_SEC,
+        6,
+      );
+    });
+
+    it('31.5 Overheated turret does NOT accumulate pendingKillVentRemainder (even when kill unlocks overheat at heat=1) and never leaks scratch state into subsequent ticks', () => {
+      // A. Overheated turret at heat=60 with unlockThreshold=40 (overheatUnlockRatio=0.4, overheatCoolRate=20)
+      // Killing #8 shaves lock via the overheated branch (venting 3.0 + 0.15s*20 = 6.0) and stays overheated;
+      // no deferred non-overheat kill-vent remainder is produced.
+      const overheatedRes = runHexerKillCase(31041, 60, {
+        overheated: true,
+        turretOverrides: { overheatUnlockRatio: 0.4, overheatCoolRate: 20 },
+      });
+      expect(overheatedRes.sim.kills).toBe(1);
+      expect(overheatedRes.sim.turret.overheated).toBe(true);
+      // 1 tick overheat cool (20/60) + kill vent (3.0) + cutSec (0.15 * 20 = 3.0) = 60 - 6.3333...
+      expect(overheatedRes.sim.turret.heat).toBeCloseTo(60 - 20 * FIXED_DT_SEC - 6.0, 4);
+
+      // B. Overheated turret at heat=1 (unlockRatio=0, overheatCoolRate=0, extraLockTicks=0):
+      // Kill enters the overheated branch (vents 1->0 and unlocks overheated=false with 2.0 unspent of rawKillRefund=3.0),
+      // MUST NOT accumulate pendingKillVentRemainder -> subsequent #8 flare (+9) lands at exact 9.0 (NOT 7.0)!
+      const overheatedUnlock = runHexerKillCase(31042, 1, {
+        overheated: true,
+        turretOverrides: { overheatUnlockRatio: 0, overheatCoolRate: 0 },
+      });
+      expect(overheatedUnlock.sim.kills).toBe(1);
+      expect(overheatedUnlock.sim.turret.overheated).toBe(false);
+      expect(overheatedUnlock.sim.turret.heat).toBeCloseTo(9.0, 5);
+      expect(overheatedUnlock.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9 - 1.0, 5);
+
+      // C. Immediate subsequent cold run with #8 must still compute exact 4.0 (zero stale scratch!)
+      const followUpCold = runHexerKillCase(31043, 0);
+      expect(followUpCold.sim.turret.heat).toBeCloseTo(4.0, 5);
+      expect(followUpCold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+    });
+
+    it('31.6 Twin deterministic replay (hashSimState) matches bit-for-bit across all cold-turret kill-vent paths', () => {
+      const hexerA = runHexerKillCase(31051, 0);
+      const hexerB = runHexerKillCase(31051, 0);
+      expect(hashSimState(hexerA.sim)).toBe(hashSimState(hexerB.sim));
+
+      const skitterA = runSkitterBreachKillCase(31052, 0);
+      const skitterB = runSkitterBreachKillCase(31052, 0);
+      expect(hashSimState(skitterA.sim)).toBe(hashSimState(skitterB.sim));
+
+      const cappedA = runHexerKillCase(31053, 0, { availableBudgetAtAttack: 1.5 });
+      const cappedB = runHexerKillCase(31053, 0, { availableBudgetAtAttack: 1.5 });
+      expect(hashSimState(cappedA.sim)).toBe(hashSimState(cappedB.sim));
+
+      const multiA = runHexerKillCase(31054, 0, {
+        availableBudgetAtAttack: 4.5,
+        withRicochetVictim: true,
+      });
+      const multiB = runHexerKillCase(31054, 0, {
+        availableBudgetAtAttack: 4.5,
+        withRicochetVictim: true,
+      });
+      expect(hashSimState(multiA.sim)).toBe(hashSimState(multiB.sim));
+    });
+  });
 });
