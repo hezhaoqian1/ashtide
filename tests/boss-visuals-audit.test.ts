@@ -3769,7 +3769,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         assertMonotonic(shieldRimLums, 'shieldRim');
       }
 
-      // 7C. Non-Boss shielded unit non-regression: keeps 0x7dd3fc @ 0.96 & 0x38bdf8 @ 0.30 in Flash-OFF
+      // 7C. Non-Boss shielded unit Flash-OFF parity (R42-J4): uses steady 0x5ea3cc @ 0.92 & 0x38bdf8 @ 0.22 in Flash-OFF (zero raw 0x7dd3fc leak)
       const sNonBoss = attachSceneMocks(new AshtideScene(), true);
       sNonBoss.accessibility = makeFlashA11y(0);
       const shieldedGrunt: Asher = {
@@ -3781,10 +3781,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       sNonBoss.worldGfx.clear();
       sNonBoss.drawAsher(sNonBoss.worldGfx, shieldedGrunt, 270, 320, 1, 'standard', true);
       expect(
-        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x7dd3fc && Math.abs(o.alpha - 0.96) < 1e-4).length,
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x5ea3cc && Math.abs(o.alpha - 0.92) < 1e-4).length,
       ).toBe(12); // 6-seg arc * 2 tris
       expect(
-        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.3) < 1e-4).length,
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.22) < 1e-4).length,
       ).toBe(12);
     });
   });

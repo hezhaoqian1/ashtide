@@ -1003,10 +1003,10 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     const midDecayMs = s.aegisDischargeFlashMs;
     expect(midDecayMs).toBeGreaterThan(0);
     expect(midDecayMs).toBeLessThan(220);
-    // Repeat discharge mid-decay must NOT re-snap aegisDischargeFlashMs back up to 220!
+    // Repeat discharge mid-decay must NOT re-snap aegisDischargeFlashMs back up to 220 or cut bright mid-decay (Core R42-D2)!
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 46, shieldSpent: 6, shieldRemaining: 18 }]);
     expect(s.aegisDischargeFlashMs).toBe(midDecayMs);
-    expect(s.aegisDischargeFlashBright).toBe(false);
+    expect(s.aegisDischargeFlashBright).toBe(true);
 
     // Advance 200ms (total 300ms = 3.33 Hz < 340ms): ring expired, cooldown = 40 > 0
     for (let i = 0; i < 10; i += 1) {
@@ -1548,13 +1548,13 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         sw.elapsedMs = Math.round((1 - fade) * sw.lifeMs * 1000) / 1000;
         fxGfx.clear();
         s.renderWorld(1);
-        const tri = fxGfx.triangles.find((t) => t.color === 0xa3b3c6 || t.color === 0xf59e0b)!;
+        const tri = fxGfx.triangles.find((t) => t.color === 0xb6c5d6 || t.color === 0xfbbf24)!;
         expect(tri, `chainSweep arc fade=${fade} @ ${tier.label}`).toBeDefined();
         sweepSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
       }
       if (fade === 1.0) {
-        expect(sweepSamples[0]!.color).toBe(0xa3b3c6);
-        expect(sweepSamples[0]!.alpha).toBeCloseTo(0.66, 5);
+        expect(sweepSamples[0]!.color).toBe(0xb6c5d6);
+        expect(sweepSamples[0]!.alpha).toBeCloseTo(0.74, 5);
         const bwMetrics = directCompositeMetrics(sweepSamples[0]!.color, sweepSamples[0]!.alpha, SURFACE_BW33_OFF);
         expect(bwMetrics.crFloat, 'chainSweep 0% vs bw#33 float CR >= 3.05').toBeGreaterThanOrEqual(3.05);
         expect(bwMetrics.cr8Bit, 'chainSweep 0% vs bw#33 8-bit CR >= 3.05').toBeGreaterThanOrEqual(3.05);
