@@ -3746,6 +3746,7 @@ function fireTurretVolley(
     heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw.heatThresholdRatio, 0.5, 0, 1), 0, 1) - 1e-9
       ? 1 + clamp(sanitizeFinite(activeLaw.hotDamageBonusRatio, 0, 0, 1.5), 0, 1.5)
       : 1;
+  const effectiveInLaw3Hot = lawHotDamageMult > 1;
   const lawHeatPerShotMult =
     activeLaw?.kind === 'redline_brinkmanship'
       ? clamp(sanitizeFinite(activeLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
@@ -3942,6 +3943,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         inRedline: effectiveInRedline,
+        inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: 0,
         piercedCount: 0,
         bouncesLeft: ricochetBounces,
@@ -4066,6 +4068,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         inRedline: effectiveInRedline,
+        inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: bladeMaxPierce,
         piercedCount: 0,
         bouncesLeft: ricochetBounces,
@@ -4112,6 +4115,7 @@ function fireTurretVolley(
       baseDamage,
       isCrit,
       inRedline: effectiveInRedline,
+      inLaw3Hot: effectiveInLaw3Hot,
       pierceLeft: Math.max(0, Math.trunc(spec.pierce)) + expansionShotModsScratch.extraPierce,
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
@@ -4209,6 +4213,7 @@ function fireTurretVolley(
     angle: turret.aimAngle,
     heatRatio,
     inRedline: effectiveInRedline,
+    inLaw3Hot: effectiveInLaw3Hot,
     ...(delivery !== undefined ? { delivery } : {}),
   });
 
@@ -5710,6 +5715,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             baseDamage: proj.baseDamage,
             isCrit: proj.isCrit,
             ...(proj.inRedline ? { inRedline: true } : {}),
+            ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
             pierceLeft: 0,
             piercedCount: 0,
             bouncesLeft: proj.bouncesLeft - 1,
@@ -5944,6 +5950,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
                     ...(proj.inRedline ? { inRedline: true } : {}),
+                    ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                     pierceLeft: 0,
                     piercedCount: 0,
                     bouncesLeft: proj.bouncesLeft - 1,
@@ -6337,6 +6344,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
                     ...(proj.inRedline ? { inRedline: true } : {}),
+                    ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                     pierceLeft: 0,
                     piercedCount: 0,
                     bouncesLeft: proj.bouncesLeft - 1,
@@ -6660,6 +6668,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 baseDamage: childBase,
                 isCrit: proj.isCrit,
                 ...(proj.inRedline ? { inRedline: true } : {}),
+                ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                 pierceLeft: 0,
                 piercedCount: 0,
                 bouncesLeft: proj.bouncesLeft - 1,
