@@ -6319,11 +6319,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       renderWorld(1);
       expect(s.worldGfx.strokePathCount, 'Ironspine bulwark render emits 0 strokePath').toBe(0);
-      // Verify grunt draws cyan bulwark protection rim (BULWARK_MEMBER_RIM_STEADY_COLOR = 0x60bcd8 / 0x7dd3fc)
+      // Verify grunt draws cyan bulwark protection rim (BULWARK_MEMBER_RIM_STEADY_COLOR = 0x68c4e4 / 0x7dd3fc after dev-juice R36-D)
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const cyanProtectedTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x60bcd8 || o.color === 0x7dd3fc),
+        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
       );
       expect(
         cyanProtectedTris.length,
@@ -6337,7 +6337,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const enteringCyanTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x60bcd8 || o.color === 0x7dd3fc),
+        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
       );
       expect(enteringCyanTris.length, 'entering Boss must NOT grant escort_bulwark cue').toBe(0);
 

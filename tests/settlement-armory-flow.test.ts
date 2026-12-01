@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { MetaUnlockMilestones, RunAshSettlement, StorageLike } from '../src/meta/index.ts';
 import {
@@ -2021,8 +2022,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         trigger: (s) => s.keysByCode.get(32)?.emit('down', {}, { repeat: false }),
       },
       {
-        label: 'press H key immediately (100ms)',
-        advanceBeforeMs: 100,
+        label: 'press H key after endCooldownMs (350ms)',
+        advanceBeforeMs: 350,
         trigger: (s) => s.keysByCode.get(72)?.emit('down', {}, { repeat: false }),
       },
     ];
@@ -2337,13 +2338,17 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim.phase).toBe('combat');
     expect(s.armoryInputLockMs).toBe(0);
 
-    // Also test rapid double-tap [H] from Settlement: OS repeat ignored, 1st opens Armory with 240ms lock, 2nd stays in Armory
+    // Also test rapid double-tap [H] from Settlement: blocked during endCooldownMs > 0, then OS repeat ignored, 1st opens Armory with 240ms lock, 2nd stays in Armory
     const simRun3 = s.sim;
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
       { type: 'run_end', tick: 1200, outcome: 'defeat', finalTide: 4, kills: 40, score: 650 },
     ]);
     advanceMs(scene, 100, 50);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    advanceMs(scene, 250, 50);
+    expect(s.endCooldownMs).toBe(0);
     s.keysByCode.get(72)?.emit('down', {}, { repeat: true });
     expect(s.armoryOpen).toBe(false);
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
@@ -4757,5 +4762,293 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       s.events.emit('shutdown');
     }
+  });
+
+  it('30. [Wave-6 BUG-2] Meta-disabled (?cards=all / ?tide=20) Settlement enforces touch pointerup tap-threshold (28px) and preserves pointer suppression on touch & mouse restart', () => {
+    type Bug2SceneAccess = SceneTestAccess & {
+      runSeed: number;
+      touchSettlementDownPointerId: number | null;
+      touchSettlementDownTargetId: 'cta' | 'restart' | null;
+      activePointerIds: Set<number>;
+      touchTracker: {
+        isTouchModeActive: () => boolean;
+        isPointerSuppressed: (pointerId: number) => boolean;
+      };
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+
+    const makePtr = (
+      id: number,
+      x: number,
+      y: number,
+      wasTouch: boolean,
+      isDown: boolean,
+    ) => ({
+      id,
+      x,
+      y,
+      button: 0,
+      wasTouch,
+      isDown,
+      leftButtonDown: () => isDown,
+      rightButtonDown: () => false,
+    });
+
+    try {
+      // --- 30a. ?cards=all touch Settlement: drag > 28px blocked, bottom-bar release blocked, clean tap confirms + preserves resting finger suppression ---
+      win.location.search = '?cards=all';
+      const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+      const sceneTouch = new AshtideScene();
+      sceneTouch.create();
+      const st = sceneTouch as unknown as Bug2SceneAccess;
+
+      // Finger #1 enters touch mode in combat and stays held across defeat
+      st.input.emit('pointerdown', makePtr(1, 260, 480, true, true));
+      expect(st.touchTracker.isTouchModeActive()).toBe(true);
+      expect(st.activePointerIds.has(1)).toBe(true);
+
+      st.sim.phase = 'defeat';
+      st.consumeSimEvents([
+        { type: 'run_end', tick: 360, outcome: 'defeat', finalTide: 5, kills: 60, score: 1100 },
+      ]);
+      expect(st.touchTracker.isPointerSuppressed(1)).toBe(true);
+      advanceMs(sceneTouch, 350, 50);
+      expect(st.endCooldownMs).toBe(0);
+
+      const simBeforeTouch = st.sim;
+      const seedBeforeTouch = st.runSeed;
+
+      // Drag > 28px on meta-disabled Settlement MUST NOT restart on pointerdown OR pointerup
+      st.input.emit('pointerdown', makePtr(2, 220, 420, true, true));
+      expect(st.sim, 'pointerdown must not immediately restart in touch mode').toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('defeat');
+      expect(st.touchSettlementDownPointerId).toBe(2);
+      expect(st.touchSettlementDownTargetId).toBe('restart');
+
+      st.input.emit('pointermove', makePtr(2, 220, 460, true, true));
+      st.input.emit('pointerup', makePtr(2, 220, 460, true, false));
+      expect(st.sim, 'dragging > 28px must cancel restart').toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('defeat');
+      expect(st.touchSettlementDownPointerId).toBeNull();
+
+      // Releasing inside bottom bar band (y >= 906) even within 28px must not restart
+      st.input.emit('pointerdown', makePtr(3, 220, 900, true, true));
+      expect(st.sim).toBe(simBeforeTouch);
+      st.input.emit('pointerup', makePtr(3, 220, 912, true, false));
+      expect(st.sim, 'releasing in bottom bar band must not restart').toBe(simBeforeTouch);
+
+      // Clean tap (<= 28px) restarts next run cleanly AND preserves resting Finger #1 suppression
+      st.input.emit('pointerdown', makePtr(4, 200, 400, true, true));
+      expect(st.sim, 'fresh touch down waits for pointerup').toBe(simBeforeTouch);
+      expect(st.touchSettlementDownPointerId).toBe(4);
+      st.input.emit('pointerup', makePtr(4, 210, 408, true, false));
+
+      expect(st.sim, 'clean touch tap restarts next run').not.toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('combat');
+      expect(st.runSeed).toBe(seedBeforeTouch + 1);
+      expect(st.armoryOpen).toBe(false);
+      expect(st.touchTracker.isPointerSuppressed(1)).toBe(true);
+      expect(st.activePointerIds.has(1)).toBe(true);
+
+      // Moving still-held resting Finger #1 must NOT fire or hijack aim
+      st.input.emit('pointermove', makePtr(1, 290, 440, true, true));
+      expect(st.pointerDownLeft).toBe(false);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+      st.events.emit('shutdown');
+      setItemSpy.mockRestore();
+
+      // --- 30b. ?tide=20 desktop mouse Settlement: pointerdown restarts while preserving suppressLeftFireUntilRelease ---
+      win.location.search = '?tide=20';
+      const sceneMouse = new AshtideScene();
+      sceneMouse.create();
+      const sm = sceneMouse as unknown as Bug2SceneAccess;
+
+      sm.sim.tide = 20;
+      sm.sim.phase = 'victory';
+      sm.consumeSimEvents([
+        { type: 'run_end', tick: 900, outcome: 'victory', finalTide: 20, kills: 200, score: 8000 },
+      ]);
+      advanceMs(sceneMouse, 350, 50);
+      expect(sm.endCooldownMs).toBe(0);
+
+      const simBeforeMouse = sm.sim;
+      const seedBeforeMouse = sm.runSeed;
+
+      // Desktop left mouse down restarts immediately while suppressing left fire until release
+      sm.input.emit('pointerdown', makePtr(0, 200, 400, false, true));
+      expect(sm.sim).not.toBe(simBeforeMouse);
+      expect(sm.sim.phase).toBe('combat');
+      expect(sm.runSeed).toBe(seedBeforeMouse + 1);
+      expect(sm.armoryOpen).toBe(false);
+      expect(sm.suppressLeftFireUntilRelease).toBe(true);
+      expect(sm.pillPointerCaptured).toBe(true);
+      expect(sm.pointerDownLeft).toBe(false);
+      expect(sm.touchTracker.isPointerSuppressed(0)).toBe(true);
+
+      // Dragging still-held mouse button must NOT fire before mouseup
+      sm.input.emit('pointermove', makePtr(0, 240, 360, false, true));
+      expect(sm.suppressLeftFireUntilRelease).toBe(true);
+      expect(sm.pointerDownLeft).toBe(false);
+
+      // Mouse release clears suppression cleanly
+      sm.input.emit('pointerup', makePtr(0, 240, 360, false, false));
+      expect(sm.suppressLeftFireUntilRelease).toBe(false);
+      expect(sm.touchTracker.isPointerSuppressed(0)).toBe(false);
+
+      sm.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('31. [Wave-6 BUG-3 + Touch Polish A/B] Guards [H] against defeat endCooldownMs > 0, renders touch Armory "已解锁 · 轻点装配", and positions upgrade-phase a11yToastLabel clear of detail panel', () => {
+    type Bug3PolishSceneAccess = SceneTestAccess & {
+      armoryTurretSlots: Array<{
+        titleText: { text: string; visible: boolean };
+        subText: { text: string; visible: boolean };
+      }>;
+      upgradeHeader: { y: number; visible: boolean };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.create();
+    const s = scene as unknown as Bug3PolishSceneAccess;
+
+    // --- 31a. [Wave-6 BUG-3]: [H] during defeat endCooldownMs > 0 must NOT open Armory ---
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 4, kills: 45, score: 850 },
+    ]);
+    expect(s.endCooldownMs).toBe(300);
+
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] at t=0ms (endCooldownMs=300) must stay on Settlement').toBe(false);
+
+    advanceMs(scene, 200, 50);
+    expect(s.endCooldownMs).toBe(100);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] at t=200ms (endCooldownMs=100) must stay on Settlement').toBe(false);
+
+    advanceMs(scene, 150, 50);
+    expect(s.endCooldownMs).toBe(0);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: true });
+    expect(s.armoryOpen, '[H] OS key repeat must be ignored').toBe(false);
+
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] opens Armory cleanly once endCooldownMs === 0').toBe(true);
+    expect(s.armoryInputLockMs).toBe(240);
+
+    // --- 31b. Polish A: Armory unlocked turret subtext uses "已解锁 · 点击装配" on desktop and "已解锁 · 轻点装配" in touch mode ---
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[0]?.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[1]?.subText.text).toBe('已解锁 · 点击装配');
+
+    // Switch into touch mode via touch pointer interaction on empty Armory background
+    advanceMs(scene, 300, 50);
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[0]?.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[1]?.subText.text).toBe('已解锁 · 轻点装配');
+
+    // Armory-open a11y toast remains at y=894
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(894);
+
+    // --- 31c. Polish B: Upgrade-phase a11yToastLabel clears Step 3 banner (<=104), upgradeHeader (>=131), and detail panels (754..872 / 820..902) ---
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // launch fresh combat run
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim.phase).toBe('combat');
+
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(118);
+    expect(s.a11yToastLabel.y - 7.5, 'clears Step 3 onboarding banner bottom (104)').toBeGreaterThan(104);
+    expect(s.a11yToastLabel.y + 7.5, 'clears upgradeHeader top (131)').toBeLessThan(131);
+    expect(s.a11yToastLabel.y + 7.5, 'clears upgrade detail panel top (754)').toBeLessThan(754);
+
+    // Combat phase returns toast to COMBAT_A11Y_TOAST_Y (836)
+    s.sim.phase = 'combat';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: combat (836) -> enterUpgradePhase (118)
+    const starterCard = UPGRADE_CARDS[1]!; // chassis-kill-vent (eligible on all 6 turrets)
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      {
+        id: starterCard.id,
+        name: starterCard.name,
+        category: '规则卡',
+        summary: starterCard.ruleHook.ruleChangeSummary,
+        kind: 'rule_card',
+      },
+    ];
+    (s as unknown as { enterUpgradePhase: () => void }).enterUpgradePhase();
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(118);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> card pick back to combat (836)
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false }); // refresh full 1100ms timer at y=118
+    expect(s.a11yToastLabel.y).toBe(118);
+    (s as unknown as { upgradeInputLockMs: number }).upgradeInputLockMs = 0;
+    (s as unknown as { pendingCardIndex: number | null }).pendingCardIndex = 0;
+    scene.update(0, 16);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> startNewRun (836)
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.y).toBe(118);
+    (s as unknown as { startNewRun: (seed: number) => void }).startNewRun(20261299);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> freezeEndPhaseVisuals (836)
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.y).toBe(118);
+    s.sim.phase = 'defeat';
+    (s as unknown as { freezeEndPhaseVisuals: (p: 'victory' | 'defeat') => void }).freezeEndPhaseVisuals('defeat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    s.events.emit('shutdown');
   });
 });
