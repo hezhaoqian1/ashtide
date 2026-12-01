@@ -1003,6 +1003,8 @@ export interface FuelAirBlastEvent {
   readonly y: number;
   readonly radiusPx: number;
   readonly damage: number;
+  readonly hitCount?: number;
+  readonly eventSpan?: number;
 }
 
 export interface BulwarkSlamEvent {

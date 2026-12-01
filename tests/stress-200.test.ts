@@ -12,6 +12,7 @@ import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   TOP_ENGAGE_Y,
   TURRET_X,
   WORLD_HEIGHT,
@@ -1474,6 +1475,18 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
   });
 
   it('[Audit Finding 5.3 P1] bounds overheat_blast single-tick lateral shift (|dx| <= 72) on dense Stress-200 & T20 waves without crushing, bounds violations, or nondeterminism', () => {
+    const overheatBlastCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast');
+    const overheatBlastEffect = overheatBlastCard?.ruleHook.effects.find(
+      (e) => e.kind === 'overheat_blast',
+    );
+    expect(
+      overheatBlastEffect,
+      'chassis-overheat-blast should define an overheat_blast effect',
+    ).toBeDefined();
+    const blastWorldRadius =
+      (overheatBlastEffect?.kind === 'overheat_blast' ? overheatBlastEffect.radius : 232) *
+      ROAD_TO_WORLD_SCALE;
+
     const runBlastScenario = (
       label: string,
       buildState: () => SimState,
@@ -1494,7 +1507,7 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
       if (waitForNearWallCount > 0) {
         for (let extra = 0; extra < 1200; extra += 1) {
           const nearCount = state.ashers.filter(
-            (a) => a.hp > 0 && a.y + a.radius >= DEFENSE_LINE_Y - 220,
+            (a) => a.hp > 0 && a.y + a.radius >= DEFENSE_LINE_Y - blastWorldRadius,
           ).length;
           if (nearCount >= waitForNearWallCount) {
             break;

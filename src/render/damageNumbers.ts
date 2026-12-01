@@ -60,6 +60,7 @@ const CRIT_TOP_TAB_CLEARANCE_PX = 18;
 const ENTITY_BODY_CORE_RATIO = 0.72;
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
 const BOSS_CROWN_CLEAR_GAP_Y = 2;
+const BOSS_CROWN_CLAMP_PAD_PX = 0.5;
 const SHOULDER_CLEAR_GAP_X = 10;
 const SHOULDER_TIGHT_GAP_X = 4;
 const BOSS_SHOULDER_CORRIDOR_NUDGE_PX = 20;
@@ -1925,7 +1926,10 @@ export class DamageNumberPool {
           const candY = clamp(py + applyJy, minY, maxY);
           const minShoulderDist =
             pi >= 6
-              ? Math.max(coreR + halfW + SHOULDER_TIGHT_GAP_X, halfW + er * BOSS_CROWN_WIDTH_RATIO)
+              ? Math.max(
+                  coreR + halfW + SHOULDER_TIGHT_GAP_X,
+                  halfW + er * BOSS_CROWN_WIDTH_RATIO + BOSS_CROWN_CLAMP_PAD_PX,
+                )
               : er + halfW;
           const signedCandDist = pDirX === 1 ? candX - ex : ex - candX;
           if (
@@ -3204,8 +3208,10 @@ export class DamageNumberPool {
       if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
         continue;
       }
-      const dx = pos.x - slot.lastTargetX;
-      const dy = pos.y - slot.lastTargetY;
+      const prevTargetX = slot.lastTargetX;
+      const prevTargetY = slot.lastTargetY;
+      const dx = pos.x - prevTargetX;
+      const dy = pos.y - prevTargetY;
       slot.lastTargetX = pos.x;
       slot.lastTargetY = pos.y;
       if (dx === 0 && dy === 0) {
@@ -3217,6 +3223,8 @@ export class DamageNumberPool {
       const followDx = dx * followRatio;
       const followDy = dy * followRatio;
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+      const prevX = slot.x;
+      const prevY = slot.y;
 
       slot.originX += followDx;
       slot.originY += followDy;
@@ -3230,6 +3238,22 @@ export class DamageNumberPool {
         slot.startY = clamp(slot.startY, rect.minY, rect.maxY);
         slot.x = clamp(slot.x, rect.minX, rect.maxX);
         slot.y = clamp(slot.y, rect.minY, rect.maxY);
+      }
+
+      if (
+        !isPending &&
+        slot.hasEntityAnchor &&
+        slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX
+      ) {
+        const beforeHoldX = slot.x;
+        const beforeHoldY = slot.y;
+        this.holdSlotOutsideBossCrown(slot, prevX, prevY, prevTargetX, prevTargetY, rect);
+        if (slot.x !== beforeHoldX) {
+          slot.sepOffsetX += slot.x - beforeHoldX;
+        }
+        if (slot.y !== beforeHoldY) {
+          slot.sepOffsetY += slot.y - beforeHoldY;
+        }
       }
 
       if (!isPending) {
@@ -4096,8 +4120,14 @@ export class DamageNumberPool {
     const ey = slot.lastTargetY;
     const er = slot.entityRadius;
     const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
+    const bossLeftX = ex - bossHalfX;
+    const bossRightX = ex + bossHalfX;
     const bossTopY = ey - er - halfH;
     const bossBotY = ey + er * ENTITY_BODY_CORE_RATIO + halfH;
+    const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedBotY = bossBotY + BOSS_CROWN_CLAMP_PAD_PX;
 
     let minX = baseRect ? baseRect.minX : Number.NEGATIVE_INFINITY;
     let maxX = baseRect ? baseRect.maxX : Number.POSITIVE_INFINITY;
@@ -4107,27 +4137,72 @@ export class DamageNumberPool {
 
     const dx = slot.x - ex;
     const absDx = dx < 0 ? -dx : dx;
-    if (absDx < bossHalfX - 1e-4) {
-      if (slot.y <= bossTopY + 1e-4 && minY <= bossTopY) {
-        if (bossTopY < maxY) {
-          maxY = bossTopY;
+    const clearX = absDx - bossHalfX;
+    const isTop = slot.y < ey;
+    const clearY = isTop ? bossTopY - slot.y : slot.y - bossBotY;
+    const isRight = dx >= 0;
+    const xClear = clearX >= BOSS_CROWN_CLAMP_PAD_PX;
+    const yClear = clearY >= BOSS_CROWN_CLAMP_PAD_PX;
+
+    let constrainX = false;
+    let constrainY = false;
+    if (xClear && !yClear) {
+      // Left/right flank strip (including the 0.5px vertical corner collar where clearY < pad):
+      // hold X strictly >= bossHalfX + pad so neither flank nor corner X-pushes enter B_pad.
+      constrainX = true;
+    } else if (yClear && !xClear) {
+      // Top/bottom slab (including the 0.5px horizontal corner collar where clearX < pad):
+      // hold Y strictly outside [paddedTopY, paddedBotY] so neither band nor corner Y-pushes enter B_pad.
+      constrainY = true;
+    } else if (!xClear && !yClear) {
+      // Inside the 0.5px boundary collar or exact corner-vertex bevel outside B (within 1e-4):
+      // push outward to >= pad on every side that is already on/outside B (never trapping slots
+      // that are already strictly deep inside B).
+      if (clearX >= -1e-4) {
+        constrainX = true;
+      }
+      if (clearY >= -1e-4) {
+        constrainY = true;
+      }
+    }
+    // Fallback if baseRect makes the primary corner axis infeasible while the orthogonal axis is clear
+    const canConstrainX = isRight ? bossRightX <= maxX : minX <= bossLeftX;
+    const canConstrainY = isTop ? minY <= bossTopY : bossBotY <= maxY;
+    if (constrainX && !canConstrainX && clearY >= -1e-4) {
+      constrainY = true;
+    } else if (constrainY && !canConstrainY && clearX >= -1e-4) {
+      constrainX = true;
+    }
+    // Note: when xClear && yClear (strictly >= pad outside on BOTH axes), any single 1D separation
+    // step preserves >= pad on the orthogonal axis and immediately enters the flank/slab constraint
+    // on the next step — keeping both open half-planes unobstructed during dense saturation.
+
+    if (constrainX && canConstrainX) {
+      if (isRight) {
+        const wallX = paddedRightX <= maxX ? paddedRightX : maxX;
+        if (wallX > minX) {
+          minX = wallX;
           constrained = true;
         }
-      } else if (slot.y >= bossBotY - 1e-4 && bossBotY <= maxY) {
-        if (bossBotY > minY) {
-          minY = bossBotY;
+      } else {
+        const wallX = paddedLeftX >= minX ? paddedLeftX : minX;
+        if (wallX < maxX) {
+          maxX = wallX;
           constrained = true;
         }
       }
-    } else if (slot.y > bossTopY && slot.y < bossBotY) {
-      if (slot.x >= ex + bossHalfX - 1e-4 && ex + bossHalfX <= maxX) {
-        if (ex + bossHalfX > minX) {
-          minX = ex + bossHalfX;
+    }
+    if (constrainY && canConstrainY) {
+      if (isTop) {
+        const wallY = paddedTopY >= minY ? paddedTopY : minY;
+        if (wallY < maxY) {
+          maxY = wallY;
           constrained = true;
         }
-      } else if (slot.x <= ex - bossHalfX + 1e-4 && minX <= ex - bossHalfX) {
-        if (ex - bossHalfX < maxX) {
-          maxX = ex - bossHalfX;
+      } else {
+        const wallY = paddedBotY <= maxY ? paddedBotY : maxY;
+        if (wallY > minY) {
+          minY = wallY;
           constrained = true;
         }
       }
@@ -4141,6 +4216,111 @@ export class DamageNumberPool {
     out.minY = minY;
     out.maxY = maxY;
     return out;
+  }
+
+  private holdSlotOutsideBossCrown(
+    slot: DamageNumberSlot,
+    prevX: number,
+    prevY: number,
+    prevTargetX: number,
+    prevTargetY: number,
+    rect: SafeRect | null,
+  ): void {
+    if (!slot.hasEntityAnchor || slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
+      return;
+    }
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    const ex = slot.lastTargetX;
+    const ey = slot.lastTargetY;
+    const er = slot.entityRadius;
+    const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
+    const bossLeftX = ex - bossHalfX;
+    const bossRightX = ex + bossHalfX;
+    const bossTopY = ey - er - halfH;
+    const bossBotY = ey + er * ENTITY_BODY_CORE_RATIO + halfH;
+    const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedBotY = bossBotY + BOSS_CROWN_CLAMP_PAD_PX;
+
+    const dx = slot.x - ex;
+    const absDx = dx < 0 ? -dx : dx;
+    const entersPaddedBossCrown =
+      absDx < bossHalfX + BOSS_CROWN_CLAMP_PAD_PX &&
+      slot.y > paddedTopY &&
+      slot.y < paddedBotY;
+    if (
+      !entersPaddedBossCrown &&
+      !this.overlapsEntityBody(slot.x, slot.y, halfW, halfH, ex, ey, er)
+    ) {
+      return;
+    }
+
+    const prevBossLeftX = prevTargetX - bossHalfX;
+    const prevBossRightX = prevTargetX + bossHalfX;
+    const prevBossTopY = prevTargetY - er - halfH;
+    const prevBossBotY = prevTargetY + er * ENTITY_BODY_CORE_RATIO + halfH;
+
+    const wasTop = prevY <= prevBossTopY + 1e-4 && (!rect || rect.minY <= bossTopY);
+    const wasBot = prevY >= prevBossBotY - 1e-4 && (!rect || bossBotY <= rect.maxY);
+    const wasRight = prevX >= prevBossRightX - 1e-4 && (!rect || bossRightX <= rect.maxX);
+    const wasLeft = prevX <= prevBossLeftX + 1e-4 && (!rect || rect.minX <= bossLeftX);
+
+    const hasYHold = wasTop || wasBot;
+    const hasXHold = wasRight || wasLeft;
+    let holdAxisY = hasYHold && !hasXHold;
+    if (hasYHold && hasXHold) {
+      const prevClearY = wasTop ? prevBossTopY - prevY : prevY - prevBossBotY;
+      const prevClearX = wasRight ? prevX - prevBossRightX : prevBossLeftX - prevX;
+      holdAxisY = prevClearY > prevClearX;
+    }
+
+    if (holdAxisY) {
+      if (wasTop) {
+        const heldY = rect ? Math.max(rect.minY, paddedTopY) : paddedTopY;
+        if (slot.y > heldY) {
+          slot.y = heldY;
+        }
+      } else {
+        const heldY = rect ? Math.min(rect.maxY, paddedBotY) : paddedBotY;
+        if (slot.y < heldY) {
+          slot.y = heldY;
+        }
+      }
+    } else if (wasRight) {
+      let heldX = rect ? Math.min(rect.maxX, paddedRightX) : paddedRightX;
+      if (
+        this.corridorActive &&
+        slot.y - halfH < this.corridorMaxY &&
+        prevX + halfW <= this.corridorMinX + 1e-4 &&
+        heldX + halfW > this.corridorMinX
+      ) {
+        const corrCap = this.corridorMinX - halfW;
+        if (corrCap >= bossRightX) {
+          heldX = Math.min(heldX, corrCap);
+        }
+      }
+      if (slot.x < heldX) {
+        slot.x = heldX;
+      }
+    } else if (wasLeft) {
+      let heldX = rect ? Math.max(rect.minX, paddedLeftX) : paddedLeftX;
+      if (
+        this.corridorActive &&
+        slot.y - halfH < this.corridorMaxY &&
+        prevX - halfW >= this.corridorMaxX - 1e-4 &&
+        heldX - halfW < this.corridorMaxX
+      ) {
+        const corrCap = this.corridorMaxX + halfW;
+        if (corrCap <= bossLeftX) {
+          heldX = Math.max(heldX, corrCap);
+        }
+      }
+      if (slot.x > heldX) {
+        slot.x = heldX;
+      }
+    }
   }
 
   private tryRelocateOverlappingSlot(
@@ -4952,8 +5132,9 @@ export class DamageNumberPool {
             (rectA === null || rectA.maxY - rectA.minY >= 1) &&
             (rectB === null || rectB.maxY - rectB.minY >= 1);
 
-          const needX = reqX - absDx + 1;
-          const needY = reqY - absDy + 1;
+          const sepPad = !allowFlip && pass >= maxPasses - 8 ? 0.05 : 1;
+          const needX = reqX - absDx + sepPad;
+          const needY = reqY - absDy + sepPad;
 
           partial.gain = 0;
           partial.axis = 0;
@@ -5137,35 +5318,9 @@ export class DamageNumberPool {
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
-      // Hold already-clear Boss-anchored popups outside the Boss crown/forehead rim so upward
-      // risePx or lateral driftVx never drags a shoulder/below-feet popup back across the Boss.
-      if (slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
-        const halfW = slot.boxWidth * 0.5;
-        const halfH = slot.boxHeight * 0.5;
-        const ex = slot.lastTargetX;
-        const ey = slot.lastTargetY;
-        const er = slot.entityRadius;
-        if (this.overlapsEntityBody(slot.x, slot.y, halfW, halfH, ex, ey, er)) {
-          const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
-          const bossBotY = ey + er * ENTITY_BODY_CORE_RATIO + halfH;
-          if (prevY >= bossBotY - 1e-4) {
-            const heldY = rect ? Math.min(rect.maxY, bossBotY) : bossBotY;
-            if (slot.y < heldY) {
-              slot.y = heldY;
-            }
-          } else if (prevX >= ex + bossHalfX - 1e-4) {
-            const heldX = rect ? Math.min(rect.maxX, ex + bossHalfX) : ex + bossHalfX;
-            if (slot.x < heldX) {
-              slot.x = heldX;
-            }
-          } else if (prevX <= ex - bossHalfX + 1e-4) {
-            const heldX = rect ? Math.max(rect.minX, ex - bossHalfX) : ex - bossHalfX;
-            if (slot.x > heldX) {
-              slot.x = heldX;
-            }
-          }
-        }
-      }
+      // Hold already-clear Boss-anchored popups outside the padded Boss crown/forehead rim so
+      // upward risePx, lateral driftVx, or downward sepOffsetY rebound never drags a popup across the Boss.
+      this.holdSlotOutsideBossCrown(slot, prevX, prevY, slot.lastTargetX, slot.lastTargetY, rect);
       // Hold already-below-corridor slots at >= corridorMaxY + halfH so upward risePx never drags
       // wide crits or lower popups back into the Boss entrance corridor (triggering eviction jumps/backoff).
       if (this.corridorActive && Number.isFinite(this.corridorMaxY)) {

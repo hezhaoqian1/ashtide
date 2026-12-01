@@ -31,6 +31,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     (e) => e.kind === 'scorch_fuel_air_blast',
   );
   const feedServo = FIELD_TUNINGS.find((t) => t.id === 'tuning-feed-servo')?.effect;
+  const killVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')?.ruleHook.effects.find(
+    (e) => e.kind === 'kill_heat_vent',
+  );
+  const coolingFins = FIELD_TUNINGS.find((t) => t.id === 'tuning-cooling-fins')?.effect;
+  const trifurcate = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')?.ruleHook.effects.find(
+    (e) => e.kind === 'split_projectile',
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -60,6 +67,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       feedServo?.kind === 'fire_cadence' && typeof feedServo.heatPerShotMultiplier === 'number'
         ? feedServo.heatPerShotMultiplier
         : 0.992,
+    killVentPassiveCoolMult:
+      killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
+    coolingFinsCoolRateBonus:
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
+    trifurcateDamageMult:
+      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
   };
 }
 
@@ -1608,10 +1621,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (lastNonCombatEndWallMs > minEnclosingStart) {
         minEnclosingStart = lastNonCombatEndWallMs;
       }
-      // [R36-3] When transitioning from a non-combat phase (e.g. upgrade/intermission) into combat,
-      // wall-clock work before tBefore occurred in that non-combat phase and must not enclose this frame.
+      // [R36-3 / R37-3] When transitioning from a non-combat phase (e.g. upgrade/intermission) into combat,
+      // wall-clock work before tBefore occurred in that non-combat phase and must not enclose this or subsequent frames.
       if (lastPhase !== 'combat' && tBefore > minEnclosingStart) {
         minEnclosingStart = tBefore;
+        if (tBefore > lastNonCombatEndWallMs) {
+          lastNonCombatEndWallMs = tBefore;
+        }
       }
       recordCombatWallFrame(
         tBefore,
