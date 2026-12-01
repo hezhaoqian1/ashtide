@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CARD_BY_ID } from '../src/data/cards.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import { EXPANSION_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
@@ -30,11 +30,14 @@ import {
   applyUpgradeCard,
   beginTide,
   createSimState,
+  fastForwardSimToTide,
   hashSimState,
   makeAsherSpecFromDef,
   makeTidebringerSpec,
   normalizeHp,
+  rollUpgradeChoices,
   stepSim,
+  stepTideSpawner,
   turretDefToCreateSimOptions,
   type Asher,
   type AsherSpec,
@@ -3405,6 +3408,332 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         unlockChimeSpy.mockRestore();
         scene.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('16. [R35-D1 & R35-D3 · P1] Draft offer memory in fastForwardSimToTide/stepTideSpawner & full-barrier manual_vent_barrier charge guard', () => {
+    it('[R35-D1] records lastOfferedRuleCardIds & consecutiveNoExpansionDrafts during fastForwardSimToTide (startTide: 10), prevents back-to-back repeats & cold streaks, and keeps baseline 20-card pool untouched', () => {
+      const expansionIds = new Set(EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+
+      // A. Full 30-card expansion pool via startTide: 10 and explicit fastForwardSimToTide(..., 10)
+      for (const seed of [35101, 35102, 35103, 35104]) {
+        const jumpState = createSimState(seed, {
+          startTide: 10,
+          enableUpgrades: true,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        const manualState = createSimState(seed, {
+          enableUpgrades: true,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        fastForwardSimToTide(manualState, 10, {
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+
+        expect(hashSimState(jumpState)).toBe(hashSimState(manualState));
+        expect(jumpState.expansionMods).toBeDefined();
+        const lastOffered = jumpState.expansionMods!.lastOfferedRuleCardIds;
+        expect(lastOffered.length).toBeGreaterThanOrEqual(3);
+
+        const lastHadExpansion = lastOffered.some((id) => expansionIds.has(id));
+        if (lastHadExpansion) {
+          expect(jumpState.expansionMods!.consecutiveNoExpansionDrafts).toBe(0);
+        } else {
+          expect(jumpState.expansionMods!.consecutiveNoExpansionDrafts).toBeGreaterThanOrEqual(1);
+        }
+
+        // Next rule-card draft on Tide 10 entry must avoid back-to-back repeats of Tide 9's offered cards
+        // (and guarantee an expansion card whenever Tide 9 was a dry draft).
+        const nextChoices = rollUpgradeChoices(jumpState, 3, ALL_IMPLEMENTED_UPGRADE_CARDS);
+        expect(nextChoices).toHaveLength(3);
+        const recentSet = new Set(lastOffered);
+        for (const ch of nextChoices) {
+          expect(
+            recentSet.has(ch.id),
+            `seed=${seed}: Tide 10 draft must not repeat Tide 9 offered card ${ch.id}`,
+          ).toBe(false);
+        }
+        if (!lastHadExpansion) {
+          expect(
+            nextChoices.some((ch) => expansionIds.has(ch.id)),
+            `seed=${seed}: dry Tide 9 draft must force >=1 expansion card in Tide 10 draft`,
+          ).toBe(true);
+        }
+      }
+
+      // B. Deterministic anti-drought proof: custom pool with 8 baseline cards + 1 expansion card
+      // Find a seed whose Tide 1 draft rolls 3 baseline cards (0 expansion), then verify fastForwardSimToTide(_, 2)
+      // records consecutiveNoExpansionDrafts === 1 and forces the expansion card in the very next rule-card draft.
+      const singleExpCard = EXPANSION_UPGRADE_CARDS[0]!;
+      const controlledPool = [...UPGRADE_CARDS.slice(0, 8), singleExpCard];
+      let drySeed = -1;
+      for (let seed = 35200; seed < 35300; seed += 1) {
+        const probe = createSimState(seed, {
+          enableUpgrades: true,
+          upgradeCards: controlledPool,
+        });
+        const firstRoll = rollUpgradeChoices(probe, 3, controlledPool);
+        if (firstRoll.length === 3 && firstRoll.every((c) => c.id !== singleExpCard.id)) {
+          drySeed = seed;
+          break;
+        }
+      }
+      expect(drySeed).toBeGreaterThan(0);
+
+      const ffDry = createSimState(drySeed, {
+        enableUpgrades: true,
+        upgradeCards: controlledPool,
+      });
+      fastForwardSimToTide(ffDry, 2, { upgradeCards: controlledPool });
+      expect(ffDry.expansionMods).toBeDefined();
+      expect(ffDry.expansionMods!.lastOfferedRuleCardIds).toHaveLength(3);
+      expect(ffDry.expansionMods!.consecutiveNoExpansionDrafts).toBe(1);
+
+      const followUp = rollUpgradeChoices(ffDry, 3, controlledPool);
+      expect(followUp).toHaveLength(3);
+      expect(followUp.some((c) => c.id === singleExpCard.id)).toBe(true);
+      const recentTide1 = new Set(ffDry.expansionMods!.lastOfferedRuleCardIds);
+      for (const ch of followUp) {
+        expect(recentTide1.has(ch.id)).toBe(false);
+      }
+
+      // C. Pure baseline 20-card pool invariance: fastForwardSimToTide must NOT allocate expansionMods
+      const baselineJump = createSimState(35199, {
+        startTide: 10,
+        enableUpgrades: true,
+      });
+      expect(baselineJump.expansionMods).toBeUndefined();
+    });
+
+    it('[R35-D1] records offered rule cards on direct stepTideSpawner calls (both immediate & intermission branches) without double-counting in stepSim and leaves baseline 20-card pool untouched', () => {
+      const singleExpCard = EXPANSION_UPGRADE_CARDS[0]!;
+      const controlledPool = [...UPGRADE_CARDS.slice(0, 8), singleExpCard];
+
+      // Find a seed that produces a 0-expansion Tide 1 offer so dry-streak increment is directly observable (+1, never +2)
+      let drySeed = -1;
+      for (let seed = 35400; seed < 35500; seed += 1) {
+        const probe = createSimState(seed, {
+          enableUpgrades: true,
+          upgradeCards: controlledPool,
+        });
+        const firstRoll = rollUpgradeChoices(probe, 3, controlledPool);
+        if (firstRoll.length === 3 && firstRoll.every((c) => c.id !== singleExpCard.id)) {
+          drySeed = seed;
+          break;
+        }
+      }
+      expect(drySeed).toBeGreaterThan(0);
+
+      // 1. Direct stepTideSpawner (immediate combat -> upgrade branch, intermissionTicks === 0)
+      const immediateProvider = makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0 },
+        { count: 0, intermissionTicks: 0 },
+      );
+      const directImmediate = createSimState(drySeed, {
+        totalTides: 3,
+        enableUpgrades: true,
+        upgradeCards: controlledPool,
+        tideProvider: immediateProvider,
+      });
+      stepTideSpawner(directImmediate, [], immediateProvider, controlledPool);
+      expect(directImmediate.phase).toBe('upgrade');
+      expect(directImmediate.activeDraftKind).toBe('rule_card');
+      expect(directImmediate.upgradeChoices).toHaveLength(3);
+      expect(directImmediate.expansionMods).toBeDefined();
+      expect(directImmediate.expansionMods!.lastOfferedRuleCardIds).toEqual(
+        directImmediate.upgradeChoices.map((c) => c.id),
+      );
+      expect(directImmediate.expansionMods!.consecutiveNoExpansionDrafts).toBe(1);
+
+      // 2. Direct stepTideSpawner (intermission -> upgrade branch, intermissionTicks > 0)
+      const intermissionProvider = makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0 },
+        { count: 0, intermissionTicks: 2 },
+      );
+      const directIntermission = createSimState(drySeed, {
+        totalTides: 3,
+        enableUpgrades: true,
+        upgradeCards: controlledPool,
+        tideProvider: intermissionProvider,
+      });
+      stepTideSpawner(directIntermission, [], intermissionProvider, controlledPool);
+      expect(directIntermission.phase).toBe('intermission');
+      stepTideSpawner(directIntermission, [], intermissionProvider, controlledPool);
+      stepTideSpawner(directIntermission, [], intermissionProvider, controlledPool);
+      expect(directIntermission.phase).toBe('upgrade');
+      expect(directIntermission.activeDraftKind).toBe('rule_card');
+      expect(directIntermission.upgradeChoices).toHaveLength(3);
+      expect(directIntermission.expansionMods).toBeDefined();
+      expect(directIntermission.expansionMods!.lastOfferedRuleCardIds).toEqual(
+        directIntermission.upgradeChoices.map((c) => c.id),
+      );
+      expect(directIntermission.expansionMods!.consecutiveNoExpansionDrafts).toBe(1);
+
+      // 3. stepSim MUST NOT double-record (dry streak increments by exactly 1, NOT 2!)
+      const viaStepSim = createSimState(drySeed, {
+        totalTides: 3,
+        enableUpgrades: true,
+        upgradeCards: controlledPool,
+        tideProvider: immediateProvider,
+      });
+      stepSim(viaStepSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(viaStepSim.phase).toBe('upgrade');
+      expect(viaStepSim.activeDraftKind).toBe('rule_card');
+      expect(viaStepSim.expansionMods!.lastOfferedRuleCardIds).toEqual(
+        viaStepSim.upgradeChoices.map((c) => c.id),
+      );
+      expect(viaStepSim.expansionMods!.consecutiveNoExpansionDrafts).toBe(1);
+
+      // 4. Pure baseline 20-card pool via direct stepTideSpawner (both branches): expansionMods stays undefined
+      const baseImmediate = createSimState(drySeed, {
+        totalTides: 3,
+        enableUpgrades: true,
+        tideProvider: immediateProvider,
+      });
+      stepTideSpawner(baseImmediate, [], immediateProvider);
+      expect(baseImmediate.phase).toBe('upgrade');
+      expect(baseImmediate.expansionMods).toBeUndefined();
+
+      const baseIntermission = createSimState(drySeed, {
+        totalTides: 3,
+        enableUpgrades: true,
+        tideProvider: intermissionProvider,
+      });
+      stepTideSpawner(baseIntermission, [], intermissionProvider);
+      stepTideSpawner(baseIntermission, [], intermissionProvider);
+      stepTideSpawner(baseIntermission, [], intermissionProvider);
+      expect(baseIntermission.phase).toBe('upgrade');
+      expect(baseIntermission.expansionMods).toBeUndefined();
+    });
+
+    it('[R35-D3] does not burn ventBarrierGrantsInTide when cooling down at full barrier (+0 shield), preserves armed reset, and still grants once barrier is chipped', () => {
+      const eff = getCardEffect('survival-emergency-purge-shield', 'manual_vent_barrier');
+      expect(eff.maxGrantsPerTide).toBe(1);
+      expect(eff.maxBarrier).toBe(36);
+      expect(eff.barrierGrant).toBe(20);
+
+      const state = createSimState(35301, {
+        totalTides: 3,
+        maxHp: 100,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          heatPerShot: 25,
+          coolRate: 60, // 1 heat/tick
+          overheatCoolRate: 0,
+          fireRate: 60,
+          maxHeat: 100,
+          critChance: 0,
+        },
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, laneX: [105] },
+        ),
+      });
+      expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+
+      // Start Tide 1 already at full barrier (e.g. carried over from prior tides)
+      state.cardMods.ventBarrierHp = eff.maxBarrier;
+      state.cardMods.ventBarrierGrantsInTide = 0;
+
+      // Cycle 1 & Cycle 2 at FULL barrier: arm via peak heat, cool <= coolTargetHeat
+      // -> ventBarrierArmed must reset to false, ventBarrierHp stays at maxBarrier, and 0 grants are burned!
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        state.turret.heat = eff.minPeakHeat - 20;
+        state.turret.fireCooldown = 0;
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+        expect(state.cardMods.ventBarrierArmed).toBe(true);
+
+        for (let t = 0; t < 20; t += 1) {
+          stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        expect(state.cardMods.ventBarrierArmed).toBe(false);
+        expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier);
+        expect(state.cardMods.ventBarrierGrantsInTide).toBe(0);
+      }
+
+      // Now an enemy spitter chips 15 damage off the barrier (36 -> 21), hull remains untouched (100)
+      const spitter = makeTestAsher({
+        id: 35310,
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        x: 105,
+        y: DEFENSE_LINE_Y - 240,
+        hp: 9999,
+        maxHp: 9999,
+        stopRange: 240,
+        rangedAttackIntervalTicks: 600,
+        rangedCooldownTicks: 1,
+        contactDamage: 15,
+      });
+      state.ashers.push(spitter);
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // 21
+      expect(state.hp).toBe(100);
+
+      // Next manual vent MUST grant shield immediately (21 + 20 -> clamped to 36) and consume 1 grant charge!
+      state.turret.heat = eff.minPeakHeat - 20;
+      state.turret.fireCooldown = 0;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      expect(state.cardMods.ventBarrierArmed).toBe(true);
+      for (let t = 0; t < 20; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(state.cardMods.ventBarrierArmed).toBe(false);
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 36
+      expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
+
+      // Second chip in same tide -> maxGrantsPerTide (1) MUST block another grant!
+      spitter.rangedCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // 21
+
+      state.turret.heat = eff.minPeakHeat - 20;
+      state.turret.fireCooldown = 0;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      expect(state.cardMods.ventBarrierArmed).toBe(false);
+      for (let t = 0; t < 20; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // still 21
+      expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
+
+      // Mid-cool chip on Tide 2: start Tide 2 at full barrier, arm at peak heat while full,
+      // get chipped BEFORE cooling completes -> cool-down finishes and immediately grants +20 clamped to maxBar!
+      beginTide(state, 2, []);
+      state.cardMods.ventBarrierHp = eff.maxBarrier;
+      expect(state.cardMods.ventBarrierGrantsInTide).toBe(0);
+
+      state.turret.heat = eff.minPeakHeat - 20;
+      state.turret.fireCooldown = 0;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      expect(state.cardMods.ventBarrierArmed).toBe(true);
+
+      // Chip barrier while heat is still above coolTargetHeat (48)
+      const midCoolSpitter = makeTestAsher({
+        id: 35311,
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        x: 105,
+        y: DEFENSE_LINE_Y - 240,
+        hp: 9999,
+        maxHp: 9999,
+        stopRange: 240,
+        rangedAttackIntervalTicks: 600,
+        rangedCooldownTicks: 1,
+        contactDamage: 12,
+      });
+      state.ashers.push(midCoolSpitter);
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 12); // 24
+      expect(state.cardMods.ventBarrierArmed).toBe(true);
+
+      for (let t = 0; t < 20; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(state.cardMods.ventBarrierArmed).toBe(false);
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 24 + 20 -> 36
+      expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
     });
   });
 });
