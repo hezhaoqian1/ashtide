@@ -21926,7 +21926,8 @@ export class AshtideScene extends Phaser.Scene {
     if (fadeAlpha > 0.01) {
       const msIn = this.settlementMilestoneScratch;
       msIn.hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0;
-      msIn.hasAffordableUnlock = !isMetaDisabled && view.hasAffordableUnlock;
+      msIn.hasAffordableUnlock =
+        !isMetaDisabled && view.hasAffordableUnlock && view.unlockProgressRatio >= 1;
       msIn.unlockProgressRatio = !isMetaDisabled ? view.unlockProgressRatio : 0;
       msIn.showMilestoneBar = !isMetaDisabled && view.unlockTeaserText.length > 0;
       msIn.flashEnabled = this.accessibility.flashEnabled;

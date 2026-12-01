@@ -716,6 +716,75 @@ describe('WCAG 1.4.11 & 1.4.3 contrast verification', () => {
     expect(wcagContrast(c.coolPadActiveText, c.coolPadActiveFill)).toBeGreaterThanOrEqual(4.5);
     expect(wcagContrast(c.coolPadOverheatText, c.coolPadOverheatFill)).toBeGreaterThanOrEqual(4.5);
   });
+
+  it('enforces >= 3.0:1 WCAG 1.4.11 contrast for drawTouchAimTether i=1..3 ticks & diamond over #333845 highway lane dashes (Flash-OFF) and strict 0% <= 50% <= 100% monotonicity', () => {
+    const LANE_DASH_HEX = 0x333845;
+    const asphalt = TURRET_VISUALS_ASPHALT_HEX;
+    const finger = { x: 270, y: 500, aimX: 270, aimY: 458 };
+
+    // Continuous float-channel composite contrast (in addition to 8-bit rounded blendedContrast)
+    const floatBlendedContrast = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+      const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+      const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+      const l1 = 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+      const l2 = relativeLuminance(bgHex);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const render = (flashEnabled: boolean, flashIntensity: number) => {
+      const rec = createStrictRecorder();
+      drawTouchAimTether(rec.g, finger, flashEnabled, flashIntensity);
+      assertCleanRecorder(rec);
+      assertInsideViewport(rec);
+      return rec;
+    };
+
+    const off = render(false, 1);
+    const on0 = render(true, 0);
+    const on50 = render(true, 0.5);
+    const on100 = render(true, 1);
+
+    expect(off.rects).toEqual(on0.rects);
+    expect(off.tris).toEqual(on0.tris);
+    expect(on0.rects).toHaveLength(3);
+    expect(on0.tris).toHaveLength(2);
+
+    // Every tick (starting with dimmest i=1) & contact diamond must meet >= 3.0:1 (and i=1 >= 3.05:1) over #333845 & #25282f at Flash-OFF
+    for (const bg of [LANE_DASH_HEX, asphalt] as const) {
+      for (const tri of on0.tris) {
+        expect(blendedContrast(tri.color, tri.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+        expect(floatBlendedContrast(tri.color, tri.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+      }
+      for (let idx = 0; idx < on0.rects.length; idx += 1) {
+        const r0 = on0.rects[idx]!;
+        const r50 = on50.rects[idx]!;
+        const r100 = on100.rects[idx]!;
+
+        expect(blendedContrast(r0.color, r0.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+        expect(floatBlendedContrast(r0.color, r0.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+        if (bg === LANE_DASH_HEX && idx === 0) {
+          expect(blendedContrast(r0.color, r0.alpha, bg)).toBeGreaterThanOrEqual(3.05);
+          expect(floatBlendedContrast(r0.color, r0.alpha, bg)).toBeGreaterThanOrEqual(3.05);
+        }
+
+        // Strict per-tick monotonicity across 0% <= 50% <= 100%
+        const lum0 = blendedLuminance(r0.color, r0.alpha, bg);
+        const lum50 = blendedLuminance(r50.color, r50.alpha, bg);
+        const lum100 = blendedLuminance(r100.color, r100.alpha, bg);
+        expect(lum0).toBeLessThanOrEqual(lum50 + 1e-9);
+        expect(lum50).toBeLessThanOrEqual(lum100 + 1e-9);
+        expect(lum100).toBeGreaterThan(lum0);
+      }
+
+      // Per-tick alpha progression i=1 < i=2 < i=3 preserved at every flash tier
+      for (const sample of [on0, on50, on100]) {
+        expect(sample.rects[0]!.alpha).toBeLessThan(sample.rects[1]!.alpha);
+        expect(sample.rects[1]!.alpha).toBeLessThan(sample.rects[2]!.alpha);
+      }
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

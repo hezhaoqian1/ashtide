@@ -495,6 +495,7 @@ export function buildRunSettlementViewState(
   );
   const fallbackBal = sanitizeNonNegInt(input.fallbackAshBalance ?? 0);
   let roll: RunSettlementRollDisplay = rawRoll;
+  let hasExternalLiveSync = false;
   if (input.settlement === null && !input.isStressMode && fallbackBal > 0) {
     roll = {
       ...rawRoll,
@@ -510,6 +511,7 @@ export function buildRunSettlementViewState(
   ) {
     const liveBal = sanitizeNonNegInt(input.liveAshBalance, rawRoll.targetAshBalance);
     if (liveBal !== rawRoll.targetAshBalance) {
+      hasExternalLiveSync = true;
       roll = rawRoll.complete
         ? {
             ...rawRoll,
@@ -542,7 +544,20 @@ export function buildRunSettlementViewState(
   let unlockTeaserText = '';
   let unlockProgressRatio = 0;
   if (milestones !== null) {
-    if (hasAffordableUnlock) {
+    const nextTarget = milestones.nextCheapestUnlock;
+    const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
+    if (
+      nextTarget !== null &&
+      nextCost > 0 &&
+      !roll.complete &&
+      !hasExternalLiveSync &&
+      roll.ashBalance < roll.targetAshBalance &&
+      roll.ashBalance < nextCost
+    ) {
+      const rollingMissingAsh = Math.max(1, nextCost - roll.ashBalance);
+      unlockTeaserText = `距「${nextTarget.name}」还差 ${rollingMissingAsh} 灰烬`;
+      unlockProgressRatio = clampRatio01(roll.ashBalance / nextCost);
+    } else if (hasAffordableUnlock) {
       let firstTurretName = '';
       const turretNames = milestones.affordableTurretNames;
       if (Array.isArray(turretNames)) {
@@ -564,10 +579,10 @@ export function buildRunSettlementViewState(
         unlockTeaserText = `军械库有 ${affordableCount} 项新武装可解锁！`;
       }
       unlockProgressRatio = 1;
-    } else if (milestones.nextCheapestUnlock !== null) {
-      const missingAsh = sanitizeNonNegInt(milestones.nextCheapestUnlock.missingAsh);
-      unlockTeaserText = `距「${milestones.nextCheapestUnlock.name}」还差 ${missingAsh} 灰烬`;
-      unlockProgressRatio = clampRatio01(milestones.nextCheapestUnlock.progressRatio);
+    } else if (nextTarget !== null) {
+      const missingAsh = sanitizeNonNegInt(nextTarget.missingAsh);
+      unlockTeaserText = `距「${nextTarget.name}」还差 ${missingAsh} 灰烬`;
+      unlockProgressRatio = clampRatio01(nextTarget.progressRatio);
     } else {
       unlockTeaserText = '军械库全部武装已满级';
       unlockProgressRatio = 1;
