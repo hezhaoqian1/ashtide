@@ -324,6 +324,9 @@ export function hashSimState(state: SimState): string {
     if (p.isHighThrottleShot === true) {
       h = hashInt32(h, 0x51a7c3);
     }
+    if (p.inLaw3Hot === true) {
+      h = hashInt32(h, 0x1a3f9d);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);

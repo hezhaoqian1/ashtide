@@ -317,6 +317,7 @@ export interface Projectile {
   baseDamage: number;
   isCrit: boolean;
   inRedline?: boolean;
+  inLaw3Hot?: boolean;
   pierceLeft: number;
   piercedCount: number;
   bouncesLeft: number;
@@ -735,6 +736,7 @@ export interface FireEvent {
   readonly angle: number;
   readonly heatRatio: number;
   readonly inRedline?: boolean;
+  readonly inLaw3Hot?: boolean;
   readonly delivery?: TurretDelivery;
 }
 
