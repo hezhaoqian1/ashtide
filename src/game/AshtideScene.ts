@@ -10746,7 +10746,6 @@ export class AshtideScene extends Phaser.Scene {
     let deferHoverToConsumed = false;
     if (
       matchedProj !== null &&
-      targetDisplaced &&
       ((matchedPreSnap !== undefined && matchedPreSnap.preBladePhase === 'hover') ||
         (matchedProj === bestBladeProj && bestBladeDistSq > 16))
     ) {
@@ -10762,7 +10761,11 @@ export class AshtideScene extends Phaser.Scene {
         if (snap === undefined || snap.hitsRemaining <= 0 || this.aliveIdScratch.has(snap.id)) {
           continue;
         }
-        if (snap.canBePierceBlocked === true && piercedCount < (snap.minNextPiercedCount ?? 0)) {
+        if (
+          piercedCount < (snap.minNextPiercedCount ?? 0) ||
+          (snap.preBladePhase !== 'return' &&
+            piercedCount > (snap.pierceLeft ?? 0) + (snap.prePiercedCount ?? 0))
+        ) {
           continue;
         }
         if (snap.preHitIdsRef !== null && snap.preHitIdsLen > 0) {

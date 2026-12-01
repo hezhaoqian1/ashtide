@@ -3745,5 +3745,112 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(hitSpy, 'displaced [hover, outbound]: 0 blade playHit (only 1 overheat_blast playHit)').toHaveBeenCalledTimes(1);
       }
     });
+
+    it('[R36-D1 Red-Team R3 · P1] defers finalHoverBlade to strictly earlier consumed center-start sentryShot even on zero-displacement ticks (0 clang on shield-break; 1 clang + 1 playHit when shield survives)', () => {
+      const makeFinalHoverBlade = (id: number, x: number, y: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 860,
+        targetX: x,
+        targetY: y,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 1,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      // Sub-case A (negative): zero-displacement center-start sentryShot (y=420.5) breaks shield 10->0
+      // BEFORE finalHoverBlade hits unshielded aegis -> 0 clangs, 2 generic playHit
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1111, 270, 420, 10, 200), kbResist: 1 };
+        s.sim.ashers = [aegis];
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1430, 270, 420.5, -1400, 0, 'ashrain', 'rapid_stream'),
+          damage: 25,
+          baseDamage: 25,
+          isDeployableShot: true,
+        };
+        const finalHoverBlade = makeFinalHoverBlade(1431, 270, 450);
+        s.sim.projectiles = [sentryShot, finalHoverBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        const hits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === aegis.id,
+        );
+        expect(hits.length, 'both sentryShot and finalHoverBlade hit aegis').toBe(2);
+        expect(hits[0]!.shieldDamage, 'sentryShot broke entire 10 shield').toBe(10);
+        expect(hits[1]!.shieldDamage, 'finalHoverBlade hit unshielded aegis').toBe(0);
+        expect(aegis.shield).toBe(0);
+        expect(finalHoverBlade.bladePhase).toBe('return');
+        expect(
+          clangSpy,
+          'zero-displacement center-start sentryShot shield-break + unblocked finalHoverBlade must emit 0 false clang',
+        ).not.toHaveBeenCalled();
+        expect(hitSpy).toHaveBeenCalledTimes(2);
+      }
+
+      // Sub-case B (positive companion): same geometry with shield=120 -> sentryShot chips shield and is consumed,
+      // then finalHoverBlade genuinely pierce-blocks on remaining shield -> 1 clang + 1 generic playHit
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1112, 270, 420, 120, 200), kbResist: 1 };
+        const behind = { ...makeSlagAegis(1113, 270, 468, 0, 100), kbResist: 1 };
+        s.sim.ashers = [aegis, behind];
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1432, 270, 420.5, -1400, 0, 'ashrain', 'rapid_stream'),
+          damage: 25,
+          baseDamage: 25,
+          isDeployableShot: true,
+        };
+        const finalHoverBlade = makeFinalHoverBlade(1433, 270, 450);
+        s.sim.projectiles = [sentryShot, finalHoverBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        const hits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === aegis.id,
+        );
+        expect(hits.length, 'both sentryShot and finalHoverBlade hit shielded aegis').toBe(2);
+        expect(hits[0]!.shieldDamage, 'sentryShot chipped shield').toBeGreaterThan(0);
+        expect(hits[1]!.shieldDamage, 'finalHoverBlade still struck active shield').toBeGreaterThan(0);
+        expect(aegis.shield, 'aegis shield survived both hits').toBeGreaterThan(0);
+        expect(behind.hp, 'finalHoverBlade pierce stopped by shielded aegis').toBe(100);
+        expect(finalHoverBlade.bladePhase).toBe('return');
+        expect(clangSpy, 'genuine finalHoverBlade pierce-block after sentryShot chip must emit 1 clang').toHaveBeenCalledTimes(1);
+        expect(hitSpy, 'only sentryShot emits generic playHit (blocked finalHoverBlade suppressed)').toHaveBeenCalledTimes(1);
+      }
+    });
   });
 });
