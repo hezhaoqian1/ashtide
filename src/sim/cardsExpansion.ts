@@ -635,15 +635,17 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
 
 function isAsherInvulnerable(asher: Asher): boolean {
   let engageY = BOSS_ENGAGE_Y;
-  if (asher.isBoss && asher.tidebringerId !== undefined) {
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-    const phaseIdx = (asher.formIndex ?? 1) - 1;
-    if (def?.phases[phaseIdx]?.ruleOverride !== undefined) {
-      const safeRadius = Number.isFinite(asher.radius)
-        ? Math.max(0, Math.min(200, asher.radius))
-        : 0;
-      engageY = Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
+  if (asher.isBoss) {
+    const safeRadius = Number.isFinite(asher.radius)
+      ? Math.max(0, Math.min(200, asher.radius))
+      : 0;
+    let hasRuleOverride = false;
+    if (asher.tidebringerId !== undefined) {
+      const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      const phaseIdx = (asher.formIndex ?? 1) - 1;
+      hasRuleOverride = def?.phases[phaseIdx]?.ruleOverride !== undefined;
     }
+    engageY = Math.max(BOSS_ENGAGE_Y, (hasRuleOverride ? 130 : 108) + safeRadius);
   }
   const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < engageY;
   return (asher.phaseTransitionTicks ?? 0) > 0 || entering;

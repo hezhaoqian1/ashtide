@@ -157,6 +157,7 @@ class AuditMockGraphics {
   public strokePathCount = 0;
   public strokeRectCount = 0;
   public pathYs: number[] = [];
+  public pathXs: number[] = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -195,6 +196,7 @@ class AuditMockGraphics {
     this.strokePathCount = 0;
     this.strokeRectCount = 0;
     this.pathYs = [];
+    this.pathXs = [];
     return this;
   }
 
@@ -225,13 +227,19 @@ class AuditMockGraphics {
   public beginPath(): this {
     return this;
   }
-  public moveTo(_x?: number, y?: number): this {
+  public moveTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
     return this;
   }
-  public lineTo(_x?: number, y?: number): this {
+  public lineTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
@@ -5801,12 +5809,21 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
 
-      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge
+      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge (drawn on worldGfx in Pass 2 so Pass 3 Boss stays strictly on top)
+      s.aimX = 270;
+      s.aimY = 760;
       s.sim.ashers = [topEscort];
+      s.worldGfx.clear();
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(internals.asherMarkerClipScratch.minY, 'marker clip minY clears Law Badge (131)').toBe(131);
-      const markerTris = s.fxGfx.ops.filter((o) => o.op === 'tri');
+      const leakedEscortFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
+      expect(leakedEscortFxTris.length, '[R20-3] non-Boss grunt markers must not leak onto depth-20 fxGfx').toBe(0);
+      const markerTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.y ?? 0) >= 130 && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
       expect(markerTris.length).toBeGreaterThan(0);
       for (const tri of markerTris) {
         for (const vy of [tri.y, tri.y1, tri.y2].filter((v): v is number => v !== undefined)) {
@@ -10067,6 +10084,114 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
         prevOuterLum = outerLum;
         prevInnerLum = innerLum;
+      }
+    });
+  });
+
+  describe('Commit #44 (R20 Audit Closure): Pass 2/3 z-order separation & Canvas2D highway clipping', () => {
+    it('1. [R20-3] renders non-Boss expansion markers on depth-10 worldGfx BEFORE Pass 3 Boss (0 grunt marker leak onto depth-20 fxGfx), while Boss markers render on fxGfx', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const taggedGrunt = makeIronspineAsher({
+        id: 4401,
+        isBoss: false,
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 360,
+        radius: 17,
+        emberChargeCount: 3,
+        ruptureMarkTicksLeft: 30,
+        arcAnchorTicksLeft: 30,
+      });
+      const overlappingBoss = makeBreachfangAsher({
+        id: 4402,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        entranceComplete: true,
+        emberChargeCount: 0,
+        ruptureMarkTicksLeft: 0,
+        arcAnchorTicksLeft: 0,
+      });
+      s.aimX = 270;
+      s.aimY = 760;
+      s.sim.ashers = [taggedGrunt, overlappingBoss];
+      (s as unknown as { renderInterp: { snap: (sim: unknown) => void } }).renderInterp.snap(s.sim);
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+
+      const gruntFxTrisNearBoss = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 60,
+      );
+      expect(
+        gruntFxTrisNearBoss.length,
+        '[R20-3] overlapping tagged grunt emits ZERO depth-20 fxGfx triangles above Boss',
+      ).toBe(0);
+
+      // Control: when Boss itself carries expansion markers, Boss's own markers still render on depth-20 fxGfx
+      overlappingBoss.emberChargeCount = 2;
+      overlappingBoss.ruptureMarkTicksLeft = 30;
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const bossOwnFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 75,
+      );
+      expect(
+        bossOwnFxTris.length,
+        'Boss own expansion markers still render cleanly on depth-20 fxGfx',
+      ).toBeGreaterThan(0);
+    });
+
+    it('2. [R20-4] clips Canvas2D fallback lunge_surge streaks, dorsal spikes, and lunge chevrons strictly inside WORLD_HIGHWAY_CLIP_BOUNDS', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 2A. lunge_surge speed streaks near top highway edge (y = 155 -> cy - r*2.95 would be ~10 without clipping!)
+      const surgeTop = makeBreachfangAsher({
+        id: 4403,
+        formIndex: 3,
+        x: 270,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 25,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, surgeTop, 270, 155, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge streak X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge streak X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // 2B. lunge_surge chevrons hugging left highway wall (cx = ROAD_LEFT + 12 -> cx - r*0.58 would exit left guardrail!)
+      const wallLunge = makeIronspineAsher({
+        id: 4404,
+        formIndex: 3,
+        x: ROAD_LEFT + 12,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 45,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, wallLunge, ROAD_LEFT + 12, 155, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
       }
     });
   });

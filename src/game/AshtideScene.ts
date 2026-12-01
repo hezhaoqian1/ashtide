@@ -2327,36 +2327,36 @@ function drawPolyArcFast(
     return;
   }
   const count = Math.max(1, Math.trunc(segs));
-  if (typeof g.fillTriangle === 'function') {
-    const step = span / count;
-    const innerR = Math.max(0.5, r - lineW * 0.5);
-    const outerR = r + lineW * 0.5;
-    let useClip = false;
-    let minX = 0;
-    let maxX = 0;
-    let minY = 0;
-    let maxY = 0;
-    if (clipBounds !== undefined) {
-      minX = clipBounds.minX;
-      maxX = clipBounds.maxX;
-      minY = clipBounds.minY;
-      maxY = clipBounds.maxY;
-      if (
-        !(minX < maxX) ||
-        !(minY < maxY) ||
-        cx + outerR <= minX ||
-        cx - outerR >= maxX ||
-        cy + outerR <= minY ||
-        cy - outerR >= maxY
-      ) {
-        return;
-      }
-      useClip =
-        cx - outerR < minX ||
-        cx + outerR > maxX ||
-        cy - outerR < minY ||
-        cy + outerR > maxY;
+  const step = span / count;
+  const innerR = Math.max(0.5, r - lineW * 0.5);
+  const outerR = r + lineW * 0.5;
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    if (
+      !(minX < maxX) ||
+      !(minY < maxY) ||
+      cx + outerR <= minX ||
+      cx - outerR >= maxX ||
+      cy + outerR <= minY ||
+      cy - outerR >= maxY
+    ) {
+      return;
     }
+    useClip =
+      cx - outerR < minX ||
+      cx + outerR > maxX ||
+      cy - outerR < minY ||
+      cy + outerR > maxY;
+  }
+  if (typeof g.fillTriangle === 'function') {
     g.fillStyle(color, alpha);
     const cos0 = Math.cos(startA);
     const sin0 = Math.sin(startA);
@@ -2392,6 +2392,51 @@ function drawPolyArcFast(
       const oy1 = cy + sin * outerR;
       g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
       g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+      ix0 = ix1;
+      iy0 = iy1;
+      ox0 = ox1;
+      oy0 = oy1;
+    }
+    return;
+  }
+  if (useClip) {
+    const cos0 = Math.cos(startA);
+    const sin0 = Math.sin(startA);
+    let ix0 = cx + cos0 * innerR;
+    let iy0 = cy + sin0 * innerR;
+    let ox0 = cx + cos0 * outerR;
+    let oy0 = cy + sin0 * outerR;
+    let styled = false;
+    for (let i = 1; i <= count; i += 1) {
+      const a = startA + i * step;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const ix1 = cx + cos * innerR;
+      const iy1 = cy + sin * innerR;
+      const ox1 = cx + cos * outerR;
+      const oy1 = cy + sin * outerR;
+      if (
+        fillClippedStyledQuadCanvas2D(
+          g,
+          ix0,
+          iy0,
+          ox0,
+          oy0,
+          ox1,
+          oy1,
+          ix1,
+          iy1,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        styled = true;
+      }
       ix0 = ix1;
       iy0 = iy1;
       ox0 = ox1;
@@ -16950,7 +16995,7 @@ export class AshtideScene extends Phaser.Scene {
           this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
           this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
           drawAsherExpansionMarkers(
-            fx,
+            g,
             drawX,
             drawY,
             asher.radius,
@@ -18721,17 +18766,58 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       } else {
-        g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-        g.beginPath();
-        g.moveTo(cx - auraRadius, cy - tick);
-        g.lineTo(cx - auraRadius, cy + tick);
-        g.moveTo(cx + auraRadius, cy - tick);
-        g.lineTo(cx + auraRadius, cy + tick);
-        g.moveTo(cx - tick, cy - auraRadius);
-        g.lineTo(cx + tick, cy - auraRadius);
-        g.moveTo(cx - tick, cy + auraRadius);
-        g.lineTo(cx + tick, cy + auraRadius);
-        g.strokePath();
+        const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+        const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+        const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+        const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+        let hasTick = false;
+        const lx = cx - auraRadius;
+        const rx = cx + auraRadius;
+        const ty = cy - auraRadius;
+        const by = cy + auraRadius;
+        const vy0 = clamp(cy - tick, clipMinY, clipMaxY);
+        const vy1 = clamp(cy + tick, clipMinY, clipMaxY);
+        const hx0 = clamp(cx - tick, clipMinX, clipMaxX);
+        const hx1 = clamp(cx + tick, clipMinX, clipMaxX);
+        if (lx >= clipMinX && lx <= clipMaxX && vy1 > vy0) {
+          if (!hasTick) {
+            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
+            g.beginPath();
+            hasTick = true;
+          }
+          g.moveTo(lx, vy0);
+          g.lineTo(lx, vy1);
+        }
+        if (rx >= clipMinX && rx <= clipMaxX && vy1 > vy0) {
+          if (!hasTick) {
+            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
+            g.beginPath();
+            hasTick = true;
+          }
+          g.moveTo(rx, vy0);
+          g.lineTo(rx, vy1);
+        }
+        if (ty >= clipMinY && ty <= clipMaxY && hx1 > hx0) {
+          if (!hasTick) {
+            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
+            g.beginPath();
+            hasTick = true;
+          }
+          g.moveTo(hx0, ty);
+          g.lineTo(hx1, ty);
+        }
+        if (by >= clipMinY && by <= clipMaxY && hx1 > hx0) {
+          if (!hasTick) {
+            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
+            g.beginPath();
+            hasTick = true;
+          }
+          g.moveTo(hx0, by);
+          g.lineTo(hx1, by);
+        }
+        if (hasTick) {
+          g.strokePath();
+        }
       }
     }
 
@@ -19331,21 +19417,33 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(g, cx - r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, WORLD_HIGHWAY_CLIP_BOUNDS);
         fillClippedRectFast(g, cx + r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
+        const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+        const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+        const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+        const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
         g.lineStyle(3.2, outerColor, outerAlpha);
         g.beginPath();
-        g.moveTo(cx - r * 0.72, cy - r * 0.9);
-        g.lineTo(cx - r * 0.72, cy - r * 2.55);
-        g.moveTo(cx, cy - r * 1.1);
-        g.lineTo(cx, cy - r * 2.95);
-        g.moveTo(cx + r * 0.72, cy - r * 0.9);
-        g.lineTo(cx + r * 0.72, cy - r * 2.55);
+        for (let sIdx = 0; sIdx < 3; sIdx += 1) {
+          const sx = sIdx === 0 ? cx - r * 0.72 : sIdx === 1 ? cx : cx + r * 0.72;
+          const syBot = clamp(cy - r * (sIdx === 1 ? 1.1 : 0.9), clipMinY, clipMaxY);
+          const syTop = clamp(cy - r * (sIdx === 1 ? 2.95 : 2.55), clipMinY, clipMaxY);
+          if (sx >= clipMinX && sx <= clipMaxX && syBot > syTop) {
+            g.moveTo(sx, syBot);
+            g.lineTo(sx, syTop);
+          }
+        }
         g.strokePath();
         g.lineStyle(1.8, innerColor, innerAlpha);
         g.beginPath();
-        g.moveTo(cx - r * 0.36, cy - r * 0.95);
-        g.lineTo(cx - r * 0.36, cy - r * 2.2);
-        g.moveTo(cx + r * 0.36, cy - r * 0.95);
-        g.lineTo(cx + r * 0.36, cy - r * 2.2);
+        for (let sIdx = 0; sIdx < 2; sIdx += 1) {
+          const sx = sIdx === 0 ? cx - r * 0.36 : cx + r * 0.36;
+          const syBot = clamp(cy - r * 0.95, clipMinY, clipMaxY);
+          const syTop = clamp(cy - r * 2.2, clipMinY, clipMaxY);
+          if (sx >= clipMinX && sx <= clipMaxX && syBot > syTop) {
+            g.moveTo(sx, syBot);
+            g.lineTo(sx, syTop);
+          }
+        }
         g.strokePath();
       }
     }
@@ -19431,7 +19529,12 @@ export class AshtideScene extends Phaser.Scene {
         const bracketBackW = bracketW + 2.0;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
-        if (hasFastTri || !isWarden) {
+        const bracketNeedsClip =
+          cx - b < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+          cx + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+          Math.min(cy - b, cy - r * 1.28) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+          cy + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+        if (hasFastTri || !isWarden || bracketNeedsClip) {
           // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle on WebGL; clipped quads on Canvas2D non-Boss)
           if (hasFastTri) g.fillStyle(0x0d1015, 0.88);
           fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
@@ -19509,9 +19612,15 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses)
+    // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging Bosses)
     let vCount: number;
-    if (hasFastTri || !isWarden) {
+    const bossHullNeedsClip =
+      isWarden &&
+      (cx - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+        cx + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+        cy - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+        cy + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+    if (hasFastTri || !isWarden || bossHullNeedsClip) {
       vCount = this.writeAsherHullVerts(
         asher,
         cx,
@@ -19601,22 +19710,13 @@ export class AshtideScene extends Phaser.Scene {
           const fx2 = cx + side * r * 0.96;
           const fy2 = cy + r * 0.24;
           g.fillStyle(wingRim, 0.85);
-          if (hasFastTri) {
-            CARAPACE_VERTS_SCRATCH[0] = fx0;
-            CARAPACE_VERTS_SCRATCH[1] = fy0;
-            CARAPACE_VERTS_SCRATCH[2] = fx1;
-            CARAPACE_VERTS_SCRATCH[3] = fy1;
-            CARAPACE_VERTS_SCRATCH[4] = fx2;
-            CARAPACE_VERTS_SCRATCH[5] = fy2;
-            fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 3, WORLD_HIGHWAY_CLIP_BOUNDS);
-          } else {
-            g.beginPath();
-            g.moveTo(fx0, fy0);
-            g.lineTo(fx1, fy1);
-            g.lineTo(fx2, fy2);
-            g.closePath();
-            g.fillPath();
-          }
+          CARAPACE_VERTS_SCRATCH[0] = fx0;
+          CARAPACE_VERTS_SCRATCH[1] = fy0;
+          CARAPACE_VERTS_SCRATCH[2] = fx1;
+          CARAPACE_VERTS_SCRATCH[3] = fy1;
+          CARAPACE_VERTS_SCRATCH[4] = fx2;
+          CARAPACE_VERTS_SCRATCH[5] = fy2;
+          fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 3, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
 
         // Top angular prism altar crest (highway-clipped)
@@ -20208,15 +20308,23 @@ export class AshtideScene extends Phaser.Scene {
               strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.5, crownStroke, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
             }
           } else {
-            g.fillStyle(crownFill, 1);
-            g.lineStyle(1.5, crownStroke, 0.85);
-            g.beginPath();
-            g.moveTo(sx - r * 0.15, cy - r * 0.86);
-            g.lineTo(sx, cy - r * crownLift);
-            g.lineTo(sx + r * 0.15, cy - r * 0.86);
-            g.closePath();
-            g.fillPath();
-            g.strokePath();
+            const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+            const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+            const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+            const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+            const spBaseY = cy - r * 0.86;
+            const spTipY = cy - r * crownLift;
+            if (spBaseY > clipMinY && spTipY < clipMaxY && sx + r * 0.15 > clipMinX && sx - r * 0.15 < clipMaxX) {
+              g.fillStyle(crownFill, 1);
+              g.lineStyle(1.5, crownStroke, 0.85);
+              g.beginPath();
+              g.moveTo(clamp(sx - r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
+              g.lineTo(clamp(sx, clipMinX, clipMaxX), clamp(spTipY, clipMinY, clipMaxY));
+              g.lineTo(clamp(sx + r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
+              g.closePath();
+              g.fillPath();
+              g.strokePath();
+            }
           }
         }
 
@@ -20641,14 +20749,23 @@ export class AshtideScene extends Phaser.Scene {
                 WORLD_HIGHWAY_CLIP_BOUNDS,
               );
             } else {
-              if (cyChev + 4 > lungeDefY) {
+              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
+              if (cyChev + 4 > clipMaxY || cyChev - 8 < clipMinY) {
                 continue;
               }
+              const lx = clamp(cx - r * 0.58, clipMinX, clipMaxX);
+              const mx = clamp(cx, clipMinX, clipMaxX);
+              const rx = clamp(cx + r * 0.58, clipMinX, clipMaxX);
+              const topY = clamp(cyChev - 8, clipMinY, clipMaxY);
+              const tipY = clamp(cyChev + 4, clipMinY, clipMaxY);
               g.lineStyle(2.8, chargeColor, chevAlpha);
               g.beginPath();
-              g.moveTo(cx - r * 0.58, cyChev - 8);
-              g.lineTo(cx, cyChev + 4);
-              g.lineTo(cx + r * 0.58, cyChev - 8);
+              g.moveTo(lx, topY);
+              g.lineTo(mx, tipY);
+              g.lineTo(rx, topY);
               g.strokePath();
             }
           }
@@ -25065,21 +25182,87 @@ export class AshtideScene extends Phaser.Scene {
       const rayOuter = b.radius * 1.18;
       const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
       const rayAlpha = b.alpha * (flashVisible ? 0.58 + 0.34 * flashIntensity : 0.72);
-      for (let s = 0; s < sparkRays; s += 1) {
-        const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
-        const c = Math.cos(ang);
-        const sn = Math.sin(ang);
-        fillThickLineFast(
-          fx,
-          b.x + c * rayInner,
-          b.y + sn * rayInner,
-          b.x + c * rayOuter,
-          b.y + sn * rayOuter,
-          2.2,
-          rayColor,
-          rayAlpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
+      const hasFastTriFx = typeof fx.fillTriangle === 'function';
+      if (hasFastTriFx) {
+        for (let s = 0; s < sparkRays; s += 1) {
+          const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
+          const c = Math.cos(ang);
+          const sn = Math.sin(ang);
+          fillThickLineFast(
+            fx,
+            b.x + c * rayInner,
+            b.y + sn * rayInner,
+            b.x + c * rayOuter,
+            b.y + sn * rayOuter,
+            2.2,
+            rayColor,
+            rayAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
+      } else {
+        const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+        const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+        const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+        const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+        let styledRay = false;
+        for (let s = 0; s < sparkRays; s += 1) {
+          const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
+          const c = Math.cos(ang);
+          const sn = Math.sin(ang);
+          const x0 = b.x + c * rayInner;
+          const y0 = b.y + sn * rayInner;
+          const dx = c * (rayOuter - rayInner);
+          const dy = sn * (rayOuter - rayInner);
+          let t0 = 0;
+          let t1 = 1;
+          let visible = true;
+          for (let edge = 0; edge < 4; edge += 1) {
+            const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
+            const q =
+              edge === 0
+                ? x0 - clipMinX
+                : edge === 1
+                  ? clipMaxX - x0
+                  : edge === 2
+                    ? y0 - clipMinY
+                    : clipMaxY - y0;
+            if (p === 0) {
+              if (q < 0) {
+                visible = false;
+                break;
+              }
+            } else {
+              const rT = q / p;
+              if (p < 0) {
+                if (rT > t1) {
+                  visible = false;
+                  break;
+                }
+                if (rT > t0) t0 = rT;
+              } else {
+                if (rT < t0) {
+                  visible = false;
+                  break;
+                }
+                if (rT < t1) t1 = rT;
+              }
+            }
+          }
+          if (!visible || t1 <= t0) {
+            continue;
+          }
+          if (!styledRay) {
+            fx.lineStyle(2.2, rayColor, rayAlpha);
+            fx.beginPath();
+            styledRay = true;
+          }
+          fx.moveTo(x0 + t0 * dx, y0 + t0 * dy);
+          fx.lineTo(x0 + t1 * dx, y0 + t1 * dy);
+        }
+        if (styledRay) {
+          fx.strokePath();
+        }
       }
     }
 
