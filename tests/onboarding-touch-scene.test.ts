@@ -18,7 +18,13 @@ import {
 } from '../src/game/touchControls.ts';
 import type { StorageLike } from '../src/meta/index.ts';
 import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
-import { DEFENSE_LINE_Y } from '../src/sim/constants.ts';
+import {
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  WORLD_WIDTH,
+} from '../src/sim/constants.ts';
 import type { SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
@@ -528,6 +534,14 @@ interface SceneTestAccess {
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
   bossLawBadgeVisible: boolean;
+  damageNumberTopBound: number;
+  damageNumberPool: {
+    readonly bounds: { readonly top: number } | null;
+  };
+  ashlingDebutBanner: {
+    onTideEntered(tide: number, isBossActive: boolean): boolean;
+    dismiss(): void;
+  };
   audioMuted: boolean;
   accessibility: {
     shakeEnabled: boolean;
@@ -555,7 +569,14 @@ interface SceneTestAccess {
     getStep(): string;
     isCompleted(): boolean;
     isDisabled(): boolean;
+    recordAimMove(x: number, y: number): unknown;
+    recordHit(kills?: number): unknown;
+    recordRedlineEntered(): unknown;
+    recordCardPicked(): unknown;
+    step(dtMs: number, phase: string): boolean;
   };
+  bannerLabel: StubTextView;
+  overheatReticleLabel: StubTextView;
   coolPadLabel: StubTextView;
   onboardingStepTagLabel: StubTextView;
   onboardingPromptLabel: StubTextView;
@@ -588,13 +609,21 @@ interface SceneTestAccess {
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
   openArmory(inputLockMs?: number): void;
+  startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
   isBossOnboardingBannerActive(): boolean;
+  getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+  syncDamageNumberTopBound(
+    bossBarVisible: boolean,
+    bossWarningPlateBottomY?: number,
+    bossLawBadgeVisible?: boolean,
+  ): void;
   dispatchKillClusters(
     clusters: readonly unknown[],
     flashVisible: boolean,
     suppressShake: boolean,
     coalesceIntoTick?: boolean,
   ): void;
+  renderWorld(alpha: number): void;
   renderHud(): void;
   renderOverlays(): void;
 }
@@ -3395,5 +3424,171 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(ls.sweepCalloutLabel.visible).toBe(true);
     expect(ls.sweepCalloutLabel.y).toBeGreaterThanOrEqual(184);
     ls.events.emit('shutdown');
+  });
+
+  it('17. [R28-A3] Boss + Ashencrown Law Badge onboarding clearance in getCombatOnboardingBannerBottomY / syncDamageNumberTopBound / overheatReticleLabel AND Fresh-Run Aim Centering on startNewRun()', () => {
+    // --- Part A: R28-A3 Boss + Live Law Badge combat onboarding clearance ---
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Clear opening 1.5s tide toast banner so Step 1 combat onboarding banner is live
+    advanceMs(scene, 1600, 50);
+    expect(s.bannerTimerMs).toBe(0);
+    expect(s.onboardingFlow.isDisabled()).toBe(false);
+    expect(s.onboardingFlow.isCompleted()).toBe(false);
+
+    // 1. Normal combat (no Boss bar): onboarding banner at y=74..104 -> onboardingBottom=104, topBound=110
+    s.syncDamageNumberTopBound(false, 0, false);
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(
+      ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h,
+    ); // 104
+    expect(s.damageNumberTopBound).toBe(110);
+    expect(s.damageNumberPool.bounds?.top).toBe(110);
+
+    // 2. Boss bar visible + active combat onboarding (banner y=118..148):
+    //    onboardingBottom=148 -> damageNumberTopBound=154 (NOT 118!), overheatReticleLabel clears 148+12=160!
+    s.syncDamageNumberTopBound(true, 0, false);
+    expect(s.bossBarBoundsApplied).toBe(true);
+    expect(s.bossLawBadgeVisible).toBe(false);
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(
+      ONBOARDING_BANNER_BOSS_Y + ONBOARDING_BANNER_RECT.h,
+    ); // 148
+    expect(s.damageNumberTopBound).toBe(154);
+    expect(s.damageNumberPool.bounds?.top).toBe(154);
+
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.aimX = 270;
+    s.aimY = 100;
+    s.renderWorld(1);
+    expect(s.overheatReticleLabel.visible).toBe(true);
+    expect(s.overheatReticleLabel.y).toBeGreaterThanOrEqual(160);
+
+    // 3. Boss bar + Ashencrown Live Law Badge visible + active combat onboarding (banner y=136..166):
+    //    onboardingBottom=166 -> damageNumberTopBound=172 (NOT 140!), overheatReticleLabel clears 166+12=178!
+    s.syncDamageNumberTopBound(true, 0, true);
+    expect(s.bossBarBoundsApplied).toBe(true);
+    expect(s.bossLawBadgeVisible).toBe(true);
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(
+      ONBOARDING_BANNER_LAW_BADGE_Y + ONBOARDING_BANNER_RECT.h,
+    ); // 166
+    expect(s.damageNumberTopBound).toBe(172);
+    expect(s.damageNumberPool.bounds?.top).toBe(172);
+
+    s.renderWorld(1);
+    expect(s.overheatReticleLabel.visible).toBe(true);
+    expect(s.overheatReticleLabel.y).toBeGreaterThanOrEqual(178);
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+
+    // 4. Deferred via bannerTimerMs > 0 (isolated from bannerPlate by hiding bannerLabel): returns 0 -> exact 118 / 140
+    s.bannerTimerMs = 800;
+    s.bannerLabel.visible = false;
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(0);
+    s.syncDamageNumberTopBound(true, 0, false);
+    expect(s.damageNumberTopBound).toBe(118);
+    expect(s.damageNumberPool.bounds?.top).toBe(118);
+    s.syncDamageNumberTopBound(true, 0, true);
+    expect(s.damageNumberTopBound).toBe(140);
+    expect(s.damageNumberPool.bounds?.top).toBe(140);
+    s.bannerTimerMs = 0;
+
+    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 132
+    s.syncDamageNumberTopBound(false, 0, false);
+    expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+    s.syncDamageNumberTopBound(false, 0, false);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132);
+    s.ashlingDebutBanner.dismiss();
+    // Dismissing debut restores active onboarding clearance cleanly (110)
+    s.syncDamageNumberTopBound(false, 0, false);
+    expect(s.damageNumberTopBound).toBe(110);
+
+    // 6. Completed onboarding + confirm toast faded -> returns 0 -> exact 118 / 140 Boss floors & TOP_ENGAGE_Y - 8 baseline!
+    s.onboardingFlow.recordAimMove(200, 300);
+    s.onboardingFlow.recordAimMove(340, 300);
+    s.onboardingFlow.recordHit(1);
+    s.onboardingFlow.recordRedlineEntered();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(5000, 'combat');
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(0);
+
+    s.syncDamageNumberTopBound(true, 0, false);
+    expect(s.damageNumberTopBound).toBe(118);
+    expect(s.damageNumberPool.bounds?.top).toBe(118);
+    s.syncDamageNumberTopBound(true, 0, true);
+    expect(s.damageNumberTopBound).toBe(140);
+    expect(s.damageNumberPool.bounds?.top).toBe(140);
+    s.syncDamageNumberTopBound(false, 0, false);
+    expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+    expect(s.damageNumberPool.bounds?.top).toBe(TOP_ENGAGE_Y - 8);
+
+    // --- Part B: Fresh-Run Aim Centering on startNewRun() (10-relaunched off-road reticle regression) ---
+    // 1. Direct startNewRun() after off-road aim (20, 780) resets reticle cleanly to center highway (270, 300)
+    s.aimX = 20; // off-road outside ROAD_LEFT (50)
+    s.aimY = 780;
+    expect(s.aimX).toBeLessThan(ROAD_LEFT);
+    s.startNewRun(4242);
+    expect(s.aimX).toBe(WORLD_WIDTH * 0.5); // 270
+    expect(s.aimX).toBeGreaterThan(ROAD_LEFT);
+    expect(s.aimX).toBeLessThan(ROAD_RIGHT);
+    expect(s.aimY).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
+    expect(s.aimY).toBeLessThanOrEqual(DEFENSE_LINE_Y);
+    expect(s.aimY).toBe(300);
+
+    // 2. End-screen Armory relaunch via pointer tap on 出击 (270, 812) after Run 2 ended with off-road aim (20, 780):
+    //    resets aim to (270, 300) AND still blocks pre-release launch-button pointer jitter!
+    s.aimX = 20;
+    s.aimY = 780;
+    s.sim.phase = 'defeat';
+    const prevSim = s.sim;
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    // Tap full-width ARMORY_LAUNCH_BTN (x=90..450, y=788..836) via mouse pointerdown (triggers closeArmoryAndLaunch(true))
+    s.input.emit('pointerdown', makePointer(0, 350, 812, false, true));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(prevSim);
+    expect(s.aimX).toBe(WORLD_WIDTH * 0.5); // 270
+    expect(s.aimY).toBe(300);
+    // Pre-release launch-button jitter MUST NOT snap aim to (352, 810)!
+    s.input.emit('pointermove', makePointer(0, 352, 810, false, true));
+    expect(s.aimX).toBe(WORLD_WIDTH * 0.5);
+    expect(s.aimY).toBe(300);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', makePointer(0, 352, 810, false, false));
+
+    // 3. Touch relaunch from end-screen Armory via tap (pointerdown + pointerup) after off-road aim (20, 780)
+    s.aimX = 20;
+    s.aimY = 780;
+    s.sim.phase = 'defeat';
+    const prevSimTouch = s.sim;
+    s.openArmory(0);
+    s.input.emit('pointerdown', makePointer(1, 270, 812, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 812, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(prevSimTouch);
+    expect(s.aimX).toBe(WORLD_WIDTH * 0.5);
+    expect(s.aimY).toBe(300);
+
+    // 4. Mid-run Armory resume ([返回战斗]) preserves live in-run aim instead of wiping it!
+    s.sim.phase = 'combat';
+    s.sim.tide = 3;
+    s.sim.kills = 12;
+    s.aimX = 180;
+    s.aimY = 420;
+    s.openArmory(0);
+    s.input.emit('pointerdown', makePointer(1, 100, 812, true, true));
+    s.input.emit('pointerup', makePointer(1, 100, 812, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.aimX).toBe(180);
+    expect(s.aimY).toBe(420);
+
+    s.events.emit('shutdown');
   });
 });
