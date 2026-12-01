@@ -128,14 +128,16 @@ export const TOUCH_PILL_SLOP_X = 2;
 
 /**
  * Expanded touch hit rect for ARMORY_PILL ({ x: 14, y: 852, w: 94, h: 28 }) in logical 540x960 coords.
- * Expands gently to 108x42 logical px (~78x30.3 CSS px on 390x844) while clearing DEFENSE_LINE_Y (820),
- * BOTTOM_BAR_TOP_Y (906), turret center (x=270), and TOUCH_COOL_PAD_RECT.
+ * Shifts cleanly below rawY = 850 (TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y = 808 - (-42)) so Lane-1
+ * defense-line touch aiming (rawY <= 850) never misfires the Armory pill, while expanding downward
+ * to 104x49 logical px (~75x35.4 CSS px on 390x844, bottom y=900 clearing BOTTOM_BAR_TOP_Y = 906,
+ * DEFENSE_LINE_Y = 820, turret center x=270, and TOUCH_COOL_PAD_RECT).
  */
 export const TOUCH_ARMORY_PILL_HIT_RECT: TouchRect = Object.freeze({
   x: 8,
-  y: 842,
-  w: 108,
-  h: 42,
+  y: 851,
+  w: 104,
+  h: 49,
 });
 
 /** Vertical touch slop expanding bottom-bar pills from 32 to 48 logical px (~34.7 CSS px on 390x844). */

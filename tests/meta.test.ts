@@ -24,6 +24,7 @@ import {
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
   loadMetaSave,
+  mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
   resolveUnlockedUpgradeCards,
   saveMetaSave,
@@ -3218,7 +3219,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         outcome,
         isTouchMode: true,
       });
-      expect(touchNormal.secondaryHintText).toBe('轻点上方按钮前往军械库');
+      expect(touchNormal.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
       expect(touchNormal.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]|\bR\b/);
       expect(touchNormal.primaryCtaLabel).toBe('前往军械库');
 
@@ -6036,6 +6037,1148 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       expect(res.data.onboarding.completed).toBe(false);
       expect(res.data.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
     }
+  });
+});
+
+describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
+  it('1. stale Tab A onboarding progress write preserves Tab B Ash, turret/card/bonus unlocks, stats, and .bak', () => {
+    const sharedStorage = createMemoryStorage();
+    saveMetaSave(
+      sharedStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: {
+          completed: false,
+          aimed: false,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      }),
+    );
+
+    const tabA = new MetaProgressionStore(sharedStorage);
+    const tabB = new MetaProgressionStore(sharedStorage);
+
+    // Tab B plays a victory run (+183 Ash -> 283) & unlocks ridgebreaker (-80), cold-bore (-65), hull_reinforce (-40) -> 98 Ash
+    const runB = tabB.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 });
+    expect(runB.totalAshEarned).toBe(183);
+    expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(tabB.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
+
+    const tabBFinal = tabB.getState();
+    expect(tabBFinal.ash).toBe(98);
+    expect(tabBFinal.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(tabBFinal.selectedTurretId).toBe('ridgebreaker');
+    expect(tabBFinal.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(tabBFinal.bonusLevels.hull_reinforce).toBe(1);
+    expect(tabBFinal.stats).toEqual({
+      runsCompleted: 1,
+      victories: 1,
+      bestTide: 20,
+      totalKills: 200,
+    });
+    expect(tabBFinal.onboarding.aimed).toBe(false);
+
+    // Stale Tab A fires onboarding progress write (e.g. 9-second onboarding milestone)
+    const afterOnboarding = tabA.markOnboardingProgress({ aimed: true });
+    expect(afterOnboarding.ash).toBe(98);
+    expect(afterOnboarding.totalAshEarned).toBe(tabBFinal.totalAshEarned);
+    expect(afterOnboarding.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(afterOnboarding.selectedTurretId).toBe('ridgebreaker');
+    expect(afterOnboarding.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(afterOnboarding.bonusLevels.hull_reinforce).toBe(1);
+    expect(afterOnboarding.stats).toEqual(tabBFinal.stats);
+    expect(afterOnboarding.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // Verify BOTH primary META_SAVE_KEY and .bak preserve Tab B's progress + Tab A's onboarding flag
+    const primaryRaw = sharedStorage.getItem(META_SAVE_KEY);
+    const backupRaw = sharedStorage.getItem(META_SAVE_BACKUP_KEY);
+    expect(primaryRaw).not.toBeNull();
+    expect(backupRaw).toBe(primaryRaw);
+
+    const reloaded = loadMetaSave(sharedStorage);
+    expect(reloaded.status).toBe('ok');
+    expect(reloaded.data).toEqual(afterOnboarding);
+
+    // Also verify stale Tab C completeOnboarding() preserves everything on disk
+    const tabC = new MetaProgressionStore(sharedStorage);
+    expect(tabB.purchaseBonus('cooling_manifold').ok).toBe(true); // -40 -> 58 Ash
+    const afterComplete = tabC.completeOnboarding();
+    expect(afterComplete.ash).toBe(58);
+    expect(afterComplete.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(afterComplete.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(afterComplete.bonusLevels.hull_reinforce).toBe(1);
+    expect(afterComplete.bonusLevels.cooling_manifold).toBe(1);
+    expect(afterComplete.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(sharedStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(sharedStorage.getItem(META_SAVE_KEY));
+  });
+
+  it('2. Tab B unlocks ridgebreaker (-80 Ash) then stale Tab A settles run (+30 Ash) preserving unlocks, real remaining Ash + 30, and combined runsCompleted', () => {
+    const sharedStorage = createMemoryStorage();
+    saveMetaSave(
+      sharedStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 100 },
+      }),
+    );
+
+    const tabA = new MetaProgressionStore(sharedStorage);
+    const tabB = new MetaProgressionStore(sharedStorage);
+
+    // Tab B unlocks ridgebreaker (-80 Ash -> 20 Ash remaining)
+    const buyB = tabB.purchaseTurret('ridgebreaker');
+    expect(buyB.ok).toBe(true);
+    expect(buyB.newAshBalance).toBe(20);
+
+    // Stale Tab A finishes a run earning +30 Ash (Tide 7 defeat: 6*4+4=28 tideAsh + floor(50*0.04)=2 killAsh = 30)
+    const settleA = tabA.settleRun({ outcome: 'defeat', finalTide: 7, kills: 50 });
+    expect(settleA.totalAshEarned).toBe(30);
+    expect(settleA.previousAsh).toBe(20);
+    expect(settleA.newAshBalance).toBe(50);
+
+    const primaryRaw = sharedStorage.getItem(META_SAVE_KEY);
+    const backupRaw = sharedStorage.getItem(META_SAVE_BACKUP_KEY);
+    expect(primaryRaw).not.toBeNull();
+    expect(backupRaw).toBe(primaryRaw);
+
+    const disk = loadMetaSave(sharedStorage);
+    expect(disk.status).toBe('ok');
+    expect(disk.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(disk.data.selectedTurretId).toBe('ridgebreaker');
+    expect(disk.data.ash).toBe(50);
+    expect(disk.data.totalAshEarned).toBe(130);
+    expect(disk.data.stats).toEqual({
+      runsCompleted: 2,
+      victories: 0,
+      bestTide: 7,
+      totalKills: 150,
+    });
+
+    // Also verify concurrent settleRun from Tab B (+50 Ash, Tide 8) then stale Tab A (+34 Ash, Tide 6) combines both runs cleanly
+    const settleB = tabB.settleRun({ outcome: 'defeat', finalTide: 8, kills: 454 }); // +50 -> 100 Ash, runsCompleted: 3
+    expect(settleB.totalAshEarned).toBe(50);
+    expect(settleB.newAshBalance).toBe(100);
+
+    const settleA2 = tabA.settleRun({ outcome: 'defeat', finalTide: 6, kills: 250 }); // +34 -> 134 Ash, runsCompleted: 4
+    expect(settleA2.totalAshEarned).toBe(34);
+    expect(settleA2.previousAsh).toBe(100);
+    expect(settleA2.newAshBalance).toBe(134);
+    expect(settleA2.isNewBestTide).toBe(false);
+    expect(settleA2.newBestTide).toBe(8);
+
+    const combinedDisk = loadMetaSave(sharedStorage).data;
+    expect(combinedDisk.ash).toBe(134);
+    expect(combinedDisk.stats).toEqual({
+      runsCompleted: 4,
+      victories: 0,
+      bestTide: 8,
+      totalKills: 150 + 454 + 250,
+    });
+  });
+
+  it('3. Tab B already unlocked ridgebreaker/card/maxed bonus -> stale Tab A returns already_unlocked/max_level with zero double-charge and zero disk overwrite', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 200,
+        totalAshEarned: 200,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        bonusLevels: {
+          hull_reinforce: 4,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+      }),
+    );
+
+    let setItemCalls = 0;
+    const trackedStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const tabA = new MetaProgressionStore(trackedStorage);
+    const tabB = new MetaProgressionStore(trackedStorage);
+
+    // Tab B unlocks ridgebreaker (-80 -> 120) and cold-bore (-65 -> 55)
+    expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(tabB.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    const snapshotAfterB = backing.getItem(META_SAVE_KEY);
+    const backupAfterB = backing.getItem(META_SAVE_BACKUP_KEY);
+
+    setItemCalls = 0;
+    const tabANotifications: number[] = [];
+    tabA.subscribe((st) => {
+      tabANotifications.push(st.ash);
+    });
+
+    // Stale Tab A tries to buy ridgebreaker again -> already_unlocked, zero charge, zero writes
+    const dupTurret = tabA.purchaseTurret('ridgebreaker');
+    expect(dupTurret.ok).toBe(false);
+    expect(dupTurret.reason).toBe('already_unlocked');
+    expect(dupTurret.costSpent).toBe(0);
+    expect(dupTurret.newAshBalance).toBe(55);
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(snapshotAfterB);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backupAfterB);
+    expect(tabANotifications).toEqual([55]);
+
+    // Stale Tab A tries to buy cold-bore again -> already_unlocked, zero charge, zero writes
+    const dupCard = tabA.purchaseCard('chassis-cold-bore-chamber');
+    expect(dupCard.ok).toBe(false);
+    expect(dupCard.reason).toBe('already_unlocked');
+    expect(dupCard.costSpent).toBe(0);
+    expect(dupCard.newAshBalance).toBe(55);
+    expect(setItemCalls).toBe(0);
+
+    // Stale Tab A selects turret newly unlocked by Tab B (after Tab B switches back to ashrain)
+    expect(tabB.selectTurret('ashrain').ok).toBe(true);
+    const selectRes = tabA.selectTurret('ridgebreaker');
+    expect(selectRes.ok).toBe(true);
+    expect(loadMetaSave(backing).data.selectedTurretId).toBe('ridgebreaker');
+    expect(loadMetaSave(backing).data.ash).toBe(55);
+    expect(loadMetaSave(backing).data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+    // Tab B maxes hull_reinforce (Lv.4 -> Lv.5, cost 260 -> 240 Ash left); stale Tab D trying to buy hull_reinforce gets max_level
+    const bonusStorage = createMemoryStorage();
+    saveMetaSave(
+      bonusStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 500,
+        bonusLevels: {
+          hull_reinforce: 4,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+      }),
+    );
+    const tabD = new MetaProgressionStore(bonusStorage);
+    const tabE = new MetaProgressionStore(bonusStorage);
+    expect(tabE.purchaseBonus('hull_reinforce').ok).toBe(true); // Lv.5 maxed, ash = 240
+    const dupBonus = tabD.purchaseBonus('hull_reinforce');
+    expect(dupBonus.ok).toBe(false);
+    expect(dupBonus.reason).toBe('max_level');
+    expect(dupBonus.costSpent).toBe(0);
+    expect(dupBonus.newAshBalance).toBe(240);
+    expect(loadMetaSave(bonusStorage).data.ash).toBe(240);
+  });
+
+  it('4. Tab B spends Ash leaving insufficient balance -> stale Tab A purchaseTurret(mawbore)/purchaseCard/purchaseBonus fails with insufficient_ash and preserves Tab B unlocks', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 150,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      }),
+    );
+
+    let setItemCalls = 0;
+    const trackedStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const tabA = new MetaProgressionStore(trackedStorage);
+    const tabB = new MetaProgressionStore(trackedStorage);
+
+    // Tab B buys ridgebreaker (-80 Ash -> 70 Ash left; mawbore costs 120, recoil-bulwark costs 75)
+    expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(tabB.getState().ash).toBe(70);
+    const primaryAfterB = backing.getItem(META_SAVE_KEY);
+    const backupAfterB = backing.getItem(META_SAVE_BACKUP_KEY);
+
+    setItemCalls = 0;
+    const buyMawbore = tabA.purchaseTurret('mawbore');
+    expect(buyMawbore.ok).toBe(false);
+    expect(buyMawbore.reason).toBe('insufficient_ash');
+    expect(buyMawbore.costSpent).toBe(0);
+    expect(buyMawbore.newAshBalance).toBe(70);
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(primaryAfterB);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backupAfterB);
+
+    const buyCard = tabA.purchaseCard('survival-recoil-bulwark'); // cost 75 > 70
+    expect(buyCard.ok).toBe(false);
+    expect(buyCard.reason).toBe('insufficient_ash');
+    expect(setItemCalls).toBe(0);
+
+    // Tab B spends another 40 on hull_reinforce (30 Ash left < 45 barrel_calibration)
+    expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
+    const primaryAfterBonus = backing.getItem(META_SAVE_KEY);
+    setItemCalls = 0;
+    const buyBonus = tabA.purchaseBonus('barrel_calibration'); // cost 45 > 30
+    expect(buyBonus.ok).toBe(false);
+    expect(buyBonus.reason).toBe('insufficient_ash');
+    expect(buyBonus.newAshBalance).toBe(30);
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(primaryAfterBonus);
+
+    const reloaded = loadMetaSave(backing).data;
+    expect(reloaded.ash).toBe(30);
+    expect(reloaded.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(reloaded.bonusLevels.hull_reinforce).toBe(1);
+  });
+
+  it('5. Tab B writes future-schema v99 save -> stale Tab A markOnboardingProgress/settleRun never downgrades or overwrites v99 or future.bak', () => {
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 999,
+      totalAshEarned: 2500,
+      selectedTurretId: 'cinderlob',
+      unlockedTurretIds: ['ashrain', 'cinderlob'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 3, barrel_calibration: 2, cooling_manifold: 2, ash_salvage: 4 },
+      stats: { runsCompleted: 12, victories: 5, bestTide: 20, totalKills: 3200 },
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      futureRelics: ['sun-core', 'void-lens'],
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const archivedV100Payload = {
+      ...futurePayload,
+      schemaVersion: 100,
+      futureRelics: ['v100-crown'],
+    };
+    const archivedV100Str = JSON.stringify({
+      v: 100,
+      checksum: computeMetaChecksum(archivedV100Payload),
+      payload: archivedV100Payload,
+    });
+
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    let setItemCalls = 0;
+    const trackedStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const tabA = new MetaProgressionStore(trackedStorage);
+    expect(tabA.getState().ash).toBe(100);
+
+    // External Tab B (running newer client v99) writes v99 save & existing future.bak
+    backing.setItem(META_SAVE_KEY, futureEnvStr);
+    backing.setItem(META_SAVE_BACKUP_KEY, futureEnvStr);
+    backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, archivedV100Str);
+    setItemCalls = 0;
+
+    // Tab A fires markOnboardingProgress -> MUST NOT overwrite v99 primary, .bak, or future.bak!
+    tabA.markOnboardingProgress({ aimed: true });
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(archivedV100Str);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().primarySaved).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version');
+
+    // Follow-up mutations on Tab A (another onboarding step + settleRun) ALSO remain guarded with zero writes!
+    tabA.markOnboardingProgress({ shiftedThrottle: true });
+    tabA.settleRun({ outcome: 'defeat', finalTide: 1, kills: 1 });
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(archivedV100Str);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version');
+  });
+
+  it('6. explicit syncFromStorage() syncs external writes, bumps revision, notifies subscribers, uses O(1) no-op fast path, and resists null/corrupt/SecurityError + mergeMonotonicMetaSave invariants', () => {
+    const backing = createMemoryStorage();
+    let getPrimaryCalls = 0;
+    let getBackupCalls = 0;
+    let setItemCalls = 0;
+    let throwSecurityOnGet = false;
+
+    const spyStorage: StorageLike = {
+      getItem: (k) => {
+        if (throwSecurityOnGet) {
+          throw new DOMException('Blocked storage read', 'SecurityError');
+        }
+        if (k === META_SAVE_KEY) {
+          getPrimaryCalls += 1;
+        } else if (k === META_SAVE_BACKUP_KEY) {
+          getBackupCalls += 1;
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const tabA = new MetaProgressionStore(spyStorage);
+    const tabB = new MetaProgressionStore(backing);
+
+    const observed: Array<{ readonly ash: number; readonly rev: number; readonly turrets: readonly TurretId[] }> = [];
+    tabA.subscribe((st) => {
+      observed.push({ ash: st.ash, rev: tabA.revision, turrets: st.unlockedTurretIds });
+    });
+
+    const initialRev = tabA.revision;
+    getPrimaryCalls = 0;
+    getBackupCalls = 0;
+    setItemCalls = 0;
+
+    // Steady-state no-op: returns false, O(1) single primary getItem, zero backup reads, zero writes, zero notifications
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(initialRev);
+    expect(observed).toEqual([]);
+    expect(getPrimaryCalls).toBe(1);
+    expect(getBackupCalls).toBe(0);
+    expect(setItemCalls).toBe(0);
+
+    // Tab B settles a run & buys ridgebreaker
+    tabB.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 }); // 183 Ash
+    tabB.purchaseTurret('ridgebreaker'); // 103 Ash
+
+    // Explicit syncFromStorage() pulls Tab B's changes, bumps revision, notifies subscribers, zero disk writes
+    setItemCalls = 0;
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.revision).toBe(initialRev + 1);
+    expect(tabA.getRevision()).toBe(initialRev + 1);
+    expect(tabA.getState().ash).toBe(103);
+    expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(tabA.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(tabA.getLoadStatus()).toBe('ok');
+    expect(setItemCalls).toBe(0);
+    expect(observed).toEqual([
+      { ash: 103, rev: initialRev + 1, turrets: ['ashrain', 'ridgebreaker'] },
+    ]);
+
+    // Repeated syncFromStorage() calls return false with zero churn and O(1) single primary read
+    getPrimaryCalls = 0;
+    getBackupCalls = 0;
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(initialRev + 1);
+    expect(observed.length).toBe(1);
+    expect(getPrimaryCalls).toBe(2);
+    expect(getBackupCalls).toBe(0);
+    expect(setItemCalls).toBe(0);
+
+    // External storage cleared -> returns false and keeps valid in-memory state safe
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getState().ash).toBe(103);
+    expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+
+    // External storage corrupted (both primary & .bak) -> returns false, keeps valid in-memory state safe, zero writes
+    backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+    backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getState().ash).toBe(103);
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe('{corrupt-primary');
+
+    // External primary-only corruption with newer valid Tab B .bak -> recovers .bak into memory with zero writes
+    const newerBackupSave = migrateAndSanitizeMetaSave({
+      ...tabB.getState(),
+      ash: 250,
+      totalAshEarned: 330,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+      selectedTurretId: 'mawbore',
+    });
+    backing.setItem(META_SAVE_KEY, '{truncated-mid-write');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(newerBackupSave)));
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(250);
+    expect(tabA.getState().selectedTurretId).toBe('mawbore');
+    expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'mawbore']);
+    expect(setItemCalls).toBe(0);
+
+    // External SecurityError -> never throws, returns false, preserves in-memory state
+    throwSecurityOnGet = true;
+    expect(() => tabA.syncFromStorage()).not.toThrow();
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getState().ash).toBe(250);
+    throwSecurityOnGet = false;
+
+    // Null storage store -> syncFromStorage() returns false immediately
+    const nullStore = new MetaProgressionStore(null);
+    expect(nullStore.syncFromStorage()).toBe(false);
+
+    // Pure mergeMonotonicMetaSave invariants: external.ash wins (no Ash duplication), monotonic union for unlocks/bonuses/stats/onboarding
+    const external = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 100,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 0, cooling_manifold: 1, ash_salvage: 0 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 14, totalKills: 400 },
+      onboarding: { completed: false, aimed: false, shiftedThrottle: true, pickedCard: false },
+    });
+    const local = migrateAndSanitizeMetaSave({
+      ash: 100,
+      totalAshEarned: 120,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'tide-glass-bounty'],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 2, cooling_manifold: 0, ash_salvage: 1 },
+      stats: { runsCompleted: 2, victories: 2, bestTide: 18, totalKills: 350 },
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    const merged = mergeMonotonicMetaSave(external, local);
+    expect(merged.ash).toBe(20); // Authoritative external balance — never duplicates spent Ash
+    expect(merged.totalAshEarned).toBe(120);
+    expect(merged.selectedTurretId).toBe('ridgebreaker');
+    expect(merged.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'mawbore']);
+    expect(merged.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(merged.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(merged.bonusLevels).toEqual({
+      hull_reinforce: 2,
+      barrel_calibration: 2,
+      cooling_manifold: 1,
+      ash_salvage: 1,
+    });
+    expect(merged.stats).toEqual({
+      runsCompleted: 3,
+      victories: 2,
+      bestTide: 18,
+      totalKills: 400,
+    });
+    expect(merged.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+  });
+
+  it('7. [Red-Team Blocker #1A] Unsaved purchases under QuotaExceededError / transient SecurityError NEVER duplicate Ash or grant free unlocks on later multi-tab sync', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 150,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+
+    let failPrimaryWrite = false;
+    let throwSecurityOnce = false;
+    const tabAStorage: StorageLike = {
+      getItem(key: string): string | null {
+        if (throwSecurityOnce) {
+          throwSecurityOnce = false;
+          const err = new Error('SecurityError');
+          err.name = 'SecurityError';
+          throw err;
+        }
+        return backing.getItem(key);
+      },
+      setItem(key: string, value: string): void {
+        if (failPrimaryWrite) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        backing.setItem(key, value);
+      },
+      removeItem(key: string): void {
+        backing.removeItem(key);
+      },
+    };
+
+    const tabA = new MetaProgressionStore(tabAStorage);
+    const tabB = new MetaProgressionStore(backing);
+
+    // Subcase A1: Tab A buys mawbore (-120) under QuotaExceededError; quota clears; Tab B only marks onboarding.
+    // Syncing Tab A replays purchase cleanly: ash=30 + mawbore + aimed=true (ZERO 120-Ash duplication!)
+    failPrimaryWrite = true;
+    const buyMawbore = tabA.purchaseTurret('mawbore');
+    expect(buyMawbore.ok).toBe(true);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getState().ash).toBe(30);
+    failPrimaryWrite = false;
+
+    tabB.markOnboardingProgress({ aimed: true });
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(30);
+    expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'mawbore']);
+    expect(tabA.getState().onboarding.aimed).toBe(true);
+
+    // Subcase A2: Tab B now buys ridgebreaker (-80 -> disk ash=70). Tab A's still-uncommitted mawbore (120 > 70)
+    // MUST be dropped on sync so Tab A NEVER gets mawbore for free or holds 270 value from 150 Ash!
+    const buyRidgeB = tabB.purchaseTurret('ridgebreaker');
+    expect(buyRidgeB.ok).toBe(true);
+    expect(tabB.getState().ash).toBe(70);
+
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(70);
+    expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(tabA.getState().unlockedTurretIds).not.toContain('mawbore');
+
+    // Persisting another op from Tab A writes clean conserved state (ash=70, only ridgebreaker)
+    tabA.markOnboardingProgress({ shiftedThrottle: true });
+    const persisted = loadMetaSave(backing).data;
+    expect(persisted.ash).toBe(70);
+    expect(persisted.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+
+    // Subcase A3: Transient 1-shot SecurityError on card/bonus purchase followed by Tab B spending Ash -> zero free card/bonus
+    throwSecurityOnce = true;
+    const buyCard = tabA.purchaseCard('chassis-cold-bore-chamber'); // -65 -> mem ash=5
+    expect(buyCard.ok).toBe(true);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+
+    // Tab B buys hull_reinforce Lv.1 (-40 -> disk ash=30, leaving < 65)
+    expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
+    expect(tabB.getState().ash).toBe(30);
+
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(30);
+    expect(tabA.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(tabA.getState().unlockedCardIds).not.toContain('chassis-cold-bore-chamber');
+  });
+
+  it('8. [Red-Team Blocker #1B] Unsaved settleRun under QuotaExceededError conserves BOTH Ash and concurrent run stats across multi-tab sync', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 100 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+
+    let failWrite = true;
+    const tabAStorage: StorageLike = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => {
+        if (failWrite) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const tabA = new MetaProgressionStore(tabAStorage);
+    const tabB = new MetaProgressionStore(backing);
+
+    // Tab A settles a T20 victory under QuotaExceededError (unsaved local delta)
+    const settA = tabA.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 });
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(settA.totalAshEarned).toBeGreaterThan(100);
+    expect(tabA.getState().ash).toBe(100 + settA.totalAshEarned);
+
+    // Quota clears; Tab B settles a separate run (+kills, +1 run, +ashB)
+    failWrite = false;
+    const settB = tabB.settleRun({ outcome: 'defeat', finalTide: 8, kills: 150 });
+    expect(tabB.getState().ash).toBe(100 + settB.totalAshEarned);
+
+    // Tab A syncs -> replays its unsaved settle_run delta onto Tab B's committed save with ZERO loss!
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(100 + settB.totalAshEarned + settA.totalAshEarned);
+    expect(tabA.getState().totalAshEarned).toBe(100 + settB.totalAshEarned + settA.totalAshEarned);
+    expect(tabA.getState().stats.runsCompleted).toBe(3); // 1 base + 1 Tab B + 1 Tab A
+    expect(tabA.getState().stats.victories).toBe(1);
+    expect(tabA.getState().stats.bestTide).toBe(20);
+    expect(tabA.getState().stats.totalKills).toBe(100 + 150 + 200);
+
+    // A second external write (Tab B onboarding) before Tab A flushes must NOT double-count Tab A's pending settle_run!
+    tabB.markOnboardingProgress({ aimed: true });
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(100 + settB.totalAshEarned + settA.totalAshEarned);
+    expect(tabA.getState().stats.runsCompleted).toBe(3);
+    expect(tabA.getState().stats.totalKills).toBe(450);
+
+    // Next write from Tab A flushes combined state cleanly to primary & .bak
+    tabA.markOnboardingProgress({ shiftedThrottle: true });
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    const persisted = loadMetaSave(backing).data;
+    expect(persisted.ash).toBe(100 + settB.totalAshEarned + settA.totalAshEarned);
+    expect(persisted.stats.runsCompleted).toBe(3);
+    expect(persisted.stats.totalKills).toBe(450);
+    expect(persisted.onboarding.aimed).toBe(true);
+    expect(persisted.onboarding.shiftedThrottle).toBe(true);
+  });
+
+  it('9. [Red-Team Nits] externalFutureVersion clears on downgrade/clear, external v0/v1 syncs cleanly, merge preserves canonical CARD_BY_ID under saturation, and .bak-only quota failure keeps O(1) steady state', () => {
+    // 1. externalFutureVersion clears cleanly when disk later downgrades back to v2 or is cleared
+    const storage = createMemoryStorage();
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const tabA = new MetaProgressionStore(storage);
+
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, unlockedTurretIds: ['ashrain'] }),
+      schemaVersion: 99,
+    };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+    storage.setItem(META_SAVE_KEY, v99Raw);
+    tabA.markOnboardingProgress({ aimed: true });
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(storage.getItem(META_SAVE_KEY)).toBe(v99Raw);
+
+    // External downgrade back to valid v2 -> clears guard, replays pending aimed, and resumes persistence cleanly!
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 140,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.getState().ash).toBe(140);
+    expect(tabA.getState().onboarding.aimed).toBe(true);
+    tabA.markOnboardingProgress({ shiftedThrottle: true });
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(storage).data.onboarding.shiftedThrottle).toBe(true);
+
+    // External v99 followed by external storage clear -> also clears externalFutureVersion guard and resumes writes!
+    storage.setItem(META_SAVE_KEY, v99Raw);
+    storage.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version_conflict');
+    storage.removeItem(META_SAVE_KEY);
+    storage.removeItem(META_SAVE_BACKUP_KEY);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    tabA.markOnboardingProgress({ pickedCard: true });
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(storage).data.onboarding.completed).toBe(true);
+
+    // 2. External legacy v1 checksummed envelope & un-enveloped v0 save sync cleanly via migrate path
+    const v1Payload = {
+      schemaVersion: 1,
+      ash: 180,
+      totalAshEarned: 180,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 2, victories: 0, bestTide: 7, totalKills: 90 },
+    };
+    storage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      }),
+    );
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(180);
+    expect(tabA.getState().bonusLevels.hull_reinforce).toBe(1);
+
+    storage.removeItem(META_SAVE_BACKUP_KEY);
+    storage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        ash: 220,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        selectedTurretId: 'mawbore',
+        stats: { runsCompleted: 4, bestTide: 12 },
+      }),
+    );
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(220);
+    expect(tabA.getState().unlockedTurretIds).toContain('mawbore');
+
+    // 3. mergeMonotonicMetaSave preserves canonical CARD_BY_ID cards over filler extra cards under MAX_UNLOCKED_CARDS (256) saturation
+    const fillerCards = Array.from({ length: 256 }, (_, idx) => `future-mod-card-${idx}`);
+    const saturatedExternal = migrateAndSanitizeMetaSave({
+      ash: 50,
+      unlockedCardIds: fillerCards,
+    });
+    const localWithCanonical = migrateAndSanitizeMetaSave({
+      ash: 50,
+      unlockedCardIds: [...STARTER_CARD_IDS, 'tide-glass-bounty'],
+    });
+    const mergedCards = mergeMonotonicMetaSave(saturatedExternal, localWithCanonical);
+    expect(mergedCards.unlockedCardIds.length).toBeLessThanOrEqual(256);
+    expect(mergedCards.unlockedCardIds).toContain('tide-glass-bounty');
+
+    // 4. Primary succeeds while .bak hits QuotaExceededError -> lastSyncedRaw updates so subsequent syncFromStorage() stays O(1)
+    const bakFailBacking = createMemoryStorage();
+    let getPrimaryCount = 0;
+    let getBakCount = 0;
+    const bakFailStorage: StorageLike = {
+      getItem(key: string): string | null {
+        if (key === META_SAVE_KEY) getPrimaryCount += 1;
+        if (key === META_SAVE_BACKUP_KEY) getBakCount += 1;
+        return bakFailBacking.getItem(key);
+      },
+      setItem(key: string, value: string): void {
+        if (key === META_SAVE_BACKUP_KEY) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        bakFailBacking.setItem(key, value);
+      },
+      removeItem: (key) => bakFailBacking.removeItem(key),
+    };
+    const partialStore = new MetaProgressionStore(bakFailStorage);
+    partialStore.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+    expect(partialStore.getLastSaveResult().ok).toBe(false);
+    expect(partialStore.getLastSaveResult().primarySaved).toBe(true);
+    expect(partialStore.getLastSaveResult().backupSaved).toBe(false);
+    getPrimaryCount = 0;
+    getBakCount = 0;
+    expect(partialStore.syncFromStorage()).toBe(false);
+    expect(getPrimaryCount).toBe(1);
+    expect(getBakCount).toBe(0);
+  });
+
+  it('10. [Red-Team R2 Blocker] Coalesces settle_run across select_turret/onboarding and dropped purchase_* barriers so pendingMutations stays strictly bounded', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+
+    let failWrite = true;
+    const quotaStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (failWrite) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const tabA = new MetaProgressionStore(quotaStorage);
+    const tabB = new MetaProgressionStore(backing);
+    const getPendingCount = (): number =>
+      (tabA as unknown as { pendingMutations: readonly unknown[] }).pendingMutations.length;
+
+    // 1. Alternating 40x settleRun + selectTurret under persistent QuotaExceededError -> strictly O(1) bounded (<= 2 ops)
+    let expectedAddedAsh = 0;
+    for (let i = 0; i < 40; i += 1) {
+      const sett = tabA.settleRun({ outcome: 'defeat', finalTide: 3, kills: 10 });
+      expectedAddedAsh += sett.totalAshEarned;
+      tabA.selectTurret(i % 2 === 0 ? 'ridgebreaker' : 'ashrain');
+    }
+    expect(getPendingCount()).toBeLessThanOrEqual(2);
+
+    // Tab B marks onboarding; Tab A syncs -> exact conserved Ash, 40 runs, 400 kills, latest turret ('ashrain')
+    tabB.markOnboardingProgress({ aimed: true });
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(100 + expectedAddedAsh);
+    expect(tabA.getState().stats.runsCompleted).toBe(40);
+    expect(tabA.getState().stats.totalKills).toBe(400);
+    expect(tabA.getState().selectedTurretId).toBe('ashrain');
+    expect(tabA.getState().onboarding.aimed).toBe(true);
+    expect(getPendingCount()).toBeLessThanOrEqual(2);
+
+    // 2. settle_run -> purchase_turret('mawbore') -> settle_run, then Tab B already unlocks mawbore ->
+    //    dropped purchase barrier re-coalesces both settle_runs into a single entry during replay!
+    const buyMawboreA = tabA.purchaseTurret('mawbore');
+    expect(buyMawboreA.ok).toBe(true);
+    const extraSett = tabA.settleRun({ outcome: 'defeat', finalTide: 4, kills: 15 });
+    expectedAddedAsh += extraSett.totalAshEarned;
+    // Before sync: [settle_run(40), purchase_turret('mawbore'), settle_run(1)] = 3 ops (strictly bounded)
+    expect(getPendingCount()).toBe(3);
+
+    // Tab B earns Ash and unlocks mawbore on disk; Tab A syncs -> purchase_turret('mawbore') drops as already_unlocked
+    // and both settle_runs re-coalesce cleanly to 1 entry!
+    const settB = tabB.settleRun({ outcome: 'victory', finalTide: 20, kills: 100 });
+    expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+    const diskAshB = tabB.getState().ash;
+
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(getPendingCount()).toBe(1);
+    expect(tabA.getState().unlockedTurretIds).toContain('mawbore');
+    expect(tabA.getState().ash).toBe(diskAshB + expectedAddedAsh);
+    expect(tabA.getState().stats.runsCompleted).toBe(42); // 1 Tab B + 41 Tab A
+    expect(tabA.getState().stats.totalKills).toBe(100 + 400 + 15);
+    expect(settB.totalAshEarned).toBeGreaterThan(0);
+
+    // Flush after quota clears -> pendingMutations empties cleanly to 0
+    failWrite = false;
+    tabA.markOnboardingProgress({ shiftedThrottle: true });
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(getPendingCount()).toBe(0);
+    expect(loadMetaSave(backing).data.ash).toBe(diskAshB + expectedAddedAsh);
+  });
+
+  it('11. [Audit Defect #4] future_version_conflict enter & clear (empty / equal v2 / early-return mutations) bump revision and notify subscribers while keeping O(1) steady-state no-op', () => {
+    const backing = createMemoryStorage();
+    let getPrimaryCalls = 0;
+    let getBackupCalls = 0;
+    const spyStorage: StorageLike = {
+      getItem: (key) => {
+        if (key === META_SAVE_KEY) {
+          getPrimaryCalls += 1;
+        } else if (key === META_SAVE_BACKUP_KEY) {
+          getBackupCalls += 1;
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const initialSave = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 20,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      bonusLevels: { hull_reinforce: 5, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    saveMetaSave(backing, initialSave);
+
+    const tabA = new MetaProgressionStore(spyStorage);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+
+    const observed: Array<{ readonly rev: number; readonly saveOk: boolean; readonly error?: string }> = [];
+    tabA.subscribe(() => {
+      const res = tabA.getLastSaveResult();
+      observed.push({ rev: tabA.revision, saveOk: res.ok, error: res.error });
+    });
+
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, unlockedTurretIds: ['ashrain'] }),
+      schemaVersion: 99,
+    };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 1. Tab B writes v99 -> syncFromStorage() returns false, flips lastSaveResult.ok to false,
+    //    increments revision, and notifies subscribers immediately
+    const rev0 = tabA.revision;
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(tabA.revision).toBe(rev0 + 1);
+    expect(observed.length).toBe(1);
+    expect(observed[0]).toMatchObject({ rev: rev0 + 1, saveOk: false });
+    expect(observed[0]!.error).toContain('future_version_conflict');
+
+    // 2. Repeated steady-state syncFromStorage() while v99 is unchanged -> O(1) fast path:
+    //    0 revision bumps, 0 subscriber calls, single primary getItem & 0 backup reads
+    getPrimaryCalls = 0;
+    getBackupCalls = 0;
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 1);
+    expect(observed.length).toBe(1);
+    expect(getPrimaryCalls).toBe(2);
+    expect(getBackupCalls).toBe(0);
+
+    // 3. Tab B clears storage (case 'empty') -> syncFromStorage() returns false, restores
+    //    lastSaveResult.ok === true, increments revision, and notifies subscribers
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(rev0 + 2);
+    expect(observed.length).toBe(2);
+    expect(observed[1]).toEqual({ rev: rev0 + 2, saveOk: true, error: undefined });
+
+    // Steady-state empty fast path -> 0 bumps, 0 calls
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 2);
+    expect(observed.length).toBe(2);
+
+    // 4. Tab B writes v99 again, then writes an equal v2 save matching tabA.getState()
+    //    (areMetaSavesEqual === true) -> syncFromStorage() returns false on both transitions,
+    //    updates lastSaveResult.ok, increments revision, and invokes subscribers on both!
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 3);
+    expect(observed.length).toBe(3);
+    expect(observed[2]!.saveOk).toBe(false);
+
+    saveMetaSave(backing, tabA.getState());
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(rev0 + 4);
+    expect(observed.length).toBe(4);
+    expect(observed[3]).toEqual({ rev: rev0 + 4, saveOk: true, error: undefined });
+
+    // 5. Pending-mutation path (pendingMutations.length > 0) where replayed state equals local state
+    //    when v99 clears back to v2 -> still notifies subscribers so save-failed warning clears
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    tabA.markOnboardingProgress({ shiftedThrottle: true }); // buffered under v99 -> rev0 + 5
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    const revAfterPending = tabA.revision;
+    const obsAfterPending = observed.length;
+    saveMetaSave(backing, initialSave); // base lacks shiftedThrottle, replay produces exact tabA.getState()
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(revAfterPending + 1);
+    expect(observed.length).toBe(obsAfterPending + 1);
+    expect(observed[observed.length - 1]!.saveOk).toBe(true);
+
+    // 6. Early-return mutation paths (selectTurret, purchaseTurret, purchaseCard, purchaseBonus,
+    //    markOnboardingProgress) also bump revision & notify subscribers when saveStatusChanged === true
+    const assertEarlyReturnSync = (action: () => void, expectedOk: boolean): void => {
+      const beforeRev = tabA.revision;
+      const beforeObs = observed.length;
+      action();
+      expect(tabA.getLastSaveResult().ok).toBe(expectedOk);
+      expect(tabA.revision).toBe(beforeRev + 1);
+      expect(observed.length).toBe(beforeObs + 1);
+      expect(observed[observed.length - 1]!.saveOk).toBe(expectedOk);
+    };
+
+    // selectTurret no-op (already selected) enters v99 conflict; selectTurret not_unlocked clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.selectTurret('ashrain').ok).toBe(true);
+    }, false);
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      expect(tabA.selectTurret('ridgebreaker')).toMatchObject({ ok: false, reason: 'not_unlocked' });
+    }, true);
+
+    // purchaseTurret already_unlocked enters v99; purchaseTurret insufficient_ash clears via equal v2
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseTurret('ashrain')).toMatchObject({ ok: false, reason: 'already_unlocked' });
+    }, false);
+    saveMetaSave(backing, tabA.getState());
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseTurret('ridgebreaker')).toMatchObject({ ok: false, reason: 'insufficient_ash' });
+    }, true);
+
+    // purchaseCard already_unlocked enters v99; purchaseCard insufficient_ash clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseCard(STARTER_CARD_IDS[0]!)).toMatchObject({ ok: false, reason: 'already_unlocked' });
+    }, false);
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseCard('chassis-cold-bore-chamber')).toMatchObject({
+        ok: false,
+        reason: 'insufficient_ash',
+      });
+    }, true);
+
+    // purchaseBonus max_level enters v99; purchaseBonus insufficient_ash clears via equal v2
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseBonus('hull_reinforce')).toMatchObject({ ok: false, reason: 'max_level' });
+    }, false);
+    saveMetaSave(backing, tabA.getState());
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseBonus('barrel_calibration')).toMatchObject({
+        ok: false,
+        reason: 'insufficient_ash',
+      });
+    }, true);
+
+    // markOnboardingProgress no-op enters v99 & clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      tabA.markOnboardingProgress({ aimed: true });
+    }, false);
+    // Repeated steady-state early-return while v99 unchanged -> 0 bumps, 0 subscriber calls
+    const revSteady = tabA.revision;
+    const obsSteady = observed.length;
+    tabA.markOnboardingProgress({ aimed: true });
+    expect(tabA.selectTurret('ashrain').ok).toBe(true);
+    expect(tabA.revision).toBe(revSteady);
+    expect(observed.length).toBe(obsSteady);
+    // Different future-schema payload while already in conflict (ok: false -> false) -> 0 spurious bumps
+    const v100Payload = { ...v99Payload, schemaVersion: 100 };
+    backing.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 100, checksum: computeMetaChecksum(v100Payload), payload: v100Payload }),
+    );
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('schema v100');
+    expect(tabA.revision).toBe(revSteady);
+    expect(observed.length).toBe(obsSteady);
+
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      tabA.markOnboardingProgress({ aimed: true });
+    }, true);
   });
 });
 
