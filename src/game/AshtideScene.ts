@@ -1299,6 +1299,34 @@ function drawAshencrownSpire(
       g.fillStyle(accentColor, accentAlpha);
       g.fillTriangle(mxL, myL, tx, ty, mxR, myR);
     }
+  } else if (clipBounds !== undefined) {
+    fillClippedTriangleCanvas2D(
+      g,
+      bxL,
+      byL,
+      tx,
+      ty,
+      bxR,
+      byR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
+    g.fillStyle(accentColor, accentAlpha);
+    fillClippedTriangleCanvas2D(
+      g,
+      mxL,
+      myL,
+      tx,
+      ty,
+      mxR,
+      myR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
   } else {
     g.beginPath();
     g.moveTo(bxL, byL);
@@ -19814,12 +19842,13 @@ export class AshtideScene extends Phaser.Scene {
 
     // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging Bosses)
     let vCount: number;
+    const bossHullBoundR = (r + hullStrokeWidth) * 1.2;
     const bossHullNeedsClip =
       isWarden &&
-      (cx - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-        cx + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-        cy - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-        cy + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+      (cx - bossHullBoundR < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+        cx + bossHullBoundR > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+        cy - bossHullBoundR < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+        cy + bossHullBoundR > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
     if (hasFastTri || !isWarden || bossHullNeedsClip) {
       vCount = this.writeAsherHullVerts(
         asher,
@@ -20155,12 +20184,33 @@ export class AshtideScene extends Phaser.Scene {
               WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
             );
           } else {
-            g.beginPath();
-            g.moveTo(bx1, by1);
-            g.lineTo(tx, ty);
-            g.lineTo(bx2, by2);
-            g.closePath();
-            g.fillPath();
+            fillClippedTriangleCanvas2D(
+              g,
+              bx1,
+              by1,
+              tx,
+              ty,
+              bx2,
+              by2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
+            g.fillStyle(fangInnerColor, 0.88);
+            fillClippedTriangleCanvas2D(
+              g,
+              cx + side * r * ((fangFlare + fangTipSpread) * 0.5),
+              cy + r * 0.72,
+              tx,
+              ty,
+              bx2,
+              by2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
           }
           fillThickLineFast(g, bx1, by1, tx, ty, 2.0, rimColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
