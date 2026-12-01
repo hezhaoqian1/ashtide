@@ -2829,11 +2829,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // --- 8. Optional Expansion Cards, Visual Meta & Synergy Graph (Commit 4B) ---
+  // --- 8. Optional Expansion Cards, Visual Meta & Synergy Graph (Commit 4B / 4C Batch 2A) ---
   const validateExpansionCardEffect = (
     effect: ExpansionCardEffect,
     cardContext: string,
     excludedSet: ReadonlySet<string>,
+    cardPolicy: ExpansionUpgradeCardDef['draftPolicy'],
+    cardId: string,
   ): { readonly hasDownside: boolean } => {
     switch (effect.kind) {
       case 'throttle_gearshift_surge': {
@@ -3315,6 +3317,517 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         return { hasDownside };
       }
 
+      case 'quench_discharge_cone': {
+        const validMinHeat =
+          isFiniteNum(effect.minHeatRatio) && effect.minHeatRatio > 0 && effect.minHeatRatio < 1;
+        if (!validMinHeat) {
+          errors.push(`${cardContext}[quench_discharge_cone]: minHeatRatio must be in (0, 1)`);
+        }
+        const validCd =
+          isFiniteNum(effect.cooldownSec) && effect.cooldownSec > 0 && effect.cooldownSec <= 20;
+        if (!validCd) {
+          errors.push(`${cardContext}[quench_discharge_cone]: cooldownSec must be in (0, 20]`);
+        }
+        const validMaxVent =
+          isFiniteNum(effect.maxVentHeat) && effect.maxVentHeat > 0 && effect.maxVentHeat <= HEAT_MAX;
+        if (!validMaxVent) {
+          errors.push(`${cardContext}[quench_discharge_cone]: maxVentHeat must be in (0, ${HEAT_MAX}]`);
+        }
+        if (
+          !isFiniteNum(effect.rangeRoadUnits) ||
+          effect.rangeRoadUnits <= 0 ||
+          effect.rangeRoadUnits >= ROAD_LENGTH
+        ) {
+          errors.push(`${cardContext}[quench_discharge_cone]: rangeRoadUnits must be in (0, ${ROAD_LENGTH})`);
+        }
+        if (!isFiniteNum(effect.coneHalfAngleDeg) || effect.coneHalfAngleDeg < 5 || effect.coneHalfAngleDeg > 90) {
+          errors.push(`${cardContext}[quench_discharge_cone]: coneHalfAngleDeg must be in [5, 90]`);
+        }
+        if (!isFiniteNum(effect.baseDamage) || effect.baseDamage < 0 || effect.baseDamage > 200) {
+          errors.push(`${cardContext}[quench_discharge_cone]: baseDamage must be in [0, 200]`);
+        }
+        if (
+          !isFiniteNum(effect.damagePerVentedHeat) ||
+          effect.damagePerVentedHeat < 0 ||
+          effect.damagePerVentedHeat > 10
+        ) {
+          errors.push(`${cardContext}[quench_discharge_cone]: damagePerVentedHeat must be in [0, 10]`);
+        }
+        if (isFiniteNum(effect.baseDamage) && isFiniteNum(effect.damagePerVentedHeat) && validMaxVent) {
+          const maxPayload = effect.baseDamage + effect.maxVentHeat * effect.damagePerVentedHeat;
+          if (maxPayload <= 0 || maxPayload > 250 + 1e-9) {
+            errors.push(
+              `${cardContext}[quench_discharge_cone]: max payload (${maxPayload.toFixed(1)}) must be in (0, 250]`,
+            );
+          }
+        }
+        if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 0.8 + 1e-9) {
+          errors.push(`${cardContext}[quench_discharge_cone]: armorShred must be in [0, 0.80]`);
+        }
+        if (
+          !isFiniteNum(effect.slowSpeedMultiplier) ||
+          effect.slowSpeedMultiplier < 0.15 - 1e-9 ||
+          effect.slowSpeedMultiplier >= 1
+        ) {
+          errors.push(`${cardContext}[quench_discharge_cone]: slowSpeedMultiplier must be in [0.15, 1)`);
+        }
+        if (!isFiniteNum(effect.slowDurationSec) || effect.slowDurationSec <= 0 || effect.slowDurationSec > 10) {
+          errors.push(`${cardContext}[quench_discharge_cone]: slowDurationSec must be in (0, 10]`);
+        }
+        const validCoolTierFr =
+          isFiniteNum(effect.coolTierFireRateMultiplier) &&
+          effect.coolTierFireRateMultiplier > 0.1 &&
+          effect.coolTierFireRateMultiplier <= 0.6 + 1e-9;
+        if (!validCoolTierFr) {
+          errors.push(
+            `${cardContext}[quench_discharge_cone]: coolTierFireRateMultiplier must be in (0.10, 0.60] (strictly below 0.65 Tier-0 baseline)`,
+          );
+        }
+        const maxRec = validCd ? Math.min(5, effect.cooldownSec) : 5;
+        const validRec =
+          isFiniteNum(effect.recoveryDurationSec) &&
+          effect.recoveryDurationSec >= 0.25 - 1e-9 &&
+          effect.recoveryDurationSec < maxRec - 1e-9;
+        if (!validRec) {
+          errors.push(
+            `${cardContext}[quench_discharge_cone]: recoveryDurationSec must be in [0.25, min(5, cooldownSec))`,
+          );
+        }
+        if (
+          validMinHeat &&
+          validMaxVent &&
+          isFiniteNum(effect.damagePerVentedHeat) &&
+          effect.damagePerVentedHeat > 0 &&
+          effect.maxVentHeat <= effect.minHeatRatio * HEAT_MAX + 1e-9
+        ) {
+          warnings.push(
+            `${cardContext}[quench_discharge_cone]: maxVentHeat (${effect.maxVentHeat}) <= minHeatRatio*HEAT_MAX (${(effect.minHeatRatio * HEAT_MAX).toFixed(1)}) constant-folds vented damage`,
+          );
+        }
+        if (validCd && isFiniteNum(effect.slowDurationSec) && effect.slowDurationSec >= effect.cooldownSec - 1e-9) {
+          warnings.push(
+            `${cardContext}[quench_discharge_cone]: slowDurationSec (${effect.slowDurationSec}s) >= cooldownSec (${effect.cooldownSec}s) allows permanent chill`,
+          );
+        }
+        if (validMaxVent && validRec && validCoolTierFr) {
+          const recLossSec = effect.recoveryDurationSec * (1 - effect.coolTierFireRateMultiplier);
+          for (const t of bundle.turrets) {
+            if (excludedSet.has(t.id) || !isFiniteNum(t.stats.coolPerSec) || t.stats.coolPerSec <= 0) continue;
+            const ventPaybackSec = effect.maxVentHeat / t.stats.coolPerSec;
+            if (ventPaybackSec > recLossSec + 1e-9) {
+              warnings.push(
+                `${cardContext}[quench_discharge_cone]: turret[${t.id}] vent cooling payback (${ventPaybackSec.toFixed(2)}s) exceeds recovery firing loss (${recLossSec.toFixed(2)}s)`,
+              );
+              break;
+            }
+          }
+        }
+        return { hasDownside: validCoolTierFr && validRec };
+      }
+
+      case 'casing_bypass_core': {
+        const validBypass =
+          isFiniteNum(effect.shieldBypassRatio) &&
+          effect.shieldBypassRatio > 0 &&
+          effect.shieldBypassRatio <= 0.85 + 1e-9;
+        if (!validBypass) {
+          errors.push(`${cardContext}[casing_bypass_core]: shieldBypassRatio must be in (0, 0.85]`);
+        }
+        if (
+          !isFiniteNum(effect.heavyArmorShredBonus) ||
+          effect.heavyArmorShredBonus < 0 ||
+          effect.heavyArmorShredBonus > 0.6 + 1e-9
+        ) {
+          errors.push(`${cardContext}[casing_bypass_core]: heavyArmorShredBonus must be in [0, 0.60]`);
+        }
+        const hasDownside =
+          isFiniteNum(effect.unshieldedDamageMultiplier) &&
+          effect.unshieldedDamageMultiplier > 0 &&
+          effect.unshieldedDamageMultiplier <= 0.96 + 1e-9;
+        if (!hasDownside) {
+          errors.push(
+            `${cardContext}[casing_bypass_core]: unshieldedDamageMultiplier must be in (0, 0.96] to enforce non-epsilon trade-off`,
+          );
+        }
+        if (typeof effect.suppressShieldBreakTriggers !== 'boolean') {
+          errors.push(`${cardContext}[casing_bypass_core]: suppressShieldBreakTriggers must be boolean`);
+        } else if (!effect.suppressShieldBreakTriggers) {
+          warnings.push(`${cardContext}[casing_bypass_core]: suppressShieldBreakTriggers is false (allows shield-break synergy double-dip)`);
+        }
+        // Early-draft trap warning: check if card can appear before earliest shielded enemy tide
+        const allAshlingMap = new Map<string, { readonly shield: number }>();
+        for (const a of bundle.ashlings) allAshlingMap.set(a.id, a);
+        for (const a of bundle.expansionAshlings ?? []) allAshlingMap.set(a.id, a);
+        let earliestShieldedTide = Number.POSITIVE_INFINITY;
+        for (const tide of bundle.tides) {
+          for (const g of tide.groups) {
+            const def = allAshlingMap.get(g.ashlingId);
+            if (def !== undefined && isFiniteNum(def.shield) && def.shield > 0 && tide.tideNumber < earliestShieldedTide) {
+              earliestShieldedTide = tide.tideNumber;
+            }
+          }
+        }
+        for (const tb of bundle.tidebringers ?? []) {
+          if (tb.phases.some((p) => isFiniteNum(p.shieldGrantRatio) && p.shieldGrantRatio > 0) && tb.tideNumber < earliestShieldedTide) {
+            earliestShieldedTide = tb.tideNumber;
+          }
+        }
+        for (const rule of Object.values(bundle.expansionTideReplacements ?? {})) {
+          if (rule === undefined) continue;
+          for (const g of rule.addGroups) {
+            const def = allAshlingMap.get(g.ashlingId);
+            if (def !== undefined && isFiniteNum(def.shield) && def.shield > 0 && rule.tideNumber < earliestShieldedTide) {
+              earliestShieldedTide = rule.tideNumber;
+            }
+          }
+        }
+        if (Number.isFinite(earliestShieldedTide) && isFiniteNum(cardPolicy.minTide)) {
+          const earliestUpcomingDraftTide = RULE_CARD_DRAFT_TIDES.map((dt) => dt + 1).find(
+            (upcoming) => upcoming >= cardPolicy.minTide,
+          );
+          if (earliestUpcomingDraftTide !== undefined && earliestUpcomingDraftTide < earliestShieldedTide) {
+            warnings.push(
+              `${cardContext}[casing_bypass_core]: draftable for upcoming Tide ${earliestUpcomingDraftTide} before earliest shielded enemy Tide ${earliestShieldedTide}`,
+            );
+          }
+        }
+        // Tower-shield TTK collapse warning across base + expansion shielded ashlings
+        const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        if (validBypass && eligibleTurrets.length > 0) {
+          const minShred = Math.min(...eligibleTurrets.map((t) => (isFiniteNum(t.stats.armorShred) ? t.stats.armorShred : 0)));
+          const shieldedUnits: ReadonlyArray<{ readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }> = [
+            ...bundle.ashlings,
+            ...(bundle.expansionAshlings ?? []),
+          ];
+          for (const unit of shieldedUnits) {
+            if (!isFiniteNum(unit.shield) || unit.shield <= 0 || !isFiniteNum(unit.hp) || unit.hp <= 0) continue;
+            const dr = isFiniteNum(unit.shieldDamageReduction) ? unit.shieldDamageReduction : 0;
+            const baseEhp = unit.shield / Math.max(0.05, 1 - dr * (1 - minShred)) + unit.hp;
+            const bypassRaw = unit.hp / effect.shieldBypassRatio;
+            if (bypassRaw > 0 && baseEhp / bypassRaw > 2.5 + 1e-9) {
+              warnings.push(
+                `${cardContext}[casing_bypass_core]: ${(baseEhp / bypassRaw).toFixed(2)}x TTK collapse vs shielded unit "${unit.id}" (shieldBypassRatio=${effect.shieldBypassRatio})`,
+              );
+            }
+          }
+        }
+        return { hasDownside };
+      }
+
+      case 'scorch_fuel_air_blast': {
+        const validArm =
+          isFiniteNum(effect.armingGraceSec) &&
+          effect.armingGraceSec >= 0.1 - 1e-9 &&
+          effect.armingGraceSec <= 3 + 1e-9;
+        if (!validArm) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: armingGraceSec must be in [0.10, 3.0]`);
+        }
+        if (
+          !isFiniteNum(effect.blastRadiusMultiplier) ||
+          effect.blastRadiusMultiplier <= 1 ||
+          effect.blastRadiusMultiplier > 2.5 + 1e-9
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: blastRadiusMultiplier must be in (1, 2.5]`);
+        }
+        if (
+          !isFiniteNum(effect.maxBlastRadiusPx) ||
+          effect.maxBlastRadiusPx <= 0 ||
+          effect.maxBlastRadiusPx > 260
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: maxBlastRadiusPx must be in (0, 260]`);
+        }
+        if (
+          !isFiniteNum(effect.remainingBurnDamageRatio) ||
+          effect.remainingBurnDamageRatio <= 0 ||
+          effect.remainingBurnDamageRatio > 3 + 1e-9
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: remainingBurnDamageRatio must be in (0, 3.0]`);
+        }
+        const validFlat =
+          isFiniteNum(effect.flatBonusDamage) &&
+          effect.flatBonusDamage >= 0 &&
+          effect.flatBonusDamage <= 80 + 1e-9;
+        if (!validFlat) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: flatBonusDamage must be in [0, 80]`);
+        }
+        if (
+          !isFiniteNum(effect.minDamageCap) ||
+          effect.minDamageCap <= 0 ||
+          effect.minDamageCap > 250 ||
+          (validFlat && effect.minDamageCap < effect.flatBonusDamage)
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: minDamageCap must be in [max(>0, flatBonusDamage), 250]`);
+        }
+        if (
+          !isFiniteNum(effect.maxBaseDamageCapMult) ||
+          effect.maxBaseDamageCapMult <= 0 ||
+          effect.maxBaseDamageCapMult > 4 + 1e-9
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: maxBaseDamageCapMult must be in (0, 4.0]`);
+        }
+        if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 0.8 + 1e-9) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: armorShred must be in [0, 0.80]`);
+        }
+        if (
+          !isFiniteNum(effect.maxDetonationsPerTick) ||
+          !Number.isInteger(effect.maxDetonationsPerTick) ||
+          effect.maxDetonationsPerTick < 1 ||
+          effect.maxDetonationsPerTick > 6
+        ) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: maxDetonationsPerTick must be an integer in [1, 6]`);
+        }
+        const validHeatMult =
+          isFiniteNum(effect.heatPerShotMultiplier) &&
+          effect.heatPerShotMultiplier >= 1.05 - 1e-9 &&
+          effect.heatPerShotMultiplier <= 1.8 + 1e-9;
+        if (!validHeatMult) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: heatPerShotMultiplier must be in [1.05, 1.8]`);
+        }
+        const validMortarMult =
+          isFiniteNum(effect.mortarBlastRadiusMultiplier) &&
+          effect.mortarBlastRadiusMultiplier > 0.4 &&
+          effect.mortarBlastRadiusMultiplier <= 0.95 + 1e-9;
+        if (!validMortarMult) {
+          errors.push(`${cardContext}[scorch_fuel_air_blast]: mortarBlastRadiusMultiplier must be in (0.4, 0.95]`);
+        }
+        const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        if (
+          cardPolicy.requiresBurnSource !== true &&
+          eligibleTurrets.some((t) => !isFiniteNum(t.stats.burnDurationSec) || t.stats.burnDurationSec <= 0)
+        ) {
+          errors.push(
+            `${cardContext}[scorch_fuel_air_blast]: must set draftPolicy.requiresBurnSource=true when non-burn turrets are eligible`,
+          );
+        }
+        let maxNativeBurnTotal = 0;
+        for (const t of eligibleTurrets) {
+          if (isFiniteNum(t.stats.burnDurationSec) && t.stats.burnDurationSec > 0) {
+            if (validArm && effect.armingGraceSec >= t.stats.burnDurationSec - 1e-9) {
+              errors.push(
+                `${cardContext}[scorch_fuel_air_blast]: armingGraceSec (${effect.armingGraceSec}s) >= turret[${t.id}] burnDurationSec (${t.stats.burnDurationSec}s)`,
+              );
+            }
+            if (isFiniteNum(t.stats.burnDps) && t.stats.burnDps > 0) {
+              maxNativeBurnTotal = Math.max(maxNativeBurnTotal, t.stats.burnDps * t.stats.burnDurationSec);
+            }
+          }
+          if (
+            t.delivery === 'delayed_mortar' &&
+            validMortarMult &&
+            isFiniteNum(effect.blastRadiusMultiplier) &&
+            effect.mortarBlastRadiusMultiplier * effect.blastRadiusMultiplier > 1.15 + 1e-9
+          ) {
+            warnings.push(
+              `${cardContext}[scorch_fuel_air_blast]: mortar[${t.id}] chained blast ratio (${(effect.mortarBlastRadiusMultiplier * effect.blastRadiusMultiplier).toFixed(3)}x) exceeds 1.15x baseline radius`,
+            );
+          }
+        }
+        for (const other of bundle.expansionCards ?? []) {
+          if (other === undefined || other.id === cardId) continue;
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          const sharesTurret = eligibleTurrets.some((t) => !otherExcl.has(t.id));
+          if (!sharesTurret) continue;
+          for (const oe of other.ruleHook.effects) {
+            if (oe.kind === 'ember_detonator_charges' && isFiniteNum(oe.burnDurationSec) && oe.burnDurationSec > 0) {
+              if (validArm && effect.armingGraceSec >= oe.burnDurationSec - 1e-9) {
+                errors.push(
+                  `${cardContext}[scorch_fuel_air_blast]: armingGraceSec (${effect.armingGraceSec}s) >= card[${other.id}] burnDurationSec (${oe.burnDurationSec}s)`,
+                );
+              }
+            }
+          }
+        }
+        if (
+          validFlat &&
+          maxNativeBurnTotal > 0 &&
+          isFiniteNum(effect.remainingBurnDamageRatio) &&
+          effect.flatBonusDamage > maxNativeBurnTotal * effect.remainingBurnDamageRatio + 1e-9
+        ) {
+          warnings.push(
+            `${cardContext}[scorch_fuel_air_blast]: flatBonusDamage (${effect.flatBonusDamage}) exceeds max native burn scaling (${(maxNativeBurnTotal * effect.remainingBurnDamageRatio).toFixed(1)})`,
+          );
+        }
+        return { hasDownside: validHeatMult && validMortarMult };
+      }
+
+      case 'pain_shackle_link': {
+        if (!isFiniteNum(effect.linkTimeoutSec) || effect.linkTimeoutSec <= 0 || effect.linkTimeoutSec > 10) {
+          errors.push(`${cardContext}[pain_shackle_link]: linkTimeoutSec must be in (0, 10]`);
+        }
+        const validLinkDist =
+          isFiniteNum(effect.linkMaxDistRoadUnits) &&
+          effect.linkMaxDistRoadUnits > 0 &&
+          effect.linkMaxDistRoadUnits <= 400;
+        if (!validLinkDist) {
+          errors.push(`${cardContext}[pain_shackle_link]: linkMaxDistRoadUnits must be in (0, 400]`);
+        }
+        if (!isFiniteNum(effect.linkDurationSec) || effect.linkDurationSec <= 0 || effect.linkDurationSec > 15) {
+          errors.push(`${cardContext}[pain_shackle_link]: linkDurationSec must be in (0, 15]`);
+        }
+        if (
+          !isFiniteNum(effect.maxActiveLinks) ||
+          !Number.isInteger(effect.maxActiveLinks) ||
+          effect.maxActiveLinks < 1 ||
+          effect.maxActiveLinks > 6
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: maxActiveLinks must be an integer in [1, 6]`);
+        }
+        if (
+          !isFiniteNum(effect.breakDistRoadUnits) ||
+          effect.breakDistRoadUnits > 500 ||
+          (validLinkDist && effect.breakDistRoadUnits < effect.linkMaxDistRoadUnits)
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: breakDistRoadUnits must be in [linkMaxDistRoadUnits, 500]`);
+        }
+        const validTransfer =
+          isFiniteNum(effect.transferRatio) && effect.transferRatio > 0 && effect.transferRatio <= 1 + 1e-9;
+        if (!validTransfer) {
+          errors.push(`${cardContext}[pain_shackle_link]: transferRatio must be in (0, 1.0]`);
+        }
+        const maxBossTransfer = validTransfer ? Math.min(0.75, effect.transferRatio) : 0.75;
+        if (
+          !isFiniteNum(effect.bossTransferRatio) ||
+          effect.bossTransferRatio <= 0 ||
+          effect.bossTransferRatio > maxBossTransfer + 1e-9
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: bossTransferRatio must be in (0, min(0.75, transferRatio)]`);
+        }
+        if (
+          !isFiniteNum(effect.maxBaseDamageCapMult) ||
+          effect.maxBaseDamageCapMult <= 0 ||
+          effect.maxBaseDamageCapMult > 4 + 1e-9
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: maxBaseDamageCapMult must be in (0, 4.0]`);
+        }
+        const hasDownside =
+          isFiniteNum(effect.activeHeatMultiplier) &&
+          effect.activeHeatMultiplier >= 1.05 - 1e-9 &&
+          effect.activeHeatMultiplier <= 1.8 + 1e-9;
+        if (!hasDownside) {
+          errors.push(`${cardContext}[pain_shackle_link]: activeHeatMultiplier must be in [1.05, 1.8]`);
+        }
+        for (const t of bundle.turrets) {
+          if (t.delivery === 'delayed_mortar' && !excludedSet.has(t.id)) {
+            errors.push(`${cardContext}[pain_shackle_link]: delayed_mortar turret[${t.id}] must be excluded`);
+          }
+        }
+        // Early-tide 1-shot dead-link warning
+        let maxEarlyNonArmoredHp = 0;
+        const ashById = new Map(bundle.ashlings.map((a) => [a.id, a]));
+        for (const tide of bundle.tides) {
+          if (tide.tideNumber > 4) continue;
+          for (const g of tide.groups) {
+            const a = ashById.get(g.ashlingId);
+            if (a !== undefined && a.shield <= 0 && isFiniteNum(a.hp) && isFiniteNum(tide.hpScale)) {
+              maxEarlyNonArmoredHp = Math.max(maxEarlyNonArmoredHp, a.hp * tide.hpScale);
+            }
+          }
+        }
+        if (maxEarlyNonArmoredHp > 0) {
+          for (const t of bundle.turrets) {
+            if (!excludedSet.has(t.id) && isFiniteNum(t.stats.damage) && t.stats.damage > maxEarlyNonArmoredHp + 1e-9) {
+              warnings.push(
+                `${cardContext}[pain_shackle_link]: eligible turret[${t.id}] base damage (${t.stats.damage}) one-shots all T1-T4 non-armored targets (max ${maxEarlyNonArmoredHp.toFixed(1)} HP)`,
+              );
+            }
+          }
+        }
+        if (validTransfer && hasDownside && (1 + effect.transferRatio) / effect.activeHeatMultiplier > 1.25 + 1e-9) {
+          warnings.push(
+            `${cardContext}[pain_shackle_link]: single-link heat efficiency (1+transferRatio)/activeHeatMultiplier (${((1 + effect.transferRatio) / effect.activeHeatMultiplier).toFixed(3)}x) exceeds 1.25x`,
+          );
+        }
+        return { hasDownside };
+      }
+
+      case 'kinetic_bulwark_slam': {
+        const validMaxBar =
+          isFiniteNum(effect.minMaxBarrier) && effect.minMaxBarrier > 0 && effect.minMaxBarrier <= 120;
+        if (!validMaxBar) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: minMaxBarrier must be in (0, 120]`);
+        }
+        if (
+          !isFiniteNum(effect.tideStartShield) ||
+          effect.tideStartShield < 0 ||
+          (validMaxBar && effect.tideStartShield > effect.minMaxBarrier * 0.75 + 1e-9)
+        ) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: tideStartShield must be in [0, 0.75 * minMaxBarrier]`);
+        }
+        const validThresh =
+          isFiniteNum(effect.absorbTriggerThreshold) &&
+          effect.absorbTriggerThreshold > 0 &&
+          (!validMaxBar || effect.absorbTriggerThreshold <= effect.minMaxBarrier + 1e-9);
+        if (!validThresh) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: absorbTriggerThreshold must be in (0, minMaxBarrier]`);
+        }
+        if (
+          !isFiniteNum(effect.minShatterAbsorb) ||
+          effect.minShatterAbsorb <= 0 ||
+          (validThresh && effect.minShatterAbsorb >= effect.absorbTriggerThreshold - 1e-9)
+        ) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: minShatterAbsorb must be in (0, absorbTriggerThreshold)`);
+        }
+        if (!isFiniteNum(effect.cooldownSec) || effect.cooldownSec < 0.5 - 1e-9 || effect.cooldownSec > 15) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: cooldownSec must be in [0.5, 15]`);
+        }
+        const validCap =
+          isFiniteNum(effect.maxCycleAbsorbCap) &&
+          effect.maxCycleAbsorbCap <= 120 &&
+          (validThresh ? effect.maxCycleAbsorbCap >= effect.absorbTriggerThreshold - 1e-9 : effect.maxCycleAbsorbCap > 0);
+        if (!validCap) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: maxCycleAbsorbCap must be in [absorbTriggerThreshold, 120]`);
+        }
+        if (
+          !isFiniteNum(effect.slamRadiusRoadUnits) ||
+          effect.slamRadiusRoadUnits <= 0 ||
+          effect.slamRadiusRoadUnits > 500 ||
+          effect.slamRadiusRoadUnits >= ROAD_LENGTH
+        ) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: slamRadiusRoadUnits must be in (0, min(500, ${ROAD_LENGTH}))`);
+        }
+        if (!isFiniteNum(effect.baseDamage) || effect.baseDamage < 0 || effect.baseDamage > 200) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: baseDamage must be in [0, 200]`);
+        }
+        if (!isFiniteNum(effect.damagePerAbsorbed) || effect.damagePerAbsorbed < 0 || effect.damagePerAbsorbed > 5) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: damagePerAbsorbed must be in [0, 5]`);
+        }
+        if (isFiniteNum(effect.baseDamage) && isFiniteNum(effect.damagePerAbsorbed) && validCap) {
+          const maxSlamDmg = effect.baseDamage + effect.maxCycleAbsorbCap * effect.damagePerAbsorbed;
+          if (maxSlamDmg <= 0 || maxSlamDmg > 300 + 1e-9) {
+            errors.push(`${cardContext}[kinetic_bulwark_slam]: max slam damage (${maxSlamDmg.toFixed(1)}) must be in (0, 300]`);
+          }
+        }
+        if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 0.8 + 1e-9) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: armorShred must be in [0, 0.80]`);
+        }
+        if (!isFiniteNum(effect.knockbackRoadUnits) || effect.knockbackRoadUnits <= 0 || effect.knockbackRoadUnits > 300) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: knockbackRoadUnits must be in (0, 300]`);
+        }
+        if (!isFiniteNum(effect.kbResistBypassRatio) || effect.kbResistBypassRatio < 0 || effect.kbResistBypassRatio > 0.8 + 1e-9) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: kbResistBypassRatio must be in [0, 0.80]`);
+        }
+        const validNormalKb =
+          isFiniteNum(effect.normalKnockbackMultiplier) &&
+          effect.normalKnockbackMultiplier >= 0 &&
+          effect.normalKnockbackMultiplier <= 0.85 + 1e-9;
+        if (!validNormalKb) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: normalKnockbackMultiplier must be in [0, 0.85]`);
+        }
+        const validDirectDmg =
+          isFiniteNum(effect.directDamageMultiplier) &&
+          effect.directDamageMultiplier > 0 &&
+          effect.directDamageMultiplier <= 0.96 + 1e-9;
+        if (!validDirectDmg) {
+          errors.push(`${cardContext}[kinetic_bulwark_slam]: directDamageMultiplier must be in (0, 0.96]`);
+        }
+        if (validCap && validMaxBar && effect.maxCycleAbsorbCap > effect.minMaxBarrier + 1e-9) {
+          warnings.push(
+            `${cardContext}[kinetic_bulwark_slam]: maxCycleAbsorbCap (${effect.maxCycleAbsorbCap}) exceeds minMaxBarrier (${effect.minMaxBarrier})`,
+          );
+        }
+        return { hasDownside: validNormalKb && validDirectDmg };
+      }
+
       default: {
         const exhaustiveCheck: never = effect;
         const unknownKind =
@@ -3419,6 +3932,37 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       if (turretIds.size - excludedSet.size < minEligible) {
         errors.push(`${ctx}: eligible turret count (${turretIds.size - excludedSet.size}) must be >= ${minEligible}`);
       }
+      if (policy.requiresBurnSource !== undefined && typeof policy.requiresBurnSource !== 'boolean') {
+        errors.push(`${ctx}: draftPolicy.requiresBurnSource must be a boolean when specified`);
+      } else if (policy.requiresBurnSource === true) {
+        const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        const hasNativeBurn = eligibleTurrets.some(
+          (t) =>
+            isFiniteNum(t.stats.burnDurationSec) &&
+            t.stats.burnDurationSec > 0 &&
+            isFiniteNum(t.stats.burnDps) &&
+            t.stats.burnDps > 0,
+        );
+        const hasCardBurn = bundle.expansionCards.some(
+          (other) =>
+            other !== undefined &&
+            other.id !== card.id &&
+            other.ruleHook.effects.some(
+              (oe) =>
+                oe.kind === 'ember_detonator_charges' &&
+                isFiniteNum(oe.burnDurationSec) &&
+                oe.burnDurationSec > 0 &&
+                isFiniteNum(oe.burnDps) &&
+                oe.burnDps > 0,
+            ) &&
+            eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
+        );
+        if (!hasNativeBurn && !hasCardBurn) {
+          errors.push(
+            `${ctx}: draftPolicy.requiresBurnSource=true is unreachable (no eligible native-burn turret or co-draftable burn card)`,
+          );
+        }
+      }
 
       const hook = card.ruleHook;
       if (!inList(RULE_TARGETS, hook.targetRule)) {
@@ -3467,7 +4011,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           } else {
             seenExpEffectKinds.set(eff.kind, card.id);
           }
-          const res = validateExpansionCardEffect(eff, ctx, excludedSet);
+          const res = validateExpansionCardEffect(eff, ctx, excludedSet, policy, card.id);
           if (res.hasDownside) anyDownside = true;
         }
         if (!anyDownside) {

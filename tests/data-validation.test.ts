@@ -3160,17 +3160,36 @@ describe('Ashtide game data validation', () => {
     };
     const fullResult = validateGameData(fullBundle);
     expect(fullResult.ok, `live expansion bundle errors: ${fullResult.errors.join('; ')}`).toBe(true);
+    // Synthetic warning regression checks (decoupled from live cardsExpansion.ts once @tide-cards resolves each warning)
+    const badSynergyMeta: typeof CARD_VISUAL_META_BY_ID = {
+      ...CARD_VISUAL_META_BY_ID,
+      'chassis-charge-capacitor': {
+        ...CARD_VISUAL_META_BY_ID['chassis-charge-capacitor']!,
+        synergyPartnerIds: ['ballistics-skewer-rupture'],
+      },
+      'ballistics-trifurcate-prism': {
+        ...CARD_VISUAL_META_BY_ID['ballistics-trifurcate-prism']!,
+        synergyPartnerIds: ['tide-narrow-choke'],
+      },
+    };
+    const badSynRes = validateGameData({ ...fullBundle, cardVisualMeta: badSynergyMeta });
     expect(
-      fullResult.warnings.some((w) => w.includes('chassis-charge-capacitor') && w.includes('ballistics-skewer-rupture')),
-      'must warn on live #08->#28 zero-shared-turret synergyPartnerIds bug',
+      badSynRes.warnings.some((w) => w.includes('chassis-charge-capacitor') && w.includes('ballistics-skewer-rupture')),
+      'must warn on zero-shared-turret synergyPartnerIds edge',
     ).toBe(true);
     expect(
-      fullResult.warnings.some((w) => w.includes('ballistics-trifurcate-prism') && w.includes('tide-narrow-choke')),
-      'must warn on live #01->#18 same-exclusiveGroup synergyPartnerIds bug',
+      badSynRes.warnings.some((w) => w.includes('ballistics-trifurcate-prism') && w.includes('tide-narrow-choke')),
+      'must warn on same-exclusiveGroup synergyPartnerIds edge',
     ).toBe(true);
+    const badGovRes = validateGameData({
+      ...fullBundle,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-redline-governor' ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: [] } } : c,
+      ),
+    });
     expect(
-      fullResult.warnings.some((w) => w.includes('chassis-redline-governor') && w.includes('cinderlob')),
-      'must warn on live #22 cinderlob redline-band overflow',
+      badGovRes.warnings.some((w) => w.includes('chassis-redline-governor') && w.includes('cinderlob')),
+      'must warn on #22 cinderlob redline-band overflow when cinderlob is not excluded',
     ).toBe(true);
 
     // 3. [Commit 4B] Expansion card & ashling hard ERROR guards must reject broken payloads
@@ -3344,7 +3363,7 @@ describe('Ashtide game data validation', () => {
       CardEffect,
       { kind: 'missing_hp_overdrive' }
     >;
-    // R13 [P0-1.1] coupled Tier-0 Redline heat tax (0.055 / 0.11 = 0.50 ratio) & exact 50% integer-rounding repair
+    // R13 [P0-1.1] coupled Tier-0 Redline heat tax (0.095 / 0.13 = 0.731 ratio >= 0.45) & exact 50% integer-rounding repair
     expect(adrEff.heatPerShotPer10PctMissing).toBeGreaterThanOrEqual(adrEff.fireRatePer10PctMissing * 0.45 - 1e-9);
     expect(adrEff.tideRepairMultiplier).toBeLessThanOrEqual(0.65 + 1e-9);
 
@@ -3523,7 +3542,7 @@ describe('Ashtide game data validation', () => {
         })),
       },
       {
-        label: 'overheat_blast 300 dmg / 0.25s lock / 1.03x heat 61.7 AoE cycle DPS bypass',
+        label: 'overheat_blast 300 dmg / 0.25s lock / 1.03x heat 81.81 Tier-3 AoE cycle DPS bypass',
         bundle: withMutatedCard('chassis-overheat-blast', (c) => ({
           ...c,
           ruleHook: {
@@ -3705,7 +3724,7 @@ describe('Ashtide game data validation', () => {
       expect(sum / cells, `${t.id} 2D highway sniper EV must be <= 1.08`).toBeLessThanOrEqual(1.08 + 1e-9);
     }
 
-    // 4. [R13 P1-2.3 / P1-2.4 / P1-3.4] Must-pick tightening & alternating odd-shot anti-boss parity
+    // 4. [R13 P1-2.3 / P1-2.4] Must-pick tightening on tide-glass-bounty and tide-split-harvest
     const glassEff = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0] as Extract<
       CardEffect,
       { kind: 'mutual_fragility_pact' }
@@ -3723,5 +3742,254 @@ describe('Ashtide game data validation', () => {
     const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexText).toContain('30 ticks');
     expect(codexText).not.toContain('6.15s');
+  });
+
+  it('[Commit 4C · Batch 2A Expansion Validators] validates all 5 Batch 2A effect kinds, requiresBurnSource reachability, rejects epsilon/exploit bypasses & surfaces live warnings', () => {
+    const withMutatedExpansion = (
+      cardId: string,
+      mutate: (c: (typeof EXPANSION_UPGRADE_CARDS)[number]) => (typeof EXPANSION_UPGRADE_CARDS)[number],
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // 1. Live full expansion bundle (20 base + 15 expansion cards, 6+2 ashlings) MUST pass with 0 errors
+    const liveFull: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+    };
+    const liveRes = validateGameData(liveFull);
+    expect(liveRes.errors, `Expected 0 errors on live Batch 1+2A bundle: ${liveRes.errors.join('; ')}`).toEqual([]);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBeGreaterThanOrEqual(15);
+
+    // 2. Synthetic warning regression checks (decoupled from future @tide-cards tuning fixes)
+    const warnQuenchRes = validateGameData(
+      withMutatedExpansion('chassis-quench-discharge', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: [
+            {
+              ...c.ruleHook.effects[0]!,
+              kind: 'quench_discharge_cone',
+              minHeatRatio: 0.6,
+              maxVentHeat: 25,
+              damagePerVentedHeat: 1.4,
+            } as (typeof c.ruleHook.effects)[number],
+          ],
+        },
+      })),
+    );
+    expect(
+      warnQuenchRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('maxVentHeat')),
+      'must warn when quench_discharge_cone maxVentHeat <= minHeatRatio * HEAT_MAX constant-folds damage',
+    ).toBe(true);
+    const warnBypassRes = validateGameData({
+      ...withMutatedExpansion('ballistics-casing-bypass', (c) => ({
+        ...c,
+        draftPolicy: { ...c.draftPolicy, minTide: 3 },
+        ruleHook: {
+          ...c.ruleHook,
+          effects: [
+            {
+              ...c.ruleHook.effects[0]!,
+              kind: 'casing_bypass_core',
+              shieldBypassRatio: 0.6,
+            } as (typeof c.ruleHook.effects)[number],
+          ],
+        },
+      })),
+      expansionAshlings: EXPANSION_ASHLINGS,
+    });
+    expect(
+      warnBypassRes.warnings.some((w) => w.includes('ballistics-casing-bypass') && w.includes('slag-aegis')),
+      'must warn when casing_bypass_core causes >2.5x TTK collapse on slag-aegis',
+    ).toBe(true);
+    expect(
+      warnBypassRes.warnings.some((w) => w.includes('ballistics-casing-bypass') && w.includes('earliest shielded')),
+      'must warn when casing_bypass_core is draftable before earliest shielded enemy tide',
+    ).toBe(true);
+    const warnShackleRes = validateGameData(
+      withMutatedExpansion('ballistics-pain-shackle', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: [
+            {
+              ...c.ruleHook.effects[0]!,
+              kind: 'pain_shackle_link',
+              transferRatio: 0.5,
+              activeHeatMultiplier: 1.12,
+            } as (typeof c.ruleHook.effects)[number],
+          ],
+        },
+      })),
+    );
+    expect(
+      warnShackleRes.warnings.some((w) => w.includes('ballistics-pain-shackle') && w.includes('transferRatio')),
+      'must warn when pain_shackle_link single-link heat efficiency exceeds 1.25x',
+    ).toBe(true);
+
+    // 3. All Batch 2A bypass & structural-bug payloads MUST fail validateGameData
+    const batch2aBadCases: ReadonlyArray<{ label: string; bundle: GameDataBundle }> = [
+      {
+        label: 'quench_discharge_cone zero Tier-0 tax (coolTierFireRateMultiplier=0.65) + bloated payload',
+        bundle: withMutatedExpansion('chassis-quench-discharge', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'quench_discharge_cone',
+                coolTierFireRateMultiplier: 0.65,
+                baseDamage: 200,
+                damagePerVentedHeat: 5,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'quench_discharge_cone recoveryDurationSec >= cooldownSec',
+        bundle: withMutatedExpansion('chassis-quench-discharge', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'quench_discharge_cone',
+                cooldownSec: 2,
+                recoveryDurationSec: 2.5,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'casing_bypass_core 0.9999 epsilon unshielded tax + 0.95 shield bypass',
+        bundle: withMutatedExpansion('ballistics-casing-bypass', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'casing_bypass_core',
+                unshieldedDamageMultiplier: 0.9999,
+                shieldBypassRatio: 0.95,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'scorch_fuel_air_blast epsilon 1.0001 heat + 0.9999 mortar blast + 0.001 arming grace',
+        bundle: withMutatedExpansion('ballistics-scorch-fuel-air', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'scorch_fuel_air_blast',
+                armingGraceSec: 0.001,
+                heatPerShotMultiplier: 1.0001,
+                mortarBlastRadiusMultiplier: 0.9999,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'scorch_fuel_air_blast missing requiresBurnSource gate with non-burn turrets eligible',
+        bundle: withMutatedExpansion('ballistics-scorch-fuel-air', (c) => ({
+          ...c,
+          draftPolicy: { ...c.draftPolicy, requiresBurnSource: false },
+        })),
+      },
+      {
+        label: 'scorch_fuel_air_blast armingGraceSec >= burnDurationSec (never arms)',
+        bundle: withMutatedExpansion('ballistics-scorch-fuel-air', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'scorch_fuel_air_blast',
+                armingGraceSec: 2.0,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'requiresBurnSource:true unreachable when no native-burn turret & no ember-detonator card exist',
+        bundle: {
+          ...cloneBundle(),
+          turrets: TURRETS.map((t) => ({
+            ...t,
+            stats: { ...t.stats, burnDps: 0, burnDurationSec: 0 },
+          })),
+          expansionCards: EXPANSION_UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-ember-detonator'),
+        },
+      },
+      {
+        label: 'pain_shackle_link unexcluded delayed_mortar (cinderlob)',
+        bundle: withMutatedExpansion('ballistics-pain-shackle', (c) => ({
+          ...c,
+          draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ridgebreaker'] },
+        })),
+      },
+      {
+        label: 'pain_shackle_link 1.0001 epsilon heat + breakDist < linkMaxDist + bossTransfer > transfer',
+        bundle: withMutatedExpansion('ballistics-pain-shackle', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'pain_shackle_link',
+                activeHeatMultiplier: 1.0001,
+                linkMaxDistRoadUnits: 250,
+                breakDistRoadUnits: 200,
+                transferRatio: 0.4,
+                bossTransferRatio: 0.5,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+      {
+        label: 'kinetic_bulwark_slam 0.9999 epsilon direct tax + 0.95 KB + invalid shatter threshold + 100% start shield',
+        bundle: withMutatedExpansion('survival-kinetic-bulwark-slam', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'kinetic_bulwark_slam',
+                directDamageMultiplier: 0.9999,
+                normalKnockbackMultiplier: 0.95,
+                tideStartShield: 48,
+                minShatterAbsorb: 20,
+                absorbTriggerThreshold: 16,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      },
+    ];
+    for (const bc of batch2aBadCases) {
+      expect(validateGameData(bc.bundle).ok, `Batch 2A validator must reject: ${bc.label}`).toBe(false);
+    }
   });
 });
