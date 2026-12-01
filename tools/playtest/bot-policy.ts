@@ -489,6 +489,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
       heatPerShot *= 1.08;
     }
+    // [B2A-1] #37 scorch-fuel-air applies permanent 1.10x shot heat (546bbb8)
+    if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
+      heatPerShot *= 1.1;
+    }
+    // [B2A-1] #43 pain-shackle applies 1.12x shot heat while any shackle link is active on field (546bbb8)
+    if (hasCard(appliedCardIds, 'ballistics-pain-shackle')) {
+      heatPerShot *= 1.12;
+    }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
       heatPerShot *= Math.pow(0.995, feedServoStacks);
@@ -2168,7 +2176,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const ownsTrifurcate = hasCard(owned, 'ballistics-trifurcate-prism');
     const ownsSniperHorizon = hasCard(owned, 'ballistics-sniper-horizon');
     const ownsRedlineGov = hasCard(owned, 'chassis-redline-governor');
-    // [R32-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
+    const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
+    // [R32-3 / B2A-1] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
     // count owned direct-damage-tax cards and apply progressive penalty on the 3rd+ tax card.
     const isDirectDamageTaxCard = (cardId: string): boolean =>
       cardId === 'ballistics-ricochet-edge' ||
@@ -2178,7 +2187,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       cardId === 'ballistics-guardrail-bankshot' ||
       cardId === 'ballistics-ember-detonator' ||
       cardId === 'ballistics-arc-pylon-beacon' ||
-      cardId === 'ballistics-gravity-tether';
+      cardId === 'ballistics-gravity-tether' ||
+      cardId === 'survival-kinetic-bulwark-slam';
     let directTaxCount = 0;
     for (let i = 0; i < owned.length; i += 1) {
       if (isDirectDamageTaxCard(owned[i]!)) {
@@ -2309,9 +2319,12 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8)
-      case 'chassis-quench-discharge':
-        return ownsRedlineGov ? 58 : 74;
+      // Batch 2A expansion cards (546bbb8 / B2A-1)
+      case 'chassis-quench-discharge': {
+        // Quench instant vent disarms #16 emergency-purge-shield; avoid pairing with #16
+        const base = ownsRedlineGov ? 58 : 74;
+        return ownsPurgeShield ? base - 30 : base;
+      }
       case 'ballistics-casing-bypass':
         return turretId === 'ashlance' || turretId === 'ridgebreaker' ? 84 : 74;
       case 'ballistics-scorch-fuel-air':
@@ -2319,7 +2332,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'ballistics-pain-shackle':
         return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70;
       case 'survival-kinetic-bulwark-slam':
-        return hpRatio < 0.75 ? 84 : 76;
+        return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
       default:
         return 50;
     }

@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TurretId } from '../../src/data/types.ts';
 import { MIN_VALID_SCREENSHOT_BYTES } from './cdp.ts';
-import { PLAYTEST_TURRET_IDS, isSupportedPlaytestTurret } from './meta-seed.ts';
+import { LIVE_CARD_POOL_COUNTS, PLAYTEST_TURRET_IDS, isSupportedPlaytestTurret } from './meta-seed.ts';
 import { DEFAULT_PLAYTEST_PORT, DEFAULT_TMP_ROOT } from './process-manager.ts';
 import {
   DEFAULT_NORMAL_MAX_FRAMES,
@@ -61,41 +61,50 @@ export interface RunValidationResult {
   readonly errors: readonly string[];
 }
 
-function printUsage(): void {
+export function formatCliUsage(): string {
   const turrets = PLAYTEST_TURRET_IDS.join('|');
-  console.log(
-    [
-      'Ashtide Automated Headless-Chrome CDP Playtest Bot',
-      '',
-      'Usage:',
-      '  node tools/playtest/cli.ts [options]',
-      '',
-      'Options:',
-      `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain)`,
-      '  --seed=<uint32>                Run seed query param (default: 20261129)',
-      '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
-      '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
-      '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
-      '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
-      '  --unlock-all-cards             Unlock all 20 base meta cards -> 30/30 live pool (default: 16 starter base + 10 Batch 1 = 26/30 pool)',
-      '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
-      '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
-      '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
-      `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
-      `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
-      '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
-      '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
-      '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
-      '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
-      '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
-      '  --out=<json-path>              Write structured JSON report to file',
-      '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
-      `  --port=<int>                   Vite dev server port (default: ${DEFAULT_PLAYTEST_PORT})`,
-      '  --chrome-path=<path>           Explicit Chrome executable path',
-      `  --tmp-root=<dir>               Temp profile root (default: ${DEFAULT_TMP_ROOT})`,
-      '  --help                         Show this message',
-    ].join('\n'),
-  );
+  const {
+    baseCardCount,
+    starterBaseCardCount,
+    expansionCardCount,
+    defaultPoolSize,
+    fullPoolSize,
+  } = LIVE_CARD_POOL_COUNTS;
+  return [
+    'Ashtide Automated Headless-Chrome CDP Playtest Bot',
+    '',
+    'Usage:',
+    '  node tools/playtest/cli.ts [options]',
+    '',
+    'Options:',
+    `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain)`,
+    '  --seed=<uint32>                Run seed query param (default: 20261129)',
+    '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
+    '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
+    '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
+    '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
+    `  --unlock-all-cards             Unlock all ${baseCardCount} base meta cards -> ${fullPoolSize}/${fullPoolSize} live pool (default: ${starterBaseCardCount} starter base + ${expansionCardCount} expansion = ${defaultPoolSize}/${fullPoolSize} pool)`,
+    '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
+    '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
+    '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
+    `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
+    `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
+    '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
+    '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
+    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
+    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
+    '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
+    '  --out=<json-path>              Write structured JSON report to file',
+    '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
+    `  --port=<int>                   Vite dev server port (default: ${DEFAULT_PLAYTEST_PORT})`,
+    '  --chrome-path=<path>           Explicit Chrome executable path',
+    `  --tmp-root=<dir>               Temp profile root (default: ${DEFAULT_TMP_ROOT})`,
+    '  --help                         Show this message',
+  ].join('\n');
+}
+
+function printUsage(): void {
+  console.log(formatCliUsage());
 }
 
 function parseUint32Arg(flag: string, rawValue: string): number {

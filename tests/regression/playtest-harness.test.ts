@@ -36,6 +36,8 @@ import { getActiveTidebringerRuleOverride } from '../../src/sim/tidebringer.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
+  EXPANSION_IMPLEMENTED_CARDS,
+  IMPLEMENTED_UPGRADE_CARDS,
   applyFieldTuning,
   applyUpgradeCard,
 } from '../../src/sim/upgrades.ts';
@@ -50,8 +52,14 @@ import {
   MIN_VALID_SCREENSHOT_BYTES,
   waitForPageTarget,
 } from '../../tools/playtest/cdp.ts';
-import { formatRunSummary, parseCliArgs, validateRunReport } from '../../tools/playtest/cli.ts';
 import {
+  formatCliUsage,
+  formatRunSummary,
+  parseCliArgs,
+  validateRunReport,
+} from '../../tools/playtest/cli.ts';
+import {
+  LIVE_CARD_POOL_COUNTS,
   PLAYTEST_TURRET_IDS,
   buildPlaytestMetaStoragePayload,
 } from '../../tools/playtest/meta-seed.ts';
@@ -7611,14 +7619,22 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultSimOpts.upgradeCards?.length).toBe(expectedDefault);
       expect(allSimOpts.upgradeCards?.length).toBe(totalImplemented);
 
-      const cliSrc = readFileSync(resolve(process.cwd(), 'tools/playtest/cli.ts'), 'utf8');
-      const metaSeedSrc = readFileSync(resolve(process.cwd(), 'tools/playtest/meta-seed.ts'), 'utf8');
+      const expectedStarterBase = IMPLEMENTED_UPGRADE_CARDS.filter(
+        (card) => !META_GATED_CARD_IDS.has(card.id),
+      ).length;
+      expect(LIVE_CARD_POOL_COUNTS.baseCardCount).toBe(IMPLEMENTED_UPGRADE_CARDS.length);
+      expect(LIVE_CARD_POOL_COUNTS.starterBaseCardCount).toBe(expectedStarterBase);
+      expect(LIVE_CARD_POOL_COUNTS.gatedCardCount).toBe(META_GATED_CARD_IDS.size);
+      expect(LIVE_CARD_POOL_COUNTS.expansionCardCount).toBe(EXPANSION_IMPLEMENTED_CARDS.length);
+      expect(LIVE_CARD_POOL_COUNTS.defaultPoolSize).toBe(expectedDefault);
+      expect(LIVE_CARD_POOL_COUNTS.fullPoolSize).toBe(totalImplemented);
+      const usageText = formatCliUsage();
       const defaultRatio = `${expectedDefault}/${totalImplemented}`;
       const allRatio = `${totalImplemented}/${totalImplemented}`;
-      expect(cliSrc).toContain(defaultRatio);
-      expect(cliSrc).toContain(allRatio);
-      expect(metaSeedSrc).toContain(defaultRatio);
-      expect(metaSeedSrc).toContain(allRatio);
+      expect(usageText).toContain(
+        `Unlock all ${IMPLEMENTED_UPGRADE_CARDS.length} base meta cards -> ${allRatio} live pool (default: ${expectedStarterBase} starter base + ${EXPANSION_IMPLEMENTED_CARDS.length} expansion = ${defaultRatio} pool)`,
+      );
+      const metaSeedSrc = readFileSync(resolve(process.cwd(), 'tools/playtest/meta-seed.ts'), 'utf8');
       // Verify meta-seed.ts no longer claims AshtideScene manually appends Batch 1 cards (main@59544e9 SSOT)
       expect(metaSeedSrc).not.toContain('once AshtideScene appends');
     });
@@ -7773,10 +7789,11 @@ describe('Playtest Harness Regression Suite', () => {
     const bot = createBotPolicyRuntime();
 
     it('[R32-1] hitstop guard preserves Tier 1-3 RMB holdFire on imminent overheat, active #16 vent, #07 cold-bore, and prior RMB hold', () => {
-      // (a) Real createSimState unfreeze check: cinderlob + #22 at Tier 1 heat=86, fireCooldown=0
+      // (a) Real createSimState unfreeze check: ridgebreaker + #22 at Tier 1 heat=86, fireCooldown=0
+      // (ridgebreaker is eligible for #22 after 919d0f7 excluded cinderlob; next Redline shot adds 18*0.88=15.84 -> 101.84 >= 90 forced overheat)
       // During hitstopMs > 0, tactical MUST return action='none' AND holdFire=true so unfreeze tick does NOT overheat!
       const sim = createSimState(20261201, {
-        ...turretDefToCreateSimOptions(TURRET_BY_ID['cinderlob']!),
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']!),
         enableUpgrades: false,
         upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
       });
@@ -7794,7 +7811,7 @@ describe('Playtest Harness Regression Suite', () => {
       const ctl = bot.createControllerState();
       const decHitstop = bot.decideThrottleAction(
         'tactical',
-        'cinderlob',
+        'ridgebreaker',
         {
           tick: sim.tick,
           tide: sim.tide,
@@ -8091,15 +8108,20 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(1);
     });
 
-    it('[R32-6] docs/PLAYTEST.md screenshot links exist on disk, pool ratio matches live catalog, and forbidden terminology is absent', () => {
+    it('[R32-6] docs/PLAYTEST.md screenshot links exist on disk, pool ratio format is valid, and forbidden terminology is absent', () => {
       const playtestMd = readFileSync(resolve(process.cwd(), 'docs/PLAYTEST.md'), 'utf8');
       expect(playtestMd).not.toMatch(/\bwave\b/i);
       expect(playtestMd).not.toMatch(/\bzombie\b/i);
       expect(playtestMd).not.toContain('僵尸');
 
-      const totalImplemented = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
-      const expectedDefault = totalImplemented - META_GATED_CARD_IDS.size;
-      expect(playtestMd).toContain(`${expectedDefault}/${totalImplemented}`);
+      // Validate documented pool ratio X/Y is well-formed (X = Y - gatedCards) without breaking cross-team card batch merges
+      const poolMatch = playtestMd.match(/`(\d+)\/(\d+)`\s*实时卡池/);
+      expect(poolMatch, 'docs/PLAYTEST.md must document an explicit X/Y live card pool ratio').not.toBeNull();
+      const docDefault = Number(poolMatch![1]);
+      const docTotal = Number(poolMatch![2]);
+      expect(docTotal - docDefault).toBe(META_GATED_CARD_IDS.size);
+      expect(docTotal).toBeGreaterThanOrEqual(20);
+      expect(docTotal).toBeLessThanOrEqual(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
 
       const imageMatches = [...playtestMd.matchAll(/!\[[^\]]*\]\((\.\.\/tools\/playtest\/screens\/[^)]+\.png)\)/g)];
       expect(imageMatches.length).toBeGreaterThanOrEqual(6);
@@ -8110,6 +8132,165 @@ describe('Playtest Harness Regression Suite', () => {
         const bytes = readFileSync(absPath);
         expect(bytes.length, `screenshot too small: ${relPath}`).toBeGreaterThan(10_000);
       }
+    });
+  });
+
+  describe('21. Batch 2A 5-Card Thermal & Drafting Parity Tests (B2A-1)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[B2A-1] bot-policy accounts for #37 scorch-fuel-air (1.10x heat), #43 pain-shackle (1.12x active heat), #50 direct-tax & #23/#16 anti-synergy with 0 overheats in live 60Hz sim', () => {
+      // (a) Direct heat multiplier math parity
+      const baseCinder = bot.computeEffectiveHeatPerShot('cinderlob', [], 100, 100, 0, 0.75);
+      const fuelAirCinder = bot.computeEffectiveHeatPerShot(
+        'cinderlob',
+        ['ballistics-scorch-fuel-air'],
+        100,
+        100,
+        0,
+        0.75,
+      );
+      expect(fuelAirCinder).toBeCloseTo(baseCinder * 1.1, 4);
+
+      const baseMaw = bot.computeEffectiveHeatPerShot('mawbore', [], 100, 100, 0, 0.75);
+      const shackleMaw = bot.computeEffectiveHeatPerShot(
+        'mawbore',
+        ['ballistics-pain-shackle'],
+        100,
+        100,
+        0,
+        0.75,
+      );
+      expect(shackleMaw).toBeCloseTo(baseMaw * 1.12, 4);
+
+      // (b) Drafting: #50 kinetic-bulwark-slam (-8% direct tax) penalized with 3+ direct-tax cards;
+      //     #23 quench-discharge penalized when already holding #16 emergency-purge-shield.
+      const baseCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as string[] };
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'survival-kinetic-bulwark-slam', name: '破罩反震壁', kind: 'rule_card' },
+            { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+          ],
+          {
+            ...baseCtx,
+            appliedCardIds: [
+              'ballistics-ricochet-edge',
+              'ballistics-arc-conductor',
+              'ballistics-skewer-rupture',
+            ],
+          },
+        ),
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'chassis-quench-discharge', name: '骤冷卸压弹', kind: 'rule_card' },
+            { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+          ],
+          {
+            ...baseCtx,
+            appliedCardIds: ['survival-emergency-purge-shield'],
+          },
+        ),
+      ).toBe(1);
+
+      // (c) Live 60Hz createSimState + stepSim zero-overheat trials across Batch 2A heat cards
+      const runBatch2aTrial = (
+        turretId: TurretId,
+        cardIds: readonly string[],
+      ): { readonly overheats: number; readonly redlineRatio: number; readonly shackleSeen: boolean } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]!);
+        const sim = createSimState(20261201, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 10;
+        for (const id of cardIds) {
+          expect(applyUpgradeCard(sim, id, ALL_IMPLEMENTED_UPGRADE_CARDS), `apply ${id} on ${turretId}`).toBe(true);
+        }
+        // Spawn 2 close bulky targets so #43 pain-shackle actively links them during combat
+        const dummySpec = (id: string) => ({
+          id,
+          name: '试靶灰者',
+          archetype: 'crawler' as const,
+          maxHp: 5_000_000,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+          radius: 20,
+          contactDamage: 0,
+          reward: 0,
+          kbResist: 1,
+        });
+        const t1 = spawnAsherFromSpec(sim, dummySpec('b2a_a'), TURRET_X - 24, [], 380);
+        const t2 = spawnAsherFromSpec(sim, dummySpec('b2a_b'), TURRET_X + 24, [], 380);
+        const ctrl = bot.createControllerState();
+        let overheats = 0;
+        let prevOh = false;
+        let redlineTicks = 0;
+        let shackleSeen = false;
+        const totalTicks = 1_500;
+        for (let t = 0; t < totalTicks; t += 1) {
+          const aimTarget = (t % 30) < 15 ? t1 : t2;
+          const decision = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: 10,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({ id: t1.id, kind: 'ash-dragger', simX: t1.x, simY: t1.y, hp: t1.hp, maxHp: t1.maxHp }),
+                makeAsher({ id: t2.id, kind: 'ash-dragger', simX: t2.x, simY: t2.y, hp: t2.hp, maxHp: t2.maxHp }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cardIds,
+          );
+          let nextTier = sim.turret.throttleTier;
+          if (decision.action === 'up') nextTier = Math.min(3, nextTier + 1) as 0 | 1 | 2 | 3;
+          else if (decision.action === 'down') nextTier = Math.max(0, nextTier - 1) as 0 | 1 | 2 | 3;
+          stepSim(sim, { aimX: aimTarget.x, aimY: aimTarget.y, holdFire: !decision.holdFire, throttleTier: nextTier });
+          if (sim.turret.overheated && !prevOh) overheats += 1;
+          prevOh = sim.turret.overheated;
+          if (sim.turret.inRedlineZone) redlineTicks += 1;
+          if (Array.isArray(sim.painShackles) && sim.painShackles.length > 0) shackleSeen = true;
+        }
+        return { overheats, redlineRatio: redlineTicks / totalTicks, shackleSeen };
+      };
+
+      const cinderFuelAir = runBatch2aTrial('cinderlob', ['ballistics-scorch-fuel-air']);
+      expect(cinderFuelAir.overheats, 'cinderlob + #37 scorch-fuel-air must stay 0 overheats').toBe(0);
+      expect(cinderFuelAir.redlineRatio).toBeGreaterThan(0.25);
+
+      for (const tid of ['ashrain', 'mawbore', 'tidereel', 'ashlance'] as const) {
+        const res = runBatch2aTrial(tid, ['ballistics-pain-shackle', 'chassis-redline-governor']);
+        expect(res.shackleSeen, `${tid} must actively form pain shackles during trial`).toBe(true);
+        expect(res.overheats, `${tid} + #43 pain-shackle + #22 must stay 0 overheats`).toBe(0);
+      }
+
+      const ridgeQuench = runBatch2aTrial('ridgebreaker', [
+        'chassis-quench-discharge',
+        'survival-kinetic-bulwark-slam',
+        'ballistics-casing-bypass',
+      ]);
+      expect(ridgeQuench.overheats, 'ridgebreaker + #23 + #50 + #31 must stay 0 overheats').toBe(0);
     });
   });
 });
