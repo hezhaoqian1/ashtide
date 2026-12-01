@@ -6197,6 +6197,97 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
     });
+
+    it('5. [R36-D3 · P1] scales computeAsherBarLayout visibility cull with effectiveSafeTopY so HUD-occluded enemies under Boss HP Bar (110) and Law Badge (131) never spawn detached phantom bars', () => {
+      // Default safeTopY (70) preserves TOP_BAR_VISIBLE_CULL_Y = 62
+      expect(computeAsherBarLayout(46, 16, false, false).visible).toBe(false); // 46 + 16 = 62 <= 62
+      expect(computeAsherBarLayout(47, 16, false, false).visible).toBe(true); // 47 + 16 = 63 > 62
+
+      // Under Boss HP Bar (safeTopY = 110 -> visibleCullY = 102)
+      const occludedBossUnshielded = computeAsherBarLayout(48, 16, false, false, undefined, 8, 110);
+      expect(occludedBossUnshielded.visible, 'occluded enemy (bottom=64 <= 102) hidden under Boss HP bar').toBe(false);
+      const occludedBossShielded = computeAsherBarLayout(85, 17, false, true, undefined, 13, 110);
+      expect(occludedBossShielded.visible, 'boundary enemy (bottom=102 <= 102) hidden under Boss HP bar').toBe(false);
+      const emergingBoss = computeAsherBarLayout(86, 17, false, false, undefined, 8, 110);
+      expect(emergingBoss.visible, 'emerging enemy (bottom=103 > 102) visible under Boss HP bar').toBe(true);
+      expect(emergingBoss.flippedBelow).toBe(true);
+      expect(emergingBoss.topEdge).toBeGreaterThanOrEqual(110);
+      expect(emergingBoss.barY - (86 + 17 + 8)).toBeLessThanOrEqual(1.5);
+
+      // Under Boss Law Badge (safeTopY = 131 -> visibleCullY = 123)
+      const occludedLawUnshielded = computeAsherBarLayout(48, 16, false, false, undefined, 8, 131);
+      expect(occludedLawUnshielded.visible, 'occluded enemy (bottom=64 <= 123) hidden under Law Badge').toBe(false);
+      const occludedLawBoundary = computeAsherBarLayout(106, 17, false, true, undefined, 13, 131);
+      expect(occludedLawBoundary.visible, 'boundary enemy (bottom=123 <= 123) hidden under Law Badge').toBe(false);
+      const emergingLaw = computeAsherBarLayout(107, 17, false, false, undefined, 8, 131);
+      expect(emergingLaw.visible, 'emerging enemy (bottom=124 > 123) visible under Law Badge').toBe(true);
+      expect(emergingLaw.flippedBelow).toBe(true);
+      expect(emergingLaw.topEdge).toBeGreaterThanOrEqual(131);
+      expect(emergingLaw.barY - (107 + 17 + 8)).toBeLessThanOrEqual(1.5);
+
+      // Live drawAsher (standard + swarm_lod) draws 0 phantom HP/shield bar rects for occluded enemies
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      const occludedEscort = makeIronspineAsher({
+        id: 2601,
+        isBoss: false,
+        kind: 'slag-aegis',
+        archetype: 'armored',
+        x: 270,
+        y: 56,
+        radius: 16,
+        hp: 40,
+        maxHp: 100,
+        shield: 50,
+        maxShield: 80,
+      });
+
+      for (const hudMode of [
+        { label: 'bossBar(110)', bar: true, law: false },
+        { label: 'lawBadge(131)', bar: true, law: true },
+      ]) {
+        internals.bossBarBoundsApplied = hudMode.bar;
+        internals.bossLawBadgeVisible = hudMode.law;
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, occludedEscort, 270, 56, 1, lod);
+          const barRects = s.worldGfx.ops.filter(
+            (o) => o.op === 'rect' && o.color === 0x94a3b8 && Math.abs(o.alpha - 0.85) < 0.02,
+          );
+          expect(barRects.length, `0 phantom bars in ${lod} under ${hudMode.label}`).toBe(0);
+        }
+      }
+    });
+
+    it('6. [R36-D4 · P1] guards [H] Armory hotkey against endCooldownMs > 0 on defeat settlement (preventing premature skip of defeat summary & Ash roll-up)', () => {
+      const sDef = attachSceneMocks(new AshtideScene(), true);
+      const internalsDef = sDef as unknown as {
+        armoryOpen: boolean;
+      };
+      sDef.sim.phase = 'defeat';
+      sDef.consumeSimEvents([
+        { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 6, kills: 72, score: 1100 },
+      ]);
+      expect(sDef.endCooldownMs).toBe(300);
+      expect(internalsDef.armoryOpen).toBe(false);
+
+      // [H] during endCooldownMs > 0 on defeat MUST be ignored
+      sDef.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsDef.armoryOpen, '[H] during defeat endCooldownMs > 0 must NOT open Armory').toBe(false);
+      expect(sDef.sim.phase).toBe('defeat');
+
+      // OS key repeat MUST still be ignored after cooldown expires
+      sDef.endCooldownMs = 0;
+      sDef.keysByCode.get(72)?.emit('down', {}, { repeat: true });
+      expect(internalsDef.armoryOpen, '[H] OS repeat on defeat must NOT open Armory').toBe(false);
+
+      // Fresh [H] after endCooldownMs === 0 opens Armory cleanly from defeat settlement
+      sDef.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsDef.armoryOpen, '[H] after defeat endCooldownMs === 0 opens Armory cleanly').toBe(true);
+    });
   });
 
   describe('Commit #26 — R10 Boss Vertical Highway Clipping (TOP_ENGAGE_Y=74 & DEFENSE_LINE_Y=820)', () => {

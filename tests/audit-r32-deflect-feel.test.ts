@@ -1411,7 +1411,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       }
     });
 
-    it('does NOT trigger pierce-block feedback for non-piercing shots, delayed_mortar, unshielded slag-aegis, tidereel hover/return, or counterSalvo/overheat_blast', () => {
+    it('does NOT trigger pierce-block feedback for non-piercing shots, delayed_mortar, unshielded slag-aegis, tidereel return or 0-pierce hover, or counterSalvo/overheat_blast', () => {
       // 1. Non-piercing shot (ashrain pierceLeft = 0)
       {
         const { s } = createSceneHarness('ashrain');
@@ -1524,11 +1524,11 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(clangSpy).not.toHaveBeenCalled();
       }
 
-      // 5. tidereel returning_blade in 'hover' phase hitting shielded slag-aegis
+      // 5. tidereel returning_blade in 'hover' phase with pierceLeft === 0 (no remaining pierce to block)
       {
         const { s } = createSceneHarness('tidereel');
         s.sim.ashers = [makeSlagAegis(725, 270, 420, 80, 140)];
-        const hoverBlade: Projectile = {
+        const exhaustedHoverBlade: Projectile = {
           id: 825,
           weaponId: 'tidereel',
           delivery: 'returning_blade',
@@ -1543,8 +1543,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           baseDamage: 34,
           isCrit: false,
           inRedline: false,
-          pierceLeft: 3,
-          piercedCount: 0,
+          pierceLeft: 0,
+          piercedCount: 3,
           bouncesLeft: 0,
           bouncedCount: 0,
           armorShredBonus: 0,
@@ -1563,10 +1563,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           returnTotalTicks: 0,
           bladeMaxPierce: 3,
         };
-        s.sim.projectiles = [hoverBlade];
+        s.sim.projectiles = [exhaustedHoverBlade];
         const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
         s.update(100, 17);
         expect(clangSpy).not.toHaveBeenCalled();
+        expect(hitSpy).toHaveBeenCalled();
       }
 
       // 6. Counter-salvo hit & overheat_blast hit must NOT trigger pierce-block
@@ -2971,6 +2973,776 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(aegis.shield).toBeLessThan(80);
         expect(s.sim.projectiles.some((p) => p.id === 1023 && p.bouncedCount === 2)).toBe(true);
         expect(clangSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('[R36-D1 · P1] triggers shield-block clang, cyan lateral sparks, and block ring (suppressing generic playHit) on tidereel hover-phase pierce-block — centered, offset (>4px), and final hover->return transition tick — while keeping return phase at 0 clang', () => {
+      const makeHoverBlade = (
+        id: number,
+        x: number,
+        y: number,
+        hoverTicksLeft: number,
+        pierceLeft = 3,
+      ): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 34,
+        baseDamage: 34,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 820,
+        targetX: x,
+        targetY: y,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      // Case 1: Centered hover blade (dist = 0 -> bestLiveProj) hits shielded slag-aegis
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = makeSlagAegis(1101, 270, 420, 80, 140);
+        const second = makeSlagAegis(1102, 270, 405, 0, 100);
+        s.sim.ashers = [aegis, second];
+        const blade = makeHoverBlade(1201, 270, 420, 10, 3);
+        s.sim.projectiles = [blade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.shield).toBeLessThan(80);
+        expect(second.hp, 'sim stops hover pierce on shielded slag-aegis').toBe(100);
+        expect(blade.pierceLeft).toBe(-1);
+        expect(clangSpy).toHaveBeenCalledTimes(1);
+        expect(hitSpy).not.toHaveBeenCalled();
+
+        const blockRing = s.impactRings.find(
+          (r) => r.active && r.startRadius === 5 && r.endRadius === 22 && r.lifeMs === 140 && r.color === 0x7dd3fc,
+        );
+        expect(blockRing).toBeDefined();
+        const blockSparks = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xe0f2fe),
+        );
+        expect(blockSparks.length).toBe(6);
+      }
+
+      // Case 2: Offset hover blade (dist = 42px > 4px -> bestBladeProj fallback path) hits shielded slag-aegis
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = makeSlagAegis(1103, 270, 378, 80, 140);
+        const second = makeSlagAegis(1104, 270, 455, 0, 100);
+        s.sim.ashers = [aegis, second];
+        const blade = makeHoverBlade(1202, 270, 420, 10, 3);
+        s.sim.projectiles = [blade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.shield).toBeLessThan(80);
+        expect(second.hp, 'sim stops offset hover pierce on shielded slag-aegis').toBe(100);
+        expect(blade.pierceLeft).toBe(-1);
+        expect(clangSpy).toHaveBeenCalledTimes(1);
+        expect(hitSpy).not.toHaveBeenCalled();
+
+        const blockRing = s.impactRings.find(
+          (r) => r.active && r.startRadius === 5 && r.endRadius === 22 && r.lifeMs === 140 && r.color === 0x7dd3fc,
+        );
+        expect(blockRing).toBeDefined();
+        const blockSparks = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xe0f2fe),
+        );
+        expect(blockSparks.length).toBe(6);
+      }
+
+      // Case 3: Final hover tick (hoverTicksLeft: 1 -> 0, immediately transitions to return & resets hitIds=[] and pierceLeft=3)
+      // at offset 42px (>4px)
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = makeSlagAegis(1105, 270, 378, 80, 140);
+        const second = makeSlagAegis(1106, 270, 455, 0, 100);
+        s.sim.ashers = [aegis, second];
+        const blade = makeHoverBlade(1203, 270, 420, 1, 3);
+        s.sim.projectiles = [blade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.shield).toBeLessThan(80);
+        expect(second.hp, 'sim still stops hover pierce on final hover tick').toBe(100);
+        expect(blade.bladePhase, 'sim transitioned hover -> return after blocking').toBe('return');
+        expect(blade.pierceLeft, 'sim reset pierceLeft to bladeMaxPierce on return transition').toBe(3);
+        expect(blade.hitIds.length).toBe(0);
+        expect(clangSpy).toHaveBeenCalledTimes(1);
+        expect(hitSpy).not.toHaveBeenCalled();
+
+        const blockRing = s.impactRings.find(
+          (r) => r.active && r.startRadius === 5 && r.endRadius === 22 && r.lifeMs === 140 && r.color === 0x7dd3fc,
+        );
+        expect(blockRing).toBeDefined();
+        const blockSparks = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xe0f2fe),
+        );
+        expect(blockSparks.length).toBe(6);
+      }
+
+      // Case 4: Final hover tick hitting 1 unshielded enemy first (piercedCount=0), then shielded slag-aegis (piercedCount=1 < 3)
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const first = makeSlagAegis(1107, 240, 420, 0, 100);
+        const aegis = makeSlagAegis(1108, 300, 420, 80, 140);
+        const third = makeSlagAegis(1109, 270, 455, 0, 100);
+        s.sim.ashers = [first, aegis, third];
+        const blade = makeHoverBlade(1204, 270, 420, 1, 3);
+        s.sim.projectiles = [blade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(first.hp).toBeLessThan(100);
+        expect(aegis.shield).toBeLessThan(80);
+        expect(third.hp, 'third enemy untouched because slag-aegis blocked hover pierce').toBe(100);
+        expect(blade.bladePhase).toBe('return');
+        expect(clangSpy).toHaveBeenCalledTimes(1);
+        expect(hitSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // Case 5: return phase hitting shielded slag-aegis still bypasses shieldBlocksPierce (0 clang)
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = makeSlagAegis(1110, 270, 420, 80, 140);
+        s.sim.ashers = [aegis];
+        const returnBlade: Projectile = {
+          ...makeHoverBlade(1205, 270, 400, 0, 3),
+          prevX: 270,
+          prevY: 380,
+          vy: 900,
+          targetY: 320,
+          returnStartX: 270,
+          returnStartY: 320,
+          bladePhase: 'return',
+          returnProgress: 0.16,
+          returnTotalTicks: 20,
+        };
+        s.sim.projectiles = [returnBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.shield).toBeLessThan(80);
+        expect(clangSpy).not.toHaveBeenCalled();
+        expect(hitSpy).toHaveBeenCalled();
+      }
+
+      // Case 6: Adversarial red-team check — #55 deployable shot (pierceLeft=0) breaks slag-aegis shield
+      // BEFORE a final-tick hover->return tidereel blade hits the same slag-aegis on the same tick -> 0 false clang!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = makeSlagAegis(1111, 270, 420, 10, 200);
+        s.sim.ashers = [aegis];
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1206, 270, 444, -1400, 0, 'ashrain', 'rapid_stream'),
+          damage: 25,
+          baseDamage: 25,
+          isDeployableShot: true,
+        };
+        const finalHoverBlade = makeHoverBlade(1207, 270, 450, 1, 3);
+        s.sim.projectiles = [sentryShot, finalHoverBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.shield).toBe(0);
+        expect(finalHoverBlade.bladePhase).toBe('return');
+        expect(clangSpy, '0-pierce sentry shield-break + unblocked final-tick hover hit must NOT false-clang').not.toHaveBeenCalled();
+        expect(hitSpy).toHaveBeenCalled();
+      }
+    });
+
+    it('[R36-D1 Red-Team #1 · P1] triggers tidereel hover pierce-block clang/VFX (suppressing hover playHit) even when chassis-overheat-blast displaces slag-aegis > 1px mid-tick', () => {
+      const { s } = createSceneHarness('tidereel');
+      s.accessibility = makeA11y(true, 1.0);
+      const aegis = { ...makeSlagAegis(1120, 270, 620, 120, 200), kbResist: 0 };
+      const behind = { ...makeSlagAegis(1121, 270, 560, 0, 100), kbResist: 1 };
+      s.sim.ashers = [aegis, behind];
+
+      // Arm chassis-overheat-blast and trigger overheat on this exact tick (aimed left so new shot misses aegis)
+      s.sim.cardMods.overheatBlastDamage = 15;
+      s.sim.cardMods.overheatBlastRadius = 260;
+      s.sim.cardMods.overheatBlastKnockback = 32; // pushes slag-aegis upward ~24px (> 1px) mid-tick into hover reach
+      s.sim.turret.heat = 99.5;
+      s.sim.turret.fireCooldown = 0;
+      s.aimX = 110;
+      s.aimY = 300;
+      s.pointerDownLeft = true;
+
+      const hoverBlade: Projectile = {
+        id: 1220,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: 270,
+        y: 575,
+        prevX: 270,
+        prevY: 575,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 34,
+        baseDamage: 34,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 820,
+        targetX: 270,
+        targetY: 575,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 10,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      };
+      s.sim.projectiles = [hoverBlade];
+
+      const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+      const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+      s.update(100, 17);
+
+      // Confirm mid-tick overheat_blast displaced aegis > 1px AND hover blade pierce-blocked on aegis
+      expect(aegis.y, 'chassis-overheat-blast displaced slag-aegis upward > 1px').toBeLessThan(610);
+      expect(behind.hp, 'sim stopped hover pierce on displaced slag-aegis').toBe(100);
+      expect(hoverBlade.pierceLeft).toBe(-1);
+      expect(clangSpy).toHaveBeenCalledTimes(1);
+      // Only the overheat_blast hit played generic playHit; the blocked hover hit was suppressed!
+      expect(hitSpy).toHaveBeenCalledTimes(1);
+
+      const blockRing = s.impactRings.find(
+        (r) => r.active && r.startRadius === 5 && r.endRadius === 22 && r.lifeMs === 140 && r.color === 0x7dd3fc,
+      );
+      expect(blockRing).toBeDefined();
+      const blockSparks = s.particles.filter(
+        (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xe0f2fe),
+      );
+      expect(blockSparks.length).toBe(6);
+    });
+
+    it('[R36-D1 Red-Team #2 · P1] prevents same-tick tidereel return blade from shadowing offset hover blade pierce-block in both [return, hover] and [hover, return] orderings', () => {
+      // Return blade sweeps (255.856, 460) -> (253.425, 485) on this tick, passing <0.5px from slag-aegis at (255, 472)
+      // (segment distSq < 0.25 <= 16) with velocity direction (-2.431, +25).
+      const makeReturnBlade = (id: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: 255.856,
+        y: 460,
+        prevX: 258,
+        prevY: 435,
+        vx: -146,
+        vy: 1500,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 35,
+        originX: 270,
+        originY: 860,
+        targetX: 270,
+        targetY: 360,
+        returnStartX: 270,
+        returnStartY: 360,
+        blastRadius: 26,
+        bladePhase: 'return',
+        hoverTicksLeft: 0,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0.2,
+        returnTotalTicks: 20,
+        bladeMaxPierce: 3,
+      });
+
+      const makeOffsetHoverBlade = (id: number, hoverX: number, hoverY: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: hoverX,
+        y: hoverY,
+        prevX: hoverX,
+        prevY: hoverY,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 860,
+        targetX: hoverX,
+        targetY: hoverY,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 10,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      const cases: ReadonlyArray<{
+        label: string;
+        order: 'return_first' | 'hover_first';
+        hoverX: number;
+        hoverY: number;
+        secondX: number;
+        secondY: number;
+      }> = [
+        // Offset 25px below slag-aegis (sliceAngle = -PI/2, opposite return's downward arc)
+        { label: '[return, hover] offset 25px below', order: 'return_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
+        { label: '[hover, return] offset 25px below', order: 'hover_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
+        // Offset 25px above along return blade's exact velocity vector (-2.431, +25) -> collinear same angle!
+        { label: '[return, hover] offset 25px above (collinear same angle)', order: 'return_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
+        { label: '[hover, return] offset 25px above (collinear same angle)', order: 'hover_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
+        // Near-center 2px offset along return blade's exact velocity vector (distSq=4 <= 16, return distSq < 0.25)
+        { label: '[return, hover] near-center 2px (collinear same angle)', order: 'return_first', hoverX: 255.194, hoverY: 470, secondX: 298, secondY: 470 },
+        { label: '[hover, return] near-center 2px (collinear same angle)', order: 'hover_first', hoverX: 255.194, hoverY: 470, secondX: 298, secondY: 470 },
+      ];
+
+      for (let idx = 0; idx < cases.length; idx += 1) {
+        const tc = cases[idx]!;
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1130 + idx * 2, 255, 472, 120, 200), kbResist: 1 };
+        const second = { ...makeSlagAegis(1131 + idx * 2, tc.secondX, tc.secondY, 0, 100), kbResist: 1 };
+        s.sim.ashers = [aegis, second];
+
+        const retBlade = makeReturnBlade(1230 + idx * 2);
+        const hovBlade = makeOffsetHoverBlade(1231 + idx * 2, tc.hoverX, tc.hoverY);
+        s.sim.projectiles = tc.order === 'return_first' ? [retBlade, hovBlade] : [hovBlade, retBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(retBlade.hitIds.includes(aegis.id), `${tc.label}: return blade hit aegis`).toBe(true);
+        expect(hovBlade.hitIds.includes(aegis.id), `${tc.label}: hover blade hit aegis`).toBe(true);
+        expect(aegis.shield, `${tc.label}: both blades damaged aegis shield`).toBeLessThan(105);
+        expect(hovBlade.pierceLeft, `${tc.label}: hover blade was pierce-blocked`).toBe(-1);
+        expect(second.hp, `${tc.label}: hover pierce stopped before second enemy`).toBe(100);
+        expect(retBlade.pierceLeft, `${tc.label}: return blade bypassed shieldBlocksPierce`).toBeGreaterThanOrEqual(0);
+        expect(clangSpy, `${tc.label}: exactly 1 shield-block clang on hover hit`).toHaveBeenCalledTimes(1);
+        expect(hitSpy, `${tc.label}: exactly 1 generic playHit on return hit (hover suppressed)`).toHaveBeenCalledTimes(1);
+
+        const blockRing = s.impactRings.find(
+          (r) => r.active && r.startRadius === 5 && r.endRadius === 22 && r.lifeMs === 140 && r.color === 0x7dd3fc,
+        );
+        expect(blockRing, `${tc.label}: shield-block ring emitted`).toBeDefined();
+        const blockSparks = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xe0f2fe),
+        );
+        expect(blockSparks.length, `${tc.label}: 6 cyan lateral sparks emitted`).toBe(6);
+      }
+    });
+
+    it('[R36-D1 Red-Team R2 #1 · P1] keeps Case 6 (#55 sentry shield-break + unblocked final-tick hover->return) at 0 clang even when an unrelated overheat_blast/overkill_blast fires elsewhere on the road — or when aegis itself is displaced', () => {
+      const makeFinalHoverBlade = (id: number, x: number, y: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 860,
+        targetX: x,
+        targetY: y,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 1,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      // Sub-case A: Case 6 at y=420 + unrelated overheat_blast near defense line (y=820, worldRadius=90)
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1301, 270, 420, 10, 200), kbResist: 1 };
+        const bystander = { ...makeSlagAegis(1302, 120, 760, 0, 200), kbResist: 0 };
+        s.sim.ashers = [aegis, bystander];
+        s.sim.cardMods.overheatBlastDamage = 15;
+        s.sim.cardMods.overheatBlastRadius = 120; // worldRadius=90: hits bystander at 760, nowhere near aegis at 420
+        s.sim.cardMods.overheatBlastKnockback = 24;
+        s.sim.turret.heat = 99.5;
+        s.sim.turret.fireCooldown = 0;
+        s.aimX = 110;
+        s.aimY = 300;
+        s.pointerDownLeft = true;
+
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1401, 270, 444, -1400, 0, 'ashrain', 'rapid_stream'),
+          damage: 25,
+          baseDamage: 25,
+          isDeployableShot: true,
+        };
+        const finalHoverBlade = makeFinalHoverBlade(1402, 270, 450);
+        s.sim.projectiles = [sentryShot, finalHoverBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(bystander.y, 'unrelated overheat_blast fired and displaced bystander').toBeLessThan(755);
+        expect(aegis.shield, 'sentry shot broke aegis shield').toBe(0);
+        expect(finalHoverBlade.bladePhase).toBe('return');
+        expect(
+          clangSpy,
+          'Case 6 + unrelated overheat_blast elsewhere on road must emit 0 false clang',
+        ).not.toHaveBeenCalled();
+      }
+
+      // Sub-case B: Case 6 + aegis itself displaced by overheat_blast while earlier sentryShot breaks remaining shield
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1303, 270, 620, 25, 200), kbResist: 0 };
+        s.sim.ashers = [aegis];
+        s.sim.cardMods.overheatBlastDamage = 15;
+        s.sim.cardMods.overheatBlastRadius = 260;
+        s.sim.cardMods.overheatBlastKnockback = 16; // pushes aegis ~12px to y~608
+        s.sim.turret.heat = 99.5;
+        s.sim.turret.fireCooldown = 0;
+        s.aimX = 110;
+        s.aimY = 300;
+        s.pointerDownLeft = true;
+
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1403, 270, 632, -1400, 0, 'ashrain', 'rapid_stream'),
+          damage: 40,
+          baseDamage: 40,
+          isDeployableShot: true,
+        };
+        const finalHoverBlade = makeFinalHoverBlade(1404, 270, 640);
+        s.sim.projectiles = [sentryShot, finalHoverBlade];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        const hitEvents = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === aegis.id,
+        );
+        expect(hitEvents.length, 'overheat_blast + sentryShot + finalHoverBlade all hit aegis').toBe(3);
+        expect(hitEvents[1]!.shieldDamage, 'sentryShot broke remaining shield').toBeGreaterThan(0);
+        expect(hitEvents[2]!.shieldDamage, 'finalHoverBlade hit unshielded aegis (shieldDamage === 0)').toBe(0);
+        expect(aegis.y, 'overheat_blast displaced aegis > 1px').toBeLessThan(615);
+        expect(aegis.shield, 'earlier sentry shot broke remaining shield before finalHoverBlade').toBe(0);
+        expect(finalHoverBlade.bladePhase).toBe('return');
+        expect(
+          clangSpy,
+          'earlier consumed sentryShot shield-break + unblocked finalHoverBlade on displaced aegis must emit 0 false clang',
+        ).not.toHaveBeenCalled();
+      }
+    });
+
+    it('[R36-D1 Red-Team R2 #2 · P1] prevents zero-displacement [return (0), finalHover (1)] false clang when return breaks slag-aegis shield 40->0 before collinear finalHover hits unshielded aegis', () => {
+      const { s } = createSceneHarness('tidereel');
+      s.accessibility = makeA11y(true, 1.0);
+      // Place aegis at return blade's exact tick start (255.856, 460) so return emits hit at center with vel (-2.431, +25)
+      const aegis = { ...makeSlagAegis(1310, 255.856, 460, 40, 200), kbResist: 1 };
+      s.sim.ashers = [aegis];
+
+      const retBlade: Projectile = {
+        id: 1410,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: 255.856,
+        y: 460,
+        prevX: 258,
+        prevY: 435,
+        vx: -146,
+        vy: 1500,
+        radius: 14,
+        damage: 120,
+        baseDamage: 120,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 35,
+        originX: 270,
+        originY: 860,
+        targetX: 270,
+        targetY: 360,
+        returnStartX: 270,
+        returnStartY: 360,
+        blastRadius: 26,
+        bladePhase: 'return',
+        hoverTicksLeft: 0,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0.2,
+        returnTotalTicks: 20,
+        bladeMaxPierce: 3,
+      };
+      // Offset 25px along exact collinear vector (-2.431, +25) so finalHover sliceAngle === return shotAngle
+      const finalHover: Projectile = {
+        id: 1411,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: 258.287,
+        y: 435,
+        prevX: 258.287,
+        prevY: 435,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 860,
+        targetX: 258.287,
+        targetY: 435,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 1,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      };
+      s.sim.projectiles = [retBlade, finalHover];
+
+      const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+      const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+      s.update(100, 17);
+
+      expect(retBlade.hitIds.includes(aegis.id), 'return blade hit aegis').toBe(true);
+      expect(aegis.shield, 'return blade broke aegis shield 40->0').toBe(0);
+      const r2Hits = s.sim.lastEvents.filter(
+        (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === aegis.id,
+      );
+      expect(r2Hits.length, 'return + finalHover both emitted hit events').toBe(2);
+      expect(r2Hits[0]!.shieldDamage, 'return broke entire 40 shield before finalHover ran').toBe(40);
+      expect(r2Hits[1]!.shieldDamage, 'finalHover hit unshielded aegis (shieldDamage === 0)').toBe(0);
+      expect(finalHover.bladePhase, 'finalHover transitioned to return after hitting unshielded aegis').toBe('return');
+      expect(
+        clangSpy,
+        '[return (0), finalHover (1)] must NOT let finalHover hijack return shield-break into a false clang',
+      ).not.toHaveBeenCalled();
+      expect(hitSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('[R36-D1 Red-Team R2 #3 · P1] attributes [hover, outbound] and [outbound, hover] same-tick collisions on shielded slag-aegis (both normal and overheat_blast-displaced, including outbound->hover apex tick) with 2 clangs and 0 blade playHit', () => {
+      const makeHover = (id: number, x: number, y: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 20,
+        originX: 270,
+        originY: 860,
+        targetX: x,
+        targetY: y,
+        blastRadius: 28,
+        bladePhase: 'hover',
+        hoverTicksLeft: 10,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      const makeOutbound = (id: number, y: number, targetY: number): Projectile => ({
+        id,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        x: 270,
+        y,
+        prevX: 270,
+        prevY: y + 20,
+        vx: 0,
+        vy: -1200,
+        radius: 14,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 3,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 10,
+        originX: 270,
+        originY: 860,
+        targetX: 270,
+        targetY,
+        blastRadius: 28,
+        bladePhase: 'outbound',
+        hoverTicksLeft: 10,
+        returnDamageMult: 1.34,
+        returnFlankSign: 1,
+        returnProgress: 0,
+        returnTotalTicks: 0,
+        bladeMaxPierce: 3,
+      });
+
+      // Sub-case A & B: Non-displaced [hover, outbound] and [outbound, hover] (0 generic playHit, 2 clangs)
+      for (const order of ['hover_first', 'outbound_first'] as const) {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1320, 270, 420, 140, 200), kbResist: 1 };
+        s.sim.ashers = [aegis];
+        // Hover 25px above aegis (sliceAngle=+PI/2), outbound sweeping (270, 430)->(270, 410) through aegis center (shotAngle=-PI/2)
+        const hover = makeHover(1420, 270, 395);
+        const outbound = makeOutbound(1421, 430, 300);
+        s.sim.projectiles = order === 'hover_first' ? [hover, outbound] : [outbound, hover];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(hover.pierceLeft, `${order}: hover blocked`).toBe(-1);
+        expect(outbound.pierceLeft, `${order}: outbound blocked`).toBe(-1);
+        expect(clangSpy, `${order}: both blades emit shield-block clang`).toHaveBeenCalledTimes(2);
+        expect(hitSpy, `${order}: 0 generic playHit (both blades suppressed)`).not.toHaveBeenCalled();
+      }
+
+      // Sub-case C: Displaced by overheat_blast + [hover, outbound] where outbound reaches apex (zeros vx/vy -> hover) on same tick
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1322, 270, 620, 160, 200), kbResist: 0 };
+        s.sim.ashers = [aegis];
+        s.sim.cardMods.overheatBlastDamage = 15;
+        s.sim.cardMods.overheatBlastRadius = 260;
+        s.sim.cardMods.overheatBlastKnockback = 32; // pushes aegis from 620 to ~596
+        s.sim.turret.heat = 99.5;
+        s.sim.turret.fireCooldown = 0;
+        s.aimX = 110;
+        s.aimY = 300;
+        s.pointerDownLeft = true;
+
+        const hover = makeHover(1422, 270, 575);
+        // Outbound sweeps (270, 606) -> apex (270, 588) straight through displaced aegis (~596), transitioning to hover (vx=vy=0)
+        const outbound = makeOutbound(1423, 606, 588);
+        s.sim.projectiles = [hover, outbound];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const hitSpy = vi.spyOn(s.soundEngine, 'playHit');
+        s.update(100, 17);
+
+        expect(aegis.y, 'overheat_blast displaced aegis upward').toBeLessThan(610);
+        expect(hover.pierceLeft, 'displaced hover blocked').toBe(-1);
+        expect(outbound.pierceLeft, 'displaced outbound blocked').toBe(-1);
+        expect(outbound.bladePhase, 'outbound reached apex -> hover on same tick').toBe('hover');
+        expect(clangSpy, 'displaced [hover, outbound]: 2 shield-block clangs').toHaveBeenCalledTimes(2);
+        // Only overheat_blast emits generic playHit (1); both blocked blades emit 0 generic playHit
+        expect(hitSpy, 'displaced [hover, outbound]: 0 blade playHit (only 1 overheat_blast playHit)').toHaveBeenCalledTimes(1);
       }
     });
   });

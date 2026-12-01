@@ -938,7 +938,8 @@ export function computeAsherBarLayout(
     topEdge = overheadTopEdge;
     flippedBelow = false;
   } else {
-    visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
+    const visibleCullY = effectiveSafeTopY - (TOP_BAR_SAFE_Y - TOP_BAR_VISIBLE_CULL_Y);
+    visible = asherY + radius > visibleCullY;
     const belowBaseY = asherY + radius + safeBelowOffsetPx;
     flippedBelow = true;
     if (hasShield) {
@@ -1012,6 +1013,9 @@ interface PreStepProjectileSnap {
   prePiercedCount?: number;
   minNextPiercedCount?: number;
   hadWallBounce?: boolean;
+  preBladePhase?: 'outbound' | 'hover' | 'return';
+  preHoverTicksLeft?: number;
+  preStepIndex?: number;
 }
 
 interface PreStepAsherSnap {
@@ -2848,7 +2852,11 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisCount = 0;
   private prePierceBlockShieldIds = new Int32Array(64);
+  private prePierceBlockShieldXs = new Float32Array(64);
+  private prePierceBlockShieldYs = new Float32Array(64);
   private prePierceBlockShieldCount = 0;
+  private midTickDisplacedIds = new Int32Array(64);
+  private midTickDisplacedCount = 0;
   private readonly hitProjMatchScratch: {
     inRedline: boolean | null;
     canBePierceBlocked: boolean;
@@ -3778,6 +3786,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.preStepAsherCount = 0;
                 this.preShieldedAegisCount = 0;
                 this.prePierceBlockShieldCount = 0;
+                this.midTickDisplacedCount = 0;
                 this.ashlingShatterPool.reset();
                 this.ashlingDebutBanner.dismiss();
                 this.hideAshlingDebutLabels();
@@ -3862,10 +3871,18 @@ export class AshtideScene extends Phaser.Scene {
             const isMortar = p.delivery === 'delayed_mortar';
             const isBlade = p.delivery === 'returning_blade';
             const isDeployable = p.isDeployableShot === true;
+            const preBladePhase = isBlade ? (p.bladePhase ?? 'outbound') : undefined;
+            const rawHoverTicks = p.hoverTicksLeft;
+            const preHoverTicksLeft =
+              isBlade && preBladePhase === 'hover'
+                ? Number.isFinite(rawHoverTicks)
+                  ? Math.max(0, Math.trunc(rawHoverTicks!))
+                  : 1
+                : 0;
             const canBePierceBlocked =
               !isMortar &&
               !isDeployable &&
-              (!isBlade || (p.bladePhase ?? 'outbound') === 'outbound') &&
+              (!isBlade || preBladePhase === 'outbound' || preBladePhase === 'hover') &&
               p.pierceLeft > 0;
             const snapPierceLeft = canBePierceBlocked ? p.pierceLeft : 0;
             const snapPrePierced = Math.max(0, Math.trunc(p.piercedCount));
@@ -3901,6 +3918,9 @@ export class AshtideScene extends Phaser.Scene {
                 prePiercedCount: snapPrePierced,
                 minNextPiercedCount: snapPrePierced,
                 hadWallBounce: snapHadWallBounce,
+                preBladePhase,
+                preHoverTicksLeft,
+                preStepIndex: i,
               };
               this.preStepProjectiles.push(snap);
             } else {
@@ -3919,6 +3939,9 @@ export class AshtideScene extends Phaser.Scene {
               snap.prePiercedCount = snapPrePierced;
               snap.minNextPiercedCount = snapPrePierced;
               snap.hadWallBounce = snapHadWallBounce;
+              snap.preBladePhase = preBladePhase;
+              snap.preHoverTicksLeft = preHoverTicksLeft;
+              snap.preStepIndex = i;
             }
             if (!isMortar) {
               this.preStepProjById.set(p.id, snap);
@@ -4204,6 +4227,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.prePierceBlockShieldCount = 0;
+    this.midTickDisplacedCount = 0;
     if (!holdingClimaxOutro) {
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
@@ -4313,6 +4337,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.prePierceBlockShieldCount = 0;
+    this.midTickDisplacedCount = 0;
     this.syncDamageNumberTopBound(false, 0);
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
@@ -4366,6 +4391,9 @@ export class AshtideScene extends Phaser.Scene {
       const snap = this.preStepProjectiles[i];
       if (snap !== undefined) {
         snap.preHitIdsRef = null;
+        snap.preBladePhase = undefined;
+        snap.preHoverTicksLeft = 0;
+        snap.preStepIndex = -1;
       }
     }
     this.preStepProjectileCount = 0;
@@ -4380,6 +4408,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.preShieldedAegisCount = 0;
     this.prePierceBlockShieldCount = 0;
+    this.midTickDisplacedCount = 0;
     const ashers = this.sim.ashers;
     let hasClimaxBoss = false;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -4408,7 +4437,7 @@ export class AshtideScene extends Phaser.Scene {
         this.hpTrailMap.set(a.id, this.acquireHpTrailEntry(preRatio, 0));
       }
       if (a.shieldBlocksPierce === true && a.shield > 0) {
-        this.recordPrePierceBlockShieldId(a.id);
+        this.recordPrePierceBlockShieldId(a.id, a.x, a.y);
       }
       if (a.isBoss) {
         const tbKey = a.tidebringerId ?? a.kind;
@@ -4589,28 +4618,103 @@ export class AshtideScene extends Phaser.Scene {
     return false;
   }
 
-  private recordPrePierceBlockShieldId(id: number): void {
-    if (this.hasPrePierceBlockShieldId(id)) {
+  private recordPrePierceBlockShieldId(id: number, x: number, y: number): void {
+    if (this.findPrePierceBlockShieldIndex(id) >= 0) {
       return;
     }
     if (this.prePierceBlockShieldCount >= this.prePierceBlockShieldIds.length) {
-      const next = new Int32Array(this.prePierceBlockShieldIds.length * 2);
-      next.set(this.prePierceBlockShieldIds);
-      this.prePierceBlockShieldIds = next;
+      const nextCap = this.prePierceBlockShieldIds.length * 2;
+      const nextIds = new Int32Array(nextCap);
+      nextIds.set(this.prePierceBlockShieldIds);
+      this.prePierceBlockShieldIds = nextIds;
+      const nextXs = new Float32Array(nextCap);
+      nextXs.set(this.prePierceBlockShieldXs);
+      this.prePierceBlockShieldXs = nextXs;
+      const nextYs = new Float32Array(nextCap);
+      nextYs.set(this.prePierceBlockShieldYs);
+      this.prePierceBlockShieldYs = nextYs;
     }
-    this.prePierceBlockShieldIds[this.prePierceBlockShieldCount] = id;
-    this.prePierceBlockShieldCount += 1;
+    const idx = this.prePierceBlockShieldCount;
+    this.prePierceBlockShieldIds[idx] = id;
+    this.prePierceBlockShieldXs[idx] = x;
+    this.prePierceBlockShieldYs[idx] = y;
+    this.prePierceBlockShieldCount = idx + 1;
+  }
+
+  private findPrePierceBlockShieldIndex(id: number): number {
+    const ids = this.prePierceBlockShieldIds;
+    const count = this.prePierceBlockShieldCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   private hasPrePierceBlockShieldId(id: number): boolean {
-    const ids = this.prePierceBlockShieldIds;
-    const count = this.prePierceBlockShieldCount;
+    return this.findPrePierceBlockShieldIndex(id) >= 0;
+  }
+
+  private recordMidTickDisplacedId(id: number): void {
+    const ids = this.midTickDisplacedIds;
+    const count = this.midTickDisplacedCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const next = new Int32Array(ids.length * 2);
+      next.set(ids);
+      this.midTickDisplacedIds = next;
+    }
+    this.midTickDisplacedIds[count] = id;
+    this.midTickDisplacedCount = count + 1;
+  }
+
+  private isMidTickDisplacedTarget(id: number): boolean {
+    const ids = this.midTickDisplacedIds;
+    const count = this.midTickDisplacedCount;
     for (let i = 0; i < count; i += 1) {
       if (ids[i] === id) {
         return true;
       }
     }
     return false;
+  }
+
+  private recordPrePierceBlockShieldsNear(originX: number, originY: number, maxDist: number): void {
+    const count = this.prePierceBlockShieldCount;
+    if (count <= 0) {
+      return;
+    }
+    const maxDistSq = maxDist * maxDist;
+    const ids = this.prePierceBlockShieldIds;
+    const xs = this.prePierceBlockShieldXs;
+    const ys = this.prePierceBlockShieldYs;
+    for (let j = 0; j < count; j += 1) {
+      const dx = xs[j]! - originX;
+      const dy = ys[j]! - originY;
+      if (dx * dx + dy * dy <= maxDistSq) {
+        this.recordMidTickDisplacedId(ids[j]!);
+      }
+    }
+  }
+
+  private recordPrePierceBlockShieldsInBand(originY: number, maxBandDepth: number): void {
+    const count = this.prePierceBlockShieldCount;
+    if (count <= 0) {
+      return;
+    }
+    const ids = this.prePierceBlockShieldIds;
+    const ys = this.prePierceBlockShieldYs;
+    for (let j = 0; j < count; j += 1) {
+      const y = ys[j]!;
+      if (y <= originY + 30 && originY - y <= maxBandDepth) {
+        this.recordMidTickDisplacedId(ids[j]!);
+      }
+    }
   }
 
   private getLiveTickProjMinNext(projId: number): number {
@@ -6966,6 +7070,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingDebutFallbackKind = '';
       this.preShieldedAegisCount = 0;
       this.prePierceBlockShieldCount = 0;
+      this.midTickDisplacedCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
       this.damageNumberTopBound = -1;
@@ -7387,6 +7492,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.prePierceBlockShieldCount = 0;
+    this.midTickDisplacedCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
@@ -8663,6 +8769,7 @@ export class AshtideScene extends Phaser.Scene {
     let hasRunEndInBatch = false;
     this.sameTickFireRayCount = 0;
     this.liveTickProjMinNextCount = 0;
+    this.midTickDisplacedCount = 0;
     if (this.hitSecondaryFlagsScratch.length < events.length) {
       let nextCap = this.hitSecondaryFlagsScratch.length;
       while (nextCap < events.length) {
@@ -8688,10 +8795,13 @@ export class AshtideScene extends Phaser.Scene {
         overheatBlastMinIdx = lastSectionBoundaryIdx + 1;
         overheatBlastMaxIdx = i;
         for (let j = overheatBlastMinIdx; j < i; j += 1) {
-          if (events[j]?.type === 'hit') {
+          const prevEv = events[j];
+          if (prevEv?.type === 'hit') {
             hitSecondaryFlags[j] = 1;
+            this.recordMidTickDisplacedId(prevEv.targetId);
           }
         }
+        this.recordPrePierceBlockShieldsInBand(ev0.y, ev0.radius + 30);
         lastSectionBoundaryIdx = i;
       } else if (ev0?.type === 'overheat') {
         lastSectionBoundaryIdx = i;
@@ -8921,6 +9031,15 @@ export class AshtideScene extends Phaser.Scene {
           ray.minAlignCos = fireMinAlignCos;
         }
         this.sameTickFireRayCount = rayIdx + 1;
+      } else if (ev0?.type === 'bulwark_slam') {
+        this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, ev0.radiusPx + 30);
+      } else if (
+        ev0?.type === 'boss_ability' &&
+        ev0.abilityKind === 'charge_interrupt' &&
+        ev0.phase === 'trigger'
+      ) {
+        this.recordMidTickDisplacedId(ev0.targetId);
+        this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, 140);
       }
     }
     const activeAsherCount = this.sim.ashers.length + sameTickKillCount;
@@ -10088,6 +10207,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hideAshlingDebutLabels();
           this.preShieldedAegisCount = 0;
           this.prePierceBlockShieldCount = 0;
+          this.midTickDisplacedCount = 0;
           if (!holdingClimaxOutro) {
             this.hitstopController.reset();
             this.cameraShake.reset();
@@ -10372,6 +10492,7 @@ export class AshtideScene extends Phaser.Scene {
     const hasHitAngle = Number.isFinite(hitAngle);
     const hitDirX = hasHitAngle ? Math.cos(hitAngle) : 0;
     const hitDirY = hasHitAngle ? Math.sin(hitAngle) : 0;
+    const targetDisplaced = this.isMidTickDisplacedTarget(targetId);
 
     // 1. Check living projectiles (pierce / ricochet / returning_blade survivors).
     //    For returning_blade with a preStepProjectiles snapshot, check strictly the newly appended slice
@@ -10383,8 +10504,12 @@ export class AshtideScene extends Phaser.Scene {
     let bestLiveDistSq = 16 + 1e-6; // <= 4px from current-tick segment
     let bestLiveProj: (typeof liveProjs)[number] | null = null;
     let bestLivePreSnap: PreStepProjectileSnap | undefined;
+    let bestLiveIdx = -1;
     let bestBladeRedline: boolean | null = null;
     let bestBladeDistSq = Number.POSITIVE_INFINITY;
+    let bestBladeProj: (typeof liveProjs)[number] | null = null;
+    let bestBladePreSnap: PreStepProjectileSnap | undefined;
+    let bestBladeIdx = -1;
     for (let i = 0; i < liveProjs.length; i += 1) {
       const p = liveProjs[i]!;
       // Unstepped newly-spawned projectiles (e.g. ricochet childProj with lifeTicks === 0)
@@ -10395,12 +10520,14 @@ export class AshtideScene extends Phaser.Scene {
       const isBlade = p.delivery === 'returning_blade';
       const preSnap = preCount > 0 ? this.preStepProjById.get(p.id) : undefined;
       let hitThisTick = false;
+      let preHitMatchIdx = -1;
 
       if (preSnap !== undefined && preSnap.preHitIdsRef !== null) {
         const ref = preSnap.preHitIdsRef;
         for (let h = preSnap.preHitIdsLen; h < ref.length; h += 1) {
           if (ref[h] === targetId) {
             hitThisTick = true;
+            preHitMatchIdx = h;
             break;
           }
         }
@@ -10429,8 +10556,99 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      // Hover hits in engine.ts always emit (asher.x, asher.y), sliceAngle = atan2(asher - proj)
+      // (or -PI/2 when concentric), and exact sequential piercedCount = prePierced + offset.
+      // Reject mismatched hits (e.g. a same-tick #55 shoulder_autocannon perimeter shield-break)
+      // so a final-tick hover->return blade cannot hijack unrelated hits on the same slag-aegis.
+      if (isBlade && preSnap !== undefined && preSnap.preBladePhase === 'hover') {
+        if (preHitMatchIdx < 0) {
+          continue;
+        }
+        const expectedHoverPierced =
+          (preSnap.prePiercedCount ?? 0) + (preHitMatchIdx - preSnap.preHitIdsLen);
+        if (piercedCount !== expectedHoverPierced) {
+          continue;
+        }
+        if (!targetDisplaced) {
+          const preBlockIdx = this.findPrePierceBlockShieldIndex(targetId);
+          if (preBlockIdx >= 0) {
+            const ex = hitX - this.prePierceBlockShieldXs[preBlockIdx]!;
+            const ey = hitY - this.prePierceBlockShieldYs[preBlockIdx]!;
+            if (ex * ex + ey * ey > 1) {
+              continue;
+            }
+          } else {
+            const preAsher = this.preStepAsherById.get(targetId);
+            if (preAsher !== undefined) {
+              const ex = hitX - preAsher.x;
+              const ey = hitY - preAsher.y;
+              if (ex * ex + ey * ey > 1) {
+                continue;
+              }
+            }
+          }
+        }
+        if (hasHitAngle) {
+          const hx = hitX - p.x;
+          const hy = hitY - p.y;
+          const hDistSq = hx * hx + hy * hy;
+          if (hDistSq > 1e-9) {
+            const invLen = 1 / Math.sqrt(hDistSq);
+            if (hitDirX * hx * invLen + hitDirY * hy * invLen < 0.995) {
+              continue;
+            }
+          } else if (hitDirY > -0.995) {
+            continue;
+          }
+        }
+      } else if (
+        isBlade &&
+        (preSnap !== undefined ? preSnap.preBladePhase === 'return' : p.bladePhase === 'return')
+      ) {
+        if (preSnap !== undefined && preHitMatchIdx >= 0) {
+          const expectedReturnPierced =
+            (preSnap.prePiercedCount ?? 0) + (preHitMatchIdx - preSnap.preHitIdsLen);
+          if (piercedCount !== expectedReturnPierced) {
+            continue;
+          }
+        }
+        if (hasHitAngle) {
+          if (p.vx !== 0 || p.vy !== 0) {
+            const rSpeed = Math.hypot(p.vx, p.vy);
+            if ((hitDirX * p.vx + hitDirY * p.vy) / rSpeed < 0.995) {
+              continue;
+            }
+          } else if (hitDirY < 0.995) {
+            continue;
+          }
+        }
+      } else if (
+        isBlade &&
+        (preSnap !== undefined ? preSnap.preBladePhase === 'outbound' : p.bladePhase === 'outbound')
+      ) {
+        if (preSnap !== undefined && preHitMatchIdx >= 0) {
+          const expectedOutboundPierced =
+            (preSnap.prePiercedCount ?? 0) + (preHitMatchIdx - preSnap.preHitIdsLen);
+          if (piercedCount !== expectedOutboundPierced) {
+            continue;
+          }
+        }
+        if (hasHitAngle) {
+          const ovx = preSnap !== undefined ? preSnap.vx : p.vx;
+          const ovy = preSnap !== undefined ? preSnap.vy : p.vy;
+          if (ovx !== 0 || ovy !== 0) {
+            const oSpeed = Math.hypot(ovx, ovy);
+            if ((hitDirX * ovx + hitDirY * ovy) / oSpeed < 0.995) {
+              continue;
+            }
+          } else if (hitDirY > -0.995) {
+            continue;
+          }
+        }
+      }
+
       if (preSnap !== undefined) {
-        if (preSnap.canBePierceBlocked === true && piercedCount < (preSnap.minNextPiercedCount ?? 0)) {
+        if (piercedCount < (preSnap.minNextPiercedCount ?? 0)) {
           continue;
         }
       } else if (p.lifeTicks === 1 && p.isDeployableShot !== true) {
@@ -10439,12 +10657,22 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       // In sim, any piercing hit on a shielded slag-aegis (isShieldBlockTarget === true) either
-      // consumes the projectile or leaves it in blocked state (blade pierceLeft < 0, or linear
-      // in-place ricochet). Skip surviving UNBLOCKED piercing projectiles so e.g. a later surviving
-      // shot in a dual-shot shield-break never shadows the earlier consumed shield-breaking shot.
+      // consumes the projectile or leaves it in blocked state (blade pierceLeft < 0, final-tick
+      // hover->return transition after breaking out of hover loop, or linear in-place ricochet).
+      // Skip surviving UNBLOCKED piercing projectiles so e.g. a later surviving shot in a dual-shot
+      // shield-break never shadows the earlier consumed shield-breaking shot.
       if (isShieldBlockTarget) {
+        const isBladeFinalHoverBlocked =
+          isBlade &&
+          preSnap !== undefined &&
+          preSnap.preBladePhase === 'hover' &&
+          p.bladePhase === 'return' &&
+          (preSnap.preHoverTicksLeft ?? 0) <= 1 &&
+          preSnap.preHitIdsRef !== null &&
+          preSnap.preHitIdsRef.length > preSnap.preHitIdsLen &&
+          preSnap.preHitIdsRef[preSnap.preHitIdsRef.length - 1] === targetId;
         const isLiveBlocked = isBlade
-          ? p.pierceLeft < 0
+          ? p.pierceLeft < 0 || isBladeFinalHoverBlocked
           : p.pierceLeft === 0 &&
             p.bouncedCount >= 1 &&
             p.x === p.prevX &&
@@ -10481,40 +10709,160 @@ export class AshtideScene extends Phaser.Scene {
         bestLiveRedline = p.inRedline === true || this.redlineProjectileIds.has(p.id);
         bestLiveProj = p;
         bestLivePreSnap = preSnap;
-      } else if (isBlade) {
+        bestLiveIdx = i;
+      }
+      if (isBlade) {
         const bladePhase = p.bladePhase;
         const hoverReach = Math.max(p.radius, p.blastRadius ?? 26) + 48;
         const hoverReachSq = hoverReach * hoverReach;
         const isHoverGeometry =
-          bladePhase === 'hover' || (bladePhase === 'return' && abLenSq < 1e-6);
-        if (isHoverGeometry && distSq <= hoverReachSq && distSq < bestBladeDistSq) {
+          preSnap !== undefined
+            ? preSnap.preBladePhase === 'hover'
+            : bladePhase === 'hover' || (bladePhase === 'return' && abLenSq < 1e-6);
+        if (isHoverGeometry && distSq <= hoverReachSq && bestBladeProj === null) {
           bestBladeDistSq = distSq;
           bestBladeRedline = p.inRedline === true || this.redlineProjectileIds.has(p.id);
+          bestBladeProj = p;
+          bestBladePreSnap = preSnap;
+          bestBladeIdx = i;
         }
       }
     }
-    if (bestLiveRedline !== null && bestLiveProj !== null) {
-      out.inRedline = bestLiveRedline;
-      if (bestLivePreSnap !== undefined) {
+    const preferHoverBlade =
+      bestBladeProj !== null &&
+      bestBladePreSnap?.preBladePhase === 'hover' &&
+      (bestLiveProj === null || bestBladeIdx < bestLiveIdx);
+    const matchedProj = preferHoverBlade ? bestBladeProj : (bestLiveProj ?? bestBladeProj);
+    const matchedRedline = preferHoverBlade
+      ? bestBladeRedline
+      : bestLiveProj !== null
+        ? bestLiveRedline
+        : bestBladeRedline;
+    const matchedPreSnap = preferHoverBlade
+      ? bestBladePreSnap
+      : bestLiveProj !== null
+        ? bestLivePreSnap
+        : bestBladePreSnap;
+    let deferHoverToConsumed = false;
+    if (
+      matchedProj !== null &&
+      targetDisplaced &&
+      ((matchedPreSnap !== undefined && matchedPreSnap.preBladePhase === 'hover') ||
+        (matchedProj === bestBladeProj && bestBladeDistSq > 16))
+    ) {
+      const hoverPreIdx =
+        matchedPreSnap !== undefined &&
+        matchedPreSnap.preStepIndex !== undefined &&
+        matchedPreSnap.preStepIndex >= 0
+          ? matchedPreSnap.preStepIndex
+          : preCount;
+      const dtSec = 1 / TICK_RATE;
+      for (let k = 0; k < hoverPreIdx && k < preCount; k += 1) {
+        const snap = this.preStepProjectiles[k];
+        if (snap === undefined || snap.hitsRemaining <= 0 || this.aliveIdScratch.has(snap.id)) {
+          continue;
+        }
+        if (snap.canBePierceBlocked === true && piercedCount < (snap.minNextPiercedCount ?? 0)) {
+          continue;
+        }
+        if (snap.preHitIdsRef !== null && snap.preHitIdsLen > 0) {
+          let alreadyHitBeforeTick = false;
+          for (let h = 0; h < snap.preHitIdsLen; h += 1) {
+            if (snap.preHitIdsRef[h] === targetId) {
+              alreadyHitBeforeTick = true;
+              break;
+            }
+          }
+          if (alreadyHitBeforeTick) {
+            continue;
+          }
+        }
+        const sax = snap.x;
+        const say = snap.y;
+        const sabx = snap.vx * dtSec;
+        const saby = snap.vy * dtSec;
+        const sabLenSq = sabx * sabx + saby * saby;
+        if (sabLenSq <= 1e-6) {
+          continue;
+        }
+        const st = clamp(((hitX - sax) * sabx + (hitY - say) * saby) / sabLenSq, 0, 1);
+        const sdx = hitX - (sax + sabx * st);
+        const sdy = hitY - (say + saby * st);
+        if (sdx * sdx + sdy * sdy > 16) {
+          continue;
+        }
+        if (hasHitAngle) {
+          const sSpeed = Math.hypot(snap.vx, snap.vy);
+          if (sSpeed > 1e-6 && (hitDirX * snap.vx + hitDirY * snap.vy) / sSpeed <= 0.985) {
+            continue;
+          }
+        }
+        deferHoverToConsumed = true;
+        break;
+      }
+      if (
+        !deferHoverToConsumed &&
+        matchedPreSnap === undefined &&
+        piercedCount === 0 &&
+        this.sameTickFireRayCount > 0
+      ) {
+        const rc = this.sameTickFireRayCount;
+        for (let r = 0; r < rc; r += 1) {
+          const ray = this.sameTickFireRays[r];
+          if (ray === undefined || ray.hitsRemaining <= 0) {
+            continue;
+          }
+          if (!ray.isDeployable && ray.canBePierceBlocked) {
+            continue;
+          }
+          const minCos = ray.isDeployable ? 0.96 : ray.minAlignCos;
+          if (hasHitAngle && hitDirX * ray.dx + hitDirY * ray.dy < minCos) {
+            continue;
+          }
+          const rx = hitX - ray.x;
+          const ry = hitY - ray.y;
+          const fwd = rx * ray.dx + ry * ray.dy;
+          if (ray.isDeployable ? fwd < -6 || fwd > 420 : fwd < -(TURRET_MUZZLE_LENGTH + 4) || fwd > 96) {
+            continue;
+          }
+          const perp = rx * -ray.dy + ry * ray.dx;
+          if (perp * perp <= 16) {
+            deferHoverToConsumed = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!deferHoverToConsumed && matchedRedline !== null && matchedProj !== null) {
+      out.inRedline = matchedRedline;
+      if (matchedPreSnap !== undefined) {
         const wallGain =
-          bestLiveProj.hasWallBounced === true && bestLivePreSnap.hadWallBounce !== true
+          matchedProj.hasWallBounced === true && matchedPreSnap.hadWallBounce !== true
             ? Math.max(0, Math.trunc(this.sim.expansionMods?.guardrailBankedPierceBonus ?? 0))
             : 0;
         const exactPrePierceTotal =
-          (bestLivePreSnap.pierceLeft ?? 0) + (bestLivePreSnap.prePiercedCount ?? 0) + wallGain;
+          (matchedPreSnap.pierceLeft ?? 0) + (matchedPreSnap.prePiercedCount ?? 0) + wallGain;
         const eligibleLivePierceBlock =
-          bestLivePreSnap.canBePierceBlocked === true ||
+          matchedPreSnap.canBePierceBlocked === true ||
           (wallGain > 0 &&
-            bestLiveProj.delivery !== 'delayed_mortar' &&
-            bestLiveProj.delivery !== 'returning_blade' &&
-            bestLiveProj.isDeployableShot !== true);
+            matchedProj.delivery !== 'delayed_mortar' &&
+            matchedProj.delivery !== 'returning_blade' &&
+            matchedProj.isDeployableShot !== true);
+        const isMatchedFinalHoverBlocked =
+          matchedProj.delivery === 'returning_blade' &&
+          matchedPreSnap.preBladePhase === 'hover' &&
+          matchedProj.bladePhase === 'return' &&
+          (matchedPreSnap.preHoverTicksLeft ?? 0) <= 1 &&
+          matchedPreSnap.preHitIdsRef !== null &&
+          matchedPreSnap.preHitIdsRef.length > matchedPreSnap.preHitIdsLen &&
+          matchedPreSnap.preHitIdsRef[matchedPreSnap.preHitIdsRef.length - 1] === targetId;
         const liveStateBlocked =
-          bestLiveProj.delivery === 'returning_blade'
-            ? bestLiveProj.pierceLeft < 0
-            : bestLiveProj.pierceLeft === 0 &&
-              bestLiveProj.bouncedCount >= 1 &&
-              bestLiveProj.x === bestLiveProj.prevX &&
-              bestLiveProj.y === bestLiveProj.prevY;
+          matchedProj.delivery === 'returning_blade'
+            ? matchedProj.pierceLeft < 0 || isMatchedFinalHoverBlocked
+            : matchedProj.pierceLeft === 0 &&
+              matchedProj.bouncedCount >= 1 &&
+              matchedProj.x === matchedProj.prevX &&
+              matchedProj.y === matchedProj.prevY;
         if (
           eligibleLivePierceBlock &&
           liveStateBlocked &&
@@ -10522,51 +10870,51 @@ export class AshtideScene extends Phaser.Scene {
           isShieldBlockTarget
         ) {
           out.canBePierceBlocked = true;
-          bestLivePreSnap.pierceLeft = 0;
-          bestLivePreSnap.minNextPiercedCount = 1_000_000;
+          matchedPreSnap.pierceLeft = 0;
+          matchedPreSnap.minNextPiercedCount = 1_000_000;
         } else {
-          bestLivePreSnap.minNextPiercedCount = Math.max(
-            bestLivePreSnap.minNextPiercedCount ?? 0,
+          matchedPreSnap.minNextPiercedCount = Math.max(
+            matchedPreSnap.minNextPiercedCount ?? 0,
             piercedCount + 1,
           );
         }
-      } else if (bestLiveProj.lifeTicks === 1 && bestLiveProj.isDeployableShot !== true) {
+      } else if (matchedProj.lifeTicks === 1 && matchedProj.isDeployableShot !== true) {
         if (isShieldBlockTarget) {
           const extraRedlinePierce =
-            bestLiveRedline && this.sim.expansionMods?.hasRedlineGovernor === true
+            matchedRedline && this.sim.expansionMods?.hasRedlineGovernor === true
               ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
               : 0;
           if (
-            bestLiveProj.delivery === 'returning_blade' &&
-            bestLiveProj.bladePhase !== 'return' &&
-            bestLiveProj.pierceLeft < 0
+            matchedProj.delivery === 'returning_blade' &&
+            matchedProj.bladePhase !== 'return' &&
+            matchedProj.pierceLeft < 0
           ) {
             const maxBladePierce =
-              bestLiveProj.bladeMaxPierce ?? Math.max(0, Math.trunc(this.sim.turret.spec.pierce));
+              matchedProj.bladeMaxPierce ?? Math.max(0, Math.trunc(this.sim.turret.spec.pierce));
             if (maxBladePierce > piercedCount) {
               out.canBePierceBlocked = true;
             }
           } else if (
-            bestLiveProj.delivery !== 'delayed_mortar' &&
-            bestLiveProj.delivery !== 'returning_blade' &&
-            bestLiveProj.pierceLeft === 0 &&
-            bestLiveProj.bouncedCount === 1 &&
-            bestLiveProj.x === bestLiveProj.prevX &&
-            bestLiveProj.y === bestLiveProj.prevY &&
+            matchedProj.delivery !== 'delayed_mortar' &&
+            matchedProj.delivery !== 'returning_blade' &&
+            matchedProj.pierceLeft === 0 &&
+            matchedProj.bouncedCount === 1 &&
+            matchedProj.x === matchedProj.prevX &&
+            matchedProj.y === matchedProj.prevY &&
             Math.max(0, Math.trunc(this.sim.turret.spec.pierce)) + extraRedlinePierce > piercedCount
           ) {
             out.canBePierceBlocked = true;
           }
         }
         this.setLiveTickProjMinNext(
-          bestLiveProj.id,
+          matchedProj.id,
           out.canBePierceBlocked
             ? 1_000_000
-            : Math.max(this.getLiveTickProjMinNext(bestLiveProj.id), piercedCount + 1),
+            : Math.max(this.getLiveTickProjMinNext(matchedProj.id), piercedCount + 1),
         );
         // If a surviving tick-1 projectile bounced in-place, deduct its matched budget from
         // sameTickFireRays so trailing collinear Corpse Shrapnel cannot re-trigger Step 3.
-        if (bestLiveProj.bouncedCount === 1 && this.sameTickFireRayCount > 0) {
+        if (matchedProj.bouncedCount === 1 && this.sameTickFireRayCount > 0) {
           const rc = this.sameTickFireRayCount;
           let bestBounceRayIdx = -1;
           let bestBouncePerpSq = 18 * 18;
@@ -10611,10 +10959,6 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      return out.inRedline;
-    }
-    if (bestBladeRedline !== null) {
-      out.inRedline = bestBladeRedline;
       return out.inRedline;
     }
 
