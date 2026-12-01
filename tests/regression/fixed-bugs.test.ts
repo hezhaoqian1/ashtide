@@ -993,6 +993,134 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(returnSentinel.y).toBeLessThan(sentinelYBeforeReturn);
   });
 
+  it('[R28-D2.2] enforces non-vacuous shared outbound+hover pierce cap (2 outbound + 2 hover = 4, zero re-hit, return still resets)', () => {
+    const sim = createSimState(708, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    const maxHitsPerPhase = sim.turret.spec.pierce + 1;
+    expect(maxHitsPerPhase).toBe(4);
+
+    // Place 2 targets on the outbound centerline (MUST be hit during outbound -> outboundHitIds.size === 2),
+    // with the second pinned inside the hover apex radius (270, 442 -> dist ~22px <= hoverRadius 26 + r 8 = 34px)
+    // so a regression resetting proj.hitIds on hover entry immediately re-hits it and fails!
+    // Place 5 targets in the lateral hover ring around apex (270, 420) outside outbound sweep reach
+    // (|dx|=26..29 > bladeRadius 14.3 + r 8 = 22.3, inside hover reach 26 + 8 = 34.0).
+    // With shared outbound+hover pierce budget (b4f9bd0), hover MUST cap at 4 - 2 = 2 distinct targets,
+    // continue piercedCount as [2, 3], MUST NOT re-hit outbound targets, and return MUST reset piercedCount to 0.
+    const setupEvents: SimEvent[] = [];
+    const outboundPositions: ReadonlyArray<readonly [number, number, number]> = [
+      [270, 680, 0],
+      [270, 442, 1],
+    ];
+    const hoverRingPositions: ReadonlyArray<readonly [number, number]> = [
+      [244, 420],
+      [296, 420],
+      [243, 408],
+      [297, 408],
+      [243, 432],
+    ];
+    const outboundAshers: Asher[] = outboundPositions.map(([x, y, kbResist], i) =>
+      spawnAsherFromSpec(
+        sim,
+        makeTargetSpec({ id: `blade_outbound_${i}`, maxHp: 600, radius: 8, kbResist }),
+        x,
+        setupEvents,
+        y,
+      ),
+    );
+    const hoverRingAshers: Asher[] = hoverRingPositions.map(([x, y], i) =>
+      spawnAsherFromSpec(
+        sim,
+        makeTargetSpec({ id: `blade_hover_ring_${i}`, maxHp: 600, radius: 8 }),
+        x,
+        setupEvents,
+        y,
+      ),
+    );
+    const returnSentinel = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({ id: 'blade_shared_return_sentinel', maxHp: 600, radius: 12 }),
+      242,
+      setupEvents,
+      560,
+    );
+
+    stepSim(sim, { aimX: 270, aimY: 420, holdFire: true, throttleTier: 1 });
+    expect(sim.projectiles).toHaveLength(1);
+
+    const outboundHitIds = new Set<number>();
+    const hoverHitIds = new Set<number>();
+    const outboundPiercedCounts: number[] = [];
+    const hoverPiercedCounts: number[] = [];
+    const returnPiercedCounts: number[] = [];
+    let enteredHover = false;
+    let enteredReturn = false;
+    let inRangeAtHoverStart = 0;
+    let outboundInHoverRange = 0;
+    let returnHitSentinel = false;
+    let sentinelYBeforeReturn = 0;
+
+    for (let t = 0; t < 160; t += 1) {
+      const bladeBefore = sim.projectiles[0];
+      if (!bladeBefore) break;
+      const phaseBefore = bladeBefore.bladePhase;
+
+      if (phaseBefore === 'hover' && !enteredHover) {
+        enteredHover = true;
+        const hoverRadius = Math.max(bladeBefore.radius, bladeBefore.blastRadius ?? 0);
+        for (const a of hoverRingAshers) {
+          if (Math.hypot(a.x - bladeBefore.x, a.y - bladeBefore.y) <= hoverRadius + a.radius) {
+            inRangeAtHoverStart += 1;
+          }
+        }
+        for (const a of outboundAshers) {
+          if (Math.hypot(a.x - bladeBefore.x, a.y - bladeBefore.y) <= hoverRadius + a.radius) {
+            outboundInHoverRange += 1;
+          }
+        }
+      }
+      if (phaseBefore === 'return' && !enteredReturn) {
+        enteredReturn = true;
+        sentinelYBeforeReturn = returnSentinel.y;
+      }
+
+      const evs = stepSim(sim, { aimX: 270, aimY: 420, holdFire: false, throttleTier: 1 });
+      for (const ev of evs) {
+        if (ev.type !== 'hit') continue;
+        if (phaseBefore === 'outbound') {
+          outboundHitIds.add(ev.targetId);
+          outboundPiercedCounts.push(ev.piercedCount ?? -1);
+        } else if (phaseBefore === 'hover') {
+          hoverHitIds.add(ev.targetId);
+          hoverPiercedCounts.push(ev.piercedCount ?? -1);
+        } else if (phaseBefore === 'return') {
+          returnPiercedCounts.push(ev.piercedCount ?? -1);
+          if (ev.targetId === returnSentinel.id) {
+            returnHitSentinel = true;
+          }
+        }
+      }
+    }
+
+    expect(enteredHover).toBe(true);
+    expect(enteredReturn).toBe(true);
+    expect(outboundHitIds.size).toBe(outboundAshers.length);
+    expect(outboundInHoverRange).toBeGreaterThanOrEqual(1);
+    expect(inRangeAtHoverStart).toBe(hoverRingAshers.length);
+    expect(hoverHitIds.size).toBe(maxHitsPerPhase - outboundAshers.length);
+    expect(outboundHitIds.size + hoverHitIds.size).toBe(maxHitsPerPhase);
+    expect(outboundPiercedCounts).toEqual([0, 1]);
+    expect(hoverPiercedCounts).toEqual([2, 3]);
+    expect(returnPiercedCounts[0]).toBe(0);
+    for (const id of outboundHitIds) {
+      expect(hoverHitIds.has(id)).toBe(false);
+    }
+    expect(returnHitSentinel).toBe(true);
+    expect(returnSentinel.y).toBeLessThan(sentinelYBeforeReturn);
+  });
+
   it('prevents overlapping cinderlob BurnZones from stacking DPS and bounds dense-horde knockback shifts inside road', () => {
     // Part A: Overlapping BurnZones never stack DPS (only highest DPS applies).
     const burnSim = createSimState(808, {

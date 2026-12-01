@@ -1,3 +1,4 @@
+import { createBotPolicyRuntime } from './bot-policy.ts';
 import type {
   BossEncounterRecord,
   CdpHeapTimelineSample,
@@ -480,6 +481,12 @@ export function compareDeterminism(
 
   mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
   mismatches.push(
+    ...compareStringList('appliedUpgrades', g1.appliedUpgrades, g2.appliedUpgrades),
+  );
+  mismatches.push(
+    ...compareStringList('preAppliedUpgrades', g1.preAppliedUpgrades, g2.preAppliedUpgrades),
+  );
+  mismatches.push(
     ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds ?? {}, g2.seenAshlingKinds ?? {}),
   );
   mismatches.push(
@@ -722,6 +729,11 @@ export function evaluatePolicyPairGate(
       `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
     );
   }
+  if (dumbReport.ticksPerFrame !== tacticalReport.ticksPerFrame) {
+    provenanceIssues.push(
+      `ticksPerFrame=(${dumbReport.ticksPerFrame}, ${tacticalReport.ticksPerFrame})`,
+    );
+  }
   if (
     Boolean(dumbReport.environment.unlockAllCards) !==
       Boolean(tacticalReport.environment.unlockAllCards) ||
@@ -731,13 +743,68 @@ export function evaluatePolicyPairGate(
       `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
     );
   }
+  if (dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash) {
+    provenanceIssues.push(
+      `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
+    );
+  }
   if (
-    dumbReport.environment.gameTreeHash !== null &&
-    tacticalReport.environment.gameTreeHash !== null &&
-    dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
+    dumbReport.environment.gameDirty === true ||
+    tacticalReport.environment.gameDirty === true ||
+    dumbReport.environment.gameDirty !== tacticalReport.environment.gameDirty
   ) {
     provenanceIssues.push(
-      `gameTreeHash=(${dumbReport.environment.gameTreeHash}, ${tacticalReport.environment.gameTreeHash})`,
+      `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
+    );
+  }
+  if (dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash) {
+    provenanceIssues.push(
+      `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
+    );
+  }
+  if (
+    dumbReport.environment.qaHarnessDirty === true ||
+    tacticalReport.environment.qaHarnessDirty === true ||
+    dumbReport.environment.qaHarnessDirty !== tacticalReport.environment.qaHarnessDirty
+  ) {
+    provenanceIssues.push(
+      `qaHarnessDirty=(${String(dumbReport.environment.qaHarnessDirty)}, ${String(tacticalReport.environment.qaHarnessDirty)})`,
+    );
+  }
+  const botRuntime = createBotPolicyRuntime();
+  const expectedDumbVersion = botRuntime.getPolicyVersion('dumb');
+  const expectedTactVersion = botRuntime.getPolicyVersion('tactical');
+  if (
+    dumbReport.environment.policyVersion !== expectedDumbVersion ||
+    tacticalReport.environment.policyVersion !== expectedTactVersion
+  ) {
+    provenanceIssues.push(
+      `policyVersion=(${dumbReport.environment.policyVersion}, ${tacticalReport.environment.policyVersion})`,
+    );
+  }
+  if (d.warmupFrames !== t.warmupFrames) {
+    provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
+  }
+  if (
+    dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
+    dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
+    dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr
+  ) {
+    provenanceIssues.push(
+      `viewport=(${dumbReport.environment.viewport.width}x${dumbReport.environment.viewport.height}@${dumbReport.environment.viewport.dpr}x, ${tacticalReport.environment.viewport.width}x${tacticalReport.environment.viewport.height}@${tacticalReport.environment.viewport.dpr}x)`,
+    );
+  }
+  if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
+    provenanceIssues.push(`pace=(${dumbReport.environment.pace}, ${tacticalReport.environment.pace})`);
+  }
+  if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
+    provenanceIssues.push(
+      `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
+    );
+  }
+  if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {
+    provenanceIssues.push(
+      `screenshotsEnabled=(${String(dumbReport.environment.screenshotsEnabled)}, ${String(tacticalReport.environment.screenshotsEnabled)})`,
     );
   }
   if (provenanceIssues.length > 0) {
@@ -760,11 +827,22 @@ export function evaluatePolicyPairGate(
 
   const dumbWon = d.outcome === 'victory';
   const tacticalWon = t.outcome === 'victory';
-  if ((dumbWon && !tacticalWon) || (!dumbWon && !tacticalWon && t.finalTide <= d.finalTide)) {
+  const tiedJumpStartTide =
+    dumbReportedStart !== null &&
+    dumbReportedStart === tactReportedStart &&
+    d.finalTide === dumbReportedStart &&
+    t.finalTide === tactReportedStart;
+  const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
+  if (
+    (dumbWon && !tacticalWon) ||
+    (!dumbWon &&
+      !tacticalWon &&
+      (t.finalTide < d.finalTide || (t.finalTide === d.finalTide && !tacticalBeatDumbOnTiedLoss)))
+  ) {
     alarms.push({
       code: 'tactical_underperformed_dumb',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide}) did not outperform dumb (${d.outcome} T${d.finalTide}) — check bot policy / drafting regressions!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} kills=${d.kills}) — check bot policy / drafting regressions!`,
     });
   }
 
