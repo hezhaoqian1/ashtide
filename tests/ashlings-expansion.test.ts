@@ -15235,6 +15235,277 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         'P0-2 T8 seed=777 must have ZERO stalls>=300, backward Y, OOB, or <0.65 spitter penetration',
       ).toEqual([]);
     });
+
+    it('21.5b [Part-B R2 Pocket Parting, Monotone Rollback & Shoulder Cascade Guard] ZERO deadlocks, backward Y, OOB, or <0.65 spitter pen on T8/T20 seeds and all equator & shoulder-cascade counterexamples', () => {
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly tide: number;
+        readonly seed: number;
+      }> = [
+        { label: 'P0-1A wall-pocket T8 seed=565', tide: 8, seed: 565 },
+        { label: 'P0-1B sub-0.70-pocket T20 seed=195', tide: 20, seed: 195 },
+        { label: '2ae5e76b pocket-dy T8 seed=42', tide: 8, seed: 42 },
+        { label: '2ae5e76b pocket-dy T8 seed=37', tide: 8, seed: 37 },
+      ];
+
+      const failures: string[] = [];
+
+      for (const tc of cases) {
+        const st = createSimState(tc.seed, {
+          startTide: tc.tide,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+        });
+        const lastProgress = new Map<number, { y: number; tick: number }>();
+        const stalled300 = new Map<number, { kind: string; y: number; stalledTicks: number }>();
+        const prevY = new Map<number, number>();
+        let worstSpitterPen: {
+          tick: number;
+          mover: string;
+          spitter: string;
+          ratio: number;
+        } | null = null;
+        let ticksRun = 0;
+
+        for (let tick = 1; tick <= 1800 && st.phase === 'combat' && st.tide === tc.tide; tick += 1) {
+          prevY.clear();
+          for (const a of st.ashers) {
+            if (a.hp > 0) prevY.set(a.id, a.y);
+          }
+          stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
+          ticksRun = tick;
+
+          const haltedRanged = st.ashers.filter(
+            (s) => s.hp > 0 && s.vy === 0 && (s.stopRange ?? 0) > 0 && s.y + s.radius > TOP_ENGAGE_Y,
+          );
+
+          for (const a of st.ashers) {
+            if (a.hp <= 0) continue;
+            const py = prevY.get(a.id);
+            if (py !== undefined && a.y < py - 1e-9) {
+              failures.push(
+                `${tc.label} t=${tick}: ${a.kind}#${a.id} moved backward (${py.toFixed(2)}->${a.y.toFixed(2)})`,
+              );
+            }
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              if (a.x < ROAD_LEFT + a.radius - 1e-6 || a.x > ROAD_RIGHT - a.radius + 1e-6) {
+                failures.push(
+                  `${tc.label} t=${tick}: ${a.kind}#${a.id} OOB x=${a.x.toFixed(2)} r=${a.radius}`,
+                );
+              }
+            }
+            if (a.vy <= 0 || a.isBoss) continue;
+
+            const highwayCeil = DEFENSE_LINE_Y - a.radius - 6;
+            if (a.y > 0 && a.y < highwayCeil) {
+              const prev = lastProgress.get(a.id);
+              if (prev === undefined || a.y - prev.y >= 1.0) {
+                lastProgress.set(a.id, { y: a.y, tick });
+              } else {
+                const stalledTicks = tick - prev.tick;
+                if (stalledTicks >= 300) {
+                  const existing = stalled300.get(a.id);
+                  if (existing === undefined || stalledTicks > existing.stalledTicks) {
+                    stalled300.set(a.id, { kind: a.kind, y: a.y, stalledTicks });
+                  }
+                }
+              }
+            }
+
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              for (const s of haltedRanged) {
+                const ratio = Math.hypot(a.x - s.x, a.y - s.y) / (a.radius + s.radius);
+                if (ratio < 0.65 && (worstSpitterPen === null || ratio < worstSpitterPen.ratio)) {
+                  worstSpitterPen = {
+                    tick,
+                    mover: `${a.kind}#${a.id}`,
+                    spitter: `${s.kind}#${s.id}`,
+                    ratio,
+                  };
+                }
+              }
+            }
+          }
+        }
+
+        expect(ticksRun, `${tc.label} must run 1800 ticks`).toBe(1800);
+        expect(lastProgress.size, `${tc.label} must track moving ashers`).toBeGreaterThan(0);
+
+        if (worstSpitterPen !== null) {
+          failures.push(
+            `${tc.label} t=${worstSpitterPen.tick} spitter-pen: ${worstSpitterPen.mover} vs ${worstSpitterPen.spitter} ratio=${worstSpitterPen.ratio.toFixed(4)}`,
+          );
+        }
+        for (const [id, info] of stalled300.entries()) {
+          failures.push(
+            `${tc.label} stall>=300: ${info.kind}#${id} at y=${info.y.toFixed(1)} (${info.stalledTicks} ticks)`,
+          );
+        }
+      }
+
+      expect(
+        failures,
+        'T8 s=565, T20 s=195, T8 s=42, and T8 s=37 must have ZERO stalls>=300, backward Y, OOB, or <0.65 spitter penetration',
+      ).toEqual([]);
+
+      // Part 2 [R1 + R2 Option-A + 74d5a6d4 Shoulder-Cascade Counterexamples]
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const warderSpec = makeDataAsherSpec('ash-warder', 1);
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+      const eqCases: ReadonlyArray<{
+        readonly label: string;
+        readonly spitters: ReadonlyArray<{ readonly x: number; readonly immovable?: boolean }>;
+        readonly movers: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+        readonly expectTick1S0X?: number;
+      }> = [
+        // 4 R1 cases
+        { label: 'left-wall-82-130', spitters: [{ x: 82 }, { x: 130 }], movers: [{ x: 106, y: stopY }, { x: 70, y: stopY - 21 }] },
+        { label: 'right-wall-458-410', spitters: [{ x: 458 }, { x: 410 }], movers: [{ x: 434, y: stopY }, { x: 470, y: stopY - 21 }] },
+        { label: 'tight-left-74-122', spitters: [{ x: 74 }, { x: 122 }], movers: [{ x: 98, y: stopY }, { x: 70, y: stopY - 22 }] },
+        { label: 'immovable-s2-82-130', spitters: [{ x: 82 }, { x: 130, immovable: true }], movers: [{ x: 106, y: stopY }, { x: 70, y: stopY - 21 }] },
+        // 6 R2 cases (chain m3.id < m2.id, rail rebound + 2-spitter rail-pinned, Y-band |dy|=21.70)
+        { label: 'chain-m3-before-m2', spitters: [{ x: 82 }, { x: 130 }, { x: 175.5 }], movers: [{ x: 152.75, y: stopY - 0.5 }, { x: 106, y: stopY + 10 }, { x: 70, y: stopY - 21 }] },
+        { label: 'rail-rebound-3spitter', spitters: [{ x: 356 }, { x: 400 }, { x: 446 }], movers: [{ x: 470, y: stopY }, { x: 423, y: stopY + 10 }, { x: 378, y: stopY - 21 }] },
+        { label: 'rail-rebound-402-448-476', spitters: [{ x: 356 }, { x: 402 }, { x: 448 }, { x: 476 }], movers: [{ x: 425, y: stopY }, { x: 379, y: stopY - 21 }] },
+        { label: 'two-spitter-rail-pinned-m3', spitters: [{ x: 400 }, { x: 446 }], movers: [{ x: 470, y: stopY }, { x: 423, y: stopY - 21 }] },
+        { label: 'yband-boundary-21-70-below', spitters: [{ x: 420 }, { x: 465.5 }], movers: [{ x: 470, y: stopY + 21.07 }, { x: 442, y: stopY - 18 }] },
+        { label: 'yband-boundary-21-70-above', spitters: [{ x: 420 }, { x: 465.5 }], movers: [{ x: 470, y: stopY - 22.15 }, { x: 442, y: stopY - 18 }] },
+        // 4 74d5a6d4 P0 shoulder-to-shoulder separateStationaryRangedAshers cascade cases
+        { label: 'shoulder-wall-pocket-46px', spitters: [{ x: 82 }, { x: 110 }, { x: 156 }], movers: [{ x: 70, y: stopY - 21 }, { x: 133, y: stopY }] },
+        { label: 'shoulder-wall-pocket-48px-open', spitters: [{ x: 82 }, { x: 110 }, { x: 158 }], movers: [{ x: 70, y: stopY - 21 }, { x: 134, y: stopY }] },
+        { label: 'shoulder-two-spitter-left-wall-eq', spitters: [{ x: 93 }, { x: 121 }, { x: 164 }], movers: [{ x: 70, y: stopY }, { x: 142.5, y: stopY - 18 }] },
+        { label: 'shoulder-multi-spitter-chain', spitters: [{ x: 82 }, { x: 110 }, { x: 138 }, { x: 184 }], movers: [{ x: 70, y: stopY - 21 }, { x: 161, y: stopY }] },
+        // P2-1 genuine multi-pass same-direction cascade (s0 & s1 both shift +X; upstream m_up.id < downstream m_down.id, forcing pass >= 1)
+        {
+          label: 'multipass-same-dir-cascade',
+          spitters: [{ x: 82 }, { x: 128 }, { x: 174 }],
+          movers: [
+            { x: 105, y: stopY - 12 },
+            { x: 70, y: stopY - 21 },
+            { x: 151, y: stopY },
+          ],
+          expectTick1S0X: 82,
+        },
+      ];
+      const eqFailures: string[] = [];
+      for (const ec of eqCases) {
+        const tideProvider = (tide: number): TideConfig => ({
+          tide,
+          name: `d23-eq-${ec.label}`,
+          isBossTide: false,
+          intermissionTicks: 60,
+          groups: [
+            ...ec.spitters.map((sp) => ({
+              spec: { ...spitterSpec, maxHp: 5000, speed: sp.immovable ? 0 : spitterSpec.speed },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [sp.x],
+            })),
+            {
+              spec: { ...warderSpec, maxHp: 5000 },
+              count: ec.movers.length,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: ec.movers.map((mv) => mv.x),
+            },
+          ],
+        });
+        const st = createSimState(21501, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider });
+        for (let w = 0; w < ec.movers.length + 1; w += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const spitters = st.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+        const movers = st.ashers.filter((a) => a.archetype !== 'spitter').sort((a, b) => a.id - b.id);
+        expect(spitters).toHaveLength(ec.spitters.length);
+        expect(movers).toHaveLength(ec.movers.length);
+        for (let si = 0; si < ec.spitters.length; si += 1) {
+          spitters[si]!.x = ec.spitters[si]!.x;
+          spitters[si]!.y = stopY;
+          spitters[si]!.vy = 0;
+        }
+        for (let mi = 0; mi < ec.movers.length; mi += 1) {
+          movers[mi]!.x = ec.movers[mi]!.x;
+          movers[mi]!.y = ec.movers[mi]!.y;
+        }
+        let minRatio = 1, worstTick = 0, worstPair = '';
+        for (let t = 1; t <= 420 && movers.some((m) => st.ashers.includes(m)); t += 1) {
+          const prevYs = movers.map((m) => m.y);
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          if (t === 1 && ec.expectTick1S0X !== undefined && Math.abs(spitters[0]!.x - ec.expectTick1S0X) > 1e-6) {
+            eqFailures.push(
+              `${ec.label} t=1: spitter[0]#${spitters[0]!.id} leaked to x=${spitters[0]!.x.toFixed(2)} (expected ${ec.expectTick1S0X.toFixed(2)} via multi-pass rollback)`,
+            );
+          }
+          for (let si = 0; si < spitters.length; si += 1) {
+            const s = spitters[si]!;
+            if (s.x < ROAD_LEFT + s.radius - 1e-6 || s.x > ROAD_RIGHT - s.radius + 1e-6) {
+              eqFailures.push(`${ec.label} t=${t}: spitter#${s.id} OOB x=${s.x.toFixed(2)}`);
+            }
+            if (Math.abs(s.y - stopY) > 1e-9) {
+              eqFailures.push(`${ec.label} t=${t}: spitter#${s.id} moved Y (${stopY.toFixed(2)}->${s.y.toFixed(2)})`);
+            }
+            if (ec.spitters[si]!.immovable === true && Math.abs(s.x - ec.spitters[si]!.x) > 1e-9) {
+              eqFailures.push(`${ec.label} t=${t}: immovable spitter#${s.id} shifted X (${ec.spitters[si]!.x.toFixed(2)}->${s.x.toFixed(2)})`);
+            }
+          }
+          for (let mi = 0; mi < movers.length; mi += 1) {
+            const m = movers[mi]!;
+            const py = prevYs[mi]!;
+            if (!st.ashers.includes(m)) continue;
+            if (m.y < py - 1e-9) eqFailures.push(`${ec.label} t=${t}: mover#${m.id} backward Y (${py.toFixed(2)}->${m.y.toFixed(2)})`);
+            if (m.x < ROAD_LEFT + m.radius - 1e-6 || m.x > ROAD_RIGHT - m.radius + 1e-6) eqFailures.push(`${ec.label} t=${t}: mover#${m.id} OOB x=${m.x.toFixed(2)}`);
+            for (const s of spitters) {
+              const ratio = Math.hypot(m.x - s.x, m.y - s.y) / (m.radius + s.radius);
+              if (ratio < minRatio) { minRatio = ratio; worstTick = t; worstPair = `m#${m.id}-s#${s.id}`; }
+            }
+          }
+        }
+        if (minRatio < 0.65) eqFailures.push(`${ec.label} t=${worstTick}: spitter-pen ${worstPair} minRatio=${minRatio.toFixed(4)} < 0.65`);
+        for (let mi = 0; mi < movers.length; mi += 1) {
+          const m = movers[mi]!;
+          if (st.ashers.includes(m) && m.y <= stopY + 60) eqFailures.push(`${ec.label}: mover[${mi}]#${m.id} stalled y=${m.y.toFixed(1)}`);
+        }
+      }
+      expect(eqFailures, 'Equator-transiting movers and shoulder-cascade chains must never be crushed <0.65 sumR, stall, move backward, or push spitters OOB/off-row').toEqual([]);
+
+      // Part 3 [P2-2]: Phase 2 direct safeR rollback also protects moving Bosses so Phase 1 never fights partStationarySpittersForMovingBosses
+      const bossSpec = makeWardenSpec(1);
+      const bossTideProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'd25-boss-p22',
+        isBossTide: true,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...spitterSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [92] },
+          { spec: { ...warderSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [70] },
+          { spec: { ...bossSpec, maxHp: 50_000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [122] },
+        ],
+      });
+      const bossSt = createSimState(21502, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: bossTideProvider });
+      for (let w = 0; w < 5; w += 1) {
+        stepSim(bossSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const bSpitter = bossSt.ashers.find((a) => a.archetype === 'spitter');
+      const bMover = bossSt.ashers.find((a) => a.kind === 'ash-warder');
+      const bBoss = bossSt.ashers.find((a) => a.isBoss);
+      expect(bSpitter).toBeDefined();
+      expect(bMover).toBeDefined();
+      expect(bBoss).toBeDefined();
+      bSpitter!.x = 88;
+      bSpitter!.y = stopY;
+      bSpitter!.vy = 0;
+      bMover!.x = 70;
+      bMover!.y = stopY - 21;
+      bBoss!.x = 122;
+      bBoss!.y = stopY;
+      bBoss!.entranceComplete = true;
+      stepSim(bossSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      // partStationarySpittersForMovingBosses shifts spitter left by full 4px (88 -> 84);
+      // Phase 2 direct safeR check on moving Boss rolls back Phase 1's +1.95 right push so it never fights Boss parting.
+      expect(bSpitter!.x).toBeLessThanOrEqual(84.0 + 1e-6);
+      expect(Math.abs(bSpitter!.y - stopY)).toBeLessThanOrEqual(1e-9);
+    });
   });
 
   describe('25. Slice 5: #11 cinder-brood (T12)', () => {

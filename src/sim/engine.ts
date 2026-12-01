@@ -6727,29 +6727,339 @@ function resolveBypassDirX(aId: number, offset: number, midRef: number, minId: n
   return offset > eps ? 1 : offset < -eps ? -1 : midRef < midX - 1e-3 ? 1 : midRef > midX + 1e-3 ? -1 : (aId + minId) % 2 === 0 ? 1 : -1;
 }
 
-function partPocketPinchedSpitters(moving: readonly Asher[], stationary: readonly Asher[], preXs: Float64Array, roadLeft: number, roadRight: number, statMinY: number, statMaxY: number, statMaxR: number): void {
-  if (moving.length === 0 || stationary.length < 2) return;
+function partPocketPinchedSpitters(
+  moving: readonly Asher[],
+  stationary: readonly Asher[],
+  preXs: Float64Array,
+  roadLeft: number,
+  roadRight: number,
+  statMinY: number,
+  statMaxY: number,
+  statMaxR: number,
+): void {
+  const sLen = stationary.length;
+  if (moving.length === 0 || sLen === 0) return;
   const maxStep = MAX_SEPARATION_X_STEP * 0.75;
+  for (let sIdx = 0; sIdx < sLen; sIdx += 1) {
+    kbRowXScratch[sIdx] = stationary[sIdx]!.x;
+  }
+
+  // Phase 1: Upper-pocket parting (two-spitter sub-0.705 & wall-vs-spitter), capped per-tick before clampMoverX.
+  let shiftedAny = false;
   for (let mIdx = 0; mIdx < moving.length; mIdx += 1) {
     const a = moving[mIdx]!;
-    if (a.isBoss || a.y + (a.radius + statMaxR) * ASHER_SEPARATION_RATIO < statMinY || a.y >= statMaxY) continue;
-    let leftIdx = -1, rightIdx = -1, leftX = -Infinity, rightX = Infinity;
-    for (let sIdx = 0; sIdx < stationary.length; sIdx += 1) {
-      const u = stationary[sIdx]!;
-      const dy = a.y - u.y, uMin = (a.radius + u.radius) * ASHER_SEPARATION_RATIO, dx = a.x - u.x;
-      if (dy >= 0 || -dy >= uMin * 0.665 || dx * dx + dy * dy >= uMin * uMin) continue;
-      if (u.x <= a.x && u.x > leftX) { leftX = u.x; leftIdx = sIdx; }
-      else if (u.x > a.x && u.x < rightX) { rightX = u.x; rightIdx = sIdx; }
+    if (
+      a.isBoss ||
+      a.y + (a.radius + statMaxR) * ASHER_SEPARATION_RATIO * 0.72 <= statMinY ||
+      a.y >= statMaxY
+    ) {
+      continue;
     }
-    if (leftIdx < 0 || rightIdx < 0) continue;
-    const leftU = stationary[leftIdx]!, rightU = stationary[rightIdx]!;
+    let hitL = -1;
+    let hitR = -1;
+    let hitLX = -Infinity;
+    let hitRX = Infinity;
+    let nearL = -1;
+    let nearR = -1;
+    let nearLX = -Infinity;
+    let nearRX = Infinity;
+    for (let sIdx = 0; sIdx < sLen; sIdx += 1) {
+      const u = stationary[sIdx]!;
+      const dy = a.y - u.y;
+      const uMin = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+      if (dy >= 0 || -dy >= uMin * 0.72) continue;
+      const dx = a.x - u.x;
+      const hit = -dy < uMin * 0.665 && dx * dx + dy * dy < uMin * uMin;
+      if (u.x <= a.x) {
+        if (u.x > nearLX) {
+          nearLX = u.x;
+          nearL = sIdx;
+        }
+        if (hit && u.x > hitLX) {
+          hitLX = u.x;
+          hitL = sIdx;
+        }
+      } else {
+        if (u.x < nearRX) {
+          nearRX = u.x;
+          nearR = sIdx;
+        }
+        if (hit && u.x < hitRX) {
+          hitRX = u.x;
+          hitR = sIdx;
+        }
+      }
+    }
+    if (hitL < 0 && hitR < 0) continue;
+    const leftIdx = hitL >= 0 ? hitL : nearL;
+    const rightIdx = hitR >= 0 ? hitR : nearR;
+    if (leftIdx < 0 || rightIdx < 0) {
+      const wIdx = leftIdx < 0 ? hitR : hitL;
+      const wU = wIdx >= 0 ? stationary[wIdx]! : null;
+      if (wU === null || !canStationaryLateralSeparate(wU)) continue;
+      const gap = leftIdx < 0 ? wU.x - (roadLeft + a.radius) : roadRight - a.radius - wU.x;
+      const deficit = 0.725 * (a.radius + wU.radius) - gap;
+      if (deficit > 1e-3) {
+        const prevWX = wU.x;
+        const baseWX = kbRowXScratch[wIdx]!;
+        wU.x = clampMoverX(
+          clamp(
+            wU.x + (leftIdx < 0 ? 1 : -1) * Math.min(maxStep, deficit),
+            baseWX - maxStep,
+            baseWX + maxStep,
+          ),
+          wU.radius,
+          preXs[wIdx]!,
+          roadLeft,
+          roadRight,
+        );
+        if (Math.abs(wU.x - prevWX) > 1e-6) shiftedAny = true;
+      }
+      continue;
+    }
+    const leftU = stationary[leftIdx]!;
+    const rightU = stationary[rightIdx]!;
     const deficit = 0.705 * (a.radius * 2 + leftU.radius + rightU.radius) - (rightU.x - leftU.x);
-    const canL = canStationaryLateralSeparate(leftU), canR = canStationaryLateralSeparate(rightU);
+    const canL = canStationaryLateralSeparate(leftU);
+    const canR = canStationaryLateralSeparate(rightU);
     if (deficit <= 1e-3 || (!canL && !canR)) continue;
     const prevLX = leftU.x;
-    if (canL) leftU.x = clampMoverX(leftU.x - Math.min(maxStep, canR && roadRight - rightU.radius - rightU.x > 0.5 ? deficit * 0.5 : deficit), leftU.radius, preXs[leftIdx]!, roadLeft, roadRight);
+    const prevRX = rightU.x;
+    const baseLX = kbRowXScratch[leftIdx]!;
+    const baseRX = kbRowXScratch[rightIdx]!;
+    if (canL) {
+      leftU.x = clampMoverX(
+        clamp(
+          leftU.x -
+            Math.min(
+              maxStep,
+              canR && roadRight - rightU.radius - rightU.x > 0.5 ? deficit * 0.5 : deficit,
+            ),
+          baseLX - maxStep,
+          baseLX + maxStep,
+        ),
+        leftU.radius,
+        preXs[leftIdx]!,
+        roadLeft,
+        roadRight,
+      );
+    }
     const remR = deficit - (prevLX - leftU.x);
-    if (canR && remR > 1e-3) rightU.x = clampMoverX(rightU.x + Math.min(maxStep, remR), rightU.radius, preXs[rightIdx]!, roadLeft, roadRight);
+    if (canR && remR > 1e-3) {
+      rightU.x = clampMoverX(
+        clamp(rightU.x + Math.min(maxStep, remR), baseRX - maxStep, baseRX + maxStep),
+        rightU.radius,
+        preXs[rightIdx]!,
+        roadLeft,
+        roadRight,
+      );
+    }
+    if (Math.abs(leftU.x - prevLX) > 1e-6 || Math.abs(rightU.x - prevRX) > 1e-6) {
+      shiftedAny = true;
+    }
+  }
+  if (!shiftedAny) return;
+
+  // Phase 2: Strictly monotone rollback-only equator & shoulder-cascade guard
+  // (never pushes any spitter outside [min(preX, postP1), max(preX, postP1)]).
+  const maxPasses = Math.min(sLen + 1, 16);
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    let rolledAny = false;
+    statVisitedScratch.fill(0, 0, sLen);
+    for (let mIdx = 0; mIdx < moving.length; mIdx += 1) {
+      const a = moving[mIdx]!;
+      const bandY = 0.705 * (a.radius + statMaxR);
+      if (a.y + bandY < statMinY || a.y - bandY > statMaxY) continue;
+      let eqL = -1;
+      let eqR = -1;
+      let eqLX = -Infinity;
+      let eqRX = Infinity;
+      for (let sIdx = 0; sIdx < sLen; sIdx += 1) {
+        const u = stationary[sIdx]!;
+        const dy = a.y - u.y;
+        const absDy = Math.abs(dy);
+        const sumR = a.radius + u.radius;
+        const safeR = 0.705 * sumR;
+        if (absDy >= safeR) continue;
+        const preX = kbRowXScratch[sIdx]!;
+        const shift = u.x - preX;
+        let needDx = -1;
+        if (Math.abs(shift) > 1e-6 && (a.x - preX) * shift > 0) {
+          const dx = a.x - u.x;
+          const preDx = a.x - preX;
+          const curDistSq = dx * dx + dy * dy;
+          const preDistSq = preDx * preDx + dy * dy;
+          if (curDistSq < safeR * safeR && (curDistSq < preDistSq || preDx * dx <= 0)) {
+            needDx = Math.sqrt(Math.max(0, safeR * safeR - dy * dy));
+            const nextX =
+              shift > 0
+                ? Math.min(u.x, Math.max(preX, a.x - needDx))
+                : Math.max(u.x, Math.min(preX, a.x + needDx));
+            if (Math.abs(nextX - u.x) > 1e-6) {
+              u.x = nextX;
+              rolledAny = true;
+            }
+          }
+        }
+        const postDx = a.x - u.x;
+        const absPostDx = Math.abs(postDx);
+        if (absPostDx < safeR + maxStep) {
+          if (needDx < 0) {
+            needDx = Math.sqrt(Math.max(0, safeR * safeR - dy * dy));
+          }
+          if (absPostDx < needDx + maxStep) {
+            if (postDx > 0) {
+              statVisitedScratch[sIdx] = statVisitedScratch[sIdx]! | 1;
+            } else if (postDx < 0) {
+              statVisitedScratch[sIdx] = statVisitedScratch[sIdx]! | 2;
+            }
+          }
+        }
+        if (!a.isBoss && absDy < 0.65 * sumR) {
+          if (u.x <= a.x && u.x > eqLX) {
+            eqLX = u.x;
+            eqL = sIdx;
+          } else if (u.x > a.x && u.x < eqRX) {
+            eqRX = u.x;
+            eqR = sIdx;
+          }
+        }
+      }
+      if (a.isBoss) continue;
+      if (eqL >= 0 && eqR >= 0) {
+        const uL = stationary[eqL]!;
+        const uR = stationary[eqR]!;
+        const preL = kbRowXScratch[eqL]!;
+        const preR = kbRowXScratch[eqR]!;
+        const safeGap = 0.705 * (a.radius * 2 + uL.radius + uR.radius);
+        const targetGap = Math.min(preR - preL, safeGap);
+        const comp = targetGap - (uR.x - uL.x);
+        if (comp > 1e-3) {
+          const inL = Math.max(0, uL.x - preL);
+          const inR = Math.max(0, preR - uR.x);
+          const half = comp * 0.5;
+          let rollL = Math.min(inL, half);
+          const rollR = Math.min(inR, comp - rollL);
+          if (rollL + rollR < comp) {
+            rollL = Math.min(inL, comp - rollR);
+          }
+          if (rollL > 1e-6) {
+            uL.x = Math.max(preL, uL.x - rollL);
+            rolledAny = true;
+          }
+          if (rollR > 1e-6) {
+            uR.x = Math.min(preR, uR.x + rollR);
+            rolledAny = true;
+          }
+        }
+        if (uR.x - uL.x < safeGap + maxStep) {
+          statVisitedScratch[eqL] = statVisitedScratch[eqL]! | 1;
+          statVisitedScratch[eqR] = statVisitedScratch[eqR]! | 2;
+        }
+      } else if (eqL < 0 && eqR >= 0) {
+        const uR = stationary[eqR]!;
+        const preR = kbRowXScratch[eqR]!;
+        const minX = roadLeft + a.radius;
+        const safeGap = 0.725 * (a.radius + uR.radius);
+        const targetGap = Math.min(preR - minX, safeGap);
+        const comp = targetGap - (uR.x - minX);
+        if (comp > 1e-3) {
+          const inR = Math.max(0, preR - uR.x);
+          const rollR = Math.min(inR, comp);
+          if (rollR > 1e-6) {
+            uR.x = Math.min(preR, uR.x + rollR);
+            rolledAny = true;
+          }
+        }
+        if (uR.x - minX < safeGap + maxStep) {
+          statVisitedScratch[eqR] = statVisitedScratch[eqR]! | 2;
+        }
+      } else if (eqR < 0 && eqL >= 0) {
+        const uL = stationary[eqL]!;
+        const preL = kbRowXScratch[eqL]!;
+        const maxX = roadRight - a.radius;
+        const safeGap = 0.725 * (a.radius + uL.radius);
+        const targetGap = Math.min(maxX - preL, safeGap);
+        const comp = targetGap - (maxX - uL.x);
+        if (comp > 1e-3) {
+          const inL = Math.max(0, uL.x - preL);
+          const rollL = Math.min(inL, comp);
+          if (rollL > 1e-6) {
+            uL.x = Math.max(preL, uL.x - rollL);
+            rolledAny = true;
+          }
+        }
+        if (maxX - uL.x < safeGap + maxStep) {
+          statVisitedScratch[eqL] = statVisitedScratch[eqL]! | 1;
+        }
+      }
+    }
+
+    // Propagate directional equator-block bits across touching/near-touching stationary chains.
+    for (let propPass = 0; propPass < sLen; propPass += 1) {
+      let propChanged = false;
+      for (let vIdx = 0; vIdx < sLen; vIdx += 1) {
+        const vMask = statVisitedScratch[vIdx]!;
+        if (vMask === 0) continue;
+        const v = stationary[vIdx]!;
+        for (let wIdx = 0; wIdx < sLen; wIdx += 1) {
+          if (wIdx === vIdx) continue;
+          const w = stationary[wIdx]!;
+          const sumR = v.radius + w.radius;
+          if (sumR <= 0) continue;
+          const dy = v.y - w.y;
+          if (Math.abs(dy) >= sumR) continue;
+          const wMask = statVisitedScratch[wIdx]!;
+          const blockPlus = (vMask & 1) !== 0 && (wMask & 1) === 0 && w.x < v.x;
+          const blockMinus = (vMask & 2) !== 0 && (wMask & 2) === 0 && w.x > v.x;
+          if (!blockPlus && !blockMinus) continue;
+          const absDx = Math.abs(v.x - w.x);
+          if (absDx >= sumR + maxStep) continue;
+          const needDx = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
+          if (absDx < needDx + maxStep) {
+            statVisitedScratch[wIdx] = wMask | (blockPlus ? 1 : 0) | (blockMinus ? 2 : 0);
+            propChanged = true;
+          }
+        }
+      }
+      if (!propChanged) break;
+    }
+
+    // Monotonically roll back any shifted spitter encroaching on a neighbor blocked in shift's direction
+    // so separateStationaryRangedAshers cannot shove the blocked chain into an equator mover.
+    for (let uIdx = 0; uIdx < sLen; uIdx += 1) {
+      const u = stationary[uIdx]!;
+      const preX = kbRowXScratch[uIdx]!;
+      const shift = u.x - preX;
+      if (Math.abs(shift) <= 1e-6) continue;
+      const reqBit = shift > 0 ? 1 : 2;
+      for (let vIdx = 0; vIdx < sLen; vIdx += 1) {
+        if (vIdx === uIdx || (statVisitedScratch[vIdx]! & reqBit) === 0) continue;
+        const v = stationary[vIdx]!;
+        if ((v.x - preX) * shift <= 0) continue;
+        const sumR = u.radius + v.radius;
+        if (sumR <= 0) continue;
+        const dy = u.y - v.y;
+        if (Math.abs(dy) >= sumR) continue;
+        const dx = v.x - u.x;
+        const preDx = v.x - preX;
+        const curDistSq = dx * dx + dy * dy;
+        const preDistSq = preDx * preDx + dy * dy;
+        if (curDistSq < sumR * sumR - 1e-6 && (curDistSq < preDistSq || preDx * dx <= 0)) {
+          const needDx = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
+          const nextX =
+            shift > 0
+              ? Math.min(u.x, Math.max(preX, v.x - needDx))
+              : Math.max(u.x, Math.min(preX, v.x + needDx));
+          if (Math.abs(nextX - u.x) > 1e-6) {
+            u.x = nextX;
+            rolledAny = true;
+            if (Math.abs(u.x - preX) <= 1e-6) break;
+          }
+        }
+      }
+    }
+    if (!rolledAny) break;
   }
 }
 
