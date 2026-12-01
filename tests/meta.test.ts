@@ -9,6 +9,7 @@ import {
   META_BONUSES,
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
+  META_CARD_UNLOCK_BY_ID,
   META_GATED_CARD_IDS,
   META_SAVE_BACKUP_KEY,
   META_SAVE_FUTURE_BACKUP_KEY,
@@ -24,6 +25,7 @@ import {
   computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
+  isValidMetaCardId,
   loadMetaSave,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
@@ -7356,6 +7358,47 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     assertEarlyReturnSync(() => {
       tabA.markOnboardingProgress({ aimed: true });
     }, true);
+  });
+
+  it('12. [Wave-4 Finding #1] recognizes all Batch-1 expansion card IDs as canonical across isValidMetaCardId, legacy partial-save migration, and saturated-extra truncation protection', () => {
+    // 1. isValidMetaCardId accepts all 10 Batch-1 expansion cards while rejecting unknown/prototype keys
+    expect(isValidMetaCardId('chassis-gearshift-surge')).toBe(true);
+    expect(isValidMetaCardId('ballistics-arc-pylon-beacon')).toBe(true);
+    for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
+      expect(isValidMetaCardId(expCard.id), `expected ${expCard.id} valid`).toBe(true);
+    }
+    expect(isValidMetaCardId('not-a-real-card')).toBe(false);
+    expect(isValidMetaCardId('toString')).toBe(false);
+
+    // 2. Un-enveloped legacy save whose only recognized field is a Batch-1 card ID migrates cleanly (not repaired_corrupt)
+    const legacyStorage = createMemoryStorage();
+    legacyStorage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ unlockedCards: ['chassis-gearshift-surge'] }),
+    );
+    const loadedLegacy = loadMetaSave(legacyStorage);
+    expect(loadedLegacy.status).toBe('migrated');
+    expect(loadedLegacy.data.unlockedCardIds).toContain('chassis-gearshift-surge');
+
+    // 3. Under MAX_UNLOCKED_CARDS unknown extras + all 10 non-meta base cards, Batch-1 expansion cards trailing at the end are STILL retained as canonical (no premature break / extra-cap truncation)
+    const nonMetaBaseIds = IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id).filter(
+      (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
+    );
+    const saturatedExtras = Array.from({ length: 260 }, (_, i) => `future-mod-card-${i}`);
+    const trailingExpansionIds = EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id);
+    const migrated = migrateAndSanitizeMetaSave({
+      unlockedCardIds: [
+        ...META_CARD_UNLOCKS.map((entry) => entry.id),
+        ...nonMetaBaseIds,
+        ...saturatedExtras,
+        ...trailingExpansionIds,
+      ],
+    });
+    for (const expId of trailingExpansionIds) {
+      expect(migrated.unlockedCardIds, `canonical ${expId} must survive saturation`).toContain(
+        expId,
+      );
+    }
   });
 });
 

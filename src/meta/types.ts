@@ -1,4 +1,4 @@
-import type { TurretDef, TurretId, UpgradeCardDef } from '../data/types.ts';
+import type { TurretDef, TurretId } from '../data/types.ts';
 import type { AnyUpgradeCardDef, CreateSimOptions, TurretSpec } from '../sim/types.ts';
 
 export const META_SAVE_SCHEMA_VERSION = 2 as const;
@@ -136,14 +136,14 @@ export interface MetaTurretCatalogEntry {
 export interface MetaCardCatalogEntry {
   readonly id: string;
   readonly name: string;
-  readonly category: UpgradeCardDef['category'];
-  readonly rarity: UpgradeCardDef['rarity'];
+  readonly category: AnyUpgradeCardDef['category'];
+  readonly rarity: AnyUpgradeCardDef['rarity'];
   readonly summary: string;
   readonly cost: number;
   readonly starter: boolean;
   readonly unlocked: boolean;
   readonly canAfford: boolean;
-  readonly def: UpgradeCardDef;
+  readonly def: AnyUpgradeCardDef;
 }
 
 export interface MetaBonusCatalogEntry {

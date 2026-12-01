@@ -1,4 +1,4 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import { turretDefToCreateSimOptions } from '../sim/turretAdapter.ts';
@@ -250,7 +250,7 @@ export class MetaProgressionStore {
     const cards: MetaCardCatalogEntry[] = [];
     for (let i = 0; i < META_CARD_UNLOCKS.length; i += 1) {
       const entry = META_CARD_UNLOCKS[i]!;
-      const def = CARD_BY_ID[entry.id];
+      const def = ALL_CARD_BY_ID[entry.id];
       if (!def) {
         continue;
       }

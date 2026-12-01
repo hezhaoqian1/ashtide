@@ -1,4 +1,4 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
@@ -129,7 +129,7 @@ export function isValidTurretId(id: unknown): id is TurretId {
 }
 
 export function isValidMetaCardId(id: unknown): id is string {
-  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(CARD_BY_ID, id);
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id);
 }
 
 export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | null {
@@ -326,7 +326,7 @@ export function computeMetaMilestones(
     if (entry.starter) {
       continue;
     }
-    const def = CARD_BY_ID[entry.id];
+    const def = ALL_CARD_BY_ID[entry.id];
     if (!def) {
       continue;
     }
