@@ -823,6 +823,7 @@ export function spawnAsherFromSpec(
     asher.telegraphTicksLeft = 0;
     asher.telegraphTotalTicks = 0;
     asher.telegraphDamageTaken = 0;
+    asher.telegraphShieldDamageTaken = 0;
     const rawInterruptRatio =
       spec.chargeInterruptThresholdRatio ??
       phase1?.chargeInterrupt?.damageThresholdRatio ??

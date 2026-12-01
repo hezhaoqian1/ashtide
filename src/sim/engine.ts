@@ -66,6 +66,7 @@ import {
   computeShieldTetherReduction,
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
+  hasTidebringerRuleOverride,
   isClimaxTidebringer,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
@@ -2739,8 +2740,9 @@ function applySafeKnockbackBatch(
       const baseY = asher.y;
       kbPreXScratch[i] = asher.x;
       kbPreYScratch[i] = baseY;
+      const bossHudBottom = asher.isBoss && hasTidebringerRuleOverride(asher) ? 130 : 108;
       const minKnockbackY = asher.isBoss
-        ? Math.max(BOSS_ENGAGE_Y, 108 + asher.radius)
+        ? Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius)
         : TOP_ENGAGE_Y + asher.radius;
       const targetY = Math.min(baseY, Math.max(minKnockbackY, baseY - entry.push));
       const placed = resolveKnockbackPlacement(

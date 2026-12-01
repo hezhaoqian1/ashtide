@@ -393,15 +393,16 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
       ),
     ).toBe(true);
 
-    // Test Shield Shatter (< 40 dmg) + Top-Bar/Entrance Y clamp (y=180 -> clamped strictly to max(148, 108+49)=157)
+    // Test Meaningful Shield Shatter (26 >= max(10, 126*0.2)=25.2, total 30 << 126 threshold) + Top-Bar/Entrance Y clamp (y=180 -> clamped strictly to max(148, 108+49)=157)
     boss.y = 180;
-    boss.shield = 10;
+    boss.shield = 26;
     boss.shieldDamageReduction = 0;
     boss.telegraphKind = 'lunge_surge';
     boss.telegraphTicksLeft = 30;
     boss.telegraphTotalTicks = 51;
     boss.telegraphDamageTaken = 0;
-    state.turret.spec = makePrecisionTurret({ damage: 15 }); // 15 << 42 threshold, shatters 10 shield
+    boss.telegraphShieldDamageTaken = 0;
+    state.turret.spec = makePrecisionTurret({ damage: 30 }); // 30 << 126 threshold, shatters meaningful 26 shield
     state.turret.fireCooldown = 0;
 
     let shieldIntr: BossAbilityEvent | undefined;

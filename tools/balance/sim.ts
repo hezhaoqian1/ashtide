@@ -341,6 +341,7 @@ interface ActiveEnemy {
   tbPressureTimer: number;
   tbTelegraphTimer: number;
   tbTelegraphDamage: number;
+  tbTelegraphShieldDamage: number;
   tbSurgeTimer: number;
   shieldDamageReduction: number;
   knockbackResist: number;
@@ -2556,6 +2557,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbPressureTimer: 0,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
+        tbTelegraphShieldDamage: 0,
         tbSurgeTimer: 0,
         shieldDamageReduction: def.shieldDamageReduction,
         knockbackResist: def.knockbackResist,
@@ -2613,6 +2615,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbPressureTimer: pressureInterval,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
+        tbTelegraphShieldDamage: 0,
         tbSurgeTimer: 0,
         shieldDamageReduction: p0.shieldDamageReduction,
         knockbackResist: p0.knockbackResist,
@@ -2681,6 +2684,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             : 0;
       target.tbTelegraphTimer = 0;
       target.tbTelegraphDamage = 0;
+      target.tbTelegraphShieldDamage = 0;
       target.tbSurgeTimer = 0;
       // Mirror src/sim/tidebringer.ts:583-588 — unbind previous-phase escorts on phase switch
       for (let b = 0; b < enemies.length; b++) {
@@ -2832,21 +2836,32 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const ci = tbPhase?.chargeInterrupt;
         if (
           tbPhase !== undefined &&
-          ci !== undefined &&
           pr !== undefined &&
           (pr.kind === 'lunge_surge' || pr.kind === 'ranged_barrage')
         ) {
           target.tbTelegraphDamage += dealt;
+          const shieldDealt =
+            prevShield > 0 ? Math.max(0, prevShield - Math.max(0, target.shield)) : 0;
+          target.tbTelegraphShieldDamage += shieldDealt;
+          const thresholdRatio =
+            ci !== undefined ? clamp(ci.damageThresholdRatio, 0, 0.35) : 0.1;
+          const damageThreshold =
+            ci !== undefined
+              ? Math.max(1, Math.ceil(target.maxHp * thresholdRatio - 1e-9))
+              : Math.max(1, Math.round(target.maxHp * thresholdRatio));
           const shieldShattered = prevShield > 0 && target.shield <= 0;
-          if (
-            shieldShattered ||
-            target.tbTelegraphDamage >= target.maxHp * ci.damageThresholdRatio
-          ) {
+          const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
+          const meaningfulShieldBreak =
+            shieldShattered && target.tbTelegraphShieldDamage >= minMeaningfulShield;
+          if (meaningfulShieldBreak || target.tbTelegraphDamage >= damageThreshold) {
             target.tbTelegraphTimer = 0;
             target.tbTelegraphDamage = 0;
+            target.tbTelegraphShieldDamage = 0;
             target.tbSurgeTimer = 0;
-            target.tbInterruptStaggerTimer = ci.staggerSec;
-            target.x = Math.min(ROAD_LENGTH, target.x + ci.pushbackRoadUnits);
+            if (ci !== undefined) {
+              target.tbInterruptStaggerTimer = ci.staggerSec;
+              target.x = Math.min(ROAD_LENGTH, target.x + ci.pushbackRoadUnits);
+            }
             target.tbPressureTimer = pr.intervalSec;
             target.knockbackResist = tbPhase.knockbackResist;
           }
@@ -3417,6 +3432,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 if (e.tbTelegraphTimer <= 1e-9) {
                   e.tbTelegraphTimer = 0;
                   e.tbTelegraphDamage = 0;
+                  e.tbTelegraphShieldDamage = 0;
                   if (pr.kind === 'heat_flare') {
                     e.tbPressureTimer = pr.intervalSec;
                     if (overheatLockTimer <= 0) {
@@ -3434,8 +3450,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   } else if (pr.kind === 'ranged_barrage') {
                     if (e.x <= pr.range + 1e-6) {
                       e.tbPressureTimer = pr.intervalSec;
-                      for (let bolt = 0; bolt < pr.projectileCount && hp > 0 && e.alive; bolt++) {
-                        applyEnemyIncomingAttack(e, pr.damagePerHit);
+                      const safeBolts = Math.max(1, Math.trunc(pr.projectileCount));
+                      if (pr.damagePerHit > 0 && hp > 0 && e.alive) {
+                        if (safeBolts > 1 && aegisReady) {
+                          aegisReady = false;
+                          timeSinceHullDamaged = 0;
+                          telemetry.aegisBlocks += 1;
+                          applyEnemyIncomingAttack(e, (safeBolts - 1) * pr.damagePerHit);
+                        } else {
+                          applyEnemyIncomingAttack(e, safeBolts * pr.damagePerHit);
+                        }
                       }
                       if (hp <= 0) {
                         break;
@@ -3459,6 +3483,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       e.tbPressureTimer = 0;
                       e.tbTelegraphTimer = pr.telegraphSec;
                       e.tbTelegraphDamage = 0;
+                      e.tbTelegraphShieldDamage = 0;
                     }
                   } else if (pr.kind === 'lunge_surge') {
                     // Mirror src/sim/tidebringer.ts:967 — wall-parked Boss never initiates lunge_surge
@@ -3470,11 +3495,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
                       e.tbTelegraphTimer = pr.telegraphSec;
                       e.tbTelegraphDamage = 0;
+                      e.tbTelegraphShieldDamage = 0;
                     }
                   } else {
                     e.tbPressureTimer = 0;
                     e.tbTelegraphTimer = pr.telegraphSec;
                     e.tbTelegraphDamage = 0;
+                    e.tbTelegraphShieldDamage = 0;
                   }
                 }
               }
