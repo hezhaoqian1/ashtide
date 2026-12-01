@@ -11230,7 +11230,7 @@ export class AshtideScene extends Phaser.Scene {
         : '蓄力冲锋：集火可中断蓄力';
     }
     if (pressureKind === 'ranged_barrage') {
-      return '远程齐射：蓄力期高伤可打断';
+      return '远程齐射：蓄力打断反噬30%护盾';
     }
     if (pressureKind === 'escort_bulwark') {
       return '坚壁护卫：优先击破外围随从';
