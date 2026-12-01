@@ -1,5 +1,6 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
 import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
 import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
@@ -7,7 +8,7 @@ import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
 /**
- * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` and `src/data/cardsExpansion.ts`
+ * [R34-1A] Reads live SSOT card & field-tuning constants from `src/data/`
  * so browser-harness injection and regression tests never drift across balance updates.
  */
 export function readLiveBotCardConstants(): Required<BotCardConstants> {
@@ -29,6 +30,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
     (e) => e.kind === 'scorch_fuel_air_blast',
   );
+  const feedServo = FIELD_TUNINGS.find((t) => t.id === 'tuning-feed-servo')?.effect;
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -52,6 +54,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.94,
+    feedServoFireRateBonus:
+      feedServo?.kind === 'fire_cadence' ? feedServo.fireRateBonusRatio : 0.013,
+    feedServoHeatMult:
+      feedServo?.kind === 'fire_cadence' && typeof feedServo.heatPerShotMultiplier === 'number'
+        ? feedServo.heatPerShotMultiplier
+        : 0.992,
   };
 }
 

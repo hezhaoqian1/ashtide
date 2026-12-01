@@ -9928,11 +9928,21 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R36-4] verifies all 10 BotCardConstants defaults 1:1 plus non-vacuous #37 65.8px cluster, #23 42t recovery, and two-sided sniper straddle', () => {
+    it('[R36-4] verifies all 12 BotCardConstants defaults 1:1 plus non-vacuous #37 65.8px cluster, #23 42t recovery, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveConsts = readLiveBotCardConstants();
-      // (a) Exact 10-field SSOT parity check (catches drift on every injected constant including FR scales, #23, #37)
+      // (a) Exact 12-field SSOT parity check (catches drift on every injected constant including feed-servo, FR scales, #23, #37)
       expect(defaultBot.CARD_CONSTANTS).toEqual(liveConsts);
+      const baseHeat = defaultBot.computeEffectiveHeatPerShot('cinderlob', [], 100, 100, 0, 0.75);
+      const servoHeat = defaultBot.computeEffectiveHeatPerShot(
+        'cinderlob',
+        ['tuning-feed-servo', 'tuning-feed-servo'],
+        100,
+        100,
+        0,
+        0.75,
+      );
+      expect(servoHeat).toBeCloseTo(baseHeat * Math.pow(liveConsts.feedServoHeatMult, 2), 6);
 
       // (b) #37 blast radius 65.8px (0.94x): dx=130 (x=205 & x=335) IS reachable from midpoint x=270 (2*65.8=131.6 > 130),
       // whereas stale 0.90x (63px, 2*63=126 < 130) would fail to cluster at midpoint!

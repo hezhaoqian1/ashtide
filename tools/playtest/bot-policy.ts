@@ -42,6 +42,8 @@ export interface BotCardConstants {
   readonly quenchRecoveryTicks?: number;
   readonly fuelAirHeatMult?: number;
   readonly fuelAirBlastRadiusMult?: number;
+  readonly feedServoFireRateBonus?: number;
+  readonly feedServoHeatMult?: number;
 }
 
 export interface BotAimDecision {
@@ -177,7 +179,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
-  // [R34-1A / R35-4] Live SSOT card constants injected from UPGRADE_CARDS / EXPANSION_CARD_BY_ID (with main@aa00a66 defaults)
+  // [R34-1A / R35-4] Live SSOT card & tuning constants injected from src/data (with main@c9199c9 defaults)
   const ADRENALINE_FR_SCALE =
     typeof cardConstants?.adrenalineFireRatePer10PctMissing === 'number' &&
     Number.isFinite(cardConstants.adrenalineFireRatePer10PctMissing)
@@ -228,6 +230,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.fuelAirBlastRadiusMult)
       ? cardConstants.fuelAirBlastRadiusMult
       : 0.94;
+  const FEED_SERVO_FR_BONUS =
+    typeof cardConstants?.feedServoFireRateBonus === 'number' &&
+    Number.isFinite(cardConstants.feedServoFireRateBonus)
+      ? cardConstants.feedServoFireRateBonus
+      : 0.013;
+  const FEED_SERVO_HEAT_MULT =
+    typeof cardConstants?.feedServoHeatMult === 'number' &&
+    Number.isFinite(cardConstants.feedServoHeatMult)
+      ? cardConstants.feedServoHeatMult
+      : 0.992;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -532,7 +544,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
-      fireRate *= 1 + 0.011 * feedServoStacks;
+      fireRate *= 1 + FEED_SERVO_FR_BONUS * feedServoStacks;
     }
     if (hasCard(appliedCardIds, 'survival-redline-adrenaline')) {
       const missingHpRatio =
@@ -575,7 +587,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
-      heatPerShot *= Math.pow(0.995, feedServoStacks);
+      heatPerShot *= Math.pow(FEED_SERVO_HEAT_MULT, feedServoStacks);
     }
     if (hasCard(appliedCardIds, 'survival-redline-adrenaline')) {
       const missingHpRatio =
@@ -2674,6 +2686,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
       fuelAirHeatMult: FUEL_AIR_HEAT_MULT,
       fuelAirBlastRadiusMult: FUEL_AIR_BLAST_MULT,
+      feedServoFireRateBonus: FEED_SERVO_FR_BONUS,
+      feedServoHeatMult: FEED_SERVO_HEAT_MULT,
     },
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,
