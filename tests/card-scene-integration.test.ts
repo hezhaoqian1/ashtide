@@ -4,7 +4,11 @@ import { EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS } from '../src/data/cards
 import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId } from '../src/data/types.ts';
-import { getArchetypeVisualStyle, getRarityVisualStyle } from '../src/render/cardFaceVisuals.ts';
+import {
+  computeRelativeLuminance,
+  getArchetypeVisualStyle,
+  getRarityVisualStyle,
+} from '../src/render/cardFaceVisuals.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_MAX_TIDES,
@@ -14,12 +18,14 @@ import {
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
   TURRET_X,
+  TURRET_Y,
   countEligibleUpgrades,
   getCardVisualMeta,
   getOrCreateExpansionMods,
   rollUpgradeChoices,
   type Asher,
   type DeployableEntity,
+  type Projectile,
   type SimEvent,
   type SimState,
   type UpgradeChoiceView,
@@ -559,6 +565,7 @@ interface SceneInternals {
   sim: SimState;
   worldGfx: RecGfxInstance;
   fxGfx: RecGfxInstance;
+  hudGfx: RecGfxInstance;
   overlayGfx: RecGfxInstance;
   upgradeCardSlots: UpgradeSlotAccess[];
   managedTexts: RecTextInstance[];
@@ -568,6 +575,7 @@ interface SceneInternals {
   visualTimeMs: number;
   aimX: number;
   aimY: number;
+  aegisDischargeFlashMs: number;
   accessibility: {
     shakeEnabled: boolean;
     shakeIntensity: number;
@@ -591,7 +599,9 @@ interface SceneInternals {
   overkillRingFxPool: Array<{ active: boolean; remainingMs: number; radius: number; angle: number }>;
   emberBurstFxPool: Array<{ active: boolean; remainingMs: number }>;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+  computeEffectiveNetHeatPerSec: () => number;
   renderWorld: (renderAlpha?: number) => void;
+  renderHud: () => void;
   renderOverlays: () => void;
   startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
   enterUpgradePhase: () => void;
@@ -1536,14 +1546,28 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
       ).toBeGreaterThan(0);
 
-      // Case E: Magazine loaded (4), holding fire in Tier 2 while overheated -> cover fire active -> copper-green READY LED
+      // Case E: Magazine loaded (4), main turret overheated -> wing sentries locked out -> amber standby LED (even when silent/Tier 0)
       s.sim.turret.throttleTier = 2;
       s.sim.turret.overheated = true;
       s.worldGfx.resetStats();
       s.renderWorld(1);
       expect(
-        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
       ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+
+      s.pointerDownLeft = false;
+      s.sim.turret.throttleTier = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
     });
 
     it('consumes arc_chain, guardrail_bounce, overkill_blast, and ember_detonate into fixed ring pools, clips strictly inside highway, pauses on hitstop, expires cleanly, and clears on restart', () => {
@@ -1611,6 +1635,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         },
       ];
 
+      // Pool initialization uses post-audit #35 fallback radius 48.75 (65 * 0.75)
+      expect(s.overkillRingFxPool[0]!.radius).toBeCloseTo(48.75, 4);
+
       s.consumeSimEvents(events);
       expect(s.arcChainFxPool.filter((e) => e.active).length).toBe(2);
       expect(s.bankshotSparkFxPool.filter((e) => e.active).length).toBe(2);
@@ -1618,7 +1645,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.overkillRingFxPool.find((e) => e.active)?.angle).toBeCloseTo(-Math.PI * 0.25, 6);
       expect(s.emberBurstFxPool.filter((e) => e.active).length).toBe(1);
 
-      // Missing/invalid radiusPx on overkill_blast uses post-audit fallback 86.25 (115 * 0.75)
+      // Missing/invalid radiusPx on overkill_blast uses post-audit fallback 48.75 (65 * 0.75)
       s.consumeSimEvents([
         {
           type: 'overkill_blast',
@@ -1632,7 +1659,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         },
       ]);
       const fallbackOverkill = s.overkillRingFxPool.filter((e) => e.active)[1]!;
-      expect(fallbackOverkill.radius).toBeCloseTo(86.25, 4);
+      expect(fallbackOverkill.radius).toBeCloseTo(48.75, 4);
       expect(fallbackOverkill.angle).toBeCloseTo(-Math.PI * 0.5, 6);
 
       s.fxGfx.resetStats();
@@ -2102,6 +2129,647 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(
         s.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
       ).toBe(0);
+    });
+  });
+
+  describe('4. Post-Audit HUD & FX Clarity (#21, #22, #49/#16, #55)', () => {
+    const FLASH_LEVELS = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    function sumRectLum(rects: readonly RecordedRect[]): number {
+      let sum = 0;
+      for (const r of rects) {
+        sum += computeRelativeLuminance(r.color) * r.alpha;
+      }
+      return sum;
+    }
+
+    function sumTriLum(tris: readonly RecordedTriangle[]): number {
+      let sum = 0;
+      for (const t of tris) {
+        sum += computeRelativeLuminance(t.color) * t.alpha;
+      }
+      return sum;
+    }
+
+    it('factors #22 redlineGovHeatMult and #21 gearshiftSurgeHeatMult / gearshiftStaleHeatMult into computeEffectiveNetHeatPerSec()', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.5;
+
+      const baseNet = s.computeEffectiveNetHeatPerSec();
+      const baseCool = s.sim.turret.spec.coolRate * (1 + s.sim.cardMods.tuningCoolRateBonus);
+      const baseGen = baseNet + baseCool;
+      expect(baseGen).toBeGreaterThan(0);
+
+      // #22 Redline Governor: sub-redline (0.50 < 0.70) keeps heat gen unchanged; in-redline [0.70, 0.90) applies redlineGovHeatMult (0.60);
+      // >= forcedRatio (0.90) and overheated states do NOT apply governor discount (exact sim parity)
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasRedlineGovernor = true;
+      em.redlineGovHeatMult = 0.6;
+      em.redlineGovForcedOverheatRatio = 0.9;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.6 - baseCool, 5);
+
+      // Negative boundaries for #22: heatRatio >= forcedRatio (0.90) and overheated === true
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.9;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+      s.sim.turret.overheated = true;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+      s.sim.turret.overheated = false;
+
+      // #21 Gearshift Surge: active surge (expireTicks > 0, shotsUsed < maxShots, spanTicks > 0 || shotsUsed < minShots) multiplies heat gen by 0.55
+      em.hasRedlineGovernor = false;
+      em.hasGearshiftSurge = true;
+      em.gearshiftSurgeHeatMult = 0.55;
+      em.gearshiftStaleHeatMult = 1.3;
+      em.gearshiftMinShots = 1;
+      em.gearshiftMaxShots = 4;
+      em.gearshiftStaleThresholdTicks = 132;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 1;
+      em.sameTierFiringTicks = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.55 - baseCool, 5);
+
+      // Negative boundaries for #21: expireTicks === 0 -> surge inactive; spanTicks === 0 && shotsUsed >= minShots -> surge inactive
+      em.gearshiftSurgeExpireTicks = 0;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      em.gearshiftSurgeExpireTicks = 90;
+      em.gearshiftSurgeWindowTicks = 0;
+      em.gearshiftSurgeShotsUsed = 1;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      // Guaranteed-shot grace boundary: spanTicks === 0 && shotsUsed === 0 (< minShots) -> surge still applies
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.55 - baseCool, 5);
+
+      // Exhausted surge shots (shotsUsed === maxShots) falls through; if stale >= threshold applies stale multiplier (1.30)
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 4;
+      em.sameTierFiringTicks = 40;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      em.sameTierFiringTicks = 132;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 1.3 - baseCool, 5);
+
+      // #21 surge + #22 redline governor stack multiplicatively (0.60 * 0.55 = 0.33)
+      em.hasRedlineGovernor = true;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.6 * 0.55 - baseCool, 5);
+    });
+
+    it('renders #22 90% hard-lock danger marker and locked [90%, 100%] cap band on both bottom heat bar and turret arc (WebGL-safe, Flash-OFF monotonic)', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.78;
+      s.sim.turret.overheated = false;
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // Baseline without #22: zero crimson-lock cap rects (0x5c1922) on heat bar or turret arc
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      expect(s.hudGfx.rects.filter((r) => r.color === 0x5c1922).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x5c1922).length).toBe(0);
+
+      // Activate #22 Redline Governor
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasRedlineGovernor = true;
+      em.redlineGovForcedOverheatRatio = 0.9;
+
+      const hudBandLums: number[] = [];
+      const arcBandLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.worldGfx.resetStats();
+        s.renderHud();
+        s.renderWorld(1);
+
+        expect(s.hudGfx.arcCalls).toBe(0);
+        expect(s.hudGfx.fillPathCalls).toBe(0);
+        expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+        expect(s.hudGfx.nanCount).toBe(0);
+        expect(s.worldGfx.arcCalls).toBe(0);
+        expect(s.worldGfx.fillPathCalls).toBe(0);
+        expect(s.worldGfx.nanCount).toBe(0);
+
+        // Bottom heat bar locked [90%, 100%] band & 90% hard-lock post around x=203.4..224, y=939
+        const lockBarRects = s.hudGfx.rects.filter(
+          (r) => r.x >= 200 && r.x <= 226 && r.y >= 933 && r.y <= 948 && r.color !== 0x1f242d,
+        );
+        expect(lockBarRects.some((r) => r.color === 0x5c1922)).toBe(true);
+        expect(lockBarRects.length).toBeGreaterThanOrEqual(5);
+        hudBandLums.push(sumRectLum(lockBarRects));
+
+        // Turret heat arc locked [90%, 100%] cap band & radial hard-lock danger marker around turret (r=34)
+        const nearTurretLockTris = s.worldGfx.triangles.filter(
+          (t) =>
+            Math.hypot(t.x0 - TURRET_X, t.y0 - TURRET_Y) >= 24 &&
+            Math.hypot(t.x0 - TURRET_X, t.y0 - TURRET_Y) <= 46 &&
+            (t.color === 0x5c1922 ||
+              t.color === 0xd94848 ||
+              t.color === 0xf87171 ||
+              t.color === 0xdc3b3b ||
+              t.color === 0xff6b4a ||
+              t.x0 > TURRET_X + 20 && t.y0 < TURRET_Y - 5 && computeRelativeLuminance(t.color) > 0.15),
+        );
+        expect(s.worldGfx.triangles.some((t) => t.color === 0x5c1922)).toBe(true);
+        expect(nearTurretLockTris.length).toBeGreaterThanOrEqual(8);
+        arcBandLums.push(sumTriLum(nearTurretLockTris));
+      }
+
+      for (let i = 1; i < FLASH_LEVELS.length; i += 1) {
+        expect(hudBandLums[i]!).toBeGreaterThanOrEqual(hudBandLums[i - 1]!);
+        expect(arcBandLums[i]!).toBeGreaterThanOrEqual(arcBandLums[i - 1]!);
+      }
+      expect(hudBandLums[2]!).toBeGreaterThan(hudBandLums[0]!);
+      expect(arcBandLums[2]!).toBeGreaterThan(arcBandLums[0]!);
+    });
+
+    it('renders #49/#16 ventBarrierHp teal-cyan HP-bar overlay, turret chassis shield/vulnerability rings, and shield_discharge FX pulse with Flash-OFF monotonicity and lifecycle resets', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasAegisDischarge = false;
+      s.sim.cardMods.ventBarrierMax = 36;
+      s.sim.cardMods.ventBarrierHp = 0;
+
+      // 1. Baseline: no shield, no #49 -> zero teal shield rects on HP bar & zero shield/vulnerability rings on turret
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      const hpBarShieldRectsBase = s.hudGfx.rects.filter(
+        (r) => r.x >= 239 && r.x <= 525 && r.y >= 50 && r.y <= 62 && r.color === 0x2dd4bf,
+      );
+      expect(hpBarShieldRectsBase.length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBe(0);
+
+      // 2. Partial shield (18 / 36 = 50%) vs full shield (36 / 36 = 100%) scales HP-bar teal strip cleanly
+      // and stays strictly contained inside HP bar [240, 524] x [53, 60]
+      const collectHpBarShieldRects = () =>
+        s.hudGfx.rects.filter(
+          (r) =>
+            r.x >= 235 &&
+            r.x <= 529 &&
+            r.y >= 49 &&
+            r.y <= 64 &&
+            r.color !== 0x1f242d &&
+            r.color !== 0xd9cbb5 &&
+            r.color !== 0x64748b &&
+            r.color !== 0xe89b3c &&
+            r.color !== 0xf25c2a,
+        );
+      const assertStrictHpBarContainment = (
+        rects: ReadonlyArray<{ x: number; y: number; w: number; h: number }>,
+      ): void => {
+        expect(rects.length).toBe(3);
+        for (const r of rects) {
+          expect(r.x).toBeGreaterThanOrEqual(240);
+          expect(r.x + r.w).toBeLessThanOrEqual(524);
+          expect(r.y).toBeGreaterThanOrEqual(53);
+          expect(r.y + r.h).toBeLessThanOrEqual(60);
+        }
+      };
+
+      s.sim.cardMods.ventBarrierHp = 18;
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      const halfShieldRects = collectHpBarShieldRects();
+      assertStrictHpBarContainment(halfShieldRects);
+      const halfShieldRect = halfShieldRects.find(
+        (r) => r.x === 240 && r.y === 53 && r.h === 3 && r.color === 0x2dd4bf,
+      );
+      expect(halfShieldRect).toBeDefined();
+      expect(halfShieldRect!.w).toBeCloseTo(142, 1); // 284 * 0.5
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBeGreaterThanOrEqual(20);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBe(0);
+
+      s.sim.cardMods.ventBarrierHp = 36;
+      const hpShieldLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.arcCalls).toBe(0);
+        expect(s.hudGfx.fillPathCalls).toBe(0);
+        const shieldRects = collectHpBarShieldRects();
+        assertStrictHpBarContainment(shieldRects);
+        if (!lvl.flashEnabled) {
+          expect(shieldRects[0]!.w).toBeCloseTo(284, 1);
+          expect(shieldRects[0]!.w).toBeGreaterThan(halfShieldRect!.w);
+        }
+        hpShieldLums.push(sumRectLum(shieldRects));
+      }
+      expect(hpShieldLums[1]!).toBeGreaterThanOrEqual(hpShieldLums[0]!);
+      expect(hpShieldLums[2]!).toBeGreaterThan(hpShieldLums[0]!);
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // 3. #49 unshielded vulnerability rim (hasAegisDischarge && ventBarrierHp <= 0)
+      em.hasAegisDischarge = true;
+      s.sim.cardMods.ventBarrierHp = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBeGreaterThanOrEqual(16);
+
+      // 4. shield_discharge event triggers aegisDischargeFlashMs -> renders teal-gold shock ring on fxGfx strictly above BOTTOM_BAR_TOP_Y (906)
+      s.consumeSimEvents([
+        {
+          type: 'shield_discharge',
+          tick: 30,
+          shieldSpent: 6,
+          shieldRemaining: 12,
+        },
+      ]);
+      expect(s.aegisDischargeFlashMs).toBeGreaterThan(0);
+
+      const dischargeLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.arcCalls).toBe(0);
+        expect(s.fxGfx.fillPathCalls).toBe(0);
+        expect(s.fxGfx.nanCount).toBe(0);
+        expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(30);
+        for (const tri of s.fxGfx.triangles) {
+          expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(906 + 1e-4);
+        }
+        dischargeLums.push(sumTriLum(s.fxGfx.triangles));
+      }
+      expect(dischargeLums[1]!).toBeGreaterThanOrEqual(dischargeLums[0]!);
+      expect(dischargeLums[2]!).toBeGreaterThan(dischargeLums[0]!);
+
+      // Late-decay + danger-jitter worst case: aegisDischargeFlashMs = 4, heat = 0.95 * maxHeat, full shake
+      // proves outer shock ring + clipBounds never intrude past BOTTOM_BAR_TOP_Y (906)
+      const savedFlashMs = s.aegisDischargeFlashMs;
+      const savedHeat = s.sim.turret.heat;
+      const savedShakeEnabled = s.accessibility.shakeEnabled;
+      const savedShakeIntensity = s.accessibility.shakeIntensity;
+      const savedVisualTimeMs = s.visualTimeMs;
+      s.aegisDischargeFlashMs = 4;
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.95;
+      s.accessibility.shakeEnabled = true;
+      s.accessibility.shakeIntensity = 1;
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      for (const sampleTimeMs of [0, 17, 37, 61, 89, 131]) {
+        s.visualTimeMs = sampleTimeMs;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(30);
+        for (const tri of s.fxGfx.triangles) {
+          expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(906 + 1e-4);
+        }
+      }
+      s.aegisDischargeFlashMs = savedFlashMs;
+      s.sim.turret.heat = savedHeat;
+      s.accessibility.shakeEnabled = savedShakeEnabled;
+      s.accessibility.shakeIntensity = savedShakeIntensity;
+      s.visualTimeMs = savedVisualTimeMs;
+
+      // 5. Hitstop freezes aegisDischargeFlashMs; advancing >240ms expires it; startNewRun / enterUpgradePhase / freezeEndPhaseVisuals / shutdown reset it
+      s.hitstopController.trigger('boss_kill');
+      const remBeforeFreeze = s.aegisDischargeFlashMs;
+      scene.update(16, 16);
+      expect(s.aegisDischargeFlashMs).toBe(remBeforeFreeze);
+      s.hitstopController.reset();
+
+      for (let step = 0; step < 20; step += 1) {
+        scene.update(100 + step * 16, 16);
+      }
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      const dischargeEv: SimEvent[] = [
+        { type: 'shield_discharge', tick: 40, shieldSpent: 6, shieldRemaining: 6 },
+      ];
+      s.consumeSimEvents(dischargeEv);
+      expect(s.aegisDischargeFlashMs).toBeGreaterThan(0);
+      s.startNewRun(888);
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      s.enterUpgradePhase();
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      s.freezeEndPhaseVisuals('victory');
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      scene.events.emit('shutdown');
+      expect(s.aegisDischargeFlashMs).toBe(0);
+    });
+
+    it('renders #55 wing ammo charge pips on shoulder pedestals, copper-teal isDeployableShot bullets, and #21 surge/stale throttle accent bar with 0 new Text objects', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.burnZones = [];
+      s.sim.phase = 'combat';
+
+      const em = getOrCreateExpansionMods(s.sim);
+      const leftWing: DeployableEntity = {
+        id: 701,
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 14,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: -1,
+      };
+      em.hasShoulderAutocannon = true;
+      em.shoulderMaxAmmoCharges = 4;
+      em.shoulderAmmoCharges = 3;
+      s.sim.deployables = [leftWing];
+      s.sim.projectiles = [];
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // 1. #55 Wing ammo charge pips populated from em.shoulderAmmoCharges / em.shoulderMaxAmmoCharges
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingRects = s.worldGfx.rects.filter(
+        (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
+      );
+      expect(nearWingRects.filter((r) => r.color === 0x36b89e).length).toBe(3);
+      expect(nearWingRects.filter((r) => r.color === 0x3b4452).length).toBe(1);
+
+      em.shoulderAmmoCharges = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingEmpty = s.worldGfx.rects.filter(
+        (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
+      );
+      expect(nearWingEmpty.filter((r) => r.color === 0x36b89e).length).toBe(0);
+      expect(nearWingEmpty.filter((r) => r.color === 0x3b4452).length).toBe(4);
+
+      // 12-charge high-capacity continuous bar mode stays strictly inside chamfered pedestal octagon
+      em.shoulderMaxAmmoCharges = 12;
+      em.shoulderAmmoCharges = 7;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingBar = s.worldGfx.rects.filter(
+        (r) =>
+          Math.abs(r.x - leftWing.x) < 20 &&
+          Math.abs(r.y - leftWing.y) < 20 &&
+          (r.color === 0x141820 || r.color === 0x3b4452 || r.color === 0x36b89e),
+      );
+      const barBgRects = nearWingBar.filter((r) => r.color === 0x141820);
+      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x3b4452);
+      const barLitRects = nearWingBar.filter((r) => r.color === 0x36b89e);
+      expect(barBgRects).toHaveLength(1);
+      expect(barEmptyRects).toHaveLength(1);
+      expect(barLitRects).toHaveLength(1);
+      expect(barLitRects[0]!.w).toBeCloseTo(barEmptyRects[0]!.w * (7 / 12), 1);
+      const wingPadHalf = leftWing.radius * 0.92;
+      const wingPadCut = leftWing.radius * 0.24;
+      const wingChamferLimit = 2 * wingPadHalf - wingPadCut;
+      for (const r of nearWingBar) {
+        const corners: ReadonlyArray<readonly [number, number]> = [
+          [r.x, r.y],
+          [r.x + r.w, r.y],
+          [r.x, r.y + r.h],
+          [r.x + r.w, r.y + r.h],
+        ];
+        for (const [cx, cy] of corners) {
+          expect(Math.abs(cx - leftWing.x) + Math.abs(cy - leftWing.y)).toBeLessThanOrEqual(
+            wingChamferLimit - 0.8 + 1e-6,
+          );
+        }
+      }
+
+      // 2. isDeployableShot === true bullet renders distinct copper-teal tracer (0x4de0c8) & core (0xd8fff6) even when main turret is in redline
+      const sentryProj: Projectile = {
+        id: 801,
+        weaponId: 'shoulder_autocannon',
+        x: 200,
+        y: 420,
+        prevX: 196,
+        prevY: 432,
+        vx: 160,
+        vy: -520,
+        radius: 3.5,
+        damage: 18,
+        baseDamage: 18,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 4,
+        isDeployableShot: true,
+      };
+      const mainProj: Projectile = {
+        id: 802,
+        weaponId: 'ashrain',
+        x: 340,
+        y: 420,
+        prevX: 340,
+        prevY: 434,
+        vx: 0,
+        vy: -600,
+        radius: 4,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 4,
+      };
+      s.sim.deployables = [];
+      s.sim.projectiles = [sentryProj, mainProj];
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8; // redline active!
+
+      const sentryLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.arcCalls).toBe(0);
+        expect(s.fxGfx.fillPathCalls).toBe(0);
+        expect(s.fxGfx.nanCount).toBe(0);
+
+        const sentryTris = s.fxGfx.triangles.filter((t) => t.x0 < 260 && t.y0 > 380 && t.y0 < 460);
+        const mainTris = s.fxGfx.triangles.filter((t) => t.x0 > 300 && t.y0 > 380 && t.y0 < 460);
+        expect(sentryTris.length).toBeGreaterThanOrEqual(4);
+        expect(mainTris.length).toBeGreaterThanOrEqual(4);
+        if (lvl.flashIntensity === 1) {
+          expect(sentryTris.some((t) => t.color === 0x4de0c8)).toBe(true);
+          expect(sentryTris.some((t) => t.color === 0xd8fff6)).toBe(true);
+          // Main bullet remains warm amber/white, NOT copper-teal
+          expect(mainTris.some((t) => t.color === 0x4de0c8)).toBe(false);
+        } else if (!lvl.flashEnabled) {
+          expect(sentryTris.some((t) => t.color === 0x34b8a3)).toBe(true);
+          expect(sentryTris.some((t) => t.color === 0x63c7b5)).toBe(true);
+        }
+        sentryLums.push(sumTriLum(sentryTris));
+      }
+      expect(sentryLums[1]!).toBeGreaterThanOrEqual(sentryLums[0]!);
+      expect(sentryLums[2]!).toBeGreaterThan(sentryLums[0]!);
+
+      // 3. #21 Gearshift Surge / Stale-Tax compact accent bar next to bottom throttle pill (0 new Text objects!)
+      const managedTextCountBefore = s.managedTexts.length;
+      em.hasGearshiftSurge = false;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const cueZoneRects = () =>
+        s.hudGfx.rects.filter(
+          (r) =>
+            (r.x >= 373 && r.x <= 381 && r.y >= 916 && r.y <= 950) ||
+            (r.x >= 289 && r.x <= 333 && r.y >= 909 && r.y <= 916),
+        );
+      expect(cueZoneRects().length).toBe(0);
+
+      // Surge active -> bright cyan-gold accent ticks/bar
+      em.hasGearshiftSurge = true;
+      em.gearshiftMinShots = 1;
+      em.gearshiftMaxShots = 4;
+      em.gearshiftStaleThresholdTicks = 132;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 1;
+      em.sameTierFiringTicks = 0;
+      const surgeLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        const rects = cueZoneRects();
+        expect(rects.length).toBeGreaterThanOrEqual(4);
+        if (!lvl.flashEnabled) {
+          expect(rects.some((r) => r.color === 0x22b8cf)).toBe(true);
+          expect(rects.some((r) => r.color === 0xd9a438)).toBe(true);
+        } else if (lvl.flashIntensity === 1) {
+          expect(rects.some((r) => r.color === 0x38e8ff)).toBe(true);
+          expect(rects.some((r) => r.color === 0xfde047)).toBe(true);
+        }
+        surgeLums.push(sumRectLum(rects));
+      }
+      expect(surgeLums[1]!).toBeGreaterThanOrEqual(surgeLums[0]!);
+      expect(surgeLums[2]!).toBeGreaterThan(surgeLums[0]!);
+
+      // #21 Negative boundaries & guaranteed-shot remaining tick count parity
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+      em.sameTierFiringTicks = 0;
+
+      // expireTicks === 0 -> surge does not render (only 1 idle recessed track 0x181c23, zero cyan/gold surge rects)
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 0;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const expiredCueRects = cueZoneRects();
+      expect(expiredCueRects).toHaveLength(1);
+      expect(expiredCueRects[0]!.color).toBe(0x181c23);
+
+      // spanTicks === 0 && shotsUsed >= minShots -> surge does not render (only idle recessed track 0x181c23)
+      em.gearshiftSurgeExpireTicks = 90;
+      em.gearshiftSurgeWindowTicks = 0;
+      em.gearshiftSurgeShotsUsed = 1;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const exhaustedSpanCueRects = cueZoneRects();
+      expect(exhaustedSpanCueRects).toHaveLength(1);
+      expect(exhaustedSpanCueRects[0]!.color).toBe(0x181c23);
+
+      // spanTicks === 0 && shotsUsed === 0 (< minShots) -> lights exactly 1 guaranteed-shot tick (NOT 4)
+      em.gearshiftSurgeShotsUsed = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const verticalStackRects = s.hudGfx.rects.filter(
+        (r) => r.x >= 373 && r.x <= 381 && r.y >= 916 && r.y <= 950,
+      );
+      const litVerticalTicks = verticalStackRects.filter(
+        (r) => r.color === 0x22b8cf || r.color === 0xd9a438,
+      );
+      const unlitVerticalTicks = verticalStackRects.filter((r) => r.color === 0x334155);
+      expect(litVerticalTicks).toHaveLength(1);
+      expect(unlitVerticalTicks).toHaveLength(3);
+
+      // Stale tax active -> crimson-orange accent bar
+      em.gearshiftSurgeActive = false;
+      em.sameTierFiringTicks = 140;
+      const staleLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        const rects = cueZoneRects();
+        expect(rects.length).toBeGreaterThanOrEqual(3);
+        if (!lvl.flashEnabled) {
+          expect(rects.some((r) => r.color === 0xd94832)).toBe(true);
+          expect(rects.some((r) => r.color === 0xd97324)).toBe(true);
+        } else if (lvl.flashIntensity === 1) {
+          expect(rects.some((r) => r.color === 0xff6840)).toBe(true);
+          expect(rects.some((r) => r.color === 0xfb923c)).toBe(true);
+        }
+        staleLums.push(sumRectLum(rects));
+      }
+      expect(staleLums[1]!).toBeGreaterThanOrEqual(staleLums[0]!);
+      expect(staleLums[2]!).toBeGreaterThan(staleLums[0]!);
+      expect(s.managedTexts.length).toBe(managedTextCountBefore);
     });
   });
 });

@@ -956,6 +956,180 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
     }
   });
 
+  it('draws compact #55 shoulder_autocannon wing ammo charge pips/bar via fillRect strictly inside pedestal with Flash-OFF monotonicity', () => {
+    const baseWing: WorldDeployableDrawInput = {
+      kind: 'shoulder_autocannon',
+      x: 34,
+      y: 710,
+      radius: 14,
+      side: -1,
+      remainingTicks: -1,
+      maxTicks: -1,
+      relayCooldownTicks: 0,
+      actionCooldownTicks: 0,
+    };
+
+    const gNone = new RecordingMockGraphics(true);
+    const gZero = new RecordingMockGraphics(true);
+    const gTwo = new RecordingMockGraphics(true);
+    const gFull = new RecordingMockGraphics(true);
+    const gBar = new RecordingMockGraphics(true);
+    const gClamped = new RecordingMockGraphics(true);
+
+    drawWorldDeployable(gNone, baseWing, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+    drawWorldDeployable(
+      gZero,
+      { ...baseWing, ammoCharges: 0, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gTwo,
+      { ...baseWing, ammoCharges: 2, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gFull,
+      { ...baseWing, ammoCharges: 4, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gBar,
+      { ...baseWing, ammoCharges: 6, maxAmmoCharges: 10 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gClamped,
+      { ...baseWing, ammoCharges: 99, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+
+    for (const g of [gZero, gTwo, gFull, gBar, gClamped]) {
+      assertAllVerticesFinite(g);
+      expect(g.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    }
+
+    // Legacy calls without ammoCharges/maxAmmoCharges emit 4 corner-bolt rects only;
+    // with 4-pip magazine they add tray + 4 pip fillRect ops strictly inside pedestal bounds
+    const baseRectCount = gNone.ops.filter((op) => op.kind === 'fillRect').length;
+    expect(gZero.ops.filter((op) => op.kind === 'fillRect').length).toBe(baseRectCount + 5);
+    expect(gTwo.ops.filter((op) => op.kind === 'fillRect').length).toBe(baseRectCount + 5);
+    expect(gFull.ops.filter((op) => op.kind === 'fillRect').length).toBe(baseRectCount + 5);
+    expect(gClamped.ops).toEqual(gFull.ops);
+
+    const litPipColorOff = 0x36b89e;
+    const emptyPipColor = 0x3b4452;
+    expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(0);
+    expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(4);
+    expect(gTwo.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(2);
+    expect(gTwo.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(2);
+    expect(gFull.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(4);
+    expect(gFull.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(0);
+
+    // High-capacity bar mode (>6 max charges) uses continuous empty + lit fillRects
+    expect(gBar.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(1);
+    expect(gBar.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(1);
+
+    // All ammo tray backing (0x141820) & pip/bar rects stay strictly inside chamfered octagon pedestal corners
+    const assertTrayInsideChamfer = (
+      g: RecordingMockGraphics,
+      cx: number,
+      cy: number,
+      radius: number,
+    ): void => {
+      const ph = radius * 0.92;
+      const pc = radius * 0.24;
+      const chamferLimit = 2 * ph - pc;
+      const trayOps = g.ops.filter(
+        (o) =>
+          o.kind === 'fillRect' &&
+          (o.color === 0x141820 || o.color === litPipColorOff || o.color === emptyPipColor),
+      );
+      const bgOps = trayOps.filter((o) => o.color === 0x141820);
+      const itemOps = trayOps.filter((o) => o.color !== 0x141820);
+      expect(bgOps).toHaveLength(1);
+      expect(itemOps.length).toBeGreaterThanOrEqual(1);
+      const bgBounds = getOpBounds(bgOps[0]!);
+      for (const op of trayOps) {
+        const b = getOpBounds(op);
+        expect(b.minX).toBeGreaterThanOrEqual(cx - ph);
+        expect(b.maxX).toBeLessThanOrEqual(cx + ph);
+        expect(b.minY).toBeGreaterThanOrEqual(cy - ph);
+        expect(b.maxY).toBeLessThanOrEqual(cy + ph);
+        const corners: ReadonlyArray<readonly [number, number]> = [
+          [b.minX, b.minY],
+          [b.maxX, b.minY],
+          [b.minX, b.maxY],
+          [b.maxX, b.maxY],
+        ];
+        for (const [x, y] of corners) {
+          expect(Math.abs(x - cx) + Math.abs(y - cy)).toBeLessThanOrEqual(chamferLimit - 0.8 + 1e-6);
+        }
+      }
+      for (const op of itemOps) {
+        const b = getOpBounds(op);
+        expect(b.minX).toBeGreaterThanOrEqual(bgBounds.minX - 1e-6);
+        expect(b.maxX).toBeLessThanOrEqual(bgBounds.maxX + 1e-6);
+        expect(b.minY).toBeGreaterThanOrEqual(bgBounds.minY - 1e-6);
+        expect(b.maxY).toBeLessThanOrEqual(bgBounds.maxY + 1e-6);
+      }
+    };
+
+    assertTrayInsideChamfer(gTwo, baseWing.x, baseWing.y, baseWing.radius);
+    assertTrayInsideChamfer(gBar, baseWing.x, baseWing.y, baseWing.radius);
+
+    // Small-radius pedestal (r = 10): 4 pips stay strictly inside chamfered corners,
+    // and 6 charges falls back to continuous bar mode instead of overflowing trayW
+    const smallWing: WorldDeployableDrawInput = { ...baseWing, radius: 10 };
+    const gSmall4 = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gSmall4,
+      { ...smallWing, ammoCharges: 2, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    assertAllVerticesFinite(gSmall4);
+    expect(gSmall4.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(2);
+    expect(gSmall4.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(2);
+    assertTrayInsideChamfer(gSmall4, smallWing.x, smallWing.y, smallWing.radius);
+
+    const gSmall6 = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gSmall6,
+      { ...smallWing, ammoCharges: 4, maxAmmoCharges: 6 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    assertAllVerticesFinite(gSmall6);
+    expect(gSmall6.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(1);
+    expect(gSmall6.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(1);
+    assertTrayInsideChamfer(gSmall6, smallWing.x, smallWing.y, smallWing.radius);
+
+    // Flash-OFF steady-state & 5-level Flash monotonicity
+    const gTwoLater = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gTwoLater,
+      { ...baseWing, ammoCharges: 2, maxAmmoCharges: 4 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 912 },
+    );
+    expect(gTwo.ops).toEqual(gTwoLater.ops);
+
+    const scores = FLASH_LEVELS.map((lvl) => {
+      const g = new RecordingMockGraphics(true);
+      drawWorldDeployable(
+        g,
+        { ...baseWing, ammoCharges: 3, maxAmmoCharges: 4 },
+        { flashEnabled: lvl.flashEnabled, flashIntensity: lvl.flashIntensity, visualTimeMs: 180 },
+      );
+      assertAllVerticesFinite(g);
+      return measureEffectiveBrightness(g);
+    });
+    expect(scores[0]!.peakColorLum).toBeLessThan(0.55);
+    for (let i = 1; i < scores.length; i += 1) {
+      expect(scores[i]!.weightedSum).toBeGreaterThanOrEqual(scores[i - 1]!.weightedSum);
+      expect(scores[i]!.peakEffectiveLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakEffectiveLum);
+      expect(scores[i]!.peakColorLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakColorLum);
+    }
+    expect(scores[scores.length - 1]!.weightedSum).toBeGreaterThan(scores[0]!.weightedSum);
+  });
+
   it('draws arc_pylon across full life, low life, and relay cooldown with Flash-OFF monotonicity', () => {
     const fullReady: WorldDeployableDrawInput = {
       kind: 'arc_pylon',
@@ -1515,6 +1689,8 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
         maxTicks: -1,
         relayCooldownTicks: 0,
         actionCooldownTicks: 6,
+        ammoCharges: 3,
+        maxAmmoCharges: 4,
       },
       { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 100 },
     );
