@@ -17,6 +17,9 @@ export const CLIMAX_VICTORY_SUBTITLE_TEXT = '三律灰冠已覆灭 · 二十潮�
 /** Maximum logical width (px) for an Armory card tile subtext line at 11px CJK sizing. */
 export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
 
+/** Maximum logical width (px) for a single-line Armory post-purchase notice at 12px CJK sizing. */
+export const ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448;
+
 /**
  * Concise, full-meaning Chinese effect tags for the 4 canonical unlockable Armory rule cards
  * (`META_CARD_UNLOCKS` where `!starter`), avoiding mid-sentence truncation on 390x844 portrait screens.
@@ -80,6 +83,7 @@ export interface RunSettlementViewState {
   /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
   readonly climaxSubtitleText: string | null;
   readonly primaryCtaLabel: string;
+  readonly quickRestartCtaLabel: string;
   readonly secondaryHintText: string;
   readonly ashBreakdownText: string;
   readonly newBestBadgeText: string;
@@ -120,6 +124,12 @@ export interface ArmoryCardTileSubtextInput {
   readonly maxWidthPx?: number;
 }
 
+export interface ArmoryPostPurchaseNoticeOptions {
+  readonly isMidRun?: boolean;
+  readonly isTouchMode?: boolean;
+  readonly maxWidthPx?: number;
+}
+
 function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -138,6 +148,66 @@ function estimateCjk11PxTenths(text: string): number {
 /** Estimates rendered logical width (px) at 11px CJK font sizing (CJK > 0xff = 11px, ASCII/Latin = 6.2px). */
 export function estimateCjk11PxWidth(text: string): number {
   return estimateCjk11PxTenths(text) / 10;
+}
+
+function estimateCjk12PxTenths(text: string): number {
+  if (typeof text !== 'string') {
+    return 0;
+  }
+  let tenths = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    tenths += text.charCodeAt(i) > 0xff ? 120 : 68;
+  }
+  return tenths;
+}
+
+/** Estimates rendered logical width (px) at 12px CJK font sizing (CJK > 0xff = 12px, ASCII/Latin = 6.8px). */
+export function estimateCjk12PxWidth(text: string): number {
+  return estimateCjk12PxTenths(text) / 10;
+}
+
+/**
+ * Appends a concise post-settlement Armory purchase next-step nudge ("还可解锁 N 项" or "出击" prompt)
+ * strictly when the combined line fits comfortably within `maxWidthPx` (default `448px` at 12px CJK width).
+ * Returns `baseText` untouched during mid-run Armory, missing milestones, maxed Armory, or width overflow.
+ */
+export function formatArmoryPostPurchaseNotice(
+  baseText: string,
+  milestones: MetaUnlockMilestones | null | undefined,
+  options?: ArmoryPostPurchaseNoticeOptions,
+): string {
+  if (typeof baseText !== 'string') {
+    return '';
+  }
+  const trimmedBase = baseText.trimEnd();
+  if (
+    trimmedBase.length === 0 ||
+    options?.isMidRun === true ||
+    milestones === null ||
+    milestones === undefined
+  ) {
+    return baseText;
+  }
+  const safeMaxWidthPx =
+    options?.maxWidthPx !== undefined &&
+    Number.isFinite(options.maxWidthPx) &&
+    options.maxWidthPx > 0
+      ? options.maxWidthPx
+      : ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const affordableCount = sanitizeNonNegInt(milestones.affordableCount);
+  let suffix = '';
+  if (affordableCount > 0) {
+    suffix = ` · 还可解锁 ${affordableCount} 项`;
+  } else if (milestones.nextCheapestUnlock !== null) {
+    suffix = options?.isTouchMode === true ? ' · 轻点「出击」开战' : ' · 点「出击」开战';
+  } else {
+    return baseText;
+  }
+
+  const candidate = `${trimmedBase}${suffix}`;
+  return estimateCjk12PxTenths(candidate) <= maxWidthTenths ? candidate : baseText;
 }
 
 function toMaxWidthTenths(safeMaxWidthPx: number): number {
@@ -505,6 +575,7 @@ export function buildRunSettlementViewState(
         : '防线失守',
     climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
+    quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
     secondaryHintText: isTouchMode
       ? input.isStressMode
         ? '轻点屏幕任意处重新开局'

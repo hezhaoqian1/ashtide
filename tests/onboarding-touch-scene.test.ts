@@ -466,7 +466,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, SETTLEMENT_QUICK_RESTART_BTN } from '../src/game/AshtideScene.ts';
 
 interface StubTextView {
   x: number;
@@ -530,6 +530,7 @@ interface SceneTestAccess {
   armoryOpen: boolean;
   armoryInputLockMs: number;
   touchArmoryPressedTargetId: string | null;
+  touchSettlementPressedTargetId: 'restart' | null;
   armoryMidRunRestartArmed: boolean;
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
@@ -602,6 +603,7 @@ interface SceneTestAccess {
   armoryBonusSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   showcaseHintLabel: StubTextView;
   showcaseHitPopupLabels: StubTextView[];
+  settlementQuickRestartLabel: StubTextView;
   overlayHint: StubTextView;
   hudGfx: StubGfxView;
   overlayGfx: StubGfxView;
@@ -3588,6 +3590,195 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryOpen).toBe(false);
     expect(s.aimX).toBe(180);
     expect(s.aimY).toBe(420);
+
+    s.events.emit('shutdown');
+  });
+
+  it('18. [Touch Settlement 1-Tap Quick Restart] Tactile press feedback, live drag-off cancel, pointercancel/wasCanceled, hold-through-cooldown guard, hybrid label switch, and zero Frame-0 misfire after release', () => {
+    const srgbLin = (c: number): number => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    };
+    const relLum = (hex: number): number =>
+      0.2126 * srgbLin((hex >> 16) & 0xff) +
+      0.7152 * srgbLin((hex >> 8) & 0xff) +
+      0.0722 * srgbLin(hex & 0xff);
+    const contrastRatio = (a: number, b: number): number => {
+      const la = relLum(a);
+      const lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+    const blendHex = (fg: number, alpha: number, bg: number): number => {
+      const r = Math.round(((fg >> 16) & 0xff) * alpha + ((bg >> 16) & 0xff) * (1 - alpha));
+      const g = Math.round(((fg >> 8) & 0xff) * alpha + ((bg >> 8) & 0xff) * (1 - alpha));
+      const b = Math.round((fg & 0xff) * alpha + (bg & 0xff) * (1 - alpha));
+      return (r << 16) | (g << 8) | b;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 10,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode cleanly
+    s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+    // Run 1 defeat (+17 Ash -> 27 Ash total, affordableCount === 0)
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+    ]);
+    expect(s.endCooldownMs).toBe(300);
+
+    // Touch label shows clean '再来一局' with zero '[R]' PC key leakage
+    s.renderOverlays();
+    expect(s.settlementQuickRestartLabel.visible).toBe(true);
+    expect(s.settlementQuickRestartLabel.text).toBe('再来一局');
+    expect(s.settlementQuickRestartLabel.style.color).toBe('#e0f2fe');
+
+    // Hold-through-cooldown guard: pressing SETTLEMENT_QUICK_RESTART_BTN during 300ms cooldown MUST NOT highlight on move or restart on release after cooldown expires!
+    const simBeforeRestart = s.sim;
+    const btnCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5; // 270
+    const btnCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5; // 636
+    s.input.emit('pointerdown', makePointer(2, btnCx, btnCy, true, true));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    advanceMs(scene, 950, 50); // clear 300ms cooldown AND finish 900ms roll while Finger #2 stays held
+    expect(s.endCooldownMs).toBe(0);
+    s.input.emit('pointermove', makePointer(2, btnCx + 2, btnCy + 2, true, true));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    s.input.emit('pointerup', makePointer(2, btnCx + 2, btnCy + 2, true, false));
+    expect(s.sim).toBe(simBeforeRestart);
+    expect(s.sim.phase).toBe('defeat');
+
+    // Steady idle Settlement frames do 0 overlayGfx redraws
+    const idleClears = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 8; f += 1) {
+      scene.update(2000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleClears);
+
+    // 1. Touch pointerdown on SETTLEMENT_QUICK_RESTART_BTN -> tactile highlight (0 earcut, WCAG >= 3.0:1 / >= 4.5:1), does NOT restart yet!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, btnCx, btnCy, true, true));
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+    expect(s.sim).toBe(simBeforeRestart);
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(idleClears + 1);
+    const pressWash = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
+        r.color === 0x38bdf8 &&
+        Math.abs(r.alpha - 0.14) < 0.005,
+    );
+    const pressTrim = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x7dd3fc,
+    );
+    expect(pressWash).toBeDefined();
+    expect(pressTrim).toBeDefined();
+    const pressedFill = blendHex(pressWash!.color, pressWash!.alpha, 0x0f2c42);
+    expect(contrastRatio(pressTrim!.color, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(pressTrim!.color, pressedFill)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(0xe0f2fe, pressedFill)).toBeGreaterThanOrEqual(4.5);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+    // Steady frames while thumb stays still do 0 extra redraws
+    const heldClears = s.overlayGfx.clearCalls;
+    s.renderOverlays();
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(heldClears);
+
+    // Stray mouse pointermove with matching pointerId === 3 MUST NOT clear touch press highlight!
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 3));
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+
+    // 2. Live drag-off cancel into 10px gap above button (y=609) clears highlight BEFORE pointerup & stays on Settlement!
+    s.input.emit('pointermove', makePointer(3, btnCx, 609, true, true));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(heldClears + 1);
+    s.input.emit('pointerup', makePointer(3, btnCx, 609, true, false));
+    expect(s.sim).toBe(simBeforeRestart);
+    expect(s.sim.phase).toBe('defeat');
+    expect(s.armoryOpen).toBe(false);
+
+    // 3. pointercancel & pointerup(wasCanceled:true) clear tactile highlight cleanly without restarting
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, btnCx, btnCy, true, true));
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+    s.input.emit('pointercancel', makePointer(4, btnCx, btnCy, true, false));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    expect(s.sim).toBe(simBeforeRestart);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, btnCx, btnCy, true, true));
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+    s.input.emit('pointerup', makePointer(4, btnCx, btnCy, true, false, undefined, true));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    expect(s.sim).toBe(simBeforeRestart);
+
+    // 4. Hybrid mouse exit dynamically switches label '再来一局' -> '[R] 再来一局', and touch switches back!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 200, false, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.renderOverlays();
+    expect(s.settlementQuickRestartLabel.text).toBe('[R] 再来一局');
+
+    // 5. Clean touch tap (pointerdown + pointerup inside threshold) with a 2nd resting finger held on screen:
+    //    restarts fresh run immediately with centered aim (270, 300), zero Frame-0 misfire, AND resting finger suppressed!
+    nowClockMs += 40;
+    s.aimX = 32;
+    s.aimY = 790;
+    s.input.emit('pointerdown', makePointer(5, 100, 220, true, true)); // resting 2nd finger
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.renderOverlays();
+    expect(s.settlementQuickRestartLabel.text).toBe('再来一局');
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(6, btnCx, btnCy, true, true));
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+    s.input.emit('pointerup', makePointer(6, btnCx + 4, btnCy - 3, true, false));
+
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBeforeRestart);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.leftClickBuffered).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.touchTracker.isPointerSuppressed(5)).toBe(true);
+
+    // Resting Finger #5 moving on Frame 0 MUST NOT hijack aim or fire!
+    s.input.emit('pointermove', makePointer(5, 140, 320, true, true));
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', makePointer(5, 140, 320, true, false));
+
+    // Next genuine highway touch on Run 2 immediately aims normally!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(7, 240, 460, true, true));
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.aimX).toBe(240);
+    expect(s.aimY).toBe(460 + TOUCH_AIM_OFFSET_Y);
+    s.input.emit('pointerup', makePointer(7, 240, 460, true, false));
 
     s.events.emit('shutdown');
   });
