@@ -18,9 +18,11 @@ import {
 import {
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
+  computeArmoryGuidanceView,
   computeSettlementRollDisplay,
   estimateCjk12PxWidth,
   formatArmoryPostPurchaseNotice,
+  type ArmoryGuidanceInput,
 } from '../src/game/settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN,
@@ -3137,11 +3139,12 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     advanceMs(scene, 200, 50);
     expect(s.hudGfx.clearCalls).toBe(hudClearsAfterBanner);
 
-    // C. Settlement default Armory notice & selected-turret notice fit comfortably on 1 line (<= 450px)
+    // C. Settlement default Armory notice (48 Ash -> 4 affordable Lv.1 bonuses) & selected-turret notice fit comfortably on 1 line (<= 450px)
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
     advanceMs(scene, 250, 50);
     s.renderOverlays();
-    expect(s.armoryNoticeLabel.text).toBe('1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击');
+    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 4 项 · [Enter / Space / H] 出击');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap!.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
@@ -5399,6 +5402,566 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryNotice).toContain('-85 灰烬');
 
       s.events.emit('shutdown');
+    }
+  });
+
+  it('33. [Direction #1 Pure View-Model] computeArmoryGuidanceView covers all affordability tiers, suppressors, input sanitization, and strict CJK width & preview-button clearance', () => {
+    const baseInput: ArmoryGuidanceInput = {
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 0,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: false,
+      activeMidRunProgress: false,
+      saveFailed: false,
+      devCardsReadOnly: false,
+    };
+
+    // A. 0 Ash default states (touch, desktop end-screen, desktop active mid-run, desktop fresh mid-run)
+    const zeroTouch = computeArmoryGuidanceView({ ...baseInput, isTouchMode: true });
+    expect(zeroTouch).toEqual({
+      hasActionableGuidance: false,
+      affordableTotal: 0,
+      defaultNotice: '轻点炮型装配或试射 · 轻点解锁规则卡与改装',
+      noticeIsHighlighted: false,
+      turretsHeaderText: '炮型装配 / 解锁（轻点切换或解锁）',
+      turretsHeaderColor: '#93c5fd',
+      cardsHeaderText: '进阶规则卡（解锁后加入局内三选一卡池）',
+      cardsHeaderColor: '#7cc7e8',
+      bonusesHeaderText: '永久改装（等级上限封顶）',
+      bonusesHeaderColor: '#8fb88a',
+    });
+
+    const zeroDesktopEnd = computeArmoryGuidanceView(baseInput);
+    expect(zeroDesktopEnd).toEqual({
+      hasActionableGuidance: false,
+      affordableTotal: 0,
+      defaultNotice: '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击',
+      noticeIsHighlighted: false,
+      turretsHeaderText: '炮型装配 / 解锁（数字键 1-6 或点击）',
+      turretsHeaderColor: '#93c5fd',
+      cardsHeaderText: '进阶规则卡（解锁后加入局内三选一卡池）',
+      cardsHeaderColor: '#7cc7e8',
+      bonusesHeaderText: '永久改装（等级上限封顶）',
+      bonusesHeaderColor: '#8fb88a',
+    });
+
+    const zeroDesktopMidActive = computeArmoryGuidanceView({
+      ...baseInput,
+      isFromEndScreen: false,
+      activeMidRunProgress: true,
+    });
+    expect(zeroDesktopMidActive.hasActionableGuidance).toBe(false);
+    expect(zeroDesktopMidActive.defaultNotice).toBe('点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗');
+
+    const zeroDesktopMidFresh = computeArmoryGuidanceView({
+      ...baseInput,
+      isFromEndScreen: false,
+      activeMidRunProgress: false,
+    });
+    expect(zeroDesktopMidFresh.hasActionableGuidance).toBe(false);
+    expect(zeroDesktopMidFresh.defaultNotice).toBe(
+      '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回',
+    );
+
+    // B. Signature Run-1 20 Ash bonuses-only (2 affordable bonuses) across touch, desktop end-screen, desktop mid-run
+    const bonusesTouch = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableBonuses: 2,
+      isTouchMode: true,
+    });
+    expect(bonusesTouch).toEqual({
+      hasActionableGuidance: true,
+      affordableTotal: 2,
+      defaultNotice: '▼ 下方永久改装可解锁 2 项 · 轻点金框强化',
+      noticeIsHighlighted: true,
+      turretsHeaderText: '炮型装配 / 解锁（轻点切换或解锁）',
+      turretsHeaderColor: '#93c5fd',
+      cardsHeaderText: '进阶规则卡（解锁后加入局内三选一卡池）',
+      cardsHeaderColor: '#7cc7e8',
+      bonusesHeaderText: '▼ 永久改装 · 可解锁 2 项（轻点金框）',
+      bonusesHeaderColor: '#fbbf24',
+    });
+
+    const bonusesDesktopEnd = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableBonuses: 2,
+      isTouchMode: false,
+      isFromEndScreen: true,
+    });
+    expect(bonusesDesktopEnd.hasActionableGuidance).toBe(true);
+    expect(bonusesDesktopEnd.noticeIsHighlighted).toBe(true);
+    expect(bonusesDesktopEnd.defaultNotice).toBe(
+      '▼ 下方永久改装可解锁 2 项 · [Enter / Space / H] 出击',
+    );
+    expect(bonusesDesktopEnd.bonusesHeaderText).toBe('▼ 永久改装 · 可解锁 2 项（点击金框）');
+    expect(bonusesDesktopEnd.bonusesHeaderColor).toBe('#fbbf24');
+
+    const bonusesDesktopMid = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableBonuses: 2,
+      isTouchMode: false,
+      isFromEndScreen: false,
+      activeMidRunProgress: true,
+    });
+    expect(bonusesDesktopMid.defaultNotice).toBe('▼ 下方永久改装可解锁 2 项 · [Esc] / [H] 返回');
+
+    // C. 65 Ash cards + bonuses AND cards-only (0 turrets)
+    const cardsAndBonusesTouch = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableCards: 1,
+      affordableBonuses: 4,
+      isTouchMode: true,
+    });
+    expect(cardsAndBonusesTouch.hasActionableGuidance).toBe(true);
+    expect(cardsAndBonusesTouch.affordableTotal).toBe(5);
+    expect(cardsAndBonusesTouch.defaultNotice).toBe('▼ 下方规则卡 1 项 · 改装 4 项可解锁 · 轻点金框');
+    expect(cardsAndBonusesTouch.cardsHeaderText).toBe('★ 进阶规则卡 · 可解锁 1 项（入局内卡池）');
+    expect(cardsAndBonusesTouch.cardsHeaderColor).toBe('#fbbf24');
+    expect(cardsAndBonusesTouch.bonusesHeaderText).toBe('▼ 永久改装 · 可解锁 4 项（轻点金框）');
+    expect(cardsAndBonusesTouch.bonusesHeaderColor).toBe('#fbbf24');
+    expect(cardsAndBonusesTouch.turretsHeaderColor).toBe('#93c5fd');
+
+    const cardsOnlyTouch = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableCards: 2,
+      affordableBonuses: 0,
+      isTouchMode: true,
+    });
+    expect(cardsOnlyTouch.defaultNotice).toBe('▼ 下方规则卡可解锁 2 项 · 轻点金框解锁');
+    expect(cardsOnlyTouch.cardsHeaderColor).toBe('#fbbf24');
+    expect(cardsOnlyTouch.bonusesHeaderColor).toBe('#8fb88a');
+
+    const cardsDesktopEnd = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableCards: 1,
+      affordableBonuses: 4,
+      isTouchMode: false,
+      isFromEndScreen: true,
+    });
+    expect(cardsDesktopEnd.defaultNotice).toBe('▼ 规则卡/改装可解锁 5 项 · [Enter / Space / H] 出击');
+
+    const cardsDesktopMid = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableCards: 1,
+      affordableBonuses: 4,
+      isTouchMode: false,
+      isFromEndScreen: false,
+    });
+    expect(cardsDesktopMid.defaultNotice).toBe('▼ 规则卡/改装可解锁 5 项 · [Esc] / [H] 返回');
+
+    // D. 100+ Ash turrets + cards + bonuses
+    const turretsTouch = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 1,
+      affordableCards: 4,
+      affordableBonuses: 4,
+      isTouchMode: true,
+    });
+    expect(turretsTouch.hasActionableGuidance).toBe(true);
+    expect(turretsTouch.affordableTotal).toBe(9);
+    expect(turretsTouch.defaultNotice).toBe('★ 可解锁 9 项新武装（含 1 门新炮）· 轻点金框');
+    expect(turretsTouch.turretsHeaderText).toBe('★ 炮型装配 · 可解锁 1 门');
+    expect(turretsTouch.turretsHeaderColor).toBe('#fbbf24');
+    expect(turretsTouch.cardsHeaderColor).toBe('#fbbf24');
+    expect(turretsTouch.bonusesHeaderColor).toBe('#fbbf24');
+
+    const turretsDesktopEnd = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 5,
+      affordableCards: 4,
+      affordableBonuses: 4,
+      isTouchMode: false,
+      isFromEndScreen: true,
+    });
+    expect(turretsDesktopEnd.affordableTotal).toBe(13);
+    expect(turretsDesktopEnd.defaultNotice).toBe('★ 可解锁 13 项新武装 · [Enter / Space / H] 出击');
+    expect(turretsDesktopEnd.turretsHeaderText).toBe('★ 炮型装配（1-6 · 可解锁 5 门）');
+    expect(turretsDesktopEnd.turretsHeaderColor).toBe('#fbbf24');
+
+    const turretsDesktopMid = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 2,
+      affordableCards: 2,
+      affordableBonuses: 4,
+      isTouchMode: false,
+      isFromEndScreen: false,
+    });
+    expect(turretsDesktopMid.defaultNotice).toBe('★ 可解锁 8 项新武装 · [Esc] / [H] 返回');
+
+    // E. devCardsReadOnly suppression zeroes effective counts and suppresses all gold highlights
+    const devSuppressed = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 5,
+      affordableCards: 4,
+      affordableBonuses: 4,
+      isTouchMode: true,
+      devCardsReadOnly: true,
+    });
+    expect(devSuppressed).toEqual(zeroTouch);
+
+    // F. saveFailed & midRunChanged suppression preserve exact legacy default notices & calm headers
+    const saveFailedView = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 2,
+      affordableCards: 2,
+      affordableBonuses: 4,
+      saveFailed: true,
+    });
+    expect(saveFailedView.hasActionableGuidance).toBe(false);
+    expect(saveFailedView.noticeIsHighlighted).toBe(false);
+    expect(saveFailedView.defaultNotice).toBe('存档写入失败（可能处于无痕模式或空间不足）');
+    expect(saveFailedView.turretsHeaderColor).toBe('#93c5fd');
+    expect(saveFailedView.cardsHeaderColor).toBe('#7cc7e8');
+    expect(saveFailedView.bonusesHeaderColor).toBe('#8fb88a');
+
+    const midRunChangedTouch = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableBonuses: 3,
+      isTouchMode: true,
+      isFromEndScreen: false,
+      midRunChanged: true,
+    });
+    expect(midRunChangedTouch.hasActionableGuidance).toBe(false);
+    expect(midRunChangedTouch.noticeIsHighlighted).toBe(false);
+    expect(midRunChangedTouch.defaultNotice).toBe('新装备/改装将于下局生效 · 轻点返回战斗');
+    expect(midRunChangedTouch.bonusesHeaderColor).toBe('#8fb88a');
+
+    const midRunChangedDesktop = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableBonuses: 3,
+      isTouchMode: false,
+      isFromEndScreen: false,
+      midRunChanged: true,
+    });
+    expect(midRunChangedDesktop.hasActionableGuidance).toBe(false);
+    expect(midRunChangedDesktop.defaultNotice).toBe('新装备/改装将于下局生效 · [Esc] / [H] 返回战斗');
+
+    // G. Negative / NaN / Infinity / fractional count sanitization
+    const sanitized = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: -3,
+      affordableCards: Number.NaN,
+      affordableBonuses: Number.POSITIVE_INFINITY,
+    });
+    expect(sanitized.affordableTotal).toBe(0);
+    expect(sanitized.hasActionableGuidance).toBe(false);
+
+    const floored = computeArmoryGuidanceView({
+      ...baseInput,
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 2.9,
+      isTouchMode: true,
+    });
+    expect(floored.affordableTotal).toBe(2);
+    expect(floored.defaultNotice).toBe('▼ 下方永久改装可解锁 2 项 · 轻点金框强化');
+
+    // H. Exhaustive CJK width (<= 410px), desktop key-hint invariants, & header clearances across all branches
+    const cases: ReadonlyArray<ArmoryGuidanceInput> = [
+      { ...baseInput, affordableBonuses: 4, isTouchMode: true },
+      { ...baseInput, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: true },
+      { ...baseInput, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: false },
+      { ...baseInput, affordableCards: 4, affordableBonuses: 4, isTouchMode: true },
+      { ...baseInput, affordableCards: 4, affordableBonuses: 0, isTouchMode: true },
+      { ...baseInput, affordableCards: 4, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: true },
+      { ...baseInput, affordableCards: 4, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: false },
+      { ...baseInput, affordableTurrets: 5, affordableCards: 4, affordableBonuses: 4, isTouchMode: true },
+      { ...baseInput, affordableTurrets: 5, affordableCards: 4, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: true },
+      { ...baseInput, affordableTurrets: 5, affordableCards: 4, affordableBonuses: 4, isTouchMode: false, isFromEndScreen: false },
+    ];
+    for (const c of cases) {
+      const v = computeArmoryGuidanceView(c);
+      expect(estimateCjk12PxWidth(v.defaultNotice), `notice <= 410px: ${v.defaultNotice}`).toBeLessThanOrEqual(410);
+      if (!c.isTouchMode && c.isFromEndScreen) {
+        expect(v.defaultNotice).toContain('[Enter / Space / H] 出击');
+      }
+      if (!c.isTouchMode && !c.isFromEndScreen) {
+        expect(v.defaultNotice).toContain('[H] 返回');
+      }
+      const turretHeader13Px = estimateCjk12PxWidth(v.turretsHeaderText) * (13 / 12);
+      expect(32 + turretHeader13Px, `turret header clears ARMORY_PREVIEW_BTN - 40: ${v.turretsHeaderText}`).toBeLessThan(
+        ARMORY_PREVIEW_BTN.x - 40,
+      );
+      expect(estimateCjk12PxWidth(v.cardsHeaderText) * (13 / 12)).toBeLessThanOrEqual(476);
+      expect(estimateCjk12PxWidth(v.bonusesHeaderText) * (13 / 12)).toBeLessThanOrEqual(476);
+    }
+  });
+
+  it('34. [Direction #1 Live Armory Spotlight] Run-1 defeat (20 Ash) touch spotlight -> 20->0 Ash purchase clears gold to sole 出击 CTA -> 100 Ash all-section spotlight -> ?cards=all suppression -> strict WCAG & 0 idle redraws', () => {
+    type GuidanceSceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      armorySectionTurrets: { x: number; text: string; visible: boolean; style: { color: string } };
+      armorySectionCards: { x: number; text: string; visible: boolean; style: { color: string } };
+      armorySectionBonuses: { x: number; text: string; visible: boolean; style: { color: string } };
+      armoryTurretSlots: Array<{
+        titleText: { x: number; text: string; visible: boolean; style: { color: string } };
+        subText: { x: number; text: string; visible: boolean; style: { color: string } };
+      }>;
+      armoryBonusSlots: Array<{
+        titleText: { x: number; text: string; visible: boolean; style: { color: string } };
+        subText: { x: number; text: string; visible: boolean; style: { color: string } };
+      }>;
+      getArmoryTurretSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+      getArmoryCardSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+      getArmoryBonusSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+    };
+
+    const hasWarmAmberTile = (
+      gfx: SceneTestAccess['overlayGfx'],
+      rect: { x: number; y: number; w: number; h: number },
+    ): boolean => {
+      const hasFill = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === rect.w &&
+          r.h === rect.h &&
+          r.color === 0x221b11 &&
+          Math.abs(r.alpha - 0.98) < 1e-3,
+      );
+      const has2PxTopBorder = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === rect.w &&
+          r.h === 2 &&
+          r.color === 0xf59e0b &&
+          r.alpha === 1,
+      );
+      const hasLeftAccentBar = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x + 2 &&
+          r.y === rect.y + 2 &&
+          r.w === 3 &&
+          r.h === rect.h - 4 &&
+          r.color === 0xfbbf24 &&
+          r.alpha === 1,
+      );
+      return hasFill && has2PxTopBorder && hasLeftAccentBar;
+    };
+
+    const touchTap = (sc: SceneTestAccess, x: number, y: number, id = 1): void => {
+      sc.input.emit('pointerdown', {
+        id,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      sc.input.emit('pointerup', {
+        id,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // --- Part A: Run-1 T4 defeat yielding exact 20 Ash (16 tide + 4 kill) in touch mode ---
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    scene.create();
+    const s = scene as unknown as GuidanceSceneAccess;
+
+    // Activate touch mode cleanly
+    touchTap(s, 270, 480, 1);
+
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      // tide 4 defeat: rawTideAsh = (4-1)*4 + 4 = 16; kills 100 -> killAsh = 4 -> exact 20 Ash
+      { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 100, score: 1100 },
+    ]);
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    advanceMs(scene, 950, 50);
+
+    // Tap Settlement primary CTA ("前往军械库") -> opens Armory with 240ms lock
+    touchTap(s, 270, 580, 2);
+    expect(s.armoryOpen).toBe(true);
+    advanceMs(scene, 260, 50);
+    s.renderOverlays();
+
+    // Notice & Section headers: bonuses-only gold guidance, turrets & cards calm
+    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 2 项 · 轻点金框强化');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
+    expect(estimateCjk12PxWidth(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(410);
+    expect(s.armorySectionTurrets.text).toBe('炮型装配 / 解锁（轻点切换或解锁）');
+    expect(s.armorySectionTurrets.style.color).toBe('#93c5fd');
+    expect(s.armorySectionCards.text).toBe('进阶规则卡（解锁后加入局内三选一卡池）');
+    expect(s.armorySectionCards.style.color).toBe('#7cc7e8');
+    expect(s.armorySectionBonuses.text).toBe('▼ 永久改装 · 可解锁 2 项（轻点金框）');
+    expect(s.armorySectionBonuses.style.color).toBe('#fbbf24');
+
+    // Exact 2 affordable Lv.1 bonuses (slot 0 壁垒补强 20 Ash, slot 2 散热歧管 20 Ash) spotlighted in warm amber + 2px border + 3px left accent bar
+    for (const idx of [0, 2]) {
+      const rect = s.getArmoryBonusSlotRect(idx);
+      expect(hasWarmAmberTile(s.overlayGfx, rect), `bonus slot ${idx} has warm amber spotlight`).toBe(true);
+      expect(s.armoryBonusSlots[idx]!.titleText.x - (rect.x + 5)).toBe(5); // crisp 5px clearance past accent bar
+      expect(s.armoryBonusSlots[idx]!.titleText.style.color).toBe('#fef3c7');
+      expect(s.armoryBonusSlots[idx]!.subText.style.color).toBe('#fbbf24');
+    }
+
+    // 2 unaffordable bonuses (slot 1 膛线定标 22 Ash, slot 3 灰烬收集器 25 Ash), 4 locked cards, & 5 locked turrets recessed to #94a3b8
+    for (const idx of [1, 3]) {
+      const rect = s.getArmoryBonusSlotRect(idx);
+      expect(hasWarmAmberTile(s.overlayGfx, rect), `unaffordable bonus ${idx} not amber`).toBe(false);
+      expect(s.armoryBonusSlots[idx]!.titleText.style.color).toBe('#94a3b8');
+      expect(s.armoryBonusSlots[idx]!.subText.style.color).toBe('#94a3b8');
+    }
+    for (let i = 0; i < 4; i += 1) {
+      const rect = s.getArmoryCardSlotRect(i);
+      expect(hasWarmAmberTile(s.overlayGfx, rect), `unaffordable card ${i} not amber`).toBe(false);
+      expect(s.armoryCardSlots[i]!.titleText.style.color).toBe('#94a3b8');
+      expect(s.armoryCardSlots[i]!.subText.style.color).toBe('#94a3b8');
+    }
+    expect(s.armoryTurretSlots[0]!.titleText.style.color).toBe('#fef3c7'); // equipped starter stays bright
+    for (let i = 1; i < 6; i += 1) {
+      const rect = s.getArmoryTurretSlotRect(i);
+      expect(hasWarmAmberTile(s.overlayGfx, rect), `unaffordable turret ${i} not amber`).toBe(false);
+      expect(s.armoryTurretSlots[i]!.titleText.style.color).toBe('#94a3b8');
+      expect(s.armoryTurretSlots[i]!.subText.style.color).toBe('#94a3b8');
+    }
+
+    // Zero-earcut & strict WCAG 1.4.3 (>= 4.5:1) / 1.4.11 (>= 3.0:1) verification
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(contrastRatioHex(cssHexToInt('#fbbf24'), 1, 0x11151d)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(cssHexToInt('#fef3c7'), 1, 0x221b11)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(cssHexToInt('#fbbf24'), 1, 0x221b11)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(cssHexToInt('#94a3b8'), 1, 0x12161f)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(cssHexToInt('#94a3b8'), 1, 0x131720)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(cssHexToInt('#94a3b8'), 1, 0x141922)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(0xf59e0b, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(0xfbbf24, 1, 0x221b11)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(0x64748b, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+
+    // Idle Armory frames perform 0 redraws
+    const idleClearsBefore = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(2000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleClearsBefore);
+
+    // --- Part B: Purchasing 壁垒补强 Lv.1 (20 -> 0 Ash) clears all gold tile accents & restores calm headers so 出击 is the sole gold CTA ---
+    const bonus0Rect = s.getArmoryBonusSlotRect(0);
+    touchTap(s, bonus0Rect.x + bonus0Rect.w * 0.5, bonus0Rect.y + bonus0Rect.h * 0.5, 3);
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(scene.getMetaStore().getState().ash).toBe(0);
+    s.renderOverlays();
+
+    // Immediately after purchase: calm default section headers, post-purchase #cbd5e1 notice, zero warm-amber tiles & zero accent bars
+    expect(s.armorySectionBonuses.text).toBe('永久改装（等级上限封顶）');
+    expect(s.armorySectionBonuses.style.color).toBe('#8fb88a');
+    expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
+    expect(s.armoryNoticeLabel.text).toContain('轻点「出击」开战');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+    expect(s.overlayGfx.fillRects.some((r) => r.color === 0x221b11)).toBe(false);
+    expect(s.overlayGfx.fillRects.some((r) => r.color === 0xfbbf24 && r.w === 3)).toBe(false);
+
+    // Advance past 420ms celebratory unlock pulse -> 出击 CTA (y=788) is the SOLE 0xf59e0b gold element on screen!
+    advanceMs(scene, 500, 50);
+    s.renderOverlays();
+    const amberRectsAfterPulse = s.overlayGfx.fillRects.filter((r) => r.color === 0xf59e0b);
+    expect(amberRectsAfterPulse.length).toBe(1);
+    expect(amberRectsAfterPulse[0]).toMatchObject({ x: 90, y: 788, w: 360, h: 48 });
+
+    const clearsAfterPurchase = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(4000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(clearsAfterPurchase);
+
+    // Clearing notice at 0 Ash restores exact calm touch default notice in #cbd5e1
+    s.armoryNotice = '';
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+
+    // --- Part C: High Ash (100 Ash) highlights affordable turret + cards + bonuses across ALL 3 sections ---
+    scene.getMetaStore().resetForTesting({ ash: 100 });
+    s.armoryNotice = '';
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
+    expect(s.armorySectionTurrets.text).toBe('★ 炮型装配 · 可解锁 1 门');
+    expect(s.armorySectionTurrets.style.color).toBe('#fbbf24');
+    expect(s.armorySectionCards.text).toBe('★ 进阶规则卡 · 可解锁 4 项（入局内卡池）');
+    expect(s.armorySectionCards.style.color).toBe('#fbbf24');
+    expect(s.armorySectionBonuses.text).toBe('▼ 永久改装 · 可解锁 4 项（轻点金框）');
+    expect(s.armorySectionBonuses.style.color).toBe('#fbbf24');
+    expect(hasWarmAmberTile(s.overlayGfx, s.getArmoryTurretSlotRect(1))).toBe(true); // 断脊 (80 Ash)
+    expect(s.armoryTurretSlots[1]!.titleText.style.color).toBe('#fef3c7');
+    expect(hasWarmAmberTile(s.overlayGfx, s.getArmoryTurretSlotRect(2))).toBe(false); // 裂口 (120 Ash)
+    expect(s.armoryTurretSlots[2]!.titleText.style.color).toBe('#94a3b8');
+    for (let i = 0; i < 4; i += 1) {
+      expect(hasWarmAmberTile(s.overlayGfx, s.getArmoryCardSlotRect(i))).toBe(true);
+      expect(s.armoryCardSlots[i]!.titleText.style.color).toBe('#fef3c7');
+    }
+    for (let i = 0; i < 4; i += 1) {
+      expect(hasWarmAmberTile(s.overlayGfx, s.getArmoryBonusSlotRect(i))).toBe(true);
+      expect(s.armoryBonusSlots[i]!.titleText.style.color).toBe('#fef3c7');
+    }
+
+    s.events.emit('shutdown');
+
+    // --- Part D: ?cards=all (devCardsReadOnly) suppresses ALL gold actionable guidance & spotlights even with 300 Ash ---
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    win.location.search = '?cards=all';
+    try {
+      saveMetaSave(win.localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+      });
+      const devScene = new AshtideScene();
+      devScene.create();
+      const ds = devScene as unknown as GuidanceSceneAccess;
+
+      ds.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(ds.armoryOpen).toBe(true);
+      ds.renderOverlays();
+
+      expect(ds.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+      expect(ds.armoryNoticeLabel.text).toBe('1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回');
+      expect(ds.armorySectionTurrets.text).toBe('炮型装配 / 解锁（数字键 1-6 或点击）');
+      expect(ds.armorySectionTurrets.style.color).toBe('#93c5fd');
+      expect(ds.armorySectionCards.text).toBe('进阶规则卡（解锁后加入局内三选一卡池）');
+      expect(ds.armorySectionCards.style.color).toBe('#7cc7e8');
+      expect(ds.armorySectionBonuses.text).toBe('永久改装（等级上限封顶）');
+      expect(ds.armorySectionBonuses.style.color).toBe('#8fb88a');
+
+      // Zero warm-amber tiles, zero left accent bars, all locked/non-maxed titles & subtexts recessed to #94a3b8
+      expect(ds.overlayGfx.fillRects.some((r) => r.color === 0x221b11)).toBe(false);
+      expect(ds.overlayGfx.fillRects.some((r) => r.color === 0xfbbf24 && r.w === 3)).toBe(false);
+      for (let i = 1; i < 6; i += 1) {
+        expect(ds.armoryTurretSlots[i]!.titleText.style.color).toBe('#94a3b8');
+        expect(ds.armoryTurretSlots[i]!.subText.style.color).toBe('#94a3b8');
+      }
+      for (let i = 0; i < 4; i += 1) {
+        expect(ds.armoryCardSlots[i]!.titleText.style.color).toBe('#94a3b8');
+        expect(ds.armoryCardSlots[i]!.subText.style.color).toBe('#94a3b8');
+        expect(ds.armoryBonusSlots[i]!.titleText.style.color).toBe('#94a3b8');
+        expect(ds.armoryBonusSlots[i]!.subText.style.color).toBe('#94a3b8');
+      }
+
+      const devIdleClears = ds.overlayGfx.clearCalls;
+      for (let f = 0; f < 60; f += 1) {
+        devScene.update(1000 + f * 16.67, 16.67);
+      }
+      expect(ds.overlayGfx.clearCalls).toBe(devIdleClears);
+
+      ds.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
     }
   });
 });

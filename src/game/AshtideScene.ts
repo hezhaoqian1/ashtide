@@ -35,6 +35,7 @@ import {
   CLIMAX_VICTORY_TITLE_TEXT,
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
+  computeArmoryGuidanceView,
   computeSettlementRollDisplay,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
@@ -2868,6 +2869,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayFlashKey = -1;
   private lastArmoryOverlayTouchMode: boolean | null = null;
   private lastArmoryOverlayPressedTargetId: string | null = null;
+  private lastArmoryOverlayReadOnly: boolean | null = null;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
   private lastPausedBackdropPhase: SimPhase | '' = '';
   private lastPausedBackdropTide = -1;
@@ -23699,6 +23701,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastArmoryOverlayFlashKey = -1;
     this.lastArmoryOverlayTouchMode = null;
     this.lastArmoryOverlayPressedTargetId = null;
+    this.lastArmoryOverlayReadOnly = null;
   }
 
   private isMetaSaveFailed(): boolean {
@@ -23737,6 +23740,7 @@ export class AshtideScene extends Phaser.Scene {
         const midRunChanged = this.hasMidRunLoadoutChanged();
         const activeMidRunProgress = this.isActiveMidRunProgress();
         const saveFailed = this.isMetaSaveFailed();
+        const devCardsReadOnly = this.isMetaPersistenceDisabled();
         const pressedTargetId =
           isTouchMode && this.armoryInputLockMs <= 0 ? this.touchArmoryPressedTargetId : null;
         if (
@@ -23753,7 +23757,8 @@ export class AshtideScene extends Phaser.Scene {
           this.lastArmoryOverlaySaveFailed === saveFailed &&
           this.lastArmoryOverlayFlashKey === flashKey &&
           this.lastArmoryOverlayTouchMode === isTouchMode &&
-          this.lastArmoryOverlayPressedTargetId === pressedTargetId
+          this.lastArmoryOverlayPressedTargetId === pressedTargetId &&
+          this.lastArmoryOverlayReadOnly === devCardsReadOnly
         ) {
           return;
         }
@@ -23770,6 +23775,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastArmoryOverlayFlashKey = flashKey;
         this.lastArmoryOverlayTouchMode = isTouchMode;
         this.lastArmoryOverlayPressedTargetId = pressedTargetId;
+        this.lastArmoryOverlayReadOnly = devCardsReadOnly;
       } else {
         this.resetArmoryOverlayCache();
       }
@@ -25894,31 +25900,62 @@ export class AshtideScene extends Phaser.Scene {
     const midRunChanged = !isFromEndScreen && this.hasMidRunLoadoutChanged();
     const activeMidRunProgress = this.isActiveMidRunProgress();
     const isTouchMode = this.touchTracker.isTouchModeActive();
-    const defaultNotice = saveFailed
-      ? '存档写入失败（可能处于无痕模式或空间不足）'
-      : isTouchMode
-        ? midRunChanged
-          ? '新装备/改装将于下局生效 · 轻点返回战斗'
-          : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
-        : isFromEndScreen
-          ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
-          : midRunChanged
-            ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
-            : activeMidRunProgress
-              ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
-              : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+    const devCardsReadOnly = this.isMetaPersistenceDisabled();
+
+    let affordableTurrets = 0;
+    for (let i = 0; i < snapshot.turrets.length; i += 1) {
+      const entry = snapshot.turrets[i]!;
+      if (!entry.unlocked && entry.canAfford) {
+        affordableTurrets += 1;
+      }
+    }
+    const unlockableCards: MetaCardCatalogEntry[] = [];
+    let affordableCards = 0;
+    for (let i = 0; i < snapshot.cards.length; i += 1) {
+      const entry = snapshot.cards[i]!;
+      if (!entry.starter) {
+        unlockableCards.push(entry);
+        if (!entry.unlocked && entry.canAfford) {
+          affordableCards += 1;
+        }
+      }
+    }
+    let affordableBonuses = 0;
+    for (let i = 0; i < snapshot.bonuses.length; i += 1) {
+      const entry = snapshot.bonuses[i]!;
+      if (!entry.isMaxed && entry.canAfford) {
+        affordableBonuses += 1;
+      }
+    }
+
+    const guidance = computeArmoryGuidanceView({
+      affordableTurrets,
+      affordableCards,
+      affordableBonuses,
+      isTouchMode,
+      isFromEndScreen,
+      midRunChanged,
+      activeMidRunProgress,
+      saveFailed,
+      devCardsReadOnly,
+    });
+
     this.setTextIfChanged(
       this.armoryNoticeLabel,
-      this.armoryNotice.length > 0 ? this.armoryNotice : defaultNotice,
+      this.armoryNotice.length > 0 ? this.armoryNotice : guidance.defaultNotice,
     );
+    const isErrorOrWarningNotice =
+      saveFailed ||
+      (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
+      this.armoryNotice.startsWith('灰烬不足') ||
+      this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE;
     this.setColorIfChanged(
       this.armoryNoticeLabel,
-      saveFailed ||
-        (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
-        this.armoryNotice.startsWith('灰烬不足') ||
-        this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE
+      isErrorOrWarningNotice
         ? '#fca5a5'
-        : '#cbd5e1',
+        : this.armoryNotice.length === 0 && guidance.noticeIsHighlighted
+          ? '#fbbf24'
+          : '#cbd5e1',
     );
     this.armoryNoticeLabel.setVisible(true);
 
@@ -25926,10 +25963,8 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(0x2a3140, 1);
     g.fillRect(ARMORY_PANEL.x + 12, 138, ARMORY_PANEL.w - 24, 1);
 
-    const turretsHeader = isTouchMode
-      ? '炮型装配 / 解锁（轻点切换或解锁）'
-      : '炮型装配 / 解锁（数字键 1-6 或点击）';
-    this.setTextIfChanged(this.armorySectionTurrets, turretsHeader);
+    this.setTextIfChanged(this.armorySectionTurrets, guidance.turretsHeaderText);
+    this.setColorIfChanged(this.armorySectionTurrets, guidance.turretsHeaderColor);
     this.armorySectionTurrets.setVisible(true);
     drawArmoryPreviewButton(
       g,
@@ -25949,14 +25984,21 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryTurretSlotRect(i);
       const isSelected = entry.id === selectedTurretId;
+      const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
 
-      const bgColor = isSelected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
+      const bgColor = isSelected
+        ? 0x1d293a
+        : entry.unlocked
+          ? 0x171c26
+          : isAffordableLocked
+            ? 0x221b11
+            : 0x12161f;
       const borderColor = isSelected
         ? 0xfbbf24
         : entry.unlocked
           ? 0x8194ad
-          : entry.canAfford
-            ? 0xe89b3c
+          : isAffordableLocked
+            ? 0xf59e0b
             : 0x64748b;
       g.fillStyle(bgColor, 0.98);
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -25966,13 +26008,26 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        isSelected ? 2 : 1,
+        isSelected || isAffordableLocked ? 2 : 1,
         borderColor,
         1,
       );
+      if (isAffordableLocked) {
+        g.fillStyle(0xfbbf24, 1);
+        g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      }
 
       this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
-      this.setColorIfChanged(slot.titleText, isSelected ? '#fef3c7' : '#f1f5f9');
+      this.setColorIfChanged(
+        slot.titleText,
+        isSelected
+          ? '#fef3c7'
+          : entry.unlocked
+            ? '#f1f5f9'
+            : isAffordableLocked
+              ? '#fef3c7'
+              : '#94a3b8',
+      );
       slot.titleText.setVisible(true);
 
       const subStr = isSelected
@@ -25989,7 +26044,7 @@ export class AshtideScene extends Phaser.Scene {
           ? '#4ade80'
           : entry.unlocked
             ? '#93c5fd'
-            : entry.canAfford
+            : isAffordableLocked
               ? '#fbbf24'
               : '#94a3b8',
       );
@@ -25997,8 +26052,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Section 2: Unlockable Rule Cards
+    this.setTextIfChanged(this.armorySectionCards, guidance.cardsHeaderText);
+    this.setColorIfChanged(this.armorySectionCards, guidance.cardsHeaderColor);
     this.armorySectionCards.setVisible(true);
-    const unlockableCards = snapshot.cards.filter((c) => !c.starter);
     for (let i = 0; i < this.armoryCardSlots.length; i += 1) {
       const slot = this.armoryCardSlots[i]!;
       const entry = unlockableCards[i];
@@ -26008,8 +26064,12 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryCardSlotRect(i);
+      const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
 
-      g.fillStyle(entry.unlocked ? 0x17212a : 0x131720, 0.98);
+      g.fillStyle(
+        entry.unlocked ? 0x17212a : isAffordableLocked ? 0x221b11 : 0x131720,
+        0.98,
+      );
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
       drawRectTrimFast(
         g,
@@ -26017,13 +26077,20 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        1,
-        entry.unlocked ? 0x4ade80 : entry.canAfford ? 0x7cc7e8 : 0x64748b,
+        isAffordableLocked ? 2 : 1,
+        entry.unlocked ? 0x4ade80 : isAffordableLocked ? 0xf59e0b : 0x64748b,
         1,
       );
+      if (isAffordableLocked) {
+        g.fillStyle(0xfbbf24, 1);
+        g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      }
 
       this.setTextIfChanged(slot.titleText, entry.name);
-      this.setColorIfChanged(slot.titleText, entry.unlocked ? '#e2f8ec' : '#f1f5f9');
+      this.setColorIfChanged(
+        slot.titleText,
+        entry.unlocked ? '#e2f8ec' : isAffordableLocked ? '#fef3c7' : '#94a3b8',
+      );
       slot.titleText.setVisible(true);
 
       const excludedTurrets = entry.def.draftPolicy.excludedTurrets;
@@ -26041,7 +26108,7 @@ export class AshtideScene extends Phaser.Scene {
         ? isExcludedForSelected
           ? '#fbbf24'
           : '#4ade80'
-        : entry.canAfford
+        : isAffordableLocked
           ? '#fbbf24'
           : '#94a3b8';
       this.setTextIfChanged(slot.subText, subTextStr);
@@ -26050,6 +26117,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Section 3: Permanent Bonuses
+    this.setTextIfChanged(this.armorySectionBonuses, guidance.bonusesHeaderText);
+    this.setColorIfChanged(this.armorySectionBonuses, guidance.bonusesHeaderColor);
     this.armorySectionBonuses.setVisible(true);
     for (let i = 0; i < this.armoryBonusSlots.length; i += 1) {
       const slot = this.armoryBonusSlots[i]!;
@@ -26060,8 +26129,9 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryBonusSlotRect(i);
+      const isAffordable = !devCardsReadOnly && !entry.isMaxed && entry.canAfford;
 
-      g.fillStyle(entry.isMaxed ? 0x18241d : 0x141922, 0.98);
+      g.fillStyle(entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : 0x141922, 0.98);
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
       drawRectTrimFast(
         g,
@@ -26069,13 +26139,20 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        1,
-        entry.isMaxed ? 0x4ade80 : entry.canAfford ? 0xe89b3c : 0x64748b,
+        isAffordable ? 2 : 1,
+        entry.isMaxed ? 0x4ade80 : isAffordable ? 0xf59e0b : 0x64748b,
         1,
       );
+      if (isAffordable) {
+        g.fillStyle(0xfbbf24, 1);
+        g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      }
 
       this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);
-      this.setColorIfChanged(slot.titleText, entry.isMaxed ? '#86efac' : '#f1f5f9');
+      this.setColorIfChanged(
+        slot.titleText,
+        entry.isMaxed ? '#86efac' : isAffordable ? '#fef3c7' : '#94a3b8',
+      );
       slot.titleText.setVisible(true);
 
       const subStr =
@@ -26085,7 +26162,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
-        entry.isMaxed ? '#86efac' : entry.canAfford ? '#fbbf24' : '#94a3b8',
+        entry.isMaxed ? '#86efac' : isAffordable ? '#fbbf24' : '#94a3b8',
       );
       slot.subText.setVisible(true);
     }
@@ -26158,18 +26235,17 @@ export class AshtideScene extends Phaser.Scene {
     // R3.2 Armory Collection Progress Summary at y=766 (symmetric 22px clearance between bonus grid 744 and CTA 788)
     const m = snapshot.milestones;
     const progressBase = `武装进度：炮型 ${m.unlockedTurretCount}/${m.totalTurretCount} · 规则卡 ${m.unlockedCardCount}/${m.totalUnlockableCardCount} · 改装 ${m.bonusLevelsEarned}/${m.bonusLevelsTotal}`;
-    const progressText =
-      m.affordableCount > 0
-        ? `${progressBase} · 可解锁 ${m.affordableCount} 项`
-        : m.nextCheapestUnlock === null
-          ? `${progressBase} · 全武装满级`
-          : progressBase;
-    const progressColor =
-      m.affordableCount > 0
-        ? '#86efac'
-        : m.nextCheapestUnlock === null
-          ? '#fde68a'
-          : '#cbd5e1';
+    const showAffordableProgress = !devCardsReadOnly && m.affordableCount > 0;
+    const progressText = showAffordableProgress
+      ? `${progressBase} · 可解锁 ${m.affordableCount} 项`
+      : m.nextCheapestUnlock === null
+        ? `${progressBase} · 全武装满级`
+        : progressBase;
+    const progressColor = showAffordableProgress
+      ? '#86efac'
+      : m.nextCheapestUnlock === null
+        ? '#fde68a'
+        : '#cbd5e1';
     this.setTextIfChanged(this.armoryProgressLabel, progressText);
     this.setColorIfChanged(this.armoryProgressLabel, progressColor);
     this.armoryProgressLabel.setVisible(true);
