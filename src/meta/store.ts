@@ -1177,7 +1177,11 @@ export class MetaProgressionStore {
         if (
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
-          (clearedFutureConflict || (wasPendingStorageHeal && !this.lastSaveResult.ok))
+          (clearedFutureConflict ||
+            (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
+            (!this.lastSaveResult.ok &&
+              this.lastSaveResult.primarySaved === true &&
+              this.lastSaveResult.backupSaved === false))
         ) {
           this.lastSaveResult = { ok: true };
         }
@@ -1235,7 +1239,6 @@ export class MetaProgressionStore {
         this.lastSyncedBackupRaw = rawBackup;
         const externalHealthy =
           inspected.status === 'ok' && rawPrimary !== null && rawPrimary === rawBackup;
-        const wasPendingStorageHeal = this.pendingStorageHeal;
         if (externalHealthy) {
           this.pendingStorageHeal = false;
         }
@@ -1249,8 +1252,7 @@ export class MetaProgressionStore {
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
           !this.pendingStorageHeal &&
-          (clearedFutureConflict ||
-            (externalHealthy && wasPendingStorageHeal && !this.lastSaveResult.ok))
+          (clearedFutureConflict || (externalHealthy && !this.lastSaveResult.ok))
         ) {
           this.lastSaveResult = { ok: true };
         }

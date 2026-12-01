@@ -6123,6 +6123,22 @@ export class AshtideScene extends Phaser.Scene {
       this.touchSettlementDownPointerId === pid ||
       this.touchTracker.isTouchPointerTracked(pid);
 
+    const releaseDroppedTouchPointer = (
+      pointer: Phaser.Input.Pointer,
+      pointerId: number,
+      nowMs: number,
+    ): void => {
+      this.activePointerIds.delete(pointerId);
+      this.removeTouchIdentifierMapping(pointerId, this.getTouchIdentifier(pointer));
+      this.touchTracker.onPointerUp(pointerId, nowMs);
+      if (
+        !this.touchTracker.isAimPointerActive() &&
+        !this.touchTracker.hasActiveTouchPointer()
+      ) {
+        this.pillPointerCaptured = false;
+      }
+    };
+
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
@@ -6256,15 +6272,29 @@ export class AshtideScene extends Phaser.Scene {
           this.touchArmoryDownPointerId !== null &&
           this.touchArmoryDownPointerId === pointerId
         ) {
-          const validArmoryPress =
-            isDown &&
-            this.armoryOpen &&
-            !this.turretShowcase.isOpen() &&
-            this.armoryInputLockMs <= 0 &&
-            this.touchArmoryDownTargetId !== null &&
-            isTouchTapWithinThreshold(this.touchArmoryDownX, this.touchArmoryDownY, lx, ly) &&
-            this.getArmoryHitTargetId(lx, ly, true) === this.touchArmoryDownTargetId;
-          this.touchArmoryPressedTargetId = validArmoryPress ? this.touchArmoryDownTargetId : null;
+          if (!isDown) {
+            this.touchArmoryDownPointerId = null;
+            this.touchArmoryDownTargetId = null;
+            this.touchArmoryPressedTargetId = null;
+          } else if (
+            !isTouchTapWithinThreshold(this.touchArmoryDownX, this.touchArmoryDownY, lx, ly)
+          ) {
+            this.touchArmoryDownTargetId = null;
+            this.touchArmoryPressedTargetId = null;
+          } else {
+            const validArmoryPress =
+              this.armoryOpen &&
+              !this.turretShowcase.isOpen() &&
+              this.armoryInputLockMs <= 0 &&
+              this.touchArmoryDownTargetId !== null &&
+              this.getArmoryHitTargetId(lx, ly, true) === this.touchArmoryDownTargetId;
+            this.touchArmoryPressedTargetId = validArmoryPress
+              ? this.touchArmoryDownTargetId
+              : null;
+          }
+        }
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -6279,7 +6309,8 @@ export class AshtideScene extends Phaser.Scene {
           if (
             wasTouch &&
             this.touchUpgradeDownPointerId === pointerId &&
-            !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly)
+            (!isDown ||
+              !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly))
           ) {
             this.touchUpgradeDownPointerId = null;
             this.touchUpgradeDownCardIdx = null;
@@ -6294,6 +6325,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId === pointerId
         ) {
           const validPress =
+            isDown &&
             !this.armoryOpen &&
             this.sim?.phase === 'upgrade' &&
             this.upgradeInputLockMs <= 0 &&
@@ -6301,6 +6333,9 @@ export class AshtideScene extends Phaser.Scene {
             isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly) &&
             this.hitTestUpgradeCard(lx, ly) === this.touchUpgradeDownCardIdx;
           this.touchUpgradePressedCardIdx = validPress ? this.touchUpgradeDownCardIdx! : -1;
+        }
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -6327,30 +6362,39 @@ export class AshtideScene extends Phaser.Scene {
             ) {
               this.clearPendingTouchSettlementTap();
             }
-            return;
-          }
-          const targetRect =
-            targetId === 'cta'
-              ? SETTLEMENT_CTA_BTN
-              : targetId === 'restart'
-                ? SETTLEMENT_QUICK_RESTART_BTN
-                : null;
-          const validSettlementPress =
-            !this.armoryOpen &&
-            (this.sim.phase === 'victory' || this.sim.phase === 'defeat') &&
-            !(this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) &&
-            !this.isMetaPersistenceDisabled() &&
-            this.endCooldownMs <= 0 &&
-            targetId !== null &&
-            targetRect !== null &&
-            isTouchTapWithinThreshold(
+          } else if (!isDown) {
+            this.clearPendingTouchSettlementTap();
+          } else if (
+            !isTouchTapWithinThreshold(
               this.touchSettlementDownX,
               this.touchSettlementDownY,
               lx,
               ly,
-            ) &&
-            this.isPointInRect(lx, ly, targetRect);
-          this.touchSettlementPressedTargetId = validSettlementPress ? targetId : null;
+            )
+          ) {
+            this.touchSettlementDownTargetId = null;
+            this.touchSettlementPressedTargetId = null;
+          } else {
+            const targetRect =
+              targetId === 'cta'
+                ? SETTLEMENT_CTA_BTN
+                : targetId === 'restart'
+                  ? SETTLEMENT_QUICK_RESTART_BTN
+                  : null;
+            const validSettlementPress =
+              !this.armoryOpen &&
+              (this.sim.phase === 'victory' || this.sim.phase === 'defeat') &&
+              !(this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) &&
+              !this.isMetaPersistenceDisabled() &&
+              this.endCooldownMs <= 0 &&
+              targetId !== null &&
+              targetRect !== null &&
+              this.isPointInRect(lx, ly, targetRect);
+            this.touchSettlementPressedTargetId = validSettlementPress ? targetId : null;
+          }
+        }
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }

@@ -563,6 +563,7 @@ interface SceneTestAccess {
     readonly newAshBalance: number;
   } | null;
   touchArmoryDownPointerId: number | null;
+  touchArmoryDownTargetId: string | null;
   touchArmoryPressedTargetId: string | null;
   touchShowcaseAimPointerId: number | null;
   touchArmoryPillDownPointerId: number | null;
@@ -612,6 +613,7 @@ interface SceneTestAccess {
     isTouchModeActive(): boolean;
     isCoolPadHeld(): boolean;
     isAimPointerActive(): boolean;
+    hasActiveTouchPointer(): boolean;
     isUiPointerCaptured(id: number): boolean;
     isPointerSuppressed(id: number): boolean;
     isTouchPointerTracked(id: number): boolean;
@@ -7464,5 +7466,204 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryOpen).toBe(true);
 
     s.events.emit('shutdown');
+  });
+
+  it('42. [Wave-11 BUG-1] Normal Armory, Settlement (normal & ?cards=all), and Upgrade handlePointerMove permanently cancel >28px swipe-off-and-back AND recover cleanly from dropped pointerup (!isDown)', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 250,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Normal Armory: swipe >28px away from locked turret/bonus & drift back within 28px MUST NOT spend Ash!
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    const ashBeforeSwipe = scene.getMetaStore().getState().ash;
+    // Touch down on 壁垒补强 bonus slot (147, 634, cost 20)
+    s.input.emit('pointerdown', makePointer(1, 147, 634, true, true, 1));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryDownTargetId).toBe('bonus:0');
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    // Swipe 60px right (> 28px threshold) -> permanently disarms touchArmoryDownTargetId & clears highlight!
+    s.input.emit('pointermove', makePointer(1, 207, 634, true, true, 1));
+    expect(s.touchArmoryDownTargetId).toBeNull();
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    // Drift back onto (147, 634) & lift -> MUST NOT spend Ash!
+    s.input.emit('pointermove', makePointer(1, 147, 634, true, true, 1));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.input.emit('pointerup', makePointer(1, 147, 634, true, false, 1));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeSwipe);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+
+    // 1a. Small jitter (<= 28px) out of tile edge & back onto tile STILL preserves press highlight & confirms cleanly!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 147, 608, true, true, 4));
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.input.emit('pointermove', makePointer(4, 147, 594, true, true, 4)); // 14px <= 28px into gap above tile
+    expect(s.touchArmoryDownTargetId).toBe('bonus:0');
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.input.emit('pointermove', makePointer(4, 147, 608, true, true, 4)); // back onto tile within 28px
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.input.emit('pointercancel', makePointer(4, 147, 608, true, false, 4));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeSwipe);
+
+    // 1b. Normal Armory dropped pointerup (!isDown on pointermove) MUST clear touchArmoryDownPointerId AND release
+    //     pointerId from touchTracker / activePointerIds (no touch soft-lock AND no permanent hybrid mouse lockout!)
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 147, 634, true, true, 2));
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    expect(s.touchTracker.isUiPointerCaptured(2)).toBe(true);
+    s.input.emit('pointermove', makePointer(2, 147, 634, true, false, 2)); // dropped pointerup -> isDown=false!
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    expect(s.touchArmoryDownTargetId).toBeNull();
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(2)).toBe(false);
+    // Hybrid mouse exit works cleanly after quiet window (no leaked activeTouchPointerIds!)
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 90));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    // Incrementing pointerId=3 (Android/iOS) immediately succeeds without soft-lock!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, 147, 634, true, true, 3));
+    expect(s.touchArmoryDownPointerId).toBe(3);
+    s.input.emit('pointerup', makePointer(3, 147, 634, true, false, 3));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeSwipe - 20);
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // 2. Upgrade modal: dropped pointerup (!isDown on pointermove) clears touchUpgradeDownPointerId & touchTracker,
+    //    prevents autonomous 320ms long-press detail popup, and keeps combat mouse input alive after card pick!
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(11, 270, 280, true, true, 11));
+    expect(s.touchUpgradeDownPointerId).toBe(11);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(11)).toBe(true);
+    s.input.emit('pointermove', makePointer(11, 270, 280, true, false, 11)); // dropped pointerup -> isDown=false!
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(11)).toBe(false);
+    nowClockMs += 400; // past 320ms long-press threshold
+    scene.update(nowClockMs, 16.67);
+    expect(s.touchUpgradeDetailIndex).toBe(-1); // MUST NOT autonomously pop detail panel!
+    // Incrementing pointerId=12 picks card 0 cleanly, and returning to combat allows mouse exit without lockout!
+    s.input.emit('pointerdown', makePointer(12, 270, 280, true, true, 12));
+    s.input.emit('pointerup', makePointer(12, 270, 280, true, false, 12));
+    expect(s.pendingCardIndex).toBe(0);
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 91));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+    // 3. Normal Settlement: swipe >28px away from CTA or Quick Restart & drift back MUST NOT trigger;
+    //    dropped pointerup (!isDown) MUST clear touchSettlementDownPointerId so incrementing pointerId works!
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const simBeforeSettlement = s.sim;
+
+    // 3a. CTA swipe-off-and-back
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(21, 270, 580, true, true, 21));
+    expect(s.touchSettlementDownTargetId).toBe('cta');
+    expect(s.touchSettlementPressedTargetId).toBe('cta');
+    s.input.emit('pointermove', makePointer(21, 330, 580, true, true, 21)); // +60px > 28px
+    expect(s.touchSettlementDownTargetId).toBeNull();
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    s.input.emit('pointermove', makePointer(21, 270, 580, true, true, 21));
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    s.input.emit('pointerup', makePointer(21, 270, 580, true, false, 21));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchSettlementDownPointerId).toBeNull();
+
+    // 3b. Quick Restart swipe-off-and-back
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(22, 270, 650, true, true, 22));
+    expect(s.touchSettlementDownTargetId).toBe('restart');
+    s.input.emit('pointermove', makePointer(22, 330, 650, true, true, 22)); // +60px > 28px
+    expect(s.touchSettlementDownTargetId).toBeNull();
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    s.input.emit('pointermove', makePointer(22, 270, 650, true, true, 22));
+    s.input.emit('pointerup', makePointer(22, 270, 650, true, false, 22));
+    expect(s.sim).toBe(simBeforeSettlement);
+
+    // 3c. Settlement dropped pointerup (!isDown) releases touchTracker & recovers cleanly for incrementing pointerId=24 & mouse exit!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(23, 270, 580, true, true, 23));
+    expect(s.touchSettlementDownPointerId).toBe(23);
+    expect(s.touchTracker.isUiPointerCaptured(23)).toBe(true);
+    s.input.emit('pointermove', makePointer(23, 270, 580, true, false, 23));
+    expect(s.touchSettlementDownPointerId).toBeNull();
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(23)).toBe(false);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 92));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(24, 270, 580, true, true, 24));
+    s.input.emit('pointerup', makePointer(24, 270, 580, true, false, 24));
+    expect(s.armoryOpen).toBe(true);
+    s.events.emit('shutdown');
+
+    // 4. ?cards=all Settlement: swipe-off-and-back MUST NOT restart; dropped pointerup (!isDown) MUST NOT soft-lock!
+    const winLoc = (globalThis as unknown as { window: { location: { search: string } } }).window.location;
+    const prevSearch = winLoc.search;
+    winLoc.search = '?cards=all';
+    const devScene = new AshtideScene();
+    try {
+      devScene.create();
+      const sDev = devScene as unknown as SceneTestAccess;
+      sDev.sim.phase = 'defeat';
+      sDev.consumeSimEvents([{ type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 3, kills: 60, score: 800 }]);
+      advanceMs(devScene, 360, 60);
+      const devSimBefore = sDev.sim;
+
+      // Swipe >28px & back -> MUST NOT restart
+      nowClockMs += 40;
+      sDev.input.emit('pointerdown', makePointer(31, 270, 500, true, true, 31));
+      expect(sDev.touchSettlementDownTargetId).toBe('restart');
+      sDev.input.emit('pointermove', makePointer(31, 330, 500, true, true, 31));
+      expect(sDev.touchSettlementDownTargetId).toBeNull();
+      sDev.input.emit('pointermove', makePointer(31, 270, 500, true, true, 31));
+      sDev.input.emit('pointerup', makePointer(31, 270, 500, true, false, 31));
+      expect(sDev.sim).toBe(devSimBefore);
+
+      // Dropped pointerup (!isDown) -> clears touchTracker cleanly so incrementing pid=33 & mouse exit both work!
+      nowClockMs += 40;
+      sDev.input.emit('pointerdown', makePointer(32, 270, 500, true, true, 32));
+      expect(sDev.touchSettlementDownPointerId).toBe(32);
+      expect(sDev.touchTracker.isUiPointerCaptured(32)).toBe(true);
+      sDev.input.emit('pointermove', makePointer(32, 270, 500, true, false, 32));
+      expect(sDev.touchSettlementDownPointerId).toBeNull();
+      expect(sDev.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(sDev.touchTracker.isUiPointerCaptured(32)).toBe(false);
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      sDev.input.emit('pointermove', makePointer(0, 270, 420, false, false, 93));
+      expect(sDev.touchTracker.isTouchModeActive()).toBe(false);
+      nowClockMs += 40;
+      sDev.input.emit('pointerdown', makePointer(33, 270, 500, true, true, 33));
+      sDev.input.emit('pointerup', makePointer(33, 270, 500, true, false, 33));
+      expect(sDev.sim).not.toBe(devSimBefore);
+      sDev.events.emit('shutdown');
+    } finally {
+      winLoc.search = prevSearch;
+    }
   });
 });
