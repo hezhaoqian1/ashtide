@@ -607,7 +607,7 @@ describe('R29 Visual Polish — Mortar Launch Clip (R29-1), Overheat Label Clear
         y: s.sim.turret.y - 34,
         angle: -Math.PI / 2,
         inRedline: true,
-        bright: flashEnabled && flashIntensity > 0,
+        bright: true,
       };
       worldGfx.clear();
       fxGfx.clear();
