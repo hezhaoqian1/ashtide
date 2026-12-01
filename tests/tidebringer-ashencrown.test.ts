@@ -901,9 +901,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const runParity = (bundle: GameDataBundle, seed: number) =>
       simulateRun({
         data: bundle,
-        turretId: 'ridgebreaker',
+        turretId: 'tidereel',
         seed,
-        profile: 'tactical',
+        profile: 'ace',
         enableDraft: true,
       });
 

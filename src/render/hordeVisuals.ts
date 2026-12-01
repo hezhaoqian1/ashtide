@@ -107,6 +107,10 @@ export interface HordeEntitySnapshot {
   readonly shield: number;
   readonly maxShield: number;
   readonly isBoss: boolean;
+  readonly kind?: string;
+  readonly enrage?: { readonly hpThresholdRatio: number; readonly speedMultiplier: number };
+  readonly enraged?: boolean;
+  readonly selfDestructOnAttack?: boolean;
 }
 
 export type EliteBadgeKind = 'boss_crown' | 'armor_chevron' | 'split_seam' | 'acid_spine';
@@ -416,7 +420,15 @@ export function classifyHordeEntityLod(
     case 'sprinter': {
       const safeMaxShield = sanitizeNonNegative(entity.maxShield);
       const safeArmor = sanitizeNonNegative(entity.armor);
-      if (safeMaxShield > 0 || safeArmor >= ELITE_ARMOR_THRESHOLD) {
+      if (
+        safeMaxShield > 0 ||
+        safeArmor >= ELITE_ARMOR_THRESHOLD ||
+        entity.enrage !== undefined ||
+        entity.enraged === true ||
+        entity.kind === 'kiln-ram' ||
+        entity.selfDestructOnAttack === true ||
+        entity.kind === 'flare-skitter'
+      ) {
         return 'elite';
       }
 
@@ -458,6 +470,7 @@ export function getEliteVisualMarker(
   y: number,
   defenseLineY = DEFAULT_DEFENSE_LINE_Y,
   out?: MutableEliteMarkerSpec,
+  kind?: string,
 ): EliteMarkerSpec | null {
   const threatUrgency = computeThreatUrgency(y, defenseLineY);
 
@@ -491,8 +504,13 @@ export function getEliteVisualMarker(
         break;
       case 'spitter':
         badgeKind = 'acid_spine';
-        rimColor = 0xa3e635;
-        accentColor = 0xd9f99d;
+        if (kind === 'scorch-hexer') {
+          rimColor = 0xfb923c;
+          accentColor = 0xfef08a;
+        } else {
+          rimColor = 0xa3e635;
+          accentColor = 0xd9f99d;
+        }
         ringRadiusScale = 1.16;
         rimWidthPx = 2.0 + threatUrgency * 0.4;
         break;

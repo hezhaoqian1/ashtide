@@ -183,7 +183,11 @@ describe('Guardian 1: Net-Heat 4-tier throttle exploit & cooldown scaling (3c5f1
 
     expect(upshiftSim.turret.shotsFired).toBe(1);
     const tier0CdAfterShot = upshiftSim.turret.fireCooldown;
-    expect(tier0CdAfterShot).toBeGreaterThan(1.5);
+    expect(tier0CdAfterShot).toBeCloseTo(
+      1 / (TURRET_BY_ID.cinderlob.stats.fireRate * THROTTLE_TIERS[0].fireRateMult),
+      4,
+    );
+    expect(tier0CdAfterShot).toBeGreaterThan(1.25);
 
     stepSim(upshiftSim, { aimX: 270, aimY: 360, holdFire: true, throttleTier: 3 });
     stepSim(tier0BaselineSim, { aimX: 270, aimY: 360, holdFire: true, throttleTier: 0 });
@@ -288,7 +292,7 @@ describe('Guardian 1: Net-Heat 4-tier throttle exploit & cooldown scaling (3c5f1
       let exploitTier0Shots = 0;
       let exploitUpshiftsToTier3 = 0;
 
-      for (let t = 0; t < 600; t += 1) {
+      for (let t = 0; t < 1800; t += 1) {
         const legitEvents = stepSim(legitTier3Sim, {
           aimX: 270,
           aimY: 360,
@@ -637,17 +641,18 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
       );
     }
 
-    // Launch an in-flight piercing bolt, then place turret in the late-overheat state (heat === unlockThreshold, extraLockTicks === 39).
+    // Launch an in-flight piercing bolt, then place turret in the late-overheat state (heat === unlockThreshold, extraLockTicks === 60).
     stepSim(subThreshSim, { aimX: 270, aimY: 100, holdFire: true, throttleTier: 1 });
     const unlockThreshold =
       subThreshSim.turret.spec.maxHeat * subThreshSim.turret.spec.overheatUnlockRatio;
     const baseCoolSec =
       (subThreshSim.turret.spec.maxHeat - unlockThreshold) /
       subThreshSim.turret.spec.overheatCoolRate;
+    const initialExtraLockTicks = 60;
     subThreshSim.turret.overheated = true;
     subThreshSim.turret.heat = unlockThreshold;
-    subThreshSim.turret.overheatExtraLockTicks = 39;
-    subThreshSim.turret.overheatCycleInitialLockSec = baseCoolSec + 39 / TICK_RATE;
+    subThreshSim.turret.overheatExtraLockTicks = initialExtraLockTicks;
+    subThreshSim.turret.overheatCycleInitialLockSec = baseCoolSec + initialExtraLockTicks / TICK_RATE;
     subThreshSim.turret.overheatCycleLockCutUsedSec = 0;
     subThreshSim.cardMods.killHeatRefundBudget = subThreshSim.cardMods.killHeatRefundMaxPerSec;
 
@@ -665,7 +670,8 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(subKills).toBe(6);
     expect(subThreshSim.turret.overheated).toBe(true);
     expect(subThreshSim.turret.heat).toBe(unlockThreshold);
-    const shavedExtraByKills = 39 - passiveTicks - subThreshSim.turret.overheatExtraLockTicks;
+    const shavedExtraByKills =
+      initialExtraLockTicks - passiveTicks - subThreshSim.turret.overheatExtraLockTicks;
     expect(shavedExtraByKills).toBeGreaterThanOrEqual(10);
     expect(subThreshSim.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
       shavedExtraByKills / TICK_RATE,

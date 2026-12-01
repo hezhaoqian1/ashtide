@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -141,9 +142,10 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage')).toBe(true);
 
-    // Tradeoff: permanent 0.94x maxHp & hp clamped to new maxHp
-    expect(state.maxHp).toBe(Math.round(100 * eff.maxHpMultiplier)); // 94
-    expect(state.hp).toBe(94);
+    // Tradeoff: permanent maxHpMultiplier (0.90x) & hp clamped to new maxHp
+    const expectedScaledMaxHp = Math.round(100 * eff.maxHpMultiplier);
+    expect(state.maxHp).toBe(expectedScaledMaxHp);
+    expect(state.hp).toBe(expectedScaledMaxHp);
     expect(state.cardMods.maxHpMultiplier).toBeCloseTo(eff.maxHpMultiplier, 4);
     expect(state.cardMods.aegisRechargeSec).toBeCloseTo(eff.rechargeSec, 4);
     expect(state.cardMods.aegisReady).toBe(true);
@@ -167,11 +169,12 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     state.ashers.push(spitter);
 
     // 1. Overheat self-burn bypasses Aegis without consuming aegisReady!
+    const expectedHpAfterBurn = expectedScaledMaxHp - 5;
     state.turret.heat = 95;
     state.turret.fireCooldown = 0;
     const burnEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
     expect(burnEvs.some((e) => e.type === 'overheat' && e.entered)).toBe(true);
-    expect(state.hp).toBe(89); // 94 - 5 self-burn
+    expect(state.hp).toBe(expectedHpAfterBurn); // maxHp - 5 self-burn
     expect(state.cardMods.aegisReady).toBe(true); // NOT consumed by self-burn!
     // Reset turret & tide counters cleanly to test enemy hit blocking
     state.turret.overheated = false;
@@ -183,7 +186,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     spitter.rangedCooldownTicks = 1;
 
     const blockEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-    expect(state.hp).toBe(89);
+    expect(state.hp).toBe(expectedHpAfterBurn);
     expect(state.turret.heat).toBe(0); // turretHeatOnHit negated
     expect(state.tideState.breachedInTide).toBe(0);
     expect(state.tideState.hullLossInTide).toBe(0);
@@ -192,7 +195,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(state.cardMods.aegisReady).toBe(false);
     expect(state.cardMods.aegisCooldownTicks).toBe(expectedRechargeTicks);
 
-    // 3. After 50 ticks, a hit 100% absorbed by manual_vent_barrier STILL resets Aegis recharge timer to 108!
+    // 3. After 50 ticks, a hit 100% absorbed by manual_vent_barrier STILL resets Aegis recharge timer!
     for (let t = 0; t < 50; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     }
@@ -200,23 +203,24 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     state.cardMods.ventBarrierHp = 50;
     spitter.rangedCooldownTicks = 1;
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-    expect(state.hp).toBe(89); // barrier absorbed 14
+    expect(state.hp).toBe(expectedHpAfterBurn); // barrier absorbed 14
     expect(state.cardMods.ventBarrierHp).toBe(36);
     expect(state.cardMods.aegisReady).toBe(false);
     expect(state.cardMods.aegisCooldownTicks).toBe(expectedRechargeTicks); // reset!
 
-    // 4. Advance 107 ticks (1.783s): still recharging; tick 108 (1.800s): recharged BEFORE enemy attack -> blocks!
-    spitter.rangedCooldownTicks = 200;
+    // 4. Advance expectedRechargeTicks - 1 ticks: still recharging; final tick recharges BEFORE enemy attack -> blocks!
+    spitter.rangedAttackIntervalTicks = expectedRechargeTicks + 200;
+    spitter.rangedCooldownTicks = expectedRechargeTicks + 200;
     for (let t = 0; t < expectedRechargeTicks - 1; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     }
     expect(state.cardMods.aegisReady).toBe(false);
     expect(state.cardMods.aegisCooldownTicks).toBe(1);
 
-    // Fire spitter on the exact 108th tick -> recharges at start of tick, then blocks this attack!
+    // Fire spitter on the exact recharge tick -> recharges at start of tick, then blocks this attack!
     spitter.rangedCooldownTicks = 1;
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-    expect(state.hp).toBe(89);
+    expect(state.hp).toBe(expectedHpAfterBurn);
     expect(state.cardMods.ventBarrierHp).toBe(36); // barrier untouched because regenerated Aegis blocked it!
     expect(state.cardMods.aegisReady).toBe(false);
     expect(state.cardMods.aegisCooldownTicks).toBe(expectedRechargeTicks);
@@ -236,9 +240,15 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     state.cardMods.maxHpMultiplier = 0.5;
     const maxBeforePlating = state.maxHp;
     const hpBeforePlating = state.hp;
+    const bulkhead = FIELD_TUNING_BY_ID['tuning-bulkhead-brace']!;
+    const expectedPlatingGain =
+      bulkhead.effect.kind === 'hull_plating'
+        ? Math.round(bulkhead.effect.maxHpBonus * 0.5)
+        : 0;
+    expect(expectedPlatingGain).toBeGreaterThan(0);
     expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
-    expect(state.maxHp).toBe(maxBeforePlating + 3); // round(6 * 0.5) = 3
-    expect(state.hp).toBe(hpBeforePlating + 3);
+    expect(state.maxHp).toBe(maxBeforePlating + expectedPlatingGain);
+    expect(state.hp).toBe(hpBeforePlating + expectedPlatingGain);
 
     beginTide(state, 2, []);
     expect(state.cardMods.aegisReady).toBe(true);
@@ -280,8 +290,11 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
     const snareEff = getCardEffect('ballistics-gravity-tether', 'impact_snare_anchor');
 
-    // Place attacking spitter at dist = 515 (midway between optimalRangeMax=270 and range=760 -> t = 0.5 -> distMult = 0.72)
-    const attackerY = TURRET_Y - 515;
+    // Place attacking spitter exactly midway between optimalRangeMax and range -> t = 0.5
+    const optMax = state.turret.spec.optimalRangeMax ?? 0;
+    const maxRange = state.turret.spec.range ?? 760;
+    const midFalloffDist = (optMax + maxRange) * 0.5;
+    const attackerY = TURRET_Y - midFalloffDist;
     const spitter = makeTestAsher({
       id: 601,
       kind: 'ember-spitter',
@@ -313,13 +326,16 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     const hits = evs.filter((e): e is HitEvent => e.type === 'hit');
     expect(hits.length).toBe(2);
 
-    const expectedDistMult = 1 - 0.5 * (1 - TURRET_BY_ID.mawbore.stats.farRangeDamageMult); // 0.72
+    const expectedDistMult = 1 - 0.5 * (1 - TURRET_BY_ID.mawbore.stats.farRangeDamageMult);
+    const counterDmgMult = eff.counterDamageMultiplier ?? 1;
     const expectedDirect =
       chargedBaseDamage *
+      counterDmgMult *
       expectedDistMult *
       ricoEff.directDamageMultiplier *
       snareEff.directDamageMultiplier;
-    const expectedBounced = chargedBaseDamage * expectedDistMult * ricoEff.bouncedDamageMultiplier;
+    const expectedBounced =
+      chargedBaseDamage * counterDmgMult * expectedDistMult * ricoEff.bouncedDamageMultiplier;
 
     expect(hits[0]!.targetId).toBe(spitter.id);
     expect(hits[0]!.damage).toBeCloseTo(expectedDirect, 3);
@@ -334,10 +350,11 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
     expect(state.turret.fireCooldown).toBeCloseTo(eff.fireStaggerSec, 4);
 
-    // 2. Multi-hit stagger cap: firing 3 immediate hits caps fireCooldown at 1 shotInterval + 0.65s
+    // 2. Multi-hit stagger cap: 3 consecutive counter-triggers cap fireCooldown at 1 shotInterval + fireStaggerSec
     const expectedShotInterval = 1 / state.turret.spec.fireRate;
     const expectedCap = expectedShotInterval + eff.fireStaggerSec;
     for (let h = 0; h < 3; h += 1) {
+      state.cardMods.counterSalvoCooldownTicks = 0;
       spitter.rangedCooldownTicks = 1;
       spitter.hp = 500;
       neighbor.hp = 500;
@@ -350,6 +367,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     state.turret.overheated = true;
     state.turret.heat = 100;
     state.turret.fireCooldown = 0;
+    state.cardMods.counterSalvoCooldownTicks = 0;
     state.cardMods.fieldRepairHoldTicks = 30;
     spitter.rangedCooldownTicks = 1;
     spitter.hp = 500;
@@ -363,6 +381,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     state.turret.overheated = false;
     state.turret.heat = 30;
     state.turret.fireCooldown = 0;
+    state.cardMods.counterSalvoCooldownTicks = 0;
     const farSpitter = makeTestAsher({
       id: 603,
       kind: 'ember-spitter',
@@ -498,35 +517,35 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     }
     expect(state.cardMods.ventBarrierHp).toBe(0);
 
-    // 2. Firing to peak >= 45% (2 shots -> 50% peak) arms ventBarrierArmed
-    state.turret.heat = 25;
+    // 2. Firing to peak >= minPeakHeat arms ventBarrierArmed
+    state.turret.heat = eff.minPeakHeat - 20;
     state.turret.fireCooldown = 0;
-    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // 25 + 25 = 50 -> cooled 1 -> 49
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // peak >= minPeakHeat + 5 -> cooled 1
     expect(state.cardMods.ventBarrierArmed).toBe(true);
     expect(state.cardMods.ventBarrierHp).toBe(0);
 
-    // Holding fire on Throttle Tier 0 while heat drops below 35% MUST NOT grant barrier mid-spray!
-    state.turret.heat = 36;
+    // Holding fire on Throttle Tier 0 while heat drops below coolTargetHeat MUST NOT grant barrier mid-spray!
+    state.turret.heat = eff.coolTargetHeat + 1;
     state.turret.fireCooldown = 5; // waiting between shots while holding fire
-    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // cools 36 -> 35 while wantsFire === true
-    expect(state.turret.heat).toBeLessThanOrEqual(35);
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // cools to coolTargetHeat while wantsFire === true
+    expect(state.turret.heat).toBeLessThanOrEqual(eff.coolTargetHeat);
     expect(state.cardMods.ventBarrierHp).toBe(0);
     expect(state.cardMods.ventBarrierArmed).toBe(true);
 
-    // Releasing fire (manual vent!) while <= 35% immediately grants +62 barrier & disarms
+    // Releasing fire (manual vent!) while <= coolTargetHeat immediately grants barrierGrant & disarms
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(state.cardMods.ventBarrierArmed).toBe(false);
-    expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // 62
+    expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant);
 
-    // 3. Second vent cycle caps strictly at maxBarrier = 96
-    state.turret.heat = 25;
+    // 3. Second vent cycle caps strictly at maxBarrier
+    state.turret.heat = eff.minPeakHeat - 20;
     state.turret.fireCooldown = 0;
-    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // peak 50 -> armed
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // peak >= minPeakHeat -> armed
     expect(state.cardMods.ventBarrierArmed).toBe(true);
     for (let t = 0; t < 20; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     }
-    expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 96
+    expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier);
 
     // 4. Barrier absorbs full hit (no hull damage, no breachedInTide) and partial overflow hits hull
     state.cardMods.ventBarrierHp = 10;
@@ -593,8 +612,21 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
         { count: 0 },
       ),
     });
+    // Canonical survival-emergency-purge-shield & chassis-overheat-blast share exclusiveGroup 'overheat_stance';
+    // use a synthetic non-exclusive clone of chassis-overheat-blast to verify the low-level lethal self-burn blast guard.
+    const synthOverheatBlast: UpgradeCardDef = {
+      ...CARD_BY_ID['chassis-overheat-blast']!,
+      id: 'synth-overheat-blast-no-excl',
+      draftPolicy: {
+        ...CARD_BY_ID['chassis-overheat-blast']!.draftPolicy,
+        exclusiveGroup: undefined,
+      },
+    };
     expect(applyUpgradeCard(lethalOhState, 'survival-emergency-purge-shield')).toBe(true);
-    expect(applyUpgradeCard(lethalOhState, 'chassis-overheat-blast')).toBe(true);
+    expect(applyUpgradeCard(lethalOhState, 'chassis-overheat-blast')).toBe(false);
+    expect(
+      applyUpgradeCard(lethalOhState, synthOverheatBlast.id, [synthOverheatBlast]),
+    ).toBe(true);
     lethalOhState.ashers.push(
       makeTestAsher({
         id: 950,
@@ -1244,8 +1276,18 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
         { count: 0 },
       ),
     });
+    const synthOverheatBlastBoss: UpgradeCardDef = {
+      ...CARD_BY_ID['chassis-overheat-blast']!,
+      id: 'synth-overheat-blast-boss-guard',
+      draftPolicy: {
+        ...CARD_BY_ID['chassis-overheat-blast']!.draftPolicy,
+        exclusiveGroup: undefined,
+      },
+    };
     expect(applyUpgradeCard(bossState, 'survival-emergency-purge-shield')).toBe(true);
-    expect(applyUpgradeCard(bossState, 'chassis-overheat-blast')).toBe(true);
+    expect(
+      applyUpgradeCard(bossState, synthOverheatBlastBoss.id, [synthOverheatBlastBoss]),
+    ).toBe(true);
     const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine']!;
     const ironSpec = makeTidebringerSpec(ironDef, 1);
     bossState.ashers.push(
@@ -1365,7 +1407,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(evs2.some((e) => e.type === 'turret_hit' && e.targetId === boss.id && e.damage === 25)).toBe(true);
     const bossCounterHits = evs2.filter((e) => e.type === 'hit' && e.targetId === boss.id);
     expect(bossCounterHits.length).toBe(1);
-    expect(boss.hp).toBeCloseTo(2000 - 50, 4);
+    expect(boss.hp).toBeCloseTo(2000 - 50 * (canonicalEff.counterDamageMultiplier ?? 1), 4);
     expect(boss.meleeAttackCooldownTicks).toBe(90);
     expect(boss.y).toBe(DEFENSE_LINE_Y);
     expect(state.turret.heat).toBeCloseTo(40 - canonicalEff.heatRefundOnHit, 4);

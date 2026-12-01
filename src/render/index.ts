@@ -20,3 +20,5 @@ export * from './throttleRedline';
 export * from './hordeSpecialFx';
 export * from './turretVisuals';
 export * from './turretAimPreview';
+export * from './ashlingVisuals';
+export * from './ashlingDebut';
