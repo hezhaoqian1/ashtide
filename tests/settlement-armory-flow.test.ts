@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   CARD_VISUAL_META_BY_ID,
   getCardVisualMeta,
@@ -3205,17 +3205,27 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap!.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces 断脊 exclusion before & after unlock
+    // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces turret exclusions before & after unlock
+    const glassExclNames: string[] = [];
+    for (const tid of CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets ?? []) {
+      const name = TURRET_BY_ID[tid]?.name;
+      if (name && !glassExclNames.includes(name)) {
+        glassExclNames.push(name);
+      }
+    }
+    const glassExclTag = `不适${glassExclNames.join('/')}`;
+    expect(glassExclTag).toContain('不适断脊');
+
     const glassSlot = s.armoryCardSlots[3]!;
     expect(glassSlot.titleText.text).toBe('薄壳死斗');
     expect(glassSlot.subText.text).toContain('95灰');
-    expect(glassSlot.subText.text).toContain('不适断脊');
+    expect(glassSlot.subText.text).toContain(glassExclTag);
 
-    // Click 薄壳死斗 with insufficient Ash -> notice includes （不适断脊）, clean · separator, no trailing space before …, and fits 1 line
+    // Click 薄壳死斗 with insufficient Ash -> notice includes （${glassExclTag}）, clean · separator, no trailing space before …, and fits 1 line
     leftClick(s, 393, 532);
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('灰烬不足');
-    expect(s.armoryNoticeLabel.text).toContain('（不适断脊） · ');
+    expect(s.armoryNoticeLabel.text).toContain(`（${glassExclTag}） · `);
     expect(s.armoryNoticeLabel.text).not.toMatch(/\s…|[，、；：]…/);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
 
@@ -3245,7 +3255,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.keysByCode.get(50)?.emit('down', {}, { repeat: true });
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('已解锁并装配 断脊');
-    expect(glassSlot.subText.text).toContain('不适断脊');
+    expect(glassSlot.subText.text).toContain(glassExclTag);
 
     // Verify all 6 turrets' selected/insufficient notices fit <= 450px (1 clean line)
     for (const keyCode of [49, 50, 51, 52, 53, 54]) {
@@ -3265,22 +3275,22 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     leftClick(s, 393, 532);
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('已解锁规则卡「薄壳死斗」');
-    expect(s.armoryNoticeLabel.text).toContain('（不适断脊）');
+    expect(s.armoryNoticeLabel.text).toContain(`（${glassExclTag}）`);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(glassSlot.subText.text).toBe('已入池（当前炮型不抽取）');
     expect(glassSlot.subText.style.color).toBe('#fbbf24');
 
-    // Clicking already-unlocked 薄壳死斗 also keeps （不适断脊） cleanly without dangling punctuation before …
+    // Clicking already-unlocked 薄壳死斗 also keeps （${glassExclTag}） cleanly without dangling punctuation before …
     leftClick(s, 393, 532);
     s.renderOverlays();
-    expect(s.armoryNoticeLabel.text).toContain('「薄壳死斗」已入池（不适断脊）');
+    expect(s.armoryNoticeLabel.text).toContain(`「薄壳死斗」已入池（${glassExclTag}）`);
     expect(s.armoryNoticeLabel.text).not.toMatch(/\s…|[，、；：]…/);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
 
-    // Switching back to ashrain updates slot subText to 已入池 · 不适断脊 in green
+    // Switching back to ashrain updates slot subText to 已入池 · ${glassExclTag} in green
     s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
     s.renderOverlays();
-    expect(glassSlot.subText.text).toBe('已入池 · 不适断脊');
+    expect(glassSlot.subText.text).toBe(`已入池 · ${glassExclTag}`);
     expect(glassSlot.subText.style.color).toBe('#4ade80');
 
     // formatCardExclusionTag deduplicates turret IDs cleanly

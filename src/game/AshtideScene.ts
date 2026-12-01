@@ -2432,6 +2432,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchArmoryDownPointerId: number | null = null;
   private touchArmoryDownTargetId: string | null = null;
   private touchArmoryPressedTargetId: string | null = null;
+  private touchShowcaseAimPointerId: number | null = null;
   private touchArmoryPillDownX = 0;
   private touchArmoryPillDownY = 0;
   private touchArmoryPillDownPointerId: number | null = null;
@@ -2446,7 +2447,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchSettlementDownX = 0;
   private touchSettlementDownY = 0;
   private touchSettlementDownPointerId: number | null = null;
-  private touchSettlementDownTargetId: 'cta' | 'restart' | null = null;
+  private touchSettlementDownTargetId: 'cta' | 'restart' | 'climax_skip' | null = null;
   private touchSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
@@ -5336,6 +5337,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.touchShowcaseAimPointerId = null;
     this.clearPendingTouchArmoryPillTap();
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
@@ -6105,6 +6107,7 @@ export class AshtideScene extends Phaser.Scene {
     const hasPendingTouchTap = (): boolean =>
       this.touchUpgradeDownPointerId !== null ||
       this.touchArmoryDownPointerId !== null ||
+      this.touchShowcaseAimPointerId !== null ||
       this.touchArmoryPillDownPointerId !== null ||
       this.touchA11yPillDownPointerId !== null ||
       this.touchThrottleDownPointerId !== null ||
@@ -6113,6 +6116,7 @@ export class AshtideScene extends Phaser.Scene {
     const isTouchOwnedPointerId = (pid: number): boolean =>
       this.touchUpgradeDownPointerId === pid ||
       this.touchArmoryDownPointerId === pid ||
+      this.touchShowcaseAimPointerId === pid ||
       this.touchArmoryPillDownPointerId === pid ||
       this.touchA11yPillDownPointerId === pid ||
       this.touchThrottleDownPointerId === pid ||
@@ -6205,9 +6209,47 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.armoryOpen) {
+        const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
         if (this.turretShowcase.isOpen()) {
-          if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT) && (!wasTouch || isDown)) {
-            this.turretShowcase.setManualAim(lx, ly);
+          if (!useTouchHit) {
+            if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)) {
+              this.turretShowcase.setManualAim(lx, ly);
+            }
+          } else if (wasTouch) {
+            if (
+              this.touchShowcaseAimPointerId !== null &&
+              this.touchShowcaseAimPointerId === pointerId
+            ) {
+              if (!isDown) {
+                this.touchShowcaseAimPointerId = null;
+              } else if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)) {
+                this.turretShowcase.setManualAim(lx, ly);
+              }
+            } else if (
+              this.touchArmoryDownPointerId !== null &&
+              this.touchArmoryDownPointerId === pointerId
+            ) {
+              if (!isDown) {
+                this.touchArmoryDownPointerId = null;
+                this.touchArmoryDownTargetId = null;
+                this.touchArmoryPressedTargetId = null;
+              } else if (
+                !isTouchTapWithinThreshold(this.touchArmoryDownX, this.touchArmoryDownY, lx, ly)
+              ) {
+                this.touchArmoryDownTargetId = null;
+                this.touchArmoryPressedTargetId = null;
+              } else {
+                const validShowcasePress =
+                  this.armoryOpen &&
+                  this.turretShowcase.isOpen() &&
+                  this.armoryInputLockMs <= 0 &&
+                  this.touchArmoryDownTargetId !== null &&
+                  this.getArmoryHitTargetId(lx, ly, true) === this.touchArmoryDownTargetId;
+                this.touchArmoryPressedTargetId = validShowcasePress
+                  ? this.touchArmoryDownTargetId
+                  : null;
+              }
+            }
           }
         } else if (
           wasTouch &&
@@ -6215,6 +6257,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchArmoryDownPointerId === pointerId
         ) {
           const validArmoryPress =
+            isDown &&
             this.armoryOpen &&
             !this.turretShowcase.isOpen() &&
             this.armoryInputLockMs <= 0 &&
@@ -6269,6 +6312,23 @@ export class AshtideScene extends Phaser.Scene {
           this.touchSettlementDownPointerId === pointerId
         ) {
           const targetId = this.touchSettlementDownTargetId;
+          if (targetId === 'climax_skip') {
+            if (
+              !isDown ||
+              this.armoryOpen ||
+              this.sim.phase !== 'victory' ||
+              !this.climaxVictoryOutro.isHoldingSettlement() ||
+              !isTouchTapWithinThreshold(
+                this.touchSettlementDownX,
+                this.touchSettlementDownY,
+                lx,
+                ly,
+              )
+            ) {
+              this.clearPendingTouchSettlementTap();
+            }
+            return;
+          }
           const targetRect =
             targetId === 'cta'
               ? SETTLEMENT_CTA_BTN
@@ -6405,6 +6465,24 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchThrottleDownPointerId === pointerId) {
         this.clearPendingTouchThrottleTap();
       }
+      if (this.touchShowcaseAimPointerId === pointerId) {
+        this.touchShowcaseAimPointerId = null;
+      }
+      if (this.touchSettlementDownPointerId === pointerId) {
+        this.clearPendingTouchSettlementTap();
+      }
+      if (this.touchArmoryDownPointerId === pointerId) {
+        this.touchArmoryDownPointerId = null;
+        this.touchArmoryDownTargetId = null;
+        this.touchArmoryPressedTargetId = null;
+      }
+      if (this.touchUpgradeDownPointerId === pointerId) {
+        this.touchUpgradeDownPointerId = null;
+        this.touchUpgradeDownCardIdx = null;
+        this.touchUpgradePressedCardIdx = -1;
+        this.touchUpgradeDownMs = 0;
+        this.touchUpgradeLongPressTriggered = false;
+      }
       const lx = this.toLogicalX(pointer.x);
       const ly = this.toLogicalY(pointer.y);
       if (
@@ -6506,15 +6584,41 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (this.armoryInputLockMs <= 0) {
             if (useTouchHit) {
-              if (
-                this.turretShowcase.isOpen() &&
-                this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)
-              ) {
-                this.clearArmoryRestartConfirm();
-                this.turretShowcase.setManualAim(lx, ly);
-                this.touchArmoryDownPointerId = null;
-                this.touchArmoryDownTargetId = null;
-                this.touchArmoryPressedTargetId = null;
+              if (this.turretShowcase.isOpen()) {
+                if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)) {
+                  if (
+                    this.touchShowcaseAimPointerId !== null &&
+                    this.touchShowcaseAimPointerId !== pointerId
+                  ) {
+                    return;
+                  }
+                  this.clearArmoryRestartConfirm();
+                  this.touchShowcaseAimPointerId = pointerId;
+                  this.turretShowcase.setManualAim(lx, ly);
+                  this.touchArmoryDownPointerId = null;
+                  this.touchArmoryDownTargetId = null;
+                  this.touchArmoryPressedTargetId = null;
+                } else {
+                  if (
+                    this.touchShowcaseAimPointerId !== null &&
+                    this.touchShowcaseAimPointerId !== pointerId
+                  ) {
+                    return;
+                  }
+                  const targetId = this.getArmoryHitTargetId(lx, ly, true);
+                  if (targetId === null) {
+                    this.clearArmoryRestartConfirm();
+                    this.touchArmoryDownPointerId = null;
+                    this.touchArmoryDownTargetId = null;
+                    this.touchArmoryPressedTargetId = null;
+                    return;
+                  }
+                  this.touchArmoryDownPointerId = pointerId;
+                  this.touchArmoryDownX = lx;
+                  this.touchArmoryDownY = ly;
+                  this.touchArmoryDownTargetId = targetId;
+                  this.touchArmoryPressedTargetId = targetId;
+                }
               } else {
                 const targetId = this.getArmoryHitTargetId(lx, ly, true);
                 if (targetId === null) {
@@ -6528,9 +6632,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.touchArmoryDownX = lx;
                 this.touchArmoryDownY = ly;
                 this.touchArmoryDownTargetId = targetId;
-                this.touchArmoryPressedTargetId = this.turretShowcase.isOpen()
-                  ? null
-                  : targetId;
+                this.touchArmoryPressedTargetId = targetId;
               }
             } else {
               this.handleArmoryClick(lx, ly, false);
@@ -6539,6 +6641,7 @@ export class AshtideScene extends Phaser.Scene {
             this.touchArmoryDownPointerId = null;
             this.touchArmoryDownTargetId = null;
             this.touchArmoryPressedTargetId = null;
+            this.touchShowcaseAimPointerId = null;
           }
         }
         return;
@@ -6672,7 +6775,23 @@ export class AshtideScene extends Phaser.Scene {
             this.climaxVictoryOutro.isHoldingSettlement()
           ) {
             if (this.endCooldownMs <= 0) {
-              this.skipClimaxOutroToSettlement();
+              if (useTouchHit) {
+                if (
+                  this.touchSettlementDownPointerId !== null &&
+                  this.touchSettlementDownPointerId !== pointerId
+                ) {
+                  return;
+                }
+                this.touchSettlementDownPointerId = pointerId;
+                this.touchSettlementDownX = lx;
+                this.touchSettlementDownY = ly;
+                this.touchSettlementDownTargetId = 'climax_skip';
+                this.touchSettlementPressedTargetId = null;
+              } else {
+                this.skipClimaxOutroToSettlement();
+              }
+            } else if (useTouchHit) {
+              this.clearPendingTouchSettlementTap();
             }
             return;
           }
@@ -6903,6 +7022,13 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (
+        this.touchShowcaseAimPointerId !== null &&
+        this.touchShowcaseAimPointerId === pointerId
+      ) {
+        this.touchShowcaseAimPointerId = null;
+      }
+
+      if (
         this.touchSettlementDownPointerId !== null &&
         this.touchSettlementDownPointerId === pointerId
       ) {
@@ -6910,36 +7036,51 @@ export class AshtideScene extends Phaser.Scene {
         const downY = this.touchSettlementDownY;
         const downTargetId = this.touchSettlementDownTargetId;
         this.clearPendingTouchSettlementTap();
-        const isMetaDisabled = this.isMetaPersistenceDisabled();
-        const targetRect =
-          downTargetId === 'cta'
-            ? SETTLEMENT_CTA_BTN
-            : downTargetId === 'restart'
-              ? SETTLEMENT_QUICK_RESTART_BTN
-              : null;
-        if (
-          allowModalConfirm &&
-          !wasCanceled &&
-          !wasSuppressed &&
-          !this.armoryOpen &&
-          (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') &&
-          !(this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) &&
-          this.endCooldownMs <= 0 &&
-          downTargetId !== null &&
-          isTouchTapWithinThreshold(downX, downY, lx, ly) &&
-          (isMetaDisabled
-            ? downTargetId === 'restart' &&
-              lx >= 0 &&
-              lx <= WORLD_WIDTH &&
-              ly >= 0 &&
-              !isInBottomBarBand(ly)
-            : targetRect !== null && this.isPointInRect(lx, ly, targetRect))
-        ) {
-          if (!isMetaDisabled && downTargetId === 'cta') {
-            this.pillPointerCaptured = true;
-            this.openArmoryFromSettlement();
-          } else {
-            this.quickRestartFromSettlement(true);
+        if (downTargetId === 'climax_skip') {
+          if (
+            allowModalConfirm &&
+            !wasCanceled &&
+            !wasSuppressed &&
+            !this.armoryOpen &&
+            this.sim?.phase === 'victory' &&
+            this.climaxVictoryOutro.isHoldingSettlement() &&
+            this.endCooldownMs <= 0 &&
+            isTouchTapWithinThreshold(downX, downY, lx, ly)
+          ) {
+            this.skipClimaxOutroToSettlement();
+          }
+        } else {
+          const isMetaDisabled = this.isMetaPersistenceDisabled();
+          const targetRect =
+            downTargetId === 'cta'
+              ? SETTLEMENT_CTA_BTN
+              : downTargetId === 'restart'
+                ? SETTLEMENT_QUICK_RESTART_BTN
+                : null;
+          if (
+            allowModalConfirm &&
+            !wasCanceled &&
+            !wasSuppressed &&
+            !this.armoryOpen &&
+            (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') &&
+            !(this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) &&
+            this.endCooldownMs <= 0 &&
+            downTargetId !== null &&
+            isTouchTapWithinThreshold(downX, downY, lx, ly) &&
+            (isMetaDisabled
+              ? downTargetId === 'restart' &&
+                lx >= 0 &&
+                lx <= WORLD_WIDTH &&
+                ly >= 0 &&
+                !isInBottomBarBand(ly)
+              : targetRect !== null && this.isPointInRect(lx, ly, targetRect))
+          ) {
+            if (!isMetaDisabled && downTargetId === 'cta') {
+              this.pillPointerCaptured = true;
+              this.openArmoryFromSettlement();
+            } else {
+              this.quickRestartFromSettlement(true);
+            }
           }
         }
       }
@@ -7107,6 +7248,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchThrottleDownPointerId === pointerId) {
         this.clearPendingTouchThrottleTap();
       }
+      if (this.touchShowcaseAimPointerId === pointerId) {
+        this.touchShowcaseAimPointerId = null;
+      }
       this.touchTracker.onPointerCancel(pointerId, nowMs);
       if (this.touchTracker.isAimPointerActive()) {
         const pt = this.touchTracker.getLastAimPoint();
@@ -7205,6 +7349,9 @@ export class AshtideScene extends Phaser.Scene {
               this.touchArmoryDownTargetId = null;
               this.touchArmoryPressedTargetId = null;
             }
+            if (this.touchShowcaseAimPointerId === mappedId) {
+              this.touchShowcaseAimPointerId = null;
+            }
             if (this.touchSettlementDownPointerId === mappedId) {
               this.clearPendingTouchSettlementTap();
             }
@@ -7269,6 +7416,7 @@ export class AshtideScene extends Phaser.Scene {
           this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
+          this.touchShowcaseAimPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
           this.touchA11yPillDownPointerId !== null ||
           this.touchThrottleDownPointerId !== null ||
@@ -7296,6 +7444,7 @@ export class AshtideScene extends Phaser.Scene {
         this.overheatMisfireTapMs > 0 ||
         this.touchUpgradeDownPointerId !== null ||
         this.touchArmoryDownPointerId !== null ||
+        this.touchShowcaseAimPointerId !== null ||
         this.touchArmoryPillDownPointerId !== null ||
         this.touchA11yPillDownPointerId !== null ||
         this.touchThrottleDownPointerId !== null ||
@@ -7312,7 +7461,7 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const rawId = (event as { readonly pointerId?: number } | undefined)?.pointerId;
       if (typeof rawId === 'number' && Number.isFinite(rawId)) {
-        if (pType === 'mouse' && isTouchOwnedPointerId(rawId)) {
+        if ((pType === 'mouse' || pType === 'pen') && isTouchOwnedPointerId(rawId)) {
           return;
         }
         if (
@@ -7330,6 +7479,7 @@ export class AshtideScene extends Phaser.Scene {
         const wasKnownActive = this.activePointerIds.delete(rawId);
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
+        const matchedShowcaseAim = this.touchShowcaseAimPointerId === rawId;
         const matchedArmoryPill = this.touchArmoryPillDownPointerId === rawId;
         const matchedA11yPill = this.touchA11yPillDownPointerId === rawId;
         const matchedThrottle = this.touchThrottleDownPointerId === rawId;
@@ -7355,6 +7505,9 @@ export class AshtideScene extends Phaser.Scene {
           this.touchArmoryDownTargetId = null;
           this.touchArmoryPressedTargetId = null;
         }
+        if (matchedShowcaseAim) {
+          this.touchShowcaseAimPointerId = null;
+        }
         if (matchedArmoryPill) {
           this.clearPendingTouchArmoryPillTap();
         }
@@ -7377,6 +7530,7 @@ export class AshtideScene extends Phaser.Scene {
         if (
           matchedUpgrade ||
           matchedArmory ||
+          matchedShowcaseAim ||
           matchedArmoryPill ||
           matchedA11yPill ||
           matchedThrottle ||
@@ -7419,6 +7573,7 @@ export class AshtideScene extends Phaser.Scene {
           this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
+          this.touchShowcaseAimPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
           this.touchA11yPillDownPointerId !== null ||
           this.touchThrottleDownPointerId !== null ||
@@ -26050,8 +26205,9 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.touchShowcaseAimPointerId = null;
     this.clearArmoryRestartConfirm();
-    if (mode === 'unlock') {
+    if (mode === 'unlock' || this.touchTracker.isTouchModeActive()) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
     }
     this.turretShowcase.open(turretId, mode);
@@ -26062,6 +26218,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.touchShowcaseAimPointerId = null;
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.clearArmoryRestartConfirm();
@@ -26162,6 +26319,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.touchShowcaseAimPointerId = null;
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.turretShowcase.close();
@@ -26192,6 +26350,7 @@ export class AshtideScene extends Phaser.Scene {
       this.touchArmoryDownPointerId = null;
       this.touchArmoryDownTargetId = null;
       this.touchArmoryPressedTargetId = null;
+      this.touchShowcaseAimPointerId = null;
       this.armoryMidRunRestartArmed = true;
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
@@ -26232,6 +26391,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
+    this.touchShowcaseAimPointerId = null;
     this.turretShowcase.close();
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -26667,6 +26827,52 @@ export class AshtideScene extends Phaser.Scene {
         0xfecaca,
         1,
       );
+    }
+
+    // Touch tactile press feedback on Showcase buttons (0 earcut, 0 alloc, WCAG >= 3.0:1 UI & >= 4.5:1 text)
+    if (
+      this.touchTracker.isTouchModeActive() &&
+      this.armoryInputLockMs <= 0 &&
+      (this.touchArmoryPressedTargetId === 'showcase_launch' ||
+        this.touchArmoryPressedTargetId === 'showcase_close')
+    ) {
+      if (this.touchArmoryPressedTargetId === 'showcase_launch') {
+        g.fillStyle(0x0b0e14, 0.2);
+        g.fillRect(
+          SHOWCASE_LAUNCH_BTN.x,
+          SHOWCASE_LAUNCH_BTN.y,
+          SHOWCASE_LAUNCH_BTN.w,
+          SHOWCASE_LAUNCH_BTN.h,
+        );
+        drawRectTrimFast(
+          g,
+          SHOWCASE_LAUNCH_BTN.x,
+          SHOWCASE_LAUNCH_BTN.y,
+          SHOWCASE_LAUNCH_BTN.w,
+          SHOWCASE_LAUNCH_BTN.h,
+          2,
+          0xffffff,
+          1,
+        );
+      } else {
+        g.fillStyle(0x38bdf8, 0.14);
+        g.fillRect(
+          SHOWCASE_CLOSE_BTN.x,
+          SHOWCASE_CLOSE_BTN.y,
+          SHOWCASE_CLOSE_BTN.w,
+          SHOWCASE_CLOSE_BTN.h,
+        );
+        drawRectTrimFast(
+          g,
+          SHOWCASE_CLOSE_BTN.x,
+          SHOWCASE_CLOSE_BTN.y,
+          SHOWCASE_CLOSE_BTN.w,
+          SHOWCASE_CLOSE_BTN.h,
+          2,
+          0x38bdf8,
+          0.96,
+        );
+      }
     }
 
     const def = state.turretDef;
