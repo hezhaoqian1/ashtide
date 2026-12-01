@@ -11118,7 +11118,17 @@ export class AshtideScene extends Phaser.Scene {
           this.sim.tick,
           snapBright,
         );
-        this.spawnImpactRing(preSnap.x, preSnap.y, 12, 54, shatterColor, 210, 0.86);
+        const snapRingBright = this.acquireHitImpactRingBright(this.sim.tick);
+        this.spawnImpactRing(
+          preSnap.x,
+          preSnap.y,
+          12,
+          54,
+          shatterColor,
+          210,
+          0.86,
+          snapRingBright,
+        );
         for (let s = 0; s < 6; s += 1) {
           const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
           const spd = 90 + this.nextVisualRand() * 120;
@@ -12179,13 +12189,16 @@ export class AshtideScene extends Phaser.Scene {
       ? TIDEBRINGER_BY_ID[kind as TidebringerId]
       : undefined;
     const phaseDef = def?.phases[Math.max(0, Math.trunc(toForm) - 1)];
+    const pressureKind = phaseDef?.pressure?.kind;
     if (phaseDef?.ruleOverride !== undefined) {
+      if (pressureKind === 'ranged_barrage') {
+        return '灰潮提速15%｜齐射蓄力打断反噬30%护盾';
+      }
       return phaseDef.ruleOverride.summary;
     }
     if (phaseDef?.shieldTether !== undefined) {
       return '护盾链结：优先清侧翼随从';
     }
-    const pressureKind = phaseDef?.pressure?.kind;
     if (pressureKind === 'heat_flare') {
       return '热浪预警：注意控温防过热';
     }
@@ -17021,10 +17034,10 @@ export class AshtideScene extends Phaser.Scene {
       const auraFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
       fillPolyDisk(g, cx, cy, auraRadius, 24, WORLD_HIGHWAY_CLIP_BOUNDS);
-      // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt & strict 0% <= 5% <= ... <= 100% monotonicity:
-      // Flash-OFF #5ea3cc @ 0.64 (CR 3.05:1, L 0.1669) < Flash-ON #7dd3fc @ 0.52..0.58 (CR >= 3.50:1, L >= 0.1983)
-      const auraRingColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
-      const auraRingAlpha = flashVisible ? 0.52 + 0.06 * auraFlashIntensity : 0.64;
+      // WCAG 1.4.11 >= 3.30:1 over #181c23..#333845 + self glow disc + 1x/2x Bulwark aura across all [B] Flash levels & strict 0%..100% monotonicity:
+      // Flash-OFF #5cc2e2 @ 0.86/0.90 < Flash-ON #67e8f9 @ 0.80..0.95 (ring) & #a5f3fc @ 0.78..0.95 (ticks)
+      const auraRingColor = flashVisible ? 0x67e8f9 : 0x5cc2e2;
+      const auraRingAlpha = flashVisible ? 0.8 + 0.15 * auraFlashIntensity : 0.86;
       drawPrecomputedRingFast(
         g,
         cx,
@@ -17036,8 +17049,8 @@ export class AshtideScene extends Phaser.Scene {
         auraRingAlpha,
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
-      const auraTickColor = flashVisible ? 0x93c5fd : 0x5ea3cc;
-      const auraTickAlpha = flashVisible ? 0.55 + 0.08 * auraFlashIntensity : 0.66;
+      const auraTickColor = flashVisible ? 0xa5f3fc : 0x5cc2e2;
+      const auraTickAlpha = flashVisible ? 0.78 + 0.17 * auraFlashIntensity : 0.9;
       const tick = 8;
       if (typeof g.fillTriangle === 'function') {
         g.fillStyle(auraTickColor, auraTickAlpha);
