@@ -29,6 +29,7 @@ import {
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
   readMetaSaveRawPair,
+  readMetaSaveRawTriple,
   saveMetaSaveWithRaw,
 } from './storage.ts';
 import {
@@ -118,6 +119,7 @@ interface ExternalSyncOutcome {
   readonly synced: boolean;
   readonly saveStatusChanged?: boolean;
   readonly storageError?: string;
+  readonly recoveredFromReadError?: boolean;
 }
 
 type PendingMetaMutation =
@@ -235,9 +237,7 @@ export class MetaProgressionStore {
    */
   public syncFromStorage(): boolean {
     const sync = this.syncExternalStorage();
-    if (sync.synced || sync.saveStatusChanged === true) {
-      this.commitSyncedStateOnly();
-    }
+    this.finishEarlySync(sync);
     return sync.synced;
   }
 
@@ -325,15 +325,11 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (!this.state.unlockedTurretIds.includes(turretId)) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('not_unlocked');
     }
     if (this.state.selectedTurretId === turretId) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return {
         ok: true,
         costSpent: 0,
@@ -362,15 +358,11 @@ export class MetaProgressionStore {
     const sync = this.syncExternalStorage();
     const unlockDef = META_TURRET_UNLOCK_BY_ID[turretId];
     if (this.state.unlockedTurretIds.includes(turretId)) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
@@ -398,15 +390,11 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (this.state.unlockedCardIds.includes(cardId)) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
@@ -436,15 +424,11 @@ export class MetaProgressionStore {
     const currentLevel = this.state.bonusLevels[bonusId];
     const nextCost = getMetaBonusNextCost(bonusId, currentLevel);
     if (nextCost === null) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('max_level');
     }
     if (this.state.ash < nextCost) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
@@ -502,9 +486,7 @@ export class MetaProgressionStore {
       pickedCard === prev.pickedCard &&
       completed === prev.completed
     ) {
-      if (sync.synced || sync.saveStatusChanged === true) {
-        this.commitSyncedStateOnly();
-      }
+      this.finishEarlySync(sync);
       return this.getState();
     }
 
@@ -724,7 +706,7 @@ export class MetaProgressionStore {
   }
 
   private recordPendingMutation(op: PendingMetaMutation): void {
-    if (this.readOnly || this.storage === null || this.readError !== null) {
+    if (this.readOnly || this.storage === null) {
       return;
     }
     if (op.kind === 'settle_run') {
@@ -950,9 +932,178 @@ export class MetaProgressionStore {
     return { state: current, remaining };
   }
 
-  private syncExternalStorage(): ExternalSyncOutcome {
-    if (this.storage === null || this.readError !== null) {
+  private recoverFromReadError(): ExternalSyncOutcome {
+    if (this.storage === null || this.readError === null) {
       return { synced: false };
+    }
+
+    const prevLastSaveOk = this.lastSaveResult.ok;
+    const prevLastSaveError = this.lastSaveResult.error;
+    const rawTriple = readMetaSaveRawTriple(this.storage, !this.readOnly);
+    if (!rawTriple.ok) {
+      const nextError = rawTriple.error ?? this.readError;
+      this.readError = nextError;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: nextError,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok,
+        storageError: nextError,
+      };
+    }
+
+    const rawPrimary = rawTriple.primaryRaw;
+    const rawBackup = rawTriple.backupRaw;
+    const inspected = inspectExternalMetaSave(this.storage, rawPrimary, rawBackup);
+    if (inspected.status === 'storage_error') {
+      this.readError = inspected.error;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: inspected.error,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok,
+        storageError: inspected.error,
+      };
+    }
+
+    if (inspected.status === 'future_version') {
+      this.readError = null;
+      this.lastSyncedRaw = rawPrimary;
+      this.lastSyncedBackupRaw = rawBackup;
+      this.externalFutureVersion = inspected.version;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: `future_version_conflict: schema v${inspected.version} > v${META_SAVE_SCHEMA_VERSION}`,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged:
+          prevLastSaveOk !== this.lastSaveResult.ok ||
+          prevLastSaveError !== this.lastSaveResult.error,
+        recoveredFromReadError: true,
+      };
+    }
+
+    this.readError = null;
+    this.externalFutureVersion = null;
+    this.lastSyncedRaw = rawPrimary;
+    this.lastSyncedBackupRaw = rawBackup;
+
+    if (inspected.status === 'ok') {
+      this.loadStatus = 'ok';
+    } else if (
+      (inspected.status === 'migrated' || inspected.status === 'recovered_from_backup') &&
+      (this.loadStatus === 'fresh' || this.loadStatus === 'repaired_corrupt')
+    ) {
+      this.loadStatus = inspected.status;
+    }
+
+    let stateChanged = false;
+    if (
+      inspected.status === 'ok' ||
+      inspected.status === 'migrated' ||
+      inspected.status === 'recovered_from_backup'
+    ) {
+      if (this.pendingMutations.length === 0) {
+        const merged = mergeMonotonicMetaSave(inspected.data, this.state);
+        this.lastSyncedState = cloneMetaSaveData(merged);
+        stateChanged = !areMetaSavesEqual(this.state, merged);
+        if (stateChanged) {
+          this.state = merged;
+        }
+      } else {
+        const mergedBaseline = mergeMonotonicMetaSave(inspected.data, this.lastSyncedState);
+        this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+        const replayed = this.replayPendingMutations(mergedBaseline);
+        this.pendingMutations = replayed.remaining;
+        stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+        if (stateChanged) {
+          this.state = replayed.state;
+        }
+      }
+    } else if (this.pendingMutations.length > 0) {
+      const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
+      this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+      const replayed = this.replayPendingMutations(mergedBaseline);
+      this.pendingMutations = replayed.remaining;
+      stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+      if (stateChanged) {
+        this.state = replayed.state;
+      }
+    }
+
+    if (!this.readOnly && this.pendingMutations.length === 0) {
+      this.lastSaveResult = { ok: true };
+    }
+
+    return {
+      synced: stateChanged,
+      saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok,
+      recoveredFromReadError: true,
+    };
+  }
+
+  private flushRecoveredPendingMutations(): { readonly saveStatusChanged: boolean } {
+    if (
+      this.readOnly ||
+      this.storage === null ||
+      this.readError !== null ||
+      this.externalFutureVersion !== null ||
+      this.pendingMutations.length === 0
+    ) {
+      return { saveStatusChanged: false };
+    }
+
+    const prevLastSaveOk = this.lastSaveResult.ok;
+    const prevLastSaveError = this.lastSaveResult.error;
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    this.lastSaveResult = result;
+    if (result.ok || result.primarySaved === true) {
+      this.loadStatus = 'ok';
+      this.lastSyncedRaw = encoded;
+      this.lastSyncedBackupRaw = backupRaw;
+      this.lastSyncedState = cloneMetaSaveData(this.state);
+      this.pendingMutations = [];
+    }
+    return {
+      saveStatusChanged:
+        prevLastSaveOk !== this.lastSaveResult.ok ||
+        prevLastSaveError !== this.lastSaveResult.error,
+    };
+  }
+
+  private finishEarlySync(sync: ExternalSyncOutcome): void {
+    let flushedStatusChanged = false;
+    if (sync.recoveredFromReadError === true && this.pendingMutations.length > 0) {
+      flushedStatusChanged = this.flushRecoveredPendingMutations().saveStatusChanged;
+    }
+    if (sync.synced || sync.saveStatusChanged === true || flushedStatusChanged) {
+      this.commitSyncedStateOnly();
+    }
+  }
+
+  private syncExternalStorage(): ExternalSyncOutcome {
+    if (this.storage === null) {
+      return { synced: false };
+    }
+    if (this.readError !== null) {
+      return this.recoverFromReadError();
     }
 
     const rawPair = readMetaSaveRawPair(this.storage);
@@ -1063,6 +1214,9 @@ export class MetaProgressionStore {
       return;
     }
     if (this.readError !== null) {
+      if (pendingOp !== undefined) {
+        this.recordPendingMutation(pendingOp);
+      }
       this.lastSaveResult = {
         ok: false,
         error: this.readError,

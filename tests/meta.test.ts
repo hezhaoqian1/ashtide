@@ -4583,19 +4583,33 @@ describe('Commit 9 audit hardening regressions (P0-1, P1-2, P1-3, P2-1, P2-3)', 
     expect(primaryTransientWrites).toBe(0);
     expect(backingPrimaryTransient.getItem(META_SAVE_KEY)).toBe(veteranV2Str);
 
-    // Now test through MetaProgressionStore: SecurityError throws during boot, clears before settleRun -> primary (ash: 900) MUST remain untouched!
-    primaryThrowsRemaining = 1;
+    // Now test through MetaProgressionStore: while primary still throws SecurityError, settleRun performs 0 writes
+    // and primary (ash: 900) remains untouched; once SecurityError clears, safe recovery merges veteran primary (900) + queued run (+4 = 904) without clobber!
+    primaryThrowsRemaining = 2;
     const recoveredStore = new MetaProgressionStore(transientPrimaryStorage);
     expect(recoveredStore.getLoadStatus()).toBe('recovered_from_backup');
     expect(recoveredStore.getLastSaveResult().ok).toBe(false);
     expect(recoveredStore.getLastSaveResult().error).toContain('SecurityError');
-    expect(primaryThrowsRemaining).toBe(0); // SecurityError has now cleared!
+    expect(primaryThrowsRemaining).toBe(1);
     recoveredStore.settleRun({ outcome: 'defeat', finalTide: 1, kills: 1 });
     expect(primaryTransientWrites).toBe(0);
     expect(backingPrimaryTransient.getItem(META_SAVE_KEY)).toBe(veteranV2Str);
     expect(backingPrimaryTransient.getItem(META_SAVE_BACKUP_KEY)).toBe(staleV2Str);
     expect(recoveredStore.getLastSaveResult().ok).toBe(false);
     expect(recoveredStore.getLastSaveResult().error).toContain('SecurityError');
+    expect(primaryThrowsRemaining).toBe(0); // SecurityError has now cleared!
+
+    // Once storage recovers, syncFromStorage() merges veteran v2 primary (900 + ridgebreaker) + queued +4 Ash without ever clobbering 900 -> 404!
+    expect(recoveredStore.syncFromStorage()).toBe(true);
+    expect(recoveredStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(recoveredStore.getState().ash).toBe(904);
+    expect(recoveredStore.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(loadMetaSave(backingPrimaryTransient).data.ash).toBe(904);
+    expect(loadMetaSave(backingPrimaryTransient).data.stats.runsCompleted).toBe(15);
 
     // 3. Stale v1 primary + newer veteran v2 .bak throwing 1-shot SecurityError -> v1 migration MUST NOT overwrite .bak!
     const v1Payload = {
@@ -4712,7 +4726,7 @@ describe('Commit 9 audit hardening regressions (P0-1, P1-2, P1-3, P2-1, P2-3)', 
       [META_SAVE_KEY]: veteranV2Str,
       [META_SAVE_BACKUP_KEY]: v99EnvStr,
     });
-    let v99PrimaryThrows = 1;
+    let v99PrimaryThrows = 2;
     let v99BakWrites = 0;
     const v99PrimarySecStorage: StorageLike = {
       getItem: (k) => {
@@ -4737,11 +4751,23 @@ describe('Commit 9 audit hardening regressions (P0-1, P1-2, P1-3, P2-1, P2-3)', 
       backupSaved: true,
     });
     expect(v99SecStore.getLastSaveResult().error).toContain('SecurityError');
-    expect(v99PrimaryThrows).toBe(0); // SecurityError cleared
+    expect(v99PrimaryThrows).toBe(1); // Still throwing on next op
     v99SecStore.settleRun({ outcome: 'defeat', finalTide: 1, kills: 1 });
     expect(v99BakWrites).toBe(0);
     expect(backingV99Bak.getItem(META_SAVE_KEY)).toBe(veteranV2Str);
     expect(backingV99Bak.getItem(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+    expect(v99PrimaryThrows).toBe(0); // SecurityError cleared
+
+    // After recovery, veteran primary (900) + queued run (+4 = 904) persists cleanly while archiving v99 .bak verbatim into future.bak
+    expect(v99SecStore.syncFromStorage()).toBe(true);
+    expect(v99SecStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(v99SecStore.getState().ash).toBe(904);
+    expect(backingV99Bak.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvStr);
+    expect(loadMetaSave(backingV99Bak).data.ash).toBe(904);
 
     // 7. Verified checksummed v3 primary + un-enveloped v99 spoof in .bak -> verified checksummed v3 ALWAYS beats un-enveloped v99 .bak!
     const v3Payload = {
@@ -5092,17 +5118,31 @@ describe('Audit D3 & D8c storage hardening regressions', () => {
       expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(seed[META_SAVE_BACKUP_KEY] ?? null);
       expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
 
-      // Store latches readError even after transient SecurityError clears before settleRun()
-      throwsRemaining = 1;
+      // While future.bak still throws SecurityError, settleRun performs 0 writes; once cleared, recovery flushes queued run & archives v99 .bak cleanly
+      throwsRemaining = 2;
       const latchedStore = new MetaProgressionStore(futureSecLoadStorage);
       expect(latchedStore.getLoadStatus()).toBe('ok');
       expect(latchedStore.getLastSaveResult().ok).toBe(false);
       expect(latchedStore.getLastSaveResult().error).toContain('SecurityError');
-      expect(throwsRemaining).toBe(0);
+      expect(throwsRemaining).toBe(1);
       latchedStore.settleRun({ outcome: 'defeat', finalTide: 1, kills: 1 });
       expect(writes).toBe(0);
       expect(latchedStore.getLastSaveResult().ok).toBe(false);
       expect(latchedStore.getLastSaveResult().error).toContain('SecurityError');
+      expect(throwsRemaining).toBe(0);
+
+      // Now that future.bak reads cleanly, syncFromStorage() flushes queued +4 Ash without clobbering v99 .bak archive
+      latchedStore.syncFromStorage();
+      expect(latchedStore.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(latchedStore.getState().ash).toBe(614);
+      expect(loadMetaSave(backing).data.ash).toBe(614);
+      if (seed[META_SAVE_BACKUP_KEY] === v99EnvStr) {
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvStr);
+      }
     }
 
     // Both primary & .bak missing or corrupt while future.bak holds valid v99 or corrupt data:
@@ -8049,6 +8089,540 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     } finally {
       parseSpy.mockRestore();
     }
+  });
+
+  it('Wave-7 BUG-3 [Test A]: transient boot getItem throw recovers pre-populated disk save without clobbering and persists subsequent settleRun (+20 Ash)', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 250,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 3, victories: 1, bestTide: 10, totalKills: 300 },
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+
+    let blockReads = true;
+    let setItemCalls = 0;
+    const transientStorage: StorageLike = {
+      getItem: (key) => {
+        if (blockReads) {
+          throw new DOMException('Transient boot read failure', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => {
+        setItemCalls += 1;
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const store = new MetaProgressionStore(transientStorage);
+    expect(store.getLoadStatus()).toBe('fresh');
+    expect(store.getState().ash).toBe(0);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('SecurityError');
+    expect(setItemCalls).toBe(0);
+
+    // Storage recovers before settleRun (+20 Ash: defeat T4, 100 kills -> 16 tide + 4 kills = 20)
+    blockReads = false;
+    const settlement = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+    expect(settlement.totalAshEarned).toBe(20);
+    expect(settlement.newAshBalance).toBe(170);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(store.getLoadStatus()).toBe('ok');
+    expect(store.getState().ash).toBe(170);
+    expect(store.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(store.getState().stats).toEqual({
+      runsCompleted: 4,
+      victories: 1,
+      bestTide: 10,
+      totalKills: 400,
+    });
+    expect(store.getState().onboarding.aimed).toBe(true);
+
+    // Fresh reload from disk matches 170 Ash, ridgebreaker, and hull_reinforce: 1 (zero clobber)
+    const reloaded = new MetaProgressionStore(backing);
+    expect(reloaded.getLoadStatus()).toBe('ok');
+    expect(reloaded.getState().ash).toBe(170);
+    expect(reloaded.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(reloaded.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(reloaded.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(reloaded.getState().stats.runsCompleted).toBe(4);
+  });
+
+  it('Wave-7 BUG-3 [Test B]: isolated META_SAVE_FUTURE_BACKUP_KEY throw at boot recovers cleanly on syncFromStorage() and purchaseBonus()', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 150,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+      }),
+    );
+
+    let blockFutureKey = true;
+    const futureFlakyStorage: StorageLike = {
+      getItem: (key) => {
+        if (blockFutureKey && key === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Future archive key temporarily blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    // Subcase B1: syncFromStorage() clears latched readError and notifies subscribers once future.bak recovers
+    const syncStore = new MetaProgressionStore(futureFlakyStorage);
+    expect(syncStore.getLoadStatus()).toBe('ok');
+    expect(syncStore.getState().ash).toBe(150);
+    expect(syncStore.getLastSaveResult().ok).toBe(false);
+    expect(syncStore.getLastSaveResult().error).toContain('SecurityError');
+
+    const notifications: boolean[] = [];
+    syncStore.subscribe(() => {
+      notifications.push(syncStore.getLastSaveResult().ok);
+    });
+    const revBefore = syncStore.getRevision();
+
+    // While future.bak still throws, syncFromStorage stays failed without spurious notifications
+    expect(syncStore.syncFromStorage()).toBe(false);
+    expect(syncStore.getLastSaveResult().ok).toBe(false);
+    expect(syncStore.getRevision()).toBe(revBefore);
+
+    // Storage recovers -> syncFromStorage() clears readError & notifies, then purchaseBonus persists cleanly
+    blockFutureKey = false;
+    expect(syncStore.syncFromStorage()).toBe(false);
+    expect(syncStore.getLastSaveResult().ok).toBe(true);
+    expect(syncStore.getRevision()).toBe(revBefore + 1);
+    expect(notifications).toEqual([true]);
+
+    const buyAfterSync = syncStore.purchaseBonus('hull_reinforce');
+    expect(buyAfterSync.ok).toBe(true);
+    expect(buyAfterSync.costSpent).toBe(20);
+    expect(syncStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(backing).data.ash).toBe(130);
+    expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(1);
+
+    // Subcase B2: direct purchaseBonus() immediately after future.bak recovers (without calling syncFromStorage() first)
+    blockFutureKey = true;
+    const directStore = new MetaProgressionStore(futureFlakyStorage);
+    expect(directStore.getLastSaveResult().ok).toBe(false);
+    blockFutureKey = false;
+    const buyDirect = directStore.purchaseBonus('barrel_calibration');
+    expect(buyDirect.ok).toBe(true);
+    expect(directStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloaded = new MetaProgressionStore(backing);
+    expect(reloaded.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(reloaded.getState().bonusLevels.barrel_calibration).toBe(1);
+    expect(reloaded.getState().ash).toBe(130 - buyDirect.costSpent);
+  });
+
+  it('Wave-7 BUG-3 [Test C]: transient boot getItem throw with v99 future save on disk transitions to future_version_conflict with 0 writes and preserves v99 verbatim', () => {
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({
+        ash: 888,
+        totalAshEarned: 1888,
+        selectedTurretId: 'cinderlob',
+        unlockedTurretIds: ['ashrain', 'cinderlob'],
+      }),
+      schemaVersion: 99,
+      futureRelics: ['solar-hearth'],
+    };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+    const backing = createMemoryStorage({
+      [META_SAVE_KEY]: v99Raw,
+      [META_SAVE_BACKUP_KEY]: v99Raw,
+    });
+
+    let blockReads = true;
+    let setItemCalls = 0;
+    const flakyV99Storage: StorageLike = {
+      getItem: (key) => {
+        if (blockReads) {
+          throw new DOMException('Boot read blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => {
+        setItemCalls += 1;
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const store = new MetaProgressionStore(flakyV99Storage);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('SecurityError');
+    expect(setItemCalls).toBe(0);
+
+    // Storage recovers -> detects v99 future save, clears readError into future_version_conflict, 0 writes!
+    blockReads = false;
+    const revBefore = store.getRevision();
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getRevision()).toBe(revBefore + 1);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(setItemCalls).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
+    // Subsequent mutations remain blocked by future_version_conflict with 0 writes and v99 intact
+    store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+    store.markOnboardingProgress({ aimed: true });
+    expect(setItemCalls).toBe(0);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
+    // Steady-state syncFromStorage stays O(1) with 0 JSON.parse
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('Wave-7 BUG-3 [Test D]: multiple queued mutations during boot readError replay monotonically on recovery via syncFromStorage() and next mutation without clobbering disk', () => {
+    const initialDisk = migrateAndSanitizeMetaSave({
+      ash: 150,
+      totalAshEarned: 300,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      bonusLevels: {
+        hull_reinforce: 1,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 0,
+      },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 10, totalKills: 300 },
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+
+    // Subcase D1: Recovery triggered by syncFromStorage()
+    const backingSync = createMemoryStorage();
+    saveMetaSave(backingSync, initialDisk);
+    let blockSyncReads = true;
+    let syncSetItemCalls = 0;
+    const storageSync: StorageLike = {
+      getItem: (key) => {
+        if (blockSyncReads) {
+          throw new DOMException('Transient read error', 'SecurityError');
+        }
+        return backingSync.getItem(key);
+      },
+      setItem: (key, value) => {
+        syncSetItemCalls += 1;
+        backingSync.setItem(key, value);
+      },
+      removeItem: (key) => backingSync.removeItem(key),
+    };
+
+    const storeSync = new MetaProgressionStore(storageSync);
+    expect(storeSync.getLastSaveResult().ok).toBe(false);
+
+    // Queue multiple mutations while storage is still throwing -> 0 writes, disk untouched
+    const run1 = storeSync.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash
+    expect(run1.totalAshEarned).toBe(20);
+    storeSync.markOnboardingProgress({ aimed: true });
+    const run2 = storeSync.settleRun({ outcome: 'defeat', finalTide: 3, kills: 100 }); // +16 Ash
+    expect(run2.totalAshEarned).toBe(16);
+    expect(syncSetItemCalls).toBe(0);
+    expect(storeSync.getLastSaveResult().ok).toBe(false);
+    expect(loadMetaSave(backingSync).data.ash).toBe(150);
+
+    // Storage recovers -> syncFromStorage() merges disk + replays all queued ops monotonically and flushes cleanly!
+    blockSyncReads = false;
+    expect(storeSync.syncFromStorage()).toBe(true);
+    expect(storeSync.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(storeSync.getState().ash).toBe(186); // 150 disk + 20 + 16
+    expect(storeSync.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(storeSync.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(storeSync.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(storeSync.getState().stats).toEqual({
+      runsCompleted: 5,
+      victories: 1,
+      bestTide: 10,
+      totalKills: 500,
+    });
+    expect(storeSync.getState().onboarding.aimed).toBe(true);
+
+    // Fresh reload matches 100% of disk baseline + all queued mutations
+    const reloadedSync = new MetaProgressionStore(backingSync);
+    expect(reloadedSync.getState().ash).toBe(186);
+    expect(reloadedSync.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(reloadedSync.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(reloadedSync.getState().stats.runsCompleted).toBe(5);
+    expect(reloadedSync.getState().onboarding.aimed).toBe(true);
+
+    // Subcase D2: Recovery triggered directly by the next mutation (without calling syncFromStorage() first)
+    const backingMut = createMemoryStorage();
+    saveMetaSave(backingMut, initialDisk);
+    let blockMutReads = true;
+    let mutSetItemCalls = 0;
+    const storageMut: StorageLike = {
+      getItem: (key) => {
+        if (blockMutReads) {
+          throw new DOMException('Transient read error', 'SecurityError');
+        }
+        return backingMut.getItem(key);
+      },
+      setItem: (key, value) => {
+        mutSetItemCalls += 1;
+        backingMut.setItem(key, value);
+      },
+      removeItem: (key) => backingMut.removeItem(key),
+    };
+
+    const storeMut = new MetaProgressionStore(storageMut);
+    storeMut.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash queued
+    storeMut.markOnboardingProgress({ aimed: true }); // aimed queued
+    expect(mutSetItemCalls).toBe(0);
+
+    blockMutReads = false;
+    storeMut.markOnboardingProgress({ shiftedThrottle: true });
+    expect(storeMut.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(storeMut.getState().ash).toBe(170);
+    expect(storeMut.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(storeMut.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(storeMut.getState().onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+
+    const reloadedMut = new MetaProgressionStore(backingMut);
+    expect(reloadedMut.getState().ash).toBe(170);
+    expect(reloadedMut.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(reloadedMut.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(reloadedMut.getState().stats.runsCompleted).toBe(4);
+    expect(reloadedMut.getState().onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+
+    // Subcase D3: Early-returning mutation (already_unlocked) after recovery STILL flushes queued boot-error mutations cleanly!
+    const backingEarly = createMemoryStorage();
+    saveMetaSave(backingEarly, initialDisk);
+    let blockEarlyReads = true;
+    const storageEarly: StorageLike = {
+      getItem: (key) => {
+        if (blockEarlyReads) {
+          throw new DOMException('Transient read error', 'SecurityError');
+        }
+        return backingEarly.getItem(key);
+      },
+      setItem: (key, value) => backingEarly.setItem(key, value),
+      removeItem: (key) => backingEarly.removeItem(key),
+    };
+    const storeEarly = new MetaProgressionStore(storageEarly);
+    storeEarly.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash queued
+    blockEarlyReads = false;
+    const earlyBuy = storeEarly.purchaseTurret('ridgebreaker'); // already unlocked on disk!
+    expect(earlyBuy.ok).toBe(false);
+    expect(earlyBuy.reason).toBe('already_unlocked');
+    expect(storeEarly.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(storeEarly.getState().ash).toBe(170);
+    expect(loadMetaSave(backingEarly).data.ash).toBe(170);
+
+    // Subcase D4: readOnly store recovers from transient boot readError with 0 writes and ok === true
+    let blockRoReads = true;
+    let roSetItemCalls = 0;
+    const storageRo: StorageLike = {
+      getItem: (key) => {
+        if (blockRoReads) {
+          throw new DOMException('Transient RO read error', 'SecurityError');
+        }
+        return backingEarly.getItem(key);
+      },
+      setItem: (key, value) => {
+        roSetItemCalls += 1;
+        backingEarly.setItem(key, value);
+      },
+      removeItem: (key) => backingEarly.removeItem(key),
+    };
+    const roStore = new MetaProgressionStore(storageRo, { readOnly: true });
+    expect(roStore.getState().ash).toBe(0);
+    expect(roStore.getLastSaveResult().ok).toBe(true);
+    blockRoReads = false;
+    expect(roStore.syncFromStorage()).toBe(true);
+    expect(roStore.getState().ash).toBe(170);
+    expect(roStore.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(roStore.getLastSaveResult().ok).toBe(true);
+    expect(roSetItemCalls).toBe(0);
+
+    // Subcase D4b: readOnly store preserves in-memory session mutations across recovery to empty/corrupted AND populated disk
+    const emptyBackingRo = createMemoryStorage();
+    let blockEmptyRo = true;
+    let emptyRoSetCalls = 0;
+    const storageEmptyRo: StorageLike = {
+      getItem: (key) => {
+        if (blockEmptyRo) {
+          throw new DOMException('Transient empty RO error', 'SecurityError');
+        }
+        return emptyBackingRo.getItem(key);
+      },
+      setItem: (key, value) => {
+        emptyRoSetCalls += 1;
+        emptyBackingRo.setItem(key, value);
+      },
+      removeItem: (key) => emptyBackingRo.removeItem(key),
+    };
+    const roEmptyStore = new MetaProgressionStore(storageEmptyRo, { readOnly: true });
+    roEmptyStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash in memory
+    expect(roEmptyStore.getState().ash).toBe(20);
+    expect(roEmptyStore.getState().stats.runsCompleted).toBe(1);
+    blockEmptyRo = false;
+    expect(roEmptyStore.syncFromStorage()).toBe(false);
+    expect(roEmptyStore.getState().ash).toBe(20);
+    expect(roEmptyStore.getState().stats.runsCompleted).toBe(1);
+    const roBuy = roEmptyStore.purchaseBonus('hull_reinforce'); // cost 20
+    expect(roBuy.ok).toBe(true);
+    expect(roEmptyStore.getState().ash).toBe(0);
+    expect(roEmptyStore.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(emptyRoSetCalls).toBe(0);
+
+    // Populated disk recovery in readOnly mode preserves monotonic in-memory onboarding flag while merging external Ash
+    const popBackingRo = createMemoryStorage();
+    saveMetaSave(popBackingRo, {
+      ...createDefaultMetaSaveData(),
+      ash: 140,
+      totalAshEarned: 140,
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    let blockPopRo = true;
+    let popRoSetCalls = 0;
+    const storagePopRo: StorageLike = {
+      getItem: (key) => {
+        if (blockPopRo) {
+          throw new DOMException('Transient pop RO error', 'SecurityError');
+        }
+        return popBackingRo.getItem(key);
+      },
+      setItem: (key, value) => {
+        popRoSetCalls += 1;
+        popBackingRo.setItem(key, value);
+      },
+      removeItem: (key) => popBackingRo.removeItem(key),
+    };
+    const roPopStore = new MetaProgressionStore(storagePopRo, { readOnly: true });
+    roPopStore.markOnboardingProgress({ aimed: true });
+    expect(roPopStore.getState().onboarding.aimed).toBe(true);
+    blockPopRo = false;
+    expect(roPopStore.syncFromStorage()).toBe(true);
+    expect(roPopStore.getState().ash).toBe(140);
+    expect(roPopStore.getState().onboarding.aimed).toBe(true);
+    expect(popRoSetCalls).toBe(0);
+
+    // Subcase D5: Isolated future.bak throw at boot + queued purchaseTurret during readError -> zero double-charge on recovery
+    const backingNoDouble = createMemoryStorage();
+    saveMetaSave(backingNoDouble, { ...createDefaultMetaSaveData(), ash: 150, totalAshEarned: 150 });
+    let blockFutureNoDouble = true;
+    const storageNoDouble: StorageLike = {
+      getItem: (key) => {
+        if (blockFutureNoDouble && key === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Transient future.bak error', 'SecurityError');
+        }
+        return backingNoDouble.getItem(key);
+      },
+      setItem: (key, value) => backingNoDouble.setItem(key, value),
+      removeItem: (key) => backingNoDouble.removeItem(key),
+    };
+    const storeNoDouble = new MetaProgressionStore(storageNoDouble);
+    expect(storeNoDouble.getState().ash).toBe(150);
+    const queuedTurretBuy = storeNoDouble.purchaseTurret('ridgebreaker'); // cost 80 -> 70
+    expect(queuedTurretBuy.ok).toBe(true);
+    expect(storeNoDouble.getState().ash).toBe(70);
+    expect(storeNoDouble.getLastSaveResult().ok).toBe(false);
+    blockFutureNoDouble = false;
+    storeNoDouble.syncFromStorage();
+    expect(storeNoDouble.getLastSaveResult().ok).toBe(true);
+    expect(storeNoDouble.getState().ash).toBe(70);
+    expect(storeNoDouble.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(loadMetaSave(backingNoDouble).data.ash).toBe(70);
+
+    // Subcase D6: Isolated future.bak throw at boot when future.bak holds a valid v99 archive -> preserved verbatim across post-recovery writes
+    const backingV99Archive = createMemoryStorage();
+    saveMetaSave(backingV99Archive, { ...createDefaultMetaSaveData(), ash: 100, totalAshEarned: 100 });
+    const v99ArchiveRaw = JSON.stringify({
+      v: 99,
+      checksum: 'deadbeef',
+      payload: { schemaVersion: 99, ash: 9999, futureFlag: true },
+    });
+    backingV99Archive.setItem(META_SAVE_FUTURE_BACKUP_KEY, v99ArchiveRaw);
+    let blockV99Archive = true;
+    const storageV99Archive: StorageLike = {
+      getItem: (key) => {
+        if (blockV99Archive && key === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Transient future.bak archive error', 'SecurityError');
+        }
+        return backingV99Archive.getItem(key);
+      },
+      setItem: (key, value) => backingV99Archive.setItem(key, value),
+      removeItem: (key) => backingV99Archive.removeItem(key),
+    };
+    const storeV99Archive = new MetaProgressionStore(storageV99Archive);
+    blockV99Archive = false;
+    const bonusAfterArchiveRecover = storeV99Archive.purchaseBonus('hull_reinforce'); // -20 -> 80
+    expect(bonusAfterArchiveRecover.ok).toBe(true);
+    expect(storeV99Archive.getLastSaveResult().ok).toBe(true);
+    expect(storeV99Archive.getState().ash).toBe(80);
+    expect(backingV99Archive.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99ArchiveRaw);
   });
 });
 
