@@ -314,6 +314,37 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let lastWindowWasCombat = false;
   let warmupResumeWallMs = null;
   let longTaskObserver = null;
+  // [R33-4] Zero-GC growable Float64Array buffer for raw PerformanceObserver longtasks so classification
+  // runs at __playtestGetResult() once all combatWin[0..N] & closed screenshotPauseWindows are finalized.
+  let rawLtCap = 128;
+  let rawLtCount = 0;
+  let rawLtStart = new Float64Array(rawLtCap);
+  let rawLtDur = new Float64Array(rawLtCap);
+
+  function bufferLongTaskEntries(entries) {
+    if (!entries || entries.length === 0) {
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !Number.isFinite(entry.duration)) {
+        continue;
+      }
+      if (rawLtCount >= rawLtCap) {
+        const nextCap = rawLtCap * 2;
+        const nextStart = new Float64Array(nextCap);
+        nextStart.set(rawLtStart);
+        const nextDur = new Float64Array(nextCap);
+        nextDur.set(rawLtDur);
+        rawLtStart = nextStart;
+        rawLtDur = nextDur;
+        rawLtCap = nextCap;
+      }
+      rawLtStart[rawLtCount] = Number.isFinite(entry.startTime) ? entry.startTime : 0;
+      rawLtDur[rawLtCount] = Math.max(0, entry.duration);
+      rawLtCount += 1;
+    }
+  }
 
   function recordCombatWallFrame(startMs, endMs, frameNum, tideNum, contiguous) {
     if (combatWinCount >= combatWinCap) {
@@ -441,17 +472,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return null;
   }
 
-  function processLongTaskEntries(entries) {
-    if (!entries || entries.length === 0) {
-      return;
-    }
-    for (let i = 0; i < entries.length; i += 1) {
-      const entry = entries[i];
-      if (!entry || !Number.isFinite(entry.duration)) {
-        continue;
-      }
-      const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
-      const dur = Math.max(0, entry.duration);
+  function classifyBufferedLongTasks() {
+    bootLongTaskCount = 0;
+    bootMaxLongTaskMs = 0;
+    combatLongTaskCount = 0;
+    combatMaxLongTaskMs = 0;
+    combatLongTasks.length = 0;
+    for (let i = 0; i < rawLtCount; i += 1) {
+      const startTime = rawLtStart[i];
+      const dur = rawLtDur[i];
       const endTime = startTime + dur;
       if (finishedWallMs !== null) {
         if (startTime > finishedWallMs) {
@@ -469,8 +498,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
         bootLongTaskCount += 1;
-        if (entry.duration > bootMaxLongTaskMs) {
-          bootMaxLongTaskMs = entry.duration;
+        if (dur > bootMaxLongTaskMs) {
+          bootMaxLongTaskMs = dur;
         }
       } else if (measuredStartWallMs !== null) {
         const afterMeasureStart =
@@ -486,13 +515,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           const combatWin = findCombatWindowForLongTask(startTime, dur);
           if (combatWin !== null) {
             combatLongTaskCount += 1;
-            if (entry.duration > combatMaxLongTaskMs) {
-              combatMaxLongTaskMs = entry.duration;
+            if (dur > combatMaxLongTaskMs) {
+              combatMaxLongTaskMs = dur;
             }
             if (combatLongTasks.length < 50) {
               combatLongTasks.push({
                 startMs: round2(startTime),
-                durationMs: round2(entry.duration),
+                durationMs: round2(dur),
                 frame: combatWin.frame,
                 tide: combatWin.tide,
                 phase: 'combat',
@@ -505,13 +534,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   // Long-task observer gated against post-finish / screenshot pauses / warmup, split into Boot vs Combat.
-  // [R25-3.3 / R31-4] Classify per-entry against recorded combatWallWindows instead of mutable
-  // lastPhase/inEndPhase/finished so final-frame stress spikes and combat->upgrade/victory/defeat
-  // transition spikes are never dropped, while warmup & warmupFrames=0 pre-frame-1 spikes are excluded.
+  // [R25-3.3 / R31-4 / R33-4] Buffer raw entries in zero-GC TypedArrays and classify at __playtestGetResult()
+  // so live inter-combat-frame stalls delivered before Frame N+1 completes are never silently discarded.
   try {
     if (typeof PerformanceObserver === 'function') {
       longTaskObserver = new PerformanceObserver((list) => {
-        processLongTaskEntries(list.getEntries());
+        bufferLongTaskEntries(list.getEntries());
       });
       longTaskObserver.observe({ type: 'longtask', buffered: true });
     }
@@ -1630,14 +1658,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   };
 
   window.__playtestGetResult = function playtestGetResult() {
-    // [R31-4] Drain any pending final-frame longtask records queued before report collection
+    // [R31-4 / R33-4] Drain any pending final-frame longtask records then classify all buffered entries
+    // against finalized combatWin[0..N] & closed screenshotPauseWindows.
     if (longTaskObserver && typeof longTaskObserver.takeRecords === 'function') {
       try {
-        processLongTaskEntries(longTaskObserver.takeRecords());
+        bufferLongTaskEntries(longTaskObserver.takeRecords());
       } catch {
         // Ignore takeRecords errors
       }
     }
+    classifyBufferedLongTasks();
     resolveMountedRendererInfo();
     const t =
       lastTelemetry ??
