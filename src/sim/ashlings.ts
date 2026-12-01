@@ -191,3 +191,30 @@ export function resolveAshlingDebutForTide(tideNumber: number): AshlingDebutMeta
   }
   return ASHLING_DEBUT_BY_TIDE[Math.trunc(tideNumber)] ?? null;
 }
+
+/**
+ * Guaranteed pre-fire charge telegraph duration for heat-inflicting ranged Ashlings (0.65s at 60Hz).
+ */
+export const SCORCH_HEXER_TELEGRAPH_TICKS = 39;
+
+/**
+ * Pure reentry cooldown clamp preserving a full telegraph duration after a ranged heat Ashling
+ * is knocked back behind `stopY` and marches back into firing range.
+ */
+export function clampRangedReentryCooldown(
+  currentCooldownTicks: number,
+  intervalTicks: number,
+  minTelegraphTicks = SCORCH_HEXER_TELEGRAPH_TICKS,
+): number {
+  const safeCurrent =
+    Number.isFinite(currentCooldownTicks) && currentCooldownTicks > 0
+      ? Math.trunc(currentCooldownTicks)
+      : 0;
+  const safeInterval =
+    Number.isFinite(intervalTicks) && intervalTicks >= 1 ? Math.trunc(intervalTicks) : 1;
+  const safeMin =
+    Number.isFinite(minTelegraphTicks) && minTelegraphTicks > 0
+      ? Math.trunc(minTelegraphTicks)
+      : 0;
+  return Math.max(safeCurrent, Math.min(safeInterval, safeMin));
+}

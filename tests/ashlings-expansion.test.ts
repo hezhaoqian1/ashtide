@@ -16,13 +16,17 @@ import {
   ASHLING_VISUALS_ASPHALT_HEX,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
+  DEFAULT_DEFENSE_LINE_Y,
   HitFlashController,
   MAX_SHIELD_SHATTER_BURSTS,
   SHIELD_SHATTER_LIFE_MS,
   SHIELD_SHATTER_RING_LIFE_MS,
   SLAG_AEGIS_CORE_PULSE_HZ,
+  classifyHordeEntityLod,
   drawAshlingDebutBannerPlate,
   drawSlagAegisDetailOverlay,
+  getEliteVisualMarker,
+  shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
   type AshlingVisualGraphicsLike,
@@ -33,18 +37,23 @@ import {
   HIGHWAY_LANES,
   ROAD_LEFT,
   ROAD_RIGHT,
+  SCORCH_HEXER_TELEGRAPH_TICKS,
+  TOP_ENGAGE_Y,
   TURRET_X,
+  clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
   computeHardness,
   createSimState,
   getDefaultTideConfig,
   hashSimState,
+  makeAsherSpecFromDef,
   makeDataAsherSpec,
   resolveAshlingDebutForTide,
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
   stepSim,
   type HitEvent,
+  type SimAshlingDef,
   type SimState,
   type TideConfig,
   type TurretSpec,
@@ -111,6 +120,7 @@ class RecordingWebGLGraphics implements AshlingVisualGraphicsLike {
   public triangles: RecordedTri[] = [];
   public rects: RecordedRect[] = [];
   public strokePathCount = 0;
+  public fillStyleCallCount = 0;
   private fillColor = 0xffffff;
   private fillAlpha = 1;
 
@@ -118,12 +128,14 @@ class RecordingWebGLGraphics implements AshlingVisualGraphicsLike {
     this.triangles = [];
     this.rects = [];
     this.strokePathCount = 0;
+    this.fillStyleCallCount = 0;
     return this;
   }
 
   public fillStyle(color: number, alpha = 1): this {
     this.fillColor = color;
     this.fillAlpha = alpha;
+    this.fillStyleCallCount += 1;
     return this;
   }
 
@@ -506,6 +518,14 @@ interface SceneProbe {
   bossWarningPlateBottomY: number;
   renderHud: () => void;
   renderWorld: (alpha: number) => void;
+  drawAsher: (
+    g: RecordingWebGLGraphics,
+    asher: SimState['ashers'][number],
+    renderX?: number,
+    renderY?: number,
+    activeCount?: number,
+    lodTier?: 'elite' | 'standard' | 'swarm_lod',
+  ) => void;
   enterUpgradePhase: () => void;
   startNewRun: (seed: number) => void;
   consumeSimEvents: (events: readonly unknown[]) => boolean;
@@ -826,7 +846,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     expect(hashSimState(freshT6)).not.toBe(baseFreshHash);
   });
 
-  it('5. Slag-Aegis visuals & shield-shatter FX: hull contraction, zero 0x67e8f9 when broken, zero strokePath, WCAG >= 3.0:1, monotonic 0/25/50/100%', () => {
+  it('5. Slag-Aegis visuals & shield-shatter FX: flat-chamfered 2.72r+ barricade <=38 tris, hull contraction, zero 0x67e8f9 when broken, NaN guard, batched shatter, WCAG >= 3.0:1, monotonic 0/25/50/100%', () => {
     const r = 20;
     const shieldedVerts = new Float64Array(24);
     const brokenVerts = new Float64Array(24);
@@ -847,7 +867,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       0,
       brokenVerts,
     );
-    expect(shieldedCount).toBe(9);
+    expect(shieldedCount).toBe(6);
     expect(brokenCount).toBe(8);
     expect(
       writeExpansionAshlingHullVerts(
@@ -872,11 +892,12 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     };
     const shieldedWidth = measureSpanX(shieldedVerts, shieldedCount);
     const brokenWidth = measureSpanX(brokenVerts, brokenCount);
-    expect(shieldedWidth).toBeCloseTo(r * 2.28, 3);
+    expect(shieldedWidth).toBeCloseTo(r * 2.4, 3);
     expect(brokenWidth).toBeCloseTo(r * 1.44, 3);
-    expect(brokenWidth).toBeLessThan(shieldedWidth * 0.7);
+    expect(brokenWidth).toBeLessThanOrEqual(shieldedWidth * 0.64); // >= 36% narrower on break
 
-    // Shielded overlay draws >= 12 dark-steel & >= 12 cyan triangles below cy + 0.5r with 0 strokePath
+    // Shielded overlay draws broad flat-chamfered barricade (>= 2.6r wide, <= 38 overlay tris)
+    // with >= 12 dark-steel & >= 12 cyan triangles below cy + 0.5r and 0 strokePath
     const g = new RecordingWebGLGraphics();
     drawSlagAegisDetailOverlay(
       g,
@@ -890,16 +911,54 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       200,
     );
     expect(g.strokePathCount).toBe(0);
-    expect(
-      g.triangles.filter((t) => t.color === 0x1e293b && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5)
-        .length,
-    ).toBeGreaterThanOrEqual(12);
-    expect(
-      g.triangles.filter((t) => t.color === 0x67e8f9 && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5)
-        .length,
-    ).toBeGreaterThanOrEqual(12);
+    expect(g.triangles.length).toBeLessThanOrEqual(38);
+    expect(g.triangles.length).toBe(30); // 12 dark-steel + 12 cyan bevel + 6 gold barricade bolts
+    const darkWallTris = g.triangles.filter(
+      (t) => t.color === 0x1e293b && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
+    );
+    const cyanWallTris = g.triangles.filter(
+      (t) => t.color === 0x67e8f9 && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
+    );
+    expect(darkWallTris.length).toBeGreaterThanOrEqual(12);
+    expect(cyanWallTris.length).toBeGreaterThanOrEqual(12);
+    let minWallX = Number.POSITIVE_INFINITY;
+    let maxWallX = Number.NEGATIVE_INFINITY;
+    for (const tri of cyanWallTris) {
+      for (const x of [tri.x0, tri.x1, tri.x2]) {
+        if (x < minWallX) minWallX = x;
+        if (x > maxWallX) maxWallX = x;
+      }
+    }
+    expect(maxWallX - minWallX).toBeGreaterThanOrEqual(r * 2.6);
 
-    // Shielded tower-shield rim & gold rivets honor Flash-OFF steady (#5ea3cc / #d99226)
+    // NaN radius guard emits 0 triangles cleanly
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+
+    // Shielded barricade cyan bevel & gold bolts honor Flash-OFF steady (#5ea3cc / #d99226)
     // and strict 0/25/50/100% WCAG & independent monotonic luminance curves
     const cyanRimLums: number[] = [];
     const goldStudLums: number[] = [];
@@ -922,6 +981,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         200,
       );
       expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.length).toBeLessThanOrEqual(38);
       const shieldHighlights = g.triangles.filter(
         (t) =>
           t.color !== 0x1e293b &&
@@ -929,10 +989,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           t.color !== 0x94a3b8 &&
           (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
       );
-      // Separate cool cyan arc (b > r) from warm gold diamond rivets (r > b)
+      // Separate cool cyan barricade bevel (b > r) from warm gold diamond bolts (r > b)
       const cyanRimTris = shieldHighlights.filter((t) => (t.color & 0xff) > ((t.color >>> 16) & 0xff));
       const goldStudTris = shieldHighlights.filter((t) => ((t.color >>> 16) & 0xff) > (t.color & 0xff));
-      expect(cyanRimTris.length).toBeGreaterThanOrEqual(16);
+      expect(cyanRimTris.length).toBe(12);
       expect(goldStudTris.length).toBe(6);
       if (!fOn) {
         expect(cyanRimTris.every((t) => t.color === 0x5ea3cc)).toBe(true);
@@ -1039,11 +1099,13 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     }
 
     // Ring expires cleanly at SHIELD_SHATTER_RING_LIFE_MS while shards continue until SHIELD_SHATTER_LIFE_MS
+    // Batched color passes: 3 fillStyle switches for 4 shards (down from 12)
     pool.update(SHIELD_SHATTER_RING_LIFE_MS);
     expect(pool.getActiveCount()).toBe(1);
     g.clear();
     pool.draw(g, true, 1);
     expect(g.triangles.length).toBe(4 * 6); // 4 shards x 3 quads x 2 tris, ring gone!
+    expect(g.fillStyleCallCount).toBe(3); // 3 batched color passes across all 4 shards
     pool.update(SHIELD_SHATTER_LIFE_MS - SHIELD_SHATTER_RING_LIFE_MS + 1);
     expect(pool.getActiveCount()).toBe(0);
 
@@ -1069,6 +1131,63 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       }
     }
 
+    // Degenerate / NaN / +Infinity radius & stride safety in drawSlagAegisDetailOverlay
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.POSITIVE_INFINITY,
+      0,
+      true,
+      1,
+      200,
+    );
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+      270,
+      360,
+      Number.POSITIVE_INFINITY,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+    expect(g.rects).toHaveLength(0);
+
+    // Non-finite stride is sanitized to 0 (all emitted rects/triangles stay finite)
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      r,
+      Number.NaN,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles.length).toBeGreaterThan(0);
+    expect(g.rects.length).toBeGreaterThan(0);
+    for (const rect of g.rects) {
+      expect(Number.isFinite(rect.x) && Number.isFinite(rect.y)).toBe(true);
+    }
+
     // Degenerate / NaN clipBounds safely skips all triangles
     g.clear();
     pool.draw(g, true, 1, { minX: 490, maxX: 50, minY: 74, maxY: 820 });
@@ -1077,25 +1196,83 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     pool.reset();
   });
 
-  it('6. Debut banner controller, plate WCAG/monotonicity, and AshtideScene ?tide=6 integration & lifecycle', () => {
+  it('6. Debut banner arrival-synced trigger (onSpeciesEmerged), compact h=46 plate WCAG/monotonicity, and AshtideScene ?tide=6 lifecycle', () => {
+    expect(ASHLING_DEBUT_PLATE_HEIGHT).toBe(46);
+
     const ctrl = new AshlingDebutBannerController();
     const ref0 = ctrl.getViewState();
     expect(ref0.active).toBe(false);
 
-    // Non-debut tides & stress mode do not trigger
-    expect(ctrl.onTideEntered(1, false)).toBe(false);
-    expect(ctrl.onTideEntered(6, true)).toBe(false);
+    // onSpeciesEmerged does NOT fire on empty highway, offscreen asher (y + r <= TOP_ENGAGE_Y), dead asher, non-debut tide, or stress mode
+    expect(ctrl.onSpeciesEmerged(6, [], TOP_ENGAGE_Y, false)).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: -20, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: TOP_ENGAGE_Y - 20, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 0, y: 120, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        1,
+        [{ kind: 'slag-aegis', hp: 34, y: 120, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 120, radius: 20 }],
+        TOP_ENGAGE_Y,
+        true,
+      ),
+    ).toBe(false);
     expect(ctrl.getViewState().active).toBe(false);
 
-    // Tide 6 triggers once; second trigger in same run is ignored; zero-GC reused scratch object
-    expect(ctrl.onTideEntered(6, false)).toBe(true);
-    expect(ctrl.onTideEntered(6, false)).toBe(false);
+    // Fires the exact tick a live slag-aegis crosses y + r > TOP_ENGAGE_Y; second call in same run is ignored; zero-GC reused scratch
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [
+          { kind: 'ash-dragger', hp: 30, y: 200, radius: 12 },
+          { kind: 'slag-aegis', hp: 34, y: TOP_ENGAGE_Y - 19, radius: 20 },
+        ],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 160, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(false);
     const ref1 = ctrl.getViewState();
     expect(ref1).toBe(ref0);
     expect(ref1.active).toBe(true);
     expect(ref1.ashlingId).toBe('slag-aegis');
     expect(ref1.title).toBe('新灰者登场 · 炉盾前卫');
-    expect(ref1.plateHeight).toBe(ASHLING_DEBUT_PLATE_HEIGHT);
+    expect(ref1.plateHeight).toBe(46);
 
     // Never overlaps top HUD bar (y=0..67) across ENTIRE lifecycle (t=0, fade-in, hold, fade-out)
     expect(ref1.plateY).toBeGreaterThanOrEqual(68);
@@ -1144,9 +1321,17 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
 
     // Reset allows triggering again on a new run
     ctrl.reset();
-    expect(ctrl.onTideEntered(6, false)).toBe(true);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 80, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(true);
 
-    // Real AshtideScene integration with ?tide=6
+    // Real AshtideScene integration with ?tide=6: does NOT fire on empty t=0 highway;
+    // triggers on the exact tick slag-aegis crosses y + r > TOP_ENGAGE_Y and stays active through [74..200]
     (globalThis as Record<string, unknown>).window = {
       devicePixelRatio: 1,
       location: { search: '?tide=6&seed=777' },
@@ -1161,27 +1346,62 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     s.hudGfx = new RecordingWebGLGraphics();
 
     expect(s.sim.tide).toBe(6);
-    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
-    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132); // 124 + 8
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
 
+    // Advance Tide 6 until first slag-aegis emerges past TOP_ENGAGE_Y
+    let emergedAtTick = -1;
+    let firstAegisYOnTrigger = Number.NEGATIVE_INFINITY;
+    for (let tick = 1; tick <= 360; tick += 1) {
+      scene.update(tick * 17, FIXED_DT_MS);
+      const aegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+      const bannerActive = s.ashlingDebutBanner.getViewState().active;
+      if (aegis === undefined || aegis.y + aegis.radius <= TOP_ENGAGE_Y) {
+        expect(bannerActive).toBe(false);
+      } else {
+        expect(bannerActive).toBe(true);
+        emergedAtTick = tick;
+        firstAegisYOnTrigger = aegis.y;
+        break;
+      }
+    }
+    expect(emergedAtTick).toBeGreaterThan(60); // > 1s after startDelaySec=1.2 + march to TOP_ENGAGE_Y
+    expect(firstAegisYOnTrigger + 20).toBeGreaterThan(TOP_ENGAGE_Y);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128); // 120 + 8
+
+    // Banner remains active while slag-aegis advances well into the highway [74..200]
+    for (let step = 1; step <= 120; step += 1) {
+      scene.update((emergedAtTick + step) * 17, FIXED_DT_MS);
+    }
+    const advancingAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+    expect(advancingAegis).toBeDefined();
+    expect(advancingAegis!.y).toBeGreaterThan(100);
+    expect(advancingAegis!.y).toBeLessThan(240);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+
+    // Routine toast suppression while debut banner is active (prove real active routine banner gets suppressed)
+    const onboardingProbe = s as unknown as {
+      bannerTimerMs: number;
+      onboardingFlow: OnboardingFlowController;
+      isDevJumpMode: () => boolean;
+      showBanner: (message: string, durationMs: number) => void;
+    };
+    const origBannerTimerMs = onboardingProbe.bannerTimerMs;
+    const origOnboardingFlow = onboardingProbe.onboardingFlow;
+    onboardingProbe.showBanner('第 6 潮 来袭', 800);
+    expect(s.bannerLabel.visible).toBe(true);
+    s.hudGfx.clear();
     s.renderHud();
     expect(s.hudGfx.strokePathCount).toBe(0);
     expect(s.ashlingDebutTitleLabel.visible).toBe(true);
     expect(s.ashlingDebutCueLabel.visible).toBe(true);
-    expect(s.bannerLabel.visible).toBe(false); // suppressed while debut banner owns y=[74..124]
+    expect(s.bannerLabel.visible).toBe(false); // suppressed while debut banner owns y=[74..120]
+    expect(s.hudGfx.rects.filter((rect) => rect.color === 0x0c0e13)).toHaveLength(0); // zero routine banner plate drawn
     expect(s.onboardingStepTagLabel.visible).toBe(false); // onboarding HUD suppressed during Debut
     expect(s.onboardingPromptLabel.visible).toBe(false);
 
     // True positive + negative guard: with routine banner expired (bannerTimerMs=0) and a real enabled
     // OnboardingFlowController on a non-dev-jump run, Debut Banner suppresses onboarding HUD while active,
     // and dismissing Debut immediately reveals the onboarding banner (proving no false-positive masking).
-    const onboardingProbe = s as unknown as {
-      bannerTimerMs: number;
-      onboardingFlow: OnboardingFlowController;
-      isDevJumpMode: () => boolean;
-    };
-    const origBannerTimerMs = onboardingProbe.bannerTimerMs;
-    const origOnboardingFlow = onboardingProbe.onboardingFlow;
     const devJumpSpy = vi.spyOn(onboardingProbe, 'isDevJumpMode').mockReturnValue(false);
     onboardingProbe.bannerTimerMs = 0;
     onboardingProbe.onboardingFlow = new OnboardingFlowController({
@@ -1323,8 +1543,17 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     expect(s.ashlingShatterPool.getActiveCount()).toBe(0);
     expect(s.preShieldedAegisIds.size).toBe(0);
 
-    // Restarting run resets & re-triggers Tide 6 debut banner
+    // Restarting run resets shown set cleanly (inactive at empty t=0, re-triggers when slag-aegis emerges)
     s.startNewRun(778);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(
+      s.ashlingDebutBanner.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 90, radius: 20 }],
+        TOP_ENGAGE_Y,
+        false,
+      ),
+    ).toBe(true);
     expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
 
     // Shutdown resets cleanly
@@ -1455,5 +1684,356 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     expect(sawSlagAegisOnHighway).toBe(true);
     expect(crushedCount).toBe(0);
     expect(stalledCount).toBe(0);
+  });
+
+  it('9. R1.5 Visual & LOD hardening (C2-1, C2-3, C3-2): kiln-ram & flare-skitter elite LOD + 50% enrage notch, scorch-hexer thermal marker/hull, slag-aegis <=72 total tris + proportional bars + swarm_lod Flash-OFF', () => {
+    // A. C2-1: kiln-ram & flare-skitter promote to 'elite' even at activeCount = 80 and y = 200 / 700
+    const kilnRamSnap = {
+      kind: 'kiln-ram',
+      archetype: 'crawler' as const,
+      y: 200,
+      radius: 18,
+      hp: 260,
+      maxHp: 260,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+      enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+      enraged: false,
+    };
+    const flareSkitterSnap = {
+      kind: 'flare-skitter',
+      archetype: 'sprinter' as const,
+      y: 200,
+      radius: 11,
+      hp: 26,
+      maxHp: 26,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+      selfDestructOnAttack: true,
+    };
+    const routineDraggerSnap = {
+      kind: 'ash-dragger',
+      archetype: 'crawler' as const,
+      y: 200,
+      radius: 12,
+      hp: 30,
+      maxHp: 30,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+    };
+
+    for (const yPos of [200, 700]) {
+      const kilnLod = classifyHordeEntityLod({ ...kilnRamSnap, y: yPos }, 80, DEFAULT_DEFENSE_LINE_Y);
+      const flareLod = classifyHordeEntityLod({ ...flareSkitterSnap, y: yPos }, 80, DEFAULT_DEFENSE_LINE_Y);
+      expect(kilnLod).toBe('elite');
+      expect(flareLod).toBe('elite');
+      expect(shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos }, kilnLod, 80)).toBe(true);
+      expect(shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos }, flareLod, 80)).toBe(true);
+    }
+    // Routine crawler still enters swarm_lod at activeCount = 80, y = 200
+    expect(classifyHordeEntityLod(routineDraggerSnap, 80, DEFAULT_DEFENSE_LINE_Y)).toBe('swarm_lod');
+
+    // Also verify flag-only / kind-only promotion variants
+    expect(
+      classifyHordeEntityLod(
+        { ...routineDraggerSnap, kind: 'custom-enrager', enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2 } },
+        80,
+      ),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, kind: 'custom-enrager', enraged: true }, 80),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, kind: 'kiln-ram' }, 80),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod(
+        { ...routineDraggerSnap, archetype: 'sprinter', kind: 'custom-bomber', selfDestructOnAttack: true },
+        80,
+      ),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, archetype: 'sprinter', kind: 'flare-skitter' }, 80),
+    ).toBe('elite');
+
+    // B. getEliteVisualMarker thermal-orange colors for #8 scorch-hexer vs acid-lime for ember-spitter
+    const scorchMarker = getEliteVisualMarker('spitter', false, 300, DEFAULT_DEFENSE_LINE_Y, undefined, 'scorch-hexer');
+    const acidMarker = getEliteVisualMarker('spitter', false, 300, DEFAULT_DEFENSE_LINE_Y);
+    expect(scorchMarker).not.toBeNull();
+    expect(acidMarker).not.toBeNull();
+    expect(scorchMarker!.rimColor).toBe(0xfb923c);
+    expect(scorchMarker!.accentColor).toBe(0xfef08a);
+    expect(scorchMarker!.rimColor).not.toBe(0xa3e635);
+    expect(acidMarker!.rimColor).toBe(0xa3e635);
+    expect(acidMarker!.accentColor).toBe(0xd9f99d);
+    expect(contrastRatioHex(scorchMarker!.rimColor, 1, ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(scorchMarker!.accentColor, 1, ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+
+    // C. Real AshtideScene rendering checks:
+    //    1) kiln-ram draws 50% enrage threshold notch on HP bar in renderWorld
+    //    2) shielded slag-aegis uses obsidian-iron hull (0x262c36), steel rim (0x94a3b8), <=72 total GPU tris,
+    //       and proportional shield/HP bars (shield wider 1.22x, HP narrower 0.60x)
+    //    3) slag-aegis swarm_lod Flash-OFF uses steady 0x5ea3cc instead of 0x67e8f9
+    //    4) scorch-hexer uses charred furnace brown hull (0x3b231e), orange rim (0xf97316), and thermal marker (0xfb923c)
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=1&seed=901' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    s.worldGfx = new RecordingWebGLGraphics();
+    s.fxGfx = new RecordingWebGLGraphics();
+    s.hudGfx = new RecordingWebGLGraphics();
+
+    const kilnRamDef: SimAshlingDef = {
+      id: 'kiln-ram',
+      name: '焦炉撞角',
+      archetype: 'crawler',
+      hp: 260,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 26,
+      contactDamage: 24,
+      attackRange: 0,
+      attackCooldownSec: 2.1,
+      enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+      armorHardness: 0.8,
+      knockbackResist: 0.92,
+      threatWeight: 3.1,
+    };
+    const kilnSpec = makeAsherSpecFromDef(kilnRamDef);
+    s.sim.ashers = [
+      {
+        id: 7001,
+        kind: 'kiln-ram',
+        name: kilnSpec.name,
+        archetype: 'crawler',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 19.5,
+        radius: kilnSpec.radius,
+        hp: 260,
+        maxHp: 260,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.8,
+        speed: 19.5,
+        contactDamage: 24,
+        reward: 37,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+        enraged: false,
+      },
+    ];
+    s.worldGfx.clear();
+    s.renderWorld(1);
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    // 50% enrage threshold notch: crisp 1.5px dark rect (0x06080c @ 0.92, height 6px) centered on renderX=270
+    const enrageNotches = s.worldGfx.rects.filter(
+      (rect) =>
+        rect.color === 0x06080c &&
+        Math.abs(rect.alpha - 0.92) < 0.02 &&
+        Math.abs(rect.w - 1.5) < 0.05 &&
+        Math.abs(rect.h - 6) < 0.05 &&
+        Math.abs(rect.x + rect.w * 0.5 - 270) < 1.5,
+    );
+    expect(enrageNotches.length).toBe(1);
+
+    // Shielded slag-aegis full render: obsidian-iron hull, <= 72 total GPU tris, wider shield bar & narrower HP bar
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const aegisAsher: SimState['ashers'][number] = {
+      id: 7002,
+      kind: 'slag-aegis',
+      name: aegisSpec.name,
+      archetype: 'armored',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 33,
+      radius: 20,
+      hp: 34,
+      maxHp: 34,
+      shield: 190,
+      maxShield: 190,
+      armor: 0,
+      hardness: 0.95,
+      baseHardness: 0.95,
+      unshieldedHardness: 0.15,
+      speed: 33,
+      contactDamage: 11,
+      reward: 28,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, aegisAsher, 270, 360, 1, 'elite');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x262c36)).toBe(true); // forged obsidian-iron hull
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x94a3b8)).toBe(true); // steel rim
+    const totalGpuTris = s.worldGfx.triangles.length + s.worldGfx.rects.length * 2;
+    expect(totalGpuTris).toBeLessThanOrEqual(72);
+
+    // Shield bar (0x38bdf8 fill) wider than standard barW=45 (~55px), HP fill (0xf43f5e) visibly narrower (~27px)
+    const shFillRect = s.worldGfx.rects.find((rect) => rect.color === 0x38bdf8);
+    const hpFillRect = s.worldGfx.rects.find((rect) => rect.color === 0xf43f5e);
+    expect(shFillRect).toBeDefined();
+    expect(hpFillRect).toBeDefined();
+    expect(shFillRect!.w).toBeCloseTo(Math.round(45 * 1.22), 1);
+    expect(hpFillRect!.w).toBeCloseTo(Math.round(45 * 0.6), 1);
+    expect(shFillRect!.w).toBeGreaterThan(hpFillRect!.w * 1.8);
+
+    // swarm_lod slag-aegis under Flash-OFF uses steady 0x5ea3cc (zero 0x67e8f9)
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, aegisAsher, 270, 200, 120, 'swarm_lod');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.rects.some((rect) => rect.color === 0x5ea3cc)).toBe(true);
+    expect(s.worldGfx.rects.some((rect) => rect.color === 0x67e8f9)).toBe(false);
+
+    // #8 scorch-hexer uses charred furnace brown hull (0x3b231e), orange rim (0xf97316), thermal marker (0xfb923c), ZERO acid green (0x45594c / 0xa3e635)
+    const scorchAsher: SimState['ashers'][number] = {
+      id: 7003,
+      kind: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      hp: 42,
+      maxHp: 42,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.18,
+      speed: 43.5,
+      contactDamage: 3,
+      reward: 21,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      turretHeatOnHit: 9,
+      stopRange: 405,
+    };
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, scorchAsher, 270, 360, 1, 'elite');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x3b231e)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xf97316)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xfb923c)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x45594c)).toBe(false);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xa3e635)).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('10. R1.5 Ranged knockback telegraph preservation (C4-2): scorch-hexer clamps rangedCooldownTicks >= 39 on reentry without mutating ember-spitter', () => {
+    expect(SCORCH_HEXER_TELEGRAPH_TICKS).toBe(39);
+    expect(clampRangedReentryCooldown(5, 159)).toBe(39);
+    expect(clampRangedReentryCooldown(80, 159)).toBe(80);
+    expect(clampRangedReentryCooldown(5, 20)).toBe(20);
+    expect(clampRangedReentryCooldown(-10, 159)).toBe(39);
+    expect(clampRangedReentryCooldown(Number.NaN, 159)).toBe(39);
+
+    const scorchDef: SimAshlingDef = {
+      id: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      hp: 42,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 58,
+      contactDamage: 3,
+      attackRange: 540,
+      attackCooldownSec: 2.65,
+      turretHeatOnHit: 9,
+      armorHardness: 0.18,
+      knockbackResist: 0.15,
+      threatWeight: 1.75,
+    };
+    const scorchSpec = makeAsherSpecFromDef(scorchDef);
+    const state = createSimState(9201, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeSoloTide(
+        [{ spec: scorchSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+        7,
+      ),
+    });
+
+    // Spawn scorch-hexer, simulate knockback above stopY = 415 while rangedCooldownTicks = 5
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const hexer = state.ashers[0]!;
+    const stopY = state.world.defenseLineY - hexer.stopRange!;
+    expect(stopY).toBeCloseTo(415, 3);
+    hexer.y = stopY - 12;
+    hexer.vy = hexer.speed;
+    hexer.rangedCooldownTicks = 5;
+
+    // March back into stopY without firing turret
+    let reachedStop = false;
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(evs.some((e) => e.type === 'turret_hit')).toBe(false);
+      if (hexer.y >= stopY) {
+        reachedStop = true;
+        break;
+      }
+    }
+    expect(reachedStop).toBe(true);
+    expect(hexer.rangedCooldownTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS);
+
+    // Must NOT ambush-fire during the next 38 ticks (full 0.65s telegraph preserved); fires on tick 39!
+    let firedAtTick = -1;
+    for (let t = 1; t <= 45; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (evs.some((e) => e.type === 'turret_hit')) {
+        firedAtTick = t;
+        break;
+      }
+    }
+    expect(firedAtTick).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+
+    // Regression guard: ember-spitter (no turretHeatOnHit) keeps exact historical reentry cooldown
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+    const spitterState = createSimState(9202, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      tideProvider: makeSoloTide(
+        [{ spec: spitterSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+        4,
+      ),
+    });
+    stepSim(spitterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = spitterState.ashers[0]!;
+    const spitterStopY = spitterState.world.defenseLineY - spitter.stopRange!;
+    spitter.y = spitterStopY - 1;
+    spitter.vy = spitter.speed;
+    spitter.rangedCooldownTicks = 5;
+    for (let t = 0; t < 5 && spitter.y < spitterStopY; t += 1) {
+      stepSim(spitterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(spitter.y).toBeGreaterThanOrEqual(spitterStopY);
+    expect(spitter.rangedCooldownTicks).toBe(5);
   });
 });
