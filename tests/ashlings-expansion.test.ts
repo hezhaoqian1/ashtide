@@ -14544,4 +14544,310 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       }
     });
   });
+
+  describe('21. Commit 14 Atomic A1 R2: Highway Pathing Deadlock Closure', () => {
+    it('21.1 [P0 Deadlock Audit A1 R2] ZERO permanent highway deadlocks, zero backward Y, and >=0.65 sumR spitter clearance across all 11 audited T6/T7/T8/T10/T20 seeds', () => {
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly tide: number;
+        readonly seed: number;
+        readonly enableUpgrades?: boolean;
+      }> = [
+        // Default options (enableUpgrades: true)
+        { label: 'default T8 seed=7', tide: 8, seed: 7 },
+        { label: 'default T20 seed=6', tide: 20, seed: 6 },
+        { label: 'default T6 seed=11', tide: 6, seed: 11 },
+        { label: 'default T8 seed=18', tide: 8, seed: 18 },
+        { label: 'default T8 seed=6', tide: 8, seed: 6 },
+        { label: 'default T10 seed=20', tide: 10, seed: 20 },
+        // enableUpgrades: false
+        { label: 'noUpg T6 seed=1', tide: 6, seed: 1, enableUpgrades: false },
+        { label: 'noUpg T7 seed=7', tide: 7, seed: 7, enableUpgrades: false },
+        { label: 'noUpg T8 seed=3', tide: 8, seed: 3, enableUpgrades: false },
+        { label: 'noUpg T8 seed=6', tide: 8, seed: 6, enableUpgrades: false },
+        { label: 'noUpg T8 seed=13', tide: 8, seed: 13, enableUpgrades: false },
+      ];
+
+      const failures: string[] = [];
+
+      for (const tc of cases) {
+        const st = createSimState(
+          tc.seed,
+          tc.enableUpgrades === undefined
+            ? { startTide: tc.tide, maxHp: 999999 }
+            : { startTide: tc.tide, enableUpgrades: tc.enableUpgrades, maxHp: 999999 },
+        );
+
+        const yAt1200 = new Map<number, { kind: string; y: number }>();
+        const yAt1800 = new Map<number, { kind: string; y: number }>();
+        const lastProgress = new Map<number, { y: number; tick: number }>();
+        const stalled300 = new Map<number, { kind: string; y: number; stalledTicks: number }>();
+        const prevY = new Map<number, number>();
+        let ticksRun = 0;
+
+        for (let tick = 1; tick <= 2400 && st.phase === 'combat' && st.tide === tc.tide; tick += 1) {
+          prevY.clear();
+          for (const a of st.ashers) {
+            if (a.hp > 0) prevY.set(a.id, a.y);
+          }
+          stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
+          ticksRun = tick;
+
+          const haltedRanged = st.ashers.filter(
+            (s) => s.hp > 0 && s.vy === 0 && (s.stopRange ?? 0) > 0 && s.y + s.radius > TOP_ENGAGE_Y,
+          );
+
+          for (const a of st.ashers) {
+            if (a.hp <= 0) continue;
+            const py = prevY.get(a.id);
+            if (py !== undefined && a.y < py - 1e-9) {
+              failures.push(`${tc.label} t=${tick}: ${a.kind}#${a.id} moved backward (${py.toFixed(2)}->${a.y.toFixed(2)})`);
+            }
+            if (a.vy <= 0 || a.isBoss) continue;
+
+            const highwayCeil = DEFENSE_LINE_Y - a.radius - 6;
+            if (a.y > 0 && a.y < highwayCeil) {
+              const prev = lastProgress.get(a.id);
+              if (prev === undefined || a.y - prev.y >= 1.0) {
+                lastProgress.set(a.id, { y: a.y, tick });
+              } else {
+                const stalledTicks = tick - prev.tick;
+                if (stalledTicks >= 300) {
+                  const existing = stalled300.get(a.id);
+                  if (existing === undefined || stalledTicks > existing.stalledTicks) {
+                    stalled300.set(a.id, { kind: a.kind, y: a.y, stalledTicks });
+                  }
+                }
+              }
+            }
+
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              for (const s of haltedRanged) {
+                const ratio = Math.hypot(a.x - s.x, a.y - s.y) / (a.radius + s.radius);
+                if (ratio < 0.65) {
+                  failures.push(
+                    `${tc.label} t=${tick} spitter-pen: ${a.kind}#${a.id} vs ${s.kind}#${s.id} ratio=${ratio.toFixed(3)}`,
+                  );
+                }
+              }
+            }
+
+            if (tick === 1200 && a.y > 0 && a.y < highwayCeil) {
+              yAt1200.set(a.id, { kind: a.kind, y: a.y });
+            } else if (tick === 1800 && a.y > 0 && a.y < highwayCeil) {
+              yAt1800.set(a.id, { kind: a.kind, y: a.y });
+              const start = yAt1200.get(a.id);
+              if (start !== undefined && a.y - start.y <= 10) {
+                failures.push(
+                  `${tc.label} t1200->1800: ${a.kind}#${a.id} stalled at y=${start.y.toFixed(1)}->${a.y.toFixed(1)}`,
+                );
+              }
+            } else if (tick === 2400 && a.y > 0 && a.y < highwayCeil) {
+              const mid = yAt1800.get(a.id);
+              if (mid !== undefined && a.y - mid.y <= 10) {
+                failures.push(
+                  `${tc.label} t1800->2400: ${a.kind}#${a.id} stalled at y=${mid.y.toFixed(1)}->${a.y.toFixed(1)}`,
+                );
+              }
+            }
+          }
+        }
+
+        // Non-vacuous execution guard per audited seed
+        expect(ticksRun, `${tc.label} must run at least 1800 ticks`).toBeGreaterThanOrEqual(1800);
+        expect(lastProgress.size, `${tc.label} must track moving ashers on the highway`).toBeGreaterThan(0);
+
+        for (const [id, info] of stalled300.entries()) {
+          failures.push(
+            `${tc.label} stall>=300: ${info.kind}#${id} at y=${info.y.toFixed(1)} (${info.stalledTicks} ticks)`,
+          );
+        }
+      }
+
+      expect(failures, 'All audited P0 deadlock seeds must have ZERO stalls, backward Y, or <0.65 spitter penetration').toEqual([]);
+    });
+
+    it('21.2 [P0 Upper-Pocket Unit] 0.56*sumR two-spitter pocket clears from above AND from inside with minDist/sumR >= 0.65 and zero backward Y', () => {
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const expectedStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+      const sumR = spitterSpec.radius + draggerSpec.radius;
+      const halfSpan = 0.56 * sumR; // localMinRatio = 0.56 < 0.65
+
+      const runPocketCase = (label: string, startY: number, expectSpittersStatic: boolean): void => {
+        const tideProvider = (tide: number): TideConfig => ({
+          tide,
+          name: `a1-r2-${label}`,
+          isBossTide: false,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: { ...spitterSpec, maxHp: 5000 },
+              count: 2,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270 - halfSpan, 270 + halfSpan],
+            },
+            {
+              spec: { ...draggerSpec, maxHp: 5000 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270],
+            },
+          ],
+        });
+        const st = createSimState(21201, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        const spitters = st.ashers.filter((a) => a.archetype === 'spitter');
+        const mover = st.ashers.find((a) => a.archetype !== 'spitter')!;
+        expect(spitters).toHaveLength(2);
+        const initL = 270 - halfSpan;
+        const initR = 270 + halfSpan;
+        spitters[0]!.x = initL;
+        spitters[0]!.y = expectedStopY;
+        spitters[0]!.vy = 0;
+        spitters[1]!.x = initR;
+        spitters[1]!.y = expectedStopY;
+        spitters[1]!.vy = 0;
+        mover.x = 270;
+        mover.y = startY;
+
+        let minSpitterRatio = 1;
+        let stalledTicks = 0;
+        let ticksObserved = 0;
+
+        for (let t = 1; t <= 420 && st.ashers.includes(mover); t += 1) {
+          const prevY = mover.y;
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          ticksObserved += 1;
+          if (st.ashers.includes(mover)) {
+            expect(mover.y, `${label} tick ${t} moved backward`).toBeGreaterThanOrEqual(prevY - 1e-9);
+            if (mover.y - prevY < 1e-6) stalledTicks += 1;
+            else stalledTicks = 0;
+            expect(stalledTicks, `${label} deadlocked at y=${mover.y.toFixed(2)}`).toBeLessThan(60);
+            for (const s of spitters) {
+              const r = Math.hypot(mover.x - s.x, mover.y - s.y) / (mover.radius + s.radius);
+              if (r < minSpitterRatio) minSpitterRatio = r;
+            }
+          }
+          for (const s of spitters) {
+            expect(s.y).toBe(expectedStopY);
+            expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+            expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+          }
+        }
+
+        expect(ticksObserved).toBeGreaterThan(20);
+        expect(minSpitterRatio, `${label} violated <35% spitter penetration`).toBeGreaterThanOrEqual(0.65);
+        if (expectSpittersStatic) {
+          expect(Math.abs(spitters[0]!.x - initL)).toBeLessThan(1e-6);
+          expect(Math.abs(spitters[1]!.x - initR)).toBeLessThan(1e-6);
+        }
+        if (st.ashers.includes(mover)) {
+          expect(mover.y, `${label} must clear well past spitter pair`).toBeGreaterThan(expectedStopY + 70);
+        }
+      };
+
+      // A. Approaching from above: pocketTopFloorY holds mover >= 0.666*uMinDist while gliding around flank
+      runPocketCase('above-0.56-pocket', expectedStopY - 50, true);
+      // B. Caught already inside pocket (y=311 > pocketTopFloorY=308.03): spitters part cleanly to >=0.665 without backward Y
+      runPocketCase('inside-0.56-pocket', expectedStopY - 14, false);
+    });
+
+    it('21.3 [P1 opposeTieBreak Unit] abreast and front-led opposite-dirX bypass breaks clamp cleanly when front.id < back.id', () => {
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const expectedStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+
+      const runOpposeCase = (label: string, yA: number, yB: number): void => {
+        const tideProvider = (tide: number): TideConfig => ({
+          tide,
+          name: `a1-r2-${label}`,
+          isBossTide: false,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: { ...spitterSpec, maxHp: 5000 },
+              count: 2,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [240, 294],
+            },
+            {
+              spec: { ...draggerSpec, maxHp: 5000 },
+              count: 2,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [258.5, 275.5],
+            },
+          ],
+        });
+        const st = createSimState(21301, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        const spitters = st.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+        const movers = st.ashers.filter((a) => a.archetype !== 'spitter').sort((a, b) => a.id - b.id);
+        expect(spitters).toHaveLength(2);
+        expect(movers).toHaveLength(2);
+        const moverA = movers[0]!; // strictly smaller id (front.id < back.id)
+        const moverB = movers[1]!;
+        expect(moverA.id).toBeLessThan(moverB.id);
+
+        // Two separate cLen=1 clusters (54px > 51.46px linkDist): A wants dirX=+1, B wants dirX=-1
+        spitters[0]!.x = 240;
+        spitters[0]!.y = expectedStopY;
+        spitters[0]!.vy = 0;
+        spitters[1]!.x = 294;
+        spitters[1]!.y = expectedStopY;
+        spitters[1]!.vy = 0;
+
+        // dx = 17.0px sits right above minClear = 16.934px (safeGap = 0.066px without opposeTieBreak!)
+        moverA.x = 258.5;
+        moverA.y = yA;
+        moverB.x = 275.5;
+        moverB.y = yB;
+
+        const initAX = moverA.x;
+        let minPairRatio = 1;
+        let minSpitterRatio = 1;
+
+        for (let t = 1; t <= 360; t += 1) {
+          const prevAY = moverA.y;
+          const prevBY = moverB.y;
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          if (t === 1) {
+            // Proves opposeTieBreak actually fired for moverA (moverA.id < moverB.id) instead of clamping to 0.066px!
+            expect(moverA.x - initAX, `${label} tick 1: front/lower-id moverA must break opposite-dirX clamp`).toBeGreaterThan(0.5);
+          }
+          if (st.ashers.includes(moverA)) expect(moverA.y).toBeGreaterThanOrEqual(prevAY - 1e-9);
+          if (st.ashers.includes(moverB)) expect(moverB.y).toBeGreaterThanOrEqual(prevBY - 1e-9);
+          if (st.ashers.includes(moverA) && st.ashers.includes(moverB)) {
+            const pairR = Math.hypot(moverA.x - moverB.x, moverA.y - moverB.y) / (moverA.radius + moverB.radius);
+            if (pairR < minPairRatio) minPairRatio = pairR;
+          }
+          for (const m of [moverA, moverB]) {
+            if (!st.ashers.includes(m)) continue;
+            for (const s of spitters) {
+              const r = Math.hypot(m.x - s.x, m.y - s.y) / (m.radius + s.radius);
+              if (r < minSpitterRatio) minSpitterRatio = r;
+            }
+          }
+        }
+
+        expect(minPairRatio, `${label} mover pair crush`).toBeGreaterThanOrEqual(0.55);
+        expect(minSpitterRatio, `${label} spitter penetration`).toBeGreaterThanOrEqual(0.65);
+        if (st.ashers.includes(moverA)) expect(moverA.y).toBeGreaterThan(expectedStopY + 70);
+        if (st.ashers.includes(moverB)) expect(moverB.y).toBeGreaterThan(expectedStopY + 70);
+      };
+
+      // A. Exact abreast (|dy| <= 0.5) with moverA.id < moverB.id (was 100% dead code in R1!)
+      runOpposeCase('abreast-id-tiebreak', expectedStopY - 17, expectedStopY - 17);
+      // B. Front-led (dy = -2 < -0.5) with front.id < back.id (also unreachable in R1!)
+      runOpposeCase('front-led-lower-id', expectedStopY - 16, expectedStopY - 18);
+    });
+  });
 });
