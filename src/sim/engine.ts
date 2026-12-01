@@ -1571,6 +1571,7 @@ function spawnSplitOffspring(
     placementBandRadius = childSpec.radius;
 
     const spreadStep = childSpec.radius * 2.4;
+    const localMaxOffset = Math.max(spreadStep * 2.5, 64);
     const minX = state.world.roadLeft + childSpec.radius;
     const maxX = state.world.roadRight - childSpec.radius;
 
@@ -1592,23 +1593,28 @@ function spawnSplitOffspring(
       let spawnX = desiredX;
       let spawnY = splitCandidateRowsScratch[0]!;
       let placed = false;
-      for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
-        const rowY = splitCandidateRowsScratch[rIdx]!;
-        const clearX = findBestLateralXGrid(
-          desiredX,
-          rowY,
-          childSpec.radius,
-          parent.id + i + 1,
-          splitOccupiedScratch,
-          placementGridMaxRadius,
-          state.world,
-          placementBandCacheScratch,
-        );
-        if (clearX !== null) {
-          spawnX = clearX;
-          spawnY = rowY;
-          placed = true;
-          break;
+      // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
+      for (let pass = 0; pass < 2 && !placed; pass += 1) {
+        const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
+        for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+          const rowY = splitCandidateRowsScratch[rIdx]!;
+          const clearX = findBestLateralXGrid(
+            desiredX,
+            rowY,
+            childSpec.radius,
+            parent.id + i + 1,
+            splitOccupiedScratch,
+            placementGridMaxRadius,
+            state.world,
+            placementBandCacheScratch,
+            maxLateralOffset,
+          );
+          if (clearX !== null) {
+            spawnX = clearX;
+            spawnY = rowY;
+            placed = true;
+            break;
+          }
         }
       }
 

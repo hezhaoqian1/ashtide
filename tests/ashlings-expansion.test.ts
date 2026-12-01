@@ -17640,4 +17640,216 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       }
     });
   });
+
+  describe('28. Post-Slice-5 Audit P1-3: Split Local Clustering & Congestion Fallback', () => {
+    it('28.1 [P1-3] cinder-brood & fissure-husk keep split offspring locally clustered across candidate rows (no 100px+ cross-road teleport) and fall back cleanly when all 3 rows are locally saturated', () => {
+      const parentX = TURRET_X;
+      const parentY = 360;
+      const blockerSpec = {
+        ...makeDataAsherSpec('ash-dragger', 1),
+        id: 'split-row-blocker',
+        maxHp: 5000,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        radius: 15,
+      };
+
+      const checkOffspringGeometry = (
+        state: SimState,
+        offspring: readonly Asher[],
+        label: string,
+      ): number => {
+        let minPairRatio = Number.POSITIVE_INFINITY;
+        const live = state.ashers.filter((a) => a.hp > 0);
+        for (const child of offspring) {
+          expect(child.x, `${label} left road bound`).toBeGreaterThanOrEqual(
+            ROAD_LEFT + child.radius - 1e-6,
+          );
+          expect(child.x, `${label} right road bound`).toBeLessThanOrEqual(
+            ROAD_RIGHT - child.radius + 1e-6,
+          );
+          expect(child.y, `${label} top engage bound`).toBeGreaterThanOrEqual(
+            TOP_ENGAGE_Y + child.radius - 1e-6,
+          );
+          expect(child.y, `${label} defense line bound`).toBeLessThanOrEqual(
+            DEFENSE_LINE_Y - child.radius + 1e-6,
+          );
+          for (const other of live) {
+            if (other.id === child.id) {
+              continue;
+            }
+            const ratio = Math.hypot(child.x - other.x, child.y - other.y) / (child.radius + other.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+            }
+          }
+        }
+        return minPairRatio;
+      };
+
+      const runSplitScenario = (
+        seed: number,
+        parentKind: 'cinder-brood' | 'fissure-husk',
+        childKind: 'cinder-dart' | 'ash-mite',
+        blockerCoords: ReadonlyArray<readonly [number, number]>,
+      ) => {
+        const parentSpec = {
+          ...makeDataAsherSpec(parentKind, 1),
+          maxHp: 20,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+        };
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 200,
+            pierce: 8,
+            fireRate: 10,
+            projectileSpeed: 6000,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide(
+            [
+              {
+                spec: parentSpec,
+                count: 1,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: [parentX],
+              },
+              {
+                spec: blockerSpec,
+                count: blockerCoords.length,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: blockerCoords.map(([bx]) => bx),
+              },
+            ],
+            12,
+          ),
+        });
+
+        // Spawn parent + all stationary blockers
+        for (let t = 0; t < blockerCoords.length + 2; t += 1) {
+          stepSim(st, { aimX: parentX, aimY: parentY, holdFire: false });
+        }
+
+        const parent = st.ashers.find((a) => a.kind === parentKind)!;
+        const blockers = st.ashers.filter((a) => a.kind === 'split-row-blocker');
+        expect(parent).toBeDefined();
+        expect(blockers).toHaveLength(blockerCoords.length);
+
+        parent.x = parentX;
+        parent.y = parentY;
+        parent.vy = 0;
+        for (let i = 0; i < blockerCoords.length; i += 1) {
+          const [bx, by] = blockerCoords[i]!;
+          blockers[i]!.x = bx;
+          blockers[i]!.y = by;
+          blockers[i]!.vy = 0;
+        }
+
+        // Kill parent in one shot and immediately capture offspring positions on kill tick
+        st.turret.fireCooldown = 0;
+        let killed = false;
+        for (let t = 0; t < 15 && !killed; t += 1) {
+          const evs = stepSim(st, { aimX: parentX, aimY: parentY, holdFire: t === 0 });
+          if (evs.some((e) => e.type === 'kill' && e.targetId === parent.id)) {
+            killed = true;
+          }
+        }
+        expect(killed).toBe(true);
+        const offspring = st.ashers.filter((a) => a.kind === childKind && a.isOffspring === true);
+        return { state: st, offspring, hash: hashSimState(st) };
+      };
+
+      // A. Crowded Row 0 around parent.x while Row ±24.2 is open:
+      //    Outer road edges remain free (~176px away), so single-pass Infinity search teleports
+      //    cinder-dart offspring across the road instead of using adjacent Row ±24.2!
+      const row0Crowd: Array<readonly [number, number]> = [
+        [parentX - 152, parentY],
+        [parentX - 122, parentY],
+        [parentX - 92, parentY],
+        [parentX - 62, parentY],
+        [parentX - 32, parentY],
+        [parentX + 32, parentY],
+        [parentX + 62, parentY],
+        [parentX + 92, parentY],
+        [parentX + 122, parentY],
+        [parentX + 152, parentY],
+      ];
+      const broodLocal = runSplitScenario(280101, 'cinder-brood', 'cinder-dart', row0Crowd);
+      expect(broodLocal.offspring).toHaveLength(2);
+      const dartSpreadStep = 11 * 2.4;
+      const dartLocalLimit = Math.max(dartSpreadStep * 2.5, 64) + 12;
+      for (const dart of broodLocal.offspring) {
+        expect(Math.abs(dart.x - parentX)).toBeLessThanOrEqual(dartLocalLimit);
+        expect(Math.abs(dart.x - parentX)).toBeLessThan(100);
+      }
+      expect(checkOffspringGeometry(broodLocal.state, broodLocal.offspring, 'brood-local')).toBeGreaterThanOrEqual(
+        0.55,
+      );
+
+      // Determinism parity on identical seed
+      const broodLocalReplay = runSplitScenario(280101, 'cinder-brood', 'cinder-dart', row0Crowd);
+      expect(broodLocalReplay.hash).toBe(broodLocal.hash);
+      expect(broodLocalReplay.offspring.map((a) => [a.x, a.y])).toEqual(
+        broodLocal.offspring.map((a) => [a.x, a.y]),
+      );
+
+      // B. fissure-husk (3x ash-mite, r=8) also clusters locally on crowded Row 0 without teleporting
+      const huskLocal = runSplitScenario(280102, 'fissure-husk', 'ash-mite', row0Crowd);
+      expect(huskLocal.offspring).toHaveLength(3);
+      const miteSpreadStep = 8 * 2.4;
+      const miteLocalLimit = Math.max(miteSpreadStep * 2.5, 64) + 12;
+      for (const mite of huskLocal.offspring) {
+        expect(Math.abs(mite.x - parentX)).toBeLessThanOrEqual(miteLocalLimit);
+        expect(Math.abs(mite.x - parentX)).toBeLessThan(100);
+      }
+      expect(checkOffspringGeometry(huskLocal.state, huskLocal.offspring, 'husk-local')).toBeGreaterThanOrEqual(
+        0.55,
+      );
+
+      // C. Pass-2 fallback: all 3 candidate rows locally saturated within [-105, +105], outer lanes open ->
+      //    zero dropped spawns, zero OOB, minPairRatio >= 0.55!
+      const all3RowsLocallySaturated: Array<readonly [number, number]> = [
+        // Row 1 (baseY - 24.2)
+        [parentX - 90, parentY - 24],
+        [parentX - 60, parentY - 24],
+        [parentX - 30, parentY - 24],
+        [parentX, parentY - 24],
+        [parentX + 30, parentY - 24],
+        [parentX + 60, parentY - 24],
+        [parentX + 90, parentY - 24],
+        // Row 0 (baseY)
+        [parentX - 92, parentY],
+        [parentX - 62, parentY],
+        [parentX - 32, parentY],
+        [parentX + 32, parentY],
+        [parentX + 62, parentY],
+        [parentX + 92, parentY],
+        // Row 2 (baseY + 24.2)
+        [parentX - 90, parentY + 24],
+        [parentX - 60, parentY + 24],
+        [parentX - 30, parentY + 24],
+        [parentX, parentY + 24],
+        [parentX + 30, parentY + 24],
+        [parentX + 60, parentY + 24],
+        [parentX + 90, parentY + 24],
+      ];
+      const broodFallback = runSplitScenario(280103, 'cinder-brood', 'cinder-dart', all3RowsLocallySaturated);
+      expect(broodFallback.offspring).toHaveLength(2);
+      expect(
+        Math.max(...broodFallback.offspring.map((d) => Math.abs(d.x - parentX))),
+      ).toBeGreaterThan(Math.max(dartSpreadStep * 2.5, 64));
+      expect(
+        checkOffspringGeometry(broodFallback.state, broodFallback.offspring, 'brood-fallback'),
+      ).toBeGreaterThanOrEqual(0.55);
+    });
+  });
 });
