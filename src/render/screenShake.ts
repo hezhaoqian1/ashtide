@@ -20,6 +20,10 @@ export interface MutableShakeSample {
   rotationRad: number;
 }
 
+export const MAX_CONTINUOUS_SHAKE_MS = 420;
+export const SHAKE_REFRACTORY_MS = 180;
+const CALM_RESET_MS = 150;
+
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -33,6 +37,9 @@ export class ScreenShakeController {
   private biasX = 0;
   private biasY = 0;
   private phase = 0.73;
+  private continuousActiveMs = 0;
+  private calmStreakMs = 0;
+  private refractoryCooldownMs = 0;
 
   constructor(config?: Partial<ScreenShakeConfig>) {
     this.config = normalizeFeelConfig({ screenShake: config }, DEFAULT_FEEL_CONFIG).screenShake;
@@ -43,13 +50,26 @@ export class ScreenShakeController {
       { screenShake: config },
       { ...DEFAULT_FEEL_CONFIG, screenShake: this.config },
     ).screenShake;
+    if (this.config.normalMaxOffsetPx <= 0 && this.config.heavyMaxOffsetPx <= 0) {
+      this.currentTrauma = 0;
+      this.heavyTrauma = 0;
+      this.biasX = 0;
+      this.biasY = 0;
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.refractoryCooldownMs = 0;
+    }
   }
 
   addTrauma(amount: number, dirX?: number, dirY?: number, heavy?: boolean): void {
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (this.refractoryCooldownMs > 0 || !Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+    if (this.config.normalMaxOffsetPx <= 0 && this.config.heavyMaxOffsetPx <= 0) {
       return;
     }
     const wasZero = this.currentTrauma === 0;
+    this.calmStreakMs = 0;
     this.currentTrauma = clamp01(this.currentTrauma + amount);
     if (heavy === true || (heavy === undefined && amount >= this.config.heavyTraumaThreshold)) {
       this.heavyTrauma = Math.min(this.currentTrauma, clamp01(this.heavyTrauma + amount));
@@ -86,6 +106,11 @@ export class ScreenShakeController {
     if (dt === 0) {
       return;
     }
+    if (this.refractoryCooldownMs > 0) {
+      this.refractoryCooldownMs = Math.max(0, this.refractoryCooldownMs - dt);
+    }
+
+    const prevTrauma = this.currentTrauma;
     const dtSec = dt / 1000;
     const decay = this.config.decayPerSec * dtSec;
     this.phase += dtSec * 38;
@@ -99,6 +124,41 @@ export class ScreenShakeController {
       this.heavyTrauma = 0;
       this.biasX = 0;
       this.biasY = 0;
+    }
+
+    if (prevTrauma > 0) {
+      const activeStepMs =
+        this.currentTrauma > 0
+          ? dt
+          : this.config.decayPerSec > 0
+            ? Math.min(dt, (prevTrauma / this.config.decayPerSec) * 1000)
+            : dt;
+      const calmStepMs = dt - activeStepMs;
+      this.continuousActiveMs += activeStepMs;
+      if (this.continuousActiveMs >= MAX_CONTINUOUS_SHAKE_MS) {
+        const postCapElapsedMs = calmStepMs + (this.continuousActiveMs - MAX_CONTINUOUS_SHAKE_MS);
+        this.currentTrauma = 0;
+        this.heavyTrauma = 0;
+        this.biasX = 0;
+        this.biasY = 0;
+        this.continuousActiveMs = 0;
+        this.calmStreakMs = 0;
+        this.refractoryCooldownMs = Math.max(0, SHAKE_REFRACTORY_MS - postCapElapsedMs);
+        return;
+      }
+      if (calmStepMs > 0) {
+        this.calmStreakMs += calmStepMs;
+        if (this.calmStreakMs >= CALM_RESET_MS) {
+          this.continuousActiveMs = 0;
+        }
+      } else {
+        this.calmStreakMs = 0;
+      }
+    } else {
+      this.calmStreakMs += dt;
+      if (this.calmStreakMs >= CALM_RESET_MS) {
+        this.continuousActiveMs = 0;
+      }
     }
   }
 
@@ -159,11 +219,22 @@ export class ScreenShakeController {
     return this.heavyTrauma > 0;
   }
 
+  get activeDurationMs(): number {
+    return this.continuousActiveMs;
+  }
+
+  get refractoryRemainingMs(): number {
+    return this.refractoryCooldownMs;
+  }
+
   reset(): void {
     this.currentTrauma = 0;
     this.heavyTrauma = 0;
     this.biasX = 0;
     this.biasY = 0;
     this.phase = 0.73;
+    this.continuousActiveMs = 0;
+    this.calmStreakMs = 0;
+    this.refractoryCooldownMs = 0;
   }
 }

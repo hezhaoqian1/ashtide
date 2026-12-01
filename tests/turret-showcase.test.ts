@@ -2324,4 +2324,112 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     expect(hitIdsArrayLiterals.length).toBeLessThanOrEqual(1);
     expect(source).not.toMatch(/\bcues\.push\s*\(\s*\{/);
   });
+
+  it('tide-core P3 regression: separates simultaneous and rapid consecutive hitPopups cleanly (|dx| >= 24 || |dy| >= 14), stays strictly inside SHOWCASE_LANE_RECT, and allocates zero GC slots', () => {
+    const laneLeft = SHOWCASE_LANE_RECT.x;
+    const laneRight = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
+    const laneTop = SHOWCASE_LANE_RECT.y;
+    const laneBottom = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h;
+
+    const assertNoPopupOverlaps = (state: TurretShowcaseRenderState, label: string): void => {
+      assertAllFiniteRenderState(state);
+      const popups = state.hitPopups;
+      for (let i = 0; i < popups.length; i += 1) {
+        const a = popups[i]!;
+        expect(a.x, `${label} popup[${i}].x left margin`).toBeGreaterThanOrEqual(laneLeft + 12);
+        expect(a.x, `${label} popup[${i}].x right margin`).toBeLessThanOrEqual(laneRight - 12);
+        expect(a.y, `${label} popup[${i}].y top margin`).toBeGreaterThanOrEqual(laneTop + 10);
+        expect(a.y, `${label} popup[${i}].y bottom margin`).toBeLessThanOrEqual(laneBottom - 10);
+        for (let j = i + 1; j < popups.length; j += 1) {
+          const b = popups[j]!;
+          const dx = Math.abs(a.x - b.x);
+          const dy = Math.abs(a.y - b.y);
+          expect(
+            dx >= 24 || dy >= 14,
+            `${label} overlap at t=${state.elapsedMs}ms: popup[${i}]="${a.text}"(${a.x.toFixed(1)},${a.y.toFixed(1)}) vs popup[${j}]="${b.text}"(${b.x.toFixed(1)},${b.y.toFixed(1)}) dx=${dx.toFixed(1)} dy=${dy.toFixed(1)}`,
+          ).toBe(true);
+        }
+      }
+    };
+
+    const scratch = createTurretShowcaseRenderScratch();
+    const outCues: ShowcaseAudioCue[] = [];
+    const hitPopupsArrRef = scratch.hitPopups;
+    const seenPopupSlots = new Map<number, object>();
+
+    // 1. Ashrain rapid-stream manual-locked onto a single dummy (produces rapid identical-value popups on the same dummy)
+    {
+      const ctrl = new TurretShowcaseController();
+      const ctrlMirror = new TurretShowcaseController();
+      ctrl.open('ashrain', 'preview');
+      ctrlMirror.open('ashrain', 'preview');
+      const target = ctrl.getRenderState().dummies[1]!;
+
+      let maxConcurrentPopups = 0;
+      let ticksWithMultiPopups = 0;
+      for (let tick = 0; tick < 240; tick += 1) {
+        ctrl.setManualAim(target.x, target.y);
+        ctrlMirror.setManualAim(target.x, target.y);
+        ctrl.stepInto(16, outCues);
+        ctrlMirror.step(16);
+        const state = ctrl.fillRenderState(scratch);
+        expect(scratch.hitPopups).toBe(hitPopupsArrRef);
+        for (let i = 0; i < state.hitPopups.length; i += 1) {
+          const slot = state.hitPopups[i]!;
+          const prev = seenPopupSlots.get(i);
+          if (prev === undefined) seenPopupSlots.set(i, slot);
+          else expect(slot).toBe(prev);
+        }
+        assertNoPopupOverlaps(state, 'ashrain-locked');
+        expect(state.hitPopups).toStrictEqual(ctrlMirror.getRenderState().hitPopups);
+        if (state.hitPopups.length > maxConcurrentPopups) {
+          maxConcurrentPopups = state.hitPopups.length;
+        }
+        if (state.hitPopups.length >= 2) {
+          ticksWithMultiPopups += 1;
+        }
+      }
+      expect(maxConcurrentPopups).toBeGreaterThanOrEqual(3);
+      expect(ticksWithMultiPopups).toBeGreaterThanOrEqual(40);
+    }
+
+    // 2. Mawbore simultaneous 5-pellet volley into close-range dummies (produces multiple same-tick popups on same/adjacent dummies)
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('mawbore', 'preview');
+      const centerDummy = ctrl.getRenderState().dummies[1]!;
+
+      let maxConcurrentPopups = 0;
+      let ticksWithMultiPopups = 0;
+      for (let tick = 0; tick < 240; tick += 1) {
+        if (tick >= 120) {
+          ctrl.setManualAim(centerDummy.x, centerDummy.y);
+        }
+        ctrl.stepInto(16, outCues);
+        const state = ctrl.fillRenderState(scratch);
+        expect(scratch.hitPopups).toBe(hitPopupsArrRef);
+        assertNoPopupOverlaps(state, 'mawbore-scatter');
+        if (state.hitPopups.length > maxConcurrentPopups) {
+          maxConcurrentPopups = state.hitPopups.length;
+        }
+        if (state.hitPopups.length >= 2) {
+          ticksWithMultiPopups += 1;
+        }
+      }
+      expect(maxConcurrentPopups).toBeGreaterThanOrEqual(3);
+      expect(ticksWithMultiPopups).toBeGreaterThanOrEqual(30);
+    }
+
+    // 3. Full auto-sweep across ALL 6 canonical turrets (including cinderlob burn saturation & tidereel blade double-hits)
+    for (const def of TURRETS) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open(def.id, 'preview');
+      for (let tick = 0; tick < 240; tick += 1) {
+        ctrl.stepInto(16, outCues);
+        const state = ctrl.fillRenderState(scratch);
+        expect(scratch.hitPopups).toBe(hitPopupsArrRef);
+        assertNoPopupOverlaps(state, `auto-${def.id}`);
+      }
+    }
+  });
 });

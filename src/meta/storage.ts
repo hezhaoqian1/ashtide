@@ -1028,6 +1028,65 @@ export function readMetaSaveRawPair(storage: StorageLike | null): MetaSaveRawPai
   };
 }
 
+export interface MetaSaveRawTripleReadResult extends MetaSaveRawPairReadResult {
+  readonly futureBackupRaw: string | null;
+}
+
+/**
+ * Pure read-only probe of primary (`META_SAVE_KEY`), backup (`META_SAVE_BACKUP_KEY`),
+ * and optional future archive (`META_SAVE_FUTURE_BACKUP_KEY`) without throwing or writing.
+ * Used by `MetaProgressionStore` to verify storage health before recovering from a boot `readError`.
+ */
+export function readMetaSaveRawTriple(
+  storage: StorageLike | null,
+  includeFutureBackup = true,
+): MetaSaveRawTripleReadResult {
+  const primaryRead = tryGetItem(storage, META_SAVE_KEY);
+  if (!primaryRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: null,
+      backupRaw: null,
+      futureBackupRaw: null,
+      error: primaryRead.error ?? 'storage_read_failed',
+    };
+  }
+  const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+  if (!backupRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: null,
+      futureBackupRaw: null,
+      error: backupRead.error ?? 'storage_read_failed',
+    };
+  }
+  if (!includeFutureBackup) {
+    return {
+      ok: true,
+      primaryRaw: primaryRead.value,
+      backupRaw: backupRead.value,
+      futureBackupRaw: null,
+    };
+  }
+  const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
+  if (!futureRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: backupRead.value,
+      futureBackupRaw: null,
+      error: futureRead.error ?? 'storage_read_failed',
+    };
+  }
+  return {
+    ok: true,
+    primaryRaw: primaryRead.value,
+    backupRaw: backupRead.value,
+    futureBackupRaw: futureRead.value,
+  };
+}
+
 /**
  * Pure read-only inspection of external storage state (zero writes to primary, `.bak`,
  * or `future.bak`). Classifies external writes into current/migrated/recovered saves,

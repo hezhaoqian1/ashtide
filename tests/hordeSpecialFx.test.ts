@@ -954,8 +954,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
 
   describe('6. AcidSpitBolt heat variant and SplitPodBurst 2-way vs 3-way rupture fan', () => {
     it('supports heat spit bolts with WCAG >= 3.0:1 colors and strict 0% <= 25% <= 50% <= 100% monotonicity across full lifetime', () => {
-      expect(HEAT_SPIT_FLASH_BOLT_COLOR).toBe(0xfb923c);
-      expect(HEAT_SPIT_NON_FLASH_BOLT_COLOR).toBe(0xd99226);
+      expect(HEAT_SPIT_FLASH_BOLT_COLOR).toBe(0xfdba74);
+      expect(HEAT_SPIT_NON_FLASH_BOLT_COLOR).toBe(0xe8aa48);
       expect(HEAT_SPIT_FLASH_CORE_COLOR).toBe(0xfef08a);
       expect(HEAT_SPIT_NON_FLASH_CORE_COLOR).toBe(0xd99226);
 
