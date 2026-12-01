@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import {
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
@@ -545,6 +546,8 @@ interface SceneTestAccess {
   hoveredUpgradeIndex: number;
   touchUpgradeDownPointerId: number | null;
   touchUpgradePressedCardIdx: number;
+  touchUpgradeLongPressTriggered: boolean;
+  touchUpgradeDetailIndex: number;
   upgradeInputLockMs: number;
   armoryOpen: boolean;
   armoryInputLockMs: number;
@@ -653,6 +656,8 @@ interface SceneTestAccess {
     titleText: StubTextView;
     summaryText: StubTextView;
   }>;
+  upgradeDetailTitle: StubTextView;
+  upgradeDetailBody: StubTextView;
   armoryCardSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   armoryBonusSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   showcaseHintLabel: StubTextView;
@@ -4251,17 +4256,18 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       readonly displayCount: 3 | 4;
       readonly cardH: number;
       readonly summaryOffsetY: number;
+      readonly safeBottomInset: number;
       readonly minFs: number;
     }> = [
-      { displayCount: 3, cardH: 164, summaryOffsetY: 78, minFs: 8 },
-      { displayCount: 4, cardH: 144, summaryOffsetY: 67, minFs: 7.5 },
+      { displayCount: 3, cardH: 164, summaryOffsetY: 82, safeBottomInset: 12, minFs: 8 },
+      { displayCount: 4, cardH: 144, summaryOffsetY: 68, safeBottomInset: 10, minFs: 7.5 },
     ];
 
     let checkedReactive3Card = false;
     let checkedReactive4Card = false;
 
     for (const cfg of layouts) {
-      const maxSummaryHeightPx = cfg.cardH - cfg.summaryOffsetY - 6;
+      const maxSummaryHeightPx = cfg.cardH - cfg.summaryOffsetY - cfg.safeBottomInset;
       for (let start = 0; start < UPGRADE_CARDS.length; start += cfg.displayCount) {
         const batch = [];
         for (let slotIdx = 0; slotIdx < cfg.displayCount; slotIdx += 1) {
@@ -5716,6 +5722,364 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.renderOverlays();
     expect(scene.getRunSettlementViewState()!.roll.ashBalance).toBe(120);
     expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 120）`);
+
+    s.events.emit('shutdown');
+  });
+
+  it('33. [BUG-1] Field-tuning and no-detail choices still confirm on slow touch tap (>= 320ms) instead of being silently swallowed', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    const fieldTuningChoices = FIELD_TUNINGS.slice(0, 3).map((t) => ({
+      id: t.id,
+      name: t.name,
+      category: '野战整备',
+      summary: t.summary,
+      kind: 'field_tuning' as const,
+    }));
+
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'field_tuning';
+    s.sim.upgradeChoices = fieldTuningChoices;
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.renderOverlays();
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      // 1. Slow touch press (>= 320ms) on Card 1 with an intervening renderOverlays() must NOT open detail and MUST confirm on release
+      s.pendingCardIndex = null;
+      s.input.emit('pointerdown', makePointer(21, 270, 480, true, true));
+      fakeNow = 1400; // 400ms >= 320ms
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      s.input.emit('pointerup', makePointer(21, 270, 480, true, false));
+      expect(s.pendingCardIndex).toBe(1);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2. Slow touch press (>= 320ms) on Card 0 WITHOUT an intervening renderOverlays() still confirms cleanly
+      s.pendingCardIndex = null;
+      fakeNow = 2000;
+      s.input.emit('pointerdown', makePointer(22, 270, 290, true, true));
+      fakeNow = 2450; // 450ms >= 320ms
+      s.input.emit('pointerup', makePointer(22, 270, 290, true, false));
+      expect(s.pendingCardIndex).toBe(0);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+      // 3. Dragging past the 28px tap threshold on a field_tuning card still cancels safely without picking
+      s.pendingCardIndex = null;
+      fakeNow = 3000;
+      s.input.emit('pointerdown', makePointer(23, 270, 290, true, true));
+      s.input.emit('pointermove', makePointer(23, 270, 340, true, true));
+      fakeNow = 3450;
+      s.input.emit('pointerup', makePointer(23, 270, 340, true, false));
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+      // 4. Short touch tap (< 320ms) on field_tuning card continues to confirm cleanly
+      s.pendingCardIndex = null;
+      fakeNow = 3600;
+      s.input.emit('pointerdown', makePointer(24, 270, 660, true, true));
+      fakeNow = 3680;
+      s.input.emit('pointerup', makePointer(24, 270, 660, true, false));
+      expect(s.pendingCardIndex).toBe(2);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+      // 5. Rule-card draft containing a choice without detailSummary (or kind='field_tuning') also confirms on slow tap (>= 320ms)
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: UPGRADE_CARDS[0]!.id,
+          name: UPGRADE_CARDS[0]!.name,
+          category: '规则卡',
+          summary: UPGRADE_CARDS[0]!.ruleHook.ruleChangeSummary,
+          kind: 'rule_card' as const,
+        },
+        {
+          id: 'synthetic-no-detail-card',
+          name: '无详卡测试',
+          category: '规则卡',
+          summary: '测试无 detailSummary 卡片慢按仍可确认',
+          kind: 'rule_card' as const,
+        },
+        fieldTuningChoices[0]!,
+      ];
+      s.enterUpgradePhase();
+      s.upgradeInputLockMs = 0;
+      s.renderOverlays();
+
+      s.pendingCardIndex = null;
+      fakeNow = 4000;
+      s.input.emit('pointerdown', makePointer(25, 270, 480, true, true));
+      fakeNow = 4420;
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      s.input.emit('pointerup', makePointer(25, 270, 480, true, false));
+      expect(s.pendingCardIndex).toBe(1);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+      s.pendingCardIndex = null;
+      fakeNow = 4600;
+      s.input.emit('pointerdown', makePointer(26, 270, 660, true, true));
+      fakeNow = 5020;
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      s.input.emit('pointerup', makePointer(26, 270, 660, true, false));
+      expect(s.pendingCardIndex).toBe(2);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+      // 6. Mixed draft where choices[0].kind === 'field_tuning' (even if activeDraftKind !== 'field_tuning')
+      // matches isFieldTuningDraft semantics so slow tap on Card 1 is never swallowed without a detail panel.
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        fieldTuningChoices[0]!,
+        {
+          id: UPGRADE_CARDS[0]!.id,
+          name: UPGRADE_CARDS[0]!.name,
+          category: '规则卡',
+          summary: UPGRADE_CARDS[0]!.ruleHook.ruleChangeSummary,
+          kind: 'rule_card' as const,
+        },
+        fieldTuningChoices[1]!,
+      ];
+      s.enterUpgradePhase();
+      s.upgradeInputLockMs = 0;
+      s.renderOverlays();
+
+      s.pendingCardIndex = null;
+      fakeNow = 5200;
+      s.input.emit('pointerdown', makePointer(27, 270, 480, true, true));
+      fakeNow = 5620;
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      s.input.emit('pointerup', makePointer(27, 270, 480, true, false));
+      expect(s.pendingCardIndex).toBe(1);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('34. [BUG-2] Sliding touch finger off card edge within 28px tap threshold into gap or adjacent card does not trigger wrong-card long-press detail', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    const makeRuleChoices = (count: 3 | 4) =>
+      UPGRADE_CARDS.slice(0, count).map((card) => ({
+        id: card.id,
+        name: card.name,
+        category: '规则卡',
+        summary: card.ruleHook.ruleChangeSummary,
+        kind: 'rule_card' as const,
+      }));
+
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = makeRuleChoices(3);
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.renderOverlays();
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      // 1. 3-choice layout: Card 0 [216..380], 18px gap (380..398), Card 1 [398..562].
+      // Start near bottom of Card 0 (y=376) and slide 24px (<= 28px threshold) onto Card 1 (y=400).
+      s.pendingCardIndex = null;
+      s.input.emit('pointerdown', makePointer(31, 270, 376, true, true));
+      expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+      fakeNow = 1100;
+      s.input.emit('pointermove', makePointer(31, 270, 400, true, true));
+      expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+      fakeNow = 1400; // 400ms >= 320ms while finger is over Card 1
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // Lifting off Card 0 (on Card 1) must neither pick a card nor leave Card 0 detail stuck open
+      s.input.emit('pointerup', makePointer(31, 270, 400, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2. 4-choice compact layout: Card 0 [204..348], 12px gap (348..360), Card 1 [360..504].
+      // Start near bottom of Card 0 (y=344) and slide 10px into the gap (y=354).
+      s.sim.upgradeChoices = makeRuleChoices(4);
+      s.enterUpgradePhase();
+      s.upgradeInputLockMs = 0;
+      s.renderOverlays();
+
+      fakeNow = 2000;
+      s.input.emit('pointerdown', makePointer(32, 270, 344, true, true));
+      expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+      fakeNow = 2080;
+      s.input.emit('pointermove', makePointer(32, 270, 354, true, true));
+      expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+      fakeNow = 2450; // 450ms >= 320ms while finger sits in inter-card gap
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      s.input.emit('pointerup', makePointer(32, 270, 354, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 3. Intentional long-press ON Card 0 (>= 320ms before sliding 15px off) keeps Card 0 detail open without picking
+      fakeNow = 3000;
+      s.input.emit('pointerdown', makePointer(33, 270, 344, true, true));
+      fakeNow = 3380; // 380ms >= 320ms while still on Card 0
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      s.input.emit('pointermove', makePointer(33, 270, 359, true, true));
+      s.input.emit('pointerup', makePointer(33, 270, 359, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('35. [BUG-3] Touch -> Mouse -> Touch bottom-bar switch clears touchUpgradeDetailIndex and never resurrects a stale detail panel', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = UPGRADE_CARDS.slice(0, 3).map((card) => ({
+      id: card.id,
+      name: card.name,
+      category: '规则卡',
+      summary: card.ruleHook.ruleChangeSummary,
+      kind: 'rule_card' as const,
+    }));
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.renderOverlays();
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      // 1. Touch long-press Card 1 opens detail panel
+      s.pendingCardIndex = null;
+      s.input.emit('pointerdown', makePointer(41, 270, 480, true, true));
+      fakeNow = 1380;
+      s.renderOverlays();
+      s.input.emit('pointerup', makePointer(41, 270, 480, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      // 2. After quiet interval, mouse hover exits touchMode -> detail state must be cleared
+      fakeNow += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(1, 10, 10, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 3. Tapping bottom-bar [M] accessibility pill (x=404, y=933) re-enters touchMode without resurrecting Card 1 detail
+      fakeNow += 100;
+      s.input.emit('pointerdown', makePointer(42, 404, 933, true, true));
+      s.input.emit('pointerup', makePointer(42, 404, 933, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      expect(s.upgradeDetailBody.visible).toBe(false);
+
+      // 4. Same-frame Touch -> Mouse exit -> Touch bottom-bar tap WITHOUT intervening renderOverlays() also never resurrects stale detail
+      fakeNow += 100;
+      s.input.emit('pointerdown', makePointer(43, 270, 660, true, true));
+      fakeNow += 380;
+      s.renderOverlays();
+      s.input.emit('pointerup', makePointer(43, 270, 660, true, false));
+      expect(s.touchUpgradeDetailIndex).toBe(2);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      fakeNow += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(1, 10, 10, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      // Immediately tap bottom-bar band (y=935) with touch BEFORE any renderOverlays() runs
+      fakeNow += 20;
+      s.input.emit('pointerdown', makePointer(44, 120, 935, true, true));
+      s.input.emit('pointerup', makePointer(44, 120, 935, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      expect(s.upgradeDetailBody.visible).toBe(false);
+
+      // 5. Out-of-bounds pillarbox mouse pointerdown (-5, 400) -> mouse move -> same-frame touch [M] pill
+      // WITHOUT intervening renderOverlays() must also clear touchUpgradeDetailIndex and never resurrect it.
+      fakeNow += 100;
+      s.input.emit('pointerdown', makePointer(45, 270, 480, true, true));
+      fakeNow += 380;
+      s.renderOverlays();
+      s.input.emit('pointerup', makePointer(45, 270, 480, true, false));
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      fakeNow += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointerdown', makePointer(2, -5, 400, false, true));
+      s.input.emit('pointerup', makePointer(2, -5, 400, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.input.emit('pointermove', makePointer(2, 10, 10, false, false));
+      // Immediately tap bottom-bar [M] pill with touch BEFORE any renderOverlays() runs
+      fakeNow += 20;
+      s.input.emit('pointerdown', makePointer(46, 404, 933, true, true));
+      s.input.emit('pointerup', makePointer(46, 404, 933, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.touchUpgradeLongPressTriggered).toBe(false);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      expect(s.upgradeDetailBody.visible).toBe(false);
+    } finally {
+      perfSpy.mockRestore();
+    }
 
     s.events.emit('shutdown');
   });
