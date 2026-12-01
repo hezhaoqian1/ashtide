@@ -1,8 +1,8 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TurretId, UpgradeCardDef } from '../data/types.ts';
-import type { RunSummary } from '../sim/types.ts';
-import { IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
+import type { TurretId } from '../data/types.ts';
+import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
@@ -72,7 +72,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 6,
     unitLabel: '耐久',
     maxLevel: 5,
-    costs: [40, 75, 120, 180, 260],
+    costs: [24, 81, 125, 185, 260],
   },
   {
     id: 'barrel_calibration',
@@ -81,7 +81,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.025,
     unitLabel: '% 伤害',
     maxLevel: 5,
-    costs: [45, 85, 135, 200, 290],
+    costs: [25, 95, 145, 200, 290],
   },
   {
     id: 'cooling_manifold',
@@ -90,7 +90,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.03,
     unitLabel: '% 散热',
     maxLevel: 5,
-    costs: [40, 75, 120, 180, 260],
+    costs: [24, 81, 125, 185, 260],
   },
   {
     id: 'ash_salvage',
@@ -99,7 +99,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.1,
     unitLabel: '% 灰烬',
     maxLevel: 4,
-    costs: [50, 100, 175, 275],
+    costs: [30, 110, 185, 275],
   },
 ] as const;
 
@@ -129,7 +129,7 @@ export function isValidTurretId(id: unknown): id is TurretId {
 }
 
 export function isValidMetaCardId(id: unknown): id is string {
-  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(CARD_BY_ID, id);
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id);
 }
 
 export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | null {
@@ -143,16 +143,17 @@ export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | n
 
 /**
  * Forward-compatible card pool filter:
- * Returns every card in `allCards` that is either NOT gated by an unlockable meta entry
- * OR is present in `unlockedCardIds`.
- * Any future cards added by `tide-sys` that are not explicitly gated remain automatically eligible.
+ * Returns every card in `allCards` (defaulting to `ALL_IMPLEMENTED_UPGRADE_CARDS`:
+ * 20 base cards + 10 Batch-1 expansion cards) that is either NOT gated by an unlockable
+ * meta entry OR is present in `unlockedCardIds`.
+ * Any future cards added by `tide-sys` / `tide-cards` that are not explicitly gated remain automatically eligible.
  */
 export function resolveUnlockedUpgradeCards(
   unlockedCardIds: readonly string[],
-  allCards: readonly UpgradeCardDef[] = IMPLEMENTED_UPGRADE_CARDS,
-): readonly UpgradeCardDef[] {
+  allCards: readonly AnyUpgradeCardDef[] = ALL_IMPLEMENTED_UPGRADE_CARDS,
+): readonly AnyUpgradeCardDef[] {
   const unlockedSet = new Set(unlockedCardIds);
-  const resolved: UpgradeCardDef[] = [];
+  const resolved: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < allCards.length; i += 1) {
     const card = allCards[i]!;
     if (!META_GATED_CARD_IDS.has(card.id) || unlockedSet.has(card.id)) {
@@ -184,7 +185,7 @@ export function calculateRunAshSettlement(
   const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
   // Calibrated by tide-sys 180-run headless economy simulation (T1..T20 horde density):
-  // T6-T10 average player earns 34..67 Ash/run -> 1st unlock Run 1-2, 2nd turret Run 2-3, full unlock ~Run 14-17.
+  // Run-1 T5 (~27 Ash) reaches 24/25 Lv.1 bonuses immediately; 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
   const rawTideAsh =
     outcome === 'victory'
       ? finalTide * 5
@@ -325,7 +326,7 @@ export function computeMetaMilestones(
     if (entry.starter) {
       continue;
     }
-    const def = CARD_BY_ID[entry.id];
+    const def = ALL_CARD_BY_ID[entry.id];
     if (!def) {
       continue;
     }

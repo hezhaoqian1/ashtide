@@ -1,9 +1,9 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TurretId, UpgradeCardDef } from '../data/types.ts';
+import type { TurretId } from '../data/types.ts';
 import { turretDefToCreateSimOptions } from '../sim/turretAdapter.ts';
-import type { RunSummary } from '../sim/types.ts';
-import { IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
+import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
 import {
   META_BONUSES,
   META_BONUS_BY_ID,
@@ -250,7 +250,7 @@ export class MetaProgressionStore {
     const cards: MetaCardCatalogEntry[] = [];
     for (let i = 0; i < META_CARD_UNLOCKS.length; i += 1) {
       const entry = META_CARD_UNLOCKS[i]!;
-      const def = CARD_BY_ID[entry.id];
+      const def = ALL_CARD_BY_ID[entry.id];
       if (!def) {
         continue;
       }
@@ -570,7 +570,7 @@ export class MetaProgressionStore {
   }
 
   public buildSimOptions(
-    allCards: readonly UpgradeCardDef[] = IMPLEMENTED_UPGRADE_CARDS,
+    allCards: readonly AnyUpgradeCardDef[] = ALL_IMPLEMENTED_UPGRADE_CARDS,
   ): ResolvedMetaSimOptions {
     const turretId: TurretId = isValidTurretId(this.state.selectedTurretId)
       ? this.state.selectedTurretId

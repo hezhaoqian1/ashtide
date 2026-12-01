@@ -49,6 +49,7 @@ import {
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_RECT,
   drawOnboardingCue,
   drawTouchAimTether,
@@ -2486,6 +2487,7 @@ export class AshtideScene extends Phaser.Scene {
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
+    fadeAlpha: 1,
   };
   private armoryPillLabel!: Phaser.GameObjects.Text;
   private armoryHeaderTitle!: Phaser.GameObjects.Text;
@@ -3194,8 +3196,20 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
-    this.unsubscribeMetaStore = store.subscribe(() => {
+    this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
+        if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
+          if (
+            this.onboardingFlow.isCompleted() ||
+            (this.sim?.phase === 'upgrade' && nextState.onboarding.pickedCard)
+          ) {
+            this.hideOnboardingCueLabels();
+          }
+          this.resetArmoryOverlayCache();
+          this.resetUpgradeOverlayCache();
+        }
+      }
     });
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -6142,19 +6156,23 @@ export class AshtideScene extends Phaser.Scene {
       }
       clearPointerButtons();
     };
-    const handleRestartDown = (): void => {
-      this.soundEngine.unlock();
+    const handleRestartDown = (
+      _key?: Phaser.Input.Keyboard.Key,
+      event?: { readonly repeat?: boolean },
+    ): void => {
+      if (event?.repeat === true || this.endCooldownMs > 0) {
+        return;
+      }
       if (this.armoryOpen) {
         return;
       }
+      if (this.sim?.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
+        this.soundEngine.unlock();
+        this.skipClimaxOutroToSettlement();
+        return;
+      }
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        if (this.endCooldownMs > 0) {
-          return;
-        }
-        if (this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
-          this.skipClimaxOutroToSettlement();
-          return;
-        }
+        this.soundEngine.unlock();
         this.runSeed += 1;
         this.startNewRun(this.runSeed);
       }
@@ -17339,7 +17357,10 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.bossLawBadgeActive = bossLawBadgeActive;
       cueIn.flashEnabled = this.accessibility.flashEnabled;
       cueIn.flashIntensity = this.accessibility.flashIntensity;
-      cueIn.throttleHighlightRect = DEFAULT_THROTTLE_HIGHLIGHT_RECT;
+      cueIn.throttleHighlightRect =
+        this.sim.expansionMods?.hasGearshiftSurge === true
+          ? GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT
+          : DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
       drawOnboardingCue(g, cueIn);
@@ -20518,7 +20539,7 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(WORLD_WIDTH - 54, SETTLEMENT_CARD_Y + SETTLEMENT_CARD_H - 8, 8, 8);
     }
 
-    if (fadeAlpha >= 0.35) {
+    if (fadeAlpha > 0.01) {
       const msIn = this.settlementMilestoneScratch;
       msIn.hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0;
       msIn.hasAffordableUnlock = !isMetaDisabled && view.hasAffordableUnlock;
@@ -20527,6 +20548,7 @@ export class AshtideScene extends Phaser.Scene {
       msIn.flashEnabled = this.accessibility.flashEnabled;
       msIn.flashIntensity = this.accessibility.flashIntensity;
       msIn.visualTimeMs = roll.complete ? 0 : this.settlementRollMs;
+      msIn.fadeAlpha = fadeAlpha;
       drawSettlementMilestoneExtras(g, msIn);
     }
 
@@ -20965,6 +20987,9 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.clearArmoryRestartConfirm();
+    if (mode === 'unlock') {
+      this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+    }
     this.turretShowcase.open(turretId, mode);
     this.resetArmoryOverlayCache();
   }
@@ -20974,6 +20999,8 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.clearArmoryRestartConfirm();
+    this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.turretShowcase.close();
     this.hideShowcaseOverlayTexts();
     this.resetArmoryOverlayCache();

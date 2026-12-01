@@ -55,6 +55,8 @@ export const ONBOARDING_ROAD_GUIDE_Y = 470;
 
 /** Default throttle highlight bracket framing [-], tier badge, and [+] while clearing [M] at x=382. */
 export const DEFAULT_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244, y: 912, w: 134, h: 42 });
+/** Expanded throttle highlight bracket clearing #21 Gearshift Surge cap (y=911.5..914.5), side bar (x=374.5..379.5), and [M] (x=382). */
+export const GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244, y: 909, w: 137.75, h: 45 });
 
 /** Contact diamond half-extent for the active touch-aim offset tether. */
 export const TOUCH_TETHER_DIAMOND_RADIUS = 5;

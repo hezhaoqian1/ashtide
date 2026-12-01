@@ -5198,6 +5198,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.overlayGfx.strokePathCount).toBe(0);
       }
 
+      // Act 3 breathing loop above ticked climaxVictoryOutro directly without scene.update(); clear expired post-skip cooldown before [R]
       s.endCooldownMs = 0;
       s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
       expect(internals.lastSettlementViewRef).toBeNull();

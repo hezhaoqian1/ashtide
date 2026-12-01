@@ -8,6 +8,8 @@ import { SHOWCASE_CLOSE_BTN } from '../src/game/turretShowcase.ts';
 import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
+  DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
@@ -35,6 +37,7 @@ import {
   TOP_ENGAGE_Y,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
+import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
 import type { SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
@@ -1202,6 +1205,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     // Close Showcase via Escape; verify bottom edge of TOUCH_ARMORY_PREVIEW_HIT_RECT (y=180) opens Preview
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.input.emit('pointerdown', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, true));
     s.input.emit('pointerup', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(true);
@@ -1211,6 +1215,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     // Close Showcase via Escape; verify a slightly low thumb tap in the 10px dead zone (y=185, between TOUCH_ARMORY_PREVIEW_HIT_RECT bottom 180 and Slot [2] top 190) NEVER opens Preview OR buys Slot [2]!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, true));
     s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(false);
@@ -1267,7 +1272,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
 
     // [B.4] Closing Armory via pointer click ([返回战斗] at 100, 812) suppresses pre-release jitter so turret aim NEVER snaps to (100, 812)!
+    advanceMs(scene, 200, 50); // clear 180ms Unlock Showcase entry lock
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close showcase back to Armory
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.aimX = 270;
     s.aimY = 300;
     nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
@@ -1876,6 +1883,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.showcaseHitPopupLabels.every((l) => !l.visible)).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // [B.4 / DEFECT-7] Mid-run requestArmoryLaunch() arms restart AND sets 180ms armoryInputLockMs blocking rapid double-tap!
     s.input.emit('pointerdown', makePointer(0, 350, 812, false, true)); // 1st click arms
@@ -3677,7 +3685,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
-      ash: 10,
+      ash: 0,
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     scene.create();
@@ -3688,7 +3696,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Run 1 defeat (+17 Ash -> 27 Ash total, affordableCount === 0)
+    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 24 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
@@ -4458,11 +4466,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially at 25 Ash), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 24 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
-      ash: 25,
+      ash: 5,
       unlockedTurretIds: ['ashrain'],
       selectedTurretId: 'ashrain',
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
@@ -4531,10 +4539,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5; // 270
     const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5; // 636
 
-    // --- Part A: hasAffordableUnlock === false (Run 1: 27 Ash -> slate SETTLEMENT_CTA_BTN) ---
+    // --- Part A: hasAffordableUnlock === false (Early Run 1: 0 + 17 = 17 Ash < 24 cheapest -> slate SETTLEMENT_CTA_BTN) ---
     const sceneSlate = new AshtideScene();
     sceneSlate.getMetaStore().resetForTesting({
-      ash: 10,
+      ash: 0,
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     sceneSlate.create();
@@ -4811,6 +4819,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(3, 390, 215, true, false));
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
     expect(scene.getTurretShowcaseState().open).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Unlock Showcase entry lock
 
     // 4. Inside Showcase, Finger #4 rests on blank Showcase background (24, 120) -> does NOT occupy touchArmoryDownPointerId; Finger #5 taps Close cleanly!
     nowClockMs += 40;
@@ -4823,6 +4832,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(5, closeCx, closeCy, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(false);
     s.input.emit('pointerup', makePointer(4, 24, 120, true, false));
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // 5. While Finger #1 STILL rests on (24, 120), Finger #6 taps Launch (270, 812) -> launches fresh run cleanly & suppresses resting Finger #1!
     const simBeforeLaunch = s.sim;
@@ -5043,5 +5053,326 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       win.location.search = prevSearch;
     }
+  });
+
+  it('28. [BUG-3] Arms 180ms armoryInputLockMs on Showcase unlock open & closeTurretShowcase (plus beginModalSession) so double-tapping SHOWCASE_CLOSE_BTN/ARMORY_LAUNCH_BTN overlap (360, 800) never misfires Launch', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Verify overlap point (360, 800) sits inside SHOWCASE_CLOSE_BTN (278..488, 766..814) AND ARMORY_LAUNCH_BTN (90..450, 788..836)
+    const overlapX = 360;
+    const overlapY = 800;
+    expect(overlapX).toBeGreaterThanOrEqual(SHOWCASE_CLOSE_BTN.x);
+    expect(overlapX).toBeLessThanOrEqual(SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w);
+    expect(overlapY).toBeGreaterThanOrEqual(SHOWCASE_CLOSE_BTN.y);
+    expect(overlapY).toBeLessThanOrEqual(SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h);
+
+    // Enter touch mode & open Armory cleanly (opening screen: tide=1, kills=0 -> 1-tap Launch underneath!)
+    s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    const simBefore = s.sim;
+
+    // 1. Touch unlock of Slot [2] (ridgebreaker) opens Unlock Showcase AND arms 180ms armoryInputLockMs
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 390, 215, true, true));
+    s.input.emit('pointerup', makePointer(2, 390, 215, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+    expect(s.armoryInputLockMs).toBe(180);
+
+    // Immediate double-tap on overlap (360, 800) during unlock lock must NOT close Showcase or Launch
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(3, overlapX, overlapY, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // 2. Expire unlock lock; place resting Finger #4 on blank space while Finger #5 taps Close at overlap (360, 800)
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 24, 120, true, true));
+    s.input.emit('pointerdown', makePointer(5, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(5, overlapX, overlapY, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    expect(s.touchTracker.isPointerSuppressed(4)).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // Immediate double-tap on exact overlap point (360, 800) at 0ms and 100ms MUST BE BLOCKED from firing Launch underneath!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(6, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(6, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    advanceMs(scene, 100, 50);
+    expect(s.armoryInputLockMs).toBe(80);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(7, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(7, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // Release resting Finger #4 cleanly, wait past remaining 80ms lock -> fresh Finger #8 tap on (360, 800) launches cleanly!
+    s.input.emit('pointerup', makePointer(4, 24, 120, true, false));
+    advanceMs(scene, 100, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(8, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(8, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBefore);
+    expect(s.sim.phase).toBe('combat');
+
+    // 3. Desktop mouse double-click at overlap (360, 800): 1st click closes Showcase + arms 180ms lock, 2nd immediate click does NOT launch; click after 200ms works cleanly!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    const simDesktop = s.sim;
+    s.openArmory(0);
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    expect(s.sim).toBe(simDesktop);
+
+    // Immediate desktop 2nd click at (360, 800) is blocked!
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simDesktop);
+
+    // After 200ms, desktop click on (360, 800) launches cleanly without suppression artifacts!
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simDesktop);
+
+    s.events.emit('shutdown');
+  });
+
+  it('29. [BUG-5A] window storage event live-syncs onboarding progression and dismisses active tutorial banners/rims/labels across combat & upgrade without redundant writeback or breaking local confirm toasts', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    s.bannerTimerMs = 0;
+
+    // 1. Fresh Tab A renders Step 1 ('1/3') banner and road_aim cue
+    s.renderHud();
+    expect(s.onboardingFlow.getStep()).toBe('aim');
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('1/3');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // 2. External Tab B completes Step 1 only -> storage event advances Tab A cleanly to Step 2 ('2/3') with no spurious confirm toast
+    const markSpy = vi.spyOn(scene.getMetaStore(), 'markOnboardingProgress');
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(s.onboardingFlow.isCompleted()).toBe(false);
+    expect(markSpy).not.toHaveBeenCalled();
+
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('2/3');
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // 3. Enter upgrade phase (Step 3 '3/3' banner + card focus rim on overlayGfx) -> external Tab B completes onboarding!
+    s.sim.phase = 'upgrade';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.renderHud();
+    s.renderOverlays();
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('3/3');
+    expect(
+      s.overlayGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(true);
+
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+
+    // Immediately dismissed without waiting for reload AND without writing redundant patch back
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+    expect(s.onboardingFlow.getStep()).toBe('done');
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(markSpy).not.toHaveBeenCalled();
+
+    // Upgrade overlay cache invalidated -> redraws crisply without Step 3 banner plate
+    s.renderOverlays();
+    expect(
+      s.overlayGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(false);
+
+    // Back in combat: zero onboarding banner/bracket/labels rendered
+    s.sim.phase = 'combat';
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(false);
+
+    markSpy.mockRestore();
+    s.events.emit('shutdown');
+
+    // 4. Regression guard: single-tab local Step 3 completion still shows '✓ 上手完成' confirm toast (subscribe echo is a no-op)
+    const sceneLocal = new AshtideScene();
+    sceneLocal.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    sceneLocal.create();
+    const sL = sceneLocal as unknown as SceneTestAccess;
+    sL.bannerTimerMs = 0;
+    sL.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 30, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    sL.bannerTimerMs = 0;
+    sL.renderHud();
+    expect(sL.onboardingFlow.isCompleted()).toBe(true);
+    expect(sL.onboardingConfirmLabel.visible).toBe(true);
+    expect(sL.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    sL.events.emit('shutdown');
+  });
+
+  it('30. [BUG-5B] Step 2 throttle highlight switches to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT when #21 Gearshift Surge is active with zero overlap against #21 bars and AUDIO_PILL', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    s.bannerTimerMs = 0;
+    s.accessibility.flashEnabled = false; // deterministic steady bracket color ONBOARDING_TOUCH_COLORS.throttleBracketSteady
+
+    const layout = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+    const gearshiftCapBar = {
+      x: layout.badge.x,
+      y: layout.badge.y - 5.5,
+      w: layout.badge.w,
+      h: 3,
+    };
+    const gearshiftVerticalBar = {
+      x: layout.up.x + layout.up.w + 2.5,
+      y: layout.up.y,
+      w: 5,
+      h: layout.up.h,
+    };
+    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
+
+    // 1. Without #21 Gearshift Surge -> uses DEFAULT_THROTTLE_HIGHLIGHT_RECT
+    s.renderHud();
+    const defaultBracketStrips = s.hudGfx.fillRects.filter(
+      (r) => r.y >= 906 && r.color === ONBOARDING_TOUCH_COLORS.throttleBracketSteady,
+    );
+    expect(defaultBracketStrips).toHaveLength(4);
+    expect(
+      defaultBracketStrips.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+
+    // 2. Enable #21 Gearshift Surge (active surge draws both vertical stack and cap bar) -> switches cleanly to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT
+    const em = getOrCreateExpansionMods(s.sim);
+    em.hasGearshiftSurge = true;
+    em.gearshiftSurgeActive = true;
+    em.gearshiftSurgeExpireTicks = 90;
+    em.gearshiftSurgeWindowTicks = 60;
+    em.gearshiftSurgeShotsUsed = 0;
+    em.gearshiftMinShots = 1;
+    em.gearshiftMaxShots = 4;
+
+    s.renderHud();
+    // Confirm #21 vertical bar and cap bar actually rendered in this frame
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === gearshiftVerticalBar.x &&
+          r.y === gearshiftVerticalBar.y &&
+          r.w === gearshiftVerticalBar.w &&
+          r.h === gearshiftVerticalBar.h,
+      ),
+    ).toBe(true);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === gearshiftCapBar.x &&
+          r.y === gearshiftCapBar.y &&
+          r.w === gearshiftCapBar.w &&
+          r.h === gearshiftCapBar.h,
+      ),
+    ).toBe(true);
+
+    // Confirm Step 2 bracket switched to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT with ZERO overlap against #21 bars and AUDIO_PILL
+    const gsBracketStrips = s.hudGfx.fillRects.filter(
+      (r) => r.y >= 906 && r.color === ONBOARDING_TOUCH_COLORS.throttleBracketSteady,
+    );
+    expect(gsBracketStrips).toHaveLength(4);
+    expect(
+      gsBracketStrips.some(
+        (r) =>
+          r.x === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+    for (const strip of gsBracketStrips) {
+      expect(rectsOverlap(strip, gearshiftCapBar)).toBe(false);
+      expect(rectsOverlap(strip, gearshiftVerticalBar)).toBe(false);
+      expect(rectsOverlap(strip, audioPill)).toBe(false);
+      expect(strip.x + strip.w).toBeLessThan(audioPill.x);
+    }
+
+    s.events.emit('shutdown');
   });
 });

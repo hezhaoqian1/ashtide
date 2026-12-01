@@ -549,8 +549,19 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   };
   overlayStats: { text: string; y: number; visible: boolean; setTextCalls: number };
   settlementBreakdownLabel: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
-  settlementNewBestLabel: { text: string; visible: boolean; setTextCalls: number };
-  settlementMilestoneLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
+  settlementNewBestLabel: { text: string; visible: boolean; alpha: number; setTextCalls: number };
+  settlementMilestoneLabel: { text: string; visible: boolean; alpha: number; setTextCalls: number; style: { color: string } };
+  climaxVictoryOutro: {
+    isHoldingSettlement: () => boolean;
+    getSnapshot: () => {
+      readonly active: boolean;
+      readonly isClimax: boolean;
+      readonly act: string;
+      readonly elapsedMs: number;
+      readonly settlementBackdropAlpha: number;
+    };
+  };
+  settlementMilestoneScratch: { fadeAlpha?: number };
   settlementCtaLabel: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
   settlementQuickRestartLabel: {
     text: string;
@@ -2273,6 +2284,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.showcaseBadgeLabel.visible).toBe(false);
     expect(s.armoryLaunchLabel.visible).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // 2. Click locked ridgebreaker turret slot (col=1, row=0 -> x=390, y=208, cost=80)
     // Must unlock, play chime, start 420ms pulse, AND auto-open celebratory 'unlock' showcase!
@@ -2301,7 +2313,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     const aimAfterDrag = scene.getTurretShowcaseState().aimAngle;
     expect(aimAfterDrag).toBeLessThan(-Math.PI * 0.55);
 
-    // Aim back onto the center dummy column so heavy pierce slugs impact and emit hit audio cues
+    // Aim back onto the center dummy column after 180ms Unlock Showcase entry lock expires so heavy pierce slugs impact and emit hit audio cues
+    advanceMs(scene, 200, 50);
     leftClick(
       s,
       SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5,
@@ -2354,6 +2367,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.showcaseTitleLabel.visible).toBe(false);
     expect(s.armoryLaunchLabel.visible).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // 4. Reopen preview for ridgebreaker and launch via clicking "立即出击" (SHOWCASE_LAUNCH_BTN)
     leftClick(
@@ -2763,6 +2777,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryOpen).toBe(true);
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.sim).toBe(midRunSim);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // Reopen Showcase: [Space] must NOT wipe run; unarmed launch button is amber 0xf59e0b; 1st click arms crimson 0xf87171 + 0xfecaca trim
     leftClick(
@@ -2837,6 +2852,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     scene.update(620, 16.67);
     expect(s.armoryMidRunRestartArmed).toBe(false);
     expect(s.armoryLaunchLabel.text).toBe('放弃重开');
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock before clicking overlapping Launch button
 
     // 2-tap confirmation on Armory launch button (1st click arms + 180ms lock blocks rapid double-tap; 2nd click after lock confirms) launches fresh run with ridgebreaker
     leftClick(s, 350, 812);
@@ -2917,6 +2933,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryOpen).toBe(true);
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.sim).toBe(simBeforeDefeat);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     leftClick(
       s,
@@ -3215,18 +3232,18 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   });
 
   it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Run 1 defeat (+27 Ash -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 24 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
-    scene.getMetaStore().resetForTesting({ ash: 10 });
+    scene.getMetaStore().resetForTesting({ ash: 0 });
     scene.create();
     const s = scene as unknown as SceneTestAccess;
 
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 27 (< 40 cheapest)
+      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 17 (< 24 cheapest)
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
     ]);
-    expect(scene.getMetaStore().getState().ash).toBe(27);
+    expect(scene.getMetaStore().getState().ash).toBe(17);
     expect(s.endCooldownMs).toBe(300);
 
     // Geometry & visual check on Run 1 defeat (hasAffordableUnlock === false)
@@ -3610,7 +3627,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     });
     leftClick(s, 147, 290); // slot index 2 (col=0, row=1 -> x=30..264, y=266..334)
     expect(scene.getTurretShowcaseState().open).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Unlock Showcase entry lock
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Unlock Showcase back to Armory
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.renderOverlays();
     const afterPointerTurretAffordable =
       scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount;
@@ -3633,8 +3652,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode -> touch 轻点「出击」开战
-    scene.getMetaStore().resetForTesting({ ash: 50 });
+    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (35 - 24 = 11 < 24 cheapest) -> touch 轻点「出击」开战
+    scene.getMetaStore().resetForTesting({ ash: 35 });
     s.input.emit('pointerdown', {
       x: 120,
       y: 640,
@@ -3697,6 +3716,193 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryNoticeLabel.text).toContain('下局生效');
     expect(s.armoryNoticeLabel.text).not.toContain('还可解锁');
     expect(s.armoryNoticeLabel.text).not.toContain('开战');
+
+    s.events.emit('shutdown');
+  });
+
+  it('27. [R33-D3 / BUG-2] Smoothly fades Settlement new-best badge & milestone bar in lockstep with text fadeAlpha across Act 3 fade-in without hard-popping at 0.35 or allocating scratch', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 10, totalKills: 100 },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Trigger Climax Tide 20 victory -> new best tide + affordable unlock
+    s.sim.tide = 20;
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 4001,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 340,
+        radius: 44,
+        angle: -Math.PI * 0.5,
+        overkillDamage: 20,
+        isCrit: true,
+        isBoss: true,
+        isSplit: false,
+        reward: 220,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 350, score: 19000 },
+    ]);
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+    // Advance cleanly to exact Act 2 -> Act 3 boundary (elapsedMs = 3500, fadeAlpha = 0)
+    const scratchRef = s.settlementMilestoneScratch;
+    advanceMs(scene, 3500, 50);
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+    expect(s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha).toBeCloseTo(0, 6);
+
+    const getMilestoneRects = () =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          (r.x >= SETTLEMENT_NEW_BEST_BADGE.x &&
+            r.x + r.w <= SETTLEMENT_NEW_BEST_BADGE.x + SETTLEMENT_NEW_BEST_BADGE.w &&
+            r.y >= SETTLEMENT_NEW_BEST_BADGE.y &&
+            r.y + r.h <= SETTLEMENT_NEW_BEST_BADGE.y + SETTLEMENT_NEW_BEST_BADGE.h) ||
+          (r.x >= SETTLEMENT_MILESTONE_BAR.x &&
+            r.x + r.w <= SETTLEMENT_MILESTONE_BAR.x + SETTLEMENT_MILESTONE_BAR.w &&
+            r.y >= SETTLEMENT_MILESTONE_BAR.y &&
+            r.y + r.h <= SETTLEMENT_MILESTONE_BAR.y + SETTLEMENT_MILESTONE_BAR.h),
+      );
+
+    // At fadeAlpha = 0: zero milestone/badge rects drawn
+    expect(getMilestoneRects().length).toBe(0);
+
+    // Advance ~40ms into Act 3 fade-in -> 0.05 < fadeAlpha < 0.34 (previously skipped completely!)
+    advanceMs(scene, 40, 20);
+    const lowFade = s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha;
+    expect(lowFade).toBeGreaterThan(0.05);
+    expect(lowFade).toBeLessThan(0.34);
+    const lowRects = getMilestoneRects();
+    expect(lowRects.length, 'milestone/badge rects must fade in smoothly below 0.35').toBeGreaterThanOrEqual(8);
+    expect(s.settlementNewBestLabel.alpha).toBeCloseTo(lowFade, 5);
+    expect(s.settlementMilestoneLabel.alpha).toBeCloseTo(lowFade, 5);
+    for (const r of lowRects) {
+      expect(r.alpha, 'rect alpha scales with lowFade instead of popping at 1.0').toBeLessThanOrEqual(
+        lowFade + 1e-4,
+      );
+      expect(r.alpha).toBeGreaterThan(0);
+    }
+
+    // Advance another ~80ms -> ~0.35..0.80 fadeAlpha (previously hard-popped to alpha 0.96..1.0!)
+    advanceMs(scene, 80, 40);
+    const midFade = s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha;
+    expect(midFade).toBeGreaterThanOrEqual(0.35);
+    expect(midFade).toBeLessThan(0.8);
+    const midRects = getMilestoneRects();
+    expect(midRects.length).toBeGreaterThanOrEqual(8);
+    expect(s.settlementNewBestLabel.alpha).toBeCloseTo(midFade, 5);
+    expect(s.settlementMilestoneLabel.alpha).toBeCloseTo(midFade, 5);
+    for (const r of midRects) {
+      expect(r.alpha, 'rect alpha scales smoothly with midFade without hard-pop').toBeLessThanOrEqual(
+        midFade + 1e-4,
+      );
+    }
+    expect(s.settlementMilestoneScratch).toBe(scratchRef);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+    expect(s.overlayGfx.strokeRectCalls).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('28. [BUG-4] Guards [R] quick-restart against key repeat, endCooldownMs > 0, and Climax Victory Outro bypass (skips to Act 3 first instead of restarting)', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 50 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // A. Standard defeat: [R] blocked during 300ms endCooldownMs AND ignored on OS repeat=true
+    const simBeforeDefeat = s.sim;
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 4, kills: 55, score: 800 },
+    ]);
+    expect(s.endCooldownMs).toBe(300);
+
+    // Pressed during 300ms cooldown -> must NOT restart
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.sim).toBe(simBeforeDefeat);
+    expect(s.sim.phase).toBe('defeat');
+
+    // Expire cooldown, then send OS auto-repeat -> must NOT restart
+    advanceMs(scene, 350, 50);
+    expect(s.endCooldownMs).toBe(0);
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: true });
+    expect(s.sim).toBe(simBeforeDefeat);
+    expect(s.sim.phase).toBe('defeat');
+
+    // Fresh non-repeat [R] after cooldown -> restarts cleanly
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.sim).not.toBe(simBeforeDefeat);
+    expect(s.sim.phase).toBe('combat');
+
+    // B. Climax Tide 20 victory: [R] during initial 300ms cooldown is blocked;
+    //    after cooldown while Act 1-2 holds Settlement, [R] skips to Act 3 Settlement (200ms cooldown) without restarting;
+    //    only a subsequent non-repeat [R] after the 200ms Act-3 cooldown starts a new run!
+    const simClimax = s.sim;
+    s.sim.tide = 20;
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9100,
+        targetId: 4002,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 340,
+        radius: 44,
+        angle: -Math.PI * 0.5,
+        overkillDamage: 30,
+        isCrit: true,
+        isBoss: true,
+        isSplit: false,
+        reward: 220,
+      },
+      { type: 'run_end', tick: 9100, outcome: 'victory', finalTide: 20, kills: 410, score: 21000 },
+    ]);
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(s.endCooldownMs).toBe(300);
+
+    // During initial 300ms cooldown: [R] must NOT skip or restart
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(s.sim).toBe(simClimax);
+
+    // Advance 400ms (still in Act 1 detonation, endCooldownMs = 0): OS repeat ignored, fresh [R] skips to Act 3 Settlement!
+    advanceMs(scene, 400, 50);
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(s.endCooldownMs).toBe(0);
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: true });
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(s.sim).toBe(simClimax);
+
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+    expect(s.endCooldownMs).toBe(200);
+    expect(s.sim).toBe(simClimax);
+    expect(s.sim.phase).toBe('victory');
+
+    // Immediate second [R] during 200ms Act-3 cooldown must NOT restart
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.sim).toBe(simClimax);
+    expect(s.sim.phase).toBe('victory');
+
+    // After 200ms Act-3 cooldown expires: OS repeat still ignored; fresh [R] launches fresh run!
+    advanceMs(scene, 250, 50);
+    expect(s.endCooldownMs).toBe(0);
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: true });
+    expect(s.sim).toBe(simClimax);
+    s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+    expect(s.sim).not.toBe(simClimax);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('idle');
 
     s.events.emit('shutdown');
   });

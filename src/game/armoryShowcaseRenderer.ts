@@ -12,6 +12,7 @@ export interface ShowcaseStatBarRect extends Rect { readonly barX: number; reado
 export interface SettlementMilestoneExtrasInput {
   readonly hasNewBest: boolean; readonly hasAffordableUnlock: boolean; readonly unlockProgressRatio: number;
   readonly showMilestoneBar: boolean; readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
+  readonly fadeAlpha?: number;
 }
 export interface ShowcaseModalRenderOptions {
   readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
@@ -195,31 +196,50 @@ export function drawRectBorderFast(
 
 /** Renders the Settlement `新纪录！` stamp and unlock milestone progress bar (WCAG >= 3.0:1, flash-monotonic). */
 export function drawSettlementMilestoneExtras(g: GraphicsLike, input: SettlementMilestoneExtrasInput): void {
+  const masterAlpha = clamp01(finiteOr(input.fadeAlpha ?? 1, 1));
+  if (masterAlpha <= 0.001) return;
   const effFlash = effectiveFlash(input.flashEnabled, input.flashIntensity);
   const c = ARMORY_SHOWCASE_COLORS;
 
   if (input.hasNewBest) {
-    fillBoxWithBorder(g, SETTLEMENT_NEW_BEST_BADGE, c.newBestFill, 0.98, 1.5, c.newBestBorder, 1);
+    fillBoxWithBorder(
+      g,
+      SETTLEMENT_NEW_BEST_BADGE,
+      c.newBestFill,
+      0.98 * masterAlpha,
+      1.5,
+      c.newBestBorder,
+      1 * masterAlpha,
+    );
   }
   if (!input.showMilestoneBar) return;
 
   const bar = SETTLEMENT_MILESTONE_BAR;
   const ratio = clamp01(finiteOr(input.unlockProgressRatio, 0));
-  g.fillStyle(c.milestoneTrough, 0.96);
+  g.fillStyle(c.milestoneTrough, 0.96 * masterAlpha);
   g.fillRect(bar.x, bar.y, bar.w, bar.h);
 
   const innerW = (bar.w - 4) * ratio;
   if (innerW > 0.5) {
     // 0.56 alpha keeps bar-vs-trough >= 3.3:1 AND centered light teaser text >= 5.1:1 AA.
-    g.fillStyle(input.hasAffordableUnlock ? c.milestoneFillAffordable : c.milestoneFillBuilding, 0.56);
+    g.fillStyle(input.hasAffordableUnlock ? c.milestoneFillAffordable : c.milestoneFillBuilding, 0.56 * masterAlpha);
     g.fillRect(bar.x + 2, bar.y + 2, innerW, bar.h - 4);
   }
   if (input.hasAffordableUnlock) {
     const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ) : 0;
     const borderColor = lerpColorHex(c.milestoneBorderAffordableSteady, c.milestoneBorderAffordableFlash, effFlash * (0.45 + 0.55 * pulse01));
-    drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, borderColor, clamp(0.88 + (0.04 + 0.08 * pulse01) * effFlash, 0.88, 1));
+    drawRectBorderFast(
+      g,
+      bar.x,
+      bar.y,
+      bar.w,
+      bar.h,
+      1.5,
+      borderColor,
+      clamp(0.88 + (0.04 + 0.08 * pulse01) * effFlash, 0.88, 1) * masterAlpha,
+    );
   } else {
-    drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, c.milestoneBorderBuilding, 0.92);
+    drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, c.milestoneBorderBuilding, 0.92 * masterAlpha);
   }
 }
 
