@@ -207,7 +207,9 @@ export class MetaProgressionStore {
       loaded.persistResult !== undefined &&
       !loaded.persistResult.ok &&
       loaded.persistResult.primarySaved !== true &&
-      (loaded.sourceVersion === undefined || loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION);
+      (loaded.status === 'repaired_corrupt' ||
+        loaded.sourceVersion === undefined ||
+        loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION);
   }
 
   public isReadOnly(): boolean {
@@ -1207,10 +1209,25 @@ export class MetaProgressionStore {
             (!this.readOnly && !wasExternalFuture),
         };
       }
-      case 'corrupted':
+      case 'corrupted': {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
-        return { synced: false };
+        let clearedFutureConflict = false;
+        if (this.externalFutureVersion !== null) {
+          this.externalFutureVersion = null;
+          clearedFutureConflict =
+            this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
+        }
+        if (!this.readOnly && this.pendingMutations.length === 0 && clearedFutureConflict) {
+          this.lastSaveResult = { ok: true };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error,
+        };
+      }
       case 'ok':
       case 'migrated':
       case 'recovered_from_backup': {
