@@ -3011,7 +3011,7 @@ describe('R26 Audit Fixes (Core)', () => {
         for (let i = 0; i < alive.length; i += 1) {
           const a = alive[i]!;
           const px = prevXs.get(a.id);
-          if (px !== undefined && a.vy > 0) {
+          if (px !== undefined) {
             maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
           }
           expect(a.x, `${cfg.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-4);
@@ -3026,5 +3026,427 @@ describe('R26 Audit Fixes (Core)', () => {
       expect(minRatio, `${cfg.label} minRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${cfg.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
     }
+  }, 30_000);
+
+  it('[Commit-B v10 P0-1 / P1-1] closes multi-layer rail-pinned mover/spitter crushes and staggered-Y multi-Boss dead-zone / limit-cycle reversals', () => {
+    const makeHaltedSpitter = (id: number, x: number, y = 325): Asher => {
+      const spec = makeDataAsherSpec('ember-spitter', 15);
+      return {
+        id,
+        kind: 'ember-spitter',
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: spec.armor,
+        hardness: spec.hardness ?? 0,
+        baseHardness: spec.hardness ?? 0,
+        speed: spec.speed,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: spec.stopRange,
+        rangedAttackIntervalTicks: 9999,
+        rangedCooldownTicks: 9999,
+      };
+    };
+    const makeMovingUnit = (
+      kind: 'slag-aegis' | 'ash-dragger' | 'cinder-dart',
+      id: number,
+      x: number,
+      y: number,
+      radius: number,
+      speed: number,
+    ): Asher => {
+      const spec = makeDataAsherSpec(kind, 15);
+      return {
+        id,
+        kind,
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: speed,
+        radius,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: spec.armor,
+        hardness: spec.hardness ?? 0,
+        baseHardness: spec.hardness ?? 0,
+        speed,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+    };
+    const makeDescendingBoss = (
+      id: number,
+      x: number,
+      y: number,
+      speed: number,
+      radius = 51,
+    ): Asher => ({
+      id,
+      kind: 'tidebringer-ashencrown',
+      name: 'Boss',
+      archetype: 'warden',
+      x,
+      y,
+      vx: 0,
+      vy: speed,
+      radius,
+      hp: 50_000,
+      maxHp: 50_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      baseHardness: 0,
+      speed,
+      contactDamage: 20,
+      reward: 100,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    // P0-1: Rail-pinned mover behind outer mover / rail-side spitter (all L & R mirrors)
+    const p01Cases: ReadonlyArray<{
+      readonly label: string;
+      readonly boss: { readonly x: number; readonly y: number; readonly spd: number };
+      readonly spXs: readonly number[];
+      readonly movers: ReadonlyArray<{
+        readonly kind: 'slag-aegis' | 'ash-dragger' | 'cinder-dart';
+        readonly x: number;
+        readonly y: number;
+        readonly r: number;
+        readonly spd: number;
+      }>;
+    }> = [
+      {
+        label: 'P0-1(1) B(380,250,106)+sp(382,410)+2xDrag(448,476,315)',
+        boss: { x: 380, y: 250, spd: 106 },
+        spXs: [382, 410],
+        movers: [
+          { kind: 'ash-dragger', x: 448, y: 315, r: 14, spd: 34 },
+          { kind: 'ash-dragger', x: 476, y: 315, r: 14, spd: 34 },
+        ],
+      },
+      ...([60, 81, 106] as const).map((spd) => ({
+        label: `P0-1(2) B(395,250,${spd})+sp(397,425)+2xDrag(448,476,315)`,
+        boss: { x: 395, y: 250, spd },
+        spXs: [397, 425] as readonly number[],
+        movers: [
+          { kind: 'ash-dragger' as const, x: 448, y: 315, r: 14, spd: 34 },
+          { kind: 'ash-dragger' as const, x: 476, y: 315, r: 14, spd: 34 },
+        ],
+      })),
+      {
+        label: 'P0-1(3) B(360,250,106)+sp(362,390)+2xSlag(430,470,315)',
+        boss: { x: 360, y: 250, spd: 106 },
+        spXs: [362, 390],
+        movers: [
+          { kind: 'slag-aegis', x: 430, y: 315, r: 20, spd: 44 },
+          { kind: 'slag-aegis', x: 470, y: 315, r: 20, spd: 44 },
+        ],
+      },
+      {
+        label: 'P0-1(4) B(405,250,106)+sp(410,438,466)+dart(478,305)',
+        boss: { x: 405, y: 250, spd: 106 },
+        spXs: [410, 438, 466],
+        movers: [{ kind: 'cinder-dart', x: 478, y: 305, r: 11, spd: 124 }],
+      },
+      {
+        label: 'P0-1(5a) B(380,180,81)+sp(382,410)+2xSlag(430,470,295)',
+        boss: { x: 380, y: 180, spd: 81 },
+        spXs: [382, 410],
+        movers: [
+          { kind: 'slag-aegis', x: 430, y: 295, r: 20, spd: 44 },
+          { kind: 'slag-aegis', x: 470, y: 295, r: 20, spd: 44 },
+        ],
+      },
+      {
+        label: 'P0-1(5b) B(380,250,81)+sp(390)+2xSlag(430,470,305)',
+        boss: { x: 380, y: 250, spd: 81 },
+        spXs: [390],
+        movers: [
+          { kind: 'slag-aegis', x: 430, y: 305, r: 20, spd: 44 },
+          { kind: 'slag-aegis', x: 470, y: 305, r: 20, spd: 44 },
+        ],
+      },
+      {
+        label: 'P0-1(6a) B(405,220,106)+sp(410,476)+drag(438,305)',
+        boss: { x: 405, y: 220, spd: 106 },
+        spXs: [410, 476],
+        movers: [{ kind: 'ash-dragger', x: 438, y: 305, r: 14, spd: 44 }],
+      },
+      {
+        label: 'P0-1(6b) B(415,220,106)+sp(420,476)+drag(438,280)',
+        boss: { x: 415, y: 220, spd: 106 },
+        spXs: [420, 476],
+        movers: [{ kind: 'ash-dragger', x: 438, y: 280, r: 14, spd: 44 }],
+      },
+      {
+        label: 'P0-1(6b-spec) B(415,220,81)+sp(420,476)+drag(438,280,r12/34.5)',
+        boss: { x: 415, y: 220, spd: 81 },
+        spXs: [420, 476],
+        movers: [{ kind: 'ash-dragger', x: 438, y: 280, r: 12, spd: 34.5 }],
+      },
+    ];
+
+    let p01Seed = 0;
+    for (const tc of p01Cases) {
+      for (const mirror of [false, true] as const) {
+        p01Seed += 1;
+        const tag = `${tc.label} [${mirror ? 'L-mirror' : 'R'}]`;
+        const bossX = mirror ? 540 - tc.boss.x : tc.boss.x;
+        const spXs = mirror ? tc.spXs.map((x) => 540 - x).reverse() : tc.spXs;
+        const sim = createSimState(46000 + p01Seed, {
+          maxHp: 50_000,
+          enableUpgrades: false,
+        });
+        sim.tideState.pendingSpawns = [];
+        const spitters = spXs.map((x, idx) => makeHaltedSpitter(idx + 1, x, 325));
+        const movers = tc.movers.map((mv, idx) =>
+          makeMovingUnit(mv.kind, 50 + idx, mirror ? 540 - mv.x : mv.x, mv.y, mv.r, mv.spd),
+        );
+        const boss = makeDescendingBoss(100, bossX, tc.boss.y, tc.boss.spd);
+        sim.ashers = [...spitters, ...movers, boss];
+        sim.tideState.totalToSpawn = sim.ashers.length;
+        sim.tideState.spawnedCount = sim.ashers.length;
+
+        let minAllRatio = Number.POSITIVE_INFINITY;
+        let maxLatDx = 0;
+        let tunneled = false;
+
+        for (let t = 0; t < 380; t += 1) {
+          const prevXs = new Map<number, number>();
+          for (const u of sim.ashers) prevXs.set(u.id, u.x);
+          const prevBossY = boss.y;
+          stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+
+          expect(boss.x, `${tag} boss X immovable`).toBe(bossX);
+          expect(boss.y, `${tag} boss monotonic Y`).toBeGreaterThanOrEqual(prevBossY - 1e-4);
+
+          for (let i = 0; i < sim.ashers.length; i += 1) {
+            const a = sim.ashers[i]!;
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+            const px = prevXs.get(a.id);
+            if (px !== undefined) {
+              maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
+            }
+            expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
+            expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+            for (let j = i + 1; j < sim.ashers.length; j += 1) {
+              const b = sim.ashers[j]!;
+              const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (r < minAllRatio) minAllRatio = r;
+            }
+          }
+          for (let i = 0; i < spitters.length; i += 1) {
+            expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+            if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
+              tunneled = true;
+            }
+          }
+        }
+
+        expect(tunneled, `${tag} zero tunneling`).toBe(false);
+        expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(0.55);
+        expect(maxLatDx, `${tag} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      }
+    }
+
+    // P1-1: Staggered-Y multi-Boss +40px asleep-wall dead zone & stayLeftClear/stayRightClear guard
+    const p11Cases: ReadonlyArray<{
+      readonly label: string;
+      readonly n: number;
+      readonly maxFlips?: number;
+      readonly bosses: ReadonlyArray<{ readonly x: number; readonly y: number; readonly spd: number }>;
+    }> = [
+      {
+        label: 'P1-1(1a) speed-swapped R1-1 B1(101,60,106)+B2(205,180,28) n=5',
+        n: 5,
+        bosses: [
+          { x: 101, y: 60, spd: 106 },
+          { x: 205, y: 180, spd: 28 },
+        ],
+      },
+      {
+        label: 'P1-1(1b) speed-swapped R1-1 B1(101,60,106)+B2(205,180,28) n=6',
+        n: 6,
+        bosses: [
+          { x: 101, y: 60, spd: 106 },
+          { x: 205, y: 180, spd: 28 },
+        ],
+      },
+      {
+        label: 'P1-1(2) oscillation+crush B1(101,260,106)+B2(215,200,28) n=5',
+        n: 5,
+        maxFlips: 20,
+        bosses: [
+          { x: 101, y: 260, spd: 106 },
+          { x: 215, y: 200, spd: 28 },
+        ],
+      },
+      {
+        label: 'P1-1(3a) staggered 3B(101,120,81|210,40,81|320,180,81) n=10',
+        n: 10,
+        bosses: [
+          { x: 101, y: 120, spd: 81 },
+          { x: 210, y: 40, spd: 81 },
+          { x: 320, y: 180, spd: 81 },
+        ],
+      },
+      {
+        label: 'P1-1(3b) mixed-speed 3B(101,120,60|210,40,106|320,180,60) n=10',
+        n: 10,
+        bosses: [
+          { x: 101, y: 120, spd: 60 },
+          { x: 210, y: 40, spd: 106 },
+          { x: 320, y: 180, spd: 60 },
+        ],
+      },
+    ];
+
+    let p11Seed = 0;
+    for (const tc of p11Cases) {
+      for (const mirror of [false, true] as const) {
+        for (const revIds of [false, true] as const) {
+          p11Seed += 1;
+          const tag = `${tc.label} [${mirror ? 'R-mirror' : 'L'} ${revIds ? 'revID' : 'ascID'}]`;
+          const rawXs = Array.from({ length: tc.n }, (_, k) => 64 + k * 28);
+          const spXs = mirror ? rawXs.map((x) => 540 - x).reverse() : rawXs;
+          const sim = createSimState(46200 + p11Seed, {
+            maxHp: 50_000,
+            enableUpgrades: false,
+          });
+          sim.tideState.pendingSpawns = [];
+          const spitters = spXs.map((x, idx) =>
+            makeHaltedSpitter(revIds ? spXs.length - idx : idx + 1, x, 325),
+          );
+          const bosses = tc.bosses.map((b, idx) =>
+            makeDescendingBoss(
+              revIds ? 100 + tc.bosses.length - 1 - idx : 100 + idx,
+              mirror ? 540 - b.x : b.x,
+              b.y,
+              b.spd,
+            ),
+          );
+          sim.ashers = [...spitters, ...bosses];
+          sim.tideState.totalToSpawn = sim.ashers.length;
+          sim.tideState.spawnedCount = sim.ashers.length;
+
+          const lastDir = new Map<number, number>();
+          let flips = 0;
+          let minAllRatio = Number.POSITIVE_INFINITY;
+          let maxLatDx = 0;
+          let tunneled = false;
+
+          for (let t = 0; t < 720; t += 1) {
+            const prevXs = new Map<number, number>();
+            for (const u of sim.ashers) prevXs.set(u.id, u.x);
+            const prevBossYs = bosses.map((b) => b.y);
+            stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+
+            for (let bi = 0; bi < bosses.length; bi += 1) {
+              const b = bosses[bi]!;
+              const expectedX = mirror ? 540 - tc.bosses[bi]!.x : tc.bosses[bi]!.x;
+              expect(b.x, `${tag} boss[${bi}] X immovable`).toBe(expectedX);
+              expect(b.y, `${tag} boss[${bi}] monotonic Y`).toBeGreaterThanOrEqual(
+                prevBossYs[bi]! - 1e-4,
+              );
+            }
+
+            for (let i = 0; i < sim.ashers.length; i += 1) {
+              const a = sim.ashers[i]!;
+              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+              const px = prevXs.get(a.id);
+              if (px !== undefined) {
+                const dx = a.x - px;
+                maxLatDx = Math.max(maxLatDx, Math.abs(dx));
+                if (a.kind === 'ember-spitter' && Math.abs(dx) > 1e-4) {
+                  const d = dx > 0 ? 1 : -1;
+                  const prev = lastDir.get(a.id) ?? 0;
+                  if (prev !== 0 && prev !== d) flips += 1;
+                  lastDir.set(a.id, d);
+                }
+              }
+              expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
+              expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+              for (let j = i + 1; j < sim.ashers.length; j += 1) {
+                const b = sim.ashers[j]!;
+                const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+                if (r < minAllRatio) minAllRatio = r;
+              }
+            }
+            for (let i = 0; i < spitters.length; i += 1) {
+              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
+                tunneled = true;
+              }
+            }
+          }
+
+          expect(tunneled, `${tag} zero tunneling`).toBe(false);
+          expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(0.55);
+          expect(maxLatDx, `${tag} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+          if (tc.maxFlips !== undefined) {
+            expect(flips, `${tag} limit-cycle oscillation eliminated`).toBeLessThanOrEqual(
+              tc.maxFlips,
+            );
+          }
+        }
+      }
+    }
+
+    // Bit-identical determinism check for v10 P0-1 & P1-1
+    const runV10DetHash = (mode: 'p01' | 'p11'): string => {
+      const sim = createSimState(mode === 'p01' ? 46901 : 46902, {
+        maxHp: 50_000,
+        enableUpgrades: false,
+      });
+      sim.tideState.pendingSpawns = [];
+      if (mode === 'p01') {
+        sim.ashers = [
+          makeHaltedSpitter(1, 382),
+          makeHaltedSpitter(2, 410),
+          makeMovingUnit('slag-aegis', 50, 430, 295, 20, 44),
+          makeMovingUnit('slag-aegis', 51, 470, 295, 20, 44),
+          makeDescendingBoss(100, 380, 180, 81),
+        ];
+      } else {
+        sim.ashers = [
+          ...Array.from({ length: 10 }, (_, k) => makeHaltedSpitter(k + 1, 64 + k * 28)),
+          makeDescendingBoss(100, 101, 120, 60),
+          makeDescendingBoss(101, 210, 40, 106),
+          makeDescendingBoss(102, 320, 180, 60),
+        ];
+      }
+      sim.tideState.totalToSpawn = sim.ashers.length;
+      sim.tideState.spawnedCount = sim.ashers.length;
+      const ticks = mode === 'p01' ? 240 : 420;
+      for (let t = 0; t < ticks; t += 1) {
+        stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+      }
+      return hashSimState(sim);
+    };
+    expect(runV10DetHash('p01'), 'v10 P0-1 bit-identical determinism').toBe(runV10DetHash('p01'));
+    expect(runV10DetHash('p11'), 'v10 P1-1 bit-identical determinism').toBe(runV10DetHash('p11'));
   }, 30_000);
 });
