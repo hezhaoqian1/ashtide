@@ -62,6 +62,7 @@ import {
   computeShieldTetherReduction,
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
+  isClimaxTidebringer,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   resolveTidebringerPhaseGate,
@@ -1797,6 +1798,22 @@ function applyDamageToAsher(
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
     notifySummonedEscortKilled(state, asher, events);
+
+    // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
+    // non-boss ashers and cancels remaining pending spawns so the Ash Tide recedes cleanly on victory
+    // without post-Boss straggler mop-up or cheap post-climax hull defeats.
+    if (isClimaxTidebringer(asher) && state.hp > 0) {
+      state.tideState.pendingSpawns.length = 0;
+      for (let m = 0; m < state.ashers.length; m += 1) {
+        const other = state.ashers[m]!;
+        if (other.id !== asher.id && !other.isBoss) {
+          other.hp = 0;
+          other.shield = 0;
+          other.splitCount = 0;
+          other.splitIntoId = undefined;
+        }
+      }
+    }
 
     if (asher.isOffspring === true) {
       const cm = state.cardMods;
@@ -5931,6 +5948,7 @@ function canStationaryLateralSeparate(asher: Asher): boolean {
 function separateStationaryRangedAshers(
   stationary: readonly Asher[],
   stationaryPreXs: Float64Array,
+  moving: readonly Asher[],
   roadLeft: number,
   roadRight: number,
   midX: number,
@@ -5951,6 +5969,7 @@ function separateStationaryRangedAshers(
     return;
   }
 
+  const movingLen = moving.length;
   for (let pass = 0; pass < 3; pass += 1) {
     let hadOverlap = false;
     for (let i = 0; i < stationaryLen; i += 1) {
@@ -5972,13 +5991,47 @@ function separateStationaryRangedAshers(
           continue;
         }
         const dx = a.x - b.x;
-        const distSq = dx * dx + dy * dy;
-        if (distSq >= sumR * sumR - 1e-6) {
+        const absDx = Math.abs(dx);
+        const checkCushion =
+          pass < 2 && canA && canB && movingLen > 0 && absDx < sumR + 36;
+        if (!checkCushion && absDx >= sumR) {
+          continue;
+        }
+        let targetAbsDx = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
+
+        // On passes 0..1, avoid collapsing a lateral gap below safe clearance around a non-boss mover
+        // already deep in the equator throat between two separable halted spitters; pass 2 strictly
+        // preserves stationary-vs-stationary separation (dist >= sumR) as final authority.
+        if (checkCushion) {
+          const minX = a.x < b.x ? a.x : b.x;
+          const maxX = a.x < b.x ? b.x : a.x;
+          for (let mi = 0; mi < movingLen; mi += 1) {
+            const m = moving[mi]!;
+            if (m.isBoss || m.x <= minX || m.x >= maxX) {
+              continue;
+            }
+            const sA = m.radius + a.radius;
+            const sB = m.radius + b.radius;
+            const dyA = m.y - a.y;
+            const dyB = m.y - b.y;
+            if (Math.abs(dyA) >= sA * 0.45 || Math.abs(dyB) >= sB * 0.45) {
+              continue;
+            }
+            const cA = 0.62 * sA;
+            const cB = 0.62 * sB;
+            const reqSpan =
+              Math.sqrt(Math.max(0, cA * cA - dyA * dyA)) +
+              Math.sqrt(Math.max(0, cB * cB - dyB * dyB));
+            if (reqSpan > targetAbsDx) {
+              targetAbsDx = reqSpan;
+            }
+          }
+        }
+
+        if (absDx >= targetAbsDx - 1e-4) {
           continue;
         }
         hadOverlap = true;
-
-        const targetAbsDx = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
         const weightA = canA && !canB ? 1 : !canA && canB ? 0 : b.radius / sumR;
         const weightB = canA && !canB ? 0 : !canA && canB ? 1 : a.radius / sumR;
 
@@ -6538,6 +6591,7 @@ function separateMovingAshers(
       separateStationaryRangedAshers(
         stationaryScratch,
         stationaryPreXScratch,
+        movingScratch,
         roadLeft,
         roadRight,
         midX,
@@ -6768,7 +6822,7 @@ function separateMovingAshers(
             }
             if (seedDirectOverlap) {
               const prevDir = statPushDirScratch[i]!;
-              statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 0;
+              statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 2;
             }
             if (seedMildPassSkip) {
               continue;
@@ -6896,11 +6950,36 @@ function separateMovingAshers(
                       ? 1
                       : -1;
                 const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] = prevDir === 0 || prevDir === outDirX ? outDirX : 0;
+                statPushDirScratch[i] =
+                  prevDir === 0 || prevDir === outDirX ? outDirX : 2;
                 const targetAbsDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
                 const neededDx = Math.max(0, targetAbsDx - Math.abs(udx));
                 const uDeep = dSq < (uMinDist * 0.75) * (uMinDist * 0.75);
-                const pushX = Math.min(uDeep ? deepStatStepX : statStepX, neededDx);
+                let pushX = Math.min(uDeep ? deepStatStepX : statStepX, neededDx);
+                // Do not shove an exiting mover laterally into an opposite-side cluster member at a.y
+                const uSumR = a.radius + u.radius;
+                for (let oj = 0; oj < cLen; oj += 1) {
+                  if (oj === ci) {
+                    continue;
+                  }
+                  const otherU = stationaryScratch[clusterMembersScratch[cOffset + oj]!]!;
+                  const oSumR = a.radius + otherU.radius;
+                  const oMinDist = oSumR * ASHER_SEPARATION_RATIO;
+                  const ody = a.y - otherU.y;
+                  if (Math.abs(ody) < oMinDist && (otherU.x - a.x) * outDirX > 0) {
+                    const uEdge = u.x + outDirX * targetAbsDx;
+                    const oClearDx = Math.sqrt(Math.max(0, oMinDist * oMinDist - ody * ody));
+                    const oEdge = otherU.x - outDirX * oClearDx;
+                    const targetX =
+                      (oEdge - uEdge) * outDirX >= 0
+                        ? oEdge
+                        : oEdge + ((uEdge - oEdge) * oSumR) / (uSumR + oSumR);
+                    const safePush = Math.max(0, (targetX - a.x) * outDirX);
+                    if (safePush < pushX) {
+                      pushX = safePush;
+                    }
+                  }
+                }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + outDirX * pushX, a.radius, preXA, roadLeft, roadRight);
                 }
@@ -6978,10 +7057,21 @@ function separateMovingAshers(
               }
 
               const obstacleToCross = dirX < 0 ? leftU : rightU;
-              if (obstacleToCross !== null && localMinRatio >= 0.65) {
+              const inCollapsingVise =
+                leftU !== null &&
+                rightU !== null &&
+                localMinRatio < 0.65 &&
+                Math.abs(a.y - leftU.y) < (a.radius + leftU.radius) * 0.25 &&
+                Math.abs(a.y - rightU.y) < (a.radius + rightU.radius) * 0.25 &&
+                rightU.x - leftU.x <
+                  (a.radius * 2 + leftU.radius + rightU.radius) * 0.96;
+              if (
+                obstacleToCross !== null &&
+                (localMinRatio >= 0.65 || inCollapsingVise)
+              ) {
                 const crossRatio =
                   Math.abs(a.y - obstacleToCross.y) / (a.radius + obstacleToCross.radius);
-                if (localMinRatio > crossRatio + 0.02) {
+                if (inCollapsingVise || localMinRatio > crossRatio + 0.02) {
                   // R24-1: Do not yank a trailing mover into a local gap throat already occupied
                   // by a leading mover (nor exempt it from Y-braking), preventing <0.55 sumR crushes.
                   let gapOccupiedByLeader = false;
@@ -7017,12 +7107,23 @@ function separateMovingAshers(
                         roadRight,
                       );
                     }
+                    if (inCollapsingVise) {
+                      const origAY = a.y;
+                      const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
+                      a.y = clamp(
+                        origAY + Math.min(MAX_SEPARATION_Y_STEP * 0.5, maxAY - origAY),
+                        origAY,
+                        maxAY,
+                      );
+                    }
                     tookLocalGap = true;
-                    statBrakeExemptScratch[i] = 1;
-                    if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
+                    statBrakeExemptScratch[i] = inCollapsingVise ? 2 : 1;
+                    if (inCollapsingVise) {
+                      statPushDirScratch[i] = 2;
+                    } else if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
                       const gapDirX = dxGap > 0 ? 1 : -1;
                       const prevDir = statPushDirScratch[i]!;
-                      statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 0;
+                      statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 2;
                     }
                   } else {
                     // Queue cleanly behind the leader: skip cluster-bypass side shove into the
@@ -7034,9 +7135,11 @@ function separateMovingAshers(
             }
 
             if (!tookLocalGap) {
-              if (hasDirectOverlap && !queuedAtLocalGap) {
+              if (statBrakeExemptScratch[i] === 2) {
+                statPushDirScratch[i] = 2;
+              } else if (hasDirectOverlap && !queuedAtLocalGap) {
                 const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 0;
+                statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 2;
               }
               if (sepPass === 0 && !queuedAtLocalGap) {
                 const neededDx =
@@ -7071,6 +7174,41 @@ function separateMovingAshers(
                       if (safeGap < pushX) {
                         pushX = Math.max(0, safeGap);
                         blockedByMember = true;
+                      }
+                    }
+                  }
+                }
+                // R28-A1 guard: during proactive approach-envelope steering (!hasDirectOverlap),
+                // never shove laterally into an adjacent moving neighbor below a safe 0.78*sumR
+                // cushion (ignoring vertical-only |mDy| >= 0.78*sumR and behind dxToOther <= 0).
+                if (!hasDirectOverlap && pushX > 0 && movingLen >= 2) {
+                  const searchDist = (a.radius + maxRadius) * 0.78 + pushX + 8;
+                  const cMinX = gridCellX(a.x - searchDist);
+                  const cMaxX = gridCellX(a.x + searchDist);
+                  const cMinY = gridCellY(a.y - searchDist);
+                  const cMaxY = gridCellY(a.y + searchDist);
+                  for (let cy = cMinY; cy <= cMaxY && pushX > 0; cy += 1) {
+                    const rowOffset = cy * GRID_COLS;
+                    for (let cx = cMinX; cx <= cMaxX && pushX > 0; cx += 1) {
+                      let mIdx = gridHead[rowOffset + cx]!;
+                      while (mIdx !== -1) {
+                        if (mIdx !== i) {
+                          const other = movingScratch[mIdx]!;
+                          const mMinDist = (a.radius + other.radius) * 0.78;
+                          const mDy = a.y - other.y;
+                          const dxToOther = (other.x - a.x) * dirX;
+                          if (Math.abs(mDy) < mMinDist && dxToOther > 1e-3) {
+                            const clearDx = Math.sqrt(Math.max(0, mMinDist * mMinDist - mDy * mDy));
+                            const safeGap = Math.max(0, dxToOther - clearDx);
+                            if (safeGap < pushX) {
+                              pushX = safeGap;
+                              if (pushX <= 0) {
+                                break;
+                              }
+                            }
+                          }
+                        }
+                        mIdx = gridNext[mIdx]!;
                       }
                     }
                   }
@@ -7206,7 +7344,11 @@ function separateMovingAshers(
                     : Math.min(origAY, 0.01);
                   const minAY = Math.max(preYA, engageMinAY);
                   const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
-                  if (worstDirY < 0 && (sepPass === 0 || worstOverlap > worstMinDist * 0.10)) {
+                  if (
+                    statBrakeExemptScratch[i] === 0 &&
+                    worstDirY < 0 &&
+                    (sepPass === 0 || worstOverlap > worstMinDist * 0.10)
+                  ) {
                     const headOnTop = worstNormalY > 0.65 || worstOverlap > worstMinDist * 0.12;
                     const pushY = headOnTop
                       ? Math.min(worstOverlap, Math.max(MAX_SEPARATION_Y_STEP * 1.5, origAY - minAY))
@@ -7299,7 +7441,8 @@ function separateMovingAshers(
                       ? 1
                       : -1;
                 const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] = prevDir === 0 || prevDir === outDirX ? outDirX : 0;
+                statPushDirScratch[i] =
+                  prevDir === 0 || prevDir === outDirX ? outDirX : 2;
 
                 const dxAfter = a.x - worstU.x;
                 const dyAfter = a.y - worstU.y;
@@ -7460,8 +7603,8 @@ function separateMovingAshers(
 
           const pinA = statPushDirScratch[i]!;
           const pinB = statPushDirScratch[j]!;
-          const aBlockedX = pinA !== 0 && (dirX > 0 ? pinA < 0 : pinA > 0);
-          const bBlockedX = pinB !== 0 && (dirX > 0 ? pinB > 0 : pinB < 0);
+          const aBlockedX = pinA === 2 || (pinA !== 0 && (dirX > 0 ? pinA < 0 : pinA > 0));
+          const bBlockedX = pinB === 2 || (pinB !== 0 && (dirX > 0 ? pinB > 0 : pinB < 0));
           // R24-2: Recognize road guardrails as immovable lateral boundaries so a spitter-steered
           // mover never deadlocks against a wall-pinned mover that already has an open lane down the rail.
           const aWallBlocked =
@@ -7472,9 +7615,19 @@ function separateMovingAshers(
             (dirX < 0 && b.x >= roadRight - b.radius - 0.5);
           const abreastForWallMerge = Math.abs(dy) <= minDist * 0.45;
           let aWallMergeRightOfWay =
-            abreastForWallMerge && aWallBlocked && !bWallBlocked && pinA === 0 && bBlockedX;
+            abreastForWallMerge &&
+            aWallBlocked &&
+            !bWallBlocked &&
+            pinA === 0 &&
+            bBlockedX &&
+            pinB !== 2;
           let bWallMergeRightOfWay =
-            abreastForWallMerge && bWallBlocked && !aWallBlocked && pinB === 0 && aBlockedX;
+            abreastForWallMerge &&
+            bWallBlocked &&
+            !aWallBlocked &&
+            pinB === 0 &&
+            aBlockedX &&
+            pinA !== 2;
           // Never shove a spitter-blocked neighbor sideways into a stationary spitter's mid-body
           // or into another mover occupying the escape side; wall-merge right-of-way only applies
           // when neck-and-neck and the escape side is clear.
@@ -7570,19 +7723,26 @@ function separateMovingAshers(
                 weightBX = 0;
               }
             } else if (aBlockedX && bBlockedX) {
-              // Break symmetric doorway arching between opposing spitters:
-              // front-most mover (larger y, tie-break smaller id) keeps doorway right-of-way.
-              const aLeads = a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
-              if (aLeads) {
+              if (pinA === 2 && pinB === 2) {
+                // Both movers are bilaterally flanked by opposing spitters; suppress sideways shove
+                // and let vertical separation resolve ordering without crushing either into a spitter.
                 weightAX = 0;
-                if (!deepOverlap) {
-                  weightBX = Math.min(0.75, weightB * 1.5);
-                }
-              } else {
-                if (!deepOverlap) {
-                  weightAX = Math.min(0.75, weightA * 1.5);
-                }
                 weightBX = 0;
+              } else {
+                // Break symmetric doorway arching between opposing spitters:
+                // front-most mover (larger y, tie-break smaller id) keeps doorway right-of-way.
+                const aLeads = a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
+                if (aLeads) {
+                  weightAX = 0;
+                  if (!deepOverlap) {
+                    weightBX = Math.min(0.75, weightB * 1.5);
+                  }
+                } else {
+                  if (!deepOverlap) {
+                    weightAX = Math.min(0.75, weightA * 1.5);
+                  }
+                  weightBX = 0;
+                }
               }
             }
           }
@@ -7968,7 +8128,11 @@ function applyRangedBarrageDamage(
   source: Asher,
   rawDamage: number,
   events: SimEvent[],
+  projectileCount = 1,
 ): void {
+  if (state.hp <= 0 || state.phase === 'defeat') {
+    return;
+  }
   const safeBase = sanitizeFinite(rawDamage, 0, 0, 1_000_000);
   if (safeBase <= 0) {
     return;
@@ -7976,10 +8140,24 @@ function applyRangedBarrageDamage(
   const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveBreachMult = breachMult * incomingMult;
-  const damage =
+  let damage =
     effectiveBreachMult === 1 ? safeBase : Math.round(safeBase * effectiveBreachMult);
   if (damage <= 0) {
     return;
+  }
+  // Multi-bolt Boss ranged_barrage: single-hit Aegis blocks 1 bolt instead of erasing the entire salvo.
+  const safeBolts = Math.max(1, Math.trunc(sanitizeFinite(projectileCount, 1, 1, 32)));
+  const aegisTicks = getAegisRechargeTicks(state);
+  if (safeBolts > 1 && aegisTicks > 0 && state.cardMods.aegisReady) {
+    state.cardMods.aegisReady = false;
+    state.cardMods.aegisCooldownTicks = aegisTicks;
+    const singleBoltRaw = safeBase / safeBolts;
+    const singleBoltDmg =
+      effectiveBreachMult === 1 ? singleBoltRaw : Math.round(singleBoltRaw * effectiveBreachMult);
+    damage = Math.max(0, round2(damage - singleBoltDmg));
+    if (damage <= 0) {
+      return;
+    }
   }
   resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
 }

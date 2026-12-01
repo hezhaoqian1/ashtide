@@ -1837,10 +1837,12 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     vBoss.telegraphTotalTicks = 57;
 
     const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
-    expect(thresholdDmg).toBeGreaterThan(30);
-    expect(thresholdDmg).toBeLessThanOrEqual(60);
+    const halfPlusShot = Math.ceil(thresholdDmg * 0.6);
+    expect(halfPlusShot).toBeLessThan(thresholdDmg);
+    expect(halfPlusShot * 2).toBeGreaterThanOrEqual(thresholdDmg);
+    state1.turret.spec = { ...state1.turret.spec, damage: halfPlusShot };
 
-    // Hit 1 (30 dmg < 10% maxHp): accumulates telegraphDamageTaken without interrupting
+    // Hit 1 (< 10% maxHp): accumulates telegraphDamageTaken without interrupting
     let hit1Done = false;
     for (let t = 0; t < 15 && !hit1Done; t += 1) {
       const evs = stepSim(state1, { aimX: vBoss.x, aimY: vBoss.y, holdFire: t === 0 });
@@ -1853,18 +1855,18 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
     expect(hit1Done).toBe(true);
     expect(vBoss.telegraphKind).toBe('ranged_barrage');
-    expect(vBoss.telegraphDamageTaken).toBeCloseTo(30, 6);
+    expect(vBoss.telegraphDamageTaken).toBeCloseTo(halfPlusShot, 6);
 
     // Hash sensitivity & JSON round-trip for telegraphDamageTaken
     const hashBefore = hashSimState(state1);
     const cloned = JSON.parse(JSON.stringify(state1)) as SimState;
     expect(hashSimState(cloned)).toBe(hashBefore);
-    vBoss.telegraphDamageTaken = 31;
+    vBoss.telegraphDamageTaken = halfPlusShot + 1;
     expect(hashSimState(state1)).not.toBe(hashBefore);
-    vBoss.telegraphDamageTaken = 30;
+    vBoss.telegraphDamageTaken = halfPlusShot;
     expect(hashSimState(state1)).toBe(hashBefore);
 
-    // Hit 2 (+30 dmg -> 60 >= thresholdDmg): triggers charge_interrupt!
+    // Hit 2 (+halfPlusShot -> >= thresholdDmg): triggers charge_interrupt!
     const expectedVeilFullCd = Math.max(1, Math.round(p2Veil.pressure.intervalSec * TICK_RATE));
     let interrupted = false;
     let interruptVal = 0;
@@ -1885,7 +1887,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(60);
+    expect(interruptVal).toBe(halfPlusShot * 2);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);
@@ -2133,7 +2135,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
         enableUpgrades: false,
         turretSpec: {
           ...DEFAULT_TURRET_SPEC,
-          damage: 50,
+          damage: 130,
           critChance: 0,
           fireRate: 60,
           projectileSpeed: 6000,
@@ -2145,14 +2147,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
         tideProvider: makeEmptyHoldProvider(),
       });
 
-      const boss = spawnAsherFromSpec(state, makeWardenSpec(15), TURRET_X, [], 325 + 71.25);
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(15), TURRET_X, [], 325 + 78.75);
       boss.entranceComplete = true;
       boss.phase1SummonTriggered = true;
       boss.shield = 0;
       boss.hardness = 0;
       boss.telegraphKind = 'lunge_surge';
       boss.telegraphTicksLeft = 30;
-      boss.telegraphTotalTicks = 60;
+      boss.telegraphTotalTicks = 69;
       boss.telegraphDamageTaken = 0;
       boss.vy = 0;
 
@@ -2189,10 +2191,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           prevX: TURRET_X,
           prevY: 410,
           vx: 0,
-          vy: -1800, // sweeps 410 -> 380, hits Boss at 396.25 -> charge_interrupt to y=325
+          vy: -1800, // sweeps 410 -> 380, hits Boss at 403.75 -> charge_interrupt to y=325
           radius: 5,
-          damage: 50,
-          baseDamage: 50,
+          damage: 130,
+          baseDamage: 130,
           isCrit: false,
           pierceLeft: 0,
           piercedCount: 0,
@@ -2246,7 +2248,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       ).toBe(false);
       // Exact Boss pushback landing preserved
       expect(boss.y).toBeCloseTo(325, 4);
-      expect(boss.chargeInterruptStaggerTicks).toBe(51);
+      expect(boss.chargeInterruptStaggerTicks).toBe(54);
 
       // Stationary spitters keep their exact stopY = 325 when lateral room exists
       expect(spitterCenter.y).toBeCloseTo(325, 4);
@@ -2267,8 +2269,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       // Clear immediately on the interrupt tick
       assertClearance();
 
-      // Clear across ALL 51 stagger ticks
-      for (let t = 0; t < 51; t += 1) {
+      // Clear across ALL 54 stagger ticks
+      for (let t = 0; t < 54; t += 1) {
         stepSim(state, IDLE_INPUT);
         assertClearance();
       }
@@ -2285,14 +2287,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const cBoss = spawnAsherFromSpec(crowdedState, makeWardenSpec(15), TURRET_X, [], 325 + 71.25);
+    const cBoss = spawnAsherFromSpec(crowdedState, makeWardenSpec(15), TURRET_X, [], 325 + 78.75);
     cBoss.entranceComplete = true;
     cBoss.phase1SummonTriggered = true;
     cBoss.shield = 0;
     cBoss.hardness = 0;
     cBoss.telegraphKind = 'lunge_surge';
     cBoss.telegraphTicksLeft = 30;
-    cBoss.telegraphTotalTicks = 60;
+    cBoss.telegraphTotalTicks = 69;
     cBoss.telegraphDamageTaken = 0;
     cBoss.vy = 0;
 
@@ -2329,8 +2331,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       vx: 0,
       vy: -1800,
       radius: 5,
-      damage: 50,
-      baseDamage: 50,
+      damage: 130,
+      baseDamage: 130,
       isCrit: false,
       pierceLeft: 0,
       piercedCount: 0,
@@ -2347,7 +2349,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(rearDragger.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + rearDragger.radius - 1e-6);
     expect(rearDragger.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - rearDragger.radius + 1e-6);
 
-    for (let t = 0; t < 51; t += 1) {
+    for (let t = 0; t < 54; t += 1) {
       for (const other of crowdedState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
         const dist = Math.hypot(other.x - cBoss.x, other.y - cBoss.y);
@@ -2363,14 +2365,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const kbBoss = spawnAsherFromSpec(kbState, makeWardenSpec(15), TURRET_X, [], 325 + 71.25);
+    const kbBoss = spawnAsherFromSpec(kbState, makeWardenSpec(15), TURRET_X, [], 325 + 78.75);
     kbBoss.entranceComplete = true;
     kbBoss.phase1SummonTriggered = true;
     kbBoss.shield = 0;
     kbBoss.hardness = 0;
     kbBoss.telegraphKind = 'lunge_surge';
     kbBoss.telegraphTicksLeft = 30;
-    kbBoss.telegraphTotalTicks = 60;
+    kbBoss.telegraphTotalTicks = 69;
     kbBoss.telegraphDamageTaken = 0;
     kbBoss.vy = 0;
 
@@ -2427,8 +2429,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       vx: 0,
       vy: -1800,
       radius: 5,
-      damage: 50,
-      baseDamage: 50,
+      damage: 130,
+      baseDamage: 130,
       isCrit: false,
       pierceLeft: 0,
       piercedCount: 0,
@@ -2441,8 +2443,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     stepSim(kbState, IDLE_INPUT);
     expect(kbBoss.y).toBeCloseTo(325, 4);
-    expect(kbBoss.chargeInterruptStaggerTicks).toBe(51);
-    for (let t = 0; t < 51; t += 1) {
+    expect(kbBoss.chargeInterruptStaggerTicks).toBe(54);
+    for (let t = 0; t < 54; t += 1) {
       for (const other of kbState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
         const dist = Math.hypot(other.x - kbBoss.x, other.y - kbBoss.y);
@@ -2465,19 +2467,19 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       minClearanceToAshers: () => 50,
     };
 
-    // Breachfang P1 spawn: 0.35x of 6.2s = 130 ticks
+    // Breachfang P1 spawn: 0.35x of 5.2s = 109 ticks
     const bf = spawnAsherFromSpec(state, makeWardenSpec(15), TURRET_X, [], 300);
     bf.entranceComplete = true;
     bf.phase1SummonTriggered = true;
-    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(6.2 * 0.35 * TICK_RATE)));
+    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(5.2 * 0.35 * TICK_RATE)));
 
-    // Breachfang P2 transition: 0.35x of 6.0s = 126 ticks
+    // Breachfang P2 transition: 0.35x of 5.0s = 105 ticks
     transitionTidebringerPhase(state, bf, bfDef, bfDef.phases[1]!, [], dummyHelpers);
     state.ashers = [bf];
     bf.phaseTransitionTicks = 0;
-    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(6.0 * 0.35 * TICK_RATE)));
+    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(5.0 * 0.35 * TICK_RATE)));
 
-    // After P2 heat_flare triggers, cooldown resets to FULL 1.0x (360 ticks)
+    // After P2 heat_flare triggers, cooldown resets to FULL 1.0x (300 ticks)
     let p2FlareFired = false;
     for (let t = 0; t < 200 && !p2FlareFired; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -2491,22 +2493,22 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(p2FlareFired).toBe(true);
-    expect(bf.pressureCooldownTicks).toBe(Math.round(6.0 * TICK_RATE));
+    expect(bf.pressureCooldownTicks).toBe(Math.round(5.0 * TICK_RATE));
 
-    // Breachfang P3 transition: 0.35x of 4.8s = 101 ticks
+    // Breachfang P3 transition: 0.35x of 4.4s = 92 ticks
     transitionTidebringerPhase(state, bf, bfDef, bfDef.phases[2]!, [], dummyHelpers);
     state.ashers = [bf];
     bf.phaseTransitionTicks = 0;
-    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(4.8 * 0.35 * TICK_RATE)));
+    expect(bf.pressureCooldownTicks).toBe(Math.max(1, Math.round(4.4 * 0.35 * TICK_RATE)));
 
-    // After P3 lunge_surge interrupts, cooldown resets to FULL 1.0x (288 ticks)
+    // After P3 lunge_surge interrupts, cooldown resets to FULL 1.0x (264 ticks)
     bf.telegraphKind = 'lunge_surge';
     bf.telegraphTicksLeft = 30;
-    bf.telegraphTotalTicks = 54;
+    bf.telegraphTotalTicks = 63;
     bf.shield = 0;
     const intrEvs: SimEvent[] = [];
-    expect(maybeTriggerTidebringerChargeInterrupt(state, bf, 0, 100, intrEvs)).toBe(true);
-    expect(bf.pressureCooldownTicks).toBe(Math.round(4.8 * TICK_RATE));
+    expect(maybeTriggerTidebringerChargeInterrupt(state, bf, 0, 150, intrEvs)).toBe(true);
+    expect(bf.pressureCooldownTicks).toBe(Math.round(4.4 * TICK_RATE));
 
     // Ironspine P2 & P3 MUST remain full 1.0x (unchanged locked timing!)
     const iron = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 300);
@@ -2516,21 +2518,27 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(iron.pressureCooldownTicks).toBe(Math.round(4.5 * TICK_RATE));
   });
 
-  it('[Commit 12 P1-4 | Class 5] Breachfang widened P1(1.00s)/P3(0.90s) telegraphs and 7% (47 dmg) P3 threshold let cinderlob 1-shot interrupt P3 and tidereel break P1/P3', () => {
+  it('[Commit 12 P1-4 | Class 5] Breachfang widened P1(1.15s)/P3(1.05s) telegraphs and 7% (147 dmg) P3 threshold let T15-scaled cinderlob 1-shot interrupt P3 and tidereel break P1', () => {
     const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
     expect(bfDef.phases[0].pressure?.kind).toBe('lunge_surge');
     if (bfDef.phases[0].pressure?.kind === 'lunge_surge') {
-      expect(bfDef.phases[0].pressure.telegraphSec).toBe(1.0);
+      expect(bfDef.phases[0].pressure.telegraphSec).toBe(1.15);
     }
     expect(bfDef.phases[2].pressure?.kind).toBe('lunge_surge');
     if (bfDef.phases[2].pressure?.kind === 'lunge_surge') {
-      expect(bfDef.phases[2].pressure.telegraphSec).toBe(0.9);
+      expect(bfDef.phases[2].pressure.telegraphSec).toBe(1.05);
     }
     expect(bfDef.phases[2].chargeInterrupt?.damageThresholdRatio).toBe(0.07);
 
-    // Real cinderlob (0.50s fuse, 53 direct mortar damage, zero crit) breaks Breachfang P3 in 1 shot!
+    // T15-scaled cinderlob (0.50s fuse, 3x upgraded direct mortar damage, zero crit) breaks Breachfang P3 in 1 shot!
     const cinderDef = TURRET_BY_ID.cinderlob;
-    const cinderSpec = { ...turretDefToSimSpec(cinderDef), critChance: 0, spreadRad: 0 };
+    const baseCinderSpec = turretDefToSimSpec(cinderDef);
+    const cinderSpec = {
+      ...baseCinderSpec,
+      damage: baseCinderSpec.damage * 3,
+      critChance: 0,
+      spreadRad: 0,
+    };
     const cinderState = createSimState(1204, {
       maxHp: 2000,
       enableUpgrades: false,
@@ -2549,14 +2557,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     p3Boss.shield = 0;
     p3Boss.pressureCooldownTicks = 1;
 
-    // Wait 1 tick for P3 lunge_surge telegraph to begin (54 ticks)
+    // Wait 1 tick for P3 lunge_surge telegraph to begin (63 ticks)
     stepSim(cinderState, IDLE_INPUT);
     expect(p3Boss.telegraphKind).toBe('lunge_surge');
-    expect(p3Boss.telegraphTotalTicks).toBe(54);
+    expect(p3Boss.telegraphTotalTicks).toBe(63);
 
     // Fire 1 cinderlob mortar shot at telegraph start -> detonates after 30 ticks (0.50s) and interrupts!
     let cinderInterrupted = false;
-    for (let t = 0; t < 54 && !cinderInterrupted; t += 1) {
+    for (let t = 0; t < 63 && !cinderInterrupted; t += 1) {
       const evs = stepSim(cinderState, {
         aimX: p3Boss.x,
         aimY: p3Boss.y,
@@ -2577,9 +2585,15 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(cinderInterrupted).toBe(true);
     expect(p3Boss.surgeTicksLeft).toBe(0);
 
-    // Real tidereel (returning_blade, 0.45s hover, zero crit) breaks Breachfang P1 within the widened 60-tick telegraph!
+    // T15-scaled tidereel (returning_blade, 0.45s hover, 3x upgraded damage, zero crit) breaks Breachfang P1 within the 69-tick telegraph!
     const reelDef = TURRET_BY_ID.tidereel;
-    const reelSpec = { ...turretDefToSimSpec(reelDef), critChance: 0, spreadRad: 0 };
+    const baseReelSpec = turretDefToSimSpec(reelDef);
+    const reelSpec = {
+      ...baseReelSpec,
+      damage: baseReelSpec.damage * 3,
+      critChance: 0,
+      spreadRad: 0,
+    };
     const reelState = createSimState(1213, {
       maxHp: 2000,
       enableUpgrades: false,
@@ -2594,10 +2608,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     p1Boss.pressureCooldownTicks = 1;
     stepSim(reelState, IDLE_INPUT);
     expect(p1Boss.telegraphKind).toBe('lunge_surge');
-    expect(p1Boss.telegraphTotalTicks).toBe(60);
+    expect(p1Boss.telegraphTotalTicks).toBe(69);
 
     let reelInterrupted = false;
-    for (let t = 0; t < 60 && !reelInterrupted; t += 1) {
+    for (let t = 0; t < 69 && !reelInterrupted; t += 1) {
       const evs = stepSim(reelState, {
         aimX: p1Boss.x,
         aimY: p1Boss.y,
@@ -2633,7 +2647,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     // Low-ID fragile grunt processed FIRST in blastTargetsScratch (sorted by id)
     const grunt = spawnAsherFromSpec(
       mortarState,
-      { ...DEFAULT_ASHER_SPEC, id: 'shrapnel_bait', maxHp: 100, radius: 14, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'shrapnel_bait', maxHp: 130, radius: 14, speed: 0 },
       TURRET_X,
       [],
       400,
@@ -2641,7 +2655,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     grunt.hp = 1;
     grunt.vy = 0;
 
-    // Higher-ID Breachfang originally inside blast (dist = 70 <= 55 + 49 = 104), pushed to y=258.75 (dist = 141.25 > 104)
+    // Higher-ID Breachfang originally inside blast (dist = 70 <= 55 + 49 = 104), pushed to y=251.25 (dist = 148.75 > 104)
     const mBoss = spawnAsherFromSpec(mortarState, makeWardenSpec(15), TURRET_X, [], 330);
     mBoss.entranceComplete = true;
     mBoss.phase1SummonTriggered = true;
@@ -2649,7 +2663,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     mBoss.hardness = 0;
     mBoss.telegraphKind = 'lunge_surge';
     mBoss.telegraphTicksLeft = 30;
-    mBoss.telegraphTotalTicks = 60;
+    mBoss.telegraphTotalTicks = 69;
     mBoss.telegraphDamageTaken = 0;
     mBoss.vy = 0;
 
@@ -2695,11 +2709,11 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           e.targetId === mBoss.id,
       ),
     ).toBe(true);
-    expect(mBoss.y).toBeCloseTo(330 - 71.25, 4);
-    // Boss MUST receive ONLY the 100-dmg corpse shrapnel hit, NOT the stale 20-dmg mortar blast hit!
+    expect(mBoss.y).toBeCloseTo(330 - 78.75, 4);
+    // Boss MUST receive ONLY the 130-dmg corpse shrapnel hit, NOT the stale 20-dmg mortar blast hit!
     const mBossHits = mortarEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === mBoss.id);
     expect(mBossHits.length).toBe(1);
-    expect(mBoss.hp).toBeCloseTo(mBossHpBefore - 100, 5);
+    expect(mBoss.hp).toBeCloseTo(mBossHpBefore - 130, 5);
 
     // 2) Ballistic piercing candidates loop: grunt kill triggers corpse shrapnel -> displaces Boss OUT of segment
     const ballState = createSimState(1206, {
@@ -2713,7 +2727,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const bGrunt = spawnAsherFromSpec(
       ballState,
-      { ...DEFAULT_ASHER_SPEC, id: 'pierce_bait', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'pierce_bait', maxHp: 130, radius: 12, speed: 0 },
       TURRET_X,
       [],
       415,
@@ -2728,7 +2742,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     bBoss.hardness = 0;
     bBoss.telegraphKind = 'lunge_surge';
     bBoss.telegraphTicksLeft = 30;
-    bBoss.telegraphTotalTicks = 60;
+    bBoss.telegraphTotalTicks = 69;
     bBoss.telegraphDamageTaken = 0;
     bBoss.vy = 0;
 
@@ -2742,7 +2756,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       prevX: TURRET_X,
       prevY: 430,
       vx: 0,
-      vy: -3000, // sweeps 430 -> 380; Boss at 390 is in segment, displaced to 318.75 (380 - 318.75 = 61.25 > 5+49 = 54, OUT!)
+      vy: -3000, // sweeps 430 -> 380; Boss at 390 is in segment, displaced to 311.25 (380 - 311.25 = 68.75 > 5+49 = 54, OUT!)
       radius: 5,
       damage: 25,
       baseDamage: 25,
@@ -2758,10 +2772,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const bBossHpBefore = bBoss.hp;
     const ballEvs = stepSim(ballState, IDLE_INPUT);
-    expect(bBoss.y).toBeCloseTo(390 - 71.25, 4);
+    expect(bBoss.y).toBeCloseTo(390 - 78.75, 4);
     const bBossHits = ballEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === bBoss.id);
     expect(bBossHits.length).toBe(1);
-    expect(bBoss.hp).toBeCloseTo(bBossHpBefore - 100, 5);
+    expect(bBoss.hp).toBeCloseTo(bBossHpBefore - 130, 5);
     // Projectile pierced ONLY the bait grunt (pierceLeft: 2 -> 1), NOT the displaced Boss
     expect(ballState.projectiles.length).toBe(1);
     expect(ballState.projectiles[0]!.pierceLeft).toBe(1);
@@ -2779,7 +2793,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const lGrunt = spawnAsherFromSpec(
       liveState,
-      { ...DEFAULT_ASHER_SPEC, id: 'live_bait', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'live_bait', maxHp: 130, radius: 12, speed: 0 },
       TURRET_X,
       [],
       415,
@@ -2794,7 +2808,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     lBoss.hardness = 0;
     lBoss.telegraphKind = 'lunge_surge';
     lBoss.telegraphTicksLeft = 30;
-    lBoss.telegraphTotalTicks = 60;
+    lBoss.telegraphTotalTicks = 69;
     lBoss.telegraphDamageTaken = 0;
     lBoss.vy = 0;
 
@@ -2808,7 +2822,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       prevX: TURRET_X,
       prevY: 430,
       vx: 0,
-      vy: -9000, // sweeps 430 -> 280; STILL intersects Boss at new y=318.75 (entry at y = 318.75 + 54 = 372.75)
+      vy: -9000, // sweeps 430 -> 280; STILL intersects Boss at new y=311.25 (entry at y = 311.25 + 54 = 365.25)
       radius: 5,
       damage: 25,
       baseDamage: 25,
@@ -2825,8 +2839,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const liveEvs = stepSim(liveState, IDLE_INPUT);
     const liveBossHits = liveEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === lBoss.id);
     expect(liveBossHits.length).toBe(2);
-    // Second hit is the piercing projectile hitting the LIVE displaced Boss at hitY = 318.75 + 54 = 372.75 (not stale 430!)
-    expect(liveBossHits[1]!.y).toBeCloseTo(318.75 + 5 + lBoss.radius, 3);
+    // Second hit is the piercing projectile hitting the LIVE displaced Boss at hitY = 311.25 + 54 = 365.25 (not stale 430!)
+    expect(liveBossHits[1]!.y).toBeCloseTo(311.25 + 5 + lBoss.radius, 3);
 
     // 4) returning_blade outbound & return candidates loops skip Boss displaced out of sweep
     for (const bladePhase of ['outbound', 'return'] as const) {
@@ -2843,7 +2857,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       const bossY = bladePhase === 'outbound' ? 390 : 420;
       const bait = spawnAsherFromSpec(
         bladeState,
-        { ...DEFAULT_ASHER_SPEC, id: 'blade_bait', maxHp: 100, radius: 12, speed: 0 },
+        { ...DEFAULT_ASHER_SPEC, id: 'blade_bait', maxHp: 130, radius: 12, speed: 0 },
         TURRET_X,
         [],
         baitY,
@@ -2858,7 +2872,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       blBoss.hardness = 0;
       blBoss.telegraphKind = 'lunge_surge';
       blBoss.telegraphTicksLeft = 30;
-      blBoss.telegraphTotalTicks = 60;
+      blBoss.telegraphTotalTicks = 69;
       blBoss.telegraphDamageTaken = 0;
       blBoss.vy = 0;
 
@@ -2876,7 +2890,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           targetX: TURRET_X,
           targetY: 380,
           vx: 0,
-          vy: -3000, // sweeps 430 -> 380; Boss at 390 pushed to 318.75 (OUT of 380 - 54 = 326!)
+          vy: -3000, // sweeps 430 -> 380; Boss at 390 pushed to 311.25 (OUT of 380 - 54 = 326!)
           radius: 5,
           blastRadius: 0,
           damage: 25,
@@ -2906,7 +2920,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           returnTotalTicks: 10,
           returnFlankSign: 1,
           vx: 0,
-          vy: 2970, // returns 405 -> 450.5; Boss at 420 pushed to 348.75 (405 - 348.75 = 56.25 > 5+49 = 54)
+          vy: 2970, // returns 405 -> 450.5; Boss at 420 pushed to 341.25 (405 - 341.25 = 63.75 > 5+49 = 54)
           radius: 5,
           blastRadius: 0,
           damage: 25,
@@ -2926,7 +2940,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       const blEvs = stepSim(bladeState, IDLE_INPUT);
       const blHits = blEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === blBoss.id);
       expect(blHits.length).toBe(1);
-      expect(blBoss.hp).toBeCloseTo(blHpBefore - 100, 5);
+      expect(blBoss.hp).toBeCloseTo(blHpBefore - 130, 5);
     }
 
     // 5) returning_blade hover skips Boss displaced out of hover radius by earlier hover target's shrapnel
@@ -2941,7 +2955,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const hoverBait = spawnAsherFromSpec(
       hoverState,
-      { ...DEFAULT_ASHER_SPEC, id: 'hover_bait', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'hover_bait', maxHp: 130, radius: 12, speed: 0 },
       TURRET_X,
       [],
       415,
@@ -2956,7 +2970,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     hoverBoss.hardness = 0;
     hoverBoss.telegraphKind = 'lunge_surge';
     hoverBoss.telegraphTicksLeft = 30;
-    hoverBoss.telegraphTotalTicks = 60;
+    hoverBoss.telegraphTotalTicks = 69;
     hoverBoss.telegraphDamageTaken = 0;
     hoverBoss.vy = 0;
 
@@ -2972,7 +2986,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       prevY: 420,
       vx: 0,
       vy: 0,
-      radius: 15, // Boss pushed from 420 -> 348.75 (dist 71.25 > 15 + 49 = 64)
+      radius: 15, // Boss pushed from 420 -> 341.25 (dist 78.75 > 15 + 49 = 64)
       blastRadius: 0,
       damage: 25,
       baseDamage: 25,
@@ -2990,7 +3004,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const hoverEvs = stepSim(hoverState, IDLE_INPUT);
     const hoverBossHits = hoverEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === hoverBoss.id);
     expect(hoverBossHits.length).toBe(1); // shrapnel ONLY; hover skips displaced Boss
-    expect(hoverBoss.hp).toBeCloseTo(hoverHpBefore - 100, 5);
+    expect(hoverBoss.hp).toBeCloseTo(hoverHpBefore - 130, 5);
 
     // 6) triggerOverheatBlast skips target displaced outside worldRadius by prior target's charge_interrupt
     const ohState = createSimState(1215, {
@@ -3007,7 +3021,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     ohState.cardMods.overheatBlastDamage = 50;
     // worldRadius = 460 * 0.75 = 345 -> DEFENSE_LINE_Y(820) - 345 = 475;
     // ohBait at 480 (820 - 480 = 340 <= 345 + 12) & ohBoss at 440 (820 - 440 = 380 <= 345 + 49 = 394) are BOTH inside initially;
-    // after shrapnel charge_interrupt pushes ohBoss to 368.75, 820 - 368.75 = 451.25 > 394 -> skipped!
+    // after shrapnel charge_interrupt pushes ohBoss to 361.25, 820 - 361.25 = 458.75 > 394 -> skipped!
     ohState.cardMods.overheatBlastRadius = 460;
     ohState.cardMods.overheatBlastKnockback = 0;
     ohState.cardMods.corpseShrapnelRadius = 180;
@@ -3017,7 +3031,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const ohBait = spawnAsherFromSpec(
       ohState,
-      { ...DEFAULT_ASHER_SPEC, id: 'oh_bait', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'oh_bait', maxHp: 130, radius: 12, speed: 0 },
       TURRET_X,
       [],
       480,
@@ -3032,17 +3046,17 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     ohBoss.hardness = 0;
     ohBoss.telegraphKind = 'lunge_surge';
     ohBoss.telegraphTicksLeft = 30;
-    ohBoss.telegraphTotalTicks = 60;
+    ohBoss.telegraphTotalTicks = 69;
     ohBoss.telegraphDamageTaken = 0;
     ohBoss.vy = 0;
 
     const ohHpBefore = ohBoss.hp;
     const ohEvs = stepSim(ohState, { holdFire: true, aimX: ROAD_LEFT + 5, aimY: 200 });
     expect(ohEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
-    expect(ohBoss.y).toBeCloseTo(440 - 71.25, 4);
+    expect(ohBoss.y).toBeCloseTo(440 - 78.75, 4);
     const ohBossHits = ohEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === ohBoss.id);
     expect(ohBossHits.length).toBe(1); // shrapnel ONLY; overheatBlast skips Boss pushed out of blast radius
-    expect(ohBoss.hp).toBeCloseTo(ohHpBefore - 100, 5);
+    expect(ohBoss.hp).toBeCloseTo(ohHpBefore - 130, 5);
 
     // 7) corpseShrapnel skips bystander displaced outside hitReach by prior blastTargets[0] charge_interrupt + [P0-1]
     const csState = createSimState(1216, {
@@ -3057,14 +3071,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     csState.cardMods.corpseShrapnelMaxHpRatio = 0.8;
     csState.cardMods.corpseShrapnelArmorShred = 1.0;
 
-    const csBoss = spawnAsherFromSpec(csState, makeWardenSpec(15), TURRET_X, [], 325 + 71.25);
+    const csBoss = spawnAsherFromSpec(csState, makeWardenSpec(15), TURRET_X, [], 325 + 78.75);
     csBoss.entranceComplete = true;
     csBoss.phase1SummonTriggered = true;
     csBoss.shield = 0;
     csBoss.hardness = 0;
     csBoss.telegraphKind = 'lunge_surge';
     csBoss.telegraphTicksLeft = 30;
-    csBoss.telegraphTotalTicks = 60;
+    csBoss.telegraphTotalTicks = 69;
     csBoss.telegraphDamageTaken = 0;
     csBoss.vy = 0;
 
@@ -3079,7 +3093,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const csCorpse = spawnAsherFromSpec(
       csState,
-      { ...DEFAULT_ASHER_SPEC, id: 'cs_corpse', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'cs_corpse', maxHp: 170, radius: 12, speed: 0 },
       TURRET_X,
       [],
       450,
@@ -3134,7 +3148,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
 
     const sortBait = spawnAsherFromSpec(
       sortState,
-      { ...DEFAULT_ASHER_SPEC, id: 'sort_bait', maxHp: 100, radius: 12, speed: 0 },
+      { ...DEFAULT_ASHER_SPEC, id: 'sort_bait', maxHp: 130, radius: 12, speed: 0 },
       TURRET_X,
       [],
       475,
@@ -3143,7 +3157,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     sortBait.vy = 0;
 
     // Boss at y=405 (front edge 454, ahead of unitA front edge 410);
-    // after shrapnel interrupt, Boss lands at y=333.75 (front edge 382.75 < 410, dist 64.25 > 61 so unitA stays at 398)
+    // after shrapnel interrupt, Boss lands at y=326.25 (front edge 375.25 < 410, dist 71.75 > 61 so unitA stays at 398)
     const sortBoss = spawnAsherFromSpec(sortState, makeWardenSpec(15), TURRET_X, [], 405);
     sortBoss.entranceComplete = true;
     sortBoss.phase1SummonTriggered = true;
@@ -3151,7 +3165,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     sortBoss.hardness = 0;
     sortBoss.telegraphKind = 'lunge_surge';
     sortBoss.telegraphTicksLeft = 30;
-    sortBoss.telegraphTotalTicks = 60;
+    sortBoss.telegraphTotalTicks = 69;
     sortBoss.telegraphDamageTaken = 0;
     sortBoss.vy = 0;
 
@@ -3191,10 +3205,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const sortBossHpBefore = sortBoss.hp;
     const sortUnitAHpBefore = sortUnitA.hp;
     const sortEvs = stepSim(sortState, IDLE_INPUT);
-    expect(sortBoss.y).toBeCloseTo(405 - 71.25, 4);
+    expect(sortBoss.y).toBeCloseTo(405 - 78.75, 4);
     expect(sortUnitA.y).toBeCloseTo(398, 4);
-    expect(sortUnitA.hp).toBeCloseTo(sortUnitAHpBefore - 125, 5);
-    expect(sortBoss.hp).toBeCloseTo(sortBossHpBefore - 100, 5);
+    expect(sortUnitA.hp).toBeCloseTo(sortUnitAHpBefore - 155, 5);
+    expect(sortBoss.hp).toBeCloseTo(sortBossHpBefore - 130, 5);
     expect(sortEvs.filter((e) => e.type === 'hit' && e.targetId === sortBoss.id).length).toBe(1);
     expect(sortEvs.filter((e) => e.type === 'hit' && e.targetId === sortUnitA.id).length).toBe(2);
   });
@@ -3440,5 +3454,178 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const live2 = state2.ashers.filter((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss2.id);
     expect(live2.length).toBe(2);
     expect(boss2.activeTetherCount).toBe(2);
+  });
+
+  it('[Commit #17 Sim-Crush] collapsing halted-spitter vise preserves equator mover clearance (>=0.55 sumR) across sepPass>=1, handles vertically staggered spitters, and stays deterministic', () => {
+    const runCollapsingVise = (seed: number) => {
+      const state = createSimState(seed, {
+        maxHp: 5000,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const spitterSpec = makeDataAsherSpec('ember-spitter');
+      const draggerSpec = makeDataAsherSpec('ash-dragger');
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 495);
+
+      // Four halted spitters pinned toward the right wall + a 5th arriving spitter collapsing the gap
+      // around a dragger already deep in the equator throat (repro of Tide 20 seed=2 tick=957..1499 vise).
+      const sLeft = spawnAsherFromSpec(state, spitterSpec, 372.4, [], stopY);
+      const sRight = spawnAsherFromSpec(state, spitterSpec, 406.9, [], stopY);
+      const sOuter = spawnAsherFromSpec(state, spitterSpec, 434.9, [], stopY);
+      const sWall = spawnAsherFromSpec(state, spitterSpec, ROAD_RIGHT - spitterSpec.radius, [], stopY);
+      const sArriving = spawnAsherFromSpec(state, spitterSpec, 455.5, [], stopY - 0.5);
+      for (const s of [sLeft, sRight, sOuter, sWall]) {
+        s.vy = 0;
+        s.rangedCooldownTicks = 9999;
+      }
+      sArriving.rangedCooldownTicks = 9999;
+
+      // Equator-throat dragger + trailing spitter right above it (exercises bilateral pin = 2 protection)
+      const dragger = spawnAsherFromSpec(state, draggerSpec, 389.6, [], stopY - 1.2);
+      const trailer = spawnAsherFromSpec(state, spitterSpec, 389.6, [], stopY - 21.5);
+      trailer.rangedCooldownTicks = 9999;
+
+      // Unrelated 2-carapace pair on the opposite side of the road (r=20, sumR=40, minDist=39.2,
+      // 0.72*minDist=28.224, spaced 23px -> 0.575 >= 0.55) so after sepPass=0 (push <= 3.51px ->
+      // dx <= 26.51 < 28.224) hadDeepOverlap stays true and mathematically forces sepPass >= 1
+      // while dragger is inside the collapsing vise.
+      const carapaceSpec = makeDataAsherSpec('slag-carapace');
+      const sepTriggers = [140, 163].map((x) =>
+        spawnAsherFromSpec(state, carapaceSpec, x, [], 420),
+      );
+      const trackedMovers = [dragger, trailer, sArriving, ...sepTriggers];
+
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let maxFwdMult = 0;
+      for (let t = 0; t < 120; t += 1) {
+        const prevPos = trackedMovers.map((m) => ({
+          x: m.x,
+          y: m.y,
+          baseStep: Math.max(m.vy, m.speed) / TICK_RATE,
+        }));
+        stepSim(state, IDLE_INPUT);
+        for (let mi = 0; mi < trackedMovers.length; mi += 1) {
+          const m = trackedMovers[mi]!;
+          const prev = prevPos[mi]!;
+          expect(m.y, `tick=${t} mover ${m.id} moved backward`).toBeGreaterThanOrEqual(prev.y - 1e-9);
+          const dx = Math.abs(m.x - prev.x);
+          if (dx > maxLatDx) {
+            maxLatDx = dx;
+          }
+          if (prev.baseStep > 1e-6) {
+            const mult = (m.y - prev.y) / prev.baseStep;
+            if (mult > maxFwdMult) {
+              maxFwdMult = mult;
+            }
+          }
+        }
+        const live = state.ashers;
+        for (let i = 0; i < live.length; i += 1) {
+          const a = live[i]!;
+          if (a.hp <= 0 || a.y < 10) continue;
+          for (let j = i + 1; j < live.length; j += 1) {
+            const b = live[j]!;
+            if (b.hp <= 0 || b.y < 10) continue;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+            }
+          }
+        }
+      }
+      return {
+        minPairRatio,
+        maxLatDx,
+        maxFwdMult,
+        finalDraggerY: dragger.y,
+        stopY,
+        hash: hashSimState(state),
+      };
+    };
+
+    const runA = runCollapsingVise(1701);
+    const runB = runCollapsingVise(1701);
+    expect(runA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(runA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(runA.maxFwdMult).toBeLessThan(2.5);
+    // Dragger must exit cleanly below the halted spitter line (not deadlock at stopY - 1.2 for 540 ticks)
+    expect(runA.finalDraggerY).toBeGreaterThan(runA.stopY + 35);
+    expect(runA.hash).toBe(runB.hash);
+
+    // Vertically staggered spitters (e.g. left spitter knocked back 23px above right spitter):
+    // verifies BOTH exiting mover (a.y > clusterMaxY 2D clearance-edge math) AND approaching mover
+    // (individual Y check prevents false inCollapsingVise trigger).
+    const runStaggeredSpitters = (seed: number, moverX: number, moverYOffset: number) => {
+      const state = createSimState(seed, {
+        maxHp: 5000,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const spitterSpec = makeDataAsherSpec('ember-spitter');
+      const draggerSpec = makeDataAsherSpec('ash-dragger');
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 495);
+
+      const u0 = spawnAsherFromSpec(state, spitterSpec, 370, [], stopY - 23);
+      const u1 = spawnAsherFromSpec(state, spitterSpec, 386, [], stopY);
+      u0.vy = 0;
+      u0.speed = 0; // pin u0 at knocked-back staggered Y so geometry stays staggered
+      u0.rangedCooldownTicks = 9999;
+      u1.vy = 0;
+      u1.speed = 0;
+      u1.rangedCooldownTicks = 9999;
+
+      const mover = spawnAsherFromSpec(state, draggerSpec, moverX, [], stopY + moverYOffset);
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let maxFwdMult = 0;
+      for (let t = 0; t < 120; t += 1) {
+        const prevX = mover.x;
+        const prevY = mover.y;
+        const baseStep = Math.max(mover.vy, mover.speed) / TICK_RATE;
+        stepSim(state, IDLE_INPUT);
+        expect(mover.y, `stagger tick=${t} moved backward`).toBeGreaterThanOrEqual(prevY - 1e-9);
+        const dx = Math.abs(mover.x - prevX);
+        if (dx > maxLatDx) {
+          maxLatDx = dx;
+        }
+        if (baseStep > 1e-6) {
+          const mult = (mover.y - prevY) / baseStep;
+          if (mult > maxFwdMult) {
+            maxFwdMult = mult;
+          }
+        }
+        const live = state.ashers;
+        for (let i = 0; i < live.length; i += 1) {
+          const a = live[i]!;
+          for (let j = i + 1; j < live.length; j += 1) {
+            const b = live[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+            }
+          }
+        }
+      }
+      return { minPairRatio, maxLatDx, maxFwdMult, finalY: mover.y, stopY, hash: hashSimState(state) };
+    };
+
+    // Case 2a: Exiting mover below clusterMaxY beside u1=(386, stopY) and u0=(370, stopY-23)
+    const stagExitA = runStaggeredSpitters(1702, 374, 1);
+    const stagExitB = runStaggeredSpitters(1702, 374, 1);
+    expect(stagExitA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(stagExitA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(stagExitA.maxFwdMult).toBeLessThan(2.5);
+    expect(stagExitA.finalY).toBeGreaterThan(stagExitA.stopY + 35);
+    expect(stagExitA.hash).toBe(stagExitB.hash);
+
+    // Case 2b: Approaching mover at (379, stopY-17) between staggered u0 & u1 must NOT falsely enter vise
+    const stagApproachA = runStaggeredSpitters(1703, 379, -17);
+    const stagApproachB = runStaggeredSpitters(1703, 379, -17);
+    expect(stagApproachA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(stagApproachA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(stagApproachA.maxFwdMult).toBeLessThan(2.5);
+    expect(stagApproachA.finalY).toBeGreaterThan(stagApproachA.stopY + 20);
+    expect(stagApproachA.hash).toBe(stagApproachB.hash);
   });
 });

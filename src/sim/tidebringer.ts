@@ -57,6 +57,7 @@ export interface TidebringerAbilityCallbacks {
     source: Asher,
     rawDamage: number,
     events: SimEvent[],
+    projectileCount?: number,
   ) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
 }
@@ -98,6 +99,14 @@ function clampRoadX(x: number, radius: number, roadLeft: number, roadRight: numb
     return (roadLeft + roadRight) / 2;
   }
   return clamp(x, minX, maxX);
+}
+
+/** Returns true when `asher` is a climax-tier Tidebringer (e.g., Tide 20 Ashencrown). */
+export function isClimaxTidebringer(asher: Pick<Asher, 'isBoss' | 'tidebringerId'>): boolean {
+  if (!asher.isBoss || asher.tidebringerId === undefined) {
+    return false;
+  }
+  return TIDEBRINGER_BY_ID[asher.tidebringerId]?.deathTier === 'climax';
 }
 
 /**
@@ -1106,6 +1115,7 @@ export function stepTidebringerAbilities(
               asher,
               pressure.projectileCount * pressure.damagePerHit,
               events,
+              pressure.projectileCount,
             );
             if (state.hp <= 0) {
               break;
