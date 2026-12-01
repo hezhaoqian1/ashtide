@@ -30,23 +30,23 @@ export const ACID_SPIT_NON_FLASH_BOLT_COLOR = 0x9fd4a3;
 export const ACID_SPIT_FLASH_CORE_COLOR = 0xecfccb;
 export const ACID_SPIT_NON_FLASH_CORE_COLOR = 0x84cc16;
 
-export const HEAT_SPIT_FLASH_BOLT_COLOR = 0xfb923c;
-export const HEAT_SPIT_NON_FLASH_BOLT_COLOR = 0xd99226;
+export const HEAT_SPIT_FLASH_BOLT_COLOR = 0xfdba74;
+export const HEAT_SPIT_NON_FLASH_BOLT_COLOR = 0xe8aa48;
 export const HEAT_SPIT_FLASH_CORE_COLOR = 0xfef08a;
 export const HEAT_SPIT_NON_FLASH_CORE_COLOR = 0xd99226;
 
-export const SPLIT_POD_FLASH_RING_COLOR = 0xec84fa;
-export const SPLIT_POD_NON_FLASH_RING_COLOR = 0xb89fd6;
+export const SPLIT_POD_FLASH_RING_COLOR = 0xf0abfc;
+export const SPLIT_POD_NON_FLASH_RING_COLOR = 0xccb2e6;
 export const SPLIT_POD_FLASH_FILAMENT_COLOR = 0xf0abfc;
-export const SPLIT_POD_NON_FLASH_FILAMENT_COLOR = 0xb89fd6;
+export const SPLIT_POD_NON_FLASH_FILAMENT_COLOR = 0xccb2e6;
 
-export const VOLATILE_DETONATE_FLASH_RING_COLOR = 0xfb923c;
-export const VOLATILE_DETONATE_NON_FLASH_RING_COLOR = 0xd99226;
+export const VOLATILE_DETONATE_FLASH_RING_COLOR = 0xfdba74;
+export const VOLATILE_DETONATE_NON_FLASH_RING_COLOR = 0xe8aa48;
 export const VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR = 0xfde047;
-export const VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR = 0xd9a838;
+export const VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR = 0xe8c04a;
 
-export const ENRAGE_IGNITION_FLASH_RING_COLOR = 0xf87171;
-export const ENRAGE_IGNITION_NON_FLASH_RING_COLOR = 0xe87171;
+export const ENRAGE_IGNITION_FLASH_RING_COLOR = 0xfca5a5;
+export const ENRAGE_IGNITION_NON_FLASH_RING_COLOR = 0xf28c8c;
 export const ENRAGE_IGNITION_FLASH_SPARK_COLOR = 0xfde047;
 export const ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR = 0xd9a838;
 
@@ -71,7 +71,7 @@ const HEAT_SPIT_NON_FLASH_TRAIL_PEAK = 0.72;
 const HEAT_SPIT_FLASH_TRAIL_BASE = 0.74;
 const ACID_SPIT_FLASH_TRAIL_MAX = 0.92;
 const ACID_SPIT_FLASH_CORE_MAX = 0.85;
-const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.58;
+const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.6;
 const HEAT_SPIT_NON_FLASH_MUZZLE_PEAK = 0.72;
 const ACID_SPIT_FLASH_MUZZLE_BASE = 0.62;
 const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.74;
@@ -126,8 +126,8 @@ const VOLATILE_CORE_FLASH_COLOR = 0xfef08a;
 const ENRAGED_VENT_STEADY_COLOR = 0xebce42;
 const ENRAGED_VENT_FLASH_COLOR = 0xfde047;
 const ENRAGED_VENT_MAX_ALPHA = 0.55;
-const ENRAGED_WAKE_STEADY_COLOR = 0xd99226;
-const ENRAGED_WAKE_FLASH_COLOR = 0xfb923c;
+const ENRAGED_WAKE_STEADY_COLOR = 0xe8aa48;
+const ENRAGED_WAKE_FLASH_COLOR = 0xffc478;
 const ENRAGED_RIM_STEADY_COLOR = 0xe87171;
 const ENRAGED_RIM_FLASH_COLOR = 0xf87171;
 
@@ -817,8 +817,9 @@ export function createEnragedVisualToneScratch(): EnragedVisualTone {
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 across #181c23..#333845),
- * WCAG 2.1 SC 2.3.1 (<= 1.85 Hz), strictly flash-monotonic enraged kiln-ram tones.
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 across #181c23..#333845
+ * including 1x and 2x overlapping Bulwark aura fills), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz),
+ * strictly flash-monotonic enraged kiln-ram tones.
  */
 export function fillEnragedVisualTone(
   out: EnragedVisualTone,
