@@ -413,6 +413,7 @@ const emberMassQueueScratch: Asher[] = [];
 const emberMassXScratch: number[] = [];
 const emberMassYScratch: number[] = [];
 const emberMassChargesScratch: number[] = [];
+const emberMassCarrierIdsScratch: number[] = [];
 const arcVisitedAsherIdsScratch: number[] = [];
 const arcVisitedPylonIdsScratch: number[] = [];
 const pylonPulseCandidatesScratch: Asher[] = [];
@@ -2523,6 +2524,7 @@ function detonateEmberAtPosition(
   emberBlastTargetsScratch.length = 0;
   let anyKilled = false;
   let hitCount = 0;
+  const eventsStart = events.length;
   try {
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -2623,6 +2625,7 @@ function detonateEmberAtPosition(
     charges,
     damage: blastDamage,
     hitCount,
+    eventSpan: events.length - eventsStart,
   });
 
   return anyKilled;
@@ -2735,6 +2738,7 @@ export function stepTurretPostFireExpansion(
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
+        emberMassCarrierIdsScratch.length = 0;
         emberTargetBlastCountScratch.clear();
         let anyKilled = false;
         try {
@@ -2763,6 +2767,7 @@ export function stepTurretPostFireExpansion(
             emberMassXScratch.push(carrier.x);
             emberMassYScratch.push(carrier.y);
             emberMassChargesScratch.push(charges);
+            emberMassCarrierIdsScratch.push(carrier.id);
           }
           if (totalDetonatedCharges > 0) {
             em.globalEmberChargeCount = Math.max(
@@ -2784,6 +2789,7 @@ export function stepTurretPostFireExpansion(
                 isOverheatOverload,
                 emberTargetBlastCountScratch,
                 burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
+                emberMassCarrierIdsScratch[i]!,
               )
             ) {
               anyKilled = true;
@@ -2797,6 +2803,7 @@ export function stepTurretPostFireExpansion(
           emberMassXScratch.length = 0;
           emberMassYScratch.length = 0;
           emberMassChargesScratch.length = 0;
+          emberMassCarrierIdsScratch.length = 0;
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
@@ -3545,6 +3552,9 @@ function detonateFuelAirBurnZone(
   zoneIndex: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasScorchFuelAir !== true) {
@@ -3578,6 +3588,11 @@ function detonateFuelAirBurnZone(
   const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
+
   let hitCount = 0;
   const eventsStart = events.length;
   fuelAirTargetsScratch.length = 0;
@@ -3595,7 +3610,14 @@ function detonateFuelAirBurnZone(
       const dx = other.x - zone.x;
       const dy = other.y - zone.y;
       const reach = blastRadius + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      const reachSq = reach * reach;
+      let inRange = dx * dx + dy * dy <= reachSq;
+      if (!inRange && hasTriggerOrigin && other.id === triggerAsherId) {
+        const tdx = triggerOriginX - zone.x;
+        const tdy = triggerOriginY - zone.y;
+        inRange = tdx * tdx + tdy * tdy <= reachSq;
+      }
+      if (inRange) {
         fuelAirTargetsScratch.push(other);
       }
     }
@@ -3664,6 +3686,9 @@ function triggerFuelAirForCircleOverlap(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   requireEngageableTarget = false,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3699,12 +3724,38 @@ function triggerFuelAirForCircleOverlap(
     if (dx * dx + dy * dy <= reach * reach) {
       const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
       if (requireEngageableTarget) {
-        if (!hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)) {
+        if (
+          !hasFuelAirEligibleAsherInRadius(
+            state,
+            z.x,
+            z.y,
+            blastRadius,
+            triggerAsherId,
+            triggerOriginX,
+            triggerOriginY,
+          )
+        ) {
           continue;
         }
       } else if (
-        hasEngageableAsherInRadius(state, z.x, z.y, blastRadius) &&
-        !hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)
+        hasEngageableAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        ) &&
+        !hasFuelAirEligibleAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        )
       ) {
         continue;
       }
@@ -3717,7 +3768,15 @@ function triggerFuelAirForCircleOverlap(
   if (bestIdx < 0) {
     return false;
   }
-  return detonateFuelAirBurnZone(state, bestIdx, events, callbacks);
+  return detonateFuelAirBurnZone(
+    state,
+    bestIdx,
+    events,
+    callbacks,
+    triggerAsherId,
+    triggerOriginX,
+    triggerOriginY,
+  );
 }
 
 export function checkMortarFuelAirDetonationExpansion(
@@ -4327,7 +4386,18 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, hitOriginX, hitOriginY, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(
+      state,
+      hitOriginX,
+      hitOriginY,
+      asher.radius,
+      events,
+      callbacks,
+      false,
+      asher.id,
+      hitOriginX,
+      hitOriginY,
+    );
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 40% (25% vs boss) pre-crit direct damage
@@ -4969,10 +5039,17 @@ function hasEngageableAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -4982,8 +5059,16 @@ function hasEngageableAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
@@ -4994,10 +5079,17 @@ function hasFuelAirEligibleAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -5015,8 +5107,16 @@ function hasFuelAirEligibleAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
