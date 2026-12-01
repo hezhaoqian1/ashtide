@@ -11568,6 +11568,23 @@ export class AshtideScene extends Phaser.Scene {
     this.soundEngine.consumeSimEvents(filtered);
   }
 
+  private resolveBossStaggerRatio(asher: Asher): number {
+    const ticks = asher.chargeInterruptStaggerTicks ?? 0;
+    if (ticks <= 0 || !Number.isFinite(ticks)) {
+      return 0;
+    }
+    const tbId = asher.tidebringerId;
+    const tbDef =
+      tbId !== undefined && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, tbId)
+        ? TIDEBRINGER_BY_ID[tbId]
+        : undefined;
+    const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
+    const staggerSec = tbDef?.phases[phaseIdx]?.chargeInterrupt?.staggerSec ?? 0;
+    const baseTotalTicks = staggerSec > 0 ? Math.max(1, Math.round(staggerSec * TICK_RATE)) : 54;
+    const totalTicks = Math.max(ticks, baseTotalTicks);
+    return clamp(ticks / totalTicks, 0, 1);
+  }
+
   private resolveBossPhaseBannerSubtitle(kind: string, toForm: number): string {
     const def = Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, kind)
       ? TIDEBRINGER_BY_ID[kind as TidebringerId]
@@ -17725,16 +17742,50 @@ export class AshtideScene extends Phaser.Scene {
         drawPrecomputedRingFast(g, cx, cy, r + 13, 8, 1.4, marchOuterColor, marchOuterAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
-      // Vulnerable interrupt stagger visual (cyan-gold fracture halo + side recoil skid marks; WebGL zero-strokePath, WCAG >= 3.0:1, monotonic, highway-clipped)
+      // Vulnerable interrupt stagger visual (cyan-gold fracture halo + molten-fang-clearing countdown arc + recoil skids; WebGL zero-strokePath, WCAG >= 3.1:1, monotonic, highway-clipped)
       if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
         const staggerCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
         const staggerGold = flashVisible ? 0xfbbf24 : 0xd99226;
         const skidColor = flashVisible ? 0xcbd5e1 : 0x94a3b8;
         const ringAlpha = flashVisible ? 0.8 + 0.16 * asherFlashIntensity : 0.78;
         const skidAlpha = flashVisible ? 0.76 + 0.16 * asherFlashIntensity : 0.74;
+        const staggerRatio = this.resolveBossStaggerRatio(asher);
+        const staggerArcR = isBreachfang ? Math.max(r + 22, Math.ceil(r * 1.48 + 5)) : r + 18;
 
         drawPrecomputedRingFast(g, cx, cy, r + 11, 8, 2.8, staggerCyan, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-        drawPrecomputedRingFast(g, cx, cy, r + 16, 8, 1.8, staggerGold, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedRingFast(g, cx, cy, staggerArcR, 20, 6.2, 0x0b0e14, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS);
+        const arcSpan = Math.PI * 2 * Math.max(0.03, staggerRatio);
+        const arcStart = -Math.PI * 0.5 + (Math.PI * 2 - arcSpan);
+        const arcSegs = Math.max(3, Math.round(24 * staggerRatio));
+        drawPolyArcFast(
+          g,
+          cx,
+          cy,
+          staggerArcR,
+          arcStart,
+          arcStart + arcSpan,
+          arcSegs,
+          3.8,
+          staggerGold,
+          ringAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        if (staggerRatio > 0.08) {
+          const tipSpan = Math.min(arcSpan, 0.22);
+          drawPolyArcFast(
+            g,
+            cx,
+            cy,
+            staggerArcR,
+            arcStart,
+            arcStart + tipSpan,
+            3,
+            4.4,
+            staggerCyan,
+            ringAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
         for (let k = 0; k < 4; k += 1) {
           const ang = Math.PI * 0.25 + k * (Math.PI * 0.5);
           const cos = Math.cos(ang);
@@ -22155,6 +22206,15 @@ export class AshtideScene extends Phaser.Scene {
           : 0;
       const interruptStaggered =
         activeBoss !== null && (activeBoss.chargeInterruptStaggerTicks ?? 0) > 0;
+      if (interruptStaggered && activeBoss !== null) {
+        const hudStaggerRatio = this.resolveBossStaggerRatio(activeBoss);
+        if (hudStaggerRatio > 0) {
+          const hudStaggerColor = flashVisible ? 0xfbbf24 : 0xd99226;
+          const hudStaggerAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
+          g.fillStyle(hudStaggerColor, hudStaggerAlpha);
+          g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudStaggerRatio), 3);
+        }
+      }
       if (
         hpCeil !== this.lastBossBarHpCeil ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||

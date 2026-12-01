@@ -7962,4 +7962,151 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       );
     });
   });
+
+  describe('Commit #32 — T15 Breachfang Vulnerable Stagger Countdown Arc & Top-Bar Drain', () => {
+    it('1. renders molten-fang-clearing clockwise-shrinking stagger countdown arc normalized per phase (P1 54t / P3 48t), clipped inside highway, WCAG >= 3.1:1 & 6-level monotonic', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        renderWorld: (alpha: number) => void;
+      };
+      s.sim.tide = 15;
+      s.sim.phase = 'combat';
+
+      const sampleStaggerOuterGoldTris = (
+        formIndex: 1 | 3,
+        staggerTicks: number,
+        flashEnabled: boolean,
+        flashIntensity: number,
+        x = 270,
+        y = 320,
+      ) => {
+        const bf = makeBreachfangAsher({
+          id: 3201,
+          formIndex,
+          x,
+          y,
+          shield: 0,
+          maxShield: 108,
+          chargeInterruptStaggerTicks: staggerTicks,
+        });
+        s.sim.ashers = [bf];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+        s.worldGfx.clear();
+        internals.renderWorld(1);
+        expect(s.worldGfx.strokePathCount, '0 WebGL strokePath on Breachfang stagger arc').toBe(0);
+        const goldHex = flashEnabled && flashIntensity > 0 ? 0xfbbf24 : 0xd99226;
+        // Filter outer countdown arc triangles (radial distance from (x, y) > 66px, excluding inner r+5..r+22 fracture ticks)
+        return s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || o.color !== goldHex) return false;
+          const dist = Math.hypot((o.x ?? 0) - x, (o.y ?? 0) - y);
+          return dist >= 66;
+        });
+      };
+
+      // A. P1 (staggerSec=0.9s -> 54 ticks): golden outer arc triangle count shrinks strictly monotonically (54 > 27 > 6 > 0)
+      const p1Full = sampleStaggerOuterGoldTris(1, 54, true, 1);
+      const p1Half = sampleStaggerOuterGoldTris(1, 27, true, 1);
+      const p1Low = sampleStaggerOuterGoldTris(1, 6, true, 1);
+      expect(p1Full.length, 'P1 full 54t draws full 24-segment countdown arc (48 tris)').toBeGreaterThanOrEqual(44);
+      expect(p1Half.length, 'P1 half 27t shrinks strictly below 54t').toBeLessThan(p1Full.length);
+      expect(p1Low.length, 'P1 low 6t shrinks strictly below 27t').toBeLessThan(p1Half.length);
+      expect(p1Low.length, 'P1 low 6t still visible (> 0 tris)').toBeGreaterThanOrEqual(6);
+
+      // B. P3 (staggerSec=0.8s -> 48 ticks): 48t normalizes to full 100% arc just like P1 54t
+      const p3Full = sampleStaggerOuterGoldTris(3, 48, true, 1);
+      const p3Half = sampleStaggerOuterGoldTris(3, 24, true, 1);
+      expect(p3Full.length, 'P3 full 48t normalizes to 100% arc (matching P1 54t)').toBe(p1Full.length);
+      expect(p3Half.length, 'P3 half 24t normalizes to 50% arc (matching P1 27t)').toBe(p1Half.length);
+
+      // C. Dark backing trough ring (0x0b0e14) at staggerArcR (~71px) present & highway-clipped near wall (x=96, y=770)
+      const nearWallTris = sampleStaggerOuterGoldTris(1, 40, false, 0, 96, 770);
+      expect(nearWallTris.length).toBeGreaterThan(0);
+      const backingTroughTris = s.worldGfx.ops.filter((o) => {
+        if (o.op !== 'tri' || o.color !== 0x0b0e14) return false;
+        const dist = Math.hypot((o.x ?? 0) - 96, (o.y ?? 0) - 770);
+        return dist >= 65;
+      });
+      expect(backingTroughTris.length, 'dark backing trough ring rendered at staggerArcR').toBeGreaterThanOrEqual(10);
+      for (const t of [...nearWallTris, ...backingTroughTris]) {
+        expect(Math.min(t.x ?? 999, t.x1 ?? 999, t.x2 ?? 999)).toBeGreaterThanOrEqual(50 - 1e-6);
+        expect(Math.max(t.x ?? 0, t.x1 ?? 0, t.x2 ?? 0)).toBeLessThanOrEqual(490 + 1e-6);
+        expect(Math.min(t.y ?? 999, t.y1 ?? 999, t.y2 ?? 999)).toBeGreaterThanOrEqual(74 - 1e-6);
+        expect(Math.max(t.y ?? 0, t.y1 ?? 0, t.y2 ?? 0)).toBeLessThanOrEqual(820 + 1e-6);
+      }
+
+      // D. 6-level [B] Flash monotonicity & WCAG >= 3.1:1 over #333845 lane dashes
+      const levels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.05 },
+        { flashEnabled: true, flashIntensity: 0.1 },
+        { flashEnabled: true, flashIntensity: 0.25 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1.0 },
+      ];
+      let prevLum = -1;
+      for (const lv of levels) {
+        const tris = sampleStaggerOuterGoldTris(1, 42, lv.flashEnabled, lv.flashIntensity);
+        expect(tris.length).toBeGreaterThan(0);
+        const tri = tris[0]!;
+        const cr = blendedContrastRatio(tri.color ?? 0, tri.alpha ?? 1, 0x333845);
+        const lum = relativeLuminance(blendOverBg(tri.color ?? 0, tri.alpha ?? 1, 0x333845));
+        expect(cr, `stagger arc CR >= 3.1:1 vs #333845 at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(3.1);
+        expect(lum, `stagger arc monotonic lum at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+        prevLum = lum;
+      }
+    });
+
+    it('2. renders zero-GC 3px stagger countdown drain bar inside top Boss HP trough while preserving canonical [破招僵直] text', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+      };
+      const bf = makeBreachfangAsher({
+        id: 3202,
+        formIndex: 1,
+        x: 270,
+        y: 300,
+        hp: 540,
+        maxHp: 600,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptStaggerTicks: 54,
+      });
+      s.sim.tide = 15;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [bf];
+
+      const sampleTopStaggerBar = (ticks: number, flashEnabled: boolean, flashIntensity: number) => {
+        bf.chargeInterruptStaggerTicks = ticks;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+        internals.updateVisualEffects(16, 16, 0);
+        s.hudGfx.clear();
+        internals.renderHud();
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        const goldHex = flashEnabled && flashIntensity > 0 ? 0xfbbf24 : 0xd99226;
+        return s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === goldHex &&
+            o.h === 3 &&
+            (o.y ?? 0) >= 88 &&
+            (o.y ?? 0) <= 104 &&
+            (o.w ?? 0) >= 2,
+        );
+      };
+
+      const fullBar = sampleTopStaggerBar(54, false, 0);
+      expect(fullBar, 'top Boss HP bar draws 3px golden stagger drain bar at 54t').toBeDefined();
+      expect(s.bossBarHpLabel.text, 'preserves canonical [破招僵直] text unchanged').toBe('540 / 600  [破招僵直]');
+
+      const halfBar = sampleTopStaggerBar(27, false, 0);
+      expect(halfBar, 'top Boss HP bar draws 3px golden stagger drain bar at 27t').toBeDefined();
+      expect(halfBar!.w ?? 0, '27t stagger bar width is half of 54t width').toBeCloseTo((fullBar!.w ?? 0) * 0.5, 1);
+
+      const zeroBar = sampleTopStaggerBar(0, false, 0);
+      expect(zeroBar, 'stagger bar disappears cleanly once stagger ticks reach 0').toBeUndefined();
+      expect(s.bossBarHpLabel.text).toBe('540 / 600');
+    });
+  });
 });
