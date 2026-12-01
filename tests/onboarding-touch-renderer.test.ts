@@ -9,6 +9,7 @@ import {
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
@@ -1142,6 +1143,92 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     assertCleanRecorder(recDeferred);
     expect(recDeferred.rects.filter((r) => r.y < 200)).toHaveLength(0);
     expect(recDeferred.tris).toHaveLength(2);
+  });
+
+  it('BUG-5B: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT cleanly frames #21 cap & vertical bars with zero border overlap and clears AUDIO_PILL (x=382)', () => {
+    expect(Object.isFrozen(GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT)).toBe(true);
+
+    const layout = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+    // Exact #21 换档脉涌 geometry from AshtideScene.ts drawBottomBarThrottleControls
+    const gearshiftCapBar: TouchRect = {
+      x: layout.badge.x,
+      y: layout.badge.y - 5.5,
+      w: layout.badge.w,
+      h: 3,
+    };
+    const gearshiftVerticalBar: TouchRect = {
+      x: layout.up.x + layout.up.w + 2.5,
+      y: layout.up.y,
+      w: 5,
+      h: layout.up.h,
+    };
+    const audioPill: TouchRect = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 44, h: 32 };
+
+    // Outer bounds sit cleanly in bottom bar and strictly left of AUDIO_PILL (x=382)
+    expect(GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y).toBeGreaterThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(
+      GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y + GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.h,
+    ).toBeLessThanOrEqual(WORLD_HEIGHT);
+    expect(
+      GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.x + GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.w,
+    ).toBeLessThan(TOUCH_AUDIO_PILL_LEFT_X);
+    expect(rectsOverlap(GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT, audioPill)).toBe(false);
+
+    // Inner clear interior (inside the 2px drawRectBorder strips) strictly encloses throttle controls AND #21 cap/vertical bars
+    const borderThickness = 2;
+    const innerClearRect: TouchRect = {
+      x: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.x + borderThickness,
+      y: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y + borderThickness,
+      w: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.w - borderThickness * 2,
+      h: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.h - borderThickness * 2,
+    };
+    expect(rectContains(innerClearRect, layout.down)).toBe(true);
+    expect(rectContains(innerClearRect, layout.badge)).toBe(true);
+    expect(rectContains(innerClearRect, layout.up)).toBe(true);
+    expect(rectContains(innerClearRect, gearshiftCapBar)).toBe(true);
+    expect(rectContains(innerClearRect, gearshiftVerticalBar)).toBe(true);
+
+    // Render Step 2 cue with GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT and assert all 4 emitted border strips have ZERO overlap
+    const ctrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    const view = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(view.cueTarget).toBe('throttle_bar');
+
+    const rec = createStrictRecorder();
+    drawOnboardingCue(rec.g, {
+      view,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      throttleHighlightRect: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
+      deferBanner: true,
+    });
+    assertCleanRecorder(rec);
+    assertInsideViewport(rec);
+
+    // Exactly 4 border rects + 1 downward indicator triangle
+    expect(rec.rects).toHaveLength(4);
+    expect(rec.tris).toHaveLength(1);
+    for (const strip of rec.rects) {
+      expect(rectsOverlap(strip, gearshiftCapBar)).toBe(false);
+      expect(rectsOverlap(strip, gearshiftVerticalBar)).toBe(false);
+      expect(rectsOverlap(strip, layout.down)).toBe(false);
+      expect(rectsOverlap(strip, layout.badge)).toBe(false);
+      expect(rectsOverlap(strip, layout.up)).toBe(false);
+      expect(rectsOverlap(strip, audioPill)).toBe(false);
+    }
   });
 });
 

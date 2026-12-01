@@ -1306,7 +1306,81 @@ describe('Robustness edge cases and pure module isolation', () => {
       visualTimeMs: NaN,
     });
     expect(recEmpty.getTotalCalls()).toBe(0);
+  });
 
+  it('[R33-D3 / BUG-2] scales all drawSettlementMilestoneExtras fills and borders by fadeAlpha and draws 0 rects when fadeAlpha <= 0.001', () => {
+    const baseAffordable = {
+      hasNewBest: true,
+      hasAffordableUnlock: true,
+      unlockProgressRatio: 1,
+      showMilestoneBar: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 180,
+    };
+    const baseBuilding = {
+      hasNewBest: true,
+      hasAffordableUnlock: false,
+      unlockProgressRatio: 0.65,
+      showMilestoneBar: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    };
+
+    // Omitted fadeAlpha and fadeAlpha=1 produce identical rects
+    const recDefault = createStrictRecorder();
+    drawSettlementMilestoneExtras(recDefault.g, baseAffordable);
+    const recOne = createStrictRecorder();
+    drawSettlementMilestoneExtras(recOne.g, { ...baseAffordable, fadeAlpha: 1 });
+    expect(recOne.rects).toEqual(recDefault.rects);
+
+    // fadeAlpha <= 0.001 or negative draws 0 rects cleanly
+    for (const silentAlpha of [0, -0, -0.5, 0.0005, 0.001]) {
+      const recSilent = createStrictRecorder();
+      drawSettlementMilestoneExtras(recSilent.g, { ...baseAffordable, fadeAlpha: silentAlpha });
+      expect(recSilent.getTotalCalls(), `fadeAlpha=${silentAlpha}`).toBe(0);
+    }
+
+    // Non-finite fadeAlpha falls back to 1; oversized > 1 clamps cleanly to 1
+    for (const fallbackAlpha of [Number.NaN, Number.POSITIVE_INFINITY, 2.5]) {
+      const recFallback = createStrictRecorder();
+      drawSettlementMilestoneExtras(recFallback.g, { ...baseAffordable, fadeAlpha: fallbackAlpha });
+      expect(recFallback.rects).toEqual(recDefault.rects);
+      expect(recFallback.getNonFiniteArgs()).toBe(0);
+      expect(recFallback.getInvalidStyleArgs()).toBe(0);
+    }
+
+    // Partial fadeAlpha (0.20 and 0.35) multiplies EVERY emitted rect alpha proportionally (both affordable & building)
+    for (const [label, base] of [
+      ['affordable', baseAffordable],
+      ['building', baseBuilding],
+    ] as const) {
+      const recFull = createStrictRecorder();
+      drawSettlementMilestoneExtras(recFull.g, { ...base, fadeAlpha: 1 });
+      expect(recFull.rects.length).toBeGreaterThanOrEqual(8);
+
+      for (const fadeAlpha of [0.2, 0.35]) {
+        const recFade = createStrictRecorder();
+        drawSettlementMilestoneExtras(recFade.g, { ...base, fadeAlpha });
+        expect(recFade.getForbiddenTotal()).toBe(0);
+        expect(recFade.getNonFiniteArgs()).toBe(0);
+        expect(recFade.getInvalidStyleArgs()).toBe(0);
+        expect(recFade.rects.length, `${label} @ fadeAlpha=${fadeAlpha}: same rect count`).toBe(
+          recFull.rects.length,
+        );
+        for (let i = 0; i < recFull.rects.length; i += 1) {
+          expect(recFade.rects[i]!.color).toBe(recFull.rects[i]!.color);
+          expect(
+            recFade.rects[i]!.alpha,
+            `${label} rect[${i}] @ fadeAlpha=${fadeAlpha}`,
+          ).toBeCloseTo(recFull.rects[i]!.alpha * fadeAlpha, 6);
+        }
+      }
+    }
+  });
+
+  it('handles malformed showcase geometry safely without NaN or out-of-lane bleed', () => {
     // Malformed showcase render state: NaN alive dummy, oversized dummy (r=250), edge-hugging dummy,
     // NaN burnZone/projectile, active-alpha NaN ring & negative-size spark, oversized ring, out-of-lane spark, bad colors
     const recMalformed = createStrictRecorder();

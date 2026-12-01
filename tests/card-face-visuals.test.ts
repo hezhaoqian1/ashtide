@@ -13,9 +13,13 @@ import {
   drawArcChainBolt,
   drawArchetypeVectorIcon,
   drawAsherExpansionMarkers,
+  drawBulwarkSlamRing,
   drawConcussionShockRing,
   drawEmberDetonationBurst,
+  drawFuelAirDetonation,
   drawGuardrailBankshotSpark,
+  drawPainShackleTether,
+  drawQuenchCryoCone,
   drawUpgradeCardChrome,
   drawWorldDeployable,
   fillPolyDisk,
@@ -1788,6 +1792,49 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
       flashIntensity: 0,
       seed: 91,
     });
+    drawQuenchCryoCone(g, 270, 800, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+      seed: 23,
+    });
+    drawQuenchCryoCone(g, 270, 800, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    drawFuelAirDetonation(g, 270, 420, 96, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+      seed: 37,
+    });
+    drawFuelAirDetonation(g, 270, 420, 96, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    drawPainShackleTether(g, 140, 320, 390, 460, 0.65, 1.25, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(g, 140, 320, 390, 460, 0.65, 1.25, {
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    drawPainShackleTether(g, 260, 400, 260, 400, 0.5, 0.5, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawBulwarkSlamRing(g, 270, 820, 190, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawBulwarkSlamRing(g, 270, 820, 190, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
 
     assertAllVerticesFinite(g);
     expect(g.ops.length).toBeGreaterThan(100);
@@ -1902,6 +1949,636 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
 });
 
 // ---------------------------------------------------------------------------
+// 3B. Batch 2A Clipped Procedural Battlefield FX (#23, #37, #43, #50)
+// ---------------------------------------------------------------------------
+
+const BATCH2A_FLASH_LEVELS: ReadonlyArray<{
+  readonly label: string;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+}> = [
+  { label: '0% (Flash-OFF)', flashEnabled: false, flashIntensity: 0 },
+  { label: '1%', flashEnabled: true, flashIntensity: 0.01 },
+  { label: '5%', flashEnabled: true, flashIntensity: 0.05 },
+  { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+  { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+];
+
+function measureAlphaStats(g: RecordingMockGraphics): {
+  readonly meanAlpha: number;
+  readonly peakAlpha: number;
+  readonly alphas: readonly number[];
+} {
+  let sum = 0;
+  let peak = 0;
+  const alphas: number[] = [];
+  for (const op of g.ops) {
+    sum += op.alpha;
+    if (op.alpha > peak) {
+      peak = op.alpha;
+    }
+    alphas.push(op.alpha);
+  }
+  return {
+    meanAlpha: g.ops.length > 0 ? sum / g.ops.length : 0,
+    peakAlpha: peak,
+    alphas,
+  };
+}
+
+function assertBatch2AFlashMonotonicity(
+  renderAtLevel: (g: ProceduralGraphicsLike, flashEnabled: boolean, flashIntensity: number) => void,
+): void {
+  const snapshots = BATCH2A_FLASH_LEVELS.map((lvl) => {
+    const g = new RecordingMockGraphics(true);
+    renderAtLevel(g, lvl.flashEnabled, lvl.flashIntensity);
+    assertAllVerticesFinite(g);
+    expect(g.ops.length).toBeGreaterThan(0);
+    expect(g.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    return {
+      ops: g.ops,
+      lum: measureEffectiveBrightness(g),
+      alpha: measureAlphaStats(g),
+    };
+  });
+
+  expect(snapshots[0]!.lum.peakColorLum).toBeLessThan(0.55);
+  for (let i = 1; i < snapshots.length; i += 1) {
+    const prev = snapshots[i - 1]!;
+    const curr = snapshots[i]!;
+    expect(curr.ops.length).toBe(prev.ops.length);
+    for (let j = 0; j < curr.ops.length; j += 1) {
+      expect(curr.alpha.alphas[j]!).toBeGreaterThan(prev.alpha.alphas[j]!);
+      expect(computeRelativeLuminance(curr.ops[j]!.color)).toBeGreaterThanOrEqual(
+        computeRelativeLuminance(prev.ops[j]!.color),
+      );
+    }
+    expect(curr.lum.weightedSum).toBeGreaterThan(prev.lum.weightedSum);
+    expect(curr.lum.peakEffectiveLum).toBeGreaterThan(prev.lum.peakEffectiveLum);
+    expect(curr.lum.peakColorLum).toBeGreaterThanOrEqual(prev.lum.peakColorLum);
+    expect(curr.alpha.meanAlpha).toBeGreaterThan(prev.alpha.meanAlpha);
+    expect(curr.alpha.peakAlpha).toBeGreaterThan(prev.alpha.peakAlpha);
+  }
+}
+
+describe('Batch 2A clipped procedural battlefield FX (#23, #37, #43, #50)', () => {
+  it('draws drawQuenchCryoCone within +/-12 deg cone, expands across progress, clips cleanly, and obeys 5-level Flash monotonicity', () => {
+    const halfAngle = Math.PI / 15; // 12 deg half-angle => 24 deg total cone
+    const originX = 270;
+    const originY = 780;
+    const aimAngle = -Math.PI * 0.5;
+    const rangePx = 220;
+
+    // Progress lifecycle: 0, 0.25, 0.75 expand & draw cleanly; 1.0 emits 0 ops & 0 style calls
+    const maxDists: number[] = [];
+    for (const progress of [0, 0.25, 0.75]) {
+      for (const fastTri of [true, false]) {
+        const g = new RecordingMockGraphics(fastTri);
+        drawQuenchCryoCone(g, originX, originY, aimAngle, rangePx, halfAngle, progress, {
+          flashEnabled: true,
+          flashIntensity: 0.5,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+          seed: 2301,
+        });
+        assertVerticesInsideBounds(
+          g,
+          HIGHWAY_CLIP_BOUNDS.minX,
+          HIGHWAY_CLIP_BOUNDS.maxX,
+          HIGHWAY_CLIP_BOUNDS.minY,
+          HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+        expect(g.ops.length).toBeGreaterThanOrEqual(6);
+        if (fastTri) {
+          expect(g.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+          let maxDist = 0;
+          for (const v of g.allVertices) {
+            const dist = Math.hypot(v.x - originX, v.y - originY);
+            expect(dist).toBeLessThanOrEqual(rangePx + 1e-4);
+            if (dist > maxDist) {
+              maxDist = dist;
+            }
+            const a = Math.atan2(v.y - originY, v.x - originX);
+            let diff = a - aimAngle;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            expect(Math.abs(diff)).toBeLessThanOrEqual(halfAngle + 1e-3);
+          }
+          maxDists.push(maxDist);
+        }
+      }
+    }
+    expect(maxDists[0]!).toBeLessThan(maxDists[1]!);
+    expect(maxDists[1]!).toBeLessThan(maxDists[2]!);
+
+    // Exact filled-area equivalence between fillTriangle fast path and fillPath fallback
+    const gFast = new RecordingMockGraphics(true);
+    const gSlow = new RecordingMockGraphics(false);
+    for (const surf of [gFast, gSlow]) {
+      drawQuenchCryoCone(surf, 64, 790, -Math.PI * 0.65, 220, halfAngle, 0.35, {
+        flashEnabled: true,
+        flashIntensity: 0.75,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+        seed: 23,
+      });
+    }
+    expect(gFast.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    expect(computeTotalFillArea(gFast.ops)).toBeCloseTo(computeTotalFillArea(gSlow.ops), 3);
+
+    // Completed progress=1 and degenerate/NaN inputs emit 0 ops & 0 style calls
+    const gInvalid = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gInvalid, originX, originY, aimAngle, rangePx, halfAngle, 1, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawQuenchCryoCone(gInvalid, Number.NaN, originY, aimAngle, rangePx, halfAngle, 0.3, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawQuenchCryoCone(gInvalid, originX, originY, aimAngle, 0, halfAngle, 0.3, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawQuenchCryoCone(gInvalid, originX, originY, aimAngle, rangePx, -0.2, 0.3, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawQuenchCryoCone(gInvalid, originX, originY, Number.POSITIVE_INFINITY, rangePx, halfAngle, 0.3, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(gInvalid.ops.length).toBe(0);
+    expect(gInvalid.styleAndPathCalls).toBe(0);
+
+    // Guardrail / defense-line / top-HUD clipping containment
+    const clipShots: ReadonlyArray<readonly [number, number, number]> = [
+      [56, 400, Math.PI], // Firing left into left guardrail x=50
+      [484, 400, 0], // Firing right into right guardrail x=490
+      [270, 120, -Math.PI * 0.5], // Firing upward across top HUD y=74
+      [270, 810, Math.PI * 0.5], // Firing downward across DEFENSE_LINE_Y y=820
+      [52, 818, -Math.PI * 0.72], // Bottom-left corner diagonal clipping both edges
+    ];
+    for (const [ox, oy, ang] of clipShots) {
+      const gClip = new RecordingMockGraphics(true);
+      drawQuenchCryoCone(gClip, ox, oy, ang, 180, halfAngle, 0.4, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      assertVerticesInsideBounds(
+        gClip,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+      expect(gClip.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    }
+
+    // Wholly out-of-bounds cone emits 0 ops, 0 vertices, and 0 style calls
+    const gOut = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gOut, 10, 400, Math.PI, 120, halfAngle, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawQuenchCryoCone(gOut, 270, 860, Math.PI * 0.5, 120, halfAngle, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOut.ops.length).toBe(0);
+    expect(gOut.allVertices.length).toBe(0);
+    expect(gOut.styleAndPathCalls).toBe(0);
+
+    // Palette fidelity & 5-level Flash luminance + alpha monotonicity ({0%, 1%, 5%, 50%, 100%})
+    const gOff = new RecordingMockGraphics(true);
+    const gOn = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gOff, originX, originY, aimAngle, rangePx, halfAngle, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawQuenchCryoCone(gOn, originX, originY, aimAngle, rangePx, halfAngle, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOff.ops.some((op) => op.color === 0x469bb5)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0x7ee8ff)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0xe8fbff)).toBe(true);
+
+    assertBatch2AFlashMonotonicity((g, flashEnabled, flashIntensity) =>
+      drawQuenchCryoCone(g, originX, originY, aimAngle, rangePx, halfAngle, 0.35, {
+        flashEnabled,
+        flashIntensity,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      }),
+    );
+
+    // Inverted clipBounds normalize cleanly without NaN or bleed
+    const gInv = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gInv, 56, 400, Math.PI, 180, halfAngle, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: { minX: 490, maxX: 50, minY: 820, maxY: 74 },
+    });
+    assertVerticesInsideBounds(gInv, 50, 490, 74, 820);
+  });
+
+  it('draws drawFuelAirDetonation with clipped scorched core, twin octagonal rings & 6 ignition streaks, obeying 5-level Flash monotonicity', () => {
+    const cx = 270;
+    const cy = 420;
+    const radiusPx = 92;
+
+    const maxRadii: number[] = [];
+    for (const progress of [0, 0.25, 0.75]) {
+      for (const fastTri of [true, false]) {
+        const g = new RecordingMockGraphics(fastTri);
+        drawFuelAirDetonation(g, cx, cy, radiusPx, progress, {
+          flashEnabled: true,
+          flashIntensity: 0.5,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+          seed: 37,
+        });
+        assertVerticesInsideBounds(
+          g,
+          HIGHWAY_CLIP_BOUNDS.minX,
+          HIGHWAY_CLIP_BOUNDS.maxX,
+          HIGHWAY_CLIP_BOUNDS.minY,
+          HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+        expect(g.ops.filter((op) => op.kind === 'strokePath').length).toBe(3); // 2 octagonal rings + 6 streaks
+        if (fastTri) {
+          expect(g.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+          expect(g.ops.filter((op) => op.kind === 'fillTriangle').length).toBeGreaterThanOrEqual(12);
+          let maxR = 0;
+          for (const v of g.allVertices) {
+            const d = Math.hypot(v.x - cx, v.y - cy);
+            expect(d).toBeLessThanOrEqual(radiusPx + 1e-4);
+            if (d > maxR) maxR = d;
+          }
+          maxRadii.push(maxR);
+        }
+      }
+    }
+    expect(maxRadii[0]!).toBeLessThan(maxRadii[1]!);
+    expect(maxRadii[1]!).toBeLessThan(maxRadii[2]!);
+
+    // Exact filled-area equivalence on clipped edge detonation (fast fillTriangle vs fallback fillPath)
+    const gFast = new RecordingMockGraphics(true);
+    const gSlow = new RecordingMockGraphics(false);
+    for (const surf of [gFast, gSlow]) {
+      drawFuelAirDetonation(surf, 58, 804, 96, 0.4, {
+        flashEnabled: true,
+        flashIntensity: 0.5,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+        seed: 370,
+      });
+    }
+    expect(gFast.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    expect(computeTotalFillArea(gFast.ops)).toBeCloseTo(computeTotalFillArea(gSlow.ops), 3);
+
+    // Guardrail, top HUD, and DEFENSE_LINE_Y clipping
+    for (const [bx, by] of [
+      [52, 420],
+      [488, 420],
+      [270, 78],
+      [270, 816],
+      [492, 822],
+    ] as const) {
+      const gClip = new RecordingMockGraphics(true);
+      drawFuelAirDetonation(gClip, bx, by, 100, 0.35, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      expect(gClip.ops.length).toBeGreaterThan(0);
+      expect(gClip.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+      assertVerticesInsideBounds(
+        gClip,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+    }
+
+    // Completed progress=1, NaN/degenerate, and wholly out-of-bounds emit 0 ops & 0 style calls
+    const gEmpty = new RecordingMockGraphics(true);
+    drawFuelAirDetonation(gEmpty, cx, cy, radiusPx, 1, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawFuelAirDetonation(gEmpty, Number.NaN, cy, radiusPx, 0.25, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawFuelAirDetonation(gEmpty, cx, cy, 0, 0.25, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawFuelAirDetonation(gEmpty, -120, 420, 80, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawFuelAirDetonation(gEmpty, 270, 960, 80, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gEmpty.ops.length).toBe(0);
+    expect(gEmpty.allVertices.length).toBe(0);
+    expect(gEmpty.styleAndPathCalls).toBe(0);
+
+    // Palette fidelity & 5-level Flash monotonicity ({0%, 1%, 5%, 50%, 100%})
+    const gOff = new RecordingMockGraphics(true);
+    const gOn = new RecordingMockGraphics(true);
+    drawFuelAirDetonation(gOff, cx, cy, radiusPx, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawFuelAirDetonation(gOn, cx, cy, radiusPx, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOff.ops.some((op) => op.color === 0xb55420)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0xff7a2f)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0xffe082)).toBe(true);
+
+    assertBatch2AFlashMonotonicity((g, flashEnabled, flashIntensity) =>
+      drawFuelAirDetonation(g, cx, cy, radiusPx, 0.35, {
+        flashEnabled,
+        flashIntensity,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      }),
+    );
+
+    const gInv = new RecordingMockGraphics(true);
+    drawFuelAirDetonation(gInv, 52, 816, 100, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: { minX: 490, maxX: 50, minY: 820, maxY: 74 },
+    });
+    expect(gInv.ops.length).toBeGreaterThan(0);
+    assertVerticesInsideBounds(gInv, 50, 490, 74, 820);
+  });
+
+  it('draws drawPainShackleTether deterministically with tension scaling, Flash-OFF steady-state, strict clipping & 5-level monotonicity', () => {
+    // Steady-state in Flash-OFF independent of timeSec
+    const gOffT0 = new RecordingMockGraphics(true);
+    const gOffT1 = new RecordingMockGraphics(true);
+    drawPainShackleTether(gOffT0, 140, 310, 390, 470, 0.6, 0.0, {
+      flashEnabled: false,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(gOffT1, 140, 310, 390, 470, 0.6, 2.37, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOffT0.ops.length).toBeGreaterThanOrEqual(7); // double-strand + core + zigzag + 4 anchor diamond fills
+    expect(gOffT0.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    expect(gOffT0.ops).toEqual(gOffT1.ops);
+
+    // Higher tensionRatio strictly increases brightness in both Flash-OFF and Flash-ON
+    for (const [flashEnabled, flashIntensity] of [
+      [false, 0],
+      [true, 1],
+    ] as const) {
+      const tensionScores = [0, 0.5, 1].map((tension) => {
+        const g = new RecordingMockGraphics(true);
+        drawPainShackleTether(g, 140, 310, 390, 470, tension, 0.18, {
+          flashEnabled,
+          flashIntensity,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        });
+        assertAllVerticesFinite(g);
+        return measureEffectiveBrightness(g);
+      });
+      expect(tensionScores[1]!.weightedSum).toBeGreaterThan(tensionScores[0]!.weightedSum);
+      expect(tensionScores[2]!.weightedSum).toBeGreaterThan(tensionScores[1]!.weightedSum);
+    }
+
+    // Strict clipping across guardrails, top HUD, defense line, edge-hugging & degenerate coincident endpoints
+    const clipCases: ReadonlyArray<readonly [number, number, number, number]> = [
+      [10, 350, 260, 380], // Crosses left guardrail x=50
+      [280, 360, 530, 400], // Crosses right guardrail x=490
+      [210, 10, 260, 260], // Crosses top HUD y=74
+      [240, 680, 290, 900], // Crosses DEFENSE_LINE_Y y=820
+      [50, 200, 50, 560], // Hugging left guardrail
+      [490, 220, 490, 580], // Hugging right guardrail
+      [270, 420, 270, 420], // Degenerate zero-length coincident tether inside bounds
+    ];
+    for (const fastTri of [true, false]) {
+      for (const [ax, ay, bx, by] of clipCases) {
+        const gClip = new RecordingMockGraphics(fastTri);
+        drawPainShackleTether(gClip, ax, ay, bx, by, 0.8, 0.25, {
+          flashEnabled: true,
+          flashIntensity: 0.75,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        });
+        expect(gClip.ops.length).toBeGreaterThan(0);
+        if (fastTri) {
+          expect(gClip.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+        }
+        assertVerticesInsideBounds(
+          gClip,
+          HIGHWAY_CLIP_BOUNDS.minX,
+          HIGHWAY_CLIP_BOUNDS.maxX,
+          HIGHWAY_CLIP_BOUNDS.minY,
+          HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+      }
+    }
+
+    // Wholly out-of-bounds, grazing corner, alpha=0, and NaN coordinates emit 0 ops & 0 style calls
+    const gOut = new RecordingMockGraphics(true);
+    drawPainShackleTether(gOut, 5, 100, 30, 500, 0.9, 0.5, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(gOut, 505, 100, 535, 700, 0.9, 0.5, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(gOut, 10, 10, 10, 10, 0.9, 0.5, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(gOut, 140, 300, 380, 460, 0.5, 0.5, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      alpha: 0,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawPainShackleTether(gOut, Number.NaN, 300, 380, 460, 0.5, 0.5, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(gOut.ops.length).toBe(0);
+    expect(gOut.allVertices.length).toBe(0);
+    expect(gOut.styleAndPathCalls).toBe(0);
+
+    // 5-level Flash luminance + alpha monotonicity ({0%, 1%, 5%, 50%, 100%})
+    assertBatch2AFlashMonotonicity((g, flashEnabled, flashIntensity) =>
+      drawPainShackleTether(g, 140, 310, 390, 470, 0.7, 0.18, {
+        flashEnabled,
+        flashIntensity,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      }),
+    );
+
+    // Flash-ON pulse amplitude scales up with tensionRatio (peak at t=1/(4*1.4) vs trough at t=3/(4*1.4))
+    const tPeak = 0.25 / 1.4;
+    const tTrough = 0.75 / 1.4;
+    const measurePulseSwing = (tension: number): number => {
+      const gPeak = new RecordingMockGraphics(true);
+      const gTrough = new RecordingMockGraphics(true);
+      drawPainShackleTether(gPeak, 140, 310, 390, 470, tension, tPeak, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      drawPainShackleTether(gTrough, 140, 310, 390, 470, tension, tTrough, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      return measureEffectiveBrightness(gPeak).weightedSum - measureEffectiveBrightness(gTrough).weightedSum;
+    };
+    const lowTensionSwing = measurePulseSwing(0);
+    const highTensionSwing = measurePulseSwing(1);
+    expect(lowTensionSwing).toBeGreaterThan(0);
+    expect(highTensionSwing).toBeGreaterThan(lowTensionSwing);
+  });
+
+  it('draws drawBulwarkSlamRing strictly upward (-PI..0) with zero bleed below DEFENSE_LINE_Y or past guardrails & 5-level monotonicity', () => {
+    const originX = 270;
+    const defenseLineY = 820;
+    const maxRadiusPx = 210;
+
+    // Progress lifecycle: 0, 0.25, 0.75 expand upward; strictly y <= originY even unclipped
+    const minYs: number[] = [];
+    for (const progress of [0, 0.25, 0.75]) {
+      const gUnclipped = new RecordingMockGraphics(true);
+      drawBulwarkSlamRing(gUnclipped, originX, defenseLineY, maxRadiusPx, progress, {
+        flashEnabled: true,
+        flashIntensity: 0.5,
+      });
+      assertAllVerticesFinite(gUnclipped);
+      expect(gUnclipped.ops.length).toBe(4); // lead teal arc + gold crest arc + echo arc + 5 struts
+      expect(gUnclipped.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+      let minY = Number.POSITIVE_INFINITY;
+      for (const v of gUnclipped.allVertices) {
+        expect(v.y).toBeLessThanOrEqual(defenseLineY + 1e-6);
+        if (v.y < minY) minY = v.y;
+      }
+      minYs.push(minY);
+    }
+    expect(minYs[0]!).toBeGreaterThan(minYs[1]!); // Expanding further upward
+    expect(minYs[1]!).toBeGreaterThan(minYs[2]!);
+
+    // Strict clipBounds containment across left guardrail, right guardrail, DEFENSE_LINE_Y, slightly below DEFENSE_LINE_Y, and top HUD
+    const clipCases: ReadonlyArray<readonly [number, number, number]> = [
+      [270, 820, 260], // Wide slam hitting both left/right guardrails
+      [56, 820, 180], // Near left guardrail
+      [484, 820, 180], // Near right guardrail
+      [270, 828, 190], // Origin slightly below maxY=820 must still clip cleanly at y <= 820
+      [270, 140, 160], // Upward slam crossing top HUD minY=74
+    ];
+    for (const [ox, oy, maxR] of clipCases) {
+      const gClip = new RecordingMockGraphics(true);
+      drawBulwarkSlamRing(gClip, ox, oy, maxR, 0.45, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      expect(gClip.ops.length).toBeGreaterThan(0);
+      expect(gClip.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+      assertVerticesInsideBounds(
+        gClip,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+    }
+
+    // Completed progress=1, NaN/degenerate, and wholly out-of-bounds emit 0 ops & 0 style calls
+    const gOut = new RecordingMockGraphics(true);
+    drawBulwarkSlamRing(gOut, originX, defenseLineY, maxRadiusPx, 1, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawBulwarkSlamRing(gOut, Number.NaN, defenseLineY, maxRadiusPx, 0.25, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawBulwarkSlamRing(gOut, originX, defenseLineY, 0, 0.25, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawBulwarkSlamRing(gOut, 270, 70, 120, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    }); // Wholly above minY=74 since arc goes strictly upward
+    drawBulwarkSlamRing(gOut, -180, 500, 120, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOut.ops.length).toBe(0);
+    expect(gOut.allVertices.length).toBe(0);
+    expect(gOut.styleAndPathCalls).toBe(0);
+
+    // Palette fidelity & 5-level Flash luminance + alpha monotonicity ({0%, 1%, 5%, 50%, 100%})
+    const gOff = new RecordingMockGraphics(true);
+    const gOn = new RecordingMockGraphics(true);
+    drawBulwarkSlamRing(gOff, originX, defenseLineY, maxRadiusPx, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawBulwarkSlamRing(gOn, originX, defenseLineY, maxRadiusPx, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOff.ops.some((op) => op.color === 0x369a8a)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0x52e0c8)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0xf8d264)).toBe(true);
+
+    assertBatch2AFlashMonotonicity((g, flashEnabled, flashIntensity) =>
+      drawBulwarkSlamRing(g, originX, defenseLineY, maxRadiusPx, 0.35, {
+        flashEnabled,
+        flashIntensity,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      }),
+    );
+
+    const gInv = new RecordingMockGraphics(true);
+    drawBulwarkSlamRing(gInv, originX, defenseLineY, 260, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: { minX: 490, maxX: 50, minY: 820, maxY: 74 },
+    });
+    expect(gInv.ops.length).toBeGreaterThan(0);
+    assertVerticesInsideBounds(gInv, 50, 490, 74, 820);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 4. Static Source Redlines (Zero arc/roundedRect/Phaser/any/forbidden terms)
 // ---------------------------------------------------------------------------
 
@@ -1912,6 +2589,8 @@ describe('cardFaceVisuals static redline audit', () => {
 
     expect(source).not.toMatch(/\.arc\s*\(/);
     expect(source).not.toMatch(/\.roundedRect\s*\(/);
+    expect(source).not.toMatch(/\.fillRoundedRect\s*\(/);
+    expect(source).not.toMatch(/\.strokeRoundedRect\s*\(/);
     expect(source).not.toMatch(/\bMath\s*\.\s*random\b/);
     expect(source).not.toMatch(/\bDate\s*\.\s*now\b/);
     expect(source).not.toMatch(/\bperformance\s*\.\s*now\b/);

@@ -146,6 +146,8 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     pylonGlobalRelayCooldownTicks: 0,
     pylonDirectDamageMult: 1,
     pylonHeatAccumulator: 0,
+    lastOfferedRuleCardIds: [],
+    consecutiveNoExpansionDrafts: 0,
   };
 }
 

@@ -661,14 +661,16 @@ describe('R15 Retroactive 5-Category Quality Audit Regressions', () => {
         s.renderOverlays();
 
         const summaryText = s.upgradeCardSlots[0]!.summaryText;
+        const displayedSummary = summaryText.text || card.ruleHook.ruleChangeSummary;
         const wrapped = summaryText.wrapCallback
-          ? summaryText.wrapCallback(card.ruleHook.ruleChangeSummary, summaryText)
-          : card.ruleHook.ruleChangeSummary;
+          ? summaryText.wrapCallback(displayedSummary, summaryText)
+          : displayedSummary;
         const lineCount = wrapped.split('\n').length;
         // Conservative real Canvas CJK line height (1.25 * fontSize) + Phaser lineSpacing
         const renderedHeight =
           lineCount * (summaryText.fontSize * 1.25) + Math.max(0, lineCount - 1) * summaryText.lineSpacing;
         const availableHeight = layout.cardH - layout.summaryOffsetY;
+        expect(lineCount, `mode=${modeCount} card=${card.id} stays <= 2 lines`).toBeLessThanOrEqual(2);
         expect(
           availableHeight - renderedHeight,
           `mode=${modeCount} card=${card.id} lines=${lineCount} fs=${summaryText.fontSize} ls=${summaryText.lineSpacing} h=${renderedHeight.toFixed(1)} avail=${availableHeight}`,
