@@ -147,6 +147,19 @@ function validateCardEffect(
         errors.push(`${cardContext}[split_projectile]: pierceDelta must be finite and <= 0`);
       }
       if (
+        isFiniteNum(effect.countMultiplier) &&
+        isFiniteNum(effect.damageMultiplier) &&
+        effect.countMultiplier * effect.damageMultiplier > 1.25 + 1e-9 &&
+        !(
+          (isFiniteNum(effect.pierceDelta) && effect.pierceDelta <= -1) ||
+          (isFiniteNum(effect.spreadAddDeg) && effect.spreadAddDeg >= 18 - 1e-9)
+        )
+      ) {
+        errors.push(
+          `${cardContext}[split_projectile]: countMultiplier * damageMultiplier > 1.25 requires pierceDelta <= -1 or spreadAddDeg >= 18 to prevent tight boss-melting stat-sticks`,
+        );
+      }
+      if (
         !isFiniteNum(effect.blastRadiusMultiplier) ||
         effect.blastRadiusMultiplier <= 0 ||
         effect.blastRadiusMultiplier > 1 + 1e-9
@@ -816,8 +829,8 @@ function validateCardEffect(
         isFiniteNum(effect.minPeakHeat) &&
         effect.minPeakHeat > 0 &&
         effect.minPeakHeat <= HEAT_MAX;
-      if (!validPeak || effect.minPeakHeat < 45 - 1e-9) {
-        errors.push(`${cardContext}[manual_vent_barrier]: minPeakHeat must be in [45, ${HEAT_MAX}]`);
+      if (!validPeak || effect.minPeakHeat < 55 - 1e-9) {
+        errors.push(`${cardContext}[manual_vent_barrier]: minPeakHeat must be in [55, ${HEAT_MAX}]`);
       }
       if (validCool && validPeak) {
         if (effect.coolTargetHeat >= effect.minPeakHeat) {
@@ -830,16 +843,16 @@ function validateCardEffect(
           );
         }
       }
-      if (!isFiniteNum(effect.barrierGrant) || effect.barrierGrant <= 0 || effect.barrierGrant > 30) {
-        errors.push(`${cardContext}[manual_vent_barrier]: barrierGrant must be in (0, 30]`);
+      if (!isFiniteNum(effect.barrierGrant) || effect.barrierGrant <= 0 || effect.barrierGrant > 20) {
+        errors.push(`${cardContext}[manual_vent_barrier]: barrierGrant must be in (0, 20]`);
       }
       if (
         !isFiniteNum(effect.maxBarrier) ||
         effect.maxBarrier <= 0 ||
-        effect.maxBarrier > 45 ||
+        effect.maxBarrier > 36 ||
         (isFiniteNum(effect.barrierGrant) && effect.maxBarrier < effect.barrierGrant)
       ) {
-        errors.push(`${cardContext}[manual_vent_barrier]: maxBarrier must be in [barrierGrant, 45]`);
+        errors.push(`${cardContext}[manual_vent_barrier]: maxBarrier must be in [barrierGrant, 36]`);
       }
       const hasDownside =
         isFiniteNum(effect.overheatSelfDamage) && effect.overheatSelfDamage >= 5 - 1e-9;
@@ -859,10 +872,10 @@ function validateCardEffect(
         );
       } else if (
         isFiniteNum(effect.barrierGrant) &&
-        effect.barrierGrant * effect.maxGrantsPerTide > 45 + 1e-9
+        effect.barrierGrant * effect.maxGrantsPerTide > 36 + 1e-9
       ) {
         errors.push(
-          `${cardContext}[manual_vent_barrier]: barrierGrant * maxGrantsPerTide (${(effect.barrierGrant * effect.maxGrantsPerTide).toFixed(1)}) must be <= 45 per tide`,
+          `${cardContext}[manual_vent_barrier]: barrierGrant * maxGrantsPerTide (${(effect.barrierGrant * effect.maxGrantsPerTide).toFixed(1)}) must be <= 36 per tide`,
         );
       }
       return { hasDownside };
@@ -1356,6 +1369,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           `${ctx}: ruleHook.ruleChangeSummary "${hook.ruleChangeSummary}" matches trivial stat-filler pattern`,
         );
       }
+      if (hook.ruleChangeSummary.trim().length > 250) {
+        errors.push(
+          `${ctx}: ruleHook.ruleChangeSummary length (${hook.ruleChangeSummary.trim().length}) must be <= 250 chars`,
+        );
+      }
     }
 
     if (!isNonEmptyString(hook.playstyleShift)) {
@@ -1373,6 +1391,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push(`${ctx}: ruleHook.tradeoffSummary must be non-empty`);
     } else {
       checkOriginality(hook.tradeoffSummary, `${ctx}.tradeoffSummary`, errors);
+      if (hook.tradeoffSummary.trim().length < 12) {
+        errors.push(
+          `${ctx}: ruleHook.tradeoffSummary must be at least 12 characters (got ${hook.tradeoffSummary.trim().length})`,
+        );
+      }
     }
 
     if (hook.effects.length === 0) {
@@ -1752,9 +1775,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (
             isFiniteNum(eff.damage) &&
             isFiniteNum(eff.heatPerShotMultiplier) &&
+            eff.heatPerShotMultiplier > 0 &&
             isFiniteNum(t.stats.fireRate) &&
+            t.stats.fireRate > 0 &&
             isFiniteNum(t.stats.heatPerShot) &&
-            isFiniteNum(t.stats.coolPerSec)
+            t.stats.heatPerShot > 0 &&
+            isFiniteNum(t.stats.coolPerSec) &&
+            t.stats.coolPerSec >= 0
           ) {
             const tier3NetHeatPerSec = Math.max(
               0.1,
@@ -1896,6 +1923,29 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(
               `card[${card.id}][missing_hp_overdrive]: turret[${t.id}] 4-tier Redline sustained DPS gain at 50% HP (${(halfHpRedline / baseRedline).toFixed(3)}x) must be <= 1.27x`,
             );
+          }
+          if (baseRedline > 0) {
+            let peakGain = 0;
+            let peakStep = 0;
+            for (let missing10 = 1; missing10 <= 9; missing10 += 1) {
+              const stepRedline =
+                calc4TierSustainedFr(
+                  gross,
+                  t.stats.coolPerSec,
+                  1 + missing10 * eff.fireRatePer10PctMissing,
+                  1 + missing10 * eff.heatPerShotPer10PctMissing,
+                ) * 1.45;
+              const gain = stepRedline / baseRedline;
+              if (gain > peakGain) {
+                peakGain = gain;
+                peakStep = missing10;
+              }
+            }
+            if (peakGain > 1.32 + 1e-9) {
+              errors.push(
+                `card[${card.id}][missing_hp_overdrive]: turret[${t.id}] 4-tier Redline peak sustained DPS gain (${peakGain.toFixed(3)}x at ${100 - peakStep * 10}% HP) must be <= 1.32x across all missing-HP bands`,
+              );
+            }
           }
           if (baseRedline > 0 && lowHpRedline / baseRedline < 1.05 - 1e-9) {
             errors.push(

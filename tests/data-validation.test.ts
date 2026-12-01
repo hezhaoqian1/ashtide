@@ -4480,4 +4480,153 @@ describe('Ashtide game data validation', () => {
     }));
     expect(validateGameData(d07InvertingAdr).ok, '[D-07] must reject 0.13/0.095 10%-HP inversion (< 1.05x)').toBe(false);
   });
+
+  it('[R15-Audit & Commit 4E] closes R15-01..R15-08: purge-shield tightening, blood-surge/kill-vent/turret copy honesty, counter-salvo/alternating/salvage/trifurcate/feed-servo rebalance & validator gaps', () => {
+    const withMutatedCard = (
+      cardId: string,
+      mutate: (c: UpgradeCardDef) => UpgradeCardDef,
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // [R15-01] manual_vent_barrier tightened bounds (blocks 30/45, 45/38 stat-stick probe P1) & live tightening + honest copy
+    const p1PurgeBypass = withMutatedCard('survival-emergency-purge-shield', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'manual_vent_barrier',
+            minPeakHeat: 45,
+            coolTargetHeat: 38,
+            barrierGrant: 30,
+            maxBarrier: 45,
+            overheatSelfDamage: 5,
+            maxGrantsPerTide: 1,
+          },
+        ],
+      },
+    }));
+    const p1PurgeRes = validateGameData(p1PurgeBypass);
+    expect(p1PurgeRes.ok, '[R15-01] must reject 30/45 & 45/38 manual_vent_barrier stat-stick').toBe(false);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('minPeakHeat'))).toBe(true);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('barrierGrant'))).toBe(true);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('maxBarrier'))).toBe(true);
+    const livePurge = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+    const livePurgeEff = livePurge.ruleHook.effects[0] as Extract<CardEffect, { kind: 'manual_vent_barrier' }>;
+    expect(livePurgeEff.minPeakHeat).toBeGreaterThanOrEqual(55);
+    expect(livePurgeEff.minPeakHeat - livePurgeEff.coolTargetHeat).toBeGreaterThanOrEqual(7);
+    expect(livePurgeEff.barrierGrant).toBeLessThanOrEqual(20);
+    expect(livePurgeEff.maxBarrier).toBeLessThanOrEqual(36);
+    expect(livePurge.ruleHook.ruleChangeSummary).toContain('清潮');
+
+    // [R15-02] tide-blood-surge copy must NOT falsely claim single normal-asher breach breaks 8% cap on all turrets
+    const liveBlood = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+    expect(liveBlood.ruleHook.tradeoffSummary).not.toContain('单次普怪漏防即可击穿');
+
+    // [R15-03] chassis-kill-vent & tidereel copy honestly disclose lock-cut shares 10.0/s refund budget
+    const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    expect(liveKillVent.ruleHook.ruleChangeSummary).toContain('共用');
+    const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexText).toContain('共用');
+
+    // [R15-04] survival-reactive-counterbarrage rescues 78.6% stagger self-stun (<=0.35s stagger, >=5 heat refund; preserves 0.68x contract)
+    const liveCounter = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const liveCounterEff = liveCounter.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
+    expect(liveCounterEff.fireStaggerSec).toBeLessThanOrEqual(0.35 + 1e-9);
+    expect(liveCounterEff.heatRefundOnHit).toBeGreaterThanOrEqual(5 - 1e-9);
+
+    // [R15-05] alternating-barrels excludes ridgebreaker trap; armor-salvage-bounty buffed (215 radius / 62% strip); trifurcate-prism nudged for ashlance
+    const liveAlt = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
+    expect(liveAlt.draftPolicy.excludedTurrets ?? []).toContain('ridgebreaker');
+    const liveSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+    const liveSalvageEff = liveSalvage.ruleHook.effects[0] as Extract<CardEffect, { kind: 'armor_break_salvage_surge' }>;
+    expect(liveSalvageEff.pulseRadius).toBeGreaterThanOrEqual(210);
+    expect(liveSalvageEff.nearbyShieldStripRatio).toBeGreaterThanOrEqual(0.6 - 1e-9);
+    const liveTri = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const liveTriEff = liveTri.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
+    expect(liveTriEff.damageMultiplier).toBeGreaterThanOrEqual(0.47 - 1e-9);
+    expect(liveTriEff.spreadAddDeg).toBe(23);
+    expect(liveTriEff.pierceDelta).toBe(-1);
+
+    // [R15-06] Validator gaps closed: missing_hp_overdrive pure 1..9 peak sweep, base copy guards, split_projectile tight-boss stat-stick & overheat_blast fuzz guard
+    // 0.12 FR / 0.055 heat passes >= 0.45*FR, 50% HP <= 1.27x (max 1.261x), and 10% HP >= 1.05x (min 1.218x), triggering ONLY the new 1..9 peak guard (1.384x > 1.32x at 20% HP on cinderlob)
+    const r15OverPeakAdr = withMutatedCard('survival-redline-adrenaline', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'missing_hp_overdrive',
+            fireRatePer10PctMissing: 0.12,
+            heatPerShotPer10PctMissing: 0.055,
+            tideRepairMultiplier: 0.5,
+          },
+        ],
+      },
+    }));
+    const r15PeakRes = validateGameData(r15OverPeakAdr);
+    expect(r15PeakRes.ok, '[R15-06] must reject missing_hp_overdrive spiking > 1.32x at 20-30% HP').toBe(false);
+    expect(
+      r15PeakRes.errors.some((e) => e.includes('peak sustained DPS gain') && e.includes('<= 1.32x')),
+      '[R15-06] failure must specifically originate from the new 1..9 peak sweep guard',
+    ).toBe(true);
+    const r15ShortTradeoff = withMutatedCard('chassis-kill-vent', (c) => ({
+      ...c,
+      ruleHook: { ...c.ruleHook, tradeoffSummary: '无' },
+    }));
+    const r15ShortRes = validateGameData(r15ShortTradeoff);
+    expect(r15ShortRes.ok, '[R15-06] must reject base card tradeoffSummary < 12 chars').toBe(false);
+    expect(r15ShortRes.errors.some((e) => e.includes('tradeoffSummary') && e.includes('12 characters'))).toBe(true);
+    const r15BloatedRule = withMutatedCard('chassis-kill-vent', (c) => ({
+      ...c,
+      ruleHook: { ...c.ruleHook, ruleChangeSummary: '超长测试文案'.repeat(55) },
+    }));
+    const r15BloatedRes = validateGameData(r15BloatedRule);
+    expect(r15BloatedRes.ok, '[R15-06] must reject base card ruleChangeSummary > 250 chars').toBe(false);
+    expect(r15BloatedRes.errors.some((e) => e.includes('ruleChangeSummary length') && e.includes('<= 250'))).toBe(true);
+    const r15TightSplit = withMutatedCard('ballistics-trifurcate-prism', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 3,
+            spreadAddDeg: 10,
+            damageMultiplier: 0.48,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 1,
+          },
+        ],
+      },
+    }));
+    const r15SplitRes = validateGameData(r15TightSplit);
+    expect(r15SplitRes.ok, '[R15-06] must reject tight 10-deg 0-pierce-loss 1.44x split_projectile boss stat-stick').toBe(false);
+    expect(r15SplitRes.errors.some((e) => e.includes('split_projectile') && e.includes('pierceDelta <= -1'))).toBe(true);
+    // Fuzz termination guard: non-positive fireRate/heatPerShot must never hang the 60Hz overheat_blast while loop
+    const r15ZeroRateFuzz: GameDataBundle = {
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'tidereel' ? { ...t, stats: { ...t.stats, fireRate: 0, heatPerShot: 0 } } : t,
+      ),
+    };
+    const r15FuzzRes = validateGameData(r15ZeroRateFuzz);
+    expect(r15FuzzRes.ok, '[R15-06] malformed zero-rate turret bundle must terminate cleanly with ok=false').toBe(false);
+
+    // [R15-07] tuning-feed-servo parity rescue under 4-tier Redline
+    const liveFeed = FIELD_TUNINGS.find((t) => t.id === 'tuning-feed-servo')!;
+    expect(liveFeed.effect.kind).toBe('fire_cadence');
+    if (liveFeed.effect.kind === 'fire_cadence') {
+      expect(liveFeed.effect.fireRateBonusRatio).toBeGreaterThanOrEqual(0.013 - 1e-9);
+      expect(liveFeed.effect.heatPerShotMultiplier ?? 1).toBeLessThanOrEqual(0.992 + 1e-9);
+    }
+
+    // [R15-08] Turret pixel-vs-road unit copy honesty on cinderlob & mawbore
+    const cinder = TURRETS.find((t) => t.id === 'cinderlob')!;
+    const maw = TURRETS.find((t) => t.id === 'mawbore')!;
+    expect(cinder.weaknesses.join(' ')).not.toContain('逼近 70 单位爆心边缘');
+    expect(maw.personality).not.toContain('220 路距死区');
+  });
 });
