@@ -57,6 +57,11 @@ export interface DamageNumberItem {
 const SAFE_MARGIN_X = 36;
 const SAFE_MARGIN_Y = 24;
 const CRIT_TOP_TAB_CLEARANCE_PX = 18;
+const ENTITY_BODY_CORE_RATIO = 0.72;
+const SHOULDER_CLEAR_GAP_X = 10;
+const SHOULDER_TIGHT_GAP_X = 4;
+const BELOW_FEET_GAP_Y = 4;
+const BELOW_FEET_MAX_RISE_PX = 2;
 const OVERLAP_GAP_X = 6;
 const OVERLAP_GAP_Y = 4;
 const CORRIDOR_FLANK_PAD_PX = 2;
@@ -359,6 +364,8 @@ interface DamageNumberSlot {
   targetId: string | null;
   lastTargetX: number;
   lastTargetY: number;
+  hasEntityAnchor: boolean;
+  entityRadius: number;
   comboIndex: number;
   boxWidth: number;
   boxHeight: number;
@@ -402,6 +409,8 @@ function createEmptySlot(): DamageNumberSlot {
     targetId: null,
     lastTargetX: 0,
     lastTargetY: 0,
+    hasEntityAnchor: false,
+    entityRadius: 0,
     comboIndex: 0,
     boxWidth: 46,
     boxHeight: 36,
@@ -581,7 +590,8 @@ export class DamageNumberPool {
     y: number;
     resolvedDirX: 1 | -1;
     hadOverlap: boolean;
-  } = { x: 0, y: 0, resolvedDirX: 1, hadOverlap: false };
+    placedBelowEntity: boolean;
+  } = { x: 0, y: 0, resolvedDirX: 1, hadOverlap: false, placedBelowEntity: false };
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
@@ -751,11 +761,116 @@ export class DamageNumberPool {
           rawTargetY = origY > pushedY ? origY : pushedY;
         }
 
-        const nextX = clamp(origX, minX, maxX);
-        const nextY = clamp(rawTargetY, minY, maxY);
+        const baseTargetY = clamp(rawTargetY, minY, maxY);
+        let nextX = clamp(origX, minX, maxX);
+        let nextY = baseTargetY;
+        let dodgedEntity = false;
+        let dodgedBelowEntity = false;
+        if (
+          slot.hasEntityAnchor &&
+          nextY > origY &&
+          this.overlapsEntityBody(
+            nextX,
+            nextY,
+            slot.boxWidth * 0.5,
+            slot.boxHeight * 0.5,
+            slot.lastTargetX,
+            slot.lastTargetY,
+            slot.entityRadius,
+          )
+        ) {
+          const halfW = slot.boxWidth * 0.5;
+          const halfH = slot.boxHeight * 0.5;
+          const ex = slot.lastTargetX;
+          const ey = slot.lastTargetY;
+          const er = slot.entityRadius;
+          const roadMidX = (minX + maxX) * 0.5;
+          const prefSide: 1 | -1 = ex > roadMidX + 8 ? -1 : ex < roadMidX - 8 ? 1 : slot.driftVx < 0 ? -1 : 1;
+          const oppSide: 1 | -1 = prefSide === 1 ? -1 : 1;
+          const wideOffX = er + halfW + SHOULDER_CLEAR_GAP_X;
+          const tightOffX = er + halfW + SHOULDER_TIGHT_GAP_X;
+          const shoulderY = clamp(
+            ey - (halfH > 28 ? halfH * 0.5 : er * 0.35),
+            minY,
+            maxY,
+          );
+          const rawBelowY = ey + er + halfH + BELOW_FEET_GAP_Y;
+          const belowY = rawBelowY <= maxY ? rawBelowY : -1;
+          const avoidCorr =
+            this.corridorActive && this.canAvoidCorridor(halfW, halfH, minX, maxX, maxY);
+          const minSpX = this.config.minSpacingX;
+          const minSpY = this.config.minSpacingY;
+          for (let pi = 0; pi < 5; pi += 1) {
+            let candX = nextX;
+            let candY = shoulderY;
+            let isBelow = false;
+            switch (pi) {
+              case 0:
+                candX = ex + prefSide * wideOffX;
+                break;
+              case 1:
+                candX = ex + prefSide * tightOffX;
+                break;
+              case 2:
+                candX = ex + oppSide * wideOffX;
+                break;
+              case 3:
+                candX = ex + oppSide * tightOffX;
+                break;
+              default:
+                if (belowY < minY || belowY > maxY) {
+                  continue;
+                }
+                candX = clamp(ex, minX, maxX);
+                candY = belowY;
+                isBelow = true;
+                if (avoidCorr && this.overlapsCorridor(candX, candY, halfW, halfH)) {
+                  if (this.canFitOutsideCorridor(halfW, minX, maxX)) {
+                    candX = this.projectToCorridorFlankX(candX, halfW, minX, maxX, prefSide);
+                  } else {
+                    continue;
+                  }
+                }
+                break;
+            }
+            if (candX < minX || candX > maxX || candY < minY || candY > maxY) {
+              continue;
+            }
+            if (avoidCorr && this.overlapsCorridor(candX, candY, halfW, halfH)) {
+              continue;
+            }
+            if (this.overlapsEntityBody(candX, candY, halfW, halfH, ex, ey, er)) {
+              continue;
+            }
+            if (
+              !this.overlapsOtherRevealed(
+                activeLen,
+                k,
+                candX,
+                candY,
+                slot.boxWidth,
+                slot.boxHeight,
+                minSpX,
+                minSpY,
+              )
+            ) {
+              nextX = candX;
+              nextY = candY;
+              dodgedEntity = true;
+              const coreR = er * ENTITY_BODY_CORE_RATIO;
+              const dxEntity = candX - ex;
+              dodgedBelowEntity =
+                isBelow &&
+                (dxEntity < 0 ? -dxEntity : dxEntity) < halfW + coreR &&
+                candY > ey &&
+                candY - slot.risePx < ey + halfH + coreR;
+              break;
+            }
+          }
+        }
         hasPrev = true;
         prevOrigY = origY;
-        prevTargetY = nextY;
+        prevTargetY = baseTargetY;
 
         if (nextX !== origX || nextY !== origY) {
           const dx = nextX - origX;
@@ -764,6 +879,15 @@ export class DamageNumberPool {
           slot.y = nextY;
           slot.startX += dx;
           slot.startY += dy;
+          if (dodgedBelowEntity && slot.risePx > BELOW_FEET_MAX_RISE_PX) {
+            const progress = slot.lifetimeMs > 0 ? clamp01(slot.ageMs / slot.lifetimeMs) : 0;
+            const easedRise = 1 - Math.pow(1 - progress, 4);
+            slot.startY -= (slot.risePx - BELOW_FEET_MAX_RISE_PX) * easedRise;
+            slot.risePx = BELOW_FEET_MAX_RISE_PX;
+          }
+          if (dodgedEntity && this.corridorActive) {
+            this.alignDriftAwayFromCorridor(slot);
+          }
           movedAny = true;
         }
       }
@@ -1437,6 +1561,164 @@ export class DamageNumberPool {
     return out;
   }
 
+  private overlapsEntityBody(
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+    entityX: number,
+    entityY: number,
+    entityRadius: number,
+  ): boolean {
+    const coreR = entityRadius * ENTITY_BODY_CORE_RATIO;
+    const dx = cx - entityX;
+    const dy = cy - entityY;
+    return (dx < 0 ? -dx : dx) < halfW + coreR && (dy < 0 ? -dy : dy) < halfH + coreR;
+  }
+
+  private isPlacedDirectlyBelowEntity(
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+    risePx: number,
+    entityAnchor: EntityAnchor,
+  ): boolean {
+    const coreR = entityAnchor.radius * ENTITY_BODY_CORE_RATIO;
+    const dx = cx - entityAnchor.x;
+    return (
+      (dx < 0 ? -dx : dx) < halfW + coreR &&
+      cy > entityAnchor.y &&
+      cy - risePx < entityAnchor.y + halfH + coreR
+    );
+  }
+
+  private tryPickEntityDodgePocket(
+    entityAnchor: EntityAnchor,
+    safeRect: SafeRect,
+    comboDirX: 1 | -1,
+    halfW: number,
+    halfH: number,
+    risePx: number,
+    jx: number,
+    jy: number,
+    avoidCorridor: boolean,
+    canFitFlank: boolean,
+    canFitBelow: boolean,
+    belowCorridorY: number,
+  ): boolean {
+    const minX = safeRect.minX;
+    const maxX = safeRect.maxX;
+    const minY = safeRect.minY;
+    const maxY = safeRect.maxY;
+    const ex = entityAnchor.x;
+    const ey = entityAnchor.y;
+    const er = entityAnchor.radius;
+    const roadMidX = (minX + maxX) * 0.5;
+    const preferredSide: 1 | -1 =
+      ex > roadMidX + 8 ? -1 : ex < roadMidX - 8 ? 1 : comboDirX;
+    const oppositeSide: 1 | -1 = preferredSide === 1 ? -1 : 1;
+    const shoulderY = clamp(
+      ey - (halfH > 28 ? halfH * 0.5 : er * 0.35),
+      minY,
+      maxY,
+    );
+    const wideOffsetX = er + halfW + SHOULDER_CLEAR_GAP_X;
+    const tightOffsetX = er + halfW + SHOULDER_TIGHT_GAP_X;
+    const rawBelowY = ey + er + halfH + BELOW_FEET_GAP_Y;
+    const belowFeetY = rawBelowY <= maxY ? rawBelowY : -1;
+    const microJx = clamp(jx, -1.5, 1.5);
+    const microJy = clamp(jy, -1.2, 1.2);
+
+    for (let pi = 0; pi < 5; pi += 1) {
+      let px: number;
+      let py = shoulderY;
+      let pDirX: 1 | -1 = preferredSide;
+      let isBelow = false;
+
+      switch (pi) {
+        case 0:
+          px = ex + preferredSide * wideOffsetX;
+          pDirX = preferredSide;
+          break;
+        case 1:
+          px = ex + preferredSide * tightOffsetX;
+          pDirX = preferredSide;
+          break;
+        case 2:
+          px = ex + oppositeSide * wideOffsetX;
+          pDirX = oppositeSide;
+          break;
+        case 3:
+          px = ex + oppositeSide * tightOffsetX;
+          pDirX = oppositeSide;
+          break;
+        default: {
+          if (belowFeetY < minY || belowFeetY > maxY) {
+            continue;
+          }
+          px = clamp(ex, minX, maxX);
+          py = belowFeetY;
+          isBelow = true;
+          if (avoidCorridor && this.overlapsCorridor(px, py, halfW, halfH)) {
+            if (canFitFlank) {
+              px = this.projectToCorridorFlankX(px, halfW, minX, maxX, preferredSide);
+            } else if (canFitBelow) {
+              py = belowCorridorY;
+            } else {
+              continue;
+            }
+          }
+          break;
+        }
+      }
+
+      if (px < minX || px > maxX || py < minY || py > maxY) {
+        continue;
+      }
+      if (avoidCorridor && this.overlapsCorridor(px, py, halfW, halfH)) {
+        continue;
+      }
+      if (this.overlapsEntityBody(px, py, halfW, halfH, ex, ey, er)) {
+        continue;
+      }
+      if (this.hasPackedOverlapFast(px, py)) {
+        continue;
+      }
+
+      let finalX = px;
+      let finalY = py;
+      const applyJy = py > minY + 1e-4 ? microJy : 0;
+      if (microJx !== 0 || applyJy !== 0) {
+        const candX = clamp(px + microJx, minX, maxX);
+        const candY = clamp(py + applyJy, minY, maxY);
+        const shoulderClearOk = isBelow || Math.abs(candX - ex) >= er + halfW;
+        if (
+          shoulderClearOk &&
+          !(avoidCorridor && this.overlapsCorridor(candX, candY, halfW, halfH)) &&
+          !this.overlapsEntityBody(candX, candY, halfW, halfH, ex, ey, er) &&
+          !this.hasPackedOverlapFast(candX, candY)
+        ) {
+          finalX = candX;
+          finalY = candY;
+        }
+      }
+
+      this.resolvePosScratch.x = finalX;
+      this.resolvePosScratch.y = finalY;
+      this.resolvePosScratch.resolvedDirX = avoidCorridor
+        ? this.resolveFlankDirX(finalX, finalY, halfW, halfH, pDirX)
+        : pDirX;
+      this.resolvePosScratch.hadOverlap = false;
+      this.resolvePosScratch.placedBelowEntity =
+        isBelow &&
+        this.isPlacedDirectlyBelowEntity(finalX, finalY, halfW, halfH, risePx, entityAnchor);
+      return true;
+    }
+
+    return false;
+  }
+
   private resolvePosition(
     baseX: number,
     baseY: number,
@@ -1451,7 +1733,14 @@ export class DamageNumberPool {
     entityAnchor: EntityAnchor | null,
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
-  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1; readonly hadOverlap: boolean } {
+  ): {
+    readonly x: number;
+    readonly y: number;
+    readonly resolvedDirX: 1 | -1;
+    readonly hadOverlap: boolean;
+    readonly placedBelowEntity: boolean;
+  } {
+    this.resolvePosScratch.placedBelowEntity = false;
     const hasSafeRect = fillSafeRect(
       risePx,
       boxWidth,
@@ -1467,9 +1756,41 @@ export class DamageNumberPool {
     const jx = (this.nextRandom() * 2 - 1) * jitterScaleX;
     const jy = (this.nextRandom() * 2 - 1) * jitterScaleY;
 
+    const halfW = boxWidth * 0.5;
+    const halfH = boxHeight * 0.5;
+    const safeMinX = safeRect ? safeRect.minX : Number.NEGATIVE_INFINITY;
+    const safeMaxX = safeRect ? safeRect.maxX : Number.POSITIVE_INFINITY;
+    const safeMinY = safeRect ? safeRect.minY : Number.NEGATIVE_INFINITY;
+    const safeMaxY = safeRect ? safeRect.maxY : Number.POSITIVE_INFINITY;
+    const canFitFlank =
+      this.corridorActive && this.canFitOutsideCorridor(halfW, safeMinX, safeMaxX);
+    const canFitBelow =
+      this.corridorActive && this.canFitBelowCorridor(halfH, safeMaxY);
+    const avoidCorridor = canFitFlank || canFitBelow;
+    const leftFlankEdge = canFitFlank ? this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX : 0;
+    const rightFlankEdge = canFitFlank ? this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX : 0;
+    const leftFlankOk = canFitFlank && safeMinX <= leftFlankEdge;
+    const rightFlankOk = canFitFlank && rightFlankEdge <= safeMaxX;
+    const belowCorridorY = canFitBelow
+      ? Math.max(
+          safeMinY,
+          Math.min(safeMaxY, this.corridorMaxY + halfH + CORRIDOR_FLANK_PAD_PX),
+        )
+      : 0;
+
     let plannedX = baseX;
     let plannedY = baseY;
     let resolvedDirX: 1 | -1 = comboDirX;
+    let packedCount = -1;
+    let avoidEntityBody = false;
+
+    const faceClearY =
+      entityAnchor && safeRect
+        ? Math.max(
+            entityAnchor.radius + boxHeight * 0.48,
+            halfH + entityAnchor.radius * ENTITY_BODY_CORE_RATIO,
+          ) + (tier === 'crit' && safeRect.minY >= entityAnchor.y ? CRIT_TOP_TAB_CLEARANCE_PX : 0)
+        : 0;
 
     if (chainedFrom !== null) {
       // Consecutive hits on the same target climb cleanly along an upper-right diagonal
@@ -1508,16 +1829,35 @@ export class DamageNumberPool {
       entityAnchor &&
       safeRect &&
       plannedY < safeRect.minY &&
-      Math.abs(safeRect.minY - entityAnchor.y) <
-        entityAnchor.radius +
-          boxHeight * 0.48 +
-          (tier === 'crit' && safeRect.minY >= entityAnchor.y ? CRIT_TOP_TAB_CLEARANCE_PX : 0)
+      Math.abs(safeRect.minY - entityAnchor.y) < faceClearY &&
+      Math.abs(clamp(plannedX, safeRect.minX, safeRect.maxX) - entityAnchor.x) <
+        halfW + entityAnchor.radius * ENTITY_BODY_CORE_RATIO
     ) {
-      // First hit right below the top HUD edge: offset laterally to the open shoulder so
-      // the popup never covers the struck enemy's flashing silhouette, and align the combo
-      // cascade direction with the chosen shoulder so subsequent hits never bounce back onto the enemy.
+      // First hit clamped by bounds.top onto the enemy's face/head: prioritize clean left/right
+      // shoulder pockets (preferring the side further from the nearest road wall and respecting
+      // active Boss corridor exclusion + existing popups) or below-feet pocket before any fallback.
+      packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
+      if (
+        this.tryPickEntityDodgePocket(
+          entityAnchor,
+          safeRect,
+          comboDirX,
+          halfW,
+          halfH,
+          risePx,
+          jx,
+          jy,
+          avoidCorridor,
+          canFitFlank,
+          canFitBelow,
+          belowCorridorY,
+        )
+      ) {
+        return this.resolvePosScratch;
+      }
+      avoidEntityBody = true;
       const roadMidX = (safeRect.minX + safeRect.maxX) * 0.5;
-      const clearOffsetX = entityAnchor.radius + boxWidth * 0.5 + 10;
+      const clearOffsetX = entityAnchor.radius + halfW + SHOULDER_CLEAR_GAP_X;
       const preferredSide: 1 | -1 =
         entityAnchor.x > roadMidX + 8
           ? -1
@@ -1528,6 +1868,11 @@ export class DamageNumberPool {
       const oppositeX = entityAnchor.x - preferredSide * clearOffsetX;
       const preferredFits = preferredX >= safeRect.minX && preferredX <= safeRect.maxX;
       const oppositeFits = oppositeX >= safeRect.minX && oppositeX <= safeRect.maxX;
+      plannedY = clamp(
+        entityAnchor.y - (halfH > 28 ? halfH * 0.5 : entityAnchor.radius * 0.35),
+        safeRect.minY,
+        safeRect.maxY,
+      );
       if (preferredFits) {
         plannedX = preferredX;
         resolvedDirX = preferredSide;
@@ -1547,27 +1892,6 @@ export class DamageNumberPool {
     let initialX = safeRect ? clamp(plannedX + jx, safeRect.minX, safeRect.maxX) : plannedX + jx;
     let initialY = safeRect ? clamp(plannedY + jy, safeRect.minY, safeRect.maxY) : plannedY + jy;
 
-    const halfW = boxWidth * 0.5;
-    const halfH = boxHeight * 0.5;
-    const safeMinX = safeRect ? safeRect.minX : Number.NEGATIVE_INFINITY;
-    const safeMaxX = safeRect ? safeRect.maxX : Number.POSITIVE_INFINITY;
-    const safeMinY = safeRect ? safeRect.minY : Number.NEGATIVE_INFINITY;
-    const safeMaxY = safeRect ? safeRect.maxY : Number.POSITIVE_INFINITY;
-    const canFitFlank =
-      this.corridorActive && this.canFitOutsideCorridor(halfW, safeMinX, safeMaxX);
-    const canFitBelow =
-      this.corridorActive && this.canFitBelowCorridor(halfH, safeMaxY);
-    const avoidCorridor = canFitFlank || canFitBelow;
-    const leftFlankEdge = canFitFlank ? this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX : 0;
-    const rightFlankEdge = canFitFlank ? this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX : 0;
-    const leftFlankOk = canFitFlank && safeMinX <= leftFlankEdge;
-    const rightFlankOk = canFitFlank && rightFlankEdge <= safeMaxX;
-    const belowCorridorY = canFitBelow
-      ? Math.max(
-          safeMinY,
-          Math.min(safeMaxY, this.corridorMaxY + halfH + CORRIDOR_FLANK_PAD_PX),
-        )
-      : 0;
     const corridorTieDirX: 1 | -1 =
       jx < -1e-4
         ? -1
@@ -1609,20 +1933,81 @@ export class DamageNumberPool {
       }
     }
 
-    const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
-    if (packedCount === 0) {
+    if (chainedFrom !== null && entityAnchor !== null && safeRect !== null) {
+      if (
+        this.overlapsEntityBody(
+          initialX,
+          initialY,
+          halfW,
+          halfH,
+          entityAnchor.x,
+          entityAnchor.y,
+          entityAnchor.radius,
+        )
+      ) {
+        if (packedCount < 0) {
+          packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
+        }
+        if (
+          this.tryPickEntityDodgePocket(
+            entityAnchor,
+            safeRect,
+            resolvedDirX,
+            halfW,
+            halfH,
+            risePx,
+            jx,
+            jy,
+            avoidCorridor,
+            canFitFlank,
+            canFitBelow,
+            belowCorridorY,
+          )
+        ) {
+          return this.resolvePosScratch;
+        }
+        avoidEntityBody = true;
+      } else if (Math.abs(initialY - entityAnchor.y) < faceClearY) {
+        avoidEntityBody = true;
+      }
+    }
+
+    if (packedCount < 0) {
+      packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
+    }
+    const initialOverlapsEntity =
+      avoidEntityBody &&
+      entityAnchor !== null &&
+      this.overlapsEntityBody(
+        initialX,
+        initialY,
+        halfW,
+        halfH,
+        entityAnchor.x,
+        entityAnchor.y,
+        entityAnchor.radius,
+      );
+    if (packedCount === 0 && !initialOverlapsEntity) {
       this.resolvePosScratch.x = initialX;
       this.resolvePosScratch.y = initialY;
       this.resolvePosScratch.resolvedDirX = resolvedDirX;
       this.resolvePosScratch.hadOverlap = false;
+      this.resolvePosScratch.placedBelowEntity =
+        avoidEntityBody &&
+        entityAnchor !== null &&
+        this.isPlacedDirectlyBelowEntity(initialX, initialY, halfW, halfH, risePx, entityAnchor);
       return this.resolvePosScratch;
     }
 
-    if (!this.hasPackedOverlapFast(initialX, initialY)) {
+    if (!initialOverlapsEntity && !this.hasPackedOverlapFast(initialX, initialY)) {
       this.resolvePosScratch.x = initialX;
       this.resolvePosScratch.y = initialY;
       this.resolvePosScratch.resolvedDirX = resolvedDirX;
       this.resolvePosScratch.hadOverlap = false;
+      this.resolvePosScratch.placedBelowEntity =
+        avoidEntityBody &&
+        entityAnchor !== null &&
+        this.isPlacedDirectlyBelowEntity(initialX, initialY, halfW, halfH, risePx, entityAnchor);
       return this.resolvePosScratch;
     }
 
@@ -1678,6 +2063,21 @@ export class DamageNumberPool {
         if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
           continue;
         }
+        if (
+          avoidEntityBody &&
+          entityAnchor !== null &&
+          this.overlapsEntityBody(
+            tx,
+            ty,
+            halfW,
+            halfH,
+            entityAnchor.x,
+            entityAnchor.y,
+            entityAnchor.radius,
+          )
+        ) {
+          continue;
+        }
         if (!this.hasPackedOverlapFast(tx, ty)) {
           this.resolvePosScratch.x = tx;
           this.resolvePosScratch.y = ty;
@@ -1685,6 +2085,10 @@ export class DamageNumberPool {
             ? this.resolveFlankDirX(tx, ty, halfW, halfH, resolvedDirX)
             : resolvedDirX;
           this.resolvePosScratch.hadOverlap = false;
+          this.resolvePosScratch.placedBelowEntity =
+            avoidEntityBody &&
+            entityAnchor !== null &&
+            this.isPlacedDirectlyBelowEntity(tx, ty, halfW, halfH, risePx, entityAnchor);
           return this.resolvePosScratch;
         }
       }
@@ -1743,6 +2147,15 @@ export class DamageNumberPool {
       ? Math.max(Math.abs(minValidGx), Math.abs(maxValidGx))
       : 12;
 
+    let hasEntityOverlapFallback = false;
+    let entityFallbackX = initialX;
+    let entityFallbackY = initialY;
+    if (initialOverlapsEntity && !this.hasPackedOverlapFast(initialX, initialY)) {
+      hasEntityOverlapFallback = true;
+      entityFallbackX = initialX;
+      entityFallbackY = initialY;
+    }
+
     // Fast Pass 1: spatial-grid overlap-only search finds the exact first overlap-free spot in O(1)/candidate
     for (let ring = 1; ring <= 12; ring += 1) {
       const gyStart = -ring > minValidGy ? -ring : minValidGy;
@@ -1759,13 +2172,37 @@ export class DamageNumberPool {
               !(avoidCorridor && this.overlapsCorridor(ringBaseX, ty, halfW, halfH))
             ) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
-                this.resolvePosScratch.x = ringBaseX;
-                this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = avoidCorridor
-                  ? this.resolveFlankDirX(ringBaseX, ty, halfW, halfH, resolvedDirX)
-                  : resolvedDirX;
-                this.resolvePosScratch.hadOverlap = false;
-                return this.resolvePosScratch;
+                if (
+                  avoidEntityBody &&
+                  entityAnchor !== null &&
+                  this.overlapsEntityBody(
+                    ringBaseX,
+                    ty,
+                    halfW,
+                    halfH,
+                    entityAnchor.x,
+                    entityAnchor.y,
+                    entityAnchor.radius,
+                  )
+                ) {
+                  if (!hasEntityOverlapFallback) {
+                    hasEntityOverlapFallback = true;
+                    entityFallbackX = ringBaseX;
+                    entityFallbackY = ty;
+                  }
+                } else {
+                  this.resolvePosScratch.x = ringBaseX;
+                  this.resolvePosScratch.y = ty;
+                  this.resolvePosScratch.resolvedDirX = avoidCorridor
+                    ? this.resolveFlankDirX(ringBaseX, ty, halfW, halfH, resolvedDirX)
+                    : resolvedDirX;
+                  this.resolvePosScratch.hadOverlap = false;
+                  this.resolvePosScratch.placedBelowEntity =
+                    avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.isPlacedDirectlyBelowEntity(ringBaseX, ty, halfW, halfH, risePx, entityAnchor);
+                  return this.resolvePosScratch;
+                }
               }
             }
           } else {
@@ -1776,13 +2213,37 @@ export class DamageNumberPool {
               !(avoidCorridor && this.overlapsCorridor(tx1, ty, halfW, halfH))
             ) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
-                this.resolvePosScratch.x = tx1;
-                this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = avoidCorridor
-                  ? this.resolveFlankDirX(tx1, ty, halfW, halfH, resolvedDirX)
-                  : resolvedDirX;
-                this.resolvePosScratch.hadOverlap = false;
-                return this.resolvePosScratch;
+                if (
+                  avoidEntityBody &&
+                  entityAnchor !== null &&
+                  this.overlapsEntityBody(
+                    tx1,
+                    ty,
+                    halfW,
+                    halfH,
+                    entityAnchor.x,
+                    entityAnchor.y,
+                    entityAnchor.radius,
+                  )
+                ) {
+                  if (!hasEntityOverlapFallback) {
+                    hasEntityOverlapFallback = true;
+                    entityFallbackX = tx1;
+                    entityFallbackY = ty;
+                  }
+                } else {
+                  this.resolvePosScratch.x = tx1;
+                  this.resolvePosScratch.y = ty;
+                  this.resolvePosScratch.resolvedDirX = avoidCorridor
+                    ? this.resolveFlankDirX(tx1, ty, halfW, halfH, resolvedDirX)
+                    : resolvedDirX;
+                  this.resolvePosScratch.hadOverlap = false;
+                  this.resolvePosScratch.placedBelowEntity =
+                    avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.isPlacedDirectlyBelowEntity(tx1, ty, halfW, halfH, risePx, entityAnchor);
+                  return this.resolvePosScratch;
+                }
               }
             }
             const tx2 = ringBaseX - gx1 * stepX;
@@ -1791,13 +2252,37 @@ export class DamageNumberPool {
               !(avoidCorridor && this.overlapsCorridor(tx2, ty, halfW, halfH))
             ) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
-                this.resolvePosScratch.x = tx2;
-                this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = avoidCorridor
-                  ? this.resolveFlankDirX(tx2, ty, halfW, halfH, resolvedDirX)
-                  : resolvedDirX;
-                this.resolvePosScratch.hadOverlap = false;
-                return this.resolvePosScratch;
+                if (
+                  avoidEntityBody &&
+                  entityAnchor !== null &&
+                  this.overlapsEntityBody(
+                    tx2,
+                    ty,
+                    halfW,
+                    halfH,
+                    entityAnchor.x,
+                    entityAnchor.y,
+                    entityAnchor.radius,
+                  )
+                ) {
+                  if (!hasEntityOverlapFallback) {
+                    hasEntityOverlapFallback = true;
+                    entityFallbackX = tx2;
+                    entityFallbackY = ty;
+                  }
+                } else {
+                  this.resolvePosScratch.x = tx2;
+                  this.resolvePosScratch.y = ty;
+                  this.resolvePosScratch.resolvedDirX = avoidCorridor
+                    ? this.resolveFlankDirX(tx2, ty, halfW, halfH, resolvedDirX)
+                    : resolvedDirX;
+                  this.resolvePosScratch.hadOverlap = false;
+                  this.resolvePosScratch.placedBelowEntity =
+                    avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.isPlacedDirectlyBelowEntity(tx2, ty, halfW, halfH, risePx, entityAnchor);
+                  return this.resolvePosScratch;
+                }
               }
             }
           }
@@ -1855,9 +2340,29 @@ export class DamageNumberPool {
           const ddx = tx - ringBaseX;
           const distSq = ddx * ddx + ddySq;
           if (distSq < fineBestDistSq && !this.hasPackedOverlapFast(tx, ty)) {
-            fineBestDistSq = distSq;
-            fineBestX = tx;
-            fineBestY = ty;
+            if (
+              avoidEntityBody &&
+              entityAnchor !== null &&
+              this.overlapsEntityBody(
+                tx,
+                ty,
+                halfW,
+                halfH,
+                entityAnchor.x,
+                entityAnchor.y,
+                entityAnchor.radius,
+              )
+            ) {
+              if (!hasEntityOverlapFallback) {
+                hasEntityOverlapFallback = true;
+                entityFallbackX = tx;
+                entityFallbackY = ty;
+              }
+            } else {
+              fineBestDistSq = distSq;
+              fineBestX = tx;
+              fineBestY = ty;
+            }
           }
         }
       }
@@ -1868,8 +2373,22 @@ export class DamageNumberPool {
           ? this.resolveFlankDirX(fineBestX, fineBestY, halfW, halfH, resolvedDirX)
           : resolvedDirX;
         this.resolvePosScratch.hadOverlap = false;
+        this.resolvePosScratch.placedBelowEntity =
+          avoidEntityBody &&
+          entityAnchor !== null &&
+          this.isPlacedDirectlyBelowEntity(fineBestX, fineBestY, halfW, halfH, risePx, entityAnchor);
         return this.resolvePosScratch;
       }
+    }
+
+    if (hasEntityOverlapFallback) {
+      this.resolvePosScratch.x = entityFallbackX;
+      this.resolvePosScratch.y = entityFallbackY;
+      this.resolvePosScratch.resolvedDirX = avoidCorridor
+        ? this.resolveFlankDirX(entityFallbackX, entityFallbackY, halfW, halfH, resolvedDirX)
+        : resolvedDirX;
+      this.resolvePosScratch.hadOverlap = false;
+      return this.resolvePosScratch;
     }
 
     // Rare Fallback Pass 2 (only when flanks or entire safe zone is saturated):
@@ -2213,7 +2732,9 @@ export class DamageNumberPool {
     slot.y = pos.y;
     slot.originX = originX;
     slot.originY = originY;
-    slot.risePx = effectiveRisePx;
+    slot.risePx = pos.placedBelowEntity
+      ? Math.min(effectiveRisePx, BELOW_FEET_MAX_RISE_PX)
+      : effectiveRisePx;
     slot.driftVx = resolvedDriftVx;
     slot.sepOffsetX = 0;
     slot.sepOffsetY = 0;
@@ -2233,6 +2754,8 @@ export class DamageNumberPool {
     slot.targetId = targetId;
     slot.lastTargetX = anchorEntityX;
     slot.lastTargetY = anchorEntityY;
+    slot.hasEntityAnchor = hasEntityAnchor;
+    slot.entityRadius = safeEntityRadius;
     slot.comboIndex = comboIndex;
     slot.boxWidth = boxWidth;
     slot.boxHeight = boxHeight;
