@@ -936,12 +936,13 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(applyUpgradeCard(sim, 'ballistics-casing-bypass')).toBe(true); // #31
     const armored = makeTestAsher({ id: 9725, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, armor: 200, shield: 0 });
     sim.ashers.push(armored);
-    // Shot 1 = odd (shotsFired 0 -> 1); Shot 2 = even (1.15x dmg, armorShredMult = 0) at Tier 2 (#31 active!)
+    // Shot 1 = odd (shotsFired 0 -> 1); Shot 2 = even (evenShotDamageMult = 1.25x in Commit 4I, armorShredMult = 0) at Tier 2 (#31 active!)
     sim.turret.shotsFired = 1;
     const evs = stepAndCollect(sim, 5, (t) => ({ aimX: armored.x, aimY: armored.y, holdFire: t === 0, throttleTier: 2 }));
     const hit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === armored.id)!;
-    // Even shot raw damage = 100 * 1.15 = 115; with armorShred=0 vs armor=200 (scale=50) -> 115 * 50/250 = 23 (NOT 115 * 50/200 = 28.75!)
-    expect(hit.damage).toBeCloseTo(115 * (50 / 250), 2);
+    // Even shot raw damage = 100 * evenDamageMult (125); with armorShred=0 vs armor=200 (scale=50) -> 125 * 50/250 = 25 (NOT 125 * 50/200 = 31.25!)
+    const expectedEvenRaw = 100 * sim.cardMods.evenDamageMult;
+    expect(hit.damage).toBeCloseTo(expectedEvenRaw * (50 / 250), 2);
   });
 
   it('[P1-2] #10 healthy penalty does NOT reduce #36 burn-zone tick damage, and base detailSummary for #02/#10/#15/#16 matches live rules', () => {

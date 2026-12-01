@@ -12794,7 +12794,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(skitterS3.hp).toBe(0);
       expect(counterSim.ashers.some((a) => a.id === skitterS3.id)).toBe(false);
       // Counter-salvo resolves immediately against the nearest living enemy in range (nearTarget),
-      // NOT the self-destructed skitter and NOT farTarget, and refunds 5 heat (canonical #15 survival-counter-salvo) before +10 breach heat (40 - 5 + 10 = 45).
+      // NOT the self-destructed skitter and NOT farTarget, and refunds canonical #15 survival-counter-salvo heat (2 in Commit 4I) before +10 breach heat (40 - 2 + 10 = 48).
       const counterHitNear = s3Evs.find(
         (e): e is HitEvent => e.type === 'hit' && e.targetId === nearTarget.id,
       );
@@ -12802,7 +12802,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(nearTarget.hp).toBeLessThan(200);
       expect(farTarget.hp).toBe(200);
       expect(s3Evs.some((e) => e.type === 'hit' && e.targetId === skitterS3.id)).toBe(false);
-      expect(counterSim.turret.heat).toBe(45);
+      expect(counterSim.turret.heat).toBe(40 - counterSim.cardMods.counterSalvoHeatRefund + 10);
 
       // -----------------------------------------------------------------------
       // Tactical proof on live Tide 11: intercepting flare-skitters vs letting them breach
