@@ -21,6 +21,7 @@ import {
   isBossEntering,
   makeSummonedAsherSpec,
   resolveTidebringerPhaseInterruptThresholdRatio,
+  resolveTidebringerPhaseSummon,
   sanitizeFinite,
   spawnAsherFromSpec,
   updateTideProgress,
@@ -619,10 +620,11 @@ export function transitionTidebringerPhase(
   }
   helpers.registerAuraEmitter?.(asher);
 
+  const resolvedNextSummon = resolveTidebringerPhaseSummon(def.id, nextPhase);
   asher.summonedInPhaseCount = 0;
   asher.summonCooldownTicks =
-    nextPhase.summon && nextPhase.summon.periodicCount > 0
-      ? Math.max(1, Math.round(nextPhase.summon.intervalSec * TICK_RATE))
+    resolvedNextSummon && resolvedNextSummon.periodicCount > 0
+      ? Math.max(1, Math.round(resolvedNextSummon.intervalSec * TICK_RATE))
       : 0;
 
   events.push({
@@ -651,12 +653,12 @@ export function transitionTidebringerPhase(
     });
   }
 
-  if (nextPhase.summon && nextPhase.summon.onEnterCount > 0) {
+  if (resolvedNextSummon && resolvedNextSummon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,
       asher,
-      nextPhase.summon,
-      nextPhase.summon.onEnterCount,
+      resolvedNextSummon,
+      resolvedNextSummon.onEnterCount,
       events,
       helpers,
     );
@@ -687,12 +689,13 @@ function ensurePhase1EntranceSummon(
       value: phase.phaseIndex,
     });
   }
-  if (phase.summon !== undefined && phase.summon.onEnterCount > 0) {
+  const resolvedPhaseSummon = resolveTidebringerPhaseSummon(asher.tidebringerId, phase);
+  if (resolvedPhaseSummon !== undefined && resolvedPhaseSummon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,
       asher,
-      phase.summon,
-      phase.summon.onEnterCount,
+      resolvedPhaseSummon,
+      resolvedPhaseSummon.onEnterCount,
       events,
       helpers,
     );
@@ -956,10 +959,11 @@ export function stepTidebringerAbilities(
     }
 
     // Periodic escort summoning
+    const resolvedSummon = resolveTidebringerPhaseSummon(def.id, phase);
     if (
-      phase.summon !== undefined &&
-      phase.summon.periodicCount > 0 &&
-      (asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons
+      resolvedSummon !== undefined &&
+      resolvedSummon.periodicCount > 0 &&
+      (asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons
     ) {
       const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
       asher.summonCooldownTicks = nextSummonCd;
@@ -967,15 +971,15 @@ export function stepTidebringerAbilities(
         spawnTidebringerSummons(
           state,
           asher,
-          phase.summon,
-          phase.summon.periodicCount,
+          resolvedSummon,
+          resolvedSummon.periodicCount,
           events,
           callbacks.summonHelpers,
         );
-        if ((asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons) {
+        if ((asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons) {
           asher.summonCooldownTicks = Math.max(
             1,
-            Math.round(phase.summon.intervalSec * TICK_RATE),
+            Math.round(resolvedSummon.intervalSec * TICK_RATE),
           );
         } else {
           asher.summonCooldownTicks = 0;

@@ -452,7 +452,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(boss.y).toBeLessThanOrEqual(400 - 78.75 + 1e-6);
   });
 
-  it('3. executes P2 炽喉裂锋: clamps at 65% (1365 HP), clears interrupt stagger, halts at stopRange=320 (y=580), grants 5% shield (hardness=0.42), summons fissure-husks, and fires +16 heat_flare (guarded while overheated)', () => {
+  it('3. executes P2 炽喉裂锋: clamps at 65% (1365 HP), clears interrupt stagger, halts at stopRange=320 (y=580), grants 5% shield (hardness=0.42), summons flare-skitters, and fires +16 heat_flare (guarded while overheated)', () => {
     const state = createSimState(15003, {
       totalTides: 1,
       enableUpgrades: false,
@@ -493,11 +493,15 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(boss.chargeInterruptThresholdRatio).toBe(0);
     expect(boss.chargeInterruptPushbackPx).toBe(0);
 
-    // Verify 2 entry fissure-husk escorts summoned
-    const husks = state.ashers.filter(
-      (a) => !a.isBoss && a.kind === 'fissure-husk' && a.summonerBossId === boss.id,
+    // Verify 2 entry flare-skitter (#10) escorts summoned with full self-destruct + heat-on-hit traits
+    const skitters = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'flare-skitter' && a.summonerBossId === boss.id,
     );
-    expect(husks.length).toBe(2);
+    expect(skitters.length).toBe(2);
+    for (const sk of skitters) {
+      expect(sk.turretHeatOnHit).toBe(10);
+      expect(sk.selfDestructOnAttack).toBe(true);
+    }
     expect(boss.summonedInPhaseCount).toBe(2);
 
     // Remove escorts and march Boss into stopY = 820 - 240 = 580 while observing heat_flare +16

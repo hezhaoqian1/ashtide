@@ -17014,12 +17014,14 @@ export class AshtideScene extends Phaser.Scene {
       !simPartingActive && bossWarn.warningActive ? bossWarn.warningIntensity : 0;
     let emitterCount = 0;
     let bossEscortAuraCount = 0;
+    let hasActiveBossInWorld = false;
     for (let i = 0; i < activeCount; i += 1) {
       const asher = this.sim.ashers[i]!;
       if (asher.hp <= 0 || asher.y + asher.radius <= TOP_ENGAGE_Y) {
         continue;
       }
       if (asher.isBoss) {
+        hasActiveBossInWorld = true;
         if (!isBossEntering(asher)) {
           const escortR = asher.escortAuraRadius ?? 0;
           const rawEscortDr = asher.escortDamageReduction;
@@ -17230,7 +17232,7 @@ export class AshtideScene extends Phaser.Scene {
           this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
           this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
           drawAsherExpansionMarkers(
-            g,
+            hasActiveBossInWorld || this.bossLawBadgeVisible ? g : fx,
             drawX,
             drawY,
             asher.radius,
