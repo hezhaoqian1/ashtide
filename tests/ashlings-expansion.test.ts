@@ -15124,6 +15124,107 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         'All audited A2 tunneling seeds must have ZERO <0.65 spitter penetrations, backward Y, or stalls',
       ).toEqual([]);
     });
+
+    it('21.5a [P0-2 2nd-Row Rail-Pin] T8 seed=777 has ZERO stalls>=300, zero backward Y, zero OOB, and >=0.65 sumR spitter clearance', () => {
+      const label = 'P0-2 2nd-row-warder-pin T8 seed=777';
+      const tide = 8;
+      const st = createSimState(777, {
+        startTide: tide,
+        enableUpgrades: false,
+        maxHp: 1_000_000,
+      });
+      const failures: string[] = [];
+      const lastProgress = new Map<number, { y: number; tick: number }>();
+      const stalled300 = new Map<number, { kind: string; y: number; stalledTicks: number }>();
+      const prevY = new Map<number, number>();
+      let worstSpitterPen: {
+        tick: number;
+        mover: string;
+        spitter: string;
+        ratio: number;
+      } | null = null;
+      let ticksRun = 0;
+
+      for (let tick = 1; tick <= 1800 && st.phase === 'combat' && st.tide === tide; tick += 1) {
+        prevY.clear();
+        for (const a of st.ashers) {
+          if (a.hp > 0) prevY.set(a.id, a.y);
+        }
+        stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
+        ticksRun = tick;
+
+        const haltedRanged = st.ashers.filter(
+          (s) => s.hp > 0 && s.vy === 0 && (s.stopRange ?? 0) > 0 && s.y + s.radius > TOP_ENGAGE_Y,
+        );
+
+        for (const a of st.ashers) {
+          if (a.hp <= 0) continue;
+          const py = prevY.get(a.id);
+          if (py !== undefined && a.y < py - 1e-9) {
+            failures.push(
+              `${label} t=${tick}: ${a.kind}#${a.id} moved backward (${py.toFixed(2)}->${a.y.toFixed(2)})`,
+            );
+          }
+          if (a.y + a.radius > TOP_ENGAGE_Y) {
+            if (a.x < ROAD_LEFT + a.radius - 1e-6 || a.x > ROAD_RIGHT - a.radius + 1e-6) {
+              failures.push(
+                `${label} t=${tick}: ${a.kind}#${a.id} OOB x=${a.x.toFixed(2)} r=${a.radius}`,
+              );
+            }
+          }
+          if (a.vy <= 0 || a.isBoss) continue;
+
+          const highwayCeil = DEFENSE_LINE_Y - a.radius - 6;
+          if (a.y > 0 && a.y < highwayCeil) {
+            const prev = lastProgress.get(a.id);
+            if (prev === undefined || a.y - prev.y >= 1.0) {
+              lastProgress.set(a.id, { y: a.y, tick });
+            } else {
+              const stalledTicks = tick - prev.tick;
+              if (stalledTicks >= 300) {
+                const existing = stalled300.get(a.id);
+                if (existing === undefined || stalledTicks > existing.stalledTicks) {
+                  stalled300.set(a.id, { kind: a.kind, y: a.y, stalledTicks });
+                }
+              }
+            }
+          }
+
+          if (a.y + a.radius > TOP_ENGAGE_Y) {
+            for (const s of haltedRanged) {
+              const ratio = Math.hypot(a.x - s.x, a.y - s.y) / (a.radius + s.radius);
+              if (ratio < 0.65 && (worstSpitterPen === null || ratio < worstSpitterPen.ratio)) {
+                worstSpitterPen = {
+                  tick,
+                  mover: `${a.kind}#${a.id}`,
+                  spitter: `${s.kind}#${s.id}`,
+                  ratio,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      expect(ticksRun, `${label} must run 1800 ticks`).toBe(1800);
+      expect(lastProgress.size, `${label} must track moving ashers`).toBeGreaterThan(0);
+
+      if (worstSpitterPen !== null) {
+        failures.push(
+          `${label} t=${worstSpitterPen.tick} spitter-pen: ${worstSpitterPen.mover} vs ${worstSpitterPen.spitter} ratio=${worstSpitterPen.ratio.toFixed(4)}`,
+        );
+      }
+      for (const [id, info] of stalled300.entries()) {
+        failures.push(
+          `${label} stall>=300: ${info.kind}#${id} at y=${info.y.toFixed(1)} (${info.stalledTicks} ticks)`,
+        );
+      }
+
+      expect(
+        failures,
+        'P0-2 T8 seed=777 must have ZERO stalls>=300, backward Y, OOB, or <0.65 spitter penetration',
+      ).toEqual([]);
+    });
   });
 
   describe('25. Slice 5: #11 cinder-brood (T12)', () => {

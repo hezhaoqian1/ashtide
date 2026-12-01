@@ -6722,12 +6722,12 @@ function resolveBypassDirX(aId: number, offset: number, midRef: number, minId: n
   return offset > eps ? 1 : offset < -eps ? -1 : midRef < midX - 1e-3 ? 1 : midRef > midX + 1e-3 ? -1 : (aId + minId) % 2 === 0 ? 1 : -1;
 }
 
-function partPocketPinchedSpitters(moving: readonly Asher[], stationary: readonly Asher[], preXs: Float64Array, roadLeft: number, roadRight: number): void {
+function partPocketPinchedSpitters(moving: readonly Asher[], stationary: readonly Asher[], preXs: Float64Array, roadLeft: number, roadRight: number, statMinY: number, statMaxY: number, statMaxR: number): void {
   if (moving.length === 0 || stationary.length < 2) return;
   const maxStep = MAX_SEPARATION_X_STEP * 0.75;
   for (let mIdx = 0; mIdx < moving.length; mIdx += 1) {
     const a = moving[mIdx]!;
-    if (a.isBoss) continue;
+    if (a.isBoss || a.y + (a.radius + statMaxR) * ASHER_SEPARATION_RATIO < statMinY || a.y >= statMaxY) continue;
     let leftIdx = -1, rightIdx = -1, leftX = -Infinity, rightX = Infinity;
     for (let sIdx = 0; sIdx < stationary.length; sIdx += 1) {
       const u = stationary[sIdx]!;
@@ -6830,6 +6830,9 @@ function separateMovingAshers(
   let prevMovingId = -Infinity;
   let isStatSortedById = true;
   let prevStatId = -Infinity;
+  let statMinY = Number.POSITIVE_INFINITY;
+  let statMaxY = Number.NEGATIVE_INFINITY;
+  let statMaxR = 0;
 
   for (let i = 0; i < asherLen; i += 1) {
     const asher = ashers[i]!;
@@ -6850,6 +6853,9 @@ function separateMovingAshers(
       const sIdx = stationaryScratch.length;
       stationaryScratch.push(asher);
       stationaryPreXScratch[sIdx] = preMoveXs[i]!;
+      if (asher.y < statMinY) statMinY = asher.y;
+      if (asher.y > statMaxY) statMaxY = asher.y;
+      if (asher.radius > statMaxR) statMaxR = asher.radius;
       if (asher.id < prevStatId) {
         isStatSortedById = false;
       }
@@ -6913,7 +6919,7 @@ function separateMovingAshers(
         roadRight,
         midX,
       );
-      partPocketPinchedSpitters(movingScratch, stationaryScratch, stationaryPreXScratch, roadLeft, roadRight);
+      partPocketPinchedSpitters(movingScratch, stationaryScratch, stationaryPreXScratch, roadLeft, roadRight, statMinY, statMaxY, statMaxR);
     }
     if (stationaryLen > 1) {
       separateStationaryRangedAshers(
@@ -6932,16 +6938,7 @@ function separateMovingAshers(
     return;
   }
 
-  let statMinY = Number.POSITIVE_INFINITY;
-  let statMaxY = Number.NEGATIVE_INFINITY;
-  let statMaxR = 0;
   if (stationaryLen > 0) {
-    for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
-      const s = stationaryScratch[sIdx]!;
-      if (s.y < statMinY) statMinY = s.y;
-      if (s.y > statMaxY) statMaxY = s.y;
-      if (s.radius > statMaxR) statMaxR = s.radius;
-    }
     precomputeStationaryClusters(
       movingLen,
       stationaryLen,
@@ -7461,9 +7458,11 @@ function separateMovingAshers(
                   }
                 }
               }
-              if (!tookLocalGap && leftU !== null && rightU !== null && localMinRatio < 0.70 && a.y < leftU.y && a.y < rightU.y) {
-                const pocketMinDist = Math.max(a.radius + leftU.radius, a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
-                const pocketTopFloorY = Math.min(leftU.y, rightU.y) - 0.666 * pocketMinDist;
+              const pocketL = leftU !== null && a.y < leftU.y ? leftU : null;
+              const pocketR = rightU !== null && a.y < rightU.y ? rightU : null;
+              if (!tookLocalGap && localMinRatio < 0.70 && ((pocketL !== null && pocketR !== null) || (leftU === null && !canPassLeft && pocketR !== null) || (rightU === null && !canPassRight && pocketL !== null))) {
+                const pocketMinDist = Math.max(pocketL !== null ? a.radius + pocketL.radius : 0, pocketR !== null ? a.radius + pocketR.radius : 0) * ASHER_SEPARATION_RATIO;
+                const pocketTopFloorY = (pocketL !== null && pocketR !== null ? Math.min(pocketL.y, pocketR.y) : pocketL !== null ? pocketL.y : pocketR!.y) - 0.666 * pocketMinDist;
                 if (a.y > pocketTopFloorY) {
                   const engageMinAY = a.y + a.radius > TOP_ENGAGE_Y ? Math.min(a.y, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5)) : Math.min(a.y, 0.01);
                   const minAY = Math.max(preYA, engageMinAY);
@@ -7958,11 +7957,13 @@ function separateMovingAshers(
           const bWallBlocked =
             (dirX > 0 && b.x <= roadLeft + b.radius + 0.5) ||
             (dirX < 0 && b.x >= roadRight - b.radius - 0.5);
+          const a2ndRow = stationaryLen > 0 && bWallBlocked && !aWallBlocked && pinA === 0 && approachDirIntentScratch[i] === dirX && approachDirIntentScratch[j] === 0;
+          const b2ndRow = stationaryLen > 0 && aWallBlocked && !bWallBlocked && pinB === 0 && approachDirIntentScratch[j] === -dirX && approachDirIntentScratch[i] === 0;
           const abreastForWallMerge = Math.abs(dy) <= minDist * 0.45;
           let aWallMergeRightOfWay =
-            abreastForWallMerge && aWallBlocked && !bWallBlocked && pinA === 0 && bBlockedX;
+            abreastForWallMerge && aWallBlocked && !bWallBlocked && pinA === 0 && (bBlockedX || b2ndRow);
           let bWallMergeRightOfWay =
-            abreastForWallMerge && bWallBlocked && !aWallBlocked && pinB === 0 && aBlockedX;
+            abreastForWallMerge && bWallBlocked && !aWallBlocked && pinB === 0 && (aBlockedX || a2ndRow);
           // Never shove a spitter-blocked neighbor sideways into a stationary spitter's mid-body
           // or into another mover occupying the escape side; wall-merge right-of-way only applies
           // when neck-and-neck and the escape side is clear.
@@ -8166,9 +8167,9 @@ function separateMovingAshers(
                   (deepAfter || Math.abs(dyAfter) >= Math.abs(dxAfter) * 0.25)) ||
                 bothAtEntry;
               const aBypassY = !severeAfter && (aWallMergeRightOfWay ||
-                (pinA === 0 && bBlockedX && b.archetype !== 'spitter' && dispB <= 0.05 && Math.abs(dxAfter) >= sumR * 0.58));
+                (pinA === 0 && (bBlockedX || b2ndRow) && b.archetype !== 'spitter' && dispB <= 0.05 && Math.abs(dxAfter) >= sumR * 0.58));
               const bBypassY = !severeAfter && (bWallMergeRightOfWay ||
-                (pinB === 0 && aBlockedX && a.archetype !== 'spitter' && dispA <= 0.05 && Math.abs(dxAfter) >= sumR * 0.58));
+                (pinB === 0 && (aBlockedX || a2ndRow) && a.archetype !== 'spitter' && dispA <= 0.05 && Math.abs(dxAfter) >= sumR * 0.58));
               const stepA =
                 shouldBrake &&
                 dirY < 0 &&
@@ -8347,15 +8348,18 @@ function separateMovingAshers(
                       preYA <= 2 && preYB <= 2 && leadY < 3.0 && b.id > a.id;
                     const aWallPinLeft = a.x <= roadLeft + a.radius + 0.5;
                     const aWallPinRight = a.x >= roadRight - a.radius - 0.5;
+                    const bPin = statPushDirScratch[j]!;
+                    const bAway = aWallPinLeft ? 1 : -1;
+                    const b2ndRow = stationaryLen > 0 && (aWallPinLeft || aWallPinRight) && dx * bAway < 0 && bPin === 0 && approachDirIntentScratch[j] === bAway && approachDirIntentScratch[i] === 0;
                     let wallMergeBypass =
                       !isDeeplyOverlapping &&
                       statPushDirScratch[i] === 0 &&
                       ((leadY <= reqDist * 0.45 &&
-                        ((aWallPinLeft && statPushDirScratch[j] === -1) || (aWallPinRight && statPushDirScratch[j] === 1))) ||
-                        (b.archetype !== 'spitter' && dispB <= 0.05 && statPushDirScratch[j] !== 0 &&
-                          dx * statPushDirScratch[j]! > 0 && absDx >= (a.radius + b.radius) * 0.58));
+                        ((aWallPinLeft && (bPin === -1 || b2ndRow)) || (aWallPinRight && (bPin === 1 || b2ndRow)))) ||
+                        (b.archetype !== 'spitter' && dispB <= 0.05 && ((bPin !== 0 && dx * bPin > 0) || b2ndRow) &&
+                          absDx >= (a.radius + b.radius) * 0.58));
                     if (wallMergeBypass && stationaryLen > 0) {
-                      const bEscapeDir = -statPushDirScratch[j]!;
+                      const bEscapeDir = bPin !== 0 ? -bPin : bAway;
                       for (let si = 0; si < stationaryLen; si += 1) {
                         const u = stationaryScratch[si]!;
                         const uMinDist = (b.radius + u.radius) * ASHER_SEPARATION_RATIO;
