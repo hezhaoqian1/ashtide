@@ -26,12 +26,12 @@ const FEED_SERVO: FieldTuningDef = {
 const COOLING_FINS: FieldTuningDef = {
   id: 'tuning-cooling-fins',
   name: '散热扩容',
-  summary: '散热速率永久 +0.7%，热量上限提高 +1 点（单局最多叠加 5 层）。',
+  summary: '散热速率永久 +0.75%，热量上限提高 +3 点（单局最多叠加 5 层，拓宽红线甜点区与抗热涌余量）。',
   maxStacks: 5,
   effect: {
     kind: 'cooling_capacity',
-    coolRateBonusRatio: 0.007,
-    heatCapacityBonus: 1,
+    coolRateBonusRatio: 0.0075,
+    heatCapacityBonus: 3,
   },
 };
 
