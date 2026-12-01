@@ -3551,7 +3551,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
         const fillTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8);
         const ringTris = s.worldGfx.ops.filter(
-          (o) => o.op === 'tri' && (o.color === 0x5ea3cc || o.color === 0x7dd3fc),
+          (o) => o.op === 'tri' && (o.color === 0x5cc2e2 || o.color === 0x67e8f9),
         );
         const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
         expect(fillTris.length).toBe(22); // 24-gon convex fan = N - 2 tris
@@ -3559,15 +3559,15 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(tickRects.length).toBe(4);
         if (fi === 0) {
           expect(fillTris[0]!.alpha).toBeCloseTo(0.04, 6);
-          expect(ringTris[0]!.color).toBe(0x5ea3cc);
-          expect(ringTris[0]!.alpha).toBeCloseTo(0.64, 6);
-          expect(tickRects[0]!.color).toBe(0x5ea3cc);
-          expect(tickRects[0]!.alpha).toBeCloseTo(0.66, 6);
-          expect(s.worldGfx.ops.some((o) => o.color === 0x7dd3fc || o.color === 0x93c5fd)).toBe(false);
+          expect(ringTris[0]!.color).toBe(0x5cc2e2);
+          expect(ringTris[0]!.alpha).toBeCloseTo(0.86, 6);
+          expect(tickRects[0]!.color).toBe(0x5cc2e2);
+          expect(tickRects[0]!.alpha).toBeCloseTo(0.9, 6);
+          expect(s.worldGfx.ops.some((o) => o.color === 0x67e8f9 || o.color === 0xa5f3fc)).toBe(false);
         } else {
           expect(fillTris[0]!.alpha).toBeCloseTo(0.06, 6);
-          expect(ringTris[0]!.color).toBe(0x7dd3fc);
-          expect(tickRects[0]!.color).toBe(0x93c5fd);
+          expect(ringTris[0]!.color).toBe(0x67e8f9);
+          expect(tickRects[0]!.color).toBe(0xa5f3fc);
         }
         expect(blendedContrastRatio(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
         expect(blendedContrastRatio(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -9370,6 +9370,203 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.hudGfx.clear();
       internals.drawBossHudAndWarning(s.hudGfx);
       expect(internals.bossLawBadgeLabel.text).toContain('[+50% 生效]');
+    });
+  });
+
+  describe('Commit #38 — R17 Audit Closure (R42-J5 Ground Aura Contrast, R42-D1 Tether Ring Strobe Gate, T20 P2 Counterplay Banner)', () => {
+    it('1. [R17-1 / R42-J5 · P1] lifts drawBossGroundLayer escort bulwark ring & 4-way ticks to WCAG >= 3.10:1 over #333845 + self disc + 1x/2x Bulwark aura across all 6 Flash levels with strict monotonicity', () => {
+      const auraBoss = makeIronspineAsher({
+        id: 3801,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        entranceComplete: true,
+        escortAuraRadius: 105,
+        escortDamageReduction: 0.25,
+      });
+      const flashLevels = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+      const laneDashHex = 0x333845;
+      let prevRingLum = -1;
+      let prevTickLum = -1;
+
+      for (const fi of flashLevels) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.sim.ashers = [auraBoss];
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 260, fi > 0);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+
+        const fillTri = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === 0x38bdf8);
+        const ringTri = s.worldGfx.ops.find(
+          (o) => o.op === 'tri' && o.color !== 0x38bdf8,
+        );
+        const tickRect = s.worldGfx.ops.find((o) => o.op === 'rect');
+        expect(fillTri, `fi=${fi} self glow disc`).toBeDefined();
+        expect(ringTri, `fi=${fi} aura ring`).toBeDefined();
+        expect(tickRect, `fi=${fi} cardinal tick`).toBeDefined();
+
+        // Composite backgrounds: lane-dash (#333845) -> +self disc -> +1x Bulwark -> +2x Bulwark (peak 0x67e8f9 @ 0.07..0.14)
+        const bulwarkA = fi > 0 ? 0.14 * (0.5 + 0.5 * fi) : 0.07;
+        const bgSelf = blendOverBg(0x38bdf8, fillTri!.alpha ?? 0.04, laneDashHex);
+        const bg1x = blendOverBg(0x67e8f9, bulwarkA, bgSelf);
+        const bg2x = blendOverBg(0x67e8f9, bulwarkA, bg1x);
+
+        for (const [bgLabel, bgHex] of [
+          ['lane-dash', laneDashHex],
+          ['self-disc', bgSelf],
+          ['self+1x-bulwark', bg1x],
+          ['self+2x-bulwark', bg2x],
+        ] as const) {
+          expect(
+            blendedContrastRatio(ringTri!.color ?? 0, ringTri!.alpha ?? 1, bgHex),
+            `fi=${fi} aura ring CR >= 3.10:1 over ${bgLabel}`,
+          ).toBeGreaterThanOrEqual(3.1);
+          expect(
+            blendedContrastRatio(tickRect!.color ?? 0, tickRect!.alpha ?? 1, bgHex),
+            `fi=${fi} aura tick CR >= 3.10:1 over ${bgLabel}`,
+          ).toBeGreaterThanOrEqual(3.1);
+        }
+
+        const ringLum = relativeLuminance(blendOverBg(ringTri!.color ?? 0, ringTri!.alpha ?? 1, BOSS_ASPHALT_HEX));
+        const tickLum = relativeLuminance(blendOverBg(tickRect!.color ?? 0, tickRect!.alpha ?? 1, BOSS_ASPHALT_HEX));
+        expect(ringLum, `fi=${fi} ring monotonic lum`).toBeGreaterThanOrEqual(prevRingLum - 1e-6);
+        expect(tickLum, `fi=${fi} tick monotonic lum`).toBeGreaterThanOrEqual(prevTickLum - 1e-6);
+        if (fi > 0) {
+          expect(ringLum).toBeGreaterThan(prevRingLum);
+          expect(tickLum).toBeGreaterThan(prevTickLum);
+        }
+        prevRingLum = ringLum;
+        prevTickLum = tickLum;
+      }
+    });
+
+    it('2. [R17-2 / R42-D1 Part 2 · P0] gates detectBossShieldTetherSnaps spawnImpactRing with acquireHitImpactRingBright (<= 2.94 Hz) while keeping cold Flash-OFF ring WCAG >= 3.05:1', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (dtMs: number, scaledDtMs: number, alpha: number) => void;
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number; bright?: boolean }>;
+      };
+      const veil = makeVeilcasterAsher({
+        id: 3810,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 3,
+      });
+      const e1 = makeIronspineAsher({ id: 3811, isBoss: false, kind: 'fissure-husk', x: 180, y: 310, summonerBossId: veil.id });
+      const e2 = makeIronspineAsher({ id: 3812, isBoss: false, kind: 'fissure-husk', x: 360, y: 310, summonerBossId: veil.id });
+      const e3 = makeIronspineAsher({ id: 3813, isBoss: false, kind: 'fissure-husk', x: 220, y: 340, summonerBossId: veil.id });
+      const e4 = makeIronspineAsher({ id: 3814, isBoss: false, kind: 'fissure-husk', x: 320, y: 340, summonerBossId: veil.id });
+
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+
+      // Snap #1 (tick 1000, cold cooldown) -> bright ring allowed
+      s.sim.tick = 1000;
+      s.sim.ashers = [veil, e1, e2, e3, e4];
+      for (const r of internals.impactRings) r.active = false;
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 2;
+      s.sim.ashers = [veil, e2, e3, e4];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1000,
+          targetId: e1.id,
+          kind: e1.kind,
+          x: e1.x,
+          y: e1.y,
+          radius: e1.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 10,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 8,
+        } as SimEvent,
+      ]);
+      const ring1 = internals.impactRings.find(
+        (r) => r.active && Math.abs(r.x - e1.x) < 1 && (r.color === 0x7dd3fc || r.color === 0x5ea3cc),
+      );
+      expect(ring1, '1st tether snap spawns impact ring').toBeDefined();
+      expect(ring1?.bright, '1st cold tether snap ring is bright').toBe(true);
+
+      // Snap #2 (100ms later, tick 1006, inside 340ms cooldown) -> MUST be throttled (bright === false)
+      internals.updateVisualEffects(100, 100, 0);
+      s.sim.tick = 1006;
+      for (const r of internals.impactRings) r.active = false;
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, e3, e4];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1006,
+          targetId: e2.id,
+          kind: e2.kind,
+          x: e2.x,
+          y: e2.y,
+          radius: e2.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 10,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 8,
+        } as SimEvent,
+      ]);
+      const ring2 = internals.impactRings.find(
+        (r) => r.active && Math.abs(r.x - e2.x) < 1 && (r.color === 0x7dd3fc || r.color === 0x5ea3cc),
+      );
+      expect(ring2, '2nd rapid tether snap still spawns throttled ring').toBeDefined();
+      expect(ring2?.bright, '2nd rapid tether snap inside 340ms MUST throttle bright=false (<= 2.94 Hz)').toBe(false);
+
+      // Snap #3 (350ms later, tick 1027, cooldown expired, Flash-OFF) -> bright=true so Flash-OFF renders calm WCAG 0.78 ochre (NOT 0.36 dim)
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      internals.updateVisualEffects(350, 350, 0);
+      s.sim.tick = 1027;
+      for (const r of internals.impactRings) r.active = false;
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, e4];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1027,
+          targetId: e3.id,
+          kind: e3.kind,
+          x: e3.x,
+          y: e3.y,
+          radius: e3.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 10,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 8,
+        } as SimEvent,
+      ]);
+      const ring3 = internals.impactRings.find(
+        (r) => r.active && Math.abs(r.x - e3.x) < 1 && (r.color === 0x7dd3fc || r.color === 0x5ea3cc),
+      );
+      expect(ring3?.bright, 'after 340ms cooldown expires, cold Flash-OFF snap ring keeps bright=true (0.78 WCAG ochre)').toBe(true);
+    });
+
+    it('3. [R17-3 / R32 #2 · P1] surfaces 30% barrage shield-backfire counterplay cue in Tide 20 Ashencrown P2 phase banner subtitle without clipping 540px width', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossPhaseBannerSubtitle: (kind: string, toForm: number) => string;
+      };
+      const t20P2 = internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 2);
+      expect(t20P2, 'T20 P2 phase banner teaches barrage interrupt 30% shield backfire').toContain('蓄力打断反噬30%护盾');
+      expect(t20P2.length, 'T20 P2 subtitle stays concise (<= 24 chars, zero portrait wrap/clip)').toBeLessThanOrEqual(24);
+      // T20 P1 & P3 Law summaries and T10 Veilcaster P2 remain intact
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 1)).toContain('82%');
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 3)).toContain('+50%');
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-veilcaster', 2)).toBe('远程齐射：蓄力打断反噬30%护盾');
     });
   });
 });
