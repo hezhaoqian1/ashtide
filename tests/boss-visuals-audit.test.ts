@@ -3253,7 +3253,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
 
-      // Ironspine lunge_surge chevrons stay at cy + r + 16 + c * 18 (WebGL triangle fast path, 0 strokePath)
+      // Ironspine lunge_surge chevrons shift cleanly below the universal Charge-Interrupt Progress Arc ([R9-1]: cy + (ironR + 24) + 18 + c * 18)
       const iron = makeIronspineAsher({
         id: 8250,
         telegraphKind: 'lunge_surge',
@@ -3261,14 +3261,15 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         telegraphTotalTicks: 45,
       });
       const ironR = computeBossVisualRadius(iron.radius);
+      const ironChev0Y = cy + (ironR + 24) + 18;
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, iron, cx, cy, 1, 'elite');
-      // First chevron sits around cyChev - 8 = cy + ironR + 8 to cyChev + 4 = cy + ironR + 20
+      // First chevron sits around ironChev0Y - 8 to ironChev0Y + 4, strictly below the progress arc outer rim
       const ironChevVertYs = s.worldGfx.ops
         .filter((o) => o.op === 'tri' && o.color !== 0x0b0e14 && o.color !== 0x94a3b8)
         .flatMap((o) => [o.y, o.y1, o.y2].filter((v): v is number => v !== undefined));
-      expect(ironChevVertYs.some((vy) => Math.abs(vy - (cy + ironR + 8)) <= 2)).toBe(true);
-      expect(ironChevVertYs.some((vy) => Math.abs(vy - (cy + ironR + 20)) <= 2)).toBe(true);
+      expect(ironChevVertYs.some((vy) => Math.abs(vy - (ironChev0Y - 8)) <= 2)).toBe(true);
+      expect(ironChevVertYs.some((vy) => Math.abs(vy - (ironChev0Y + 4)) <= 2)).toBe(true);
     });
 
     it('4. [P2-1] caps rendered Veilcaster tether beams & Pass 2.5 anchor halos strictly at shieldTetherMaxLinks in array order', () => {
@@ -6007,6 +6008,193 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         { type: 'run_end', tick: 1300, outcome: 'victory', finalTide: 20, kills: 400, score: 15000 },
       ]);
       expect(sPerf.activeBanishedPhantomCount, 'captureBanishedAsherPhantoms still captures full 48 phantoms').toBe(48);
+    });
+  });
+
+  describe('Commit #25 — R9 Boss Geometry, Highway Clipping & preStepAsherCount Fixes', () => {
+    it('1. [R9-1 · P1] clears Charge-Interrupt Progress Arc outer rim for Ironspine P3 & Ashencrown P3 lunge_surge Chevron 0 (zero arc piercing)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const cx = 270;
+      const cy = 320;
+      const cases = [
+        {
+          label: 'Ironspine P3',
+          boss: makeIronspineAsher({
+            id: 2501,
+            formIndex: 3,
+            x: cx,
+            y: cy,
+            telegraphKind: 'lunge_surge',
+            telegraphTicksLeft: 20,
+            telegraphTotalTicks: 45,
+          }),
+        },
+        {
+          label: 'Ashencrown P3',
+          boss: makeAshencrownAsher({
+            id: 2502,
+            formIndex: 3,
+            x: cx,
+            y: cy,
+            telegraphKind: 'lunge_surge',
+            telegraphTicksLeft: 20,
+            telegraphTotalTicks: 60,
+          }),
+        },
+      ];
+
+      for (const tc of cases) {
+        const r = computeBossVisualRadius(tc.boss.radius);
+        const arcR = r + 24;
+        const arcOuterMaxY = cy + arcR + 8.5 * 0.5 + 0.8 + 0.8; // outer rim outer edge
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, tc.boss, cx, cy, 1, 'elite');
+        expect(s.worldGfx.strokePathCount, `${tc.label} zero WebGL strokePath`).toBe(0);
+        // Chevron tris sit below body & use exact lunge_surge chargeColor (lerpColor(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65))
+        const teleProgress = Math.max(
+          0,
+          Math.min(1, 1 - (tc.boss.telegraphTicksLeft ?? 0) / Math.max(1, tc.boss.telegraphTotalTicks ?? 1)),
+        );
+        const ct = 0.35 + teleProgress * 0.65;
+        const chargeR = Math.round(0xfb + (0xf8 - 0xfb) * ct);
+        const chargeG = Math.round(0x92 + (0x71 - 0x92) * ct);
+        const chargeB = Math.round(0x3c + (0x71 - 0x3c) * ct);
+        const expectedChargeColor = (chargeR << 16) | (chargeG << 8) | chargeB;
+        const chevTris = s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || o.color !== expectedChargeColor) {
+            return false;
+          }
+          const maxY = Math.max(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0);
+          const minY = Math.min(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0);
+          return maxY > cy + r + 14 && minY > cy + r + 4;
+        });
+        expect(chevTris.length, `${tc.label} emits lunge_surge chevron tris`).toBeGreaterThanOrEqual(4);
+        let chev0MinY = Infinity;
+        for (const tri of chevTris) {
+          chev0MinY = Math.min(chev0MinY, tri.y!, tri.y1!, tri.y2!);
+        }
+        expect(chev0MinY, `${tc.label} Chevron 0 minY > arcOuterMaxY (${arcOuterMaxY.toFixed(2)})`).toBeGreaterThan(
+          arcOuterMaxY,
+        );
+      }
+    });
+
+    it('2. [R9-2 · P2] clips Veilcaster floating prism wings & Breachfang/Ashencrown outer pauldrons strictly inside [ROAD_LEFT, ROAD_RIGHT]', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const flankCases = [
+        {
+          label: 'Veilcaster F2 left flank',
+          boss: makeVeilcasterAsher({ id: 2510, formIndex: 2, x: ROAD_LEFT + 46, y: 340 }),
+        },
+        {
+          label: 'Veilcaster F2 right flank',
+          boss: makeVeilcasterAsher({ id: 2511, formIndex: 2, x: ROAD_RIGHT - 46, y: 340 }),
+        },
+        {
+          label: 'Breachfang F1 left flank',
+          boss: makeBreachfangAsher({ id: 2512, formIndex: 1, x: ROAD_LEFT + 49, y: 340 }),
+        },
+        {
+          label: 'Breachfang F2 right flank',
+          boss: makeBreachfangAsher({ id: 2514, formIndex: 2, x: ROAD_RIGHT - 49, y: 340 }),
+        },
+        {
+          label: 'Ashencrown F1 left flank',
+          boss: makeAshencrownAsher({ id: 2513, formIndex: 1, x: ROAD_LEFT + 51, y: 340 }),
+        },
+        {
+          label: 'Ironspine F1 left flank',
+          boss: makeIronspineAsher({ id: 2515, formIndex: 1, x: ROAD_LEFT + 44, y: 340, radius: 28.5 }),
+        },
+      ];
+
+      for (const fc of flankCases) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, fc.boss, fc.boss.x, fc.boss.y, 1, 'elite', true);
+        expect(s.worldGfx.strokePathCount, `${fc.label} zero WebGL strokePath`).toBe(0);
+        for (const op of s.worldGfx.ops) {
+          if (op.op === 'tri') {
+            for (const vx of [op.x, op.x1, op.x2].filter((v): v is number => v !== undefined)) {
+              expect(vx, `${fc.label} tri X >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+              expect(vx, `${fc.label} tri X <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+            }
+          } else if (op.op === 'rect' && op.x !== undefined && op.w !== undefined && op.w > 0) {
+            expect(op.x, `${fc.label} rect X >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+            expect(op.x + op.w, `${fc.label} rect X+W <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          }
+        }
+      }
+    });
+
+    it('3. [R9-3 · P2] resets preStepAsherCount to 0 on startNewRun so stale previous-run snapshots never leak into captureBanishedAsherPhantoms', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        preStepAsherCount: number;
+        captureBanishedAsherPhantoms: (killed: ReadonlyMap<number, unknown>) => void;
+      };
+      s.sim.tide = 20;
+      s.sim.ashers = [
+        makeAshencrownAsher({ id: 2520, x: 270, y: 340 }),
+        makeIronspineAsher({ id: 2521, isBoss: false, kind: 'crawler', x: 200, y: 360, radius: 14 }),
+      ];
+      s.capturePreStepAsherSnapshots();
+      expect(internals.preStepAsherCount).toBe(2);
+
+      s.startNewRun(20261205);
+      expect(internals.preStepAsherCount, 'startNewRun must reset preStepAsherCount to 0').toBe(0);
+      internals.captureBanishedAsherPhantoms(new Map());
+      expect(s.activeBanishedPhantomCount, 'no stale previous-run phantoms after startNewRun').toBe(0);
+    });
+
+    it('4. [@tide-core 18:03 · P3] pre-hydrates hidden Boss bar identity & formLabel on T10/T15/T20 pre-spawn ticks (no stale Ironspine residue)', () => {
+      const ctrl = new BossPresentationController();
+      const bossTides = [
+        {
+          tide: 10,
+          id: 'tidebringer-veilcaster',
+          name: '灰幕铸潮者',
+          expectedDisplay: '执潮者 · 灰幕',
+          expectedForm: 'Ⅰ 灰幕织盾',
+        },
+        {
+          tide: 15,
+          id: 'tidebringer-breachfang',
+          name: '蚀壁冲潮者',
+          expectedDisplay: '执潮者 · 蚀壁',
+          expectedForm: 'Ⅰ 锋牙突进',
+        },
+        {
+          tide: 20,
+          id: 'tidebringer-ashencrown',
+          name: '终烬王冠',
+          expectedDisplay: '执潮者 · 终烬王冠',
+          expectedForm: 'Ⅰ 一律·熄冷压膛',
+        },
+      ] as const;
+
+      for (const bt of bossTides) {
+        const pending = [
+          {
+            spawnAtTick: 180,
+            laneX: 270,
+            spec: { isBoss: true, name: bt.name, tidebringerId: bt.id },
+          },
+        ];
+        // Both early pre-warning (tick=10) and active 2s warning (tick=90) must expose upcoming Boss identity
+        for (const tideTick of [10, 90]) {
+          const st = ctrl.update({
+            tide: bt.tide,
+            tideTick,
+            pendingSpawns: pending,
+            activeBoss: null,
+            dtMs: 16,
+          });
+          expect(st.bar.visible, `T${bt.tide} tick=${tideTick} bar stays hidden before spawn`).toBe(false);
+          expect(st.bar.displayName, `T${bt.tide} tick=${tideTick} bar.displayName`).toBe(bt.expectedDisplay);
+          expect(st.bar.formLabel, `T${bt.tide} tick=${tideTick} bar.formLabel`).toBe(bt.expectedForm);
+          expect(st.bar.formLabel).not.toBe('Ⅰ 铁脊坚壁');
+        }
+      }
     });
   });
 });
