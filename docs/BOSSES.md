@@ -106,10 +106,10 @@ export type TidebringerRuleOverride =
   | {
       readonly kind: 'redline_brinkmanship';
       readonly label: string;                 // '红线死斗'
-      readonly summary: string;               // '单发产热 +18%，热量≥50% 伤害 +35%'
+      readonly summary: string;               // '单发产热 +18%，热量≥50% 伤害 +50%'
       readonly heatPerShotMultiplier: number; // (1, 2.5]
       readonly heatThresholdRatio: number;    // (0, 1)（如 0.50 表示 >= 50% maxHeat）
-      readonly hotDamageBonusRatio: number;   // (0, 1.5]（如 0.35 表示 +35%）
+      readonly hotDamageBonusRatio: number;   // (0, 1.5]（如 0.50 表示 +50%）
     };
 ```
 
@@ -136,7 +136,7 @@ export type TidebringerRuleOverride =
    - 仅在执潮者存活且 `entranceComplete === true` 时实时生效（入场前不提前扣散热）；切换形态当帧替换为新律令，死亡当帧全部恢复 `1.0× / 0`。
    - `thermal_suppression`：`effectiveCoolRate = baseCoolRate × 0.82`（仅作用于正常被动散热，不拉长过热锁死恢复速率，避免过热变成无解死刑）。
    - `swarm_tempo_surge`：所有存活非执潮者灰者移速实时乘 `1.15`（含后续新刷/分裂/召唤单位），同时获得非叠加 `15%` 护幕减伤（`max(auraDr, 0.15)`）。
-   - `redline_brinkmanship`：炮台单发产热乘 `1.18`（`heatPerShotMultiplier`）；发射弹体或留地焦区结算时，只要当前未过热且 `heat / maxHeat >= 0.50`（`heatThresholdRatio`，自动兼容散热扩容抬高 `maxHeat > 100`），最终伤害乘 `1 + 0.35 = 1.35`（与 `70%–90%` 红线区 `1.45×` 叠乘 = **`1.9575×`**；与直击、焦区、跳弹、回旋刃一致继承）。
+   - `redline_brinkmanship`：炮台单发产热乘 `1.18`（`heatPerShotMultiplier`）；发射弹体或留地焦区结算时，只要当前未过热且 `heat / maxHeat >= 0.50`（`heatThresholdRatio`，自动兼容散热扩容抬高 `maxHeat > 100`），最终伤害乘 `1 + 0.50 = 1.50`（与 `70%–90%` 红线区 `1.45×` 叠乘 = **`2.175×`**；与直击、焦区、跳弹、回旋刃一致继承）。
    - **终局放逐清场（`isClimaxTidebringer()`，`deathTier === 'climax'`）**：第 20 潮终烬被击杀且防线仍存活瞬间，`src/sim/engine.ts` 与 `tools/balance/sim.ts` 立即清空本潮 `pendingSpawns` 并无伤放逐全场残余非 Boss 灰者（含递归 `corpseShrapnel` 裂殖母体退栈防漏生子体、零击杀/零废料膨胀），根除击杀终烬后被迫扫垃圾 20–38 秒或反被杂兵咬死的痛点，无缝衔接三幕终局凯旋演出。
 6. **`tools/balance/validate.ts` 新增门禁清单**：
    - `TIDEBRINGER_IDS` 随各只执潮者落地逐步扩充至全部 4 名（终态全量覆盖 `[5, 10, 15, 20]` 唯一 `tideNumber`）；
@@ -314,7 +314,7 @@ export type TidebringerRuleOverride =
   - 工业深底 `#0b0e14`（`alpha 0.92`）配左侧色标条 + 粗体等宽中文徽文（文字 `#f4efe6` 对比度 `16.86:1`，Flash-OFF 走 `R26-5`/`R29-D5` 稳态调暗仍全面 `>= 3.89:1`）：
     - P1：`【热律封锁】炮台被动散热降至 82%`（左侧色标 `#38bdf8`）
     - P2：`【灰潮沸腾】全场灰者移速 +15% 且获 15% 护幕`（左侧色标 `#f97316`）
-    - P3：`【红线死斗】单发产热 +18%，热量≥50% 伤害 +35% [+35% 生效]`（左侧色标 `#ef4444` / Flash-OFF 非高热描边 `0xe8677a @ 0.88`；随炮台状态动态切换 `[+35% 生效]` / `[未触发]` / `[过热]`）
+    - P3：`【红线死斗】单发产热 +18%，热量≥50% 伤害 +50% [+50% 生效]`（左侧色标 `#ef4444` / Flash-OFF 非高热描边 `0xe8677a @ 0.88`；随炮台状态动态切换 `[+50% 生效]` / `[未触发]` / `[过热]`）
 
 ### 6.4 技能 Telegraph 与程序化音效映射（`src/audio/soundEngine.ts`）
 全部音效由 WebAudio 实时合成，严守 `MAX_AUDIO_VOICES = 16` 优先级抢占与静音/音量平滑渐变：
