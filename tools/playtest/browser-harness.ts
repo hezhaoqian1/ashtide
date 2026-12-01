@@ -298,6 +298,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseEnteredWallMs = null;
   let inEndPhase = false;
   let combatWallDurationMs = 0;
+  let prevCombatEndWallMs = null;
   let finishedWallMs = null;
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
@@ -1690,10 +1691,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
-          combatWallDurationMs += rafDt;
-        } else {
-          combatWallDurationMs += workMs;
         }
+        // [R39-7] Telescope combatWallDurationMs cleanly via prevCombatEndWallMs so segment-start
+        // frame 1 workMs is never double-counted into rafDt_2 (guarantees combatWallDurationMs <= wallDurationMs).
+        if (lastPhase === 'combat' && prevCombatEndWallMs !== null) {
+          combatWallDurationMs += Math.max(0, tAfter - prevCombatEndWallMs);
+        } else {
+          combatWallDurationMs += Math.max(0, tAfter - tBefore);
+        }
+        prevCombatEndWallMs = tAfter;
         combatFrameWorkMs.push(workMs);
         const tideKey = String(telemetryAfter.tide);
         let arr = combatFrameWorkByTide[tideKey];
@@ -1711,7 +1717,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
           activeArr.push(workMs);
         }
+      } else {
+        prevCombatEndWallMs = null;
       }
+    } else {
+      prevCombatEndWallMs = null;
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
@@ -1777,6 +1787,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
     pausedForScreenshot = null;
     prevRealRafMs = null;
+    prevCombatEndWallMs = null;
     if (wasFinished) {
       notifyHost({
         type: 'done',

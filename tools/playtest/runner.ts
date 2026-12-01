@@ -687,6 +687,55 @@ export async function handleScreenshotBridgeEvent(
   return endHeapSnap;
 }
 
+export interface FinalizeEndHeapParams<T> {
+  readonly hasEndPhaseHeapSnapshot: boolean;
+  readonly doneFrame: number;
+  readonly doneTide: number;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapMetricsMb: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+  readonly getResult: () => Promise<T>;
+}
+
+/**
+ * [R39-8] In screenshot-free stress/timeout runs (where neither `end-phase-enter` nor `'final'`
+ * screenshot fires), capture pre-GC & post-GC end heap strictly BEFORE `window.__playtestGetResult()`
+ * serializes thousands of frame floats so `screenshotsEnabled=false` and `screenshotsEnabled=true`
+ * measure heap at identical lifecycle points.
+ */
+export async function finalizeEndHeapBeforeGetResult<T>(
+  params: FinalizeEndHeapParams<T>,
+): Promise<{
+  readonly endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null;
+  readonly rawResult: T;
+}> {
+  let endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null = null;
+  if (!params.hasEndPhaseHeapSnapshot) {
+    endHeapSnap = await captureEndPhaseHeapSnapshot({
+      isSettled: () => false,
+      drainPendingHeapSamples: async () => undefined,
+      endFrame: params.doneFrame,
+      endTide: params.doneTide,
+      cdpHeapTimeline: params.cdpHeapTimeline,
+      readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
+      readHeapMetricsMb: params.readHeapMetricsMb,
+      collectPostGcMb: params.collectPostGcMb,
+    });
+  }
+  const rawResult = await params.getResult();
+  return { endHeapSnap, rawResult };
+}
+
 export interface BootTimeoutProbe {
   readonly hasTelemetry: boolean;
   readonly frames: number;
@@ -833,6 +882,8 @@ async function executeIsolatedChromeRun(
     let cdpPreGcEndTotalMb: number | null = null;
     let cdpPostGcEndMb: number | null = null;
     let cdpPostGcEndFrame: number | null = null;
+    let doneFrame: number | null = null;
+    let doneTide: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
@@ -1106,6 +1157,8 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'done') {
+          doneFrame = msg.frame;
+          doneTide = msg.tide;
           screenshotQueue
             .then(() => {
               finishOk();
@@ -1161,11 +1214,32 @@ async function executeIsolatedChromeRun(
     await runFinished;
     await heapSampleQueue;
 
-    const rawResult = await cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()');
+    const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
+      hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+      doneFrame: doneFrame ?? 0,
+      doneTide: doneTide ?? 1,
+      cdpHeapTimeline,
+      readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
+      collectPostGcMb: () => collectPostGcHeapMb(cdp),
+      getResult: () => cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()'),
+    });
+    if (endHeapSnap !== null) {
+      if (endHeapSnap.preGcUsedMb !== null) {
+        cdpPreGcEndUsedMb = endHeapSnap.preGcUsedMb;
+        cdpPreGcEndTotalMb = endHeapSnap.preGcTotalMb;
+      }
+      if (endHeapSnap.postGcEndMb !== null && endHeapSnap.postGcEndFrame !== null) {
+        cdpPostGcEndMb = endHeapSnap.postGcEndMb;
+        cdpPostGcEndFrame = endHeapSnap.postGcEndFrame;
+      }
+    }
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
-    const cdpHeap = await readCdpHeapMetricsMb(cdp);
+    const cdpHeap =
+      cdpPreGcEndUsedMb !== null
+        ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
+        : await readCdpHeapMetricsMb(cdp);
     if (cdpHeap.usedMb !== null && cdpPostGcEndFrame === null) {
       const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
       if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
