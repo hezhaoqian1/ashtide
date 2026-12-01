@@ -330,7 +330,7 @@ interface ActiveEnemy {
   snareTimer: number;
   snareSpeedMult: number;
   readonly isOffspring: boolean;
-  readonly summonerBossId?: number;
+  summonerBossId?: number;
   alive: boolean;
   readonly tidebringer?: TidebringerDef;
   tbPhaseIdx: number;
@@ -1168,7 +1168,7 @@ function scoreCardForAi(
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
-          score -= 0.01;
+          score -= 0.06;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
@@ -2521,6 +2521,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         : undefined);
     let tidebringerSpawned = false;
     let activeTidebringer: ActiveEnemy | undefined;
+    let climaxBanished = false;
 
     const effectiveSpawnYLimit = SPAWN_Y_LIMIT * mods.spawnWidthMult;
 
@@ -2681,6 +2682,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbTelegraphTimer = 0;
       target.tbTelegraphDamage = 0;
       target.tbSurgeTimer = 0;
+      // Mirror src/sim/tidebringer.ts:583-588 — unbind previous-phase escorts on phase switch
+      for (let b = 0; b < enemies.length; b++) {
+        const esc = enemies[b];
+        if (esc !== undefined && esc.summonerBossId === target.id) {
+          esc.summonerBossId = undefined;
+        }
+      }
 
       if (nextPhase.summon !== undefined && nextPhase.summon.onEnterCount > 0) {
         const escortDef = ashlingById.get(nextPhase.summon.ashlingId);
@@ -2883,6 +2891,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         anyEnemyDiedThisTick = true;
         telemetry.totalKills += 1;
 
+        // Mirror src/sim/engine.ts climax kill banishment: when Tide 20 Climax Tidebringer falls,
+        // remaining non-boss ashers recede and pending spawns clear cleanly.
+        if (target.tidebringer?.deathTier === 'climax' && hp > 0) {
+          climaxBanished = true;
+          nextSpawnIdx = spawnQueue.length;
+          for (let k = 0; k < enemies.length; k++) {
+            const other = enemies[k];
+            if (other !== undefined && other.alive && other.id !== target.id && other.tidebringer === undefined) {
+              other.alive = false;
+              other.hp = 0;
+              other.shield = 0;
+            }
+          }
+        }
+
         if (mods.hasKillHeatVent) {
           if (overheatLockTimer > 0) {
             if (!inOverheatBlastResolution && lockCutRemainingThisOverheat > 1e-9) {
@@ -2934,8 +2957,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        // Splitter offspring
+        // Splitter offspring (suppressed if Climax Kill Banishment resolved earlier in this call stack)
         if (
+          !climaxBanished &&
           target.def.splitIntoId !== undefined &&
           target.def.splitCount !== undefined &&
           target.def.splitCount > 0

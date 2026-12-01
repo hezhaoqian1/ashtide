@@ -442,6 +442,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(overheatedState.turret.heat).toBeLessThanOrEqual(25);
 
     // 3. Same-tick double kill while overheated emits overheat(entered: false) only ONCE
+    //    (Kill #1 unlocks via overheatLockCutSec without double-deducting heatRefund; Kill #2 after unlock vents heatRefund)
     const doubleKillState = createSimState(2103, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -450,7 +451,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         critChance: 0,
         pierce: 1,
         projectileSpeed: 6000,
-        overheatCoolRate: 0,
+        overheatCoolRate: 40,
         overheatUnlockRatio: 0.25,
         maxHeat: 100,
       },
@@ -470,7 +471,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     doubleKillState.ashers[2]!.y = 470;
 
     stepSim(doubleKillState, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    doubleKillState.turret.heat = 25 + ventEff.heatRefund;
+    doubleKillState.turret.heat = 25 + 40 * ventEff.overheatLockCutSec;
     doubleKillState.turret.overheated = true;
 
     let doubleUnlockEvents = 0;
@@ -487,7 +488,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(doubleKillState.turret.overheated).toBe(false);
     expect(doubleKillState.turret.heat).toBeLessThanOrEqual(25 - ventEff.heatRefund);
 
-    // 4. Synergy with chassis-overheat-blast: kill shaves cutTicks off overheatExtraLockTicks
+    // 4. Synergy with chassis-overheat-blast: kill shaves cutTicks off overheatExtraLockTicks (without double-deducting heatRefund)
     const comboState = createSimState(2104, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -527,7 +528,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(comboState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(
       initialExtraLockTicks - cutTicks,
     );
-    expect(comboState.turret.heat).toBeCloseTo(100 - ventEff.heatRefund, 2);
+    expect(comboState.turret.heat).toBe(100);
   });
 
   it('executes survival-redline-adrenaline (濒死狂振): boosts fire rate & heat per shot at low HP and cuts tide repair', () => {
@@ -963,8 +964,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       breachEvent = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
     expect(breachEvent).toBeDefined();
-    expect(breachEvent!.damage).toBe(Math.round(20 * wagerEff.breachDamageTakenMultiplier));
-    expect(state.hp).toBe(hpBeforeBreach - Math.round(20 * wagerEff.breachDamageTakenMultiplier));
+    const expectedBreachDamage = Number((20 * wagerEff.breachDamageTakenMultiplier).toFixed(2));
+    expect(breachEvent!.damage).toBe(expectedBreachDamage);
+    expect(state.hp).toBe(Number((hpBeforeBreach - expectedBreachDamage).toFixed(2)));
 
     // Finish remaining Tide 2 asher cleanly by shooting it down -> Tide 2 clear enters field_tuning draft with 3 choices
     advanceUntilPhase(state, 'upgrade', 600, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -1384,6 +1386,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'fieldRepairHoldDelaySec',
       'fieldRepairPerSec',
       'fieldRepairHoldTicks',
+      'fieldRepairMaxPerTide',
+      'fieldRepairUsedInTide',
       'enemyHpMultiplier',
       'incomingDamageMultiplier',
       'hasAlternatingPolarity',
@@ -1421,6 +1425,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'ventBarrierOverheatSelfDamage',
       'ventBarrierHp',
       'ventBarrierArmed',
+      'ventBarrierMaxGrantsPerTide',
+      'ventBarrierGrantsInTide',
       'salvageExtraArmoredPerTide',
       'salvageMinExtraTide',
       'salvagePulseRadius',
@@ -1435,7 +1441,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'offspringHarvestStacks',
     ];
     expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
-    expect(cardModKeys.length).toBe(92);
+    expect(cardModKeys.length).toBe(96);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];
@@ -1495,7 +1501,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t10Boss.id).toBe('tidebringer-veilcaster');
     expect(t10Boss.name).toBe('灰幕铸潮者');
     expect(t10Boss.formIndex).toBe(1);
-    expect(t10Boss.maxHp).toBe(504);
+    expect(t10Boss.maxHp).toBe(1140);
     expect(t10Boss.radius).toBe(46);
     expect(t10Boss.shieldTetherReduction).toBe(0.45);
     expect(t10Boss.shieldTetherMaxLinks).toBe(2);
@@ -1503,14 +1509,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t15Boss.id).toBe('tidebringer-breachfang');
     expect(t15Boss.name).toBe('蚀壁冲潮者');
     expect(t15Boss.formIndex).toBe(1);
-    expect(t15Boss.maxHp).toBe(665);
+    expect(t15Boss.maxHp).toBe(2100);
     expect(t15Boss.radius).toBe(49);
     expect(t15Boss.chargeInterruptThresholdRatio).toBe(0.06);
     const t20Boss = makeWardenSpec(20);
     expect(t20Boss.id).toBe('tidebringer-ashencrown');
     expect(t20Boss.name).toBe('终烬执潮者');
     expect(t20Boss.formIndex).toBe(1);
-    expect(t20Boss.maxHp).toBe(672);
+    expect(t20Boss.maxHp).toBe(7200);
     expect(t20Boss.radius).toBe(51);
     expect(makeWardenSpec(25).formIndex).toBe(4);
 
@@ -3247,8 +3253,17 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
     expect(state.hp).toBe(60);
 
-    // Move enemy into engageable corridor -> hold fire for exact 60 ticks (1.0s): ZERO early heal on tick 60!
+    // Move enemy into engageable corridor: BEFORE firing or taking hull damage, opener idle guard blocks AFK healing!
     enemy.y = 400;
+    for (let t = 0; t < delayTicks; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+    expect(state.hp).toBe(60);
+
+    // Fire 1 off-lane shot to engage in Tide 1, then hold fire for exact delayTicks: ZERO early heal on tick delayTicks!
+    stepSim(state, { aimX: 105, aimY: 400, holdFire: true });
+    expect(state.tideState.hasFiredInTide).toBe(true);
     for (let t = 0; t < delayTicks; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
     }
@@ -3378,24 +3393,31 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const breachEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const breach = breachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(breach).toBeDefined();
-    expect(breach!.damage).toBe(Math.round(20 * glassEff.incomingDamageMultiplier));
-    expect(state.hp).toBe(hpBefore - Math.round(20 * glassEff.incomingDamageMultiplier));
+    const expectedGlassBreach = Number((20 * glassEff.incomingDamageMultiplier).toFixed(2));
+    expect(breach!.damage).toBe(expectedGlassBreach);
+    expect(state.hp).toBe(Number((hpBefore - expectedGlassBreach).toFixed(2)));
 
-    // Stacking with tide-blood-surge multiplies breach damage (1.85 * 1.40) and speed (1.18 * 1.08)
+    // Stacking with tide-blood-surge multiplies breach damage with 2dp precision and speed
     expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
     boss.y = DEFENSE_LINE_Y - 0.1;
     const hpBeforeBossBreach = state.hp;
     const stackedEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const bossBreach = stackedEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(bossBreach).toBeDefined();
-    const expectedStacked = Math.round(
-      boss.contactDamage *
+    const expectedStacked = Number(
+      (
+        boss.contactDamage *
         wagerEff.breachDamageTakenMultiplier *
-        glassEff.incomingDamageMultiplier,
+        glassEff.incomingDamageMultiplier
+      ).toFixed(2),
+    );
+    const expectedHpAfterBossBreach = Math.max(
+      0,
+      Number((hpBeforeBossBreach - expectedStacked).toFixed(2)),
     );
     expect(bossBreach!.damage).toBe(expectedStacked);
-    expect(bossBreach!.remainingHp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
-    expect(state.hp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
+    expect(bossBreach!.remainingHp).toBe(expectedHpAfterBossBreach);
+    expect(state.hp).toBe(expectedHpAfterBossBreach);
   });
 
   it('maintains 100% deterministic tick-by-tick hashes and JSON/structuredClone parity with all 4 newly wired rule cards + capped field tunings active', () => {
@@ -4490,20 +4512,20 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       4,
     );
 
-    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap
+    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap via overheatLockCutSec
     const ulpState = createSimState(20261139, {
       totalTides: 1,
       enableUpgrades: false,
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         maxHeat: 100,
-        overheatCoolRate: 0,
+        overheatCoolRate: 10,
         overheatUnlockRatio: 0.28,
       },
       tideProvider: provider,
     });
     expect(applyUpgradeCard(ulpState, 'chassis-kill-vent')).toBe(true);
-    ulpState.killHeatRefund = 50;
+    ulpState.cardMods.killOverheatCutSec = 5; // 5s * 10 heat/s = 50 heat cut
     ulpState.cardMods.killHeatRefundMaxPerSec = 0;
     ulpState.cardMods.killOverheatMaxLockCutRatio = 0;
     ulpState.ashers.push({

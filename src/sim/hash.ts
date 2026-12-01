@@ -172,6 +172,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.enrage?.hpThresholdRatio ?? 0);
     h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     h = hashFloat64(h, p.spec.unshieldedHardness ?? -1);
+    h = hashBool(h, p.spec.shieldBlocksPierce === true);
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -246,6 +247,8 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.snareSpeedMult ?? 1);
     h = hashBool(h, a.isOffspring === true);
     h = hashFloat64(h, a.unshieldedHardness ?? -1);
+    h = hashInt32(h, a.offspringSpawnTick ?? 0);
+    h = hashBool(h, a.shieldBlocksPierce === true);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -417,6 +420,10 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.offspringCritMultPerKill);
   h = hashInt32(h, cm.offspringMaxStacksPerTide);
   h = hashInt32(h, cm.offspringHarvestStacks);
+  h = hashFloat64(h, cm.fieldRepairMaxPerTide ?? 0);
+  h = hashFloat64(h, cm.fieldRepairUsedInTide ?? 0);
+  h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
+  h = hashInt32(h, cm.ventBarrierGrantsInTide ?? 0);
 
   h = hashString(h, state.activeDraftKind ?? '');
 

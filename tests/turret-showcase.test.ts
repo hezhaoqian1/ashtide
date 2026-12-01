@@ -274,7 +274,7 @@ describe('turretShowcase geometry, purity & stat bars', () => {
     const byId = Object.fromEntries(
       TURRETS.map((t) => [t.id, computeTurretStatBars(t)]),
     );
-    // Mawbore tops single-volley impact; Ashrain tops fire rate; Cinderlob tops coverage; Ashrain tops thermal control
+    // Mawbore tops single-volley impact; Ashrain tops fire rate; Cinderlob tops coverage; Tidereel (1.5s lock) tops thermal control
     expect(byId['mawbore']![0]!.ratio).toBe(1.0);
     expect(byId['mawbore']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
     expect(byId['ridgebreaker']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
@@ -283,8 +283,9 @@ describe('turretShowcase geometry, purity & stat bars', () => {
     expect(byId['cinderlob']![2]!.ratio).toBe(1.0);
     expect(byId['cinderlob']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
     expect(byId['ridgebreaker']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
-    expect(byId['ashrain']![3]!.ratio).toBe(1.0);
-    expect(byId['ashrain']![3]!.ratio).toBeGreaterThan(byId['ridgebreaker']![3]!.ratio);
+    expect(byId['tidereel']![3]!.ratio).toBe(1.0);
+    expect(byId['tidereel']![3]!.ratio).toBeGreaterThan(byId['ashrain']![3]!.ratio);
+    expect(byId['ashrain']![3]!.ratio).toBeGreaterThan(byId['mawbore']![3]!.ratio);
     expect(Object.isFrozen(byId['ashrain'])).toBe(true);
     expect(Object.isFrozen(byId['ashrain']![0])).toBe(true);
   });
@@ -750,7 +751,8 @@ describe('delivery-specific mechanics verification', () => {
       expect(piercedOnReturnEntry).toBe(0);
       expect(outboundCueDamage).toBeCloseTo(baseDamage, 4);
       expect(returnCueDamage).toBeCloseTo(expectedReturnDamage, 4);
-      expect(prevHpRatio).toBeGreaterThan(0.25);
+      // 2 hits (baseDamage + expectedReturnDamage) leave the dummy alive (>0.15) whereas an erroneous 3rd hover hit would kill it
+      expect(prevHpRatio).toBeGreaterThan(0.15);
     }
 
     // 2. Center-column apex dummy (dummies[1] at (270, 304) behind dummies[0]): piercedCount === 2 preserved into hover
@@ -809,7 +811,7 @@ describe('delivery-specific mechanics verification', () => {
       expect(apexReturnHits).toBe(1);
     }
 
-    // 3. Un-hit dummy sweeping during hover: dummy killed before Shot 3 outbound respawns under Shot 3 while hovering -> hit ONCE during hover, then once on return
+    // 3. Un-hit dummy sweeping during hover: dummy killed before Shot 4 outbound respawns under Shot 4 while hovering -> hit ONCE during hover, then once on return
     {
       const ctrl = new TurretShowcaseController();
       ctrl.open('tidereel', 'preview');
@@ -817,26 +819,26 @@ describe('delivery-specific mechanics verification', () => {
       const targetId = target.id;
 
       let fireCount = 0;
-      let sawDeadDuringShot3Hover = false;
-      let respawnedDuringShot3Hover = false;
+      let sawDeadDuringProbeHover = false;
+      let respawnedDuringProbeHover = false;
       let subsequentHoverTicksAfterRespawn = 0;
       let hoverHitsAfterRespawn = 0;
       let returnHitsAfterRespawn = 0;
       let hoverHitDamage = 0;
       let returnHitDamage = 0;
-      let shot3Hovered = false;
-      let shot3Returned = false;
+      let probeHovered = false;
+      let probeReturned = false;
       let prevAlive = target.alive;
       let prevHpRatio = target.hpRatio;
       let hoverCueCount = 0;
       let returnCueCount = 0;
 
-      for (let tick = 0; tick < 220; tick += 1) {
-        if (fireCount < 3) ctrl.setManualAim(target.x, target.y);
+      for (let tick = 0; tick < 240; tick += 1) {
+        if (fireCount < 4) ctrl.setManualAim(target.x, target.y);
         else ctrl.setManualAim(safeAwayX, safeAwayY);
 
-        const wasShot3Hovering = shot3Hovered && !shot3Returned;
-        const alreadyRespawnedBeforeTick = respawnedDuringShot3Hover;
+        const wasProbeHovering = probeHovered && !probeReturned;
+        const alreadyRespawnedBeforeTick = respawnedDuringProbeHover;
         const cues = ctrl.step(16);
         const state = ctrl.getRenderState();
         const cur = state.dummies.find((d) => d.id === targetId)!;
@@ -845,35 +847,35 @@ describe('delivery-specific mechanics verification', () => {
           if (cue.kind === 'fire') fireCount += 1;
           else if (cue.kind === 'blade_phase' && cue.phase === 'hover') {
             hoverCueCount += 1;
-            if (hoverCueCount === 3) shot3Hovered = true;
+            if (hoverCueCount === 4) probeHovered = true;
           } else if (cue.kind === 'blade_phase' && cue.phase === 'return') {
             returnCueCount += 1;
-            if (returnCueCount === 3) shot3Returned = true;
+            if (returnCueCount === 4) probeReturned = true;
           }
         }
 
         const respawnedThisTick = !prevAlive && cur.alive;
-        if (wasShot3Hovering && !cur.alive) {
-          sawDeadDuringShot3Hover = true;
+        if (wasProbeHovering && !cur.alive) {
+          sawDeadDuringProbeHover = true;
         }
-        if (wasShot3Hovering && respawnedThisTick) {
-          respawnedDuringShot3Hover = true;
-        } else if (wasShot3Hovering && alreadyRespawnedBeforeTick) {
+        if (wasProbeHovering && respawnedThisTick) {
+          respawnedDuringProbeHover = true;
+        } else if (wasProbeHovering && alreadyRespawnedBeforeTick) {
           subsequentHoverTicksAfterRespawn += 1;
         }
 
         // Note: stepDummies respawns dummy at hpRatio = 1 before stepProjectiles runs on the same tick.
         const baselineHp = respawnedThisTick ? 1 : prevHpRatio;
-        if (respawnedDuringShot3Hover && cur.alive && cur.hpRatio < baselineHp - 1e-9) {
+        if (respawnedDuringProbeHover && cur.alive && cur.hpRatio < baselineHp - 1e-9) {
           const hitCues = cues.filter(
             (c): c is Extract<ShowcaseAudioCue, { readonly kind: 'hit' }> => c.kind === 'hit',
           );
           expect(hitCues.length).toBe(1);
-          if (wasShot3Hovering) {
+          if (wasProbeHovering) {
             hoverHitsAfterRespawn += 1;
             hoverHitDamage = hitCues[0]!.damage;
             expect(hitCues[0]!.isCrit).toBe(false);
-          } else if (shot3Returned) {
+          } else if (probeReturned) {
             returnHitsAfterRespawn += 1;
             returnHitDamage = hitCues[0]!.damage;
             expect(hitCues[0]!.isCrit).toBe(true);
@@ -884,8 +886,8 @@ describe('delivery-specific mechanics verification', () => {
         prevHpRatio = cur.hpRatio;
       }
 
-      expect(sawDeadDuringShot3Hover).toBe(true);
-      expect(respawnedDuringShot3Hover).toBe(true);
+      expect(sawDeadDuringProbeHover).toBe(true);
+      expect(respawnedDuringProbeHover).toBe(true);
       expect(subsequentHoverTicksAfterRespawn).toBeGreaterThanOrEqual(2);
       expect(hoverHitsAfterRespawn).toBe(1);
       expect(returnHitsAfterRespawn).toBe(1);
@@ -1846,8 +1848,8 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
 
     const fireTimestampsMs: number[] = [];
     const cues: ShowcaseAudioCue[] = [];
-    // Run 3400ms at 10ms resolution (stays below peak venting threshold so firing is uninterrupted)
-    for (let tick = 0; tick < 340; tick += 1) {
+    // Run 2800ms at 10ms resolution (stays strictly below Showcase vent pause at ~3.0s under dev-sys@10eb863 heatPerShot=3.36)
+    for (let tick = 0; tick < 280; tick += 1) {
       ctrl.stepInto(10, cues);
       const state = ctrl.getRenderState();
       for (const cue of cues) {
@@ -1857,17 +1859,17 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
       }
     }
 
-    expect(fireTimestampsMs.length).toBeGreaterThanOrEqual(29);
+    expect(fireTimestampsMs.length).toBeGreaterThanOrEqual(24);
     const burstDurationSec = (fireTimestampsMs[fireTimestampsMs.length - 1]! - fireTimestampsMs[0]!) * 0.001;
     const measuredFireRate = (fireTimestampsMs.length - 1) / burstDurationSec;
     const canonicalFireRate = TURRET_BY_ID.ashrain.stats.fireRate; // 8.9/s
 
-    // Under the old 8.5/s cap, measuredFireRate was ~8.50/s and 3s burst could not exceed 26 shots
+    // Under the old 8.5/s cap, measuredFireRate was ~8.50/s and 2.5s burst could not exceed 22 shots
     expect(measuredFireRate).toBeGreaterThan(8.75);
     expect(measuredFireRate).toBeCloseTo(canonicalFireRate, 1);
 
-    const shotsWithin3sOfFirst = fireTimestampsMs.filter((t) => t - fireTimestampsMs[0]! <= 3000.001).length;
-    expect(shotsWithin3sOfFirst).toBeGreaterThanOrEqual(27);
+    const shotsWithin2500MsOfFirst = fireTimestampsMs.filter((t) => t - fireTimestampsMs[0]! <= 2500.001).length;
+    expect(shotsWithin2500MsOfFirst).toBeGreaterThanOrEqual(23);
   });
 
   it('P2-6 regression: setManualAim near bottom of SHOWCASE_LANE_RECT stays smoothly aimed upward without 151° barrel flip across x = 270', () => {

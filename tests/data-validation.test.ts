@@ -1771,9 +1771,10 @@ describe('Ashtide game data validation', () => {
         }),
       });
     };
-    expect(withKillVentCap(undefined).ok).toBe(true);
-    expect(withKillVentCap(14).ok).toBe(true);
-    expect(withKillVentCap(100).ok).toBe(true);
+    // [R8-P1-4] maxHeatRefundPerSec is now required and bounded by cross-entity [H6] net-heat invariants
+    expect(withKillVentCap(undefined).ok).toBe(false);
+    expect(withKillVentCap(10.5).ok).toBe(true);
+    expect(withKillVentCap(100).ok).toBe(false);
     for (const badCap of [0, -5, 1.5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
       const badRes = withKillVentCap(badCap);
       expect(badRes.ok, `bad maxHeatRefundPerSec=${badCap}`).toBe(false);
@@ -2073,5 +2074,166 @@ describe('Ashtide game data validation', () => {
     const rain = TURRETS.find((t) => t.id === 'ashrain')!;
     const reel = TURRETS.find((t) => t.id === 'tidereel')!;
     expect(maw.hull.maxHp).toBeGreaterThanOrEqual(Math.max(rain.hull.maxHp, reel.hull.maxHp));
+  });
+
+  it('[R8-Audit] enforces required per-tide caps, multi-bolt barrage anti-invincibility, counter-salvo anti-stunlock, tuning non-dominance, >=2 eligible turrets, kill-vent net-heat, and turret copy parity', () => {
+    // 1. [R8-P0-2] regenerating_aegis_plate must exceed ALL Tidebringer ranged_barrage.intervalSec (including multi-bolt Veilcaster 5.2s)
+    const multiBoltBypass = cloneBundle();
+    multiBoltBypass.cards = multiBoltBypass.cards.map((c) =>
+      c.id === 'survival-ablative-plates'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'regenerating_aegis_plate', rechargeSec: 4.5, maxHpMultiplier: 0.9 }],
+            },
+          }
+        : c,
+    );
+    expect(
+      validateGameData(multiBoltBypass).errors.some((e) => e.includes('infinite invincibility')),
+      'must reject aegis rechargeSec <= multi-bolt ranged_barrage intervalSec (5.2s)',
+    ).toBe(true);
+
+    // 2. [R8-P1-1] hull_repair must strictly dominate instant healing over hull_plating (>= 1.5x) so BULKHEAD_BRACE cannot strictly dominate HULL_PATCH
+    const hullPatch = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_repair')!;
+    const bulkhead = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_plating')!;
+    if (hullPatch.effect.kind === 'hull_repair' && bulkhead.effect.kind === 'hull_plating') {
+      expect(hullPatch.effect.instantRepair).toBeGreaterThanOrEqual(bulkhead.effect.instantRepair * 1.5);
+    }
+    const dominatingPlating = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'hull_plating'
+          ? { ...t, effect: { kind: 'hull_plating' as const, maxHpBonus: 10, instantRepair: 10 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(dominatingPlating).errors.some((e) => e.includes('hull_plating') && e.includes('hull_repair')),
+      'must reject hull_plating instantRepair dominating hull_repair',
+    ).toBe(true);
+
+    // 3. [R8-P1-2] hit_triggered_counter_salvo must satisfy fireStaggerSec < counterCooldownSec (prevents perpetual main-gun stun-lock)
+    const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const counterEff = counterCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
+    expect(counterEff.fireStaggerSec).toBeLessThan(counterEff.counterCooldownSec!);
+    const stunlockBundle = cloneBundle();
+    stunlockBundle.cards = stunlockBundle.cards.map((c) =>
+      c.id === 'survival-reactive-counterbarrage'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...counterEff, fireStaggerSec: 0.72, counterCooldownSec: 0.7 }],
+            },
+          }
+        : c,
+    );
+    expect(
+      validateGameData(stunlockBundle).errors.some((e) => e.includes('fireStaggerSec') && e.includes('counterCooldownSec')),
+      'must reject fireStaggerSec >= counterCooldownSec stun-lock',
+    ).toBe(true);
+
+    // 4. [R8-P1-4a] hold_fire_field_repair requires bounded maxRepairPerTide (> tide-clear loss, <= 35% min maxHp)
+    const missingRepairCap = cloneBundle();
+    missingRepairCap.cards = missingRepairCap.cards.map((c) =>
+      c.id === 'survival-recoil-bulwark'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'hold_fire_field_repair', holdDelaySec: 0.7, repairPerSec: 6.8, tideRepairMultiplier: 0.45 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(missingRepairCap).errors.some((e) => e.includes('maxRepairPerTide'))).toBe(true);
+
+    const hugeRepairCap = cloneBundle();
+    hugeRepairCap.cards = hugeRepairCap.cards.map((c) =>
+      c.id === 'survival-recoil-bulwark'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'hold_fire_field_repair', holdDelaySec: 0.7, repairPerSec: 6.8, tideRepairMultiplier: 0.45, maxRepairPerTide: 9999 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(hugeRepairCap).errors.some((e) => e.includes('maxRepairPerTide'))).toBe(true);
+
+    const deadRepairCap = cloneBundle();
+    deadRepairCap.cards = deadRepairCap.cards.map((c) =>
+      c.id === 'survival-recoil-bulwark'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'hold_fire_field_repair', holdDelaySec: 0.7, repairPerSec: 6.8, tideRepairMultiplier: 0.45, maxRepairPerTide: 5 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(deadRepairCap).errors.some((e) => e.includes('maxRepairPerTide'))).toBe(true);
+
+    // 5. [R8-P1-4b] manual_vent_barrier requires integer maxGrantsPerTide in [1, 3]
+    const missingBarrierCap = cloneBundle();
+    missingBarrierCap.cards = missingBarrierCap.cards.map((c) =>
+      c.id === 'survival-emergency-purge-shield'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [
+                {
+                  kind: 'manual_vent_barrier',
+                  minPeakHeat: 55,
+                  coolTargetHeat: 48,
+                  barrierGrant: 20,
+                  maxBarrier: 36,
+                  overheatSelfDamage: 5,
+                },
+              ],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(missingBarrierCap).errors.some((e) => e.includes('maxGrantsPerTide'))).toBe(true);
+
+    // 6. [R8-P1-4c] kill_heat_vent requires maxHeatRefundPerSec & maxLockCutRatio and enforces cross-entity net-heat bounds in validateGameData
+    const missingKillVentCaps = cloneBundle();
+    missingKillVentCaps.cards = missingKillVentCaps.cards.map((c) =>
+      c.id === 'chassis-kill-vent'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'kill_heat_vent', heatRefund: 3.0, overheatLockCutSec: 0.15, passiveCoolMultiplier: 0.56 }],
+            },
+          }
+        : c,
+    );
+    const kvErrs = validateGameData(missingKillVentCaps).errors;
+    expect(kvErrs.some((e) => e.includes('maxHeatRefundPerSec'))).toBe(true);
+    expect(kvErrs.some((e) => e.includes('maxLockCutRatio'))).toBe(true);
+
+    // 7. [R8-P1-4d] excludedTurrets must leave >= 2 eligible turrets when bundle has >= 2 turrets
+    const singleTurretSilo = cloneBundle();
+    singleTurretSilo.cards = singleTurretSilo.cards.map((c) =>
+      c.id === 'ballistics-trifurcate-prism'
+        ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel'] } }
+        : c,
+    );
+    expect(validateGameData(singleTurretSilo).errors.some((e) => e.includes('at least 2 eligible'))).toBe(true);
+
+    // 8. [R8-P2-1] Copy accuracy: no turret claims 最脆 unless it actually has the minimum maxHp
+    const minTurretHp = Math.min(...TURRETS.map((t) => t.hull.maxHp));
+    for (const turret of TURRETS) {
+      if (turret.weaknesses.some((w) => w.includes('最脆'))) {
+        expect(turret.hull.maxHp, `${turret.id} claims 最脆 but maxHp=${turret.hull.maxHp} > min=${minTurretHp}`).toBe(minTurretHp);
+      }
+    }
   });
 });

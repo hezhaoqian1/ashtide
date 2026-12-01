@@ -48,12 +48,12 @@ const HULL_PATCH: FieldTuningDef = {
 const BULKHEAD_BRACE: FieldTuningDef = {
   id: 'tuning-bulkhead-brace',
   name: '壁垒加固',
-  summary: '炮体基础最大耐久永久 +10（受耐久倍率影响，单局最多叠加 5 层），并同步修复等量实增耐久。',
+  summary: '炮体基础最大耐久永久 +9（受耐久倍率影响，单局最多叠加 5 层），并立刻修复 6 点耐久（不超过本次实增上限）。',
   maxStacks: 5,
   effect: {
     kind: 'hull_plating',
-    maxHpBonus: 10,
-    instantRepair: 10,
+    maxHpBonus: 9,
+    instantRepair: 6,
   },
 };
 

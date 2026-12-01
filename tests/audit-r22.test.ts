@@ -525,7 +525,7 @@ describe('R22 Independent Adversarial 5-Category Quality Audit Regressions', () 
       const sightTris = s.worldGfx.triangles.filter((t) => {
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
-        return Math.abs(cx - 270) < 3 && cy > 460 && cy < 740;
+        return Math.abs(cx - 270) < 3 && cy > 460 && cy < 740 && t.color !== 0x0d1015;
       });
       expect(sightTris.length).toBeGreaterThan(0);
       const tri = sightTris[0]!;

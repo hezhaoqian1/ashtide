@@ -69,18 +69,24 @@ export interface BotPolicyRuntime {
   readonly KNOWN_RULE_CARD_IDS: readonly string[];
   readonly KNOWN_TUNING_IDS: readonly string[];
   readonly KNOWN_ASHLING_IDS: readonly string[];
+  readonly BASE_HEAT_PER_SHOT: Readonly<Record<string, number>>;
+  readonly BASE_FIRE_RATE: Readonly<Record<string, number>>;
+  readonly TIER_HEAT_MULT: readonly [number, number, number, number];
+  readonly TIER_RATE_MULT: readonly [number, number, number, number];
   getPolicyVersion(policy: BotPolicyName): string;
   createControllerState(): BotControllerState;
   isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean;
   estimateAsherWorldSpeed(
     a: TelemetryAsherSnapshot,
     appliedCardIds?: readonly string[],
+    ashencrownForm?: number,
   ): number;
   computeEffectiveHeatPerShot(
     turretId: string,
     appliedCardIds: readonly string[],
     hp: number | null | undefined,
     maxHp: number | null | undefined,
+    ashencrownForm?: number,
   ): number;
   computeSafeCeiling(
     turretId: string,
@@ -90,6 +96,8 @@ export interface BotPolicyRuntime {
     hp: number | null | undefined,
     maxHp: number | null | undefined,
     hasHeatFlareTelegraph: boolean,
+    ashencrownForm?: number,
+    flareMarginOverride?: number,
   ): number;
   decideAim(
     policy: BotPolicyName,
@@ -189,6 +197,12 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     'fissure-husk',
     'ember-spitter',
     'ash-mite',
+    'slag-aegis',
+    'scorch-hexer',
+    'ash-warder',
+    'flare-skitter',
+    'cinder-brood',
+    'kiln-ram',
   ];
 
   function clamp(value: number, min: number, max: number): number {
@@ -243,9 +257,38 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     return a.simY + radius > TOP_ENGAGE_Y;
   }
 
+  function isKilnRamEnraged(a: TelemetryAsherSnapshot): boolean {
+    return a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.5 + 1e-9;
+  }
+
+  function isExposedSlagAegis(a: TelemetryAsherSnapshot): boolean {
+    return a.kind === 'slag-aegis' && !(a.shield > 0);
+  }
+
+  function detectActiveAshencrownForm(ashers: readonly TelemetryAsherSnapshot[]): number {
+    if (!Array.isArray(ashers)) {
+      return 0;
+    }
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (
+        a &&
+        a.isBoss &&
+        a.hp > 0 &&
+        (a.simY >= BOSS_ENGAGE_Y || (Number.isFinite(a.formIndex) && a.formIndex >= 2)) &&
+        (a.kind === 'tidebringer-ashencrown' ||
+          (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0))
+      ) {
+        return Number.isFinite(a.formIndex) && a.formIndex >= 1 ? Math.trunc(a.formIndex) : 1;
+      }
+    }
+    return 0;
+  }
+
   function estimateAsherWorldSpeed(
     a: TelemetryAsherSnapshot,
     appliedCardIds?: readonly string[],
+    ashencrownForm = 0,
   ): number {
     let speed: number;
     if (a.isBoss) {
@@ -270,9 +313,38 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         case 'ember-spitter':
           speed = a.simY >= 325 ? 0 : 127.5; // 170 * 0.75, stopY = 820 - 660 * 0.75 = 325
           break;
+        case 'slag-aegis':
+          speed = 33; // 44 * 0.75
+          break;
+        case 'scorch-hexer':
+          speed = a.simY >= 415 ? 0 : 43.5; // 58 * 0.75, stopY = 820 - 540 * 0.75 = 415
+          break;
+        case 'ash-warder':
+          speed = 28.5; // 38 * 0.75
+          break;
+        case 'flare-skitter':
+          speed = 84; // 112 * 0.75
+          break;
+        case 'cinder-brood':
+          speed = 27; // 36 * 0.75
+          break;
+        case 'kiln-ram':
+          speed = isKilnRamEnraged(a) ? 42.9 : 19.5; // 26 * 0.75 (2.2x enraged = 57.2 * 0.75 = 42.9)
+          break;
         default:
           speed = 34.5;
           break;
+      }
+      if (Array.isArray(appliedCardIds)) {
+        if (hasCard(appliedCardIds, 'tide-blood-surge')) {
+          speed *= 1.02;
+        }
+        if (hasCard(appliedCardIds, 'tide-glass-bounty')) {
+          speed *= 1.06;
+        }
+      }
+      if (ashencrownForm === 2) {
+        speed *= 1.05;
       }
     }
     if (
@@ -332,6 +404,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     appliedCardIds: readonly string[],
     hp: number | null | undefined,
     maxHp: number | null | undefined,
+    ashencrownForm = 0,
   ): number {
     let heatPerShot = BASE_HEAT_PER_SHOT[turretId] ?? 12.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
@@ -355,6 +428,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           : 0;
       heatPerShot *= 1 + 0.58 * missingHpRatio;
     }
+    // [R28-D1.2] Ashencrown Phase 3 (redline_brinkmanship) multiplies shot & surcharge heat by 1.12x
+    if (ashencrownForm === 3) {
+      heatPerShot *= 1.12;
+    }
     return heatPerShot;
   }
 
@@ -365,9 +442,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     appliedCardIds: readonly string[],
     hp: number | null | undefined,
     maxHp: number | null | undefined,
+    ashencrownForm = 0,
   ): number {
     const safeMaxHeat = Number.isFinite(maxHeat) && maxHeat > 0 ? maxHeat : 100;
-    const effHeat = computeEffectiveHeatPerShot(turretId, appliedCardIds, hp, maxHp);
+    const effHeat = computeEffectiveHeatPerShot(turretId, appliedCardIds, hp, maxHp, ashencrownForm);
     const mult = TIER_HEAT_MULT[clampTier(tier)] ?? 1.0;
     return (effHeat * mult) / safeMaxHeat;
   }
@@ -380,6 +458,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     hp: number | null | undefined,
     maxHp: number | null | undefined,
     hasHeatFlareTelegraph: boolean,
+    ashencrownForm = 0,
+    flareMarginOverride?: number,
   ): number {
     const nextShot = computeNextShotHeatRatio(
       turretId,
@@ -388,8 +468,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       hp,
       maxHp,
+      ashencrownForm,
     );
-    const flareMargin = hasHeatFlareTelegraph ? 0.16 : 0;
+    const flareMargin =
+      typeof flareMarginOverride === 'number' && Number.isFinite(flareMarginOverride)
+        ? flareMarginOverride
+        : hasHeatFlareTelegraph
+          ? 0.16
+          : 0;
     const baseCeiling = Math.min(0.89, 0.985 - nextShot);
     return clamp(baseCeiling - flareMargin, 0.25, 0.89);
   }
@@ -518,7 +604,13 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       const d = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
       if (d <= 740) {
         inRange.push(a);
-        if (a.kind === 'ember-spitter' || a.isBoss) {
+        if (
+          a.kind === 'ember-spitter' ||
+          a.kind === 'scorch-hexer' ||
+          a.kind === 'ash-warder' ||
+          a.kind === 'flare-skitter' ||
+          a.isBoss
+        ) {
           hasPriorityRangedOrBoss = true;
         }
       }
@@ -562,6 +654,18 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
       if (a.kind === 'ember-spitter' || a.isBoss) {
         score += 120;
+      } else if (a.kind === 'scorch-hexer') {
+        score += 160;
+      } else if (a.kind === 'flare-skitter') {
+        score += 180;
+      } else if (a.kind === 'ash-warder') {
+        score += 150;
+      } else if (a.kind === 'cinder-brood') {
+        score += 90;
+      } else if (isExposedSlagAegis(a)) {
+        score += 140;
+      } else if (isKilnRamEnraged(a)) {
+        score += 160;
       }
       for (let j = 0; j < inRange.length; j += 1) {
         if (i === j) continue;
@@ -592,9 +696,12 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   function decideCinderlobAim(
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
+    ashencrownForm = 0,
   ): BotAimDecision {
     const BLAST_RADIUS = 70;
     const FUSE_SEC = 0.5;
+    const activeAshencrownForm =
+      ashencrownForm > 0 ? ashencrownForm : detectActiveAshencrownForm(engageable);
     const predX: number[] = [];
     const predY: number[] = [];
     const weights: number[] = [];
@@ -603,7 +710,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       const a = engageable[i]!;
       const px = clamp(a.simX, ROAD_LEFT, ROAD_RIGHT);
       const py = clamp(
-        a.simY + estimateAsherWorldSpeed(a, appliedCardIds) * FUSE_SEC,
+        a.simY + estimateAsherWorldSpeed(a, appliedCardIds, activeAshencrownForm) * FUSE_SEC,
         TOP_ENGAGE_Y,
         815,
       );
@@ -616,8 +723,20 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
       if (a.kind === 'ember-spitter') {
         w += 1.2;
+      } else if (a.kind === 'scorch-hexer') {
+        w += 1.5;
+      } else if (a.kind === 'ash-warder') {
+        w += 1.4;
+      } else if (a.kind === 'flare-skitter') {
+        w += 1.3;
+      } else if (a.kind === 'cinder-brood') {
+        w += 1.1;
       } else if (a.kind === 'fissure-husk') {
         w += 1.0;
+      } else if (a.kind === 'kiln-ram') {
+        w += isKilnRamEnraged(a) ? 1.5 : 0.7;
+      } else if (a.kind === 'slag-aegis') {
+        w += isExposedSlagAegis(a) ? 1.1 : 0.6;
       } else if (a.kind === 'cinder-dart') {
         w += 0.35;
       }
@@ -742,6 +861,18 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         }
         if (b.kind === 'ember-spitter') {
           w += 1.4;
+        } else if (b.kind === 'scorch-hexer') {
+          w += 1.8;
+        } else if (b.kind === 'flare-skitter') {
+          w += 1.6;
+        } else if (b.kind === 'ash-warder') {
+          w += 1.5;
+        } else if (b.kind === 'cinder-brood') {
+          w += 1.0;
+        } else if (b.kind === 'slag-aegis') {
+          w += isExposedSlagAegis(b) ? 1.2 : 0.9;
+        } else if (b.kind === 'kiln-ram') {
+          w += isKilnRamEnraged(b) ? 1.6 : 0.8;
         }
         if (b.isBoss) {
           w += 1.8;
@@ -825,6 +956,18 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         }
         if (b.kind === 'ember-spitter') {
           w += 2.4;
+        } else if (b.kind === 'scorch-hexer') {
+          w += 2.8;
+        } else if (b.kind === 'ash-warder') {
+          w += 2.4;
+        } else if (b.kind === 'flare-skitter') {
+          w += 2.2;
+        } else if (b.kind === 'cinder-brood') {
+          w += 1.4;
+        } else if (b.kind === 'slag-aegis') {
+          w += isExposedSlagAegis(b) ? 1.5 : 1.2;
+        } else if (b.kind === 'kiln-ram') {
+          w += isKilnRamEnraged(b) ? 2.2 : 1.0;
         }
         if (b.isBoss) {
           w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
@@ -860,11 +1003,19 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       if (a.simY > maxSimY) {
         maxSimY = a.simY;
       }
-      if (a.simY >= 640) {
+      const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
+      if (a.simY >= 640 || isUrgentSkitter) {
+        const candUrgency = a.kind === 'flare-skitter' ? a.simY + 120 : a.simY;
+        const emUrgency =
+          emergency === null
+            ? Number.NEGATIVE_INFINITY
+            : emergency.kind === 'flare-skitter'
+              ? emergency.simY + 120
+              : emergency.simY;
         if (
           emergency === null ||
-          a.simY > emergency.simY ||
-          (a.simY === emergency.simY && a.id < emergency.id)
+          candUrgency > emUrgency ||
+          (candUrgency === emUrgency && a.id < emergency.id)
         ) {
           emergency = a;
         }
@@ -890,7 +1041,13 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         for (let i = 0; i < farPool.length; i += 1) {
           const a = farPool[i]!;
           let s = a.simY * 0.5;
-          if (a.kind === 'ember-spitter') s += 400;
+          if (a.kind === 'scorch-hexer') s += 460;
+          else if (a.kind === 'ember-spitter') s += 400;
+          else if (a.kind === 'flare-skitter') s += 380;
+          else if (a.kind === 'ash-warder') s += 340;
+          else if (isKilnRamEnraged(a)) s += 300;
+          else if (isExposedSlagAegis(a)) s += 260;
+          else if (a.kind === 'cinder-brood') s += 220;
           if (a.isBoss) s += 250;
           if (
             s > bestFarScore + 1e-9 ||
@@ -904,15 +1061,25 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
     }
 
-    // 3. Otherwise prioritize ember-spitter, then nearest engageable
-    const spitters: TelemetryAsherSnapshot[] = [];
+    // 3. Otherwise prioritize high-threat specials, then nearest engageable
+    const highPrioritySpecials: TelemetryAsherSnapshot[] = [];
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
-      if (a.kind === 'ember-spitter') {
-        spitters.push(a);
+      if (
+        a.kind === 'scorch-hexer' ||
+        a.kind === 'ember-spitter' ||
+        a.kind === 'ash-warder' ||
+        a.kind === 'flare-skitter' ||
+        isExposedSlagAegis(a) ||
+        isKilnRamEnraged(a)
+      ) {
+        highPrioritySpecials.push(a);
       }
     }
-    const target = spitters.length > 0 ? pickNearestTarget(spitters) : pickNearestTarget(engageable);
+    const target =
+      highPrioritySpecials.length > 0
+        ? pickNearestTarget(highPrioritySpecials)
+        : pickNearestTarget(engageable);
     return clampAimResult(target.simX, target.simY, true, false);
   }
 
@@ -1015,11 +1182,13 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
     }
 
+    const rawAshencrownForm = detectActiveAshencrownForm(ashers);
+
     switch (turretId) {
       case 'mawbore':
         return decideMawboreAim(engageable);
       case 'cinderlob':
-        return decideCinderlobAim(engageable, appliedCardIds);
+        return decideCinderlobAim(engageable, appliedCardIds, rawAshencrownForm);
       case 'tidereel':
         return decideTidereelAim(engageable);
       case 'ridgebreaker':
@@ -1047,13 +1216,21 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const heatRatio = clamp(turret.heat / turret.maxHeat, 0, 1.5);
     const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
 
+    const ashencrownForm = detectActiveAshencrownForm(snapshot.ashers);
     let hasHeatFlareTelegraph = false;
+    let hasHeavyHeatFlareTelegraph = false;
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
         if (a && a.hp > 0 && a.telegraphKind === 'heat_flare') {
           hasHeatFlareTelegraph = true;
-          break;
+          const isAshencrown =
+            a.kind === 'tidebringer-ashencrown' ||
+            (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0);
+          if (!isAshencrown) {
+            hasHeavyHeatFlareTelegraph = true;
+            break;
+          }
         }
       }
     }
@@ -1067,6 +1244,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const effRateForDetect = computeEffectiveFireRate(
       turretId,
@@ -1108,7 +1286,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     controller.lastHeatRatio = heatRatio;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
-    const flareMargin = hasHeatFlareTelegraph ? 0.16 : 0;
+    // Ashencrown Phase 1 heat_flare is +6 (0.08 margin); Ironspine/Breachfang heat_flare is +14 (0.16 margin)
+    const flareMargin = hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 0.16 : 0.08) : 0;
     const safeCeiling = computeSafeCeiling(
       turretId,
       currentTier,
@@ -1117,6 +1296,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.hp,
       snapshot.maxHp,
       hasHeatFlareTelegraph,
+      ashencrownForm,
+      flareMargin,
     );
 
     // Clear ack once sim reflects the requested tier
@@ -1131,6 +1312,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const imminentOverheatAtT0 =
       !turret.overheated && currentTier === 0 && heatRatio + nextShot0 + flareMargin >= 0.97;
@@ -1187,6 +1369,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const nextShot2 = computeNextShotHeatRatio(
       turretId,
@@ -1195,6 +1378,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const nextShot3 = computeNextShotHeatRatio(
       turretId,
@@ -1203,6 +1387,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const nextShotCurrent = computeNextShotHeatRatio(
       turretId,
@@ -1211,6 +1396,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const safeCeilingTier1 = computeSafeCeiling(
       turretId,
@@ -1220,6 +1406,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.hp,
       snapshot.maxHp,
       hasHeatFlareTelegraph,
+      ashencrownForm,
+      flareMargin,
     );
 
     const shouldHoldFireOnDownshift = (): boolean => {
@@ -1233,30 +1421,13 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         appliedCardIds,
         snapshot.hp,
         snapshot.maxHp,
+        ashencrownForm,
       );
       return heatRatio + nextShotAfterDown + flareMargin >= 0.97;
     };
 
-    // If cold-bore-chamber was forced, keep heat cool (< 0.34) instead of Redline surfing
-    if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber')) {
-      if (currentTier > 0 && heatRatio >= 0.30) {
-        if (canEmitShift) {
-          controller.lastThrottleTick = tick;
-          controller.pendingTargetTier = currentTier - 1;
-          return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
-        }
-      } else if (currentTier === 0 && snapshot.hasEngageable && heatRatio <= 0.16 && canEmitShift) {
-        controller.lastThrottleTick = tick;
-        controller.pendingTargetTier = 1;
-        return { action: 'up', holdFire: false, safeCeiling };
-      }
-      return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
-    }
-
     // [R25-1.3 / R26-1.1] Active manual_vent_barrier (survival-emergency-purge-shield): vent 56% -> <=47%
-    // via RMB holdFire ONLY on a bounded cooldown when hurt (hpRatio < 0.80, safe highway maxSimY < 560,
-    // cooldown >= 540t) OR during a genuinely quiet opening window (maxSimY < 380, cooldown >= 600t).
-    // Step down out of Tier 2/3 while holding fire so breach aborts never drop out of Tier 3 at fireCooldown=0.
+    // Evaluated BEFORE cold-bore so cold-bore never dead-codes emergency-purge-shield when external heat pushes >=56%.
     if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
       let maxAsherSimY = 0;
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
@@ -1322,6 +1493,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      ashencrownForm,
     );
     const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
     const lastTierForReload = controller.lastShotTier >= 0 ? controller.lastShotTier : currentTier;
@@ -1352,6 +1524,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         snapshot.hp,
         snapshot.maxHp,
         hasHeatFlareTelegraph,
+        ashencrownForm,
+        flareMargin,
       );
       const nextShotForTarget = computeNextShotHeatRatio(
         turretId,
@@ -1360,6 +1534,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         appliedCardIds,
         snapshot.hp,
         snapshot.maxHp,
+        ashencrownForm,
       );
       return (
         heatRatio + surcharge < nextCeiling - 0.015 &&
@@ -1367,10 +1542,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       );
     };
 
-    // [C1-1] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
-    // keep at least 6 ticks of pre-shot safety margin (and <= 82% of effective reload) while
-    // cooling passively at full coolRate instead of dropping to Tier 0 on tick +1 after every shot.
-    const safeMidReloadWindow = Math.min(Math.floor(reloadTicks * 0.82), reloadTicks - 6);
+    // [C1-1 / R28-D1.2] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
+    // cool passively in Tier 1 instead of dropping to Tier 0 on tick +1; tighten under Ashencrown Law 1 (0.88x cooling).
+    const midReloadFrac = ashencrownForm === 1 ? 0.72 : 0.82;
+    const midReloadMarginTicks = ashencrownForm === 1 ? 7 : 6;
+    const safeMidReloadWindow = Math.min(
+      Math.floor(reloadTicks * midReloadFrac),
+      reloadTicks - midReloadMarginTicks,
+    );
     const inSafeMidReload =
       currentTier === 1 &&
       controller.lastShotTier === 1 &&
@@ -1381,6 +1560,57 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       !hasHeatFlareTelegraph &&
       !prevHadHeatFlare &&
       heatRatio < 0.985;
+
+    // [R28-D1.1] Cold-bore-chamber (<0.28 heat = +36% dmg, >0.58 heat = 0.75x):
+    // - During Ashencrown Phase 3 (redline_brinkmanship +35% dmg >=50% heat -> 1.45*1.35*0.75 = 1.468x > 1.36x), pivot to Redline surfing.
+    // - Otherwise, stay in Tier 1 during heavy-cannon mid-reload cooling, burst Tier 2 while <0.34,
+    //   and only dip to Tier 0 above 0.34 (returning to Tier 1 at <=0.28) to avoid Tier-0 starvation.
+    if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3) {
+      if (currentTier > 1 && heatRatio >= 0.32 && canEmitShift) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = currentTier - 1;
+        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+      }
+      if (
+        currentTier === 1 &&
+        (!inSafeMidReload || heatRatio >= safeCeiling) &&
+        heatRatio >= 0.34 &&
+        canEmitShift
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 0;
+        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+      }
+      if (
+        currentTier === 0 &&
+        snapshot.hasEngageable &&
+        heatRatio <= 0.28 &&
+        heatRatio + estimateUpshiftSurcharge(1) < 0.34 &&
+        canEmitShift
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 1;
+        return { action: 'up', holdFire: false, safeCeiling };
+      }
+      if (
+        currentTier === 1 &&
+        snapshot.hasEngageable &&
+        heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < 0.34 &&
+        canSafelyUpshiftTo(2) &&
+        canEmitShift
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 2;
+        return { action: 'up', holdFire: false, safeCeiling };
+      }
+      return {
+        action: 'none',
+        holdFire:
+          imminentOverheatAtT0 ||
+          (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= 0.98),
+        safeCeiling,
+      };
+    }
 
     if (
       !inSafeMidReload &&
@@ -1514,13 +1744,23 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
     }
 
+    const owned = Array.isArray(context.appliedCardIds) ? context.appliedCardIds : [];
+    const ownsColdBore = hasCard(owned, 'chassis-cold-bore-chamber');
+    const ownsKillVent = hasCard(owned, 'chassis-kill-vent');
+    const ownsTrifurcate = hasCard(owned, 'ballistics-trifurcate-prism');
+    const ownsSniperHorizon = hasCard(owned, 'ballistics-sniper-horizon');
+
     switch (id) {
-      case 'chassis-kill-vent':
-        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel'
-          ? 94
-          : 86;
-      case 'ballistics-trifurcate-prism':
-        return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
+      case 'chassis-kill-vent': {
+        const base =
+          turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
+        // [R28-D1.4] Avoid pairing kill-vent (-44% passive cooling) with cold-bore-chamber
+        return ownsColdBore ? base - 45 : base;
+      }
+      case 'ballistics-trifurcate-prism': {
+        const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
+        return ownsSniperHorizon ? base - 25 : base;
+      }
       case 'ballistics-ricochet-edge':
         return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
           ? 84
@@ -1533,11 +1773,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'chassis-overheat-blast':
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +10% heat tax
         return 10;
-      case 'ballistics-sniper-horizon':
+      case 'ballistics-sniper-horizon': {
         if (turretId === 'mawbore') return 5;
-        if (turretId === 'ridgebreaker' || turretId === 'ashlance') return 90;
-        if (turretId === 'cinderlob' || turretId === 'tidereel') return 68;
-        return 64;
+        let base = 64;
+        if (turretId === 'ridgebreaker' || turretId === 'ashlance') base = 90;
+        else if (turretId === 'cinderlob' || turretId === 'tidereel') base = 68;
+        // [R28-D1.4] Wide 23.5-deg trifurcate fan dilutes long-range single-beam sniper value
+        return ownsTrifurcate ? base - 40 : base;
+      }
       case 'chassis-charge-capacitor':
         if (
           turretId === 'cinderlob' ||
@@ -1586,7 +1829,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'tide-glass-bounty':
         return 32;
       case 'chassis-cold-bore-chamber':
-        return 8;
+        return ownsKillVent ? 2 : 8;
       default:
         return 50;
     }
@@ -1635,6 +1878,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,
     KNOWN_ASHLING_IDS,
+    BASE_HEAT_PER_SHOT,
+    BASE_FIRE_RATE,
+    TIER_HEAT_MULT,
+    TIER_RATE_MULT,
     getPolicyVersion,
     createControllerState,
     isEngageableAsher,

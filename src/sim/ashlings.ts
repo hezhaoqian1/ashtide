@@ -51,11 +51,39 @@ export function resolveUnshieldedHardness(
   const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, def.id)
     ? EXPANSION_ASHLING_BY_ID[def.id]
     : undefined;
-  const raw = def.unshieldedHardness ?? expansionDef?.unshieldedHardness;
+  const raw =
+    def.unshieldedHardness !== undefined && Number.isFinite(def.unshieldedHardness)
+      ? def.unshieldedHardness
+      : expansionDef?.unshieldedHardness;
   if (raw === undefined || !Number.isFinite(raw)) {
     return undefined;
   }
   return clampUnit(raw);
+}
+
+/**
+ * Resolves optional tower-shield linear pierce intercept flag for an Ashling definition.
+ */
+export function resolveShieldBlocksPierce(
+  def: Pick<SimAshlingDef, 'id' | 'shieldBlocksPierce'>,
+): boolean | undefined {
+  const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, def.id)
+    ? EXPANSION_ASHLING_BY_ID[def.id]
+    : undefined;
+  return (def.shieldBlocksPierce ?? expansionDef?.shieldBlocksPierce) === true ? true : undefined;
+}
+
+/**
+ * Pure combat predicate: returns true when a tower-shielded Ashling intercepts linear piercing
+ * shots (consuming remaining pierce on contact while shield holds before impact).
+ */
+export function shouldShieldBlockPierce(
+  asher: Pick<Asher, 'shieldBlocksPierce'>,
+  shieldBeforeHit: number,
+): boolean {
+  return (
+    asher.shieldBlocksPierce === true && Number.isFinite(shieldBeforeHit) && shieldBeforeHit > 0
+  );
 }
 
 export type HardnessTargetSnapshot = Pick<
@@ -88,7 +116,10 @@ export function computeAshlingEffectiveHardness(
     const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, target.kind)
       ? EXPANSION_ASHLING_BY_ID[target.kind]
       : undefined;
-    const rawUnshielded = target.unshieldedHardness ?? expansionDef?.unshieldedHardness;
+    const rawUnshielded =
+      target.unshieldedHardness !== undefined && Number.isFinite(target.unshieldedHardness)
+        ? target.unshieldedHardness
+        : expansionDef?.unshieldedHardness;
     if (rawUnshielded !== undefined && Number.isFinite(rawUnshielded)) {
       return Math.max(clampUnit(rawUnshielded), computeBaseHardness(target.armor, 0));
     }
