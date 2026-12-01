@@ -16,12 +16,14 @@ import {
 } from './constants.ts';
 import {
   getTideHpScale,
+  hasTidebringerRuleOverride,
   isBossEntering,
   makeSummonedAsherSpec,
   sanitizeFinite,
   spawnAsherFromSpec,
   updateTideProgress,
 } from './tide.ts';
+export { hasTidebringerRuleOverride };
 import type { Asher, SimEvent, SimState } from './types.ts';
 
 export interface TidebringerSummonHelpers {
@@ -145,16 +147,6 @@ export function getActiveTidebringerRuleOverride(
   return getActiveTidebringerRuleOverrideFromAshers(state.ashers);
 }
 
-export function hasTidebringerRuleOverride(
-  asher: Pick<Asher, 'isBoss' | 'tidebringerId' | 'formIndex'>,
-): boolean {
-  if (!asher.isBoss || asher.tidebringerId === undefined) {
-    return false;
-  }
-  const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-  return def?.phases[asher.formIndex - 1]?.ruleOverride !== undefined;
-}
-
 export function countLiveShieldTethers(
   state: Pick<SimState, 'ashers'>,
   boss: Pick<Asher, 'id' | 'shieldTetherMaxLinks'>,
@@ -197,7 +189,8 @@ export function computeShieldTetherReduction(
     | 'shieldTetherReduction'
     | 'shieldTetherMaxLinks'
     | 'activeTetherCount'
-  >,
+  > &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
 ): number {
   if (!boss.isBoss || isBossEntering(boss) || (boss.phaseTransitionTicks ?? 0) > 0) {
     return 0;
