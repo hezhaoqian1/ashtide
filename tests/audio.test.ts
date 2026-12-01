@@ -5005,4 +5005,128 @@ describe('ProceduralSoundEngine', () => {
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
   });
+
+  it('Commit #43: differentiates all 4 Tidebringer acoustic profiles across warning, spawn, phase change, and non-climax death while keeping Ironspine/default bit-identical', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({ contextFactory: () => mockCtx });
+    engine.unlock();
+
+    // 1. boss_warning via consumeSimEvents differentiates T5 (55Hz), T10 (73.4Hz), T15 (46Hz), T20 (36.7Hz)
+    const warningRoots: number[] = [];
+    for (const tide of [5, 10, 15, 20]) {
+      const oscBefore = mockCtx.oscillators.length;
+      engine.consumeSimEvents([
+        {
+          type: 'boss_warning',
+          tick: tide * 100,
+          tide,
+          name: tide === 5 ? '铁脊执潮者' : tide === 10 ? '灰幕铸潮者' : tide === 15 ? '蚀壁冲潮者' : '终烬执潮者',
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length, `T${tide} warning allocates exact 4 chord oscillators`).toBe(4);
+      warningRoots.push(Math.round(added[0]!.frequency.ops[0]!.value * 10) / 10);
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(2.0);
+    }
+    expect(warningRoots).toEqual([55, 73.4, 46, 36.7]);
+    expect(new Set(warningRoots).size).toBe(4);
+
+    // 2. boss_spawn via consumeSimEvents differentiates all 4 Boss names while preserving 55/55.8Hz default
+    const spawnRoots: number[] = [];
+    for (const [idx, name] of ['铁脊执潮者', '灰幕铸潮者', '蚀壁冲潮者', '终烬执潮者'].entries()) {
+      const oscBefore = mockCtx.oscillators.length;
+      engine.consumeSimEvents([
+        {
+          type: 'boss_spawn',
+          tick: 1000 + idx * 100,
+          bossId: 4300 + idx,
+          name,
+          formIndex: 1,
+          x: 270,
+          y: 120,
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length, `${name} spawn allocates exact 2 oscillators`).toBe(2);
+      spawnRoots.push(Math.round(added[0]!.frequency.ops[0]!.value * 10) / 10);
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(2.0);
+    }
+    expect(spawnRoots).toEqual([55, 73.4, 46, 36.7]);
+    expect(new Set(spawnRoots).size).toBe(4);
+
+    // 3. boss_phase_change differentiates all 4 Boss kinds (Ironspine 84Hz, Veilcaster >95Hz, Breachfang <75Hz, Ashencrown ~91Hz)
+    const phaseRoots: number[] = [];
+    for (const [idx, kind] of [
+      'tidebringer-ironspine',
+      'tidebringer-veilcaster',
+      'tidebringer-breachfang',
+      'tidebringer-ashencrown',
+    ].entries()) {
+      const oscBefore = mockCtx.oscillators.length;
+      engine.consumeSimEvents([
+        {
+          type: 'boss_phase_change',
+          tick: 2000 + idx * 100,
+          targetId: 4400 + idx,
+          kind,
+          name: kind,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: 'P2',
+          shieldGranted: 0,
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length).toBe(4);
+      phaseRoots.push(Math.round(added[0]!.frequency.ops[0]!.value));
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(1.0);
+    }
+    expect(phaseRoots[0]).toBe(84); // Ironspine bit-identical
+    expect(phaseRoots[1]!).toBeGreaterThan(95); // Veilcaster bright prism
+    expect(phaseRoots[2]!).toBeLessThan(75); // Breachfang heavy abyssal
+    expect(new Set(phaseRoots).size).toBe(4);
+
+    // 4. Non-climax boss kill differentiates Ironspine (standard 1720Hz debris), Veilcaster (heavy prism >2100Hz), Breachfang (abyssal <1400Hz)
+    const deathDebrisHz: number[] = [];
+    for (const [idx, kind] of [
+      'tidebringer-ironspine',
+      'tidebringer-veilcaster',
+      'tidebringer-breachfang',
+    ].entries()) {
+      const oscBefore = mockCtx.oscillators.length;
+      const bufBefore = mockCtx.bufferSources.length;
+      engine.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 3000 + idx * 100,
+          targetId: 4500 + idx,
+          kind,
+          x: 270,
+          y: 360,
+          radius: 46,
+          angle: -Math.PI / 2,
+          overkillDamage: 15,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 120,
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length, `${kind} death preserves exact 6 oscillators`).toBe(6);
+      expect(mockCtx.bufferSources.length - bufBefore, `${kind} death preserves exact 3 noise buffers`).toBe(3);
+      deathDebrisHz.push(Math.round(added[3]!.frequency.ops[0]!.value));
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(1.5);
+    }
+    expect(deathDebrisHz[0]).toBe(1720); // Ironspine bit-identical
+    expect(deathDebrisHz[1]!).toBeGreaterThan(2100); // Veilcaster prism chime
+    expect(deathDebrisHz[2]!).toBeLessThan(1400); // Breachfang heavy anvil
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
+  });
 });

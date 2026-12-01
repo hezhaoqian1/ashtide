@@ -2673,7 +2673,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('1daf6afd');
+      expect(r1.hash).toBe('1aaf3208');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2681,7 +2681,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const c2 = runBatch1All10Scenario('cinderlob', 34052);
       expect(c1.eventTypes.mortar_detonate ?? 0).toBeGreaterThan(0);
       expect(c1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
-      expect(c1.hash).toBe('917008c8');
+      expect(c1.hash).toBe('7a77c79f');
       expect(c2.hash).toBe(c1.hash);
       expect(c2.eventLog).toEqual(c1.eventLog);
 
@@ -2689,7 +2689,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const t2 = runBatch1All10Scenario('tidereel', 34053);
       expect(t1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
       expect(t1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
-      expect(t1.hash).toBe('2b9cd28b');
+      expect(t1.hash).toBe('6a56e6e4');
       expect(t2.hash).toBe(t1.hash);
       expect(t2.eventLog).toEqual(t1.eventLog);
 
@@ -2709,7 +2709,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('1daf6afd');
+      expect(afterThrow.hash).toBe('1aaf3208');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
@@ -4373,7 +4373,12 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     it('(B) suppresses #17 backfire salvage trigger when isShieldBreakSuppressedExpansion (#31 ballistics-casing-bypass) is active', () => {
       const state = makeSalvageTestState(42311);
       expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
-      expect(applyUpgradeCard(state, 'ballistics-casing-bypass', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      // Bidirectional draft conflict blocks drafting #31 when #17 is already active
+      expect(applyUpgradeCard(state, 'ballistics-casing-bypass', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(false);
+      // Verify defense-in-depth runtime suppression guard directly
+      const em = cardsExpansion.getOrCreateExpansionMods(state);
+      em.hasCasingBypass = true;
+      em.casingSuppressShieldBreak = true;
       expect(cardsExpansion.isShieldBreakSuppressedExpansion(state)).toBe(true);
 
       const boss = makeAshencrownP2(42311);

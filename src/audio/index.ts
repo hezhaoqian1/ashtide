@@ -4,6 +4,7 @@ export {
   isTurretDelivery,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
+  resolveBossAudioProfile,
   resolveTurretDelivery,
 } from './types.ts';
 export type {
@@ -21,6 +22,7 @@ export type {
   BiquadFilterNodeLike,
   BladeAudioPhase,
   BladePhaseEventLike,
+  BossAudioProfile,
   BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,

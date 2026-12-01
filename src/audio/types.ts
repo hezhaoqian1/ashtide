@@ -24,6 +24,12 @@ export type AudioWeaponKind =
 
 export type BladeAudioPhase = 'hover' | 'return';
 
+export type BossAudioProfile =
+  | 'ironspine_horn'
+  | 'molten_siren'
+  | 'abyss_drone'
+  | 'finale_brass_choir';
+
 export type AudioToneShape = 'sine' | 'triangle' | 'sawtooth' | 'square';
 
 export type AudioContextStateLike = 'suspended' | 'running' | 'closed' | 'interrupted';
@@ -274,4 +280,47 @@ export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
     default:
       return 'autocannon';
   }
+}
+
+export function resolveBossAudioProfile(bossHint?: string | number): BossAudioProfile {
+  if (typeof bossHint === 'number') {
+    if (!Number.isFinite(bossHint) || bossHint <= 7) {
+      return 'ironspine_horn';
+    }
+    if (bossHint <= 12) {
+      return 'molten_siren';
+    }
+    if (bossHint <= 17) {
+      return 'abyss_drone';
+    }
+    return 'finale_brass_choir';
+  }
+  if (typeof bossHint === 'string' && bossHint.length > 0) {
+    const normalized = bossHint.trim().toLowerCase();
+    if (
+      normalized === 'finale_brass_choir' ||
+      normalized === 'tidebringer-ashencrown' ||
+      normalized === 'tidebringer-sovereign' ||
+      normalized.includes('终烬')
+    ) {
+      return 'finale_brass_choir';
+    }
+    if (
+      normalized === 'abyss_drone' ||
+      normalized === 'tidebringer-breachfang' ||
+      normalized === 'tidebringer-abyssal' ||
+      normalized.includes('蚀壁')
+    ) {
+      return 'abyss_drone';
+    }
+    if (
+      normalized === 'molten_siren' ||
+      normalized === 'tidebringer-veilcaster' ||
+      normalized === 'tidebringer-slagcore' ||
+      normalized.includes('灰幕')
+    ) {
+      return 'molten_siren';
+    }
+  }
+  return 'ironspine_horn';
 }

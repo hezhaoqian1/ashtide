@@ -8466,14 +8466,14 @@ describe('Playtest Harness Regression Suite', () => {
       expect(bot.isEngageableAsher({ ...ashenBase, radius: 260, simY: cappedY - 1 })).toBe(false);
       expect(bot.isEngageableAsher({ ...ashenBase, radius: 260, simY: cappedY })).toBe(true);
 
-      // Non-Law Boss (Ironspine, live radius 44) stays pinned at 148 (147 false / 148 true)
+      // Non-Law Boss (Ironspine, live radius 44) clears opaque top Boss HP bar (108 + 44 = 152, Commit #44 [R20-2])
       const liveIronY = getBossEngageY({
         isBoss: true,
         tidebringerId: 'tidebringer-ironspine',
         formIndex: 1,
         radius: 44,
       });
-      expect(liveIronY).toBe(148);
+      expect(liveIronY).toBe(152);
       const ironspine = makeAsher({
         id: 951,
         kind: 'tidebringer-ironspine',
