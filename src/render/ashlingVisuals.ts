@@ -1683,10 +1683,10 @@ export class AshlingShieldShatterPool {
 /**
  * Draws the dual-layer teal-emerald hexagonal bulwark field projected under `#9 ash-warder`:
  * 1. 24-seg soft teal ground disc (`alpha <= 0.14`, 24 tris)
- * 2. Thin `1.5px` 24-seg outer containment ring (`0x38a89d -> 0x2dd4bf`, `alpha >= 0.70`, CR >= 3.25:1, 48 tris)
- * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.74`, CR >= 3.46:1, 12 tris)
- * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.74`, CR >= 5.12:1, 12 tris)
- * Zero WebGL strokePath, zero per-call allocations, WCAG >= 3.0:1, < 2.0 Hz pulse, strictly monotonic 0/25/50/100%.
+ * 2. Thin `1.5px` 16-seg outer containment ring (`0x38a89d -> 0x2dd4bf`, `alpha >= 0.78`, CR >= 3.05:1 vs `#333845`, 32 tris)
+ * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.80`, CR >= 3.15:1 vs `#333845`, 12 tris)
+ * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.74`, CR >= 4.35:1 vs `#333845`, 12 tris)
+ * Zero WebGL strokePath, zero per-call allocations, WCAG >= 3.0:1 vs asphalt & road lines, < 2.0 Hz pulse, strictly monotonic 0/25/50/100%.
  */
 export function drawAshWarderBulwarkField(
   g: AshlingVisualGraphicsLike,
@@ -1721,16 +1721,16 @@ export function drawAshWarderBulwarkField(
   g.fillStyle(discColor, discAlpha);
   fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
 
-  // 2. Thin 1.5px 24-seg outer containment ring (steady alpha >= 0.70 => CR >= 3.25:1 vs #25282f)
+  // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.78 => CR >= 3.05:1 vs #333845 road lines, 32 tris)
   const ringColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const ringAlpha = clamp(0.7 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.94);
-  drawRingFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, 1.5, ringColor, ringAlpha, clipBounds);
+  const ringAlpha = clamp(0.78 + (0.08 + 0.08 * pulse01) * effFlash, 0, 0.94);
+  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 1.5, ringColor, ringAlpha, clipBounds);
 
-  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, CR >= 3.46:1 vs #25282f)
-  const hexAlpha = clamp(0.74 + (0.12 + 0.08 * pulse01) * effFlash, 0, 0.96);
+  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.80 => CR >= 3.15:1 vs #333845 road lines)
+  const hexAlpha = clamp(0.8 + (0.08 + 0.08 * pulse01) * effFlash, 0, 0.96);
   drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
 
   // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 5.12:1 vs #25282f)

@@ -156,6 +156,8 @@ let stationaryPreXScratch = new Float64Array(512);
 let moverRadiusGroupScratch = new Int32Array(512);
 let movingOrderScratch = new Int32Array(512);
 let statBrakeExemptScratch = new Uint8Array(512);
+let tookLocalGapClusterScratch = new Int32Array(512);
+let tookLocalGapXScratch = new Float64Array(512);
 const kbGridHead = new Int32Array(GRID_CELL_COUNT);
 let kbGridNext = new Int32Array(512);
 let kbRowXScratch = new Float64Array(512);
@@ -737,6 +739,8 @@ function ensureGridCapacity(size: number): void {
   moverRadiusGroupScratch = new Int32Array(cap);
   movingOrderScratch = new Int32Array(cap);
   statBrakeExemptScratch = new Uint8Array(cap);
+  tookLocalGapClusterScratch = new Int32Array(cap);
+  tookLocalGapXScratch = new Float64Array(cap);
   const nextKbGrid = new Int32Array(cap);
   nextKbGrid.fill(-1);
   nextKbGrid.set(kbGridNext);
@@ -1479,7 +1483,7 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
     const dy = target.y - other.y;
     const distSq = dx * dx + dy * dy;
 
-    if (other.isBoss) {
+    if (other.isBoss && target.bulwarkAura === undefined) {
       const auraRadius = sanitizeFinite(other.escortAuraRadius ?? 0, 0, 0, 10_000);
       const escortDr = clamp(
         sanitizeFinite(other.escortDamageReduction ?? 0, 0, 0, 0.75),
@@ -4288,9 +4292,46 @@ function collectReservedPierceIds(
   const cMinY = gridCellY(segMinY - pad);
   const cMaxY = gridCellY(segMaxY + pad);
 
+  const absDirY = dirY < 0 ? -dirY : dirY;
+  const invDirY = absDirY > 1e-6 ? 1 / dirY : 0;
   for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    let rowCMinX = cMinX;
+    let rowCMaxX = cMaxX;
+    if (absDirY > 1e-6) {
+      const rowY0 = GRID_ORIGIN_Y + cy * GRID_CELL_SIZE;
+      const rowY1 = rowY0 + GRID_CELL_SIZE;
+      let sLow: number;
+      let sHigh: number;
+      if (dirY > 0) {
+        sLow = cy === 0 ? 0 : (rowY0 - pad - candidate.hitY) * invDirY;
+        sHigh = cy === GRID_ROWS - 1 ? rayLen : (rowY1 + pad - candidate.hitY) * invDirY;
+      } else {
+        sLow = cy === GRID_ROWS - 1 ? 0 : (rowY1 + pad - candidate.hitY) * invDirY;
+        sHigh = cy === 0 ? rayLen : (rowY0 - pad - candidate.hitY) * invDirY;
+      }
+      const s0 = sLow > 0 ? sLow : 0;
+      const s1 = sHigh < rayLen ? sHigh : rayLen;
+      if (s0 > s1) {
+        continue;
+      }
+      const x0 = candidate.hitX + dirX * s0;
+      const x1 = candidate.hitX + dirX * s1;
+      const slabMinX = x0 < x1 ? x0 : x1;
+      const slabMaxX = x0 > x1 ? x0 : x1;
+      const tightenedMinX = gridCellX(slabMinX - pad);
+      const tightenedMaxX = gridCellX(slabMaxX + pad);
+      if (tightenedMinX > rowCMinX) {
+        rowCMinX = tightenedMinX;
+      }
+      if (tightenedMaxX < rowCMaxX) {
+        rowCMaxX = tightenedMaxX;
+      }
+      if (rowCMinX > rowCMaxX) {
+        continue;
+      }
+    }
     const rowOffset = cy * GRID_COLS;
-    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+    for (let cx = rowCMinX; cx <= rowCMaxX; cx += 1) {
       let idx = gridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = ashers[idx]!;
@@ -6617,6 +6658,105 @@ function precomputeStationaryClusters(
   }
 }
 
+function isEscapeSideClear(
+  moverIdx: number,
+  otherIdx: number,
+  mover: Asher,
+  escapeDir: number,
+  stationaryLen: number,
+  maxRadius: number,
+  marginX: number,
+  marginY: number,
+): boolean {
+  for (let si = 0; si < stationaryLen; si += 1) {
+    const u = stationaryScratch[si]!;
+    const uMinDist = (mover.radius + u.radius) * ASHER_SEPARATION_RATIO;
+    if (
+      Math.abs(mover.y - u.y) < uMinDist * 0.58 &&
+      (u.x - mover.x) * escapeDir > -2 &&
+      Math.abs(u.x - mover.x) < uMinDist + 4
+    ) {
+      return false;
+    }
+  }
+  const searchX = (mover.radius + maxRadius) * ASHER_SEPARATION_RATIO + 4 + marginX;
+  const searchY = (mover.radius + maxRadius) * ASHER_SEPARATION_RATIO * 0.62 + marginY;
+  const cMinX = gridCellX(escapeDir > 0 ? mover.x - marginX : mover.x - searchX);
+  const cMaxX = gridCellX(escapeDir > 0 ? mover.x + searchX : mover.x + marginX);
+  const cMinY = gridCellY(mover.y - searchY);
+  const cMaxY = gridCellY(mover.y + searchY);
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      let mi = gridHead[rowOffset + cx]!;
+      while (mi !== -1) {
+        if (mi !== moverIdx && mi !== otherIdx) {
+          const other = movingScratch[mi]!;
+          const mMinDist = (mover.radius + other.radius) * ASHER_SEPARATION_RATIO;
+          if (
+            Math.abs(other.y - mover.y) < mMinDist * 0.62 &&
+            (other.x - mover.x) * escapeDir > 0 &&
+            Math.abs(other.x - mover.x) < mMinDist + 4
+          ) {
+            return false;
+          }
+        }
+        mi = gridNext[mi]!;
+      }
+    }
+  }
+  return true;
+}
+
+function clampApproachStepAgainstMovers(
+  moverIdx: number,
+  mover: Asher,
+  dirX: number,
+  pushX: number,
+  maxRadius: number,
+  marginX: number,
+  marginY: number,
+): number {
+  let clamped = pushX;
+  const minClearRatio = 0.72;
+  const searchX =
+    (mover.radius + maxRadius) * ASHER_SEPARATION_RATIO * minClearRatio + clamped + marginX;
+  const searchY = (mover.radius + maxRadius) * ASHER_SEPARATION_RATIO * minClearRatio + marginY;
+  const cMinX = gridCellX(dirX > 0 ? mover.x - marginX : mover.x - searchX);
+  const cMaxX = gridCellX(dirX > 0 ? mover.x + searchX : mover.x + marginX);
+  const cMinY = gridCellY(mover.y - searchY);
+  const cMaxY = gridCellY(mover.y + searchY);
+  for (let cy = cMinY; cy <= cMaxY && clamped > 0; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX && clamped > 0; cx += 1) {
+      let mi = gridHead[rowOffset + cx]!;
+      while (mi !== -1) {
+        if (mi !== moverIdx) {
+          const other = movingScratch[mi]!;
+          const dx = (other.x - mover.x) * dirX;
+          if (dx > 0) {
+            const minClear =
+              (mover.radius + other.radius) * ASHER_SEPARATION_RATIO * minClearRatio;
+            const dy = other.y - mover.y;
+            if (Math.abs(dy) < minClear) {
+              const clearDx = Math.sqrt(Math.max(0, minClear * minClear - dy * dy));
+              const safeGap = dx - clearDx;
+              if (safeGap < clamped) {
+                clamped = safeGap > 0 ? safeGap : 0;
+                if (clamped <= 0) {
+                  return 0;
+                }
+              }
+            }
+          }
+        }
+        mi = gridNext[mi]!;
+      }
+    }
+  }
+  return clamped;
+}
+
 function separateMovingAshers(
   state: SimState,
   preMoveXs: Float64Array,
@@ -6774,6 +6914,8 @@ function separateMovingAshers(
   // 100% exact coverage of every pair that can ever overlap across all separation passes.
   let pairCount = 0;
   let maxRadius = 0;
+  const sepGridMarginX = (MAX_TICK_LATERAL_STEP + BOSS_PARTING_MAX_STEP_X) * 2 + 1;
+  const sepGridMarginY = 6;
   if (movingLen >= 2) {
     gridHead.fill(-1);
     for (let i = movingLen - 1; i >= 0; i -= 1) {
@@ -6786,8 +6928,8 @@ function separateMovingAshers(
       gridHead[cell] = i;
     }
 
-    const marginX = (MAX_TICK_LATERAL_STEP + BOSS_PARTING_MAX_STEP_X) * 2 + 1;
-    const marginY = 6;
+    const marginX = sepGridMarginX;
+    const marginY = sepGridMarginY;
     for (let i = 0; i < movingLen; i += 1) {
       const a = movingScratch[i]!;
       const ax0 = a.x;
@@ -6848,6 +6990,7 @@ function separateMovingAshers(
 
   for (let i = 0; i < movingLen; i += 1) {
     statBrakeExemptScratch[i] = 0;
+    tookLocalGapClusterScratch[i] = -1;
   }
 
   let anyMovingOverlap = false;
@@ -6977,7 +7120,18 @@ function separateMovingAshers(
                     Math.max(0, targetAbsDx - Math.abs(seedDx)),
                     Math.max(0, seedMinDist * 0.75 - Math.sqrt(seedDistSq)),
                   );
-            const pushX = Math.min(maxStep, effectiveNeededDx);
+            let pushX = Math.min(maxStep, effectiveNeededDx);
+            if (pushX > 0 && movingLen >= 2 && !seedDeepOverlap) {
+              pushX = clampApproachStepAgainstMovers(
+                i,
+                a,
+                dirX,
+                pushX,
+                maxRadius,
+                sepGridMarginX,
+                sepGridMarginY,
+              );
+            }
             if (pushX > 0) {
               a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
             }
@@ -7004,11 +7158,24 @@ function separateMovingAshers(
                 const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
                 if (!squeezingSide) {
                   if (dirY < 0 && (crossingTopCap || distAfter < seedMinDist * 0.90)) {
-                    const brakeY = Math.min(
-                      overlapAfter,
-                      Math.max(MAX_SEPARATION_Y_STEP * 1.5, origAY - minAY),
-                    );
-                    a.y = clamp(origAY - brakeY, minAY, maxAY);
+                    const shoulderClearing =
+                      !crossingTopCap &&
+                      Math.abs(dxAfter) >= seedMinDist * 0.35 &&
+                      distAfter >= seedMinDist * 0.72;
+                    if (shoulderClearing) {
+                      statBrakeExemptScratch[i] = 1;
+                      if (sepPass === 0) {
+                        const tickStep = Math.max(0, origAY - minAY);
+                        const brakeY = Math.min(overlapAfter, tickStep * 0.65);
+                        a.y = clamp(origAY - brakeY, minAY, maxAY);
+                      }
+                    } else {
+                      const brakeY = Math.min(
+                        overlapAfter,
+                        Math.max(MAX_SEPARATION_Y_STEP * 1.5, origAY - minAY),
+                      );
+                      a.y = clamp(origAY - brakeY, minAY, maxAY);
+                    }
                   } else if (sepPass === 0) {
                     const normalY = distAfter > 1e-6 ? Math.abs(dyAfter) / distAfter : 1;
                     const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.5 * normalY);
@@ -7136,7 +7303,7 @@ function separateMovingAshers(
               }
             }
 
-            let tookLocalGap = false;
+            let tookLocalGap = sepPass > 0 && tookLocalGapClusterScratch[i] === cIdx;
             let queuedAtLocalGap = false;
             if (sepPass === 0 && a.y > clusterTopY + 4) {
               let leftU: Asher | null = null;
@@ -7178,24 +7345,39 @@ function separateMovingAshers(
                   // R24-1: Do not yank a trailing mover into a local gap throat already occupied
                   // by a leading mover (nor exempt it from Y-braking), preventing <0.55 sumR crushes.
                   let gapOccupiedByLeader = false;
-                  for (let mi = 0; mi < movingLen; mi += 1) {
-                    if (mi === i) {
-                      continue;
-                    }
-                    const other = movingScratch[mi]!;
-                    const mSumR = a.radius + other.radius;
-                    const mSep = mSumR * ASHER_SEPARATION_RATIO;
-                    const mDy = other.y - a.y;
-                    if (
-                      Math.abs(mDy) < mSep &&
-                      Math.abs(other.x - localGapX) < mSumR * 0.85 &&
-                      Math.abs(other.x - localGapX) <= Math.abs(a.x - localGapX) + 2
-                    ) {
-                      const otherLeads =
-                        mDy > 0.5 || (Math.abs(mDy) <= 0.5 && other.id < a.id);
-                      if (otherLeads) {
-                        gapOccupiedByLeader = true;
-                        break;
+                  if (movingLen >= 2) {
+                    const gapSearchX = (a.radius + maxRadius) * 0.85 + sepGridMarginX;
+                    const gapSearchY =
+                      (a.radius + maxRadius) * ASHER_SEPARATION_RATIO + sepGridMarginY;
+                    const gcMinX = gridCellX(localGapX - gapSearchX);
+                    const gcMaxX = gridCellX(localGapX + gapSearchX);
+                    const gcMinY = gridCellY(a.y - gapSearchY);
+                    const gcMaxY = gridCellY(a.y + gapSearchY);
+                    for (let gcy = gcMinY; gcy <= gcMaxY && !gapOccupiedByLeader; gcy += 1) {
+                      const rowOffset = gcy * GRID_COLS;
+                      for (let gcx = gcMinX; gcx <= gcMaxX && !gapOccupiedByLeader; gcx += 1) {
+                        let mi = gridHead[rowOffset + gcx]!;
+                        while (mi !== -1) {
+                          if (mi !== i) {
+                            const other = movingScratch[mi]!;
+                            const mSumR = a.radius + other.radius;
+                            const mSep = mSumR * ASHER_SEPARATION_RATIO;
+                            const mDy = other.y - a.y;
+                            if (
+                              Math.abs(mDy) < mSep &&
+                              Math.abs(other.x - localGapX) < mSumR * 0.85 &&
+                              Math.abs(other.x - localGapX) <= Math.abs(a.x - localGapX) + 2
+                            ) {
+                              const otherLeads =
+                                mDy > 0.5 || (Math.abs(mDy) <= 0.5 && other.id < a.id);
+                              if (otherLeads) {
+                                gapOccupiedByLeader = true;
+                                break;
+                              }
+                            }
+                          }
+                          mi = gridNext[mi]!;
+                        }
                       }
                     }
                   }
@@ -7215,6 +7397,8 @@ function separateMovingAshers(
                       );
                     }
                     tookLocalGap = true;
+                    tookLocalGapClusterScratch[i] = cIdx;
+                    tookLocalGapXScratch[i] = localGapX;
                     statBrakeExemptScratch[i] = 1;
                     if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
                       const gapDirX = dxGap > 0 ? 1 : -1;
@@ -7227,6 +7411,25 @@ function separateMovingAshers(
                     queuedAtLocalGap = true;
                   }
                 }
+              }
+            } else if (tookLocalGap) {
+              // Persist local-gap transit across sepPass >= 1 so unrelated deep overlaps
+              // elsewhere on the highway never reset tookLocalGap or re-brake gap transit.
+              const dxGap = tookLocalGapXScratch[i]! - a.x;
+              if (hasDeepDirectOverlap && Math.abs(dxGap) > 1e-6) {
+                const pushX = Math.min(deepStatStepX, Math.abs(dxGap));
+                a.x = clampMoverX(
+                  a.x + (dxGap > 0 ? pushX : -pushX),
+                  a.radius,
+                  preXA,
+                  roadLeft,
+                  roadRight,
+                );
+              }
+              if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
+                const gapDirX = dxGap > 0 ? 1 : -1;
+                const prevDir = statPushDirScratch[i]!;
+                statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 0;
               }
             }
 
@@ -7271,6 +7474,17 @@ function separateMovingAshers(
                       }
                     }
                   }
+                }
+                if (pushX > 0 && movingLen >= 2 && !hasDeepDirectOverlap) {
+                  pushX = clampApproachStepAgainstMovers(
+                    i,
+                    a,
+                    dirX,
+                    pushX,
+                    maxRadius,
+                    sepGridMarginX,
+                    sepGridMarginY,
+                  );
                 }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
@@ -7321,12 +7535,12 @@ function separateMovingAshers(
                   const udx = a.x - u.x;
                   const udy = a.y - u.y;
                   const udSq = udx * udx + udy * udy;
-                  // Do not trigger opposite-dirX penU reversal when gliding over the upper arc
-                  // (udy < 0 && -udy >= 0.62 * uMinDist -> clearance >= 0.608 sumR even at dx=0),
-                  // eliminating sepPass=0 vs sepPass=1 oscillation deadlocks above halted spitters.
+                  // Do not trigger opposite-dirX penU reversal when gliding high over the upper arc
+                  // (udy < 0 && -udy >= 0.665 * uMinDist -> clearance >= 0.652 sumR / <34.8% pen even at dx=0),
+                  // eliminating sepPass=0 vs sepPass=1 oscillation deadlocks while keeping spitter pen < 35%.
                   if (
                     udSq < (uMinDist * 0.72) * (uMinDist * 0.72) &&
-                    !(udy < 0 && -udy >= uMinDist * 0.62)
+                    !(udy < 0 && -udy >= uMinDist * 0.665)
                   ) {
                     const ud = Math.sqrt(udSq);
                     const depth = uMinDist - ud;
@@ -7686,72 +7900,42 @@ function separateMovingAshers(
           // or into another mover occupying the escape side; wall-merge right-of-way only applies
           // when neck-and-neck and the escape side is clear.
           if (aWallMergeRightOfWay) {
-            const bEscapeDir = -dirX;
-            for (let si = 0; si < stationaryLen; si += 1) {
-              const u = stationaryScratch[si]!;
-              const uMinDist = (b.radius + u.radius) * ASHER_SEPARATION_RATIO;
-              if (
-                Math.abs(b.y - u.y) < uMinDist * 0.58 &&
-                (u.x - b.x) * bEscapeDir > -2 &&
-                Math.abs(u.x - b.x) < uMinDist + 4
-              ) {
-                aWallMergeRightOfWay = false;
-                break;
-              }
-            }
-            if (aWallMergeRightOfWay) {
-              for (let mi = 0; mi < movingLen; mi += 1) {
-                if (mi === i || mi === j) continue;
-                const other = movingScratch[mi]!;
-                const mMinDist = (b.radius + other.radius) * ASHER_SEPARATION_RATIO;
-                if (
-                  Math.abs(other.y - b.y) < mMinDist * 0.62 &&
-                  (other.x - b.x) * bEscapeDir > 0 &&
-                  Math.abs(other.x - b.x) < mMinDist + 4
-                ) {
-                  aWallMergeRightOfWay = false;
-                  break;
-                }
-              }
-            }
+            aWallMergeRightOfWay = isEscapeSideClear(
+              j,
+              i,
+              b,
+              -dirX,
+              stationaryLen,
+              maxRadius,
+              sepGridMarginX,
+              sepGridMarginY,
+            );
           }
           if (bWallMergeRightOfWay) {
-            const aEscapeDir = dirX;
-            for (let si = 0; si < stationaryLen; si += 1) {
-              const u = stationaryScratch[si]!;
-              const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
-              if (
-                Math.abs(a.y - u.y) < uMinDist * 0.58 &&
-                (u.x - a.x) * aEscapeDir > -2 &&
-                Math.abs(u.x - a.x) < uMinDist + 4
-              ) {
-                bWallMergeRightOfWay = false;
-                break;
-              }
-            }
-            if (bWallMergeRightOfWay) {
-              for (let mi = 0; mi < movingLen; mi += 1) {
-                if (mi === i || mi === j) continue;
-                const other = movingScratch[mi]!;
-                const mMinDist = (a.radius + other.radius) * ASHER_SEPARATION_RATIO;
-                if (
-                  Math.abs(other.y - a.y) < mMinDist * 0.62 &&
-                  (other.x - a.x) * aEscapeDir > 0 &&
-                  Math.abs(other.x - a.x) < mMinDist + 4
-                ) {
-                  bWallMergeRightOfWay = false;
-                  break;
-                }
-              }
-            }
+            bWallMergeRightOfWay = isEscapeSideClear(
+              i,
+              j,
+              a,
+              dirX,
+              stationaryLen,
+              maxRadius,
+              sepGridMarginX,
+              sepGridMarginY,
+            );
           }
           const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
+          const severeOverlap = distSq < (minDist * 0.64) * (minDist * 0.64);
+          const inSpitterBottleneck =
+            statPushDirScratch[i] !== 0 ||
+            statPushDirScratch[j] !== 0 ||
+            statBrakeExemptScratch[i] !== 0 ||
+            statBrakeExemptScratch[j] !== 0;
           let weightAX = weightA;
           let weightBX = weightB;
           if (
             weightAX > 0 &&
             weightBX > 0 &&
-            distSq >= (minDist * 0.55) * (minDist * 0.55)
+            (inSpitterBottleneck ? !severeOverlap : distSq >= (minDist * 0.58) * (minDist * 0.58))
           ) {
             if (aWallMergeRightOfWay) {
               weightAX = 0;
@@ -7797,7 +7981,17 @@ function separateMovingAshers(
           const dist = Math.sqrt(distSq);
           const radialOverlap = minDist - dist;
           const penRatio = minDist > 1e-6 ? radialOverlap / minDist : 1;
-          const maxPushX = deepOverlap ? MAX_SEPARATION_X_STEP * 1.35 : MAX_SEPARATION_X_STEP * 0.75;
+          const maxPushX = inSpitterBottleneck
+            ? severeOverlap
+              ? MAX_SEPARATION_X_STEP * 1.48
+              : deepOverlap
+                ? MAX_SEPARATION_X_STEP * 1.0
+                : MAX_SEPARATION_X_STEP * 0.75
+            : distSq < (minDist * 0.58) * (minDist * 0.58)
+              ? MAX_SEPARATION_X_STEP * 1.45
+              : deepOverlap
+                ? MAX_SEPARATION_X_STEP * 1.35
+                : MAX_SEPARATION_X_STEP * 0.75;
           // Proportional contact stiffness (Hertzian-like): mild grazes push gently while deep overlaps
           // command strong restoring force, so two 85%-clear neighbors never crush a 3rd unit below 55%.
           const stiffness =

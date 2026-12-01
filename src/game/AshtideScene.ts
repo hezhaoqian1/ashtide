@@ -769,6 +769,7 @@ interface ActiveBulwarkEmitter {
   drawY: number;
   radius: number;
   radiusSq: number;
+  dr: number;
 }
 
 const SHIELD_ARC_UNIT_6 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 6);
@@ -998,15 +999,26 @@ export function fillTriangleFan(
       useClip = true;
     }
   }
+  let pMinX = cx;
+  let pMaxX = cx;
+  let pMinY = cy;
+  let pMaxY = cy;
   for (let i = 0; i < count; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
     if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
       return;
     }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
     if (hasClip && !useClip && (vx < minX || vx > maxX || vy < minY || vy > maxY)) {
       useClip = true;
     }
+  }
+  if (hasClip && (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY)) {
+    return;
   }
   if (typeof g.fillTriangle === 'function') {
     let px = verts[0]!;
@@ -2637,11 +2649,12 @@ export class AshtideScene extends Phaser.Scene {
     simX: number;
     simY: number;
     radiusSq: number;
+    dr: number;
   }> = [
-    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
-    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
-    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
-    { id: 0, simX: 0, simY: 0, radiusSq: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0, dr: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0, dr: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0, dr: 0 },
+    { id: 0, simX: 0, simY: 0, radiusSq: 0, dr: 0 },
   ];
   private activeBossEscortAuraCount = 0;
   private readonly bulwarkToneScratch: BulwarkAuraTone = createBulwarkAuraToneScratch();
@@ -3847,14 +3860,15 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private isProtectedByBulwarkEmitter(asher: Asher): boolean {
+  private classifyBulwarkProtectionSource(asher: Asher): 0 | 1 | 2 {
     if (
       asher.isBoss ||
       (this.activeBulwarkEmitterCount <= 0 && this.activeBossEscortAuraCount <= 0) ||
       asher.y + asher.radius <= TOP_ENGAGE_Y
     ) {
-      return false;
+      return 0;
     }
+    let bestWarderDr = 0;
     for (let i = 0; i < this.activeBulwarkEmitterCount; i += 1) {
       const em = this.bulwarkEmitterPool[i];
       if (!em || em.id === asher.id) {
@@ -3863,21 +3877,41 @@ export class AshtideScene extends Phaser.Scene {
       const dx = asher.x - em.simX;
       const dy = asher.y - em.simY;
       if (dx * dx + dy * dy <= em.radiusSq) {
-        return true;
+        const dr =
+          typeof em.dr === 'number' && Number.isFinite(em.dr) && em.dr > 0 ? em.dr : 0.32;
+        if (dr > bestWarderDr) {
+          bestWarderDr = dr;
+        }
       }
     }
-    for (let i = 0; i < this.activeBossEscortAuraCount; i += 1) {
-      const bossEm = this.bossEscortAuraPool[i];
-      if (!bossEm || bossEm.id === asher.id) {
-        continue;
-      }
-      const dx = asher.x - bossEm.simX;
-      const dy = asher.y - bossEm.simY;
-      if (dx * dx + dy * dy <= bossEm.radiusSq) {
-        return true;
+    let bestBossDr = 0;
+    if (asher.bulwarkAura === undefined) {
+      for (let i = 0; i < this.activeBossEscortAuraCount; i += 1) {
+        const bossEm = this.bossEscortAuraPool[i];
+        if (!bossEm || bossEm.id === asher.id) {
+          continue;
+        }
+        const dx = asher.x - bossEm.simX;
+        const dy = asher.y - bossEm.simY;
+        if (dx * dx + dy * dy <= bossEm.radiusSq) {
+          const dr =
+            typeof bossEm.dr === 'number' && Number.isFinite(bossEm.dr) && bossEm.dr > 0
+              ? bossEm.dr
+              : 0.25;
+          if (dr > bestBossDr) {
+            bestBossDr = dr;
+          }
+        }
       }
     }
-    return false;
+    if (bestWarderDr <= 0 && bestBossDr <= 0) {
+      return 0;
+    }
+    return bestWarderDr >= bestBossDr ? 2 : 1;
+  }
+
+  private isProtectedByBulwarkEmitter(asher: Asher): boolean {
+    return this.classifyBulwarkProtectionSource(asher) !== 0;
   }
 
   private getUpgradeCardLayout(choiceCount: number): UpgradeCardLayout {
@@ -10099,6 +10133,7 @@ export class AshtideScene extends Phaser.Scene {
             Number.isFinite(escortDr) &&
             escortDr > 0
           ) {
+            const clampedBossDr = clamp(escortDr, 0, 0.75);
             let bSlot = this.bossEscortAuraPool[bossEscortAuraCount];
             if (bSlot === undefined) {
               bSlot = {
@@ -10106,6 +10141,7 @@ export class AshtideScene extends Phaser.Scene {
                 simX: asher.x,
                 simY: asher.y,
                 radiusSq: escortR * escortR,
+                dr: clampedBossDr,
               };
               this.bossEscortAuraPool.push(bSlot);
             } else {
@@ -10113,6 +10149,7 @@ export class AshtideScene extends Phaser.Scene {
               bSlot.simX = asher.x;
               bSlot.simY = asher.y;
               bSlot.radiusSq = escortR * escortR;
+              bSlot.dr = clampedBossDr;
             }
             bossEscortAuraCount += 1;
           }
@@ -10127,6 +10164,7 @@ export class AshtideScene extends Phaser.Scene {
       if (!Number.isFinite(auraR) || auraR <= 0 || !Number.isFinite(auraDr) || auraDr <= 0) {
         continue;
       }
+      const clampedWarderDr = clamp(auraDr, 0, 0.75);
       const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
       let emDrawX = pos.x;
       const emDrawY = pos.y;
@@ -10152,6 +10190,7 @@ export class AshtideScene extends Phaser.Scene {
           drawY: emDrawY,
           radius: auraR,
           radiusSq: auraR * auraR,
+          dr: clampedWarderDr,
         };
         this.bulwarkEmitterPool.push(slot);
       } else {
@@ -10162,6 +10201,7 @@ export class AshtideScene extends Phaser.Scene {
         slot.drawY = emDrawY;
         slot.radius = auraR;
         slot.radiusSq = auraR * auraR;
+        slot.dr = clampedWarderDr;
       }
       emitterCount += 1;
     }
@@ -11756,9 +11796,10 @@ export class AshtideScene extends Phaser.Scene {
       lodFlags.hasHeatAttack = (asher.turretHeatOnHit ?? 0) > 0;
       lodFlags.isVolatile = asher.selfDestructOnAttack === true;
       const lodStyle = resolveSwarmLodStyle(asher.archetype, asher.kind, lodFlags);
+      const isAshWarderLod = asher.kind === 'ash-warder';
       const spineW = Math.max(3, r * 0.42);
       const spineH = Math.max(4, r * 0.68);
-      g.fillStyle(lodStyle.spineColor, 0.92);
+      g.fillStyle(isAshWarderLod ? 0x121c26 : lodStyle.spineColor, 0.92);
       fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
         lodStyle.isSpitter ||
@@ -11768,9 +11809,32 @@ export class AshtideScene extends Phaser.Scene {
         lodStyle.isEnraged ||
         lodStyle.isHeavyShield
       ) {
-        const sacSize = Math.max(3, r * 0.34);
-        g.fillStyle(lodStyle.accentColor, 0.95);
-        fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, WORLD_HIGHWAY_CLIP_BOUNDS);
+        if (isAshWarderLod && lodStyle.isBulwark) {
+          const emitColor =
+            asherFlashIntensity > 0
+              ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
+              : 0x38a89d;
+          const emitAlpha = 0.85 + 0.12 * asherFlashIntensity;
+          const emitR = Math.max(2.6, r * 0.24);
+          const emitCy = cy - r * 0.16;
+          g.fillStyle(emitColor, emitAlpha);
+          fillQuadFast(
+            g,
+            cx,
+            emitCy - emitR,
+            cx + emitR,
+            emitCy,
+            cx,
+            emitCy + emitR,
+            cx - emitR,
+            emitCy,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        } else {
+          const sacSize = Math.max(3, r * 0.34);
+          g.fillStyle(lodStyle.accentColor, 0.95);
+          fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, WORLD_HIGHWAY_CLIP_BOUNDS);
+        }
       }
       if (lodStyle.isHeavyShield && asher.shield > 0) {
         const heavyShieldEdgeColor =
@@ -11785,7 +11849,12 @@ export class AshtideScene extends Phaser.Scene {
       }
       const lodEyeSize = Math.max(2.2, r * 0.24);
       const lodEyeSpan = Math.max(2.6, r * 0.34);
-      g.fillStyle(lodStyle.eyeColor, 1);
+      const lodEyeColor = isAshWarderLod
+        ? asherFlashIntensity > 0
+          ? lerpColor(0x67ccc0, 0x5eead4, asherFlashIntensity)
+          : 0x67ccc0
+        : lodStyle.eyeColor;
+      g.fillStyle(lodEyeColor, 1);
       fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (this.isProtectedByBulwarkEmitter(asher)) {
@@ -13467,8 +13536,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Protected Bulwark Aura member rim sheen: crisp cyan-steel top arc + rim chevron (zero strokePath, WCAG >= 3.0:1)
-    if (!isWarden && this.isProtectedByBulwarkEmitter(asher)) {
+    // Protected Bulwark Aura member rim sheen: crisp cyan-steel top arc + rim chevron (zero strokePath, WCAG >= 3.0:1);
+    // allies protected by #9 ash-warder additionally display a highway-clipped emerald-teal diamond crest pip
+    // so players immediately distinguish snipeable warder shields from Boss escort_bulwark.
+    const bulwarkProtectionSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
+    if (bulwarkProtectionSource !== 0) {
       const bTone = this.bulwarkToneScratch;
       drawPrecomputedArcFast(
         g,
@@ -13504,6 +13576,28 @@ export class AshtideScene extends Phaser.Scene {
         bTone.memberRimAlpha,
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
+      if (bulwarkProtectionSource === 2) {
+        const crestColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
+            : 0x38a89d;
+        const crestAlpha = 0.85 + 0.15 * asherFlashIntensity;
+        const pipCy = cy - r - 6;
+        const pipR = 3.2;
+        g.fillStyle(crestColor, crestAlpha);
+        fillQuadFast(
+          g,
+          cx,
+          pipCy - pipR,
+          cx + pipR,
+          pipCy,
+          cx,
+          pipCy + pipR,
+          cx - pipR,
+          pipCy,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
     }
 
     // Single source of truth: HitFlashController enforces WCAG 2.1 <=3Hz anti-strobe cap,

@@ -219,22 +219,89 @@ export function resolveExpansionTideSpawnGroups(
   const matchingGroupCounts: Record<string, number> = {};
   if (rule.reduceCounts !== undefined) {
     const reduceKeys = Object.keys(rule.reduceCounts);
-    for (let i = 0; i < reduceKeys.length; i += 1) {
-      const key = reduceKeys[i]!;
-      // Never deduct an already-merged expansion species during SSOT merge
-      if (
-        (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
-        hasOwn.call(presentIds, key)
-      ) {
-        continue;
+    if (!isPartialMerge) {
+      for (let i = 0; i < reduceKeys.length; i += 1) {
+        const key = reduceKeys[i]!;
+        // Never deduct an already-merged expansion species during SSOT merge
+        if (
+          (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
+          hasOwn.call(presentIds, key)
+        ) {
+          continue;
+        }
+        const rawAmount = rule.reduceCounts[key];
+        if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
+          const baseInt = Math.trunc(rawAmount);
+          if (baseInt > 0) {
+            remainingReduce[key] = baseInt;
+            matchingGroupCounts[key] = 0;
+          }
+        }
       }
-      const rawAmount = rule.reduceCounts[key];
-      if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
-        const baseInt = Math.trunc(rawAmount);
-        const effectiveAmount = isPartialMerge
-          ? Math.min(baseInt, Math.max(0, Math.round(baseInt * reduceRatio)))
-          : baseInt;
+    } else {
+      // Largest-Remainder (Hamilton's Method) apportionment prevents independent Math.round()
+      // from over-deducting multiple unit keys on partial SSOT merges (e.g. {1,1,1} @ 0.5 -> 2, not 3).
+      const eligibleKeys: string[] = [];
+      const eligibleBase: number[] = [];
+      const allocated: number[] = [];
+      const remainders: number[] = [];
+      let totalBaseReduce = 0;
+      let sumFloor = 0;
+
+      for (let i = 0; i < reduceKeys.length; i += 1) {
+        const key = reduceKeys[i]!;
+        if (
+          (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
+          hasOwn.call(presentIds, key)
+        ) {
+          continue;
+        }
+        const rawAmount = rule.reduceCounts[key];
+        if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
+          const baseInt = Math.trunc(rawAmount);
+          if (baseInt > 0) {
+            const exact = baseInt * reduceRatio;
+            const floorVal = Math.min(baseInt, Math.max(0, Math.floor(exact)));
+            eligibleKeys.push(key);
+            eligibleBase.push(baseInt);
+            allocated.push(floorVal);
+            remainders.push(exact - floorVal);
+            totalBaseReduce += baseInt;
+            sumFloor += floorVal;
+          }
+        }
+      }
+
+      const targetTotal = Math.min(
+        totalBaseReduce,
+        Math.max(0, Math.round(totalBaseReduce * reduceRatio)),
+      );
+      let extras = Math.max(0, targetTotal - sumFloor);
+      while (extras > 0) {
+        let bestIdx = -1;
+        let bestRem = -1;
+        for (let i = 0; i < eligibleKeys.length; i += 1) {
+          if (allocated[i]! >= eligibleBase[i]!) {
+            continue;
+          }
+          const rem = remainders[i]!;
+          if (bestIdx === -1 || rem > bestRem + 1e-12) {
+            bestIdx = i;
+            bestRem = rem;
+          }
+        }
+        if (bestIdx === -1) {
+          break;
+        }
+        allocated[bestIdx] = allocated[bestIdx]! + 1;
+        remainders[bestIdx] = -1;
+        extras -= 1;
+      }
+
+      for (let i = 0; i < eligibleKeys.length; i += 1) {
+        const effectiveAmount = allocated[i]!;
         if (effectiveAmount > 0) {
+          const key = eligibleKeys[i]!;
           remainingReduce[key] = effectiveAmount;
           matchingGroupCounts[key] = 0;
         }
@@ -375,8 +442,8 @@ export function computeScorchHexerChargeRatio(
 /**
  * Pure deterministic predicate returning true when a non-Boss heat-inflicting ranged Ashling
  * is stationed at its firing line (`y >= defenseLineY - stopRange - 1e-6`) and actively inside
- * its `0.65s` pre-fire charge window (`0 < rangedCooldownTicks <= windowTicks`).
- * While braced in this window, ordinary combat knockback is ignored so micro-knockback cannot
+ * its `0.65s` pre-fire charge phase (`0 < rangedCooldownTicks <= phaseTicks`).
+ * While braced in this phase, ordinary combat knockback is ignored so micro-knockback cannot
  * charge-lock it indefinitely; only killing it or a Boss `charge_interrupt` pushback cancels the shot.
  */
 export function isHeatRangedChargingBraced(
