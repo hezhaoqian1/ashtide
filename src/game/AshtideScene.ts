@@ -116,6 +116,7 @@ import {
   drawDeliveryProjectile,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
+  drawSlagAegisShieldHitFlash,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   fillBulwarkAuraVisualTone,
@@ -184,6 +185,7 @@ import {
   isBossCorridorActive,
   isBossEntering,
   replenishStressAshers,
+  resolveAshlingDebutForTide,
   stepSim,
   stressAimForTick,
   turretDefToCreateSimOptions,
@@ -2261,6 +2263,7 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisCount = 0;
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
+  private pendingDebutFallbackKind = '';
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
   private readonly bulwarkToneScratch: BulwarkAuraTone = createBulwarkAuraToneScratch();
@@ -3196,6 +3199,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
@@ -3260,6 +3264,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
@@ -5255,6 +5260,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingDebutBanner.reset();
+      this.pendingDebutFallbackKind = '';
       this.preShieldedAegisCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
@@ -5505,6 +5511,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretTagLabel?.setVisible(false);
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.reset();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
@@ -6534,6 +6541,10 @@ export class AshtideScene extends Phaser.Scene {
               );
               this.soundEngine.playSplitterRupture();
             }
+            const debutMeta = resolveAshlingDebutForTide(this.sim.tide);
+            if (debutMeta !== null && ev.kind === debutMeta.ashlingId) {
+              this.pendingDebutFallbackKind = ev.kind;
+            }
           }
           break;
         }
@@ -6652,7 +6663,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.sourceY,
                 preSnap.radius,
                 this.accessibility,
-                preSnap.turretHeatOnHit,
+                ev.blockedByAegis === true ? 0 : preSnap.turretHeatOnHit,
               );
               this.soundEngine.playVolatileDetonate();
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -6774,6 +6785,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.pendingDebutFallbackKind = '';
           if (ev.tide > 1) {
             this.bossDeathFx.reset();
             this.lastBossDeathFeedback = null;
@@ -10975,34 +10987,30 @@ export class AshtideScene extends Phaser.Scene {
     if (auraRadius > 0 && !isBossEntering(asher)) {
       const auraFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
-      fillPolyDisk(g, cx, cy, auraRadius, 24);
+      fillPolyDisk(g, cx, cy, auraRadius, 24, WORLD_HIGHWAY_CLIP_BOUNDS);
       // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt & strict 0% <= 5% <= ... <= 100% monotonicity:
       // Flash-OFF #5ea3cc @ 0.64 (CR 3.05:1, L 0.1669) < Flash-ON #7dd3fc @ 0.52..0.58 (CR >= 3.50:1, L >= 0.1983)
       const auraRingColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
       const auraRingAlpha = flashVisible ? 0.52 + 0.06 * auraFlashIntensity : 0.64;
-      drawPrecomputedRingFast(g, cx, cy, auraRadius, 24, 1.8, auraRingColor, auraRingAlpha);
+      drawPrecomputedRingFast(
+        g,
+        cx,
+        cy,
+        auraRadius,
+        24,
+        1.8,
+        auraRingColor,
+        auraRingAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
       const auraTickColor = flashVisible ? 0x93c5fd : 0x5ea3cc;
       const auraTickAlpha = flashVisible ? 0.55 + 0.08 * auraFlashIntensity : 0.66;
       const tick = 8;
-      if (typeof g.fillTriangle === 'function') {
-        g.fillStyle(auraTickColor, auraTickAlpha);
-        g.fillRect(cx - auraRadius - 1.1, cy - tick, 2.2, tick * 2);
-        g.fillRect(cx + auraRadius - 1.1, cy - tick, 2.2, tick * 2);
-        g.fillRect(cx - tick, cy - auraRadius - 1.1, tick * 2, 2.2);
-        g.fillRect(cx - tick, cy + auraRadius - 1.1, tick * 2, 2.2);
-      } else {
-        g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-        g.beginPath();
-        g.moveTo(cx - auraRadius, cy - tick);
-        g.lineTo(cx - auraRadius, cy + tick);
-        g.moveTo(cx + auraRadius, cy - tick);
-        g.lineTo(cx + auraRadius, cy + tick);
-        g.moveTo(cx - tick, cy - auraRadius);
-        g.lineTo(cx + tick, cy - auraRadius);
-        g.moveTo(cx - tick, cy + auraRadius);
-        g.lineTo(cx + tick, cy + auraRadius);
-        g.strokePath();
-      }
+      g.fillStyle(auraTickColor, auraTickAlpha);
+      fillClippedRectFast(g, cx - auraRadius - 1.1, cy - tick, 2.2, tick * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + auraRadius - 1.1, cy - tick, 2.2, tick * 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx - tick, cy - auraRadius - 1.1, tick * 2, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx - tick, cy + auraRadius - 1.1, tick * 2, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
     }
 
     // 2. Veilcaster Shield Tether Beams linking Boss wing emitters to living summoned anchor escorts (capped strictly at maxLinks, 1:1 parity with countLiveShieldTethers & Pass 2.5 halos)
@@ -11472,7 +11480,14 @@ export class AshtideScene extends Phaser.Scene {
     if (isWarden) {
       fillPolyDisk(g, cx + 2, cy + 7, r * 0.94, 12);
     } else {
-      g.fillRect(cx - r * 0.78 + 2, cy - r * 0.72 + 5, r * 1.56, r * 1.48);
+      fillClippedRectFast(
+        g,
+        cx - r * 0.78 + 2,
+        cy - r * 0.72 + 5,
+        r * 1.56,
+        r * 1.48,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
@@ -12960,6 +12975,9 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(0xfffdf7, whiteAlpha);
           if (isArmored && asher.kind === 'slag-aegis') {
             fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
+            if (asher.shield > 0) {
+              drawSlagAegisShieldHitFlash(g, cx, cy, r, whiteAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            }
           } else if (asher.kind === 'scorch-hexer') {
             fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
           } else {
@@ -13072,7 +13090,7 @@ export class AshtideScene extends Phaser.Scene {
     if (hasShield && barLayout.shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
       const shW = isGlassCoreHeavyShield ? Math.round(barW * 1.22) : barW;
-      const shX = renderX - shW * 0.5;
+      const shX = clamp(renderX - shW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - shW - 2);
       const shH = 4;
       const shY = barLayout.shY;
       g.fillStyle(0x5ea3cc, 0.85);
@@ -14958,16 +14976,27 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private checkAshlingDebutEmergence(): void {
-    if (
-      this.sim.phase === 'combat' &&
-      this.bannerTimerMs <= 0 &&
-      this.ashlingDebutBanner.onSpeciesEmerged(
+    if (this.sim.phase !== 'combat' || this.bannerTimerMs > 0) {
+      return;
+    }
+    const isStress = this.stressTargetCount > 0;
+    let triggered = this.ashlingDebutBanner.onSpeciesEmerged(
+      this.sim.tide,
+      this.sim.ashers,
+      ASHLING_DEBUT_CLEAR_Y,
+      isStress,
+    );
+    if (!triggered && this.pendingDebutFallbackKind !== '') {
+      triggered = this.ashlingDebutBanner.onSpeciesEngaged(
         this.sim.tide,
-        this.sim.ashers,
-        ASHLING_DEBUT_CLEAR_Y,
-        this.stressTargetCount > 0,
-      )
-    ) {
+        this.pendingDebutFallbackKind,
+        isStress,
+      );
+      this.pendingDebutFallbackKind = '';
+    } else if (triggered) {
+      this.pendingDebutFallbackKind = '';
+    }
+    if (triggered) {
       this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     }
   }
