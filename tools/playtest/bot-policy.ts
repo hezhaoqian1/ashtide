@@ -489,6 +489,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
       heatPerShot *= 1.08;
     }
+    // [B2A-1] #37 scorch-fuel-air applies permanent 1.10x shot heat (546bbb8)
+    if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
+      heatPerShot *= 1.1;
+    }
+    // [B2A-1] #43 pain-shackle applies 1.12x shot heat while any shackle link is active on field (546bbb8)
+    if (hasCard(appliedCardIds, 'ballistics-pain-shackle')) {
+      heatPerShot *= 1.12;
+    }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
       heatPerShot *= Math.pow(0.995, feedServoStacks);
@@ -1253,16 +1261,32 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return clampAimResult(nearest.simX, nearest.simY, true, false);
     }
 
-    // [C1-2] Break Tide 10 Veilcaster's -45% unshreddable shieldTether by snapping to flank anchors
-    // unless an enemy is imminently breaching the defense line (simY >= 700).
-    let hasImminentBreach = false;
+    // [C1-2 / R32-2] Break Tide 10 Veilcaster's -45% unshreddable shieldTether by snapping to flank anchors
+    // unless a non-Boss enemy is imminently breaching the defense line (simY >= 700). Never let a Boss
+    // crossing simY >= 700 suppress its own charge_interrupt or tether-break priority.
+    let hasImminentNonBossBreach = false;
+    let hasCriticalNonBossBreach = false;
+    let interruptBoss: TelemetryAsherSnapshot | null = null;
     for (let i = 0; i < engageable.length; i += 1) {
-      if (engageable[i]!.simY >= 700) {
-        hasImminentBreach = true;
-        break;
+      const a = engageable[i]!;
+      if (!a.isBoss) {
+        if (a.simY >= 700) {
+          hasImminentNonBossBreach = true;
+          if (a.simY >= 770) {
+            hasCriticalNonBossBreach = true;
+          }
+        }
+      } else if (
+        a.shieldTetherActive !== true &&
+        (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
+      ) {
+        if (interruptBoss === null || a.simY > interruptBoss.simY) {
+          interruptBoss = a;
+        }
       }
     }
-    if (!hasImminentBreach) {
+
+    if (!hasImminentNonBossBreach) {
       const tetherAnchors = findVeilcasterTetherAnchors(engageable);
       if (tetherAnchors.length > 0) {
         const anchor = pickNearestTarget(tetherAnchors);
@@ -1279,51 +1303,42 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           return clampAimResult(anchor.simX, anchor.simY, true, false);
         }
       }
+    }
 
-      // [R26-1.2] Focus-fire an engageable Boss telegraphing ranged_barrage or lunge_surge
-      // to trigger charge_interrupt (canceling barrage/lunge and resetting cooldown).
-      let interruptBoss: TelemetryAsherSnapshot | null = null;
-      for (let i = 0; i < engageable.length; i += 1) {
-        const a = engageable[i]!;
-        if (
-          a.isBoss &&
-          a.shieldTetherActive !== true &&
-          (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
-        ) {
-          if (interruptBoss === null || a.simY > interruptBoss.simY) {
-            interruptBoss = a;
-          }
+    // [R26-1.2 / R32-2] Focus-fire an engageable Boss telegraphing ranged_barrage or lunge_surge
+    // to trigger charge_interrupt (canceling barrage/lunge and knocking back Boss). Wall-range Boss
+    // telegraphs (simY >= 640) override non-Boss breaches unless a non-Boss is practically touching the wall (simY >= 770).
+    if (
+      interruptBoss !== null &&
+      (!hasImminentNonBossBreach || (interruptBoss.simY >= 640 && !hasCriticalNonBossBreach))
+    ) {
+      const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
+      if (turretId === 'cinderlob') {
+        const leadY = clamp(
+          interruptBoss.simY + estimateAsherWorldSpeed(interruptBoss, appliedCardIds) * 0.5,
+          TOP_ENGAGE_Y,
+          815,
+        );
+        return clampAimResult(interruptBoss.simX, leadY, true, false);
+      }
+      if (turretId === 'tidereel') {
+        const rx = interruptBoss.simX - TURRET_X;
+        const ry = interruptBoss.simY - TURRET_Y;
+        const len = Math.hypot(rx, ry);
+        if (len > 1e-3) {
+          const apexDist = Math.min(820, len + 32);
+          const clamped = clampPointAlongRay(
+            rx / len,
+            ry / len,
+            apexDist,
+            TOP_ENGAGE_Y + 16,
+            MAX_AIM_Y,
+          );
+          return { aimX: clamped.x, aimY: clamped.y, hasEngageable: true, holdFire: false };
         }
       }
-      if (interruptBoss !== null) {
-        const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
-        if (turretId === 'cinderlob') {
-          const leadY = clamp(
-            interruptBoss.simY + estimateAsherWorldSpeed(interruptBoss, appliedCardIds) * 0.5,
-            TOP_ENGAGE_Y,
-            815,
-          );
-          return clampAimResult(interruptBoss.simX, leadY, true, false);
-        }
-        if (turretId === 'tidereel') {
-          const rx = interruptBoss.simX - TURRET_X;
-          const ry = interruptBoss.simY - TURRET_Y;
-          const len = Math.hypot(rx, ry);
-          if (len > 1e-3) {
-            const apexDist = Math.min(820, len + 32);
-            const clamped = clampPointAlongRay(
-              rx / len,
-              ry / len,
-              apexDist,
-              TOP_ENGAGE_Y + 16,
-              MAX_AIM_Y,
-            );
-            return { aimX: clamped.x, aimY: clamped.y, hasEngageable: true, holdFire: false };
-          }
-        }
-        if (turretId !== 'mawbore' || bossDist <= 740) {
-          return clampAimResult(interruptBoss.simX, interruptBoss.simY, true, false);
-        }
+      if (turretId !== 'mawbore' || bossDist <= 740) {
+        return clampAimResult(interruptBoss.simX, interruptBoss.simY, true, false);
       }
     }
 
@@ -1571,6 +1586,17 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       heatRatio,
       activeGearshiftMult,
     );
+    const nextShotCurrent = computeNextShotHeatRatio(
+      turretId,
+      currentTier,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      ashencrownForm,
+      heatRatio,
+      activeGearshiftMult,
+    );
     const imminentOverheatAtT0 =
       !turret.overheated &&
       currentTier === 0 &&
@@ -1588,11 +1614,23 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         currentTier === 0 &&
         heatRatio >= tier0RedlineCap &&
         heatRatio + nextShot0 + flareMargin > t0UpperBound);
+    // [R32-1] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
+    // trigger a 1-tick overheat, abort an active #16 vent cycle, break #07 cold-bore discipline,
+    // or prematurely release an active prior RMB hold.
+    const holdFireDuringHitstop =
+      !turret.overheated &&
+      (holdFireAtT0 ||
+        (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.025) ||
+        controller.ventBarrierCycleActive ||
+        (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
+          heatRatio >= 0.244 &&
+          (heatRatio >= 0.5 || maxAsherSimY < 680)) ||
+        prevHoldFire);
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
-    // while preserving Tier-0 holdFire in tactical mode so RMB is not dropped right before unfreeze.
+    // while preserving required tactical RMB holdFire so unfreeze never causes 1-tick overheats.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
-      return finish('none', policy === 'tactical' && holdFireAtT0);
+      return finish('none', policy === 'tactical' && holdFireDuringHitstop);
     }
 
     if (turret.overheated) {
@@ -1647,17 +1685,6 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const nextShot3 = computeNextShotHeatRatio(
       turretId,
       3,
-      turret.maxHeat,
-      appliedCardIds,
-      snapshot.hp,
-      snapshot.maxHp,
-      ashencrownForm,
-      heatRatio,
-      activeGearshiftMult,
-    );
-    const nextShotCurrent = computeNextShotHeatRatio(
-      turretId,
-      currentTier,
       turret.maxHeat,
       appliedCardIds,
       snapshot.hp,
@@ -2149,6 +2176,31 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const ownsTrifurcate = hasCard(owned, 'ballistics-trifurcate-prism');
     const ownsSniperHorizon = hasCard(owned, 'ballistics-sniper-horizon');
     const ownsRedlineGov = hasCard(owned, 'chassis-redline-governor');
+    const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
+    // [R32-3 / B2A-1] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
+    // count owned direct-damage-tax cards and apply progressive penalty on the 3rd+ tax card.
+    const isDirectDamageTaxCard = (cardId: string): boolean =>
+      cardId === 'ballistics-ricochet-edge' ||
+      cardId === 'ballistics-arc-conductor' ||
+      cardId === 'ballistics-overkill-concussion' ||
+      cardId === 'ballistics-skewer-rupture' ||
+      cardId === 'ballistics-guardrail-bankshot' ||
+      cardId === 'ballistics-ember-detonator' ||
+      cardId === 'ballistics-arc-pylon-beacon' ||
+      cardId === 'ballistics-gravity-tether' ||
+      cardId === 'survival-kinetic-bulwark-slam';
+    let directTaxCount = 0;
+    for (let i = 0; i < owned.length; i += 1) {
+      if (isDirectDamageTaxCard(owned[i]!)) {
+        directTaxCount += 1;
+      }
+    }
+    const directTaxPenalty =
+      isDirectDamageTaxCard(id) && directTaxCount >= 3
+        ? 28
+        : isDirectDamageTaxCard(id) && directTaxCount === 2
+          ? 12
+          : 0;
 
     switch (id) {
       case 'chassis-kill-vent': {
@@ -2162,16 +2214,20 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         return ownsSniperHorizon ? base - 25 : base;
       }
       case 'ballistics-ricochet-edge':
-        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
-          ? 84
-          : 36;
+        return (
+          (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
+            ? 84
+            : 36) - directTaxPenalty
+        );
       case 'ballistics-gravity-tether':
       case 'ballistics-snare-anchor':
-        return turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance'
-          ? 88
-          : 80;
+        return (
+          (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance'
+            ? 88
+            : 80) - directTaxPenalty
+        );
       case 'chassis-overheat-blast':
-        // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +10% heat tax
+        // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
         if (turretId === 'mawbore') return 5;
@@ -2201,11 +2257,15 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3] Avoid inflating Boss/heavy HP (+15%) on low single-target DPS mortar (cinderlob)
+        // [R25-1.3 / R32-3] Avoid inflating Boss/heavy HP (+15%) on low single-target mortar (cinderlob)
+        // and on ridgebreaker (pierceDamageRamp=0; also locks out corridor_geometry trifurcate-prism).
         if (turretId === 'cinderlob') {
           return 18;
         }
-        return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 78 : 44;
+        if (turretId === 'ridgebreaker') {
+          return 24;
+        }
+        return turretId === 'ashlance' ? 72 : 44;
       case 'tide-armor-salvage-bounty':
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
       case 'tide-split-harvest':
@@ -2237,28 +2297,34 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
-        return turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74;
+        return (turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74) - directTaxPenalty;
       case 'ballistics-guardrail-bankshot':
-        // Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
-        return 42;
+        // [R32-3] Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
+        return Math.max(5, 14 - directTaxPenalty);
       case 'ballistics-overkill-concussion':
-        return turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'tidereel'
-          ? 82
-          : 76;
+        return (
+          (turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'tidereel'
+            ? 82
+            : 76) - directTaxPenalty
+        );
       case 'ballistics-ember-detonator':
-        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 72 : 62;
+        // [R32-3] Zero-overheat bot does not pause 30 ticks (0.50s) to trigger full detonation; avoid 0.80x direct tax
+        return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-arc-conductor':
-        return 80;
+        return 80 - directTaxPenalty;
       case 'survival-aegis-discharge':
         return hpRatio < 0.75 ? 82 : 76;
       case 'chassis-shoulder-autocannon':
         // Tactical bot cruises Tier 0 for 25-50% of combat, maximizing cover-fire uptime
         return 84;
       case 'ballistics-arc-pylon-beacon':
-        return 68;
-      // Batch 2A expansion cards (546bbb8)
-      case 'chassis-quench-discharge':
-        return ownsRedlineGov ? 58 : 74;
+        return 68 - directTaxPenalty;
+      // Batch 2A expansion cards (546bbb8 / B2A-1)
+      case 'chassis-quench-discharge': {
+        // Quench instant vent disarms #16 emergency-purge-shield; avoid pairing with #16
+        const base = ownsRedlineGov ? 58 : 74;
+        return ownsPurgeShield ? base - 30 : base;
+      }
       case 'ballistics-casing-bypass':
         return turretId === 'ashlance' || turretId === 'ridgebreaker' ? 84 : 74;
       case 'ballistics-scorch-fuel-air':
@@ -2266,7 +2332,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'ballistics-pain-shackle':
         return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70;
       case 'survival-kinetic-bulwark-slam':
-        return hpRatio < 0.75 ? 84 : 76;
+        return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
       default:
         return 50;
     }

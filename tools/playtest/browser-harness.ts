@@ -302,10 +302,47 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const heapSamplesMb = [];
   const heapTimeline = [];
   const screenshotPauseWindows = [];
-  const combatWallWindows = [];
+  // [R32-4] Zero-GC parallel TypedArrays storing per-frame combat wall-clock spans for exact
+  // frame/tide attribution without per-frame object allocations (2048 initial cap covers full stress runs).
+  let combatWinCap = 2048;
+  let combatWinCount = 0;
+  let combatWinStart = new Float64Array(combatWinCap);
+  let combatWinEnd = new Float64Array(combatWinCap);
+  let combatWinFrame = new Int32Array(combatWinCap);
+  let combatWinTide = new Int32Array(combatWinCap);
+  let combatWinContiguous = new Uint8Array(combatWinCap);
   let lastWindowWasCombat = false;
   let warmupResumeWallMs = null;
   let longTaskObserver = null;
+
+  function recordCombatWallFrame(startMs, endMs, frameNum, tideNum, contiguous) {
+    if (combatWinCount >= combatWinCap) {
+      const nextCap = combatWinCap * 2;
+      const nextStart = new Float64Array(nextCap);
+      nextStart.set(combatWinStart);
+      const nextEnd = new Float64Array(nextCap);
+      nextEnd.set(combatWinEnd);
+      const nextFrame = new Int32Array(nextCap);
+      nextFrame.set(combatWinFrame);
+      const nextTide = new Int32Array(nextCap);
+      nextTide.set(combatWinTide);
+      const nextContig = new Uint8Array(nextCap);
+      nextContig.set(combatWinContiguous);
+      combatWinStart = nextStart;
+      combatWinEnd = nextEnd;
+      combatWinFrame = nextFrame;
+      combatWinTide = nextTide;
+      combatWinContiguous = nextContig;
+      combatWinCap = nextCap;
+    }
+    const idx = combatWinCount;
+    combatWinStart[idx] = startMs;
+    combatWinEnd[idx] = endMs;
+    combatWinFrame[idx] = frameNum;
+    combatWinTide[idx] = tideNum;
+    combatWinContiguous[idx] = contiguous ? 1 : 0;
+    combatWinCount = idx + 1;
+  }
 
   let bootLongTaskCount = 0;
   let bootMaxLongTaskMs = 0;
@@ -338,24 +375,67 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return Math.round(v * 10000) / 10000;
   }
 
-  function overlapsScreenshotPause(startTime) {
+  function overlapsScreenshotPause(startTime, durationMs) {
+    const dur = Math.max(0, durationMs);
+    const endTime = startTime + dur;
+    const majorityThreshold = Math.max(15, dur * 0.5);
     for (let i = 0; i < screenshotPauseWindows.length; i += 1) {
       const win = screenshotPauseWindows[i];
       if (!win) continue;
       if (startTime >= win.start && (win.end === null || startTime <= win.end)) {
         return true;
       }
+      // Pause/GC stalls triggered at the pause boundary can have PerformanceLongTaskTiming startTime
+      // coarsened slightly before win.start (<= 5ms); tasks starting earlier belong to prior combat frames.
+      if (win.start - startTime <= 5) {
+        const winEnd = win.end === null ? endTime : win.end;
+        const overlap = Math.max(0, Math.min(endTime, winEnd) - Math.max(startTime, win.start));
+        if (overlap > majorityThreshold) {
+          return true;
+        }
+      }
     }
     return false;
   }
 
   function findCombatWindowForLongTask(startTime, durationMs) {
-    const endTime = startTime + Math.max(0, durationMs);
-    for (let i = combatWallWindows.length - 1; i >= 0; i -= 1) {
-      const win = combatWallWindows[i];
-      if (!win) continue;
-      if (startTime >= win.start - 2 && startTime <= win.end && endTime >= win.start) {
-        return win;
+    const dur = Math.max(0, durationMs);
+    const endTime = startTime + dur;
+    let bestIdx = -1;
+    let bestOverlap = -1;
+    for (let i = combatWinCount - 1; i >= 0; i -= 1) {
+      const s = combatWinStart[i];
+      const e = combatWinEnd[i];
+      if (e < startTime - 2) {
+        break;
+      }
+      const overlap = Math.max(0, Math.min(endTime, e) - Math.max(startTime, s));
+      if (overlap >= 10 || (startTime >= s - 2 && startTime <= e && endTime >= s)) {
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) {
+      return {
+        frame: combatWinFrame[bestIdx],
+        tide: combatWinTide[bestIdx],
+      };
+    }
+    // Check contiguous inter-combat-frame gap [end[i-1], start[i]] (same continuous combat segment)
+    for (let i = combatWinCount - 1; i >= 1; i -= 1) {
+      if (combatWinContiguous[i] !== 1) continue;
+      const gapStart = combatWinEnd[i - 1];
+      const gapEnd = combatWinStart[i];
+      if (gapEnd < startTime - 2) {
+        break;
+      }
+      if (startTime >= gapStart && startTime <= gapEnd && endTime >= gapStart) {
+        return {
+          frame: combatWinFrame[i],
+          tide: combatWinTide[i],
+        };
       }
     }
     return null;
@@ -371,10 +451,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         continue;
       }
       const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
-      if (finishedWallMs !== null && startTime > finishedWallMs) {
-        continue;
+      const dur = Math.max(0, entry.duration);
+      const endTime = startTime + dur;
+      if (finishedWallMs !== null) {
+        if (startTime > finishedWallMs) {
+          continue;
+        }
+        if (finishedWallMs - startTime <= 5) {
+          const postFinishOverlap = Math.max(0, endTime - finishedWallMs);
+          if (postFinishOverlap > Math.max(15, dur * 0.5)) {
+            continue;
+          }
+        }
       }
-      if (overlapsScreenshotPause(startTime)) {
+      if (overlapsScreenshotPause(startTime, dur)) {
         continue;
       }
       if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
@@ -382,25 +472,32 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         if (entry.duration > bootMaxLongTaskMs) {
           bootMaxLongTaskMs = entry.duration;
         }
-      } else if (
-        measuredStartWallMs !== null &&
-        startTime >= measuredStartWallMs - 2 &&
-        (warmupResumeWallMs === null || startTime >= warmupResumeWallMs)
-      ) {
-        const combatWin = findCombatWindowForLongTask(startTime, entry.duration);
-        if (combatWin !== null) {
-          combatLongTaskCount += 1;
-          if (entry.duration > combatMaxLongTaskMs) {
-            combatMaxLongTaskMs = entry.duration;
-          }
-          if (combatLongTasks.length < 50) {
-            combatLongTasks.push({
-              startMs: round2(startTime),
-              durationMs: round2(entry.duration),
-              frame: combatWin.lastFrame,
-              tide: combatWin.tide,
-              phase: 'combat',
-            });
+      } else if (measuredStartWallMs !== null) {
+        const afterMeasureStart =
+          startTime >= measuredStartWallMs - 2 ||
+          (endTime > measuredStartWallMs &&
+            endTime - measuredStartWallMs >= Math.max(10, dur * 0.5));
+        const afterWarmupResume =
+          warmupResumeWallMs === null ||
+          startTime >= warmupResumeWallMs ||
+          (endTime > warmupResumeWallMs &&
+            endTime - warmupResumeWallMs >= Math.max(10, dur * 0.5));
+        if (afterMeasureStart && afterWarmupResume) {
+          const combatWin = findCombatWindowForLongTask(startTime, dur);
+          if (combatWin !== null) {
+            combatLongTaskCount += 1;
+            if (entry.duration > combatMaxLongTaskMs) {
+              combatMaxLongTaskMs = entry.duration;
+            }
+            if (combatLongTasks.length < 50) {
+              combatLongTasks.push({
+                startMs: round2(startTime),
+                durationMs: round2(entry.duration),
+                frame: combatWin.frame,
+                tide: combatWin.tide,
+                phase: 'combat',
+              });
+            }
           }
         }
       }
@@ -1391,20 +1488,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (measuredStartWallMs === null) {
         measuredStartWallMs = tBefore;
       }
-      if (lastWindowWasCombat && combatWallWindows.length > 0) {
-        const curWin = combatWallWindows[combatWallWindows.length - 1];
-        curWin.end = tAfter;
-        curWin.lastFrame = renderedFrames;
-        curWin.tide = telemetryAfter.tide;
-      } else {
-        combatWallWindows.push({
-          start: tBefore,
-          end: tAfter,
-          lastFrame: renderedFrames,
-          tide: telemetryAfter.tide,
-        });
-        lastWindowWasCombat = true;
-      }
+      recordCombatWallFrame(tBefore, tAfter, renderedFrames, telemetryAfter.tide, lastWindowWasCombat);
+      lastWindowWasCombat = true;
     } else {
       lastWindowWasCombat = false;
     }
