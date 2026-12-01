@@ -2273,4 +2273,366 @@ describe('R26 Audit Fixes (Core)', () => {
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
     }
   }, 30_000);
+
+  it('[Commit-B v8 P0/P1] closes guardrail-mover equator-reversal tunneling and multi-Boss lock starvation', () => {
+    const makeHaltedSpitter = (id: number, x: number, y: number, speedOverride?: number): Asher => {
+      const spec = makeDataAsherSpec('ember-spitter', 15);
+      return {
+        id,
+        kind: 'ember-spitter',
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: spec.armor,
+        hardness: spec.hardness ?? 0,
+        baseHardness: spec.hardness ?? 0,
+        speed: speedOverride ?? spec.speed,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: spec.stopRange,
+        rangedAttackIntervalTicks: 9999,
+        rangedCooldownTicks: 9999,
+      };
+    };
+    const makeMovingUnit = (
+      kind: 'slag-aegis' | 'ash-dragger',
+      id: number,
+      x: number,
+      y: number,
+      radius: number,
+      speed: number,
+    ): Asher => {
+      const spec = makeDataAsherSpec(kind, 15);
+      return {
+        id,
+        kind,
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: speed,
+        radius,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: spec.armor,
+        hardness: spec.hardness ?? 0,
+        baseHardness: spec.hardness ?? 0,
+        speed,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+    };
+    const makeDescendingBoss = (
+      id: number,
+      x: number,
+      y: number,
+      radius: number,
+      speed: number,
+    ): Asher => ({
+      id,
+      kind: 'tidebringer-ashencrown',
+      name: 'Boss',
+      archetype: 'warden',
+      x,
+      y,
+      vx: 0,
+      vy: speed,
+      radius,
+      hp: 50_000,
+      maxHp: 50_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      baseHardness: 0,
+      speed,
+      contactDamage: 20,
+      reward: 100,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    // Defect 1 (1a-1e): Boss-parting + guardrail-mover equator-reversal tunneling & pure cLen===1 reversal
+    const d1Cases: ReadonlyArray<{
+      readonly label: string;
+      readonly boss?: { readonly x: number; readonly y: number; readonly r: number; readonly speed: number };
+      readonly spitter: { readonly x: number; readonly y: number; readonly speed?: number };
+      readonly mover: {
+        readonly kind: 'slag-aegis' | 'ash-dragger';
+        readonly x: number;
+        readonly y: number;
+        readonly r: number;
+        readonly speed: number;
+      };
+    }> = [
+      {
+        label: 'D1(1a) right-wall Boss(398,250,spd=81)+spitter(432)+slag-aegis(470,304)',
+        boss: { x: 398, y: 250, r: 51, speed: 81 },
+        spitter: { x: 432, y: 325 },
+        mover: { kind: 'slag-aegis', x: 470, y: 304, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1a-mirror) left-wall Boss(142,250,spd=81)+spitter(108)+slag-aegis(70,304)',
+        boss: { x: 142, y: 250, r: 51, speed: 81 },
+        spitter: { x: 108, y: 325 },
+        mover: { kind: 'slag-aegis', x: 70, y: 304, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1b) right-wall Boss(408,260,spd=106)+spitter(445)+ash-dragger(476,313)',
+        boss: { x: 408, y: 260, r: 51, speed: 106 },
+        spitter: { x: 445, y: 325 },
+        mover: { kind: 'ash-dragger', x: 476, y: 313, r: 14, speed: 46 },
+      },
+      {
+        label: 'D1(1b-mirror) left-wall Boss(132,260,spd=106)+spitter(95)+ash-dragger(64,313)',
+        boss: { x: 132, y: 260, r: 51, speed: 106 },
+        spitter: { x: 95, y: 325 },
+        mover: { kind: 'ash-dragger', x: 64, y: 313, r: 14, speed: 46 },
+      },
+      {
+        label: 'D1(1c-a) Boss(398,250,spd=28)+spitter(432)+slag-aegis(470,300)',
+        boss: { x: 398, y: 250, r: 51, speed: 28 },
+        spitter: { x: 432, y: 325 },
+        mover: { kind: 'slag-aegis', x: 470, y: 300, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1c-a-mirror) Boss(142,250,spd=28)+spitter(108)+slag-aegis(70,300)',
+        boss: { x: 142, y: 250, r: 51, speed: 28 },
+        spitter: { x: 108, y: 325 },
+        mover: { kind: 'slag-aegis', x: 70, y: 300, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1c-b) Boss(408,240,spd=28)+spitter(445)+ash-dragger(476,304)',
+        boss: { x: 408, y: 240, r: 51, speed: 28 },
+        spitter: { x: 445, y: 325 },
+        mover: { kind: 'ash-dragger', x: 476, y: 304, r: 14, speed: 46 },
+      },
+      {
+        label: 'D1(1c-b-mirror) Boss(132,240,spd=28)+spitter(95)+ash-dragger(64,304)',
+        boss: { x: 132, y: 240, r: 51, speed: 28 },
+        spitter: { x: 95, y: 325 },
+        mover: { kind: 'ash-dragger', x: 64, y: 304, r: 14, speed: 46 },
+      },
+      {
+        label: 'D1(1d) directOverlap Boss(398,250,spd=106)+spitter(432)+slag-aegis(470,310)',
+        boss: { x: 398, y: 250, r: 51, speed: 106 },
+        spitter: { x: 432, y: 325 },
+        mover: { kind: 'slag-aegis', x: 470, y: 310, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1d-mirror) directOverlap Boss(142,250,spd=106)+spitter(108)+slag-aegis(70,310)',
+        boss: { x: 142, y: 250, r: 51, speed: 106 },
+        spitter: { x: 108, y: 325 },
+        mover: { kind: 'slag-aegis', x: 70, y: 310, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1e) zero-Boss cLen===1 stationary(450,spd=0)+slag-aegis(470,322)',
+        spitter: { x: 450, y: 325, speed: 0 },
+        mover: { kind: 'slag-aegis', x: 470, y: 322, r: 20, speed: 44 },
+      },
+      {
+        label: 'D1(1e-mirror) zero-Boss cLen===1 stationary(90,spd=0)+slag-aegis(70,322)',
+        spitter: { x: 90, y: 325, speed: 0 },
+        mover: { kind: 'slag-aegis', x: 70, y: 322, r: 20, speed: 44 },
+      },
+    ];
+
+    for (let ci = 0; ci < d1Cases.length; ci += 1) {
+      const tc = d1Cases[ci]!;
+      const sim = createSimState(44001 + ci, { maxHp: 50_000, enableUpgrades: false });
+      sim.tideState.pendingSpawns = [];
+      const spitter = makeHaltedSpitter(1, tc.spitter.x, tc.spitter.y, tc.spitter.speed);
+      const mover = makeMovingUnit(
+        tc.mover.kind,
+        2,
+        tc.mover.x,
+        tc.mover.y,
+        tc.mover.r,
+        tc.mover.speed,
+      );
+      const boss = tc.boss
+        ? makeDescendingBoss(100, tc.boss.x, tc.boss.y, tc.boss.r, tc.boss.speed)
+        : null;
+      sim.ashers = boss ? [spitter, mover, boss] : [spitter, mover];
+      sim.tideState.totalToSpawn = sim.ashers.length;
+      sim.tideState.spawnedCount = sim.ashers.length;
+
+      let minAllRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let tunneled = false;
+      const initSign = Math.sign(mover.x - spitter.x);
+
+      for (let t = 0; t < 240; t += 1) {
+        const prevXs = sim.ashers.map((u) => u.x);
+        const prevBossY = boss ? boss.y : 0;
+        const prevMoverSpDx = mover.x - spitter.x;
+        stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+
+        if (boss) {
+          expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.boss!.x);
+          expect(boss.y, `${tc.label} boss monotonic Y`).toBeGreaterThanOrEqual(prevBossY - 1e-4);
+        }
+        expect(spitter.y, `${tc.label} spitter zero Y drift`).toBe(tc.spitter.y);
+        if (tc.spitter.speed === 0) {
+          expect(spitter.x, `${tc.label} speed=0 anchor immovable`).toBe(tc.spitter.x);
+        }
+        const currMoverSpDx = mover.x - spitter.x;
+        if (
+          Math.abs(mover.y - spitter.y) < (mover.radius + spitter.radius) * 0.55 &&
+          ((prevMoverSpDx * currMoverSpDx < 0 && initSign !== 0) ||
+            (initSign !== 0 && Math.sign(currMoverSpDx) === -initSign))
+        ) {
+          tunneled = true;
+        }
+        for (let i = 0; i < sim.ashers.length; i += 1) {
+          const a = sim.ashers[i]!;
+          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
+          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+          for (let j = i + 1; j < sim.ashers.length; j += 1) {
+            const b = sim.ashers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (r < minAllRatio) minAllRatio = r;
+          }
+        }
+      }
+
+      expect(tunneled, `${tc.label} zero equator tunneling`).toBe(false);
+      expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
+      expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+    }
+
+    // Defect 2 (2a-2d): Multi-Boss bossPartDirScratch lock starvation & wall-side dual-Boss relaying
+    const d2Cases: ReadonlyArray<{
+      readonly label: string;
+      readonly xs: readonly number[];
+      readonly b1: readonly [number, number];
+      readonly b2: readonly [number, number];
+      readonly r: number;
+      readonly desc: boolean;
+    }> = [
+      { label: 'D2(2a) r=51 asc', xs: [156, 184, 212, 240], b1: [100, 140], b2: [101, 260], r: 51, desc: false },
+      { label: 'D2(2a) r=51 rev', xs: [156, 184, 212, 240], b1: [101, 140], b2: [100, 260], r: 51, desc: true },
+      { label: 'D2(2a) r=44 asc', xs: [156, 184, 212, 240], b1: [100, 140], b2: [101, 260], r: 44, desc: false },
+      { label: 'D2(2a) r=44 rev', xs: [156, 184, 212, 240], b1: [101, 140], b2: [100, 260], r: 44, desc: true },
+      { label: 'D2(2b) 3-spitter asc', xs: [180, 208, 236], b1: [100, 140], b2: [101, 260], r: 51, desc: false },
+      { label: 'D2(2b) 3-spitter rev', xs: [180, 208, 236], b1: [101, 140], b2: [100, 260], r: 51, desc: true },
+      {
+        label: 'D2(2c) wide-corridor 8-spitter asc',
+        xs: [160, 188, 216, 244, 272, 300, 328, 356],
+        b1: [100, 200],
+        b2: [101, 340],
+        r: 51,
+        desc: false,
+      },
+      {
+        label: 'D2(2c) wide-corridor 8-spitter rev',
+        xs: [160, 188, 216, 244, 272, 300, 328, 356],
+        b1: [101, 200],
+        b2: [100, 340],
+        r: 51,
+        desc: true,
+      },
+      {
+        label: 'D2(2d) wall-side dual-Boss left asc',
+        xs: [64, 92, 120, 148, 176, 204, 232, 260],
+        b1: [100, 101],
+        b2: [101, 220],
+        r: 51,
+        desc: false,
+      },
+      {
+        label: 'D2(2d) wall-side dual-Boss left rev',
+        xs: [64, 92, 120, 148, 176, 204, 232, 260],
+        b1: [101, 101],
+        b2: [100, 220],
+        r: 51,
+        desc: true,
+      },
+      {
+        label: 'D2(2d) wall-side dual-Boss right-mirror asc',
+        xs: [280, 308, 336, 364, 392, 420, 448, 476],
+        b1: [100, 320],
+        b2: [101, 439],
+        r: 51,
+        desc: false,
+      },
+      {
+        label: 'D2(2d) wall-side dual-Boss right-mirror rev',
+        xs: [280, 308, 336, 364, 392, 420, 448, 476],
+        b1: [101, 320],
+        b2: [100, 439],
+        r: 51,
+        desc: true,
+      },
+    ];
+
+    for (let ci = 0; ci < d2Cases.length; ci += 1) {
+      const tc = d2Cases[ci]!;
+      const sim = createSimState(44100 + ci, { maxHp: 50_000, enableUpgrades: false });
+      sim.tideState.pendingSpawns = [];
+      const spitters = tc.xs.map((x, idx) =>
+        makeHaltedSpitter(tc.desc ? tc.xs.length - idx : idx + 1, x, 325),
+      );
+      const boss1 = makeDescendingBoss(tc.b1[0], tc.b1[1], 220, tc.r, 28);
+      const boss2 = makeDescendingBoss(tc.b2[0], tc.b2[1], 220, tc.r, 28);
+      sim.ashers = [...spitters, boss1, boss2];
+      sim.tideState.totalToSpawn = sim.ashers.length;
+      sim.tideState.spawnedCount = sim.ashers.length;
+
+      let minAllRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let tunneled = false;
+
+      for (let t = 0; t < 360; t += 1) {
+        const prevXs = sim.ashers.map((u) => u.x);
+        stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+
+        expect(boss1.x, `${tc.label} boss1 X immovable`).toBe(tc.b1[1]);
+        expect(boss2.x, `${tc.label} boss2 X immovable`).toBe(tc.b2[1]);
+        for (let i = 0; i < sim.ashers.length; i += 1) {
+          const a = sim.ashers[i]!;
+          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
+          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+          for (let j = i + 1; j < sim.ashers.length; j += 1) {
+            const b = sim.ashers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (r < minAllRatio) minAllRatio = r;
+          }
+        }
+        for (let i = 0; i < spitters.length; i += 1) {
+          expect(spitters[i]!.y).toBe(325);
+          if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
+            tunneled = true;
+          }
+        }
+      }
+
+      expect(tunneled, `${tc.label} zero tunneling`).toBe(false);
+      expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
+      expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+    }
+  }, 30_000);
 });
