@@ -447,6 +447,7 @@ interface SceneAccess {
     playBossAbility: (abilityKind: string, phase: string, value?: number) => boolean;
     playBossClimaxDeath: () => boolean;
     playBossDeathExplosion: () => boolean;
+    playShieldBlockClang: () => boolean;
     consumeSimEvents: (events: readonly SimEvent[]) => void;
   };
   cameraShake: {
@@ -7223,6 +7224,325 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(arcLum, `turret arc monotonic lum at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(prevArcLum - 1e-6);
         prevArcLum = arcLum;
       }
+    });
+  });
+
+  describe('Commit #30 — T10 Veilcaster Tether-Snap & T20 Ashencrown Law 3 Active Counterplay Payoff', () => {
+    it('1. emits Boss-to-escort snap arc, escort shatter burst, honest partial callout (链结击破 · 余1链), and metallic snap SFX on Veilcaster 2->1 tether drop while respecting interrupt priority', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        arcChainFxPool: Array<{ active: boolean; fromX: number; fromY: number; toX: number; toY: number }>;
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; kind: string; color: number }>;
+        sweepCalloutLabel: AuditMockText;
+        sweepCalloutBossKind: string | null;
+        sweepCalloutIsBossPriority: boolean;
+        sweepCalloutTimerMs: number;
+        showBossCounterplayCallout: (
+          text: string,
+          x: number,
+          y: number,
+          color: string,
+          durationMs: number,
+          bossKind: 'interrupt' | 'tether',
+        ) => void;
+      };
+      const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+      // Setup T10 Veilcaster P1 with 2 tethered flank husks
+      const veil = makeVeilcasterAsher({
+        id: 3001,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 2,
+        shieldTetherReduction: 0.45,
+        shieldTetherMaxLinks: 2,
+      });
+      const huskA = makeTetheredHusk(3002, veil.id, 175, 290);
+      const huskB = makeTetheredHusk(3003, veil.id, 365, 290);
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [veil, huskA, huskB];
+
+      // Capture pre-step snapshot before huskA dies (2 -> 1 partial drop)
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, huskB];
+
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1000,
+          targetId: huskA.id,
+          kind: huskA.kind,
+          x: huskA.x,
+          y: huskA.y,
+          radius: huskA.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 4,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 12,
+        },
+      ]);
+
+      const snapArc = internals.arcChainFxPool.find(
+        (b) => b.active && Math.abs(b.fromX - veil.x) < 1 && Math.abs(b.toX - huskA.x) < 1,
+      );
+      expect(snapArc, '2->1 tether snap emits electric arc from Veilcaster to killed flank escort').toBeDefined();
+      const escortRing = internals.impactRings.find(
+        (r) => r.active && Math.abs(r.x - huskA.x) < 1 && Math.abs(r.y - huskA.y) < 1,
+      );
+      expect(escortRing, '2->1 tether snap emits cyan shatter ring at killed escort position').toBeDefined();
+      const escortShards = internals.particles.filter(
+        (p) => p.active && p.kind === 'shard' && Math.abs(p.x - huskA.x) < 1 && Math.abs(p.y - huskA.y) < 1,
+      );
+      expect(escortShards.length, '2->1 tether snap emits cyan shatter shards at killed escort').toBeGreaterThanOrEqual(6);
+      expect(internals.sweepCalloutLabel.visible, '2->1 tether snap displays tactical callout').toBe(true);
+      expect(internals.sweepCalloutLabel.text).toBe('链结击破 · 余1链');
+      expect(internals.sweepCalloutBossKind).toBe('tether');
+      expect(clangSpy, '2->1 tether snap plays crisp metallic snap SFX').toHaveBeenCalledTimes(1);
+
+      // Interrupt priority guard: active 'interrupt' callout must NOT be overwritten by partial tether callout
+      internals.showBossCounterplayCallout('冲锋打断!', 270, 260, '#fde047', 900, 'interrupt');
+      for (const b of internals.arcChainFxPool) b.active = false;
+      veil.activeTetherCount = 2;
+      s.sim.ashers = [veil, huskA, huskB];
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, huskB];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1002,
+          targetId: huskA.id,
+          kind: huskA.kind,
+          x: huskA.x,
+          y: huskA.y,
+          radius: huskA.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 4,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 12,
+        },
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'active interrupt callout is never overwritten by partial tether snap').toBe('冲锋打断!');
+      expect(internals.sweepCalloutBossKind).toBe('interrupt');
+
+      // 1 -> 0 full break adds Boss-to-escort arc while keeping canonical '链结全破!' callout
+      for (const b of internals.arcChainFxPool) b.active = false;
+      internals.sweepCalloutTimerMs = 0;
+      internals.sweepCalloutBossKind = null;
+      internals.sweepCalloutIsBossPriority = false;
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 0;
+      s.sim.ashers = [veil];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1005,
+          targetId: huskB.id,
+          kind: huskB.kind,
+          x: huskB.x,
+          y: huskB.y,
+          radius: huskB.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 4,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 12,
+        },
+        {
+          type: 'boss_ability',
+          tick: 1005,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 0,
+        } as SimEvent,
+      ]);
+      const finalArc = internals.arcChainFxPool.find(
+        (b) => b.active && Math.abs(b.fromX - veil.x) < 1 && Math.abs(b.toX - huskB.x) < 1,
+      );
+      expect(finalArc, '1->0 full tether break emits Boss-to-escort snap arc').toBeDefined();
+      expect(internals.sweepCalloutLabel.text, '1->0 keeps canonical full-break callout').toBe('链结全破!');
+    });
+
+    it('2. enhances T20 Ashencrown Law 3 active counterplay with stronger Live Law Badge glow/pips (>=4.5:1 text & 6-level monotonic) and golden Boss hit sparks/resonance ring across [50%, 90%]', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; kind: string; color: number }>;
+        bossLawBadgeLabel: AuditMockText;
+      };
+      const crownL3 = makeAshencrownAsher({ id: 3010, formIndex: 3, x: 270, y: 260, entranceComplete: true });
+      const grunt = makeTetheredHusk(3011, 0, 200, 360);
+      grunt.summonerBossId = undefined;
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [crownL3, grunt];
+      s.sim.turret.overheated = false;
+
+      // A. Live Law Badge: active Law 3 (heat=55%) renders inner golden boost wash & stronger trim alpha (>=0.90)
+      //    and native redline double-stack (heat=80%) adds inner resonance pips while keeping y=109..129 & capOp monotonic
+      const levels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.05 },
+        { flashEnabled: true, flashIntensity: 0.1 },
+        { flashEnabled: true, flashIntensity: 0.25 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1.0 },
+      ];
+      s.sim.turret.heat = 55;
+      s.sim.turret.inRedlineZone = false;
+      let prevCapLum = -1;
+      let prevWashLum = -1;
+      for (const lv of levels) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lv };
+        internals.updateVisualEffects(16, 16, 0);
+        s.hudGfx.clear();
+        internals.renderHud();
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        expect(internals.bossLawBadgeLabel.text).toContain('【红线死斗】');
+        expect(internals.bossLawBadgeLabel.text).toContain('[+35% 生效]');
+
+        const capOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 52 && o.y === 109 && o.w === 4 && o.h === 20 && o.color !== 0x0b0e14,
+        );
+        expect(capOp, `capOp drawn at fi=${lv.flashIntensity}`).toBeDefined();
+        expect(capOp!.alpha ?? 0, `law3HotActive trim alpha >= 0.90 at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(0.9 - 1e-6);
+        const capLum = relativeLuminance(blendOverBg(capOp!.color ?? 0, capOp!.alpha ?? 1, 0x0b0e14));
+        expect(capLum).toBeGreaterThanOrEqual(prevCapLum - 1e-6);
+        prevCapLum = capLum;
+
+        const washOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 56 && o.y === 110 && o.w === 428 && o.h === 18 && o.color === capOp!.color,
+        );
+        expect(washOp, `active Law 3 golden inner wash drawn at fi=${lv.flashIntensity}`).toBeDefined();
+        const blendedPlate = blendOverBg(washOp!.color ?? 0, washOp!.alpha ?? 0, 0x0b0e14);
+        const washLum = relativeLuminance(blendedPlate);
+        expect(washLum).toBeGreaterThanOrEqual(prevWashLum - 1e-6);
+        prevWashLum = washLum;
+
+        // Text contrast over the inner active wash must stay well above WCAG AA >= 4.5:1
+        const textHex = parseInt(String(internals.bossLawBadgeLabel.style.color).replace('#', ''), 16);
+        const textCr = blendedContrastRatio(textHex, 1, blendedPlate);
+        expect(textCr, `Law 3 text CR >= 4.5:1 over inner wash at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Native redline + Law 3 stack (heat=80%, inRedlineZone=true) draws inner resonance pips at x=58 & x=479
+      s.sim.turret.heat = 80;
+      s.sim.turret.inRedlineZone = true;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      s.hudGfx.clear();
+      internals.renderHud();
+      const leftPip = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.x === 58 && o.y === 112 && o.w === 3 && o.h === 14,
+      );
+      const rightPip = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.x === 479 && o.y === 112 && o.w === 3 && o.h === 14,
+      );
+      expect(leftPip, 'Law 3 + native redline stack renders left inner resonance pip').toBeDefined();
+      expect(rightPip, 'Law 3 + native redline stack renders right inner resonance pip').toBeDefined();
+
+      // B. Boss hit at heat=55% (Law 3 active, NOT native redline) spawns golden 0xdcb93a counter ring & boosted golden sparks
+      const clearFx = () => {
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+      };
+      s.sim.turret.heat = 55;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      clearFx();
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 1100,
+          targetId: crownL3.id,
+          x: crownL3.x,
+          y: crownL3.y,
+          damage: 45,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 45,
+          armorMitigated: 0,
+          hardness: 0.4,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 80,
+        },
+      ]);
+      const lawRing = internals.impactRings.find(
+        (r) => r.active && r.color === 0xdcb93a && Math.abs(r.x - crownL3.x) < 1,
+      );
+      expect(lawRing, 'Law 3 Boss hit at 55% heat spawns golden 0xdcb93a counter-resonance ring').toBeDefined();
+      const bossSparks = internals.particles.filter(
+        (p) => p.active && p.kind === 'spark' && Math.abs(p.x - crownL3.x) < 1,
+      );
+      expect(bossSparks.length, 'Law 3 Boss hit boosts spark burst (>= 9 vs standard 6)').toBeGreaterThanOrEqual(9);
+      expect(bossSparks.some((p) => p.color === 0xfde047), 'Law 3 Boss sparks include canonical solar gold 0xfde047').toBe(true);
+
+      // Non-Boss grunt hit at 55% heat does NOT spawn golden Boss Law-3 resonance ring
+      clearFx();
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 1101,
+          targetId: grunt.id,
+          x: grunt.x,
+          y: grunt.y,
+          damage: 30,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 30,
+          armorMitigated: 0,
+          hardness: 0,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 80,
+        },
+      ]);
+      expect(
+        internals.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+        'grunt hit does NOT spawn Boss Law-3 counter ring',
+      ).toBe(false);
+
+      // Overheated turret hitting Boss does NOT trigger Law-3 counter ring
+      s.sim.turret.overheated = true;
+      clearFx();
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 1102,
+          targetId: crownL3.id,
+          x: crownL3.x,
+          y: crownL3.y,
+          damage: 30,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 30,
+          armorMitigated: 0,
+          hardness: 0.4,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 80,
+        },
+      ]);
+      expect(
+        internals.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+        'overheated Boss hit does NOT spawn Law-3 counter ring',
+      ).toBe(false);
     });
   });
 });
