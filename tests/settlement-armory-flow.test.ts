@@ -440,7 +440,11 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, SETTLEMENT_QUICK_RESTART_BTN } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  SETTLEMENT_CTA_BTN,
+  SETTLEMENT_QUICK_RESTART_BTN,
+} from '../src/game/AshtideScene.ts';
 
 function srgbToLinear(c: number): number {
   const s = c / 255;
@@ -836,7 +840,7 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
     expect(climaxTouch.titleText).toBe('终烬崩落');
     expect(climaxTouch.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
     expect(climaxTouch.primaryCtaLabel).toBe('前往军械库');
-    expect(climaxTouch.secondaryHintText).toBe('轻点上方按钮前往军械库');
+    expect(climaxTouch.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
   });
 
   it('clamps isClimaxVictory strictly to false on defeat, mismatched outcomes, stress mode, null settlement, or omitted/false flag', () => {
@@ -1005,7 +1009,8 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
     });
     expect(touchView.quickRestartCtaLabel).toBe('再来一局');
     expect(touchView.primaryCtaLabel).toBe('前往军械库');
-    expect(touchView.secondaryHintText).toBe('轻点上方按钮前往军械库');
+    expect(touchView.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
+    expect(estimateCjk12PxWidth(touchView.secondaryHintText) * (13 / 12)).toBeLessThanOrEqual(428);
 
     const stressView = buildRunSettlementViewState({
       active: true,
@@ -1883,12 +1888,23 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   it('9. [C5-2 + QA P2 Settlement Pill Guard] Hides bottom-left [H] Armory pill on ALL Settlement screens (Desktop & Touch, defeat & victory), preserves 300ms cooldown & stray-tap snap, and mid-roll CTA / canvas click / [H] enforces 240ms lock & stops rolling audio', () => {
     const touchTap = (s: SceneTestAccess, x: number, y: number): void => {
       s.input.emit('pointerdown', {
+        id: 1,
         x,
         y,
         button: 0,
         wasTouch: true,
         isDown: true,
         leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 1,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
         rightButtonDown: () => false,
       });
     };
@@ -3198,8 +3214,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.events.emit('shutdown');
   });
 
-  it('20. [Settlement 1-Tap Quick Restart] Renders SETTLEMENT_QUICK_RESTART_BTN with Run-1 cyan highlight & affordable slate secondary (WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Run 1 defeat (+27 Ash -> affordableCount === 0): cyan-steel highlight + extended 430px card + overlayHint y=688
+  it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
+    // 20a. Run 1 defeat (+27 Ash -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 10 });
     scene.create();
@@ -3226,39 +3242,66 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(cardRect!.h).toBe(430); // y = 288..718, clearing BOTTOM_BAR_TOP_Y=906 by 188px
     expect(906 - (cardRect!.y + cardRect!.h)).toBe(188);
 
-    // Primary CTA stays 100% unchanged
+    // Geometry stays 100% unchanged
     expect(SETTLEMENT_QUICK_RESTART_BTN).toEqual({ x: 100, y: 614, w: 340, h: 44 });
     expect(SETTLEMENT_QUICK_RESTART_BTN.y - (556 + 48)).toBe(10); // exact 10px gap below SETTLEMENT_CTA_BTN
     expect(s.overlayHint.y).toBe(688);
     expect(s.overlayHint.y - (SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h)).toBe(30);
     expect(cardRect!.y + cardRect!.h - s.overlayHint.y).toBe(30);
 
-    // Cyan-steel highlight fill + 2px trim + text WCAG contrast
-    const cyanFill = s.overlayGfx.fillRects.find(
+    // hasAffordableUnlock === false: Quick Restart is PRIMARY solid amber (0xf59e0b + 2px 0xfef3c7 trim + #0b0e14 text)
+    const restartAmberFill = s.overlayGfx.fillRects.find(
       (r) =>
         r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
         r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
         r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
         r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
-        r.color === 0x0f2c42,
+        r.color === 0xf59e0b,
     );
-    const cyanBorder = s.overlayGfx.fillRects.find(
+    const restartAmberBorder = s.overlayGfx.fillRects.find(
       (r) =>
         r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
         r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
         r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
         r.h === 2 &&
-        r.color === 0x38bdf8,
+        r.color === 0xfef3c7,
     );
-    expect(cyanFill).toBeDefined();
-    expect(cyanBorder).toBeDefined();
+    expect(restartAmberFill).toBeDefined();
+    expect(restartAmberBorder).toBeDefined();
     expect(s.settlementQuickRestartLabel.visible).toBe(true);
     expect(s.settlementQuickRestartLabel.text).toBe('[R] 再来一局');
-    expect(s.settlementQuickRestartLabel.style.color).toBe('#e0f2fe');
-    expect(contrastRatioHex(cyanBorder!.color, cyanBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatioHex(cyanBorder!.color, cyanBorder!.alpha, cyanFill!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(s.settlementQuickRestartLabel.style.color).toBe('#0b0e14');
+    expect(contrastRatioHex(restartAmberFill!.color, restartAmberFill!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(restartAmberBorder!.color, restartAmberBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
     expect(
-      contrastRatioHex(cssHexToInt(s.settlementQuickRestartLabel.style.color), 1, cyanFill!.color),
+      contrastRatioHex(cssHexToInt(s.settlementQuickRestartLabel.style.color), 1, restartAmberFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // hasAffordableUnlock === false: Armory CTA is SECONDARY calm slate (0x1a202c + 2px 0x94a3b8 trim + #f1f5f9 text)
+    const ctaSlateFill = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0x1a202c,
+    );
+    const ctaSlateBorder = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x94a3b8,
+    );
+    expect(ctaSlateFill).toBeDefined();
+    expect(ctaSlateBorder).toBeDefined();
+    expect(s.settlementCtaLabel.visible).toBe(true);
+    expect(s.settlementCtaLabel.style.color).toBe('#f1f5f9');
+    expect(contrastRatioHex(ctaSlateBorder!.color, ctaSlateBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(ctaSlateBorder!.color, ctaSlateBorder!.alpha, ctaSlateFill!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s.settlementCtaLabel.style.color), 1, ctaSlateFill!.color),
     ).toBeGreaterThanOrEqual(4.5);
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
     expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
@@ -3322,7 +3365,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     });
     s.events.emit('shutdown');
 
-    // 20b. When hasAffordableUnlock === true -> calm industrial slate secondary button, while SETTLEMENT_CTA_BTN stays dominant & canvas click still opens Armory
+    // 20b. When hasAffordableUnlock === true -> PRIMARY solid amber SETTLEMENT_CTA_BTN + calm slate secondary SETTLEMENT_QUICK_RESTART_BTN & canvas click still opens Armory
     const scene2 = new AshtideScene();
     scene2.getMetaStore().resetForTesting({ ash: 100 });
     scene2.create();
@@ -3334,6 +3377,31 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     ]);
     advanceMs(scene2, 950, 50);
     expect(scene2.getRunSettlementViewState()!.hasAffordableUnlock).toBe(true);
+
+    const ctaAmberFill = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0xf59e0b,
+    );
+    const ctaAmberBorder = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0xfef3c7,
+    );
+    expect(ctaAmberFill).toBeDefined();
+    expect(ctaAmberBorder).toBeDefined();
+    expect(s2.settlementCtaLabel.style.color).toBe('#0b0e14');
+    expect(contrastRatioHex(ctaAmberFill!.color, ctaAmberFill!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(ctaAmberBorder!.color, ctaAmberBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s2.settlementCtaLabel.style.color), 1, ctaAmberFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
 
     const slateFill = s2.overlayGfx.fillRects.find(
       (r) =>

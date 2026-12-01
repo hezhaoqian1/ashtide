@@ -579,7 +579,7 @@ export function buildRunSettlementViewState(
     secondaryHintText: isTouchMode
       ? input.isStressMode
         ? '轻点屏幕任意处重新开局'
-        : '轻点上方按钮前往军械库'
+        : '轻点上方「前往军械库」或「再来一局」'
       : input.isStressMode
         ? '点击画布或按 R 立即重开'
         : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',

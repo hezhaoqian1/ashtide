@@ -1914,8 +1914,8 @@ export class AshtideScene extends Phaser.Scene {
   private touchSettlementDownX = 0;
   private touchSettlementDownY = 0;
   private touchSettlementDownPointerId: number | null = null;
-  private touchSettlementDownTargetId: 'restart' | null = null;
-  private touchSettlementPressedTargetId: 'restart' | null = null;
+  private touchSettlementDownTargetId: 'cta' | 'restart' | null = null;
+  private touchSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
   private readonly touchIdentifierToPointerId = new Map<number, number>();
@@ -2076,7 +2076,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementSaveFailed: boolean | null = null;
   private lastSettlementTouchMode: boolean | null = null;
   private lastSettlementClimaxVictory: boolean | null = null;
-  private lastSettlementPressedTargetId: 'restart' | null = null;
+  private lastSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private armoryPillLabel!: Phaser.GameObjects.Text;
   private armoryHeaderTitle!: Phaser.GameObjects.Text;
   private armoryHeaderAsh!: Phaser.GameObjects.Text;
@@ -4384,21 +4384,29 @@ export class AshtideScene extends Phaser.Scene {
           this.touchSettlementDownPointerId !== null &&
           this.touchSettlementDownPointerId === pointerId
         ) {
+          const targetId = this.touchSettlementDownTargetId;
+          const targetRect =
+            targetId === 'cta'
+              ? SETTLEMENT_CTA_BTN
+              : targetId === 'restart'
+                ? SETTLEMENT_QUICK_RESTART_BTN
+                : null;
           const validSettlementPress =
             !this.armoryOpen &&
             (this.sim.phase === 'victory' || this.sim.phase === 'defeat') &&
             this.stressTargetCount === 0 &&
             !this.isDevJumpMode() &&
             this.endCooldownMs <= 0 &&
-            this.touchSettlementDownTargetId === 'restart' &&
+            targetId !== null &&
+            targetRect !== null &&
             isTouchTapWithinThreshold(
               this.touchSettlementDownX,
               this.touchSettlementDownY,
               lx,
               ly,
             ) &&
-            this.isPointInRect(lx, ly, SETTLEMENT_QUICK_RESTART_BTN);
-          this.touchSettlementPressedTargetId = validSettlementPress ? 'restart' : null;
+            this.isPointInRect(lx, ly, targetRect);
+          this.touchSettlementPressedTargetId = validSettlementPress ? targetId : null;
         }
         return;
       }
@@ -4591,13 +4599,21 @@ export class AshtideScene extends Phaser.Scene {
                 this.touchArmoryDownTargetId = null;
                 this.touchArmoryPressedTargetId = null;
               } else {
+                const targetId = this.getArmoryHitTargetId(lx, ly, true);
+                if (targetId === null) {
+                  this.clearArmoryRestartConfirm();
+                  this.touchArmoryDownPointerId = null;
+                  this.touchArmoryDownTargetId = null;
+                  this.touchArmoryPressedTargetId = null;
+                  return;
+                }
                 this.touchArmoryDownPointerId = pointerId;
                 this.touchArmoryDownX = lx;
                 this.touchArmoryDownY = ly;
-                this.touchArmoryDownTargetId = this.getArmoryHitTargetId(lx, ly, true);
+                this.touchArmoryDownTargetId = targetId;
                 this.touchArmoryPressedTargetId = this.turretShowcase.isOpen()
                   ? null
-                  : this.touchArmoryDownTargetId;
+                  : targetId;
               }
             } else {
               this.handleArmoryClick(lx, ly, false);
@@ -4723,9 +4739,12 @@ export class AshtideScene extends Phaser.Scene {
                 return;
               }
               if (this.isPointInRect(lx, ly, SETTLEMENT_CTA_BTN)) {
-                this.clearPendingTouchSettlementTap();
+                this.touchSettlementDownPointerId = pointerId;
+                this.touchSettlementDownX = lx;
+                this.touchSettlementDownY = ly;
+                this.touchSettlementDownTargetId = 'cta';
+                this.touchSettlementPressedTargetId = 'cta';
                 this.pillPointerCaptured = true;
-                this.openArmoryFromSettlement();
               } else if (this.isPointInRect(lx, ly, SETTLEMENT_QUICK_RESTART_BTN)) {
                 this.touchSettlementDownPointerId = pointerId;
                 this.touchSettlementDownX = lx;
@@ -4871,6 +4890,7 @@ export class AshtideScene extends Phaser.Scene {
           !wasSuppressed &&
           this.armoryOpen &&
           this.armoryInputLockMs <= 0 &&
+          downTargetId !== null &&
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
           this.getArmoryHitTargetId(lx, ly, true) === downTargetId
         ) {
@@ -4886,6 +4906,12 @@ export class AshtideScene extends Phaser.Scene {
         const downY = this.touchSettlementDownY;
         const downTargetId = this.touchSettlementDownTargetId;
         this.clearPendingTouchSettlementTap();
+        const targetRect =
+          downTargetId === 'cta'
+            ? SETTLEMENT_CTA_BTN
+            : downTargetId === 'restart'
+              ? SETTLEMENT_QUICK_RESTART_BTN
+              : null;
         if (
           allowModalConfirm &&
           !wasCanceled &&
@@ -4895,11 +4921,17 @@ export class AshtideScene extends Phaser.Scene {
           this.stressTargetCount === 0 &&
           !this.isDevJumpMode() &&
           this.endCooldownMs <= 0 &&
-          downTargetId === 'restart' &&
+          downTargetId !== null &&
+          targetRect !== null &&
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
-          this.isPointInRect(lx, ly, SETTLEMENT_QUICK_RESTART_BTN)
+          this.isPointInRect(lx, ly, targetRect)
         ) {
-          this.quickRestartFromSettlement(true);
+          if (downTargetId === 'cta') {
+            this.pillPointerCaptured = true;
+            this.openArmoryFromSettlement();
+          } else {
+            this.quickRestartFromSettlement(true);
+          }
         }
       }
 
@@ -16516,7 +16548,7 @@ export class AshtideScene extends Phaser.Scene {
     saveFailed: boolean,
     isTouchMode: boolean,
     isClimaxVictory: boolean,
-    pressedTargetId: 'restart' | null,
+    pressedTargetId: 'cta' | 'restart' | null,
   ): void {
     const roll = view.roll;
     this.lastSettlementPhase = this.sim.phase;
@@ -17068,7 +17100,7 @@ export class AshtideScene extends Phaser.Scene {
     g: Phaser.GameObjects.Graphics,
     precomputedView?: RunSettlementViewState | null,
     precomputedSaveFailed?: boolean,
-    precomputedPressedTargetId?: 'restart' | null,
+    precomputedPressedTargetId?: 'cta' | 'restart' | null,
   ): void {
     const view = precomputedView ?? this.getRunSettlementViewState();
     if (!view) {
@@ -17114,9 +17146,15 @@ export class AshtideScene extends Phaser.Scene {
       visualTimeMs: roll.complete ? 0 : this.settlementRollMs,
     });
 
-    let quickRestartTextColor = '#e0f2fe';
+    let ctaTextColor = '#0b0e14';
+    let quickRestartTextColor = '#e2e8f0';
     if (!isMetaDisabled) {
-      g.fillStyle(0xf59e0b, 0.98);
+      const ctaPrimary = view.hasAffordableUnlock;
+      const ctaFill = ctaPrimary ? 0xf59e0b : 0x1a202c;
+      const ctaFillAlpha = ctaPrimary ? 0.98 : 0.96;
+      const ctaTrim = ctaPrimary ? 0xfef3c7 : 0x94a3b8;
+      ctaTextColor = ctaPrimary ? '#0b0e14' : '#f1f5f9';
+      g.fillStyle(ctaFill, ctaFillAlpha);
       g.fillRect(
         SETTLEMENT_CTA_BTN.x,
         SETTLEMENT_CTA_BTN.y,
@@ -17130,15 +17168,35 @@ export class AshtideScene extends Phaser.Scene {
         SETTLEMENT_CTA_BTN.w,
         SETTLEMENT_CTA_BTN.h,
         2,
-        0xfef3c7,
+        ctaTrim,
         1,
       );
+      if (pressedTargetId === 'cta') {
+        g.fillStyle(ctaPrimary ? 0x0b0e14 : 0x38bdf8, ctaPrimary ? 0.2 : 0.14);
+        g.fillRect(
+          SETTLEMENT_CTA_BTN.x,
+          SETTLEMENT_CTA_BTN.y,
+          SETTLEMENT_CTA_BTN.w,
+          SETTLEMENT_CTA_BTN.h,
+        );
+        drawRectTrimFast(
+          g,
+          SETTLEMENT_CTA_BTN.x,
+          SETTLEMENT_CTA_BTN.y,
+          SETTLEMENT_CTA_BTN.w,
+          SETTLEMENT_CTA_BTN.h,
+          2,
+          ctaPrimary ? 0xffffff : 0x7dd3fc,
+          1,
+        );
+      }
 
-      const quickRestartHighlighted = !view.hasAffordableUnlock;
-      const quickRestartFill = quickRestartHighlighted ? 0x0f2c42 : 0x1a202c;
-      const quickRestartTrim = quickRestartHighlighted ? 0x38bdf8 : 0x94a3b8;
-      quickRestartTextColor = quickRestartHighlighted ? '#e0f2fe' : '#e2e8f0';
-      g.fillStyle(quickRestartFill, 0.98);
+      const quickRestartPrimary = !view.hasAffordableUnlock;
+      const quickRestartFill = quickRestartPrimary ? 0xf59e0b : 0x1a202c;
+      const quickRestartFillAlpha = quickRestartPrimary ? 0.98 : 0.96;
+      const quickRestartTrim = quickRestartPrimary ? 0xfef3c7 : 0x94a3b8;
+      quickRestartTextColor = quickRestartPrimary ? '#0b0e14' : '#e2e8f0';
+      g.fillStyle(quickRestartFill, quickRestartFillAlpha);
       g.fillRect(
         SETTLEMENT_QUICK_RESTART_BTN.x,
         SETTLEMENT_QUICK_RESTART_BTN.y,
@@ -17156,7 +17214,10 @@ export class AshtideScene extends Phaser.Scene {
         1,
       );
       if (pressedTargetId === 'restart') {
-        g.fillStyle(0x38bdf8, 0.14);
+        g.fillStyle(
+          quickRestartPrimary ? 0x0b0e14 : 0x38bdf8,
+          quickRestartPrimary ? 0.2 : 0.14,
+        );
         g.fillRect(
           SETTLEMENT_QUICK_RESTART_BTN.x,
           SETTLEMENT_QUICK_RESTART_BTN.y,
@@ -17170,7 +17231,7 @@ export class AshtideScene extends Phaser.Scene {
           SETTLEMENT_QUICK_RESTART_BTN.w,
           SETTLEMENT_QUICK_RESTART_BTN.h,
           2,
-          0x7dd3fc,
+          quickRestartPrimary ? 0xffffff : 0x7dd3fc,
           1,
         );
       }
@@ -17236,6 +17297,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!isMetaDisabled) {
       this.setTextIfChanged(this.settlementCtaLabel, view.primaryCtaLabel);
+      this.setColorIfChanged(this.settlementCtaLabel, ctaTextColor);
     }
     if (!isMetaDisabled && view.quickRestartCtaLabel.length > 0) {
       this.setTextIfChanged(this.settlementQuickRestartLabel, view.quickRestartCtaLabel);

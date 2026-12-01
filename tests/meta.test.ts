@@ -3219,7 +3219,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         outcome,
         isTouchMode: true,
       });
-      expect(touchNormal.secondaryHintText).toBe('轻点上方按钮前往军械库');
+      expect(touchNormal.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
       expect(touchNormal.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]|\bR\b/);
       expect(touchNormal.primaryCtaLabel).toBe('前往军械库');
 

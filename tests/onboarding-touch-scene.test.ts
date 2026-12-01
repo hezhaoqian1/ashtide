@@ -4,6 +4,7 @@ import {
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
 } from '../src/game/armoryShowcaseRenderer.ts';
+import { SHOWCASE_CLOSE_BTN } from '../src/game/turretShowcase.ts';
 import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
@@ -548,7 +549,7 @@ interface SceneTestAccess {
   touchArmoryPressedTargetId: string | null;
   touchArmoryPillDownPointerId: number | null;
   touchSettlementDownPointerId: number | null;
-  touchSettlementPressedTargetId: 'restart' | null;
+  touchSettlementPressedTargetId: 'cta' | 'restart' | null;
   armoryMidRunRestartArmed: boolean;
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
@@ -637,6 +638,7 @@ interface SceneTestAccess {
   armoryBonusSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   showcaseHintLabel: StubTextView;
   showcaseHitPopupLabels: StubTextView[];
+  settlementCtaLabel: StubTextView;
   settlementQuickRestartLabel: StubTextView;
   overlayHint: StubTextView;
   hudGfx: StubGfxView;
@@ -1597,8 +1599,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     const touchView = scene.getRunSettlementViewState();
     expect(touchView).not.toBeNull();
-    expect(touchView!.secondaryHintText).toBe('轻点上方按钮前往军械库');
-    expect(s.overlayHint.text).toBe('轻点上方按钮前往军械库');
+    expect(touchView!.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
+    expect(s.overlayHint.text).toBe('轻点上方「前往军械库」或「再来一局」');
+    expect(measure12px(s.overlayHint.text) * (13 / 12)).toBeLessThanOrEqual(428);
     expect(s.armoryPillLabel.visible).toBe(false); // duplicate [H] pill hidden on touch Settlement!
 
     // Steady-state touch Settlement frames emit 0 getState() calls and 0 overlayGfx redraws
@@ -3678,11 +3681,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     ]);
     expect(s.endCooldownMs).toBe(300);
 
-    // Touch label shows clean '再来一局' with zero '[R]' PC key leakage
+    // Touch label shows clean '再来一局' with zero '[R]' PC key leakage; Run 1 (0 affordable) promotes Quick Restart to primary solid amber & Armory CTA to calm slate
     s.renderOverlays();
     expect(s.settlementQuickRestartLabel.visible).toBe(true);
     expect(s.settlementQuickRestartLabel.text).toBe('再来一局');
-    expect(s.settlementQuickRestartLabel.style.color).toBe('#e0f2fe');
+    expect(s.settlementQuickRestartLabel.style.color).toBe('#0b0e14');
+    expect(s.settlementCtaLabel.visible).toBe(true);
+    expect(s.settlementCtaLabel.style.color).toBe('#f1f5f9');
 
     // Hold-through-cooldown guard: pressing SETTLEMENT_QUICK_RESTART_BTN during 300ms cooldown MUST NOT highlight on move or restart on release after cooldown expires!
     const simBeforeRestart = s.sim;
@@ -3705,7 +3710,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
     expect(s.overlayGfx.clearCalls).toBe(idleClears);
 
-    // 1. Touch pointerdown on SETTLEMENT_QUICK_RESTART_BTN -> tactile highlight (0 earcut, WCAG >= 3.0:1 / >= 4.5:1), does NOT restart yet!
+    // 1. Touch pointerdown on primary amber SETTLEMENT_QUICK_RESTART_BTN -> depressed amber tactile highlight (0 earcut, WCAG >= 3.0:1 / >= 4.5:1), does NOT restart yet!
     nowClockMs += 40;
     s.input.emit('pointerdown', makePointer(3, btnCx, btnCy, true, true));
     expect(s.touchSettlementPressedTargetId).toBe('restart');
@@ -3718,8 +3723,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
         r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
         r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
-        r.color === 0x38bdf8 &&
-        Math.abs(r.alpha - 0.14) < 0.005,
+        r.color === 0x0b0e14 &&
+        Math.abs(r.alpha - 0.2) < 0.005,
     );
     const pressTrim = s.overlayGfx.fillRects.find(
       (r) =>
@@ -3727,14 +3732,14 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
         r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
         r.h === 2 &&
-        r.color === 0x7dd3fc,
+        r.color === 0xffffff,
     );
     expect(pressWash).toBeDefined();
     expect(pressTrim).toBeDefined();
-    const pressedFill = blendHex(pressWash!.color, pressWash!.alpha, 0x0f2c42);
+    const pressedFill = blendHex(pressWash!.color, pressWash!.alpha, 0xf59e0b);
     expect(contrastRatio(pressTrim!.color, 0x161922)).toBeGreaterThanOrEqual(3.0);
     expect(contrastRatio(pressTrim!.color, pressedFill)).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatio(0xe0f2fe, pressedFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(0x0b0e14, pressedFill)).toBeGreaterThanOrEqual(4.5);
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
     expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
     expect(s.overlayGfx.fillPathCalls).toBe(0);
@@ -4477,5 +4482,355 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     emitWindowEvent('storage', { key: META_SAVE_KEY });
     expect(syncSpy).not.toHaveBeenCalled();
     syncSpy.mockRestore();
+  });
+
+  it('24. [Audit Defect #1 + #2] Touch SETTLEMENT_CTA_BTN confirms on pointerup with slate & amber tactile press feedback (WCAG >= 3.0:1 / >= 4.5:1, 0 earcut), live drag-off cancel (gap & Quick Restart), cancel/cooldown/multi-finger guards, and clean pointerup Armory open', () => {
+    const blendHex = (fg: number, alpha: number, bg: number): number => {
+      const fr = (fg >> 16) & 0xff;
+      const fgG = (fg >> 8) & 0xff;
+      const fb = fg & 0xff;
+      const br = (bg >> 16) & 0xff;
+      const bgG = (bg >> 8) & 0xff;
+      const bb = bg & 0xff;
+      const r = Math.round(fr * alpha + br * (1 - alpha));
+      const g = Math.round(fgG * alpha + bgG * (1 - alpha));
+      const b = Math.round(fb * alpha + bb * (1 - alpha));
+      return (r << 16) | (g << 8) | b;
+    };
+    const relLum = (hex: number): number => {
+      const ch = [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff].map((v) => {
+        const s = v / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+    const contrastRatio = (a: number, b: number): number => {
+      const la = relLum(a);
+      const lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const ctaCx = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5; // 270
+    const ctaCy = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5; // 580
+    const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5; // 270
+    const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5; // 636
+
+    // --- Part A: hasAffordableUnlock === false (Run 1: 27 Ash -> slate SETTLEMENT_CTA_BTN) ---
+    const sceneSlate = new AshtideScene();
+    sceneSlate.getMetaStore().resetForTesting({
+      ash: 10,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneSlate.create();
+    const s1 = sceneSlate as unknown as SceneTestAccess;
+
+    // Activate touch mode
+    s1.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s1.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    expect(s1.touchTracker.isTouchModeActive()).toBe(true);
+
+    s1.sim.phase = 'defeat';
+    s1.consumeSimEvents([
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+    ]);
+    expect(s1.endCooldownMs).toBe(300);
+
+    // Hold-through-cooldown guard on SETTLEMENT_CTA_BTN: pressing during 300ms cooldown must NOT highlight on move or open Armory on release!
+    s1.input.emit('pointerdown', makePointer(2, ctaCx, ctaCy, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    expect(s1.armoryOpen).toBe(false);
+    advanceMs(sceneSlate, 400, 50); // past 300ms cooldown while mid-roll (400ms < 900ms)
+    expect(s1.endCooldownMs).toBe(0);
+    s1.input.emit('pointermove', makePointer(2, ctaCx + 2, ctaCy + 2, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    s1.input.emit('pointerup', makePointer(2, ctaCx + 2, ctaCy + 2, true, false));
+    expect(s1.armoryOpen).toBe(false);
+
+    // Mid-roll touch outside BOTH buttons snaps settlementRollMs to 900ms without opening Armory
+    nowClockMs += 40;
+    expect(s1.settlementRollMs).toBeLessThan(900);
+    s1.input.emit('pointerdown', makePointer(3, 270, 220, true, true));
+    s1.input.emit('pointerup', makePointer(3, 270, 220, true, false));
+    expect(s1.settlementRollMs).toBe(900);
+    expect(s1.armoryOpen).toBe(false);
+
+    s1.renderOverlays();
+    expect(sceneSlate.getRunSettlementViewState()!.hasAffordableUnlock).toBe(false);
+    expect(s1.overlayHint.text).toBe('轻点上方「前往军械库」或「再来一局」');
+    const idleSlateClears = s1.overlayGfx.clearCalls;
+
+    // 1. Touch pointerdown on calm-slate SETTLEMENT_CTA_BTN -> cyan wash 0x38bdf8 @ 0.14 + 2px 0x7dd3fc trim, does NOT open Armory yet!
+    nowClockMs += 40;
+    s1.input.emit('pointerdown', makePointer(4, ctaCx, ctaCy, true, true));
+    expect(s1.touchSettlementDownPointerId).toBe(4);
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+    expect(s1.armoryOpen).toBe(false);
+    expect(s1.pillPointerCaptured).toBe(true);
+    s1.renderOverlays();
+    expect(s1.overlayGfx.clearCalls).toBe(idleSlateClears + 1);
+    const slatePressWash = s1.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0x38bdf8 &&
+        Math.abs(r.alpha - 0.14) < 0.005,
+    );
+    const slatePressTrim = s1.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x7dd3fc,
+    );
+    expect(slatePressWash).toBeDefined();
+    expect(slatePressTrim).toBeDefined();
+    const slatePressedFill = blendHex(slatePressWash!.color, slatePressWash!.alpha, 0x1a202c);
+    expect(contrastRatio(slatePressTrim!.color, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(slatePressTrim!.color, slatePressedFill)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(0xf1f5f9, slatePressedFill)).toBeGreaterThanOrEqual(4.5);
+    expect(s1.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s1.overlayGfx.strokeRoundedRectCalls).toBe(0);
+    expect(s1.overlayGfx.fillPathCalls).toBe(0);
+    expect(s1.overlayGfx.strokePathCalls).toBe(0);
+
+    // Steady held frames do 0 extra redraws, and stray mouse move with matching id=4 does NOT clear highlight
+    const heldSlateClears = s1.overlayGfx.clearCalls;
+    s1.renderOverlays();
+    s1.renderOverlays();
+    expect(s1.overlayGfx.clearCalls).toBe(heldSlateClears);
+    s1.input.emit('pointermove', makePointer(0, 10, 10, false, false, 4));
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+
+    // Multi-finger guard: while Finger #4 holds 'cta', Finger #5 taps 'restart' & Finger #6 taps blank space -> neither hijacks or clears 'cta'!
+    const simBeforeMulti = s1.sim;
+    s1.input.emit('pointerdown', makePointer(5, restartCx, restartCy, true, true));
+    s1.input.emit('pointerup', makePointer(5, restartCx, restartCy, true, false));
+    expect(s1.sim).toBe(simBeforeMulti);
+    expect(s1.armoryOpen).toBe(false);
+    expect(s1.touchSettlementDownPointerId).toBe(4);
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+    s1.input.emit('pointerdown', makePointer(6, 120, 220, true, true));
+    s1.input.emit('pointerup', makePointer(6, 120, 220, true, false));
+    expect(s1.touchSettlementDownPointerId).toBe(4);
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+
+    // Live drag-off cancel into 10px gap below CTA (y=609) clears highlight BEFORE pointerup & stays on Settlement!
+    s1.input.emit('pointermove', makePointer(4, ctaCx, 609, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    s1.renderOverlays();
+    expect(s1.overlayGfx.clearCalls).toBe(heldSlateClears + 1);
+    s1.input.emit('pointerup', makePointer(4, ctaCx, 609, true, false));
+    expect(s1.armoryOpen).toBe(false);
+    expect(s1.sim).toBe(simBeforeMulti);
+
+    // Live drag-off from CTA onto Quick Restart (y=636) cancels cleanly without opening Armory OR restarting!
+    nowClockMs += 40;
+    s1.input.emit('pointerdown', makePointer(7, ctaCx, ctaCy, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+    s1.input.emit('pointermove', makePointer(7, restartCx, restartCy, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    s1.input.emit('pointerup', makePointer(7, restartCx, restartCy, true, false));
+    expect(s1.armoryOpen).toBe(false);
+    expect(s1.sim).toBe(simBeforeMulti);
+
+    // pointercancel & pointerup(wasCanceled:true) clear tactile highlight cleanly without opening Armory
+    nowClockMs += 40;
+    s1.input.emit('pointerdown', makePointer(8, ctaCx, ctaCy, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+    s1.input.emit('pointercancel', makePointer(8, ctaCx, ctaCy, true, false));
+    expect(s1.touchSettlementDownPointerId).toBeNull();
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    expect(s1.armoryOpen).toBe(false);
+
+    nowClockMs += 40;
+    s1.input.emit('pointerdown', makePointer(8, ctaCx, ctaCy, true, true));
+    expect(s1.touchSettlementPressedTargetId).toBe('cta');
+    s1.input.emit('pointerup', makePointer(8, ctaCx, ctaCy, true, false, undefined, true));
+    expect(s1.touchSettlementDownPointerId).toBeNull();
+    expect(s1.touchSettlementPressedTargetId).toBeNull();
+    expect(s1.armoryOpen).toBe(false);
+
+    s1.events.emit('shutdown');
+
+    // --- Part B: hasAffordableUnlock === true (100+ Ash -> primary amber SETTLEMENT_CTA_BTN & calm slate SETTLEMENT_QUICK_RESTART_BTN) ---
+    const sceneAmber = new AshtideScene();
+    sceneAmber.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneAmber.create();
+    const s2 = sceneAmber as unknown as SceneTestAccess;
+
+    s2.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s2.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    s2.sim.phase = 'defeat';
+    s2.consumeSimEvents([
+      { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 5, kills: 50, score: 1100 },
+    ]);
+    advanceMs(sceneAmber, 950, 50);
+    expect(sceneAmber.getRunSettlementViewState()!.hasAffordableUnlock).toBe(true);
+    expect(s2.settlementCtaLabel.style.color).toBe('#0b0e14');
+    expect(s2.settlementQuickRestartLabel.style.color).toBe('#e2e8f0');
+
+    // Verify calm-slate SETTLEMENT_QUICK_RESTART_BTN press state when hasAffordableUnlock === true
+    nowClockMs += 40;
+    s2.input.emit('pointerdown', makePointer(2, restartCx, restartCy, true, true));
+    expect(s2.touchSettlementPressedTargetId).toBe('restart');
+    s2.renderOverlays();
+    const restartSlateWash = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
+        r.color === 0x38bdf8 &&
+        Math.abs(r.alpha - 0.14) < 0.005,
+    );
+    const restartSlateTrim = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x7dd3fc,
+    );
+    expect(restartSlateWash).toBeDefined();
+    expect(restartSlateTrim).toBeDefined();
+    const restartSlatePressedFill = blendHex(
+      restartSlateWash!.color,
+      restartSlateWash!.alpha,
+      0x1a202c,
+    );
+    expect(contrastRatio(restartSlateTrim!.color, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(restartSlateTrim!.color, restartSlatePressedFill)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(0xe2e8f0, restartSlatePressedFill)).toBeGreaterThanOrEqual(4.5);
+    s2.input.emit('pointercancel', makePointer(2, restartCx, restartCy, true, false));
+    expect(s2.touchSettlementPressedTargetId).toBeNull();
+
+    // Verify primary amber SETTLEMENT_CTA_BTN press highlight (0x0b0e14 @ 0.2 + 2px 0xffffff trim) & clean pointerup open with resting 2nd finger suppressed
+    nowClockMs += 40;
+    s2.input.emit('pointerdown', makePointer(9, 100, 220, true, true)); // resting finger on blank space
+    s2.input.emit('pointerdown', makePointer(10, ctaCx, ctaCy, true, true));
+    expect(s2.touchSettlementPressedTargetId).toBe('cta');
+    expect(s2.armoryOpen).toBe(false);
+    s2.renderOverlays();
+    const amberPressWash = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0x0b0e14 &&
+        Math.abs(r.alpha - 0.2) < 0.005,
+    );
+    const amberPressTrim = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0xffffff,
+    );
+    expect(amberPressWash).toBeDefined();
+    expect(amberPressTrim).toBeDefined();
+    const amberPressedFill = blendHex(amberPressWash!.color, amberPressWash!.alpha, 0xf59e0b);
+    expect(contrastRatio(amberPressTrim!.color, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(amberPressTrim!.color, amberPressedFill)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(0x0b0e14, amberPressedFill)).toBeGreaterThanOrEqual(4.5);
+
+    // Clean pointerup inside SETTLEMENT_CTA_BTN opens Armory with 240ms lock & suppresses resting Finger #9!
+    s2.input.emit('pointerup', makePointer(10, ctaCx + 4, ctaCy - 3, true, false));
+    expect(s2.touchSettlementDownPointerId).toBeNull();
+    expect(s2.touchSettlementPressedTargetId).toBeNull();
+    expect(s2.armoryOpen).toBe(true);
+    expect(s2.armoryInputLockMs).toBe(240);
+    expect(s2.touchTracker.isPointerSuppressed(9)).toBe(true);
+    s2.input.emit('pointerup', makePointer(9, 100, 220, true, false));
+
+    s2.events.emit('shutdown');
+  });
+
+  it('25. [Audit Defect #3] Armory blank-space touch does NOT occupy touchArmoryDownPointerId, allowing Finger #2 turret/tuning/Showcase/Launch taps to succeed cleanly while suppressing resting Finger #1 on launch', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Activate touch mode and open Armory
+    s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+
+    // 1. Finger #1 rests on empty Armory background (24, 120): disarms mid-run restart confirm AND must NOT occupy touchArmoryDownPointerId!
+    s.armoryMidRunRestartArmed = true;
+    s.input.emit('pointerdown', makePointer(1, 24, 120, true, true));
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+
+    // 2. While Finger #1 stays resting on (24, 120), Finger #2 upgrades bonus tuning ('bonus:0' at 120, 640) cleanly!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 120, 640, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.input.emit('pointerup', makePointer(2, 120, 640, true, false));
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+
+    // 3. While Finger #1 STILL rests on (24, 120), Finger #3 unlocks turret Slot [2] ('turret:1' at 390, 215 -> ridgebreaker) cleanly!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, 390, 215, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(3);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:1');
+    s.input.emit('pointerup', makePointer(3, 390, 215, true, false));
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+
+    // 4. Inside Showcase, Finger #4 rests on blank Showcase background (24, 120) -> does NOT occupy touchArmoryDownPointerId; Finger #5 taps Close cleanly!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 24, 120, true, true));
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeCy = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+    s.input.emit('pointerdown', makePointer(5, closeCx, closeCy, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(5);
+    s.input.emit('pointerup', makePointer(5, closeCx, closeCy, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    s.input.emit('pointerup', makePointer(4, 24, 120, true, false));
+
+    // 5. While Finger #1 STILL rests on (24, 120), Finger #6 taps Launch (270, 812) -> launches fresh run cleanly & suppresses resting Finger #1!
+    const simBeforeLaunch = s.sim;
+    s.aimX = 48;
+    s.aimY = 740;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(6, 270, 812, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(6);
+    expect(s.touchArmoryPressedTargetId).toBe('launch');
+    s.input.emit('pointerup', makePointer(6, 270, 812, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBeforeLaunch);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.touchTracker.isPointerSuppressed(1)).toBe(true);
+
+    // Moving resting Finger #1 on Frame 0 must NOT hijack aim or fire!
+    s.input.emit('pointermove', makePointer(1, 140, 320, true, true));
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', makePointer(1, 140, 320, true, false));
+
+    s.events.emit('shutdown');
   });
 });
