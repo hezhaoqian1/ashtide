@@ -11563,6 +11563,40 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                   );
                 }
+              } else if (
+                !shieldBackfired &&
+                !isBarrageInterrupt &&
+                ((preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
+                  (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge'))
+              ) {
+                // Non-pushback lunge_surge interrupt (T5 Ironspine P3 / T20 Ashencrown P3): forward-arc shatter ring + 4 recoil sparks (0 shards, 0 clang)
+                const bossVisR = computeBossVisualRadius(
+                  livingBoss?.radius ?? preStep?.radius ?? 46,
+                );
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  bossVisR * 0.95,
+                  Math.max(108, bossVisR * 2.35),
+                  amberSparkColor,
+                  240,
+                  flashVisible ? 0.84 : 0.78,
+                );
+                for (let s = 0; s < 4; s += 1) {
+                  const ang = Math.PI * (0.22 + (s / 3) * 0.56);
+                  const spd = 140 + this.nextVisualRand() * 95;
+                  this.spawnParticle(
+                    ev.x + Math.cos(ang) * (bossVisR * 0.55),
+                    ev.y + Math.sin(ang) * (bossVisR * 0.55),
+                    Math.cos(ang) * spd,
+                    Math.sin(ang) * spd,
+                    3.2 + this.nextVisualRand() * 1.4,
+                    s % 2 === 0 ? amberSparkColor : cyanSparkColor,
+                    185 + this.nextVisualRand() * 85,
+                    'spark',
+                    true,
+                  );
+                }
               }
               this.showBossCounterplayCallout(
                 shieldBackfired ? '齐射反噬!' : isBarrageInterrupt ? '齐射打断!' : '冲锋打断!',
@@ -12994,6 +13028,9 @@ export class AshtideScene extends Phaser.Scene {
     if (phaseDef?.ruleOverride !== undefined) {
       if (pressureKind === 'ranged_barrage') {
         return '灰潮提速15%｜齐射蓄力打断反噬30%护盾';
+      }
+      if (pressureKind === 'lunge_surge') {
+        return '产热+18%·≥50%伤+50%｜可断冲锋';
       }
       return phaseDef.ruleOverride.summary;
     }
@@ -19483,6 +19520,76 @@ export class AshtideScene extends Phaser.Scene {
             arcAlpha,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
+          // Boss-side imminent-overheat escalation (T5 P2 / T15 P2 / T20 P1): warns right where the player aims
+          // when this heat_flare would push the turret past its overheat/governor lockout cap (WCAG >= 3.5:1, 6-level monotonic, 0 strokePath)
+          const simTurret = this.sim?.turret;
+          if (simTurret && !simTurret.overheated && this.sim.phase === 'combat') {
+            const bossDef =
+              asher.tidebringerId !== undefined &&
+              Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
+                ? TIDEBRINGER_BY_ID[asher.tidebringerId]
+                : undefined;
+            const bossPhaseDef = bossDef?.phases[Math.max(0, wardenForm - 1)];
+            const bossPressure = bossPhaseDef?.pressure;
+            const flareHeatAdd =
+              bossPressure && bossPressure.kind === 'heat_flare' && Number.isFinite(bossPressure.turretHeatAdd)
+                ? Math.max(0, bossPressure.turretHeatAdd)
+                : this.getActiveBossHeatFlareAdd();
+            const maxHeat = Math.max(1, simTurret.spec.maxHeat);
+            const emGov = this.sim.expansionMods;
+            const overheatCap =
+              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                : 1;
+            if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
+              const dangerColor = flashVisible
+                ? lerpColor(0xfc8181, 0xfda4af, teleFlashIntensity)
+                : 0xfc8181;
+              const dangerAlpha = clamp(
+                0.88 + 0.1 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
+                0.88,
+                0.98,
+              );
+              drawPrecomputedRingFast(
+                g,
+                cx,
+                cy,
+                r + 16,
+                20,
+                3.0,
+                dangerColor,
+                dangerAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+              const chevSpan = 10;
+              const chevDrop = 6.5;
+              for (let c = 0; c < 2; c += 1) {
+                const chevY = cy + r + 24 + c * 9;
+                fillThickLineFast(
+                  g,
+                  cx - chevSpan,
+                  chevY - chevDrop,
+                  cx,
+                  chevY,
+                  2.6,
+                  dangerColor,
+                  dangerAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                );
+                fillThickLineFast(
+                  g,
+                  cx + chevSpan,
+                  chevY - chevDrop,
+                  cx,
+                  chevY,
+                  2.6,
+                  dangerColor,
+                  dangerAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                );
+              }
+            }
+          }
         } else if (teleKind === 'lunge_surge') {
           // Bright ember-coral palette & >= 0.68 alpha keeps all 3 chevrons >= 3.79:1 vs #25282f from onset;
           // Flash-OFF settles to steady muted copper-orange 0xe87a3e with monotonic 0% <= 50% <= 100% luminance.
@@ -19695,6 +19802,33 @@ export class AshtideScene extends Phaser.Scene {
               fillAlpha,
               WORLD_HIGHWAY_CLIP_BOUNDS,
             );
+            // >=75% near-break perpendicular leading tip ("one more shot breaks it!"): distinct color from 0xfde047 fill & zero-GC
+            if (interruptRatio >= 0.75 && interruptRatio < 1) {
+              const tipAng = arcStart + arcSpan * interruptRatio;
+              const cosT = Math.cos(tipAng);
+              const sinT = Math.sin(tipAng);
+              const tipInnerR = arcR - troughW * 0.65;
+              const tipOuterR = arcR + troughW * 0.85;
+              const tipColor = isBackfireBarrageArc
+                ? flashVisible
+                  ? 0xbae6fd
+                  : 0x7dd3fc
+                : flashVisible
+                  ? 0xfef08a
+                  : 0xe5c87b;
+              const tipAlpha = flashVisible ? 0.88 + 0.1 * teleFlashIntensity : 0.84;
+              fillThickLineFast(
+                g,
+                cx + cosT * tipInnerR,
+                cy + sinT * tipInnerR,
+                cx + cosT * tipOuterR,
+                cy + sinT * tipOuterR,
+                3.0,
+                tipColor,
+                tipAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+            }
           }
         }
       }
