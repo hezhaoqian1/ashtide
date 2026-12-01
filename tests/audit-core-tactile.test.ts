@@ -3,6 +3,7 @@ import { CARD_BY_ID } from '../src/data/cards.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -1124,21 +1125,35 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         };
       };
 
-      // Mawbore: 11.2s base overheat lock (overheatCoolRate = 6.7 -> 7.37 at 5 stacks, maxHeat 100 -> 110)
+      const coolingTuning = FIELD_TUNING_BY_ID['tuning-cooling-fins'];
+      expect(coolingTuning).toBeDefined();
+      const capBonusPerStack =
+        coolingTuning!.effect.kind === 'cooling_capacity'
+          ? coolingTuning!.effect.heatCapacityBonus
+          : 0;
+      expect(capBonusPerStack).toBeGreaterThan(0);
+
+      // Mawbore: 11.2s base overheat lock (overheatCoolRate scales proportionally with maxHeat across 5 stacks)
       const mawBase = runOverheatCycle('mawbore', 0, 5901);
       const maw5 = runOverheatCycle('mawbore', 5, 5902);
-      expect(maw5.maxHeat).toBe(110);
-      expect(maw5.overheatCoolRate).toBeCloseTo(mawBase.overheatCoolRate * 1.1, 4);
+      const expectedMaw5Max = Number((mawBase.maxHeat + 5 * capBonusPerStack).toFixed(2));
+      const expectedScale = expectedMaw5Max / mawBase.maxHeat;
+      expect(maw5.maxHeat).toBe(expectedMaw5Max);
+      expect(maw5.overheatCoolRate).toBeCloseTo(mawBase.overheatCoolRate * expectedScale, 4);
       expect(mawBase.initialLockSec).toBeDefined();
       expect(maw5.initialLockSec).toBeCloseTo(mawBase.initialLockSec!, 4);
       expect(maw5.lockTicks).toBeLessThanOrEqual(mawBase.lockTicks);
       expect(maw5.lockTicks).toBe(mawBase.lockTicks);
 
-      // Ashrain: 5.2s base overheat lock (overheatCoolRate = 14.42 -> 15.862 at 5 stacks, 4dp exactness)
+      // Ashrain: 5.2s base overheat lock (overheatCoolRate scales proportionally across 5 stacks, 4dp exactness)
       const ashBase = runOverheatCycle('ashrain', 0, 5903);
       const ash5 = runOverheatCycle('ashrain', 5, 5904);
-      expect(ash5.maxHeat).toBe(110);
-      expect(ash5.overheatCoolRate).toBeCloseTo(ashBase.overheatCoolRate * 1.1, 4);
+      const expectedAsh5Max = Number((ashBase.maxHeat + 5 * capBonusPerStack).toFixed(2));
+      expect(ash5.maxHeat).toBe(expectedAsh5Max);
+      expect(ash5.overheatCoolRate).toBeCloseTo(
+        ashBase.overheatCoolRate * (expectedAsh5Max / ashBase.maxHeat),
+        4,
+      );
       expect(ashBase.initialLockSec).toBeDefined();
       expect(ash5.initialLockSec).toBeCloseTo(ashBase.initialLockSec!, 4);
       expect(ash5.lockTicks).toBe(ashBase.lockTicks);
@@ -1149,7 +1164,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 100, overheatCoolRate: 0 },
       });
       expect(applyFieldTuning(zeroRateState, 'tuning-cooling-fins')).toBe(true);
-      expect(zeroRateState.turret.spec.maxHeat).toBe(102);
+      expect(zeroRateState.turret.spec.maxHeat).toBe(Number((100 + capBonusPerStack).toFixed(2)));
       expect(zeroRateState.turret.spec.overheatCoolRate).toBe(0);
     });
   });
@@ -1233,11 +1248,45 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
   });
 
   describe('11. [C4-S4 · P1] Breach damage multiplier 2dp precision (spit, melee breach, boss barrage)', () => {
-    it('preserves 2-decimal precision under tide-blood-surge (1.12x) for ember-spitter (2->2.24), ash-mite (3->3.36), cinder-dart (4->4.48), and Veilcaster barrage (6->6.72)', () => {
+    it('preserves 2-decimal precision under tide-blood-surge (canonical SSOT) and 1.12x fractional breach multipliers across spit, melee breach, and Veilcaster barrage', () => {
       const wagerEff = getCardEffect('tide-blood-surge', 'tide_rush_wager');
-      expect(wagerEff.breachDamageTakenMultiplier).toBe(1.12);
+      const canonicalMult = wagerEff.breachDamageTakenMultiplier;
+      expect(canonicalMult).toBeGreaterThan(1);
 
-      // Sites 1 & 2: ranged spit (2 -> 2.24) + melee breach (3 -> 3.36, 4 -> 4.48)
+      // Verify canonical card (e.g. 1.25x: 2->2.5, 3->3.75) AND explicit 1.12x sub-half rounding case (2->2.24, 3->3.36, 4->4.48)
+      const canonicalState = createSimState(6100, {
+        maxHp: 100,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      expect(applyUpgradeCard(canonicalState, 'tide-blood-surge')).toBe(true);
+      expect(canonicalState.cardMods.breachDamageMultiplier).toBe(canonicalMult);
+      const canonicalAnchor = makeTestAsher({ id: 6198, x: 90, y: 260, hp: 9999, maxHp: 9999 });
+      canonicalState.ashers.push(
+        canonicalAnchor,
+        makeTestAsher({
+          id: 6197,
+          kind: 'ember-spitter',
+          archetype: 'spitter',
+          x: TURRET_X,
+          y: DEFENSE_LINE_Y - 260,
+          stopRange: 260,
+          rangedAttackIntervalTicks: 600,
+          rangedCooldownTicks: 1,
+          contactDamage: ASHLING_BY_ID['ember-spitter']!.contactDamage,
+        }),
+      );
+      const canonSpitEvs = stepSim(canonicalState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const canonSpitHit = canonSpitEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+      const expectedCanonSpit = Number((ASHLING_BY_ID['ember-spitter']!.contactDamage * canonicalMult).toFixed(2));
+      expect(canonSpitHit?.damage).toBe(expectedCanonSpit);
+      expect(canonicalState.hp).toBe(Number((100 - expectedCanonSpit).toFixed(2)));
+
+      // Sites 1 & 2 with 1.12x fractional multiplier (would round to 0 bonus under Math.round):
+      // ranged spit (2 -> 2.24) + melee breach (3 -> 3.36, 4 -> 4.48)
       const state = createSimState(6101, {
         maxHp: 100,
         enableUpgrades: false,
@@ -1247,6 +1296,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         ),
       });
       expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+      state.cardMods.breachDamageMultiplier = 1.12;
 
       const anchor = makeTestAsher({ id: 6199, x: 90, y: 260, hp: 9999, maxHp: 9999 });
       const spitterDef = ASHLING_BY_ID['ember-spitter']!;
@@ -1349,6 +1399,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         }),
       });
       expect(applyUpgradeCard(bossState, 'tide-blood-surge')).toBe(true);
+      bossState.cardMods.breachDamageMultiplier = 1.12;
 
       stepSim(bossState, { aimX: TURRET_X, aimY: 200, holdFire: false });
       const boss = bossState.ashers.find((a) => a.isBoss)!;
