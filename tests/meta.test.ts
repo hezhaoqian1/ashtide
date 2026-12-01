@@ -10377,6 +10377,265 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(pfStore.getLastSaveResult().ok).toBe(true);
     expect(loadMetaSave(primaryFailBacking, { readOnly: true }).data.bonusLevels.hull_reinforce).toBe(1);
   });
+
+  it('Wave-12 BUG-1 [P1]: prevents stale-.bak Ash/turret rollback when primary corrupts after .bak-only failure (idle & queued mutations) while keeping O(1) .bak steady state, Tab B spend/recovery, and !externalHealthy false-green guard', () => {
+    // 1. Primary succeeds with new Ash (20 -> 67) & turret equip while .bak throws QuotaExceededError (stays at 20).
+    //    Later primary corrupts -> syncFromStorage() sees recovered_from_backup with strictly stale .bak:
+    //    MUST NOT wipe earned Ash (67 -> 20) or revert selectedTurretId, while staying O(1) before corruption!
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 20,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      }),
+    );
+    let blockBackup = true;
+    const flaky: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockBackup && k === META_SAVE_BACKUP_KEY) {
+          throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+    const store = new MetaProgressionStore(flaky);
+    store.settleRun({ outcome: 'defeat', finalTide: 5, kills: 40 }); // earns Ash (> 20)
+    store.selectTurret('ridgebreaker');
+    const earnedAsh = store.getState().ash;
+    expect(earnedAsh).toBeGreaterThan(20);
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(store.getLastSaveResult().primarySaved).toBe(true);
+    expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+    // Primary corrupts while .bak still holds older ash=20 / selectedTurretId='ashrain'
+    // (a) With .bak still blocked on quota, primary is healed on disk to earnedAsh (survives reload!) & stays O(1) after!
+    backing.setItem(META_SAVE_KEY, '{"broken');
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getState().ash).toBe(earnedAsh);
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(earnedAsh);
+    expect(loadMetaSave(backing, { readOnly: true }).data.selectedTurretId).toBe('ridgebreaker');
+    const parseSpyStale = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.syncFromStorage()).toBe(false);
+      expect(parseSpyStale).not.toHaveBeenCalled();
+    } finally {
+      parseSpyStale.mockRestore();
+    }
+    // (b) When quota clears & primary corrupts again, BOTH primary and .bak heal to earnedAsh and lastSaveResult flips ok:true!
+    blockBackup = false;
+    backing.setItem(META_SAVE_KEY, '{"broken-again');
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backing.getItem(META_SAVE_KEY));
+    expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(earnedAsh);
+
+    // 1b. Stale-.bak Ash-duplication prevention on Tab A spend: buying ridgebreaker (-80 Ash) while .bak fails
+    //     leaves .bak at ash=100 without ridgebreaker; if primary corrupts, syncFromStorage keeps ash=20 (zero free Ash!)
+    //     AND heals disk so reload never duplicates the 80 spent Ash!
+    const spendBacking = createMemoryStorage();
+    saveMetaSave(
+      spendBacking,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      }),
+    );
+    let blockSpendBak = true;
+    const spendStorage: StorageLike = {
+      getItem: (k) => spendBacking.getItem(k),
+      setItem: (k, v) => {
+        if (blockSpendBak && k === META_SAVE_BACKUP_KEY) {
+          throw new DOMException('Spend backup quota exceeded', 'QuotaExceededError');
+        }
+        spendBacking.setItem(k, v);
+      },
+      removeItem: (k) => spendBacking.removeItem(k),
+    };
+    const spendStore = new MetaProgressionStore(spendStorage);
+    expect(spendStore.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> ash=20, primary ok, .bak stale at 100
+    expect(spendStore.getState().ash).toBe(20);
+    expect(spendStore.getState().selectedTurretId).toBe('ridgebreaker');
+    blockSpendBak = false;
+    spendBacking.setItem(META_SAVE_KEY, '{"corrupt-after-spend');
+    expect(spendStore.syncFromStorage()).toBe(false);
+    expect(spendStore.getState().ash).toBe(20);
+    expect(spendStore.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(spendStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloadedSpend = loadMetaSave(spendBacking, { readOnly: true });
+    expect(reloadedSpend.status).toBe('ok');
+    expect(reloadedSpend.data.ash).toBe(20);
+    expect(reloadedSpend.data.unlockedTurretIds).toContain('ridgebreaker');
+    expect(reloadedSpend.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 1c. recoverFromReadError() stale-.bak protection: transient SecurityError on META_SAVE_FUTURE_BACKUP_KEY at boot
+    //     loads valid primary (ash=67, ridgebreaker) with readError set; primary corrupts while .bak is stale (ash=20, ashrain);
+    //     once read recovers, syncFromStorage() preserves ash=67 & ridgebreaker and heals BOTH keys on disk!
+    const readErrBacking = createMemoryStorage();
+    saveMetaSave(
+      readErrBacking,
+      migrateAndSanitizeMetaSave({
+        ash: earnedAsh,
+        totalAshEarned: store.getState().totalAshEarned,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+        stats: store.getState().stats,
+      }),
+    );
+    const readErrStaleBak = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    readErrBacking.setItem(
+      META_SAVE_BACKUP_KEY,
+      JSON.stringify({ v: 2, checksum: computeMetaChecksum(readErrStaleBak), payload: readErrStaleBak }),
+    );
+    let blockFutureRead = true;
+    const readErrStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Transient future key read error', 'SecurityError');
+        }
+        return readErrBacking.getItem(k);
+      },
+      setItem: (k, v) => readErrBacking.setItem(k, v),
+      removeItem: (k) => readErrBacking.removeItem(k),
+    };
+    const readErrStore = new MetaProgressionStore(readErrStorage);
+    expect(readErrStore.getState().ash).toBe(earnedAsh);
+    expect(readErrStore.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(readErrStore.getLastSaveResult().ok).toBe(false);
+    readErrBacking.setItem(META_SAVE_KEY, '{"corrupt-during-read-error');
+    blockFutureRead = false;
+    expect(readErrStore.syncFromStorage()).toBe(false);
+    expect(readErrStore.getState().ash).toBe(earnedAsh);
+    expect(readErrStore.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(readErrStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const reloadedReadErr = loadMetaSave(readErrBacking, { readOnly: true });
+    expect(reloadedReadErr.status).toBe('ok');
+    expect(reloadedReadErr.data.ash).toBe(earnedAsh);
+    expect(reloadedReadErr.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 2. Same stale-.bak protection when a queued pendingMutation exists on top of lastSyncedState!
+    let blockAll = true;
+    const flakyQueued: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockAll) {
+          throw new DOMException('Full quota exceeded', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+    // Restore valid primary with earnedAsh=67 and stale .bak with ash=20
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: earnedAsh,
+        totalAshEarned: store.getState().totalAshEarned,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+        stats: store.getState().stats,
+      }),
+    );
+    const staleBakPayload = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    backing.setItem(
+      META_SAVE_BACKUP_KEY,
+      JSON.stringify({ v: 2, checksum: computeMetaChecksum(staleBakPayload), payload: staleBakPayload }),
+    );
+    const queuedStore = new MetaProgressionStore(flakyQueued);
+    expect(queuedStore.getState().ash).toBe(earnedAsh);
+    queuedStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 queued in pendingMutations
+    const expectedQueuedAsh = earnedAsh + 20;
+    expect(queuedStore.getState().ash).toBe(expectedQueuedAsh);
+    // Primary corrupts -> syncExternalStorage replays pendingMutations against base; base MUST preserve earnedAsh!
+    backing.setItem(META_SAVE_KEY, '{"broken-queued');
+    queuedStore.syncFromStorage();
+    expect(queuedStore.getState().ash).toBe(expectedQueuedAsh);
+    expect(queuedStore.getState().selectedTurretId).toBe('ridgebreaker');
+    blockAll = false;
+    queuedStore.syncFromStorage();
+    expect(queuedStore.getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(expectedQueuedAsh);
+
+    // 3. Negative guard: genuine Tab B spend in .bak (new bonus Lv.1, lower ash) IS still respected (zero Ash duplication)!
+    const tabBSpendPayload = migrateAndSanitizeMetaSave({
+      ash: expectedQueuedAsh - 20,
+      totalAshEarned: queuedStore.getState().totalAshEarned,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: queuedStore.getState().stats,
+    });
+    backing.setItem(META_SAVE_KEY, '{"broken-tab-b-spend');
+    backing.setItem(
+      META_SAVE_BACKUP_KEY,
+      JSON.stringify({ v: 2, checksum: computeMetaChecksum(tabBSpendPayload), payload: tabBSpendPayload }),
+    );
+    expect(queuedStore.syncFromStorage()).toBe(true);
+    expect(queuedStore.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(queuedStore.getState().ash).toBe(expectedQueuedAsh - 20);
+
+    // 4. False-green guard (store.ts:1280-1287): pendingMutation replaying to empty against !externalHealthy
+    //    (corrupt primary + valid .bak with same purchase) MUST NOT flip lastSaveResult.ok to true!
+    const fgBacking = createMemoryStorage();
+    saveMetaSave(fgBacking, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    let blockFg = false;
+    const fgStorage: StorageLike = {
+      getItem: (k) => fgBacking.getItem(k),
+      setItem: (k, v) => {
+        if (blockFg) {
+          throw new DOMException('Quota full', 'QuotaExceededError');
+        }
+        fgBacking.setItem(k, v);
+      },
+      removeItem: (k) => fgBacking.removeItem(k),
+    };
+    const fgStore = new MetaProgressionStore(fgStorage);
+    blockFg = true;
+    expect(fgStore.purchaseBonus('hull_reinforce').ok).toBe(true); // queued in pendingMutations
+    expect(fgStore.getLastSaveResult().ok).toBe(false);
+    // External disk has corrupt primary + .bak that already includes hull_reinforce Lv.1 -> replayed.remaining becomes []!
+    const extBakBought = migrateAndSanitizeMetaSave({
+      ash: 80,
+      totalAshEarned: 100,
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+    });
+    fgBacking.setItem(META_SAVE_KEY, '{"corrupt-fg');
+    fgBacking.setItem(
+      META_SAVE_BACKUP_KEY,
+      JSON.stringify({ v: 2, checksum: computeMetaChecksum(extBakBought), payload: extBakBought }),
+    );
+    fgStore.syncFromStorage();
+    expect(fgStore.getLastSaveResult().ok).toBe(false); // MUST NOT falsely flip ok:true while primary is still corrupt!
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
