@@ -398,8 +398,16 @@ function isSameTickOffspringId(id: number): boolean {
   }
   return false;
 }
+interface DamageAppliedOutcome {
+  appliedDamage: number;
+  clampedOrBlocked: boolean;
+}
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
 const projHitOutcomeScratch = { rawDamage: 0, isCrit: false };
+const projHitAppliedScratch: DamageAppliedOutcome = {
+  appliedDamage: 0,
+  clampedOrBlocked: false,
+};
 const projTickModsScratch = {
   snareDirectDamageMult: 1,
   healthyThreshold: 1,
@@ -2337,8 +2345,13 @@ function applyDamageToAsher(
   asher: Asher,
   params: DamageApplication,
   events: SimEvent[],
+  outOutcome?: DamageAppliedOutcome,
 ): void {
   if (isAsherProtectedFromDamage(asher, state.tick)) {
+    if (outOutcome !== undefined) {
+      outOutcome.appliedDamage = 0;
+      outOutcome.clampedOrBlocked = true;
+    }
     return;
   }
 
@@ -2468,6 +2481,10 @@ function applyDamageToAsher(
 
   const appliedHpDamage = pendingTransition !== null ? Math.max(0, hpBefore - nextHp) : hpDamage;
   const totalDamage = shieldDamage + appliedHpDamage;
+  if (outOutcome !== undefined) {
+    outOutcome.appliedDamage = totalDamage;
+    outOutcome.clampedOrBlocked = pendingTransition !== null;
+  }
   const armorMitigated = Math.max(0, rawDamage - (shieldDamage + hpDamage));
 
   asher.hp = nextHp;
@@ -4301,6 +4318,10 @@ function fireTurretVolley(
     state.expansionMods?.hasEmberDetonator === true && count > 1
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
+  const shackleVolleyId =
+    state.expansionMods?.hasPainShackle === true
+      ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
+      : 0;
 
   for (let i = 0; i < count; i += 1) {
     let spreadOffset = 0;
@@ -4426,6 +4447,7 @@ function fireTurretVolley(
           ? { isHighThrottleShot: true }
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
+        ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'delayed_mortar',
@@ -4552,6 +4574,7 @@ function fireTurretVolley(
           ? { isHighThrottleShot: true }
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
+        ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'returning_blade',
@@ -4603,6 +4626,7 @@ function fireTurretVolley(
         ? { wallBouncesLeft: expansionShotModsScratch.wallBouncesLeft, hasWallBounced: false }
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
+      ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
       hitIds: [],
       lifeTicks: 0,
       ...(delivery !== undefined ? { delivery } : {}),
@@ -5624,7 +5648,9 @@ function applyProjectileHitDamage(
   app.isRicochetShot = isRicochetShot;
   app.isHighThrottleShot = isHighThrottleShot;
   app.armorShredMult = armorShredMult;
-  applyDamageToAsher(state, asher, app, events);
+  projHitAppliedScratch.appliedDamage = 0;
+  projHitAppliedScratch.clampedOrBlocked = false;
+  applyDamageToAsher(state, asher, app, events, projHitAppliedScratch);
 }
 
 function populateProjectileTickMods(state: SimState): void {
@@ -6027,6 +6053,8 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     projGridStateScratch.gridEventCursor = 0;
     projHitOutcomeScratch.rawDamage = 0;
     projHitOutcomeScratch.isCrit = false;
+    projHitAppliedScratch.appliedDamage = 0;
+    projHitAppliedScratch.clampedOrBlocked = false;
     releaseActiveAuraEmitters(acquiredAuras);
   }
 }
@@ -6221,6 +6249,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isMortarRicochet,
           false,
           proj,
+          projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -6489,6 +6518,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6716,6 +6746,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
               proj,
+              projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6902,6 +6933,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -7209,6 +7241,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
             proj,
+            projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
           );
         }
         if (asher.hp <= 0) {
