@@ -1,5 +1,9 @@
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
-import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
+import {
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+} from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
   resolveAshlingDefById,
@@ -11,6 +15,9 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
+  TidebringerId,
+  TidebringerPhaseDef,
+  TidebringerSummonDef,
 } from '../data/types.ts';
 import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
@@ -246,6 +253,31 @@ export function resolveTidebringerPhaseInterruptThresholdRatio(
     return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
   }
   return 0;
+}
+
+/**
+ * Zero-allocation Yield-to-SSOT resolver for Tidebringer phase escort summons.
+ * Upgrades canonical T15 P2 & T20 P2/P3 fallback summons to #9/#10 expansion ashling
+ * escorts when registered in `resolveAshlingDefById`, while preserving custom test `phase.summon`
+ * overrides untouched.
+ */
+export function resolveTidebringerPhaseSummon(
+  tidebringerId: TidebringerId | undefined,
+  phase: Pick<TidebringerPhaseDef, 'phaseIndex' | 'summon'> | undefined,
+): TidebringerSummonDef | undefined {
+  if (phase?.summon === undefined) {
+    return undefined;
+  }
+  if (tidebringerId !== undefined) {
+    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    if (canonicalPhase?.summon === phase.summon) {
+      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
+        return override;
+      }
+    }
+  }
+  return phase.summon;
 }
 
 export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
@@ -887,9 +919,10 @@ export function spawnAsherFromSpec(
           )
         : 0;
     asher.surgeTicksLeft = 0;
+    const phase1Summon = resolveTidebringerPhaseSummon(def?.id, phase1);
     asher.summonCooldownTicks =
-      phase1?.summon && phase1.summon.periodicCount > 0
-        ? Math.max(1, Math.round(phase1.summon.intervalSec * TICK_RATE))
+      phase1Summon && phase1Summon.periodicCount > 0
+        ? Math.max(1, Math.round(phase1Summon.intervalSec * TICK_RATE))
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {

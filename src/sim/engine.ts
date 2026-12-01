@@ -2409,7 +2409,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       rawShieldDr > 0 ? clamp(rawShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.55, 0.55, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.42, 0.42, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
@@ -2602,10 +2602,14 @@ function applyDamageToAsher(
       }
     }
 
+    const expansionOverkillDamage =
+      escortDr > 0 && escortDr < 1
+        ? overkillDamage / (1 - escortDr)
+        : overkillDamage;
     onAsherKilledExpansion(
       state,
       asher,
-      overkillDamage,
+      expansionOverkillDamage,
       params.damageSource,
       params.angle,
       events,
@@ -4265,11 +4269,11 @@ function fireTurretVolley(
     }
   }
   const effectiveKnockback =
-    sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
+    (sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
       splitMods.damageMult *
-      polarityKnockbackMult *
-      snareKnockbackMult +
-    expansionShotModsScratch.extraKnockbackPerProj;
+      polarityKnockbackMult +
+      expansionShotModsScratch.extraKnockbackPerProj) *
+    snareKnockbackMult;
   const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
   const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
   const specFarMult = sanitizeFinite(spec.farRangeDamageMult ?? 1, 1, 0, 10);
@@ -5513,9 +5517,9 @@ function resolveProjectileImpact(
   baseIsCrit: boolean,
   isDirectHit: boolean,
   bladeReturnMult = 1,
-  piercedCount = 0,
+  _piercedCount = 0,
   isRicochetShot = false,
-  isHighThrottleShot = false,
+  _isHighThrottleShot = false,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -5531,14 +5535,13 @@ function resolveProjectileImpact(
     }
   }
 
-  // #31 破壳穿芯弹: non-ricochet main hits that neither satisfy firing Tier 2/3 or pierce>=1
-  // nor target armored/shielded/Tidebringer ashers suffer 0.94x direct damage (#05 ricochet excluded)
+  // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, non-Boss ashers
+  // suffer 0.94x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded)
   const em = state.expansionMods;
   if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
-    const conditionActive = isHighThrottleShot || piercedCount >= 1;
     const targetProtected =
       asher.shield > 0 || asher.armor > 0 || asher.isBoss || asher.archetype === 'armored';
-    if (!conditionActive && !targetProtected) {
+    if (!targetProtected) {
       dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
     }
   }

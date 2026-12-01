@@ -623,6 +623,76 @@ function getEffectiveCritMultiplier(state: SimState): number {
   );
 }
 
+const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
+const CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
+for (const card of Object.values(CARD_BY_ID)) {
+  const effects = card.ruleHook.effects;
+  for (let e = 0; e < effects.length; e += 1) {
+    const eff = effects[e]!;
+    if (eff.kind === 'charge_release_cadence') {
+      const d = sanitizeFinite(eff.damageMultiplier, 1, 0.01, 100);
+      const f = sanitizeFinite(eff.fireRateMultiplier, 1, 0.01, 100);
+      if (d > 0) {
+        CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID[card.id] =
+          (CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID[card.id] ?? 1) * d;
+      }
+      if (f > 0) {
+        CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID[card.id] =
+          (CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID[card.id] ?? 1) * f;
+      }
+    }
+  }
+}
+
+function getChargeReleaseDamageMult(state: SimState): number {
+  const applied = state.appliedUpgrades;
+  if (applied.length === 0) {
+    return 1;
+  }
+  let mult = 1;
+  for (let i = 0; i < applied.length; i += 1) {
+    const d = CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID[applied[i]!];
+    if (d !== undefined) {
+      mult *= d;
+    }
+  }
+  return mult;
+}
+
+function getChargeReleaseFireRateMult(state: SimState): number {
+  const applied = state.appliedUpgrades;
+  if (applied.length === 0) {
+    return 1;
+  }
+  let mult = 1;
+  for (let i = 0; i < applied.length; i += 1) {
+    const f = CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID[applied[i]!];
+    if (f !== undefined) {
+      mult *= f;
+    }
+  }
+  return mult;
+}
+
+/**
+ * Returns turret base per-shot damage with any #08 `charge_release_cadence`
+ * per-shot lump inflation (`1.61x` traded for `0.62x` fireRate) divided out.
+ * Zero-GC at 60Hz and strictly bit-identical when #08 is not owned.
+ */
+export function getUninflatedTurretBaseDamage(state: SimState): number {
+  const specDmg = sanitizeFinite(
+    state.turret.spec.damage,
+    DEFAULT_TURRET_SPEC.damage,
+    0,
+    1_000_000_000,
+  );
+  if (!(specDmg > 0)) {
+    return specDmg;
+  }
+  const chargeDmgMult = getChargeReleaseDamageMult(state);
+  return chargeDmgMult > 1 ? specDmg / chargeDmgMult : specDmg;
+}
+
 export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
   const em = state.expansionMods;
   const floorTicks = Math.max(1, Math.trunc(em?.emberAttachCooldownTicks ?? 15));
@@ -1253,10 +1323,10 @@ export function applyExpansionCardEffect(
       );
       em.quenchCooldownResetTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.cooldownSec, 4.0, 0.05, 120) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.cooldownSec, 4.8, 0.05, 120) * TICK_RATE),
       );
       em.quenchCooldownTicks = 0;
-      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 28, 0, 1_000_000));
+      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 22, 0, 1_000_000));
       em.quenchMinVentHeat = round2(clamp(sanitizeFinite(effect.minVentHeat, 10, 0, em.quenchMaxVentHeat), 0, em.quenchMaxVentHeat));
       em.quenchRangeRoadUnits = round2(
         sanitizeFinite(effect.rangeRoadUnits, 340, 1, 10_000),
@@ -1272,11 +1342,11 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.armorShred, 0.35, 0, 1), 0, 1),
       );
       em.quenchSlowSpeedMult = round4(
-        clamp(sanitizeFinite(effect.slowSpeedMultiplier, 0.45, 0.05, 1), 0.05, 1),
+        clamp(sanitizeFinite(effect.slowSpeedMultiplier, 0.62, 0.05, 1), 0.05, 1),
       );
       em.quenchSlowDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.slowDurationSec, 2.2, 0.05, 120) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.slowDurationSec, 1.6, 0.05, 120) * TICK_RATE),
       );
       em.quenchCoolTierFireRateMult = round4(
         sanitizeFinite(effect.coolTierFireRateMultiplier, 0.55, 0.05, 10),
@@ -1292,7 +1362,7 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.55, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.42, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
@@ -1861,7 +1931,7 @@ export function onThrottleChangeExpansion(
     gearshiftTriggered = true;
   }
 
-  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 12–38 heat by excess above 45% and fires 340u/24deg cryo cone
+  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–22 heat by excess above 45% and fires 340u/24deg cryo cone
   if (
     em.hasQuenchDischarge === true &&
     nextTier === 0 &&
@@ -1882,7 +1952,7 @@ export function onThrottleChangeExpansion(
     const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio ?? 0.6, 0.6, 0, 1), 0, 1);
 
     if (heatRatio >= minHeatRatio - 1e-9) {
-      em.quenchCooldownTicks = Math.max(1, Math.trunc(em.quenchCooldownResetTicks ?? 240));
+      em.quenchCooldownTicks = Math.max(1, Math.trunc(em.quenchCooldownResetTicks ?? 288));
       em.quenchRecoveryTicks = Math.max(
         1,
         Math.trunc(
@@ -1891,7 +1961,7 @@ export function onThrottleChangeExpansion(
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 28, 28, 0, 1_000_000);
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 22, 22, 0, 1_000_000);
       const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? 10, 10, 0, maxVent), 0, maxVent);
       const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
       turret.heat = Math.max(0, round4(curHeat - ventedHeat));
@@ -1912,11 +1982,11 @@ export function onThrottleChangeExpansion(
       const coneDamage = baseDmg + ventedHeat * dmgPerVented;
       const armorShred = clamp(sanitizeFinite(em.quenchArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
       const slowMult = clamp(
-        sanitizeFinite(em.quenchSlowSpeedMult ?? 0.45, 0.45, 0.05, 1),
+        sanitizeFinite(em.quenchSlowSpeedMult ?? 0.62, 0.62, 0.05, 1),
         0.05,
         1,
       );
-      const slowTicks = Math.max(1, Math.trunc(em.quenchSlowDurationTicks ?? 132));
+      const slowTicks = Math.max(1, Math.trunc(em.quenchSlowDurationTicks ?? 96));
 
       quenchTargetsScratch.length = 0;
       let anyKilled = false;
@@ -2236,7 +2306,12 @@ export function computeExpansionShotMods(
         sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits ?? 15, 15, 0, 10_000) *
         ROAD_TO_WORLD_SCALE;
       const safeCount = Math.max(1, projectileCount);
-      out.extraKnockbackPerProj = (totalKbPx / safeCount) * snareKnockbackMult;
+      const bulwarkKbMult =
+        em.hasBulwarkSlam === true
+          ? sanitizeFinite(em.bulwarkNormalKnockbackMult ?? 0.5, 0.5, 0, 10)
+          : 1;
+      void snareKnockbackMult;
+      out.extraKnockbackPerProj = (totalKbPx / safeCount) * bulwarkKbMult;
     };
 
     if (state.turret.throttleTier === 0) {
@@ -2438,7 +2513,7 @@ function detonateEmberAtPosition(
   const overloadMult = isAutoOverload
     ? sanitizeFinite(em.emberAutoOverloadDamageMult ?? 0.5, 0.5, 0.05, 10)
     : 1;
-  const specDmg = sanitizeFinite(state.turret.spec.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000);
+  const specDmg = getUninflatedTurretBaseDamage(state);
   const blastDamage = charges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
     sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 56, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -2814,12 +2889,7 @@ export function applyExpansionConditionalDamageSoftCap(
     return rawDamage;
   }
 
-  const specDmg = sanitizeFinite(
-    state.turret.spec.damage,
-    DEFAULT_TURRET_SPEC.damage,
-    0,
-    1_000_000_000,
-  );
+  const specDmg = getUninflatedTurretBaseDamage(state);
   const tuningMult = 1 + sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100);
   const safeBladeMult = sanitizeFinite(bladeReturnMult, 1, 0.1, 10);
   const critMult = isCrit ? Math.max(1, sanitizeFinite(effectiveCritMult, 1, 1, 100)) : 1;
@@ -3010,12 +3080,7 @@ function triggerArcConductorChain(
   const searchRadiusPx =
     sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
-  const specDmg = sanitizeFinite(
-    state.turret.spec.damage,
-    DEFAULT_TURRET_SPEC.damage,
-    0,
-    1_000_000,
-  );
+  const specDmg = getUninflatedTurretBaseDamage(state);
   const cappedTriggerDmg =
     specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
@@ -3483,12 +3548,7 @@ function detonateFuelAirBurnZone(
   const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 34, 34, 0, 1_000_000);
   const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 110, 110, 1, 1_000_000);
   const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
-  const specDmg = sanitizeFinite(
-    state.turret.spec.damage,
-    DEFAULT_TURRET_SPEC.damage,
-    0,
-    1_000_000,
-  );
+  const specDmg = getUninflatedTurretBaseDamage(state);
   const damageCap = Math.min(minCap, Math.max(45, specDmg * baseCapMult));
   const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
@@ -3612,9 +3672,14 @@ function triggerFuelAirForCircleOverlap(
     const dy = cy - z.y;
     const reach = z.radius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
-      if (
-        requireEngageableTarget &&
-        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+      const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
+      if (requireEngageableTarget) {
+        if (!hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)) {
+          continue;
+        }
+      } else if (
+        hasEngageableAsherInRadius(state, z.x, z.y, blastRadius) &&
+        !hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)
       ) {
         continue;
       }
@@ -3805,15 +3870,14 @@ function handlePainShackleMainHit(
       const rawPreCrit = isCrit
         ? rawHitDamage / getEffectiveCritMultiplier(state)
         : rawHitDamage;
-      const specDmg = sanitizeFinite(
-        state.turret.spec.damage,
-        DEFAULT_TURRET_SPEC.damage,
-        0,
-        1_000_000,
-      );
+      const specDmg = getUninflatedTurretBaseDamage(state);
+      const chargeFireRateMult = Math.min(1, getChargeReleaseFireRateMult(state));
+      const normalizedPreCrit =
+        chargeFireRateMult < 1 ? rawPreCrit * chargeFireRateMult : rawPreCrit;
       const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
-      const cappedPreCrit = specDmg > 0 ? Math.min(rawPreCrit, specDmg * capMult) : rawPreCrit;
-      const normalRatio = clamp(sanitizeFinite(em.shackleTransferRatio ?? 0.5, 0.5, 0, 2), 0, 2);
+      const cappedPreCrit =
+        specDmg > 0 ? Math.min(normalizedPreCrit, specDmg * capMult) : normalizedPreCrit;
+      const normalRatio = clamp(sanitizeFinite(em.shackleTransferRatio ?? 0.4, 0.4, 0, 2), 0, 2);
       const bossRatio = clamp(
         sanitizeFinite(em.shackleBossTransferRatio ?? 0.25, 0.25, 0, 2),
         0,
@@ -4228,7 +4292,7 @@ export function onMainHitAsherExpansion(
     triggerFuelAirForCircleOverlap(state, asher.x, asher.y, asher.radius, events, callbacks);
   }
 
-  // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 50% (25% vs boss) pre-crit direct damage
+  // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 40% (25% vs boss) pre-crit direct damage
   if (em.hasPainShackle === true && isLinearOrBlade && !isRicochetShot) {
     handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks);
   }
@@ -4313,12 +4377,7 @@ export function onAsherKilledExpansion(
 
     const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.65, 0.65, 0, 10);
     const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult ?? 1.5, 1.5, 0.1, 100);
-    const specDmg = sanitizeFinite(
-      state.turret.spec.damage,
-      DEFAULT_TURRET_SPEC.damage,
-      0,
-      1_000_000,
-    );
+    const specDmg = getUninflatedTurretBaseDamage(state);
     const blastDmg = Math.min(preCritOverkill * transferRatio, specDmg * maxCapMult);
     if (blastDmg > 0) {
       em.overkillTriggersThisTick = triggersSoFar + 1;
@@ -4883,6 +4942,39 @@ function hasEngageableAsherInRadius(
   return false;
 }
 
+function hasFuelAirEligibleAsherInRadius(
+  state: SimState,
+  cx: number,
+  cy: number,
+  radiusPx: number,
+): boolean {
+  if (!(radiusPx > 0)) {
+    return false;
+  }
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const lastHit = a.lastFuelAirHitTick;
+    if (
+      lastHit !== undefined &&
+      lastHit >= 0 &&
+      state.tick - lastHit < FUEL_AIR_TARGET_COOLDOWN_TICKS
+    ) {
+      continue;
+    }
+    const dx = a.x - cx;
+    const dy = a.y - cy;
+    const reach = radiusPx + a.radius;
+    if (dx * dx + dy * dy <= reach * reach) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function triggerArcPylonRelay(
   state: SimState,
   pylon: DeployableEntity,
@@ -4894,12 +4986,7 @@ function triggerArcPylonRelay(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 3));
-  const specDmg = sanitizeFinite(
-    state.turret.spec.damage,
-    DEFAULT_TURRET_SPEC.damage,
-    0,
-    1_000_000,
-  );
+  const specDmg = getUninflatedTurretBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
   const safePreRelayDmg =
     specDmg > 0 ? Math.min(rawPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : rawPreRelayDmg;

@@ -5085,20 +5085,18 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.update(100, 17);
 
         const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
-        expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
+        // After P1 #37 cooldown-waste fix, a sole alive target on 15-tick CD does NOT waste the burn zone for hitCount=0!
+        expect(faEv, 'Sub-case A: cooldown-only zone is preserved (no 0-hit waste)').toBeUndefined();
+        expect(s.sim.burnZones.length, 'Sub-case A: burn zone preserved while sole target is on 15-tick CD').toBe(1);
         expect(
           clangSpy,
-          'Sub-case A: 0-hit fuel_air_blast must NOT steal hovering returning_blade true pierce-block clang',
+          'Sub-case A: hovering returning_blade keeps its true pierce-block clang',
         ).toHaveBeenCalledTimes(1);
         expect(enqueuedHits.length, 'exact 1 hover blade hit enqueued').toBe(1);
         expect(
           enqueuedHits[0]!.isRedline,
           'Sub-case A: hovering Redline blade hit must retain isRedline === true',
         ).toBe(true);
-        expect(
-          (faEv as { readonly hitCount?: number } | undefined)?.hitCount,
-          'Sub-case A: 0-hit blast emits hitCount === 0',
-        ).toBe(0);
       }
 
       // Sub-case B: Hovering Redline blade hits cooldown aegis (1731) -> fuel_air_blast hits 1 OTHER target bystander (1732, hitCount === 1) ->
@@ -5409,7 +5407,9 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.update(100, 17);
 
         const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
-        expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
+        // After P1 #37 cooldown-waste fix, mortar skips wasting the burn zone when the sole remaining target (Ashencrown) is on 15-tick CD!
+        expect(faEv, 'Sub-case A: mortar skips 0-hit cooldown-only zone').toBeUndefined();
+        expect(s.sim.burnZones.length, 'Sub-case A: old zone preserved + fresh mortar zone spawned').toBe(2);
         expect(s.sim.lastEvents.some((e) => e.type === 'mortar_detonate')).toBe(true);
         const crownHits = s.sim.lastEvents.filter(
           (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crown.id,
@@ -5419,13 +5419,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(crownEnq.length).toBe(2);
         expect(
           crownEnq[1]!.isRedline,
-          'Sub-case A: mortar primary hit on Ashencrown must NOT be stolen by 0-hit fuel_air_blast (must retain isRedline=true)',
+          'Sub-case A: mortar primary hit on Ashencrown retains isRedline=true',
         ).toBe(true);
         expect(
           s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
           'Sub-case A: mortar primary hit on Law-3 Ashencrown must retain its golden Law-3 ring (0xdcb93a)',
         ).toBe(true);
-        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(0);
       }
 
       // Sub-case B: Draft-legal cinderlob + #55 shoulder_autocannon shot hitting bystander inside mortarReach earlier in the same tick,

@@ -2313,8 +2313,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const baseFxTris = s.fxGfx.triangles.length;
       const baseWorldTris = s.worldGfx.triangles.length;
 
-      // Active engageable non-Boss asher with all 3 expansion markers:
-      // Commit #44 [R20-3] routes non-Boss expansion markers to depth-10 worldGfx (below Boss Pass 3)
+      // Active engageable non-Boss asher with all 3 expansion markers (no Boss active):
+      // Commit #46 routes non-Boss expansion markers to fxGfx when no Boss/law badge is active
+      // (and drops them to depth-10 worldGfx whenever a Boss is active, tested below under active Boss HP bar)
       // while keeping pure fillTriangle quads (zero strokePath/arc/fillPath).
       s.sim.ashers = [
         makeTestAsher({
@@ -2338,8 +2339,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // [R34-D1]: drawAsherExpansionMarkers renders markers with pure fillTriangle quads (zero strokePath)
       expect(s.fxGfx.strokePathCalls).toBe(0);
       expect(s.worldGfx.strokePathCalls).toBe(0);
-      expect(s.worldGfx.triangles.length).toBeGreaterThan(baseWorldTris + 10);
-      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris + 10);
+      expect(s.worldGfx.triangles.length).toBe(baseWorldTris);
 
       // Dead or above TOP_ENGAGE_Y ashers must NOT draw markers (compare marked vs unmarked exact worldGfx tris)
       s.sim.ashers = [
@@ -2526,10 +2527,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
       expect(s.worldGfx.fillPathCalls).toBe(0);
-      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
-      const boundaryMarkerTris = extractAddedWorldTris(unmarkedBoundaryWorldTris, s.worldGfx.triangles);
-      expect(boundaryMarkerTris.length).toBeGreaterThan(0);
-      assertTrisClipped(boundaryMarkerTris, TOP_ENGAGE_Y, 'boundary ashers (worldGfx)');
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris + 10);
+      expect(s.worldGfx.triangles.length).toBe(unmarkedBoundaryWorldTris.length);
       assertFxClipped(TOP_ENGAGE_Y, 'boundary ashers (fxGfx)');
 
       // Bottom-edge Boss (Pass 3 fxGfx) + top-edge asher (Pass 2 worldGfx) under active Boss HP bar (minY raised to 114)
