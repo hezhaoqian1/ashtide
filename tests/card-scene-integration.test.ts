@@ -1,0 +1,2775 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CARD_BY_ID } from '../src/data/cards.ts';
+import { EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
+import { FIELD_TUNINGS } from '../src/data/tunings.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretId } from '../src/data/types.ts';
+import {
+  computeRelativeLuminance,
+  getArchetypeVisualStyle,
+  getRarityVisualStyle,
+} from '../src/render/cardFaceVisuals.ts';
+import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
+  DEFAULT_MAX_TIDES,
+  DEFENSE_LINE_Y,
+  EXPANSION_IMPLEMENTED_CARDS,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  TURRET_Y,
+  countEligibleUpgrades,
+  getCardVisualMeta,
+  getOrCreateExpansionMods,
+  rollUpgradeChoices,
+  type Asher,
+  type DeployableEntity,
+  type Projectile,
+  type SimEvent,
+  type SimState,
+  type UpgradeChoiceView,
+} from '../src/sim/index.ts';
+
+// ---- Instrumented headless Phaser mock for Track C scene integration tests ----
+
+interface RecordedTriangle {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedLine {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+const { MockSceneBase, RecordingGraphics, RecordingText } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) {
+        return;
+      }
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class RecGraphics {
+    public clearCalls = 0;
+    public arcCalls = 0;
+    public fillRoundedRectCalls = 0;
+    public strokeRoundedRectCalls = 0;
+    public fillPathCalls = 0;
+    public strokePathCalls = 0;
+    public nanCount = 0;
+    public triangles: RecordedTriangle[] = [];
+    public lines: RecordedLine[] = [];
+    public rects: RecordedRect[] = [];
+    public pathPoints: Array<{ x: number; y: number }> = [];
+
+    private curFillColor = 0xffffff;
+    private curFillAlpha = 1;
+    private curLineColor = 0xffffff;
+    private curLineAlpha = 1;
+    private curX = 0;
+    private curY = 0;
+    private hasPen = false;
+
+    private checkFinite(...vals: number[]): void {
+      for (let i = 0; i < vals.length; i += 1) {
+        if (!Number.isFinite(vals[i])) {
+          this.nanCount += 1;
+        }
+      }
+    }
+
+    public resetStats(): void {
+      this.clearCalls = 0;
+      this.arcCalls = 0;
+      this.fillRoundedRectCalls = 0;
+      this.strokeRoundedRectCalls = 0;
+      this.fillPathCalls = 0;
+      this.strokePathCalls = 0;
+      this.nanCount = 0;
+      this.triangles.length = 0;
+      this.lines.length = 0;
+      this.rects.length = 0;
+      this.pathPoints.length = 0;
+      this.hasPen = false;
+    }
+
+    public setDepth(): this {
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public clear(): this {
+      this.clearCalls += 1;
+      this.triangles.length = 0;
+      this.lines.length = 0;
+      this.rects.length = 0;
+      this.pathPoints.length = 0;
+      this.hasPen = false;
+      return this;
+    }
+    public fillStyle(color: number, alpha = 1): this {
+      this.checkFinite(color, alpha);
+      this.curFillColor = color;
+      this.curFillAlpha = alpha;
+      return this;
+    }
+    public lineStyle(lineWidth: number, color: number, alpha = 1): this {
+      this.checkFinite(lineWidth, color, alpha);
+      this.curLineColor = color;
+      this.curLineAlpha = alpha;
+      return this;
+    }
+    public fillRect(x: number, y: number, w: number, h: number): this {
+      this.checkFinite(x, y, w, h);
+      this.rects.push({ x, y, w, h, color: this.curFillColor, alpha: this.curFillAlpha });
+      return this;
+    }
+    public strokeRect(x: number, y: number, w: number, h: number): this {
+      this.checkFinite(x, y, w, h);
+      return this;
+    }
+    public fillRoundedRect(x: number, y: number, w: number, h: number): this {
+      this.checkFinite(x, y, w, h);
+      this.fillRoundedRectCalls += 1;
+      return this;
+    }
+    public strokeRoundedRect(x: number, y: number, w: number, h: number): this {
+      this.checkFinite(x, y, w, h);
+      this.strokeRoundedRectCalls += 1;
+      return this;
+    }
+    public fillCircle(x: number, y: number, r: number): this {
+      this.checkFinite(x, y, r);
+      return this;
+    }
+    public strokeCircle(x: number, y: number, r: number): this {
+      this.checkFinite(x, y, r);
+      return this;
+    }
+    public fillTriangle(
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ): this {
+      this.checkFinite(x0, y0, x1, y1, x2, y2);
+      this.triangles.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        x2,
+        y2,
+        color: this.curFillColor,
+        alpha: this.curFillAlpha,
+      });
+      return this;
+    }
+    public arc(x: number, y: number, r: number): this {
+      this.checkFinite(x, y, r);
+      this.arcCalls += 1;
+      return this;
+    }
+    public fillEllipse(): this {
+      return this;
+    }
+    public lineBetween(x0: number, y0: number, x1: number, y1: number): this {
+      this.checkFinite(x0, y0, x1, y1);
+      this.lines.push({ x0, y0, x1, y1, color: this.curLineColor, alpha: this.curLineAlpha });
+      return this;
+    }
+    public beginPath(): this {
+      this.hasPen = false;
+      return this;
+    }
+    public moveTo(x: number, y: number): this {
+      this.checkFinite(x, y);
+      this.curX = x;
+      this.curY = y;
+      this.hasPen = true;
+      this.pathPoints.push({ x, y });
+      return this;
+    }
+    public lineTo(x: number, y: number): this {
+      this.checkFinite(x, y);
+      if (this.hasPen) {
+        this.lines.push({
+          x0: this.curX,
+          y0: this.curY,
+          x1: x,
+          y1: y,
+          color: this.curLineColor,
+          alpha: this.curLineAlpha,
+        });
+      }
+      this.curX = x;
+      this.curY = y;
+      this.hasPen = true;
+      this.pathPoints.push({ x, y });
+      return this;
+    }
+    public closePath(): this {
+      return this;
+    }
+    public fillPath(): this {
+      this.fillPathCalls += 1;
+      return this;
+    }
+    public strokePath(): this {
+      this.strokePathCalls += 1;
+      return this;
+    }
+    public fillPoints(): this {
+      return this;
+    }
+    public strokePoints(): this {
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public generateTexture(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(): this {
+      return this;
+    }
+    public setDisplaySize(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class RecText {
+    public x: number;
+    public y: number;
+    public text: string;
+    public visible = true;
+    public alpha = 1;
+    public depth = 0;
+    public width = 64;
+    public height = 18;
+    public fontSize = 14;
+    public lineSpacing = 0;
+    public destroyed = false;
+    public cjkWidthScale = 1;
+    public readonly style: { color: string };
+    public readonly wrapCallback?: (text: string, textObj: unknown) => string;
+    public readonly context: {
+      measureText: (s: string) => { width: number };
+    };
+
+    public constructor(
+      x: number,
+      y: number,
+      text: string,
+      style?: {
+        color?: string;
+        fontSize?: string;
+        lineSpacing?: number;
+        wordWrap?: { width?: number; callback?: (text: string, textObj: unknown) => string };
+      },
+    ) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { color: style?.color ?? '#ffffff' };
+      this.wrapCallback = style?.wordWrap?.callback;
+      if (style?.fontSize) {
+        const parsed = Number.parseFloat(style.fontSize);
+        if (Number.isFinite(parsed)) {
+          this.fontSize = parsed;
+        }
+      }
+      if (typeof style?.lineSpacing === 'number') {
+        this.lineSpacing = style.lineSpacing;
+      }
+      this.context = {
+        measureText: (s: string) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i += 1) {
+            const code = s.charCodeAt(i);
+            w +=
+              code > 0xff
+                ? this.fontSize * this.cjkWidthScale
+                : code === 32
+                  ? this.fontSize * 0.34
+                  : this.fontSize * 0.6;
+          }
+          return { width: w };
+        },
+      };
+      this.recomputeMetrics();
+    }
+
+    private recomputeMetrics(): void {
+      if (this.text.length === 0) {
+        this.height = 0;
+        return;
+      }
+      const wrapped = this.wrapCallback ? this.wrapCallback(this.text, this) : this.text;
+      const lines = wrapped.split('\n');
+      const lineCount = Math.max(1, lines.length);
+      this.height =
+        lineCount * (this.fontSize * 1.32) + Math.max(0, lineCount - 1) * this.lineSpacing;
+    }
+
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(d: number): this {
+      this.depth = d;
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public setResolution(): this {
+      return this;
+    }
+    public setVisible(v: boolean): this {
+      this.visible = v;
+      return this;
+    }
+    public setAlpha(a: number): this {
+      this.alpha = a;
+      return this;
+    }
+    public setText(t: string): this {
+      this.text = t;
+      this.recomputeMetrics();
+      return this;
+    }
+    public setColor(c: string): this {
+      this.style.color = c;
+      return this;
+    }
+    public setPosition(x: number, y: number): this {
+      this.x = x;
+      this.y = y;
+      return this;
+    }
+    public setFontSize(size: number | string): this {
+      const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
+      if (Number.isFinite(parsed)) {
+        this.fontSize = parsed;
+        this.recomputeMetrics();
+      }
+      return this;
+    }
+    public setLineSpacing(spacing: number): this {
+      this.lineSpacing = spacing;
+      this.recomputeMetrics();
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public setStroke(): this {
+      return this;
+    }
+    public setRotation(): this {
+      return this;
+    }
+    public setStyle(next?: { color?: string }): this {
+      if (next?.color) {
+        this.style.color = next.color;
+      }
+      return this;
+    }
+    public destroy(): void {
+      this.destroyed = true;
+    }
+  }
+
+  class BaseScene {
+    public readonly events = new Emitter();
+    public readonly scale = Object.assign(new Emitter(), {
+      width: 540,
+      height: 960,
+      displaySize: { width: 540, height: 960 },
+      parentSize: { width: 540, height: 960 },
+      canvasBounds: { width: 540, height: 960 },
+    });
+    public readonly textures = {
+      exists: () => false,
+      remove: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        width: 540,
+        height: 960,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        centerOn: () => {},
+        setScroll: () => {},
+      },
+    };
+    public readonly add = {
+      graphics: () => new RecGraphics(),
+      image: () => new StubImage(),
+      text: (
+        x: number,
+        y: number,
+        text: string,
+        style?: { color?: string; fontSize?: string; lineSpacing?: number },
+      ) => new RecText(x, y, text, style),
+    };
+    public readonly input = Object.assign(new Emitter(), {
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: () => new StubKey(),
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+
+    public constructor(_key: string) {}
+    public update(_time: number, _delta: number): void {}
+  }
+
+  return {
+    MockSceneBase: BaseScene,
+    RecordingGraphics: RecGraphics,
+    RecordingText: RecText,
+  };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          SPACE: 32,
+          R: 82,
+          M: 77,
+          V: 86,
+          B: 66,
+          H: 72,
+          Q: 81,
+          E: 69,
+          ESC: 27,
+          ENTER: 13,
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101,
+          NUMPAD_SIX: 102,
+        },
+      },
+    },
+  },
+}));
+
+import { AshtideScene, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
+
+type RecGfxInstance = InstanceType<typeof RecordingGraphics>;
+type RecTextInstance = InstanceType<typeof RecordingText>;
+
+interface UpgradeSlotAccess {
+  badgeText: RecTextInstance;
+  categoryText: RecTextInstance;
+  rarityText: RecTextInstance;
+  synergyText: RecTextInstance;
+  titleText: RecTextInstance;
+  oneLinerText: RecTextInstance;
+  summaryText: RecTextInstance;
+}
+
+interface SceneInternals {
+  sim: SimState;
+  worldGfx: RecGfxInstance;
+  fxGfx: RecGfxInstance;
+  hudGfx: RecGfxInstance;
+  overlayGfx: RecGfxInstance;
+  upgradeCardSlots: UpgradeSlotAccess[];
+  managedTexts: RecTextInstance[];
+  onboardingHintLabel: RecTextInstance;
+  armoryOpen: boolean;
+  pointerDownLeft: boolean;
+  visualTimeMs: number;
+  aimX: number;
+  aimY: number;
+  aegisDischargeFlashMs: number;
+  accessibility: {
+    shakeEnabled: boolean;
+    shakeIntensity: number;
+    flashEnabled: boolean;
+    flashIntensity: number;
+  };
+  hitstopController: {
+    trigger: (kind: 'kill' | 'crit' | 'boss_kill') => boolean;
+    remainingMs: number;
+    reset: () => void;
+  };
+  bossPresentation: {
+    getState: () => {
+      bar: { visible: boolean; alpha: number };
+      warning: { warningActive: boolean; corridorAlpha: number; corridorLaneX: number; corridorColor: number; chevronPhase: number; warningIntensity: number };
+      walkIn: { active: boolean };
+    };
+  };
+  arcChainFxPool: Array<{ active: boolean; remainingMs: number }>;
+  bankshotSparkFxPool: Array<{ active: boolean; remainingMs: number }>;
+  overkillRingFxPool: Array<{ active: boolean; remainingMs: number; radius: number; angle: number }>;
+  emberBurstFxPool: Array<{ active: boolean; remainingMs: number }>;
+  consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+  computeEffectiveNetHeatPerSec: () => number;
+  renderWorld: (renderAlpha?: number) => void;
+  renderHud: () => void;
+  renderOverlays: () => void;
+  startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
+  enterUpgradePhase: () => void;
+  freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+  getUpgradeCardLayout: (choiceCount: number) => {
+    readonly compact: boolean;
+    readonly cardH: number;
+    readonly startY: number;
+    readonly gap: number;
+    readonly titleOffsetYWithOneLiner: number;
+    readonly oneLinerOffsetY: number;
+    readonly summaryOffsetY: number;
+    readonly summaryOffsetYWithOneLiner: number;
+    readonly safeBottomInset: number;
+    readonly titleFontSizeWithOneLiner: number;
+    readonly oneLinerFontSize: number;
+  };
+  settleRunOnce: (summary: {
+    outcome: 'victory' | 'defeat';
+    finalTide: number;
+    kills: number;
+  }) => unknown;
+  isDevJumpMode: () => boolean;
+  onboardingFlow: {
+    isDisabled: () => boolean;
+  };
+  recordOnboardingAim: (aimX: number, aimY: number) => void;
+  endCooldownMs: number;
+  spaceKey?: { emit: (event: string, ...args: unknown[]) => void };
+}
+
+interface MockWindowEnv {
+  readonly location: { search: string };
+  readonly localStorage: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+  };
+  readonly addEventListener: () => void;
+  readonly removeEventListener: () => void;
+  readonly devicePixelRatio: number;
+  __ashtideTelemetry?: (() => unknown) | undefined;
+}
+
+function createMockWindow(search: string, storageMap = new Map<string, string>()): MockWindowEnv {
+  return {
+    location: { search },
+    localStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    devicePixelRatio: 2,
+  };
+}
+
+function asInternals(scene: AshtideScene): SceneInternals {
+  return scene as unknown as SceneInternals;
+}
+
+function makeChoiceViewFromCardId(cardId: string): UpgradeChoiceView {
+  const exp = EXPANSION_CARD_BY_ID[cardId];
+  if (exp !== undefined) {
+    return {
+      id: exp.id,
+      name: exp.name,
+      category:
+        exp.category === 'chassis'
+          ? '炮体改造'
+          : exp.category === 'ballistics'
+            ? '弹道附加'
+            : exp.category === 'survival'
+              ? '生存'
+              : '潮汐',
+      summary: exp.ruleHook.ruleChangeSummary,
+      kind: 'rule_card',
+      archetype: exp.archetype,
+      rarity: exp.rarity,
+      oneLiner: exp.oneLiner,
+    };
+  }
+  const base = CARD_BY_ID[cardId]!;
+  const meta = getCardVisualMeta(cardId);
+  return {
+    id: base.id,
+    name: base.name,
+    category:
+      base.category === 'chassis'
+        ? '炮体改造'
+        : base.category === 'ballistics'
+          ? '弹道附加'
+          : base.category === 'survival'
+            ? '生存'
+            : '潮汐',
+    summary: base.ruleHook.ruleChangeSummary,
+    kind: 'rule_card',
+    archetype: meta?.archetype,
+    rarity: meta?.rarity,
+    oneLiner: meta?.oneLiner,
+  };
+}
+
+function makeTestAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 9001,
+    kind: 'ash_crawler',
+    name: '蠕行灰者',
+    archetype: 'crawler',
+    x: 270,
+    y: 360,
+    vx: 0,
+    vy: 20,
+    radius: 17,
+    hp: 100,
+    maxHp: 100,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 1,
+    speed: 58,
+    contactDamage: 12,
+    reward: 10,
+    isBoss: false,
+    formIndex: 0,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+}
+
+describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
+  const originalWindow = (globalThis as unknown as { window?: unknown }).window;
+  const originalDocument = (globalThis as unknown as { document?: unknown }).document;
+  let activeScenes: AshtideScene[] = [];
+
+  function mountScene(search: string, storageMap = new Map<string, string>()): AshtideScene {
+    const win = createMockWindow(search, storageMap);
+    (globalThis as unknown as { window: MockWindowEnv }).window = win;
+    const scene = new AshtideScene();
+    scene.create();
+    activeScenes.push(scene);
+    return scene;
+  }
+
+  beforeEach(() => {
+    activeScenes = [];
+    (globalThis as unknown as { document: unknown }).document = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    for (const scene of activeScenes) {
+      scene.events.emit('shutdown');
+    }
+    activeScenes = [];
+    if (originalWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window?: unknown }).window = originalWindow;
+    }
+    if (originalDocument === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document;
+    } else {
+      (globalThis as unknown as { document?: unknown }).document = originalDocument;
+    }
+  });
+
+  describe('1. URL ?cards= Query Config & Card Pool Isolation', () => {
+    it('parses ?cards=all, ?cards=expansion, invalid/missing values, and keeps ?stress precedence & legacy equality intact', () => {
+      // Legacy 5-key deep equality remains 100% intact for existing tests, while .devCardsMode reads null
+      const emptyCfg = parseSceneQueryConfig('');
+      expect(emptyCfg).toEqual({
+        seed: null,
+        stressTargetCount: 0,
+        stressDisableHitstop: false,
+        devStartTide: null,
+        devTurretOverride: null,
+      });
+      expect(emptyCfg.devCardsMode).toBeNull();
+
+      expect(parseSceneQueryConfig('?cards=all').devCardsMode).toBe('all');
+      expect(parseSceneQueryConfig('?cards=expansion').devCardsMode).toBe('expansion');
+      expect(parseSceneQueryConfig('?cards=ALL').devCardsMode).toBe('all');
+      expect(parseSceneQueryConfig('?cards=%20Expansion%20').devCardsMode).toBe('expansion');
+
+      for (const invalid of [
+        '?cards=',
+        '?cards=base',
+        '?cards=bogus',
+        '?cards=toString',
+        '?cards=__proto__',
+        '?tide=10',
+      ]) {
+        expect(parseSceneQueryConfig(invalid).devCardsMode, invalid).toBeNull();
+      }
+
+      // Free combination with ?seed, ?tide, ?turret
+      const combo = parseSceneQueryConfig('?seed=77&tide=10&turret=ashlance&cards=all');
+      expect(combo.seed).toBe(77);
+      expect(combo.devStartTide).toBe(10);
+      expect(combo.devTurretOverride).toBe('ashlance');
+      expect(combo.devCardsMode).toBe('all');
+
+      // ?stress takes strict precedence over ?cards
+      const stressCfg = parseSceneQueryConfig('?stress=200&cards=all&tide=10');
+      expect(stressCfg.stressTargetCount).toBe(200);
+      expect(stressCfg.devCardsMode).toBeNull();
+      expect(stressCfg.devStartTide).toBeNull();
+    });
+
+    it('injects all 30 cards on ?cards=all and pure 10 expansion cards on ?cards=expansion while leaving empty & bare ?tide=10 pools untouched', () => {
+      // 1. ?cards=all -> all 30 implemented cards (filtered only by active turret exclusions),
+      // keeps Armory accessible (isDevJumpMode() === false) while skipping meta localStorage persistence on run_end
+      const allStorage = new Map<string, string>();
+      const allScene = mountScene('?seed=42&cards=all', allStorage);
+      const allInt = asInternals(allScene);
+      expect(allInt.isDevJumpMode()).toBe(false);
+      expect(allInt.onboardingHintLabel.text).toContain('[H] 军械库');
+      const allSettlement = allInt.settleRunOnce({
+        outcome: 'victory',
+        finalTide: DEFAULT_MAX_TIDES,
+        kills: 180,
+      });
+      expect(allSettlement).toBeNull();
+      expect(allScene.getMetaStore().getState().ash).toBe(0);
+      expect(allScene.getMetaStore().getState().stats.runsCompleted).toBe(0);
+      expect(allStorage.size).toBe(0);
+
+      // Verify onboardingFlow & end-screen confirm key never mutate localStorage or mis-open Armory under ?cards=all / ?cards=expansion
+      const assertNoMetaOrOnboardingLeak = (
+        label: string,
+        scene: AshtideScene,
+        internals: SceneInternals,
+        storage: Map<string, string>,
+        endPhase: 'victory' | 'defeat',
+      ): void => {
+        expect(internals.onboardingFlow.isDisabled(), `${label} onboarding disabled`).toBe(true);
+        internals.recordOnboardingAim(220, 420);
+        internals.recordOnboardingAim(300, 420); // >= 48px aim movement threshold
+        internals.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 10,
+            targetId: 1,
+            x: 220,
+            y: 420,
+            damage: 20,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 20,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+          { type: 'throttle_change', tick: 11, tier: 2, prevTier: 1 },
+          {
+            type: 'upgrade_picked',
+            tick: 12,
+            tide: 1,
+            cardId: 'chassis-gearshift-surge',
+            cardName: '换档脉涌',
+            choiceIndex: 0,
+          },
+          {
+            type: 'run_end',
+            tick: 13,
+            outcome: endPhase,
+            finalTide: 5,
+            kills: 75,
+            score: 1200,
+          },
+        ]);
+        // Advance 220 * 50ms = 11,000ms (> ONBOARDING_AIM_TIMEOUT_MS = 9,000ms)
+        for (let f = 0; f < 220; f += 1) {
+          scene.update((f + 1) * 50, 50);
+        }
+        expect(storage.size, `${label} storage stays untouched after onboarding events & timeout`).toBe(0);
+        expect(scene.getMetaStore().getState().onboarding.completed, `${label} onboarding not completed`).toBe(false);
+
+        const prevPhase = internals.sim.phase;
+        internals.sim.phase = endPhase;
+        internals.endCooldownMs = 0;
+        internals.armoryOpen = false;
+        expect(internals.spaceKey, `${label} spaceKey bound`).toBeDefined();
+        internals.spaceKey!.emit('down', undefined, { repeat: false });
+        expect(internals.armoryOpen, `${label} Space on non-settlement end screen must not open Armory`).toBe(false);
+        internals.sim.phase = prevPhase;
+      };
+
+      assertNoMetaOrOnboardingLeak('?cards=all', allScene, allInt, allStorage, 'victory');
+
+      // Standalone ?cards=expansion also skips meta persistence & onboarding writes so locked cards never pollute player save
+      const expOnlyStorage = new Map<string, string>();
+      const expOnlyScene = mountScene('?seed=42&cards=expansion', expOnlyStorage);
+      const expOnlyInt = asInternals(expOnlyScene);
+      expect(expOnlyInt.isDevJumpMode()).toBe(false);
+      expect(
+        expOnlyInt.settleRunOnce({ outcome: 'defeat', finalTide: 5, kills: 75 }),
+      ).toBeNull();
+      expect(expOnlyScene.getMetaStore().getState().ash).toBe(0);
+      assertNoMetaOrOnboardingLeak('?cards=expansion', expOnlyScene, expOnlyInt, expOnlyStorage, 'defeat');
+      allInt.sim.tide = DEFAULT_MAX_TIDES - 1;
+      const allRolled = rollUpgradeChoices(allInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
+      const expectedAllForAshrain = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
+        (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'),
+      );
+      expect(allRolled.length).toBe(expectedAllForAshrain.length);
+      const allRolledIds = new Set(allRolled.map((c) => c.id));
+      expect(allRolledIds.has('chassis-gearshift-surge')).toBe(true);
+      expect(allRolledIds.has('ballistics-arc-pylon-beacon')).toBe(true);
+      expect(allRolledIds.has('chassis-kill-vent')).toBe(true);
+
+      // 2. ?cards=expansion (also combined with ?tide=10&turret=ashlance) -> pure 10 expansion cards
+      const expScene = mountScene('?seed=42&tide=10&turret=ashlance&cards=expansion');
+      const expInt = asInternals(expScene);
+      expect(expInt.isDevJumpMode()).toBe(true);
+      expect(expInt.sim.tide).toBe(10);
+      expect(expInt.sim.turret.spec.id).toBe('ashlance');
+      const expRolled = rollUpgradeChoices(expInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
+      const expPoolIds = new Set<string>([
+        ...expInt.sim.appliedUpgrades.filter((id) => id in EXPANSION_CARD_BY_ID),
+        ...expRolled.map((c) => c.id),
+      ]);
+      const expectedExpForAshlance = EXPANSION_IMPLEMENTED_CARDS.filter(
+        (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance'),
+      );
+      expect(EXPANSION_UPGRADE_CARDS.length).toBe(10);
+      expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
+      expect(expPoolIds.size).toBe(expectedExpForAshlance.length);
+      for (const id of expPoolIds) {
+        expect(id in EXPANSION_CARD_BY_ID, `unexpected baseline card ${id} in ?cards=expansion`).toBe(
+          true,
+        );
+      }
+
+      // 3. Empty query -> starter metaStore pool + Batch 1 expansion cards (normal runs draw new cards immediately!)
+      const normalScene = mountScene('');
+      const normalInt = asInternals(normalScene);
+      const starterCards = normalScene.getMetaStore().buildSimOptions().upgradeCards;
+      const expectedNormalPool = [
+        ...starterCards,
+        ...EXPANSION_IMPLEMENTED_CARDS.filter(
+          (exp) => !starterCards.some((base) => base.id === exp.id),
+        ),
+      ];
+      normalInt.sim.tide = 10;
+      expect(countEligibleUpgrades(normalInt.sim)).toBe(
+        expectedNormalPool.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
+          .length,
+      );
+      const normalRolled = rollUpgradeChoices(normalInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      const normalRolledIds = new Set(normalRolled.map((c) => c.id));
+      const expectedExpForAshrain = EXPANSION_IMPLEMENTED_CARDS.filter(
+        (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'),
+      );
+      expect(expectedExpForAshrain.length).toBeGreaterThan(0);
+      for (const expCard of expectedExpForAshrain) {
+        expect(normalRolledIds.has(expCard.id), `normal run must draw ${expCard.id}`).toBe(true);
+      }
+
+      // 4. Bare ?seed=42&tide=10&turret=tidereel -> full 30 cards (baseline + Batch 1 expansion) filtered by turret
+      const bareDevScene = mountScene('?seed=42&tide=10&turret=tidereel');
+      const bareDevInt = asInternals(bareDevScene);
+      const bareDevRolled = rollUpgradeChoices(
+        bareDevInt.sim,
+        ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+      );
+      const allCardIdSet = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
+      const bareDevUnion = new Set<string>([
+        ...bareDevInt.sim.appliedUpgrades.filter((id) => allCardIdSet.has(id)),
+        ...bareDevRolled.map((c) => c.id),
+      ]);
+      const bareAppliedExclusiveGroups = new Set(
+        bareDevInt.sim.appliedUpgrades
+          .map(
+            (id) =>
+              ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup,
+          )
+          .filter((g): g is string => typeof g === 'string' && g.length > 0),
+      );
+      const expectedAllTidereel = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
+        (c) =>
+          !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
+          (bareDevUnion.has(c.id) ||
+            !c.draftPolicy.exclusiveGroup ||
+            !bareAppliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
+      );
+      expect(bareDevUnion.size).toBe(expectedAllTidereel.length);
+      expect([...bareDevUnion].some((id) => id in EXPANSION_CARD_BY_ID)).toBe(true);
+    });
+  });
+
+  describe('2. Procedural Card Face Upgrade, Synergy Pills, 4-Choice Compact Fit & Flash-OFF Cache', () => {
+    it('renders expansion & baseline cards with archetype labels, rarity pills, oneLiner, synergy badges, and zero arc/roundedRect/fillPath', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.appliedUpgrades = [];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-redline-governor'), // thermal / relic (expansion)
+        makeChoiceViewFromCardId('ballistics-arc-conductor'), // chain / rare (expansion)
+        makeChoiceViewFromCardId('chassis-kill-vent'), // thermal / common (baseline)
+      ];
+
+      s.overlayGfx.resetStats();
+      s.renderOverlays();
+
+      expect(s.overlayGfx.arcCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.nanCount).toBe(0);
+      expect(s.overlayGfx.triangles.length).toBeGreaterThan(20);
+
+      // Slot 0: Relic thermal expansion card
+      const slot0 = s.upgradeCardSlots[0]!;
+      expect(slot0.badgeText.visible).toBe(true);
+      expect(slot0.badgeText.text).toBe('[1]');
+      expect(slot0.badgeText.x).toBeGreaterThan(86); // strictly clear of top-left archetype icon plinth
+      expect(slot0.categoryText.visible).toBe(true);
+      expect(slot0.categoryText.text).toBe(getArchetypeVisualStyle('thermal').label);
+      expect(slot0.categoryText.x).toBeGreaterThan(slot0.badgeText.x + 24);
+      expect(slot0.rarityText.visible).toBe(true);
+      expect(slot0.rarityText.text).toBe(getRarityVisualStyle('relic').pipLabel);
+      expect(slot0.rarityText.x).toBeGreaterThan(360);
+      expect(slot0.synergyText.visible).toBe(false);
+      expect(slot0.titleText.text).toBe('红线稳压阀');
+      expect(slot0.oneLinerText.visible).toBe(true);
+      expect(slot0.oneLinerText.text).toBe(EXPANSION_CARD_BY_ID['chassis-redline-governor']!.oneLiner);
+      expect(slot0.summaryText.visible).toBe(true);
+      expect(slot0.summaryText.y).toBeGreaterThan(slot0.oneLinerText.y);
+
+      // Slot 1: Rare chain expansion card
+      const slot1 = s.upgradeCardSlots[1]!;
+      expect(slot1.categoryText.text).toBe(getArchetypeVisualStyle('chain').label);
+      expect(slot1.rarityText.text).toBe(getRarityVisualStyle('rare').pipLabel);
+      expect(slot1.oneLinerText.visible).toBe(true);
+      expect(slot1.oneLinerText.text.length).toBeLessThanOrEqual(28);
+
+      // Slot 2: Common thermal baseline card
+      const slot2 = s.upgradeCardSlots[2]!;
+      expect(slot2.categoryText.text).toBe(getArchetypeVisualStyle('thermal').label);
+      expect(slot2.rarityText.text).toBe(getRarityVisualStyle('common').pipLabel);
+      expect(slot2.oneLinerText.visible).toBe(true);
+      expect(slot2.oneLinerText.text).toBe(getCardVisualMeta('chassis-kill-vent')!.oneLiner);
+
+      // Unused Slot 3 must have ALL 7 managed text objects hidden
+      const slot3 = s.upgradeCardSlots[3]!;
+      expect(slot3.badgeText.visible).toBe(false);
+      expect(slot3.categoryText.visible).toBe(false);
+      expect(slot3.rarityText.visible).toBe(false);
+      expect(slot3.synergyText.visible).toBe(false);
+      expect(slot3.titleText.visible).toBe(false);
+      expect(slot3.oneLinerText.visible).toBe(false);
+      expect(slot3.summaryText.visible).toBe(false);
+
+      // Acquiring a synergy partner invalidates overlay cache and shows centered 协同 pill
+      s.sim.appliedUpgrades = ['chassis-gearshift-surge', 'ballistics-arc-pylon-beacon'];
+      const clearsBefore = s.overlayGfx.clearCalls;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBefore + 1);
+      expect(slot0.synergyText.visible).toBe(true);
+      expect(slot0.synergyText.text).toBe('协同');
+      expect(slot0.synergyText.x).toBeLessThan(slot0.rarityText.x - 40);
+      expect(slot1.synergyText.visible).toBe(true);
+      expect(slot1.synergyText.text).toBe('协同');
+      expect(slot2.synergyText.visible).toBe(true); // chassis-kill-vent synergizes with chassis-gearshift-surge
+    });
+
+    it('fits ALL 30 cards (including 305-char #56) cleanly in 3-choice & 4-choice layouts at 1.32x CJK line height with >= 2px title/oneLiner gap, frozen layout constants, real-Canvas step-down, and Field Tuning', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+
+      // Frozen zero-allocation layout singletons
+      const stdLayoutA = s.getUpgradeCardLayout(3);
+      const stdLayoutB = s.getUpgradeCardLayout(3);
+      const cmpLayoutA = s.getUpgradeCardLayout(4);
+      const cmpLayoutB = s.getUpgradeCardLayout(4);
+      expect(stdLayoutA).toBe(stdLayoutB);
+      expect(cmpLayoutA).toBe(cmpLayoutB);
+      expect(Object.isFrozen(stdLayoutA)).toBe(true);
+      expect(Object.isFrozen(cmpLayoutA)).toBe(true);
+
+      // Verify ALL 30 cards (20 base + 10 expansion) in BOTH 3-choice (h=164) and 4-choice (h=144) layouts
+      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(30);
+      for (const modeCount of [3, 4] as const) {
+        const layout = s.getUpgradeCardLayout(modeCount);
+        const headerH = layout.cardH <= 148 ? Math.round(layout.cardH * 0.195) : Math.round(layout.cardH * 0.213);
+        const lastCardBottom =
+          layout.startY + (modeCount - 1) * (layout.cardH + layout.gap) + layout.cardH;
+        expect(lastCardBottom).toBeLessThanOrEqual(860);
+
+        // Verify adjacent cards never collide
+        for (let i = 1; i < modeCount; i += 1) {
+          const prevBottom = layout.startY + (i - 1) * (layout.cardH + layout.gap) + layout.cardH;
+          const nextTop = layout.startY + i * (layout.cardH + layout.gap);
+          expect(nextTop - prevBottom).toBeGreaterThanOrEqual(10);
+        }
+
+        for (let idx = 0; idx < ALL_IMPLEMENTED_UPGRADE_CARDS.length; idx += modeCount) {
+          const batch: UpgradeChoiceView[] = [];
+          for (let slotIdx = 0; slotIdx < modeCount; slotIdx += 1) {
+            const card =
+              ALL_IMPLEMENTED_UPGRADE_CARDS[(idx + slotIdx) % ALL_IMPLEMENTED_UPGRADE_CARDS.length]!;
+            batch.push(makeChoiceViewFromCardId(card.id));
+          }
+          s.sim.upgradeChoices = batch;
+          s.overlayGfx.resetStats();
+          s.renderOverlays();
+          expect(s.overlayGfx.nanCount).toBe(0);
+          expect(s.overlayGfx.arcCalls).toBe(0);
+          expect(s.overlayGfx.fillPathCalls).toBe(0);
+
+          for (let i = 0; i < modeCount; i += 1) {
+            const slot = s.upgradeCardSlots[i]!;
+            const cardId = batch[i]!.id;
+            const cardY = layout.startY + i * (layout.cardH + layout.gap);
+            const cardBottomY = cardY + layout.cardH;
+            expect(slot.titleText.visible).toBe(true);
+            expect(slot.oneLinerText.visible).toBe(true);
+            expect(slot.summaryText.visible).toBe(true);
+            expect(slot.rarityText.visible).toBe(true);
+
+            // Real geometric non-overlap checks at 1.32x CJK glyph box height:
+            // header divider -> titleText -> oneLinerText -> summaryText -> card bottom
+            const dividerY = cardY + headerH;
+            const titleHalfH = (slot.titleText.fontSize * 1.32) * 0.5;
+            const oneLinerHalfH = (slot.oneLinerText.fontSize * 1.32) * 0.5;
+            const titleTop = slot.titleText.y - titleHalfH;
+            const titleBottom = slot.titleText.y + titleHalfH;
+            const oneLinerTop = slot.oneLinerText.y - oneLinerHalfH;
+            const oneLinerBottom = slot.oneLinerText.y + oneLinerHalfH;
+
+            expect(
+              titleTop - dividerY,
+              `mode=${modeCount} card=${cardId}: title must clear header divider by >= 2px`,
+            ).toBeGreaterThanOrEqual(2);
+            expect(
+              oneLinerTop - titleBottom,
+              `mode=${modeCount} card=${cardId}: title & oneLiner must have >= 2px gap at 1.32x CJK height`,
+            ).toBeGreaterThanOrEqual(2);
+            expect(
+              slot.summaryText.y - oneLinerBottom,
+              `mode=${modeCount} card=${cardId}: oneLiner & summary must have >= 2px gap`,
+            ).toBeGreaterThanOrEqual(2);
+
+            // Real CJK-wrapped rendered height (1.32x fontSize per line + lineSpacing) stays strictly inside card bottom
+            const summaryBottom = slot.summaryText.y + slot.summaryText.height;
+            expect(
+              summaryBottom,
+              `mode=${modeCount} card=${cardId} fs=${slot.summaryText.fontSize} ls=${slot.summaryText.lineSpacing} h=${slot.summaryText.height.toFixed(1)} must fit inside cardBottom=${cardBottomY - layout.safeBottomInset}`,
+            ).toBeLessThanOrEqual(cardBottomY - layout.safeBottomInset + 1e-4);
+          }
+        }
+      }
+
+      // Real-Canvas overflow guard: when actual rendered font metrics are wider (1.25x),
+      // renderUpgradeOverlay steps down through smaller tiers until measured height <= availSummaryH
+      const slot0 = s.upgradeCardSlots[0]!;
+      const longSyntheticChoice = {
+        ...makeChoiceViewFromCardId('ballistics-arc-pylon-beacon'),
+        summary:
+          '主炮每累计消耗一百五十点等效热量，便在瞄准位置竖起一座存在十秒的高压导电塔，最多同时部署两座并周期向附近最近单个灰者自动脉冲造成十点伤害；当非哨炮弹体主动射穿导电塔或迫炮在塔身起爆时，会立刻向周围两名灰者折射暴击前强弧并消耗一层贯穿；同时测试超宽中文字体在紧凑四选一卡片里的真实画布高度回落保护机制，确保极端长规则描述与所有代价条款完整留在卡片底栏安全边距以内且绝不发生截断与重叠。',
+      };
+      slot0.summaryText.cjkWidthScale = 1;
+      s.sim.upgradeChoices = [
+        longSyntheticChoice,
+        makeChoiceViewFromCardId('ballistics-ember-detonator'),
+        makeChoiceViewFromCardId('chassis-shoulder-autocannon'),
+        makeChoiceViewFromCardId('survival-aegis-discharge'),
+      ];
+      s.renderOverlays();
+      const baselineFontSize = slot0.summaryText.fontSize;
+      slot0.summaryText.cjkWidthScale = 1.25;
+      // Force overlay redraw with wider rendered metrics
+      s.sim.upgradeChoices = [
+        { ...longSyntheticChoice, summary: `${longSyntheticChoice.summary} ` },
+        makeChoiceViewFromCardId('ballistics-ember-detonator'),
+        makeChoiceViewFromCardId('chassis-shoulder-autocannon'),
+        makeChoiceViewFromCardId('survival-aegis-discharge'),
+      ];
+      s.renderOverlays();
+      const cmpLayout = s.getUpgradeCardLayout(4);
+      const availCompactH = cmpLayout.cardH - cmpLayout.safeBottomInset - cmpLayout.summaryOffsetYWithOneLiner;
+      expect(slot0.summaryText.fontSize).toBeLessThan(baselineFontSize);
+      expect(slot0.summaryText.height).toBeLessThanOrEqual(availCompactH + 1e-4);
+      slot0.summaryText.cjkWidthScale = 1;
+
+      // Field Tuning draft hides oneLiner & synergy, shows 整备 pill
+      s.sim.activeDraftKind = 'field_tuning';
+      s.sim.upgradeChoices = FIELD_TUNINGS.slice(0, 3).map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: '野战整备',
+        summary: t.summary,
+        kind: 'field_tuning',
+      }));
+      s.renderOverlays();
+      expect(s.overlayGfx.nanCount).toBe(0);
+      for (let i = 0; i < 3; i += 1) {
+        const slot = s.upgradeCardSlots[i]!;
+        expect(slot.rarityText.visible).toBe(true);
+        expect(slot.rarityText.text).toBe('整备');
+        expect(slot.categoryText.text).toBe('野战整备');
+        expect(slot.oneLinerText.visible).toBe(false);
+        expect(slot.synergyText.visible).toBe(false);
+      }
+
+      // Leaving upgrade phase hides all 7 slot texts; SHUTDOWN destroys all managed texts with 0 leaks
+      s.sim.phase = 'combat';
+      s.renderOverlays();
+      for (const slot of s.upgradeCardSlots) {
+        expect(slot.badgeText.visible).toBe(false);
+        expect(slot.categoryText.visible).toBe(false);
+        expect(slot.rarityText.visible).toBe(false);
+        expect(slot.synergyText.visible).toBe(false);
+        expect(slot.titleText.visible).toBe(false);
+        expect(slot.oneLinerText.visible).toBe(false);
+        expect(slot.summaryText.visible).toBe(false);
+      }
+      const snapshotTexts = [...s.managedTexts];
+      scene.events.emit('shutdown');
+      expect(s.upgradeCardSlots.length).toBe(0);
+      for (const txt of snapshotTexts) {
+        expect(txt.destroyed).toBe(true);
+      }
+    });
+
+    it('keeps steady-state 0 redraws when Flash is OFF (even with relic cards) and quantizes relic sheen to ~12Hz when Flash is ON', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-redline-governor'), // relic
+        makeChoiceViewFromCardId('ballistics-skewer-rupture'), // rare
+        makeChoiceViewFromCardId('chassis-kill-vent'), // common
+      ];
+
+      // Flash-OFF steady state: 0 redraws as visualTimeMs advances
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+      s.visualTimeMs = 0;
+      s.renderOverlays();
+      const clearsFlashOffStart = s.overlayGfx.clearCalls;
+      for (let t = 16; t <= 500; t += 16) {
+        s.visualTimeMs = t;
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(clearsFlashOffStart);
+      expect(s.overlayGfx.nanCount).toBe(0);
+
+      // Turning Flash ON immediately redraws, holds within 83ms bucket, and advances at ~12Hz
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      s.visualTimeMs = 10;
+      s.renderOverlays();
+      const clearsAfterFlashOn = s.overlayGfx.clearCalls;
+      expect(clearsAfterFlashOn).toBe(clearsFlashOffStart + 1);
+
+      // Still inside same 83ms bucket -> 0 redraw
+      s.visualTimeMs = 50;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsAfterFlashOn);
+
+      // Next 83ms bucket -> 1 redraw
+      s.visualTimeMs = 100;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsAfterFlashOn + 1);
+
+      // Without any relic cards, Flash-ON also stays at steady-state 0 redraws
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('ballistics-skewer-rupture'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+        makeChoiceViewFromCardId('ballistics-arc-conductor'),
+      ];
+      s.visualTimeMs = 0;
+      s.renderOverlays();
+      const clearsNonRelic = s.overlayGfx.clearCalls;
+      for (let t = 50; t <= 600; t += 50) {
+        s.visualTimeMs = t;
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(clearsNonRelic);
+    });
+  });
+
+  describe('3. Battlefield Deployables, Expansion FX Pools, Asher Markers & #29 Bankshot Preview', () => {
+    it('renders shoulder autocannons unclipped on outer shoulders (x=34/506) and arc_pylon inside the highway', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.burnZones = [];
+
+      const leftShoulder: DeployableEntity = {
+        id: 501,
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 14,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: -1,
+      };
+      const rightShoulder: DeployableEntity = {
+        id: 502,
+        kind: 'shoulder_autocannon',
+        x: 506,
+        y: 710,
+        radius: 14,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: 10,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 1,
+      };
+      const pylon: DeployableEntity = {
+        id: 503,
+        kind: 'arc_pylon',
+        x: 160,
+        y: 420,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 480,
+        maxTicks: 960,
+        actionCooldownTicks: 15,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 2,
+        side: 0,
+      };
+      s.sim.deployables = [leftShoulder, rightShoulder, pylon];
+
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+
+      expect(s.worldGfx.nanCount).toBe(0);
+      expect(s.worldGfx.arcCalls).toBe(0);
+      expect(s.worldGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.worldGfx.fillPathCalls).toBe(0);
+
+      // Left shoulder autocannon MUST draw triangles strictly outside ROAD_LEFT (x < 50)
+      const hasLeftShoulderGeo = s.worldGfx.triangles.some(
+        (t) => t.x0 < ROAD_LEFT && t.y0 > 680 && t.y0 < 740,
+      );
+      expect(hasLeftShoulderGeo).toBe(true);
+
+      // Right shoulder autocannon MUST draw triangles strictly outside ROAD_RIGHT (x > 490)
+      const hasRightShoulderGeo = s.worldGfx.triangles.some(
+        (t) => t.x0 > ROAD_RIGHT && t.y0 > 680 && t.y0 < 740,
+      );
+      expect(hasRightShoulderGeo).toBe(true);
+
+      // Arc pylon draws inside highway around (160, 420)
+      const hasPylonGeo = s.worldGfx.triangles.some(
+        (t) =>
+          t.x0 >= ROAD_LEFT &&
+          t.x0 <= ROAD_RIGHT &&
+          Math.abs(t.x0 - 160) < 28 &&
+          Math.abs(t.y0 - 420) < 28,
+      );
+      expect(hasPylonGeo).toBe(true);
+
+      // Expired non-permanent pylon (remainingTicks <= 0) is skipped cleanly
+      s.sim.deployables = [{ ...pylon, remainingTicks: 0 }];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const hasExpiredPylonGeo = s.worldGfx.triangles.some(
+        (t) => Math.abs(t.x0 - 160) < 28 && Math.abs(t.y0 - 420) < 28,
+      );
+      expect(hasExpiredPylonGeo).toBe(false);
+    });
+
+    it('syncs #56 arc_pylon global shared relay cooldown and #55 shoulder_autocannon wing magazine & silent standby LED accurately', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.burnZones = [];
+      s.sim.phase = 'combat';
+      // Use Flash-OFF for deterministic exact palette color checks
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      const em = getOrCreateExpansionMods(s.sim);
+
+      // 1. #56 Arc Pylon: Pylon B has local relayCooldownTicks === 0, but global pylonGlobalRelayCooldownTicks > 0
+      const pylonA: DeployableEntity = {
+        id: 601,
+        kind: 'arc_pylon',
+        x: 150,
+        y: 360,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 960,
+        actionCooldownTicks: 10,
+        relayCooldownTicks: 24,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      };
+      const pylonB: DeployableEntity = {
+        id: 602,
+        kind: 'arc_pylon',
+        x: 360,
+        y: 360,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 960,
+        actionCooldownTicks: 10,
+        relayCooldownTicks: 0, // Local CD is 0, but global CD locks it out!
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 2,
+        side: 0,
+      };
+      em.hasArcPylon = true;
+      em.pylonGlobalRelayCooldownTicks = 18;
+      s.sim.deployables = [pylonA, pylonB];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+
+      const nearPylonB = (x: number, y: number): boolean =>
+        Math.abs(x - pylonB.x) < 28 && Math.abs(y - pylonB.y) < 28;
+      const pylonBCoolingLines = s.worldGfx.lines.filter(
+        (ln) => ln.color === 0x569bc2 && nearPylonB(ln.x0, ln.y0),
+      );
+      const pylonBReadyElectrodeTris = s.worldGfx.triangles.filter(
+        (t) => t.color === 0xc8b842 && nearPylonB(t.x0, t.y0),
+      );
+      const pylonBCoolingElectrodeTris = s.worldGfx.triangles.filter(
+        (t) => t.color === 0x6e6a46 && nearPylonB(t.x0, t.y0),
+      );
+      expect(pylonBCoolingLines.length).toBeGreaterThan(0);
+      expect(pylonBReadyElectrodeTris.length).toBe(0);
+      expect(pylonBCoolingElectrodeTris.length).toBeGreaterThan(0);
+
+      // Once global shared relay cooldown reaches 0, Pylon B flips back to bright gold READY electrode (no cooling ring)
+      em.pylonGlobalRelayCooldownTicks = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.lines.filter((ln) => ln.color === 0x569bc2 && nearPylonB(ln.x0, ln.y0)).length,
+      ).toBe(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xc8b842 && nearPylonB(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+
+      // 2. #55 Shoulder Autocannon: LED reflects wing magazine (shoulderAmmoCharges) & silent Tier 1/2/3 charging standby
+      const leftWing: DeployableEntity = {
+        id: 603,
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 14,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: -1,
+      };
+      em.hasShoulderAutocannon = true;
+      s.sim.deployables = [leftWing];
+      const nearLeftWing = (x: number, y: number): boolean =>
+        Math.abs(x - leftWing.x) < 20 && Math.abs(y - leftWing.y) < 20;
+
+      // Case A: Magazine loaded (4) & main turret silent (holdFire=false) -> copper-green READY LED (0x4fa384)
+      em.shoulderAmmoCharges = 4;
+      s.pointerDownLeft = false;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.overheated = false;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+
+      // Case B: Empty magazine (shoulderAmmoCharges === 0) -> amber standby LED (0xdb7e2e), NOT ready green
+      em.shoulderAmmoCharges = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+
+      // Case C: Magazine loaded (4), but main turret actively firing in Tier 2 -> silent charging standby (amber LED)
+      em.shoulderAmmoCharges = 4;
+      s.pointerDownLeft = true;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.overheated = false;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+
+      // Case D: Magazine loaded (4), holding fire in Tier 0 eco -> cover fire active -> copper-green READY LED
+      s.sim.turret.throttleTier = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+
+      // Case E: Magazine loaded (4), main turret overheated -> wing sentries locked out -> amber standby LED (even when silent/Tier 0)
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.overheated = true;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+
+      s.pointerDownLeft = false;
+      s.sim.turret.throttleTier = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0xdb7e2e && nearLeftWing(t.x0, t.y0)).length,
+      ).toBeGreaterThan(0);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x4fa384 && nearLeftWing(t.x0, t.y0)).length,
+      ).toBe(0);
+    });
+
+    it('consumes arc_chain, guardrail_bounce, overkill_blast, and ember_detonate into fixed ring pools, clips strictly inside highway, pauses on hitstop, expires cleanly, and clears on restart', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+
+      // Deliberately inject extreme coordinates straddling highway edges to verify strict WORLD_HIGHWAY_CLIP_BOUNDS
+      const events: SimEvent[] = [
+        {
+          type: 'arc_chain',
+          tick: 10,
+          fromX: 20, // outside ROAD_LEFT
+          fromY: 300,
+          toX: 520, // outside ROAD_RIGHT
+          toY: 420,
+          damage: 40,
+          viaPylon: false,
+        },
+        {
+          type: 'arc_chain',
+          tick: 11,
+          fromX: 270,
+          fromY: 40, // above TOP_ENGAGE_Y
+          toX: 270,
+          toY: 860, // below DEFENSE_LINE_Y
+          damage: 55,
+          viaPylon: true,
+        },
+        {
+          type: 'guardrail_bounce',
+          tick: 12,
+          x: ROAD_LEFT,
+          y: 440,
+          side: 'left',
+        },
+        {
+          type: 'guardrail_bounce',
+          tick: 13,
+          x: ROAD_RIGHT,
+          y: 520,
+          side: 'right',
+        },
+        {
+          type: 'overkill_blast',
+          tick: 14,
+          x: ROAD_LEFT + 8,
+          y: TOP_ENGAGE_Y + 8,
+          radiusPx: 86.25,
+          damage: 120,
+          hitCount: 3,
+          angle: -Math.PI * 0.25,
+        },
+        {
+          type: 'ember_detonate',
+          tick: 15,
+          x: ROAD_RIGHT - 8,
+          y: DEFENSE_LINE_Y - 8,
+          radiusPx: 75,
+          charges: 4,
+          damage: 180,
+          hitCount: 4,
+        },
+      ];
+
+      // Pool initialization uses post-audit #35 fallback radius 48.75 (65 * 0.75)
+      expect(s.overkillRingFxPool[0]!.radius).toBeCloseTo(48.75, 4);
+
+      s.consumeSimEvents(events);
+      expect(s.arcChainFxPool.filter((e) => e.active).length).toBe(2);
+      expect(s.bankshotSparkFxPool.filter((e) => e.active).length).toBe(2);
+      expect(s.overkillRingFxPool.filter((e) => e.active).length).toBe(1);
+      expect(s.overkillRingFxPool.find((e) => e.active)?.angle).toBeCloseTo(-Math.PI * 0.25, 6);
+      expect(s.emberBurstFxPool.filter((e) => e.active).length).toBe(1);
+
+      // Missing/invalid radiusPx on overkill_blast uses post-audit fallback 48.75 (65 * 0.75)
+      s.consumeSimEvents([
+        {
+          type: 'overkill_blast',
+          tick: 16,
+          x: 270,
+          y: 420,
+          radiusPx: 0,
+          damage: 80,
+          hitCount: 1,
+          angle: -Math.PI * 0.5,
+        },
+      ]);
+      const fallbackOverkill = s.overkillRingFxPool.filter((e) => e.active)[1]!;
+      expect(fallbackOverkill.radius).toBeCloseTo(48.75, 4);
+      expect(fallbackOverkill.angle).toBeCloseTo(-Math.PI * 0.5, 6);
+
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.arcCalls).toBe(0);
+      expect(s.fxGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.fxGfx.fillPathCalls).toBe(0);
+      expect(s.fxGfx.lines.length).toBeGreaterThan(10);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(4);
+
+      const eps = 1e-4;
+      for (const ln of s.fxGfx.lines) {
+        expect(ln.x0).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+        expect(ln.x0).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+        expect(ln.x1).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+        expect(ln.x1).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+        expect(ln.y0).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+        expect(ln.y0).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        expect(ln.y1).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+        expect(ln.y1).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+      }
+      for (const tri of s.fxGfx.triangles) {
+        for (const px of [tri.x0, tri.x1, tri.x2]) {
+          expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+          expect(px).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+        }
+        for (const py of [tri.y0, tri.y1, tri.y2]) {
+          expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+          expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        }
+      }
+
+      // Flash-OFF renders all 4 FX pools with zero NaN and zero errors
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.lines.length).toBeGreaterThan(10);
+
+      // Ring-buffer overflow check: 40 arc_chain events keep fixed capacity 24 (zero growth)
+      const flood: SimEvent[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        flood.push({
+          type: 'arc_chain',
+          tick: 20 + i,
+          fromX: 120 + i * 3,
+          fromY: 240,
+          toX: 380,
+          toY: 360,
+          damage: 25,
+          viaPylon: i % 2 === 0,
+        });
+      }
+      s.consumeSimEvents(flood);
+      expect(s.arcChainFxPool.length).toBe(24);
+      expect(s.arcChainFxPool.filter((e) => e.active).length).toBe(24);
+
+      // Hitstop freeze pauses remainingMs countdown
+      s.hitstopController.trigger('boss_kill');
+      const remBeforeFreeze = s.emberBurstFxPool.find((e) => e.active)!.remainingMs;
+      scene.update(16, 16);
+      expect(s.emberBurstFxPool.find((e) => e.active)!.remainingMs).toBe(remBeforeFreeze);
+      s.hitstopController.reset();
+
+      // Advancing past 280ms expires all 4 pools cleanly
+      for (let step = 0; step < 25; step += 1) {
+        scene.update(100 + step * 16, 16);
+      }
+      expect(s.arcChainFxPool.some((e) => e.active)).toBe(false);
+      expect(s.bankshotSparkFxPool.some((e) => e.active)).toBe(false);
+      expect(s.overkillRingFxPool.some((e) => e.active)).toBe(false);
+      expect(s.emberBurstFxPool.some((e) => e.active)).toBe(false);
+
+      // startNewRun resets all active expansion FX entries to inactive
+      s.consumeSimEvents(events);
+      expect(s.arcChainFxPool.some((e) => e.active)).toBe(true);
+      s.startNewRun(999);
+      expect(s.arcChainFxPool.some((e) => e.active)).toBe(false);
+      expect(s.bankshotSparkFxPool.some((e) => e.active)).toBe(false);
+      expect(s.overkillRingFxPool.some((e) => e.active)).toBe(false);
+      expect(s.emberBurstFxPool.some((e) => e.active)).toBe(false);
+
+      // enterUpgradePhase() clears all 4 expansion FX pools so tide-clearing bursts never freeze under the card overlay
+      s.consumeSimEvents(events);
+      expect(s.arcChainFxPool.some((e) => e.active)).toBe(true);
+      expect(s.bankshotSparkFxPool.some((e) => e.active)).toBe(true);
+      expect(s.overkillRingFxPool.some((e) => e.active)).toBe(true);
+      expect(s.emberBurstFxPool.some((e) => e.active)).toBe(true);
+      s.enterUpgradePhase();
+      expect(s.arcChainFxPool.some((e) => e.active)).toBe(false);
+      expect(s.bankshotSparkFxPool.some((e) => e.active)).toBe(false);
+      expect(s.overkillRingFxPool.some((e) => e.active)).toBe(false);
+      expect(s.emberBurstFxPool.some((e) => e.active)).toBe(false);
+
+      // freezeEndPhaseVisuals() also clears all 4 expansion FX pools for both victory and defeat overlays
+      for (const endPhase of ['victory', 'defeat'] as const) {
+        s.consumeSimEvents(events);
+        expect(s.overkillRingFxPool.some((e) => e.active)).toBe(true);
+        s.freezeEndPhaseVisuals(endPhase);
+        expect(s.arcChainFxPool.some((e) => e.active)).toBe(false);
+        expect(s.bankshotSparkFxPool.some((e) => e.active)).toBe(false);
+        expect(s.overkillRingFxPool.some((e) => e.active)).toBe(false);
+        expect(s.emberBurstFxPool.some((e) => e.active)).toBe(false);
+      }
+
+      // SHUTDOWN empties all 4 expansion FX pools
+      scene.events.emit('shutdown');
+      expect(s.arcChainFxPool.length).toBe(0);
+      expect(s.bankshotSparkFxPool.length).toBe(0);
+      expect(s.overkillRingFxPool.length).toBe(0);
+      expect(s.emberBurstFxPool.length).toBe(0);
+    });
+
+    it('renders expansion status markers (rupture, ember charges, arc anchor) on engageable ashers and skips dead/offscreen ashers', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+
+      // Baseline empty fx draw
+      s.sim.ashers = [makeTestAsher({ id: 101, y: 360 })];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      const baseFxLines = s.fxGfx.lines.length;
+      const baseFxTris = s.fxGfx.triangles.length;
+
+      // Active engageable asher with all 3 expansion markers
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 102,
+          x: 260,
+          y: 360,
+          emberChargeCount: 3,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 200,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.arcCalls).toBe(0);
+      expect(s.fxGfx.fillPathCalls).toBe(0);
+      expect(s.fxGfx.lines.length).toBeGreaterThan(baseFxLines);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
+
+      // Dead or above TOP_ENGAGE_Y ashers must NOT draw markers
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 103,
+          y: 20, // y + radius (37) <= TOP_ENGAGE_Y (74)
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 100,
+          arcAnchorTicksLeft: 100,
+        }),
+        makeTestAsher({
+          id: 104,
+          y: 360,
+          hp: 0,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 100,
+          arcAnchorTicksLeft: 100,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.lines.length).toBe(baseFxLines);
+      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+
+      // Engageable Boss renders expansion markers; entering Boss (invulnerable) does not
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 105,
+          kind: 'tidebringer-ironspine',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 1,
+          entranceComplete: true,
+          x: 270,
+          y: 280,
+          radius: 32,
+          hp: 900,
+          maxHp: 900,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 120,
+          arcAnchorTicksLeft: 120,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
+      expect(s.fxGfx.lines.length).toBeGreaterThan(baseFxLines);
+
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 106,
+          kind: 'tidebringer-ironspine',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 1,
+          entranceComplete: false,
+          x: 270,
+          y: 100,
+          radius: 32,
+          hp: 900,
+          maxHp: 900,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 120,
+          arcAnchorTicksLeft: 120,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+
+      // Strict highway boundary clipping on drawAsherExpansionMarkers in Pass 2 & Pass 3:
+      // right-edge asher (x = ROAD_RIGHT - radius), bottom-edge asher & Boss (y = 815..816), top-edge asher (y = 58)
+      const eps = 1e-4;
+      const assertFxClipped = (minY: number, label: string): void => {
+        for (const ln of s.fxGfx.lines) {
+          expect(ln.x0, `${label} line x0`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+          expect(ln.x0, `${label} line x0`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+          expect(ln.x1, `${label} line x1`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+          expect(ln.x1, `${label} line x1`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+          expect(ln.y0, `${label} line y0`).toBeGreaterThanOrEqual(minY - eps);
+          expect(ln.y0, `${label} line y0`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          expect(ln.y1, `${label} line y1`).toBeGreaterThanOrEqual(minY - eps);
+          expect(ln.y1, `${label} line y1`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        }
+        for (const tri of s.fxGfx.triangles) {
+          for (const px of [tri.x0, tri.x1, tri.x2]) {
+            expect(px, `${label} tri x`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+            expect(px, `${label} tri x`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+          }
+          for (const py of [tri.y0, tri.y1, tri.y2]) {
+            expect(py, `${label} tri y`).toBeGreaterThanOrEqual(minY - eps);
+            expect(py, `${label} tri y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          }
+        }
+      };
+
+      // Right-edge asher + bottom-edge asher + top-edge emerging asher (no Boss HP bar -> minY = TOP_ENGAGE_Y = 74)
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 201,
+          x: ROAD_RIGHT - 17,
+          y: 400,
+          radius: 17,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 180,
+        }),
+        makeTestAsher({
+          id: 202,
+          x: 270,
+          y: 816,
+          radius: 17,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 180,
+        }),
+        makeTestAsher({
+          id: 203,
+          x: 220,
+          y: 58, // y + radius = 75 > TOP_ENGAGE_Y (74), arc anchor tries to draw at y=36.5!
+          radius: 17,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 180,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.fillPathCalls).toBe(0);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
+      assertFxClipped(TOP_ENGAGE_Y, 'boundary ashers');
+
+      // Bottom-edge Boss (Pass 3) + top-edge asher under active Boss HP bar (minY raised to 114)
+      const bossBar = s.bossPresentation.getState().bar;
+      bossBar.visible = true;
+      bossBar.alpha = 1;
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 204,
+          kind: 'tidebringer-ironspine',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 1,
+          entranceComplete: true,
+          x: 270,
+          y: 815,
+          radius: 32,
+          hp: 900,
+          maxHp: 900,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 180,
+        }),
+        makeTestAsher({
+          id: 205,
+          x: 200,
+          y: 102, // arc anchor at y = 102 - 17 - 4.5 = 80.5 < 114 Boss bar clip!
+          radius: 17,
+          emberChargeCount: 4,
+          ruptureMarkTicksLeft: 180,
+          arcAnchorTicksLeft: 180,
+        }),
+      ];
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.fxGfx.fillPathCalls).toBe(0);
+      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
+      assertFxClipped(114, 'bossBar active + bottom Boss');
+      bossBar.visible = false;
+      bossBar.alpha = 0;
+    });
+
+    it('renders #29 guardrail bankshot reflection dashed preview strictly inside highway for legal turrets with 0 strokePath, exact 0.15 slope floor, and excludes cinderlob, tidereel & ashrain', () => {
+      const scene = mountScene('?turret=ridgebreaker&cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.burnZones = [];
+      s.sim.phase = 'combat';
+      s.armoryOpen = false;
+
+      // Aim diagonally left so primary ray hits left guardrail (x=50) around y=420
+      const diagLeftAngle = Math.atan2(420 - s.sim.turret.y, ROAD_LEFT - s.sim.turret.x);
+      s.sim.turret.aimAngle = diagLeftAngle;
+      s.aimX = ROAD_LEFT;
+      s.aimY = 420;
+
+      // 1. Without #29 active (including default undefined expansionMods): baseline triangle count
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const baseTriCount = s.worldGfx.triangles.length;
+      const baseStrokeCalls = s.worldGfx.strokePathCalls;
+
+      // 2. With #29 active: draws cold-steel blue reflected dashed preview using fillTriangle (0 extra strokePath!)
+      const em = getOrCreateExpansionMods(s.sim);
+      em.guardrailMaxWallBounces = 1;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.worldGfx.nanCount).toBe(0);
+      expect(s.worldGfx.strokePathCalls).toBe(baseStrokeCalls);
+      expect(s.worldGfx.triangles.length).toBeGreaterThan(baseTriCount + 6);
+
+      // Filter the cold-steel blue bankshot triangles (0x7bb9db..0x90cbeb) and verify strict clipping bounds
+      const bankTris = s.worldGfx.triangles.filter(
+        (t) => t.color === 0x90cbeb || t.color === 0x7bb9db,
+      );
+      expect(bankTris.length).toBeGreaterThanOrEqual(8);
+      const eps = 1e-4;
+      for (const tri of bankTris) {
+        for (const px of [tri.x0, tri.x1, tri.x2]) {
+          expect(px).toBeGreaterThanOrEqual(ROAD_LEFT + 1 - eps);
+          expect(px).toBeLessThanOrEqual(ROAD_RIGHT - 1 + eps);
+        }
+        for (const py of [tri.y0, tri.y1, tri.y2]) {
+          expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+          expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        }
+      }
+
+      // 3. Shallow near-horizontal angle tests GUARDRAIL_MIN_UPWARD_SLOPE = 0.15 clamping & strict clipping
+      s.sim.turret.aimAngle = -0.05; // aiming right nearly flat
+      s.aimX = ROAD_RIGHT;
+      s.aimY = s.sim.turret.y - 10;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.worldGfx.nanCount).toBe(0);
+      const shallowBankTris = s.worldGfx.triangles.filter(
+        (t) => t.color === 0x90cbeb || t.color === 0x7bb9db,
+      );
+      expect(shallowBankTris.length).toBeGreaterThan(4);
+      let minRefX = Infinity;
+      let maxRefX = -Infinity;
+      let yAtMinX = 0;
+      let yAtMaxX = 0;
+      for (const tri of shallowBankTris) {
+        for (const [px, py] of [
+          [tri.x0, tri.y0],
+          [tri.x1, tri.y1],
+          [tri.x2, tri.y2],
+        ] as const) {
+          expect(px).toBeGreaterThanOrEqual(ROAD_LEFT + 1 - eps);
+          expect(px).toBeLessThanOrEqual(ROAD_RIGHT - 1 + eps);
+          expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+          expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          if (px < minRefX) {
+            minRefX = px;
+            yAtMinX = py;
+          }
+          if (px > maxRefX) {
+            maxRefX = px;
+            yAtMaxX = py;
+          }
+        }
+      }
+      // Reflected left-going ray climbs upward with slope >= 0.15 (y decreases as x decreases)
+      const dxSpan = maxRefX - minRefX;
+      expect(dxSpan).toBeGreaterThan(40);
+      const dyClimb = yAtMaxX - yAtMinX;
+      expect(dyClimb / dxSpan).toBeGreaterThanOrEqual(0.14);
+
+      // 4. Straight-up aim does NOT hit either guardrail -> 0 reflection triangles
+      s.sim.turret.aimAngle = -Math.PI / 2;
+      s.aimX = TURRET_X;
+      s.aimY = 200;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
+      ).toBe(0);
+
+      // 5. Excluded turrets (cinderlob delayed_mortar, tidereel returning_blade, ashrain rapid_stream) NEVER draw reflection preview
+      s.sim.turret.aimAngle = diagLeftAngle;
+      for (const excludedTurretId of [
+        'cinderlob',
+        'tidereel',
+        'ashrain',
+      ] as const satisfies readonly TurretId[]) {
+        const excludedScene = mountScene(`?turret=${excludedTurretId}&cards=expansion`);
+        const es = asInternals(excludedScene);
+        getOrCreateExpansionMods(es.sim).guardrailMaxWallBounces = 1;
+        es.sim.turret.aimAngle = diagLeftAngle;
+        es.worldGfx.resetStats();
+        es.renderWorld(1);
+        expect(
+          es.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
+          `excluded turret ${excludedTurretId} must not draw #29 reflection preview`,
+        ).toBe(0);
+      }
+
+      // Also verify ashlance (legal piercing_lance turret) draws #29 reflection preview cleanly
+      const lanceScene = mountScene('?turret=ashlance&cards=expansion');
+      const ls = asInternals(lanceScene);
+      getOrCreateExpansionMods(ls.sim).guardrailMaxWallBounces = 1;
+      ls.sim.turret.aimAngle = diagLeftAngle;
+      ls.worldGfx.resetStats();
+      ls.renderWorld(1);
+      expect(
+        ls.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
+      ).toBeGreaterThanOrEqual(8);
+
+      // 6. Armory open suppresses reflection preview
+      s.sim.turret.aimAngle = diagLeftAngle;
+      s.armoryOpen = true;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
+      ).toBe(0);
+
+      // 7. Upgrade phase suppresses reflection preview
+      s.armoryOpen = false;
+      s.sim.phase = 'upgrade';
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.triangles.filter((t) => t.color === 0x90cbeb || t.color === 0x7bb9db).length,
+      ).toBe(0);
+    });
+  });
+
+  describe('4. Post-Audit HUD & FX Clarity (#21, #22, #49/#16, #55)', () => {
+    const FLASH_LEVELS = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    function sumRectLum(rects: readonly RecordedRect[]): number {
+      let sum = 0;
+      for (const r of rects) {
+        sum += computeRelativeLuminance(r.color) * r.alpha;
+      }
+      return sum;
+    }
+
+    function sumTriLum(tris: readonly RecordedTriangle[]): number {
+      let sum = 0;
+      for (const t of tris) {
+        sum += computeRelativeLuminance(t.color) * t.alpha;
+      }
+      return sum;
+    }
+
+    it('factors #22 redlineGovHeatMult and #21 gearshiftSurgeHeatMult / gearshiftStaleHeatMult into computeEffectiveNetHeatPerSec()', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.5;
+
+      const baseNet = s.computeEffectiveNetHeatPerSec();
+      const baseCool = s.sim.turret.spec.coolRate * (1 + s.sim.cardMods.tuningCoolRateBonus);
+      const baseGen = baseNet + baseCool;
+      expect(baseGen).toBeGreaterThan(0);
+
+      // #22 Redline Governor: sub-redline (0.50 < 0.70) keeps heat gen unchanged; in-redline [0.70, 0.90) applies redlineGovHeatMult (0.60);
+      // >= forcedRatio (0.90) and overheated states do NOT apply governor discount (exact sim parity)
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasRedlineGovernor = true;
+      em.redlineGovHeatMult = 0.6;
+      em.redlineGovForcedOverheatRatio = 0.9;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.6 - baseCool, 5);
+
+      // Negative boundaries for #22: heatRatio >= forcedRatio (0.90) and overheated === true
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.9;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+      s.sim.turret.overheated = true;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+      s.sim.turret.overheated = false;
+
+      // #21 Gearshift Surge: active surge (expireTicks > 0, shotsUsed < maxShots, spanTicks > 0 || shotsUsed < minShots) multiplies heat gen by 0.55
+      em.hasRedlineGovernor = false;
+      em.hasGearshiftSurge = true;
+      em.gearshiftSurgeHeatMult = 0.55;
+      em.gearshiftStaleHeatMult = 1.3;
+      em.gearshiftMinShots = 1;
+      em.gearshiftMaxShots = 4;
+      em.gearshiftStaleThresholdTicks = 132;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 1;
+      em.sameTierFiringTicks = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.55 - baseCool, 5);
+
+      // Negative boundaries for #21: expireTicks === 0 -> surge inactive; spanTicks === 0 && shotsUsed >= minShots -> surge inactive
+      em.gearshiftSurgeExpireTicks = 0;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      em.gearshiftSurgeExpireTicks = 90;
+      em.gearshiftSurgeWindowTicks = 0;
+      em.gearshiftSurgeShotsUsed = 1;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      // Guaranteed-shot grace boundary: spanTicks === 0 && shotsUsed === 0 (< minShots) -> surge still applies
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.55 - baseCool, 5);
+
+      // Exhausted surge shots (shotsUsed === maxShots) falls through; if stale >= threshold applies stale multiplier (1.30)
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 4;
+      em.sameTierFiringTicks = 40;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen - baseCool, 5);
+
+      em.sameTierFiringTicks = 132;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 1.3 - baseCool, 5);
+
+      // #21 surge + #22 redline governor stack multiplicatively (0.60 * 0.55 = 0.33)
+      em.hasRedlineGovernor = true;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseGen * 0.6 * 0.55 - baseCool, 5);
+    });
+
+    it('renders #22 90% hard-lock danger marker and locked [90%, 100%] cap band on both bottom heat bar and turret arc (WebGL-safe, Flash-OFF monotonic)', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.78;
+      s.sim.turret.overheated = false;
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // Baseline without #22: zero crimson-lock cap rects (0x5c1922) on heat bar or turret arc
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      expect(s.hudGfx.rects.filter((r) => r.color === 0x5c1922).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x5c1922).length).toBe(0);
+
+      // Activate #22 Redline Governor
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasRedlineGovernor = true;
+      em.redlineGovForcedOverheatRatio = 0.9;
+
+      const hudBandLums: number[] = [];
+      const arcBandLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.worldGfx.resetStats();
+        s.renderHud();
+        s.renderWorld(1);
+
+        expect(s.hudGfx.arcCalls).toBe(0);
+        expect(s.hudGfx.fillPathCalls).toBe(0);
+        expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+        expect(s.hudGfx.nanCount).toBe(0);
+        expect(s.worldGfx.arcCalls).toBe(0);
+        expect(s.worldGfx.fillPathCalls).toBe(0);
+        expect(s.worldGfx.nanCount).toBe(0);
+
+        // Bottom heat bar locked [90%, 100%] band & 90% hard-lock post around x=203.4..224, y=939
+        const lockBarRects = s.hudGfx.rects.filter(
+          (r) => r.x >= 200 && r.x <= 226 && r.y >= 933 && r.y <= 948 && r.color !== 0x1f242d,
+        );
+        expect(lockBarRects.some((r) => r.color === 0x5c1922)).toBe(true);
+        expect(lockBarRects.length).toBeGreaterThanOrEqual(5);
+        hudBandLums.push(sumRectLum(lockBarRects));
+
+        // Turret heat arc locked [90%, 100%] cap band & radial hard-lock danger marker around turret (r=34)
+        const nearTurretLockTris = s.worldGfx.triangles.filter(
+          (t) =>
+            Math.hypot(t.x0 - TURRET_X, t.y0 - TURRET_Y) >= 24 &&
+            Math.hypot(t.x0 - TURRET_X, t.y0 - TURRET_Y) <= 46 &&
+            (t.color === 0x5c1922 ||
+              t.color === 0xd94848 ||
+              t.color === 0xf87171 ||
+              t.color === 0xdc3b3b ||
+              t.color === 0xff6b4a ||
+              t.x0 > TURRET_X + 20 && t.y0 < TURRET_Y - 5 && computeRelativeLuminance(t.color) > 0.15),
+        );
+        expect(s.worldGfx.triangles.some((t) => t.color === 0x5c1922)).toBe(true);
+        expect(nearTurretLockTris.length).toBeGreaterThanOrEqual(8);
+        arcBandLums.push(sumTriLum(nearTurretLockTris));
+      }
+
+      for (let i = 1; i < FLASH_LEVELS.length; i += 1) {
+        expect(hudBandLums[i]!).toBeGreaterThanOrEqual(hudBandLums[i - 1]!);
+        expect(arcBandLums[i]!).toBeGreaterThanOrEqual(arcBandLums[i - 1]!);
+      }
+      expect(hudBandLums[2]!).toBeGreaterThan(hudBandLums[0]!);
+      expect(arcBandLums[2]!).toBeGreaterThan(arcBandLums[0]!);
+    });
+
+    it('renders #49/#16 ventBarrierHp teal-cyan HP-bar overlay, turret chassis shield/vulnerability rings, and shield_discharge FX pulse with Flash-OFF monotonicity and lifecycle resets', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasAegisDischarge = false;
+      s.sim.cardMods.ventBarrierMax = 36;
+      s.sim.cardMods.ventBarrierHp = 0;
+
+      // 1. Baseline: no shield, no #49 -> zero teal shield rects on HP bar & zero shield/vulnerability rings on turret
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      const hpBarShieldRectsBase = s.hudGfx.rects.filter(
+        (r) => r.x >= 239 && r.x <= 525 && r.y >= 50 && r.y <= 62 && r.color === 0x2dd4bf,
+      );
+      expect(hpBarShieldRectsBase.length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBe(0);
+
+      // 2. Partial shield (18 / 36 = 50%) vs full shield (36 / 36 = 100%) scales HP-bar teal strip cleanly
+      // and stays strictly contained inside HP bar [240, 524] x [53, 60]
+      const collectHpBarShieldRects = () =>
+        s.hudGfx.rects.filter(
+          (r) =>
+            r.x >= 235 &&
+            r.x <= 529 &&
+            r.y >= 49 &&
+            r.y <= 64 &&
+            r.color !== 0x1f242d &&
+            r.color !== 0xd9cbb5 &&
+            r.color !== 0x64748b &&
+            r.color !== 0xe89b3c &&
+            r.color !== 0xf25c2a,
+        );
+      const assertStrictHpBarContainment = (
+        rects: ReadonlyArray<{ x: number; y: number; w: number; h: number }>,
+      ): void => {
+        expect(rects.length).toBe(3);
+        for (const r of rects) {
+          expect(r.x).toBeGreaterThanOrEqual(240);
+          expect(r.x + r.w).toBeLessThanOrEqual(524);
+          expect(r.y).toBeGreaterThanOrEqual(53);
+          expect(r.y + r.h).toBeLessThanOrEqual(60);
+        }
+      };
+
+      s.sim.cardMods.ventBarrierHp = 18;
+      s.hudGfx.resetStats();
+      s.worldGfx.resetStats();
+      s.renderHud();
+      s.renderWorld(1);
+      const halfShieldRects = collectHpBarShieldRects();
+      assertStrictHpBarContainment(halfShieldRects);
+      const halfShieldRect = halfShieldRects.find(
+        (r) => r.x === 240 && r.y === 53 && r.h === 3 && r.color === 0x2dd4bf,
+      );
+      expect(halfShieldRect).toBeDefined();
+      expect(halfShieldRect!.w).toBeCloseTo(142, 1); // 284 * 0.5
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBeGreaterThanOrEqual(20);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBe(0);
+
+      s.sim.cardMods.ventBarrierHp = 36;
+      const hpShieldLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.arcCalls).toBe(0);
+        expect(s.hudGfx.fillPathCalls).toBe(0);
+        const shieldRects = collectHpBarShieldRects();
+        assertStrictHpBarContainment(shieldRects);
+        if (!lvl.flashEnabled) {
+          expect(shieldRects[0]!.w).toBeCloseTo(284, 1);
+          expect(shieldRects[0]!.w).toBeGreaterThan(halfShieldRect!.w);
+        }
+        hpShieldLums.push(sumRectLum(shieldRects));
+      }
+      expect(hpShieldLums[1]!).toBeGreaterThanOrEqual(hpShieldLums[0]!);
+      expect(hpShieldLums[2]!).toBeGreaterThan(hpShieldLums[0]!);
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // 3. #49 unshielded vulnerability rim (hasAegisDischarge && ventBarrierHp <= 0)
+      em.hasAegisDischarge = true;
+      s.sim.cardMods.ventBarrierHp = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0x2dd4bf).length).toBe(0);
+      expect(s.worldGfx.triangles.filter((t) => t.color === 0xd9603b).length).toBeGreaterThanOrEqual(16);
+
+      // 4. shield_discharge event triggers aegisDischargeFlashMs -> renders teal-gold shock ring on fxGfx strictly above BOTTOM_BAR_TOP_Y (906)
+      s.consumeSimEvents([
+        {
+          type: 'shield_discharge',
+          tick: 30,
+          shieldSpent: 6,
+          shieldRemaining: 12,
+        },
+      ]);
+      expect(s.aegisDischargeFlashMs).toBeGreaterThan(0);
+
+      const dischargeLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.arcCalls).toBe(0);
+        expect(s.fxGfx.fillPathCalls).toBe(0);
+        expect(s.fxGfx.nanCount).toBe(0);
+        expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(30);
+        for (const tri of s.fxGfx.triangles) {
+          expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(906 + 1e-4);
+        }
+        dischargeLums.push(sumTriLum(s.fxGfx.triangles));
+      }
+      expect(dischargeLums[1]!).toBeGreaterThanOrEqual(dischargeLums[0]!);
+      expect(dischargeLums[2]!).toBeGreaterThan(dischargeLums[0]!);
+
+      // Late-decay + danger-jitter worst case: aegisDischargeFlashMs = 4, heat = 0.95 * maxHeat, full shake
+      // proves outer shock ring + clipBounds never intrude past BOTTOM_BAR_TOP_Y (906)
+      const savedFlashMs = s.aegisDischargeFlashMs;
+      const savedHeat = s.sim.turret.heat;
+      const savedShakeEnabled = s.accessibility.shakeEnabled;
+      const savedShakeIntensity = s.accessibility.shakeIntensity;
+      const savedVisualTimeMs = s.visualTimeMs;
+      s.aegisDischargeFlashMs = 4;
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.95;
+      s.accessibility.shakeEnabled = true;
+      s.accessibility.shakeIntensity = 1;
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      for (const sampleTimeMs of [0, 17, 37, 61, 89, 131]) {
+        s.visualTimeMs = sampleTimeMs;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(30);
+        for (const tri of s.fxGfx.triangles) {
+          expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(906 + 1e-4);
+        }
+      }
+      s.aegisDischargeFlashMs = savedFlashMs;
+      s.sim.turret.heat = savedHeat;
+      s.accessibility.shakeEnabled = savedShakeEnabled;
+      s.accessibility.shakeIntensity = savedShakeIntensity;
+      s.visualTimeMs = savedVisualTimeMs;
+
+      // 5. Hitstop freezes aegisDischargeFlashMs; advancing >240ms expires it; startNewRun / enterUpgradePhase / freezeEndPhaseVisuals / shutdown reset it
+      s.hitstopController.trigger('boss_kill');
+      const remBeforeFreeze = s.aegisDischargeFlashMs;
+      scene.update(16, 16);
+      expect(s.aegisDischargeFlashMs).toBe(remBeforeFreeze);
+      s.hitstopController.reset();
+
+      for (let step = 0; step < 20; step += 1) {
+        scene.update(100 + step * 16, 16);
+      }
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      const dischargeEv: SimEvent[] = [
+        { type: 'shield_discharge', tick: 40, shieldSpent: 6, shieldRemaining: 6 },
+      ];
+      s.consumeSimEvents(dischargeEv);
+      expect(s.aegisDischargeFlashMs).toBeGreaterThan(0);
+      s.startNewRun(888);
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      s.enterUpgradePhase();
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      s.freezeEndPhaseVisuals('victory');
+      expect(s.aegisDischargeFlashMs).toBe(0);
+
+      s.consumeSimEvents(dischargeEv);
+      scene.events.emit('shutdown');
+      expect(s.aegisDischargeFlashMs).toBe(0);
+    });
+
+    it('renders #55 wing ammo charge pips on shoulder pedestals, copper-teal isDeployableShot bullets, and #21 surge/stale throttle accent bar with 0 new Text objects', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.burnZones = [];
+      s.sim.phase = 'combat';
+
+      const em = getOrCreateExpansionMods(s.sim);
+      const leftWing: DeployableEntity = {
+        id: 701,
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 14,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: -1,
+      };
+      em.hasShoulderAutocannon = true;
+      em.shoulderMaxAmmoCharges = 4;
+      em.shoulderAmmoCharges = 3;
+      s.sim.deployables = [leftWing];
+      s.sim.projectiles = [];
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      // 1. #55 Wing ammo charge pips populated from em.shoulderAmmoCharges / em.shoulderMaxAmmoCharges
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingRects = s.worldGfx.rects.filter(
+        (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
+      );
+      expect(nearWingRects.filter((r) => r.color === 0x36b89e).length).toBe(3);
+      expect(nearWingRects.filter((r) => r.color === 0x3b4452).length).toBe(1);
+
+      em.shoulderAmmoCharges = 0;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingEmpty = s.worldGfx.rects.filter(
+        (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
+      );
+      expect(nearWingEmpty.filter((r) => r.color === 0x36b89e).length).toBe(0);
+      expect(nearWingEmpty.filter((r) => r.color === 0x3b4452).length).toBe(4);
+
+      // 12-charge high-capacity continuous bar mode stays strictly inside chamfered pedestal octagon
+      em.shoulderMaxAmmoCharges = 12;
+      em.shoulderAmmoCharges = 7;
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const nearWingBar = s.worldGfx.rects.filter(
+        (r) =>
+          Math.abs(r.x - leftWing.x) < 20 &&
+          Math.abs(r.y - leftWing.y) < 20 &&
+          (r.color === 0x141820 || r.color === 0x3b4452 || r.color === 0x36b89e),
+      );
+      const barBgRects = nearWingBar.filter((r) => r.color === 0x141820);
+      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x3b4452);
+      const barLitRects = nearWingBar.filter((r) => r.color === 0x36b89e);
+      expect(barBgRects).toHaveLength(1);
+      expect(barEmptyRects).toHaveLength(1);
+      expect(barLitRects).toHaveLength(1);
+      expect(barLitRects[0]!.w).toBeCloseTo(barEmptyRects[0]!.w * (7 / 12), 1);
+      const wingPadHalf = leftWing.radius * 0.92;
+      const wingPadCut = leftWing.radius * 0.24;
+      const wingChamferLimit = 2 * wingPadHalf - wingPadCut;
+      for (const r of nearWingBar) {
+        const corners: ReadonlyArray<readonly [number, number]> = [
+          [r.x, r.y],
+          [r.x + r.w, r.y],
+          [r.x, r.y + r.h],
+          [r.x + r.w, r.y + r.h],
+        ];
+        for (const [cx, cy] of corners) {
+          expect(Math.abs(cx - leftWing.x) + Math.abs(cy - leftWing.y)).toBeLessThanOrEqual(
+            wingChamferLimit - 0.8 + 1e-6,
+          );
+        }
+      }
+
+      // 2. isDeployableShot === true bullet renders distinct copper-teal tracer (0x4de0c8) & core (0xd8fff6) even when main turret is in redline
+      const sentryProj: Projectile = {
+        id: 801,
+        weaponId: 'shoulder_autocannon',
+        x: 200,
+        y: 420,
+        prevX: 196,
+        prevY: 432,
+        vx: 160,
+        vy: -520,
+        radius: 3.5,
+        damage: 18,
+        baseDamage: 18,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 4,
+        isDeployableShot: true,
+      };
+      const mainProj: Projectile = {
+        id: 802,
+        weaponId: 'ashrain',
+        x: 340,
+        y: 420,
+        prevX: 340,
+        prevY: 434,
+        vx: 0,
+        vy: -600,
+        radius: 4,
+        damage: 20,
+        baseDamage: 20,
+        isCrit: false,
+        inRedline: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 4,
+      };
+      s.sim.deployables = [];
+      s.sim.projectiles = [sentryProj, mainProj];
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8; // redline active!
+
+      const sentryLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.fxGfx.arcCalls).toBe(0);
+        expect(s.fxGfx.fillPathCalls).toBe(0);
+        expect(s.fxGfx.nanCount).toBe(0);
+
+        const sentryTris = s.fxGfx.triangles.filter((t) => t.x0 < 260 && t.y0 > 380 && t.y0 < 460);
+        const mainTris = s.fxGfx.triangles.filter((t) => t.x0 > 300 && t.y0 > 380 && t.y0 < 460);
+        expect(sentryTris.length).toBeGreaterThanOrEqual(4);
+        expect(mainTris.length).toBeGreaterThanOrEqual(4);
+        if (lvl.flashIntensity === 1) {
+          expect(sentryTris.some((t) => t.color === 0x4de0c8)).toBe(true);
+          expect(sentryTris.some((t) => t.color === 0xd8fff6)).toBe(true);
+          // Main bullet remains warm amber/white, NOT copper-teal
+          expect(mainTris.some((t) => t.color === 0x4de0c8)).toBe(false);
+        } else if (!lvl.flashEnabled) {
+          expect(sentryTris.some((t) => t.color === 0x34b8a3)).toBe(true);
+          expect(sentryTris.some((t) => t.color === 0x63c7b5)).toBe(true);
+        }
+        sentryLums.push(sumTriLum(sentryTris));
+      }
+      expect(sentryLums[1]!).toBeGreaterThanOrEqual(sentryLums[0]!);
+      expect(sentryLums[2]!).toBeGreaterThan(sentryLums[0]!);
+
+      // 3. #21 Gearshift Surge / Stale-Tax compact accent bar next to bottom throttle pill (0 new Text objects!)
+      const managedTextCountBefore = s.managedTexts.length;
+      em.hasGearshiftSurge = false;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const cueZoneRects = () =>
+        s.hudGfx.rects.filter(
+          (r) =>
+            (r.x >= 373 && r.x <= 381 && r.y >= 916 && r.y <= 950) ||
+            (r.x >= 289 && r.x <= 333 && r.y >= 909 && r.y <= 916),
+        );
+      expect(cueZoneRects().length).toBe(0);
+
+      // Surge active -> bright cyan-gold accent ticks/bar
+      em.hasGearshiftSurge = true;
+      em.gearshiftMinShots = 1;
+      em.gearshiftMaxShots = 4;
+      em.gearshiftStaleThresholdTicks = 132;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 1;
+      em.sameTierFiringTicks = 0;
+      const surgeLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        const rects = cueZoneRects();
+        expect(rects.length).toBeGreaterThanOrEqual(4);
+        if (!lvl.flashEnabled) {
+          expect(rects.some((r) => r.color === 0x22b8cf)).toBe(true);
+          expect(rects.some((r) => r.color === 0xd9a438)).toBe(true);
+        } else if (lvl.flashIntensity === 1) {
+          expect(rects.some((r) => r.color === 0x38e8ff)).toBe(true);
+          expect(rects.some((r) => r.color === 0xfde047)).toBe(true);
+        }
+        surgeLums.push(sumRectLum(rects));
+      }
+      expect(surgeLums[1]!).toBeGreaterThanOrEqual(surgeLums[0]!);
+      expect(surgeLums[2]!).toBeGreaterThan(surgeLums[0]!);
+
+      // #21 Negative boundaries & guaranteed-shot remaining tick count parity
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+      em.sameTierFiringTicks = 0;
+
+      // expireTicks === 0 -> surge does not render (only 1 idle recessed track 0x181c23, zero cyan/gold surge rects)
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeExpireTicks = 0;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const expiredCueRects = cueZoneRects();
+      expect(expiredCueRects).toHaveLength(1);
+      expect(expiredCueRects[0]!.color).toBe(0x181c23);
+
+      // spanTicks === 0 && shotsUsed >= minShots -> surge does not render (only idle recessed track 0x181c23)
+      em.gearshiftSurgeExpireTicks = 90;
+      em.gearshiftSurgeWindowTicks = 0;
+      em.gearshiftSurgeShotsUsed = 1;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const exhaustedSpanCueRects = cueZoneRects();
+      expect(exhaustedSpanCueRects).toHaveLength(1);
+      expect(exhaustedSpanCueRects[0]!.color).toBe(0x181c23);
+
+      // spanTicks === 0 && shotsUsed === 0 (< minShots) -> lights exactly 1 guaranteed-shot tick (NOT 4)
+      em.gearshiftSurgeShotsUsed = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const verticalStackRects = s.hudGfx.rects.filter(
+        (r) => r.x >= 373 && r.x <= 381 && r.y >= 916 && r.y <= 950,
+      );
+      const litVerticalTicks = verticalStackRects.filter(
+        (r) => r.color === 0x22b8cf || r.color === 0xd9a438,
+      );
+      const unlitVerticalTicks = verticalStackRects.filter((r) => r.color === 0x334155);
+      expect(litVerticalTicks).toHaveLength(1);
+      expect(unlitVerticalTicks).toHaveLength(3);
+
+      // Stale tax active -> crimson-orange accent bar
+      em.gearshiftSurgeActive = false;
+      em.sameTierFiringTicks = 140;
+      const staleLums: number[] = [];
+      for (const lvl of FLASH_LEVELS) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        const rects = cueZoneRects();
+        expect(rects.length).toBeGreaterThanOrEqual(3);
+        if (!lvl.flashEnabled) {
+          expect(rects.some((r) => r.color === 0xd94832)).toBe(true);
+          expect(rects.some((r) => r.color === 0xd97324)).toBe(true);
+        } else if (lvl.flashIntensity === 1) {
+          expect(rects.some((r) => r.color === 0xff6840)).toBe(true);
+          expect(rects.some((r) => r.color === 0xfb923c)).toBe(true);
+        }
+        staleLums.push(sumRectLum(rects));
+      }
+      expect(staleLums[1]!).toBeGreaterThanOrEqual(staleLums[0]!);
+      expect(staleLums[2]!).toBeGreaterThan(staleLums[0]!);
+      expect(s.managedTexts.length).toBe(managedTextCountBefore);
+    });
+  });
+});

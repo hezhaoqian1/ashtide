@@ -657,6 +657,10 @@ interface SceneTestAccess {
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
   openArmory(inputLockMs?: number): void;
+  openArmoryFromSettlement(): void;
+  openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
+  toggleArmory(): void;
+  isArmoryPillVisible(): boolean;
   startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
   isBossOnboardingBannerActive(): boolean;
   getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
@@ -4229,9 +4233,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       readonly displayCount: 3 | 4;
       readonly cardH: number;
       readonly summaryOffsetY: number;
+      readonly minFs: number;
     }> = [
-      { displayCount: 3, cardH: 164, summaryOffsetY: 66 },
-      { displayCount: 4, cardH: 144, summaryOffsetY: 52 },
+      { displayCount: 3, cardH: 164, summaryOffsetY: 78, minFs: 8 },
+      { displayCount: 4, cardH: 144, summaryOffsetY: 67, minFs: 7.5 },
     ];
 
     let checkedReactive3Card = false;
@@ -4263,16 +4268,16 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           const summaryText = s.upgradeCardSlots[slotIdx]!.summaryText;
           const m = measureWrappedHeight(summaryText, choice.summary);
 
-          expect(m.fs).toBeGreaterThanOrEqual(10);
+          expect(m.fs).toBeGreaterThanOrEqual(cfg.minFs);
           expect(
             m.heightPx,
             `${cfg.displayCount}-card overflow on ${choice.id}: fs=${m.fs}, ls=${m.ls}, lines=${m.lines}, height=${m.heightPx.toFixed(1)} > limit=${maxSummaryHeightPx}`,
           ).toBeLessThanOrEqual(maxSummaryHeightPx);
 
           if (choice.id === 'survival-reactive-counterbarrage') {
-            expect(m.fs).toBe(10);
-            expect(m.ls).toBe(1.5);
-            expect(m.lines).toBeLessThanOrEqual(5);
+            expect(m.fs).toBeGreaterThanOrEqual(cfg.displayCount === 3 ? 9.5 : 8.5);
+            expect(m.fs).toBeLessThanOrEqual(11);
+            expect(m.lines).toBeLessThanOrEqual(6);
             if (cfg.displayCount === 3) {
               checkedReactive3Card = true;
             } else {
@@ -4988,5 +4993,55 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(sB.sim.phase).toBe('combat');
 
     sB.events.emit('shutdown');
+  });
+
+  it('27. [devCardsMode Parity] ?cards=all preserves combat Armory access & live HUD turret sync while blocking onboarding and end-screen Settlement [H]/openArmoryFromSettlement', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+    };
+    const prevSearch = win.location.search;
+    win.location.search = '?cards=all';
+    try {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 150,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+        stats: { runsCompleted: 2, victories: 0, bestTide: 5, totalKills: 120 },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Combat: onboarding disabled, while Armory remains accessible for turret testing with live bottom-bar HUD sync
+      expect(s.isArmoryPillVisible()).toBe(true);
+      expect(s.onboardingHintLabel.text).toContain('[H] 军械库');
+      expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+      s.keysByCode.get(72)?.emit('down'); // [H] opens Armory in combat
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getMetaStore().selectTurret('ridgebreaker').ok).toBe(true);
+      s.renderHud();
+      expect(s.heatStatusLabel.text).toContain('断脊');
+      s.keysByCode.get(72)?.emit('down'); // [H] closes Armory
+      expect(s.armoryOpen).toBe(false);
+
+      // Settlement: non-meta end screen skips Ash settlement AND blocks [H] / toggleArmory / openArmoryFromSettlement
+      const beforeSettlementSnap = JSON.stringify(scene.getMetaStore().getState());
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 900, outcome: 'defeat', finalTide: 6, kills: 75, score: 2400 },
+      ]);
+      advanceMs(scene, 950, 50);
+      expect(scene.getRunSettlementViewState()?.isStressMode).toBe(true);
+      s.keysByCode.get(72)?.emit('down'); // [H] on non-meta Settlement must NOT open Armory
+      expect(s.armoryOpen).toBe(false);
+      s.toggleArmory();
+      s.openArmoryFromSettlement();
+      expect(s.armoryOpen).toBe(false);
+      expect(JSON.stringify(scene.getMetaStore().getState())).toBe(beforeSettlementSnap);
+
+      s.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
   });
 });
