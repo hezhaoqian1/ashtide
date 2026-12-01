@@ -2623,6 +2623,13 @@ export class AshtideScene extends Phaser.Scene {
   private readonly pruneStaleHpTrailEntry = (_entry: HpTrailEntry, id: number): void => {
     if (!this.aliveIdScratch.has(id)) {
       this.releaseHpTrailEntry(id);
+      const cachedKey = this.idStringCache.get(id);
+      if (cachedKey !== undefined) {
+        this.hitFlashController.clearTarget(cachedKey);
+        this.idStringCache.delete(id);
+      } else if (this.hitFlashController.activeCount > 0) {
+        this.hitFlashController.clearTarget(String(id));
+      }
     }
   };
   private readonly pruneStaleIdStringEntry = (_cachedId: string, id: number): void => {
@@ -3686,12 +3693,22 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private seedHpTrails(): void {
-    for (let i = 0; i < this.sim.ashers.length; i += 1) {
-      const a = this.sim.ashers[i]!;
+    const liveAshers = this.sim.ashers;
+    const liveAsherCount = liveAshers.length;
+    for (let i = 0; i < liveAsherCount; i += 1) {
+      const a = liveAshers[i]!;
       if (!this.hpTrailMap.has(a.id)) {
         const ratio = a.maxHp > 0 ? clamp(a.hp / a.maxHp, 0, 1) : 0;
         this.hpTrailMap.set(a.id, this.acquireHpTrailEntry(ratio, 0));
       }
+    }
+    if (this.hpTrailMap.size > liveAsherCount) {
+      this.aliveIdScratch.clear();
+      for (let i = 0; i < liveAsherCount; i += 1) {
+        this.aliveIdScratch.add(liveAshers[i]!.id);
+      }
+      this.hpTrailMap.forEach(this.pruneStaleHpTrailEntry);
+      this.aliveIdScratch.clear();
     }
   }
 
@@ -7680,7 +7697,11 @@ export class AshtideScene extends Phaser.Scene {
             const hitY = this.sim.world.defenseLineY;
             if (isBossMelee) {
               // Boss heavy melee strike at defense wall
-              this.considerShake('turret_hit', breachAngle);
+              if (dealtHullDamage) {
+                this.considerShake('turret_hit', breachAngle);
+              } else {
+                this.considerCustomShake(2.1, breachAngle, 130);
+              }
               this.spawnImpactRing(
                 hitX,
                 hitY,
@@ -7706,7 +7727,11 @@ export class AshtideScene extends Phaser.Scene {
               }
             } else {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
-              this.considerCustomShake(2.8, breachAngle, 150);
+              if (dealtHullDamage) {
+                this.considerCustomShake(2.8, breachAngle, 150);
+              } else {
+                this.considerCustomShake(1.8, breachAngle, 130);
+              }
               const explicitBarrageCount =
                 this.sameTickBarrageBossId === ev.targetId && this.sameTickBarrageCount > 0
                   ? this.sameTickBarrageCount

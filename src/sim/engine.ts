@@ -9146,9 +9146,11 @@ function resolveEnemyAttackOnTurret(
   }
 
   let remainingDmg = safeRawDamage;
+  let barrierAbsorbed = 0;
   if (remainingDmg > 0 && cm.ventBarrierHp > 0) {
     const curBarrier = sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000_000);
     const absorbed = Math.min(curBarrier, remainingDmg);
+    barrierAbsorbed = absorbed;
     cm.ventBarrierHp = Math.max(0, round2(curBarrier - absorbed));
     remainingDmg = Math.max(0, round2(remainingDmg - absorbed));
   } else if (remainingDmg > 0) {
@@ -9176,6 +9178,7 @@ function resolveEnemyAttackOnTurret(
 
   if (
     remainingDmg > 0 ||
+    barrierAbsorbed > 0 ||
     (safeRawDamage === 0 && isMeleeBreach) ||
     attacker.selfDestructOnAttack === true ||
     (attacker.turretHeatOnHit ?? 0) > 0 ||
