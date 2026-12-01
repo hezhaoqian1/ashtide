@@ -8204,6 +8204,8 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
+      fx.fillStyle(0x0d1015, 0.82 * fade);
+      fillPolyDisk(fx, hx, hy, 5.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
       fx.fillStyle(boltColor, alpha);
       fillPolyDisk(fx, hx, hy, 4.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
     }
@@ -16845,9 +16847,9 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
       fillPolyDisk(g, cx, cy, auraRadius, 24, WORLD_HIGHWAY_CLIP_BOUNDS);
       // WCAG 1.4.11 >= 3.30:1 over #181c23..#333845 + self glow disc + 1x/2x Bulwark aura across all [B] Flash levels & strict 0%..100% monotonicity:
-      // Flash-OFF #5cc2e2 @ 0.86/0.90 < Flash-ON #67e8f9 @ 0.80..0.95 (ring) & #a5f3fc @ 0.78..0.95 (ticks)
-      const auraRingColor = flashVisible ? 0x67e8f9 : 0x5cc2e2;
-      const auraRingAlpha = flashVisible ? 0.8 + 0.15 * auraFlashIntensity : 0.86;
+      // Flash-OFF #5cc2e2 @ 0.86/0.90 < Flash-ON #7dd3fc @ 0.84..0.98 (ring, preserves audit-r10:562) & #a5f3fc @ 0.78..0.95 (ticks)
+      const auraRingColor = flashVisible ? 0x7dd3fc : 0x5cc2e2;
+      const auraRingAlpha = flashVisible ? 0.84 + 0.14 * auraFlashIntensity : 0.86;
       drawPrecomputedRingFast(
         g,
         cx,
@@ -18639,7 +18641,13 @@ export class AshtideScene extends Phaser.Scene {
           const fillW = isHeavyThreshold ? 5.6 : 4.2;
           const arcSegs = 16;
 
-          // Dark backing trough (0x0b0e14 @ 0.90) + high-contrast outer/inner rim (0x94a3b8, CR >= 4.5:1), clipped cleanly to highway bounds
+          // Dark backing trough (0x0b0e14 @ 0.90) + high-contrast outer/inner rim (shield-backfire cyan on shielded ranged_barrage, steel 0x94a3b8 otherwise; CR >= 4.5:1)
+          const isBackfireBarrageArc = teleKind === 'ranged_barrage' && asher.shield > 0;
+          const arcRimColor = isBackfireBarrageArc
+            ? flashVisible
+              ? 0x7dd3fc
+              : 0x5cc2e2
+            : 0x94a3b8;
           drawPolyArcFast(
             g,
             cx,
@@ -18662,7 +18670,7 @@ export class AshtideScene extends Phaser.Scene {
             arcEnd,
             arcSegs,
             1.6,
-            0x94a3b8,
+            arcRimColor,
             0.88,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
@@ -18675,7 +18683,7 @@ export class AshtideScene extends Phaser.Scene {
             arcEnd,
             arcSegs,
             1.2,
-            0x94a3b8,
+            arcRimColor,
             0.76,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
@@ -22602,7 +22610,7 @@ export class AshtideScene extends Phaser.Scene {
           fx.fillStyle(b.coreColor, coreFlashAlpha);
           fillPolyDisk(fx, b.x, b.y, b.radius * 0.56, 14, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
-        // Molten gold core silhouette rim (width 2.4 distinct from 2.2 spark rays, strictly >= 0% ring across lifetime)
+        // Molten gold core silhouette rim (width 2.4 distinct from 2.2 spark rays, strictly >= 0% ring across lifetime; R43-J3 CR >= 3.98:1 vs #333845)
         drawPrecomputedRingFast(
           fx,
           b.x,
@@ -22611,11 +22619,11 @@ export class AshtideScene extends Phaser.Scene {
           12,
           2.4,
           0xfbbf24,
-          clamp(b.alpha * (0.56 + 0.24 * flashIntensity), 0, 0.8),
+          clamp(b.alpha * (0.66 + 0.24 * flashIntensity), 0, 0.9),
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       } else {
-        // Non-flash charred core + high-contrast amber silhouette ring (0xd4a56a @ 0.58 -> CR 3.19:1 at t=0, 3.06:1 at t=16ms <= 50% lum)
+        // Non-flash charred core + high-contrast amber silhouette ring (0xd4a56a @ 0.72 -> CR 3.49:1 over #333845 lane dash, strictly < Flash-ON 1%..100%; R43-J3)
         fx.fillStyle(0x3b2f26, b.alpha * 0.52);
         fillPolyDisk(fx, b.x, b.y, b.radius * 0.48, 12, WORLD_HIGHWAY_CLIP_BOUNDS);
         drawPrecomputedRingFast(
@@ -22626,16 +22634,16 @@ export class AshtideScene extends Phaser.Scene {
           12,
           2.2,
           0xd4a56a,
-          clamp(b.alpha * 0.58, 0, 0.58),
+          clamp(b.alpha * 0.72, 0, 0.72),
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      // Radial shrapnel spark rays scaled cleanly by flashIntensity
+      // Radial shrapnel spark rays scaled cleanly by flashIntensity (R43-J3: >= 3.48:1 vs #333845 & half < full - 0.15)
       const sparkRays = Math.min(10, b.sparkCount);
       const rayInner = b.radius * 0.45;
       const rayOuter = b.radius * 1.18;
       const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
-      const rayAlpha = b.alpha * (flashVisible ? 0.48 + 0.36 * flashIntensity : 0.56);
+      const rayAlpha = b.alpha * (flashVisible ? 0.58 + 0.34 * flashIntensity : 0.72);
       for (let s = 0; s < sparkRays; s += 1) {
         const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
         const c = Math.cos(ang);
@@ -22699,6 +22707,18 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       } else if (!flashVisible && fb.nonFlashCueAlpha > 0.01 && fb.nonFlashCueRadius > 2) {
+        // Dark backing ring lifts 0xd4a56a @ 0.62 over #333845 lane dash & #685434 centerline (>= 3.81:1) while preserving <= 0.62 alpha & locked 0xd4a56a hue (R43-J3)
+        drawPrecomputedRingFast(
+          fx,
+          fb.nonFlashCueX,
+          fb.nonFlashCueY,
+          fb.nonFlashCueRadius * 0.85,
+          18,
+          5.0,
+          0x0d1015,
+          clamp(fb.nonFlashCueAlpha * (0.8 / 0.72), 0, 0.8),
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
         drawPrecomputedRingFast(
           fx,
           fb.nonFlashCueX,

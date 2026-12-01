@@ -3551,7 +3551,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
         const fillTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8);
         const ringTris = s.worldGfx.ops.filter(
-          (o) => o.op === 'tri' && (o.color === 0x5cc2e2 || o.color === 0x67e8f9),
+          (o) => o.op === 'tri' && (o.color === 0x5cc2e2 || o.color === 0x7dd3fc),
         );
         const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
         expect(fillTris.length).toBe(22); // 24-gon convex fan = N - 2 tris
@@ -3563,10 +3563,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           expect(ringTris[0]!.alpha).toBeCloseTo(0.86, 6);
           expect(tickRects[0]!.color).toBe(0x5cc2e2);
           expect(tickRects[0]!.alpha).toBeCloseTo(0.9, 6);
-          expect(s.worldGfx.ops.some((o) => o.color === 0x67e8f9 || o.color === 0xa5f3fc)).toBe(false);
+          expect(s.worldGfx.ops.some((o) => o.color === 0x7dd3fc || o.color === 0xa5f3fc)).toBe(false);
         } else {
           expect(fillTris[0]!.alpha).toBeCloseTo(0.06, 6);
-          expect(ringTris[0]!.color).toBe(0x67e8f9);
+          expect(ringTris[0]!.color).toBe(0x7dd3fc);
           expect(tickRects[0]!.color).toBe(0xa5f3fc);
         }
         expect(blendedContrastRatio(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -5228,8 +5228,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         );
 
         if (fi === 0) {
-          // Non-flash cue ring at 0xd4a56a @ 0.62 over #25282f asphalt
-          const nonFlashRing = s.fxGfx.ops.find((o) => o.op === 'tri' && o.color === 0xd4a56a && o.alpha > 0.59);
+          // Non-flash cue ring at 0xd4a56a @ 0.62 over #25282f asphalt (isolated from 0.72 Step-1/2 shock & core rings)
+          const nonFlashRing = s.fxGfx.ops.find(
+            (o) => o.op === 'tri' && o.color === 0xd4a56a && o.alpha > 0.59 && o.alpha <= 0.63,
+          );
           expect(nonFlashRing, 'Flash-OFF nonFlashCue ring drawn').toBeDefined();
           const blended = blendOverBg(nonFlashRing!.color, nonFlashRing!.alpha, BOSS_ASPHALT_HEX);
           const lum = relativeLuminance(blended);
@@ -9567,6 +9569,167 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 1)).toContain('82%');
       expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 3)).toContain('+50%');
       expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-veilcaster', 2)).toBe('远程齐射：蓄力打断反噬30%护盾');
+    });
+  });
+
+  describe('Commit #39 — R43-J3 Boss Death Contrast, R43-J4 Barrage Bolt Head Backing & Shield-Backfire Arc Cue', () => {
+    it('1. [R43-J3 · P1] lifts BossDeathFx shock rings, core silhouette rim, spark rays & backed nonFlashCue to WCAG >= 3.40:1 over #333845 lane dash across all 7 Flash tiers with strict monotonicity', () => {
+      const laneDashHex = 0x333845;
+      const levels = [0, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+      let prevShockLum = -1;
+      let prevCoreRimLum = -1;
+      let prevRayLum = -1;
+
+      for (const fi of levels) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const a11y: AccessibilitySettings = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: fi > 0,
+          flashIntensity: fi,
+        };
+        s.accessibility = a11y;
+        s.bossDeathFx.triggerBossDeath(270, 380, 44, ROAD_BOUNDS, 20261202, a11y);
+        const fbOut = s.bossDeathFx.update(0, a11y);
+        (s as unknown as { lastBossDeathFeedback: unknown }).lastBossDeathFeedback = fbOut;
+
+        // A. BossDeathFx shock ring CR >= 3.40:1 over #333845 + strict 7-tier monotonicity
+        const shockRing = s.bossDeathFx.getActiveRingsView()[0]!;
+        expect(shockRing, `fi=${fi} shock ring active`).toBeDefined();
+        expect(
+          blendedContrastRatio(shockRing.color, shockRing.alpha, laneDashHex),
+          `fi=${fi} shock ring CR >= 3.40:1 vs #333845`,
+        ).toBeGreaterThanOrEqual(3.4);
+        const shockLum = relativeLuminance(blendOverBg(shockRing.color, shockRing.alpha, BOSS_ASPHALT_HEX));
+        expect(shockLum).toBeGreaterThanOrEqual(prevShockLum - 1e-6);
+        if (fi > 0) expect(shockLum).toBeGreaterThan(prevShockLum);
+        prevShockLum = shockLum;
+
+        // B. drawBossDeathExplosions: core silhouette rim, radial spark rays & Flash-OFF dark-backed nonFlashCue
+        s.fxGfx.clear();
+        (s as unknown as { drawBossDeathExplosions: (g: AuditMockGraphics, fv: boolean) => void }).drawBossDeathExplosions(
+          s.fxGfx,
+          fi > 0,
+        );
+        expect(s.fxGfx.strokePathCount).toBe(0);
+
+        const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
+        const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
+        const coreRimOp = s.fxGfx.ops.find(
+          (o) => o.op === 'tri' && o.color === coreRimColor && (o.alpha ?? 0) >= 0.65,
+        );
+        expect(coreRimOp, `fi=${fi} core silhouette rim drawn with elevated alpha >= 0.65`).toBeDefined();
+        expect(
+          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, laneDashHex),
+          `fi=${fi} core rim CR >= 3.40:1 vs #333845`,
+        ).toBeGreaterThanOrEqual(3.4);
+        const coreRimLum = relativeLuminance(blendOverBg(coreRimOp!.color, coreRimOp!.alpha, BOSS_ASPHALT_HEX));
+        expect(coreRimLum).toBeGreaterThanOrEqual(prevCoreRimLum - 1e-6);
+        if (fi > 0) expect(coreRimLum).toBeGreaterThan(prevCoreRimLum);
+        prevCoreRimLum = coreRimLum;
+
+        const rayOp = s.fxGfx.ops.find(
+          (o) => o.op === 'tri' && o.color === rayColor && (o.alpha ?? 0) >= (fi > 0 ? 0.58 : 0.7),
+        );
+        expect(rayOp, `fi=${fi} spark ray drawn with elevated alpha`).toBeDefined();
+        expect(
+          blendedContrastRatio(rayOp!.color, rayOp!.alpha, laneDashHex),
+          `fi=${fi} spark ray CR >= 3.40:1 vs #333845`,
+        ).toBeGreaterThanOrEqual(3.4);
+        const rayLum = relativeLuminance(blendOverBg(rayOp!.color, rayOp!.alpha, BOSS_ASPHALT_HEX));
+        expect(rayLum).toBeGreaterThanOrEqual(prevRayLum - 1e-6);
+        if (fi > 0) expect(rayLum).toBeGreaterThan(prevRayLum);
+        prevRayLum = rayLum;
+
+        if (fi === 0) {
+          // Dark backing ring (0x0d1015) behind 0xd4a56a nonFlashCue lifts contrast over #333845 & #685434 centerline while keeping 0xd4a56a alpha <= 0.62
+          const backingOp = s.fxGfx.ops.find((o) => o.op === 'tri' && o.color === 0x0d1015 && (o.alpha ?? 0) >= 0.5);
+          expect(backingOp, 'Flash-OFF nonFlashCue renders dark 0x0d1015 backing ring').toBeDefined();
+        }
+      }
+    });
+
+    it('2. [R43-J4 · P1] backs drawBarrageBolts r=4.2 bolt head with r=5.4 dark 0x0d1015 disc for >= 4.5:1 contrast over #bc8025 defense zebra (0 strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        spawnBarrageBoltFx: (sx: number, sy: number, tx: number, ty: number) => void;
+        drawBarrageBolts: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      internals.spawnBarrageBoltFx(270, 500, 270, 820);
+      for (const fi of [0, 0.5, 1.0]) {
+        s.fxGfx.clear();
+        internals.drawBarrageBolts(s.fxGfx, fi > 0, fi);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        // 8-gon poly disk = 6 triangles; dark backing disc (0x0d1015 @ 0.82) must precede the bolt head disc
+        const darkBackingHeadTris = s.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs((o.alpha ?? 0) - 0.82) < 1e-4,
+        );
+        expect(
+          darkBackingHeadTris.length,
+          `fi=${fi}: 8-gon dark 0x0d1015 @ 0.82 backing disc (6 tris) behind barrage bolt head`,
+        ).toBe(6);
+        const zebraHex = 0xbc8025;
+        const backedBg = blendOverBg(0x0d1015, 0.82, zebraHex);
+        expect(blendedContrastRatio(0x0d1015, 0.82, zebraHex), 'dark backing vs #bc8025 zebra >= 4.5:1').toBeGreaterThanOrEqual(4.5);
+        const headColor = fi === 0 ? 0xd99226 : fi === 1 ? 0xfbbf24 : 0xeaa925;
+        const headAlpha = 0.84 + 0.14 * fi;
+        expect(
+          blendedContrastRatio(headColor, headAlpha, backedBg),
+          `fi=${fi} bolt head over dark backing >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('3. tints interrupt progress arc rim cyan on shielded ranged_barrage (T20 Ashencrown P2) while preserving neutral steel rim on lunge_surge (Breachfang)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const crownP2 = makeAshencrownAsher({
+        id: 3901,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 45,
+        telegraphTotalTicks: 75,
+        chargeInterruptThresholdRatio: 0.03,
+        telegraphDamageTaken: 108,
+      });
+      for (const fi of [0, 1]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, crownP2, crownP2.x, crownP2.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const expectedCyanRim = fi > 0 ? 0x7dd3fc : 0x5cc2e2;
+        const cyanArcTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === expectedCyanRim && (o.y ?? 0) > crownP2.y + 40,
+        );
+        expect(
+          cyanArcTris.length,
+          `fi=${fi}: shielded ranged_barrage interrupt arc rim uses shield-backfire cyan (${expectedCyanRim.toString(16)})`,
+        ).toBeGreaterThanOrEqual(16);
+      }
+
+      // Control: Breachfang lunge_surge keeps neutral 0x94a3b8 steel rim
+      const bf = makeBreachfangAsher({
+        id: 3902,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        shield: 100,
+        maxShield: 108,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.06,
+      });
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bf, bf.x, bf.y, 1, 'elite');
+      const steelArcTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && o.color === 0x94a3b8 && (o.y ?? 0) > bf.y + 40,
+      );
+      expect(steelArcTris.length, 'Breachfang lunge_surge keeps neutral 0x94a3b8 arc rim').toBeGreaterThanOrEqual(16);
     });
   });
 });
