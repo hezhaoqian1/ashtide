@@ -1071,6 +1071,7 @@ function fillThickLineFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  skipFillStyle = false,
 ): void {
   if (typeof g.fillTriangle === 'function') {
     const dx = x1 - x0;
@@ -1082,7 +1083,9 @@ function fillThickLineFast(
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
     const nx = -dy * invLen;
     const ny = dx * invLen;
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     if (clipBounds !== undefined) {
       fillClippedTriangle(
         g,
@@ -7117,13 +7120,8 @@ export class AshtideScene extends Phaser.Scene {
             this.handledTurretHitAudioEventsScratch.push(ev);
             handledTurretHitAudio = true;
             // Muzzle droplets on launch (defense-line impact splash ring owned solely by hordeSpecialFx on arrival)
-            const dropletColor = isHeatHex
-              ? flashVisible
-                ? 0xfb923c
-                : 0xd98632
-              : flashVisible
-                ? 0xa3e635
-                : 0x94a3b8;
+            // Store canonical Flash-ON hues so live [B] Flash toggles rescale mid-flight cleanly in drawParticles.
+            const dropletColor = isHeatHex ? 0xfb923c : 0xa3e635;
             for (let i = 0; i < 4; i += 1) {
               const ang =
                 Math.PI * 0.28 + (i / 3) * (Math.PI * 0.44) + (this.nextVisualRand() - 0.5) * 0.18;
@@ -9980,34 +9978,40 @@ export class AshtideScene extends Phaser.Scene {
     }
     sightLen = Math.max(0, sightLen);
     if (typeof g.fillTriangle === 'function') {
-      for (let d = 0; d < sightLen; d += 22) {
-        const dEnd = Math.min(sightLen, d + 10);
-        const dashX0 = sightStartX + aimDirX * d;
-        const dashY0 = sightStartY + aimDirY * d;
-        const dashX1 = sightStartX + aimDirX * dEnd;
-        const dashY1 = sightStartY + aimDirY * dEnd;
-        fillThickLineFast(
-          g,
-          dashX0,
-          dashY0,
-          dashX1,
-          dashY1,
-          3.2,
-          0x0d1015,
-          0.55,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-        );
-        fillThickLineFast(
-          g,
-          dashX0,
-          dashY0,
-          dashX1,
-          dashY1,
-          1.5,
-          sightColor,
-          sightAlpha,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-        );
+      if (sightLen > 1e-6) {
+        // Two-pass fillStyle batching (42 alternating switches/frame -> 2): all 3.2px backing dashes, then all 1.5px foreground dashes
+        g.fillStyle(0x0d1015, 0.55);
+        for (let d = 0; d < sightLen; d += 22) {
+          const dEnd = Math.min(sightLen, d + 10);
+          fillThickLineFast(
+            g,
+            sightStartX + aimDirX * d,
+            sightStartY + aimDirY * d,
+            sightStartX + aimDirX * dEnd,
+            sightStartY + aimDirY * dEnd,
+            3.2,
+            0x0d1015,
+            0.55,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            true,
+          );
+        }
+        g.fillStyle(sightColor, sightAlpha);
+        for (let d = 0; d < sightLen; d += 22) {
+          const dEnd = Math.min(sightLen, d + 10);
+          fillThickLineFast(
+            g,
+            sightStartX + aimDirX * d,
+            sightStartY + aimDirY * d,
+            sightStartX + aimDirX * dEnd,
+            sightStartY + aimDirY * dEnd,
+            1.5,
+            sightColor,
+            sightAlpha,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            true,
+          );
+        }
       }
     } else {
       g.lineStyle(1.5, sightColor, sightAlpha);
@@ -10661,7 +10665,7 @@ export class AshtideScene extends Phaser.Scene {
                       ? 0x7dd3fc
                       : ring.color
         : 0xd4a56a;
-      // Non-flash ochre 0xd4a56a @ 0.56*(1-t)^1.15 over #25282f = 3.07:1 at t=0;
+      // Non-flash ochre 0xd4a56a @ 0.63*(1-t)^1.15 clears WCAG >= 3.0:1 (float & 8-bit) across #25282f/#2f343e/#333845 at t=0;
       // flash tiers interpolate monotonically >= L(0%) & >= 3.0:1 across the entire t in [0, 1] lifetime,
       // even when the ring spawned while Flash was OFF (ring.alpha = 0.22..0.32).
       let alpha: number;
@@ -10669,25 +10673,25 @@ export class AshtideScene extends Phaser.Scene {
         let floorAlpha: number;
         let peakAlpha: number;
         if (ringColor === 0xff6b2b) {
-          floorAlpha = 0.76;
-          peakAlpha = Math.max(ring.alpha, 0.86);
+          floorAlpha = 0.78;
+          peakAlpha = Math.max(ring.alpha, 0.88);
         } else if (ringColor === 0xf87171 || ringColor === 0xfb7185) {
-          floorAlpha = 0.7;
-          peakAlpha = Math.max(ring.alpha, 0.86);
+          floorAlpha = 0.77;
+          peakAlpha = Math.max(ring.alpha, 0.88);
         } else if (ringColor === 0xfb923c || ringColor === 0xf59e0b) {
           floorAlpha = 0.68;
-          peakAlpha = Math.max(ring.alpha, 0.76);
+          peakAlpha = Math.max(ring.alpha, 0.8);
         } else if (ringColor === 0xf8fafc) {
-          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.56 (lum 0.168) < 25% @0.47 < 50% @0.50 < 100% @0.56 (<= 0.62)
-          floorAlpha = 0.44;
-          peakAlpha = Math.max(ring.alpha, 0.56);
+          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.63 (lum 0.200) < 1%..25% @0.495 < 50% @0.53 < 100% @0.60 (<= 0.62)
+          floorAlpha = 0.46;
+          peakAlpha = Math.max(ring.alpha, 0.6);
         } else {
-          floorAlpha = 0.48;
-          peakAlpha = Math.max(ring.alpha, 0.56);
+          floorAlpha = 0.56;
+          peakAlpha = Math.max(ring.alpha, 0.8);
         }
         alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
       } else {
-        alpha = Math.pow(1 - t, 1.15) * 0.56;
+        alpha = Math.pow(1 - t, 1.15) * 0.63;
       }
       drawPrecomputedRingFast(
         fx,
@@ -10821,43 +10825,83 @@ export class AshtideScene extends Phaser.Scene {
           p.color === 0xffdf5a ||
           p.color === 0xfbbf24 ||
           p.color === 0xa3e635;
+        const isLegacyBrightSpark = p.color === 0xd99226;
+        const isLegacyAcidSpark = p.color === 0x94a3b8;
         const isAmberWarmSpark = p.color === 0xffb347 || p.color === 0xf59e0b;
+        const isLegacyAmberWarmSpark = p.color === 0xc98a3a;
         const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc;
-        const isMortarEmberSpark = p.color === 0xff6b2b;
+        const isOrangeEmberSpark =
+          p.color === 0xff6b2b || p.color === 0xfb923c || p.color === 0xd98632;
+        const isCrimsonSpark = p.color === 0xf87171 || p.color === 0xf47070;
         const sparkColor =
-          !flashVisible && p.color === 0xa3e635
-            ? 0x94a3b8
-            : !flashVisible && isCyanSpark
-              ? 0x5ea3cc
-              : flashVisible && isCyanSpark
-                ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
-                : !flashVisible && (p.color === 0xfb923c || isMortarEmberSpark)
-                  ? 0xd98632
-                  : flashVisible && (p.color === 0xfb923c || isMortarEmberSpark)
+          p.color === 0xa3e635
+            ? flashVisible
+              ? 0xa3e635
+              : 0x94a3b8
+            : isLegacyAcidSpark
+              ? flashVisible
+                ? lerpColor(0x94a3b8, 0xa3e635, flashIntensity)
+                : 0x94a3b8
+              : isCyanSpark
+                ? flashVisible
+                  ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
+                  : 0x5ea3cc
+                : isOrangeEmberSpark
+                  ? flashVisible
                     ? lerpColor(0xd98632, 0xfb923c, flashIntensity)
-                    : !flashVisible && p.color === 0xf87171
-                      ? 0xf47070
-                      : flashVisible && p.color === 0xf87171
-                        ? lerpColor(0xf47070, 0xf87171, flashIntensity)
-                        : !flashVisible && isAmberWarmSpark
-                          ? 0xc98a3a
-                          : !flashVisible && isBrightSpark
-                            ? 0xd99226
+                    : 0xd98632
+                  : isCrimsonSpark
+                    ? flashVisible
+                      ? lerpColor(0xf47070, 0xf87171, flashIntensity)
+                      : 0xf47070
+                    : isAmberWarmSpark
+                      ? flashVisible
+                        ? p.color
+                        : 0xc98a3a
+                      : isLegacyAmberWarmSpark
+                        ? flashVisible
+                          ? lerpColor(0xc98a3a, 0xffb347, flashIntensity)
+                          : 0xc98a3a
+                        : isLegacyBrightSpark
+                          ? flashVisible
+                            ? lerpColor(0xd99226, 0xfbbf24, flashIntensity)
+                            : 0xd99226
+                          : isBrightSpark
+                            ? flashVisible
+                              ? p.color
+                              : 0xd99226
                             : p.color;
-        // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum across all 4 dark surfaces
-        // (#181c23..#333845) for all flashIntensity > 0; mortar ember 0xff6b2b remaps cleanly to >= 3.0:1 across
-        // asphalt/bunker/lane with strict 8-bit monotonicity across all Flash tiers.
+        // All combat sparks (including reverse-mapped legacy Flash-OFF hues) clear WCAG >= 3.0:1 (float & 8-bit)
+        // across asphalt (#25282f), bunker (#2f343e), and lane marks (#333845) with strict float & 8-bit monotonicity
+        // across #181c23..#333845 for all Flash tiers while preserving R8-2 ultra-white 50% cap (0.64) and R21-3 OFF lum <= 0.22.
         const sparkAlpha = !flashVisible
-          ? p.alpha * (isMortarEmberSpark ? 0.77 : 0.68)
-          : isMortarEmberSpark
+          ? p.alpha *
+            (isOrangeEmberSpark || isCrimsonSpark
+              ? 0.77
+              : isAmberWarmSpark || isLegacyAmberWarmSpark
+                ? 0.78
+                : isCyanSpark
+                  ? 0.74
+                  : p.color === 0xa3e635 || isLegacyAcidSpark
+                    ? 0.7
+                    : 0.71)
+          : isOrangeEmberSpark || isCrimsonSpark
             ? p.alpha * (0.78 + 0.22 * flashIntensity)
-            : isUltraWhiteSpark
-              ? p.alpha * (0.44 + 0.4 * flashIntensity)
-              : isBrightSpark
-                ? p.alpha * (0.54 + 0.42 * flashIntensity)
-                : isAmberWarmSpark
-                  ? p.alpha * (0.64 + 0.36 * flashIntensity)
-                  : p.alpha * (0.68 + 0.32 * flashIntensity);
+            : isLegacyAmberWarmSpark
+              ? p.alpha * (0.79 + 0.21 * flashIntensity)
+              : isCyanSpark
+                ? p.alpha * (0.75 + 0.25 * flashIntensity)
+                : isLegacyBrightSpark
+                  ? p.alpha * (0.72 + 0.28 * flashIntensity)
+                  : isLegacyAcidSpark
+                    ? p.alpha * (0.71 + 0.29 * flashIntensity)
+                    : isUltraWhiteSpark
+                      ? p.alpha * (0.46 + 0.36 * flashIntensity)
+                      : isBrightSpark
+                        ? p.alpha * (0.58 + 0.38 * flashIntensity)
+                        : isAmberWarmSpark
+                          ? p.alpha * (0.68 + 0.32 * flashIntensity)
+                          : p.alpha * (0.72 + 0.28 * flashIntensity);
         fillThickLineFast(
           fx,
           p.x,
@@ -11123,16 +11167,32 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingHintLabel.visible &&
           Math.abs(labelX - this.onboardingHintLabel.x) < 164;
         const hintY = this.onboardingHintLabel.y;
-        // Dodge visible onboarding hint pill (centered at y=772, height=20) so reticle cooldown never overlaps it
+        // Dodge visible onboarding hint pill (centered at y=772, height=20) AND clear the r=18px reticle ring (>= 24px)
         if (hintActive && Math.abs(labelY - hintY) < 22) {
           const aboveHint = hintY - 24;
           const belowHint = hintY + 24;
-          labelY =
-            aboveHint >= minReticleLabelY && !(bossWarnVisible && aboveHint > 202 && aboveHint < 298)
-              ? aboveHint
-              : clamp(belowHint, minReticleLabelY, maxReticleLabelY);
+          const aboveHintValid =
+            aboveHint >= minReticleLabelY &&
+            aboveHint <= maxReticleLabelY &&
+            !(bossWarnVisible && aboveHint > 202 && aboveHint < 298);
+          const belowHintValid =
+            belowHint >= minReticleLabelY &&
+            belowHint <= maxReticleLabelY &&
+            !(bossWarnVisible && belowHint > 202 && belowHint < 298);
+          const aboveHintClearsReticle = Math.abs(aboveHint - clampedReticleY) >= 24;
+          const belowHintClearsReticle = Math.abs(belowHint - clampedReticleY) >= 24;
+          if (aboveHintValid && aboveHintClearsReticle) {
+            labelY = aboveHint;
+          } else if (belowHintValid && belowHintClearsReticle) {
+            labelY = belowHint;
+          } else if (aboveHintValid) {
+            labelY = aboveHint;
+          } else {
+            labelY = clamp(belowHint, minReticleLabelY, maxReticleLabelY);
+          }
         }
-        // Dodge visible sweep callout banner without pushing onto Boss warning plate (y = 216..284) or onboarding hint pill
+        // Dodge visible sweep callout banner without pushing onto Boss warning plate (y = 216..284),
+        // onboarding hint pill, or the r=18px overheat reticle ring/lock-X crosshair
         if (
           this.sweepCalloutTimerMs > 0 &&
           this.sweepCalloutLabel.visible &&
@@ -11150,23 +11210,37 @@ export class AshtideScene extends Phaser.Scene {
           const aboveBoth = hintActive ? Math.min(aboveCallout, hintY - 24) : aboveCallout;
           const aboveBothValid =
             aboveBoth >= minReticleLabelY &&
+            aboveBoth <= maxReticleLabelY &&
             !(bossWarnVisible && aboveBoth > 202 && aboveBoth < 298);
           const belowBoth = hintActive ? Math.max(belowCallout, hintY + 24) : belowCallout;
           const belowBothValid =
+            belowBoth >= minReticleLabelY &&
             belowBoth <= maxReticleLabelY &&
             !(bossWarnVisible && belowBoth > 202 && belowBoth < 298);
-          if (aboveCallout >= minReticleLabelY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint) {
-            labelY = aboveCallout;
-          } else if (aboveCalloutHitsHint && aboveBothValid) {
-            labelY = aboveBoth;
-          } else if (
-            belowCallout <= maxReticleLabelY &&
-            !belowCalloutHitsBoss &&
-            !belowCalloutHitsHint
-          ) {
-            labelY = clamp(belowCallout, minReticleLabelY, maxReticleLabelY);
-          } else if (belowCalloutHitsHint && belowBothValid) {
-            labelY = clamp(belowBoth, minReticleLabelY, maxReticleLabelY);
+          const candAbove =
+            aboveCallout >= minReticleLabelY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint
+              ? aboveCallout
+              : aboveCalloutHitsHint && aboveBothValid
+                ? aboveBoth
+                : Number.NaN;
+          const candBelow =
+            belowCallout <= maxReticleLabelY && !belowCalloutHitsBoss && !belowCalloutHitsHint
+              ? clamp(belowCallout, minReticleLabelY, maxReticleLabelY)
+              : belowCalloutHitsHint && belowBothValid
+                ? clamp(belowBoth, minReticleLabelY, maxReticleLabelY)
+                : Number.NaN;
+          const aboveValid = Number.isFinite(candAbove);
+          const belowValid = Number.isFinite(candBelow);
+          const aboveClearsReticle = aboveValid && Math.abs(candAbove - clampedReticleY) >= 24;
+          const belowClearsReticle = belowValid && Math.abs(candBelow - clampedReticleY) >= 24;
+          if (aboveClearsReticle) {
+            labelY = candAbove;
+          } else if (belowClearsReticle) {
+            labelY = candBelow;
+          } else if (aboveValid) {
+            labelY = candAbove;
+          } else if (belowValid) {
+            labelY = candBelow;
           } else if (aboveBothValid) {
             labelY = aboveBoth;
           } else {
@@ -14972,12 +15046,36 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private drawBannerPlate(g: Phaser.GameObjects.Graphics): void {
-    if (this.bannerTimerMs <= 0 || !this.bannerLabel?.visible) {
+    if (this.bannerTimerMs <= 0 || !this.bannerLabel) {
+      return;
+    }
+    const phase = this.sim?.phase;
+    if (this.armoryOpen || (phase !== 'combat' && phase !== 'intermission')) {
+      if (this.bannerLabel.visible) {
+        this.bannerLabel.setVisible(false);
+      }
+      return;
+    }
+    const bossState = this.bossPresentation.getState();
+    const bossWarnTakingTop =
+      bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+    const bossBarActive = bossState.bar.visible && bossState.bar.alpha > 0.01;
+    const debutView = this.ashlingDebutBanner.getViewState();
+    const debutTakingTop =
+      !bossWarnTakingTop && !bossBarActive && debutView.active && debutView.alpha > 0.01;
+    if (bossWarnTakingTop || debutTakingTop) {
+      if (this.bannerLabel.visible) {
+        this.bannerLabel.setVisible(false);
+      }
       return;
     }
     const alpha = clamp(this.bannerLabel.alpha, 0, 1);
     if (alpha <= 0.02) {
       return;
+    }
+    if (!this.bannerLabel.visible) {
+      this.bannerLabel.setVisible(true);
+      this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     }
     const bannerY = this.getBannerCenterY();
     if (this.bannerLabel.y !== bannerY) {
