@@ -7459,10 +7459,14 @@ export class AshtideScene extends Phaser.Scene {
             : bannerBottom > 0
               ? Math.max(174, bannerBottom + 18)
               : baseMinCalloutY;
+          const maxCalloutY = Math.max(
+            minCalloutY,
+            this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 30),
+          );
           const calloutY = clamp(
             cluster.y + Math.max(46, cluster.spanRadius * 0.72),
             minCalloutY,
-            DEFENSE_LINE_Y - 30,
+            maxCalloutY,
           );
           this.sweepCalloutLabel.setPosition(
             clamp(cluster.x, ROAD_LEFT + 64, ROAD_RIGHT - 64),
@@ -7563,16 +7567,24 @@ export class AshtideScene extends Phaser.Scene {
     // Keep any already-active sweep callout cleanly below the newly displayed banner plate
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
       const minY = this.getBannerPlateBottomY() + 18;
-      if (this.sweepCalloutLabel.y < minY) {
+      const maxY = Math.max(minY, this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 30));
+      if (this.sweepCalloutLabel.y < minY || this.sweepCalloutLabel.y > maxY) {
         this.sweepCalloutLabel.setPosition(
           this.sweepCalloutLabel.x,
-          clamp(minY, minY, DEFENSE_LINE_Y - 30),
+          clamp(this.sweepCalloutLabel.y, minY, maxY),
         );
       }
       if (!this.deferSweepCalloutRelocate) {
         this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
       }
     }
+  }
+
+  private getSweepCalloutMaxY(defaultMaxY: number): number {
+    if (this.onboardingHintMs > 0 && this.onboardingHintLabel?.visible) {
+      return Math.min(defaultMaxY, Math.floor(this.onboardingHintLabel.y - 28));
+    }
+    return defaultMaxY;
   }
 
   private countSweepCalloutPopupOverlaps(
@@ -7613,7 +7625,7 @@ export class AshtideScene extends Phaser.Scene {
       : bannerBottom > 0
         ? Math.max(174, bannerBottom + 18)
         : baseMinCalloutY;
-    const maxCalloutY = DEFENSE_LINE_Y - 22;
+    const maxCalloutY = Math.max(minCalloutY, this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 22));
     const minCalloutX = ROAD_LEFT + 62;
     const maxCalloutX = ROAD_RIGHT - 62;
 
@@ -10598,21 +10610,22 @@ export class AshtideScene extends Phaser.Scene {
               ? aboveY
               : 298;
         }
-        // Dodge visible onboarding hint pill (centered at y=772, height=20) so reticle cooldown never overlaps it
-        if (
+        const maxReticleLabelY = DEFENSE_LINE_Y - 6;
+        const hintActive =
           this.onboardingHintMs > 0 &&
           this.onboardingHintLabel.visible &&
-          Math.abs(labelX - this.onboardingHintLabel.x) < 164 &&
-          Math.abs(labelY - this.onboardingHintLabel.y) < 22
-        ) {
-          const aboveHint = this.onboardingHintLabel.y - 24;
-          const belowHint = this.onboardingHintLabel.y + 24;
+          Math.abs(labelX - this.onboardingHintLabel.x) < 164;
+        const hintY = this.onboardingHintLabel.y;
+        // Dodge visible onboarding hint pill (centered at y=772, height=20) so reticle cooldown never overlaps it
+        if (hintActive && Math.abs(labelY - hintY) < 22) {
+          const aboveHint = hintY - 24;
+          const belowHint = hintY + 24;
           labelY =
             aboveHint >= minReticleLabelY && !(bossWarnVisible && aboveHint > 202 && aboveHint < 298)
               ? aboveHint
-              : clamp(belowHint, minReticleLabelY, DEFENSE_LINE_Y - 6);
+              : clamp(belowHint, minReticleLabelY, maxReticleLabelY);
         }
-        // Dodge visible sweep callout banner without pushing back onto the Boss warning plate (y = 216..284)
+        // Dodge visible sweep callout banner without pushing onto Boss warning plate (y = 216..284) or onboarding hint pill
         if (
           this.sweepCalloutTimerMs > 0 &&
           this.sweepCalloutLabel.visible &&
@@ -10621,11 +10634,37 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           const aboveCallout = this.sweepCalloutLabel.y - 24;
           const belowCallout = this.sweepCalloutLabel.y + 24;
-          labelY =
-            aboveCallout >= minReticleLabelY &&
-            !(bossWarnVisible && aboveCallout > 202 && aboveCallout < 298)
-              ? aboveCallout
-              : clamp(belowCallout, minReticleLabelY, DEFENSE_LINE_Y - 6);
+          const aboveCalloutHitsBoss =
+            bossWarnVisible && aboveCallout > 202 && aboveCallout < 298;
+          const aboveCalloutHitsHint = hintActive && Math.abs(aboveCallout - hintY) < 22;
+          const belowCalloutHitsBoss =
+            bossWarnVisible && belowCallout > 202 && belowCallout < 298;
+          const belowCalloutHitsHint = hintActive && Math.abs(belowCallout - hintY) < 22;
+          const aboveBoth = hintActive ? Math.min(aboveCallout, hintY - 24) : aboveCallout;
+          const aboveBothValid =
+            aboveBoth >= minReticleLabelY &&
+            !(bossWarnVisible && aboveBoth > 202 && aboveBoth < 298);
+          const belowBoth = hintActive ? Math.max(belowCallout, hintY + 24) : belowCallout;
+          const belowBothValid =
+            belowBoth <= maxReticleLabelY &&
+            !(bossWarnVisible && belowBoth > 202 && belowBoth < 298);
+          if (aboveCallout >= minReticleLabelY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint) {
+            labelY = aboveCallout;
+          } else if (aboveCalloutHitsHint && aboveBothValid) {
+            labelY = aboveBoth;
+          } else if (
+            belowCallout <= maxReticleLabelY &&
+            !belowCalloutHitsBoss &&
+            !belowCalloutHitsHint
+          ) {
+            labelY = clamp(belowCallout, minReticleLabelY, maxReticleLabelY);
+          } else if (belowCalloutHitsHint && belowBothValid) {
+            labelY = clamp(belowBoth, minReticleLabelY, maxReticleLabelY);
+          } else if (aboveBothValid) {
+            labelY = aboveBoth;
+          } else {
+            labelY = clamp(belowCallout, minReticleLabelY, maxReticleLabelY);
+          }
         }
         if (turret.overheatExtraLockTicks > 0) {
           const lockSec = formatLockSeconds(turret.overheatExtraLockTicks);
@@ -14282,9 +14321,13 @@ export class AshtideScene extends Phaser.Scene {
         this.sweepCalloutLabel?.visible &&
         this.sweepCalloutLabel.y < bossOnboardingMinY
       ) {
+        const maxCalloutY = Math.max(
+          bossOnboardingMinY,
+          this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 30),
+        );
         this.sweepCalloutLabel.setPosition(
           this.sweepCalloutLabel.x,
-          clamp(bossOnboardingMinY, bossOnboardingMinY, DEFENSE_LINE_Y - 30),
+          clamp(bossOnboardingMinY, bossOnboardingMinY, maxCalloutY),
         );
         this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
       }
@@ -14385,9 +14428,13 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
       const minCalloutY = plateY + plateH + 18;
       if (this.sweepCalloutLabel.y < minCalloutY) {
+        const maxCalloutY = Math.max(
+          minCalloutY,
+          this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 30),
+        );
         this.sweepCalloutLabel.setPosition(
           this.sweepCalloutLabel.x,
-          clamp(minCalloutY, minCalloutY, DEFENSE_LINE_Y - 30),
+          clamp(minCalloutY, minCalloutY, maxCalloutY),
         );
         this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
       }
