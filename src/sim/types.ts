@@ -263,6 +263,7 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  telegraphShieldDamageTaken?: number;
   chargeInterruptThresholdRatio?: number;
   chargeInterruptStaggerTicks?: number;
   chargeInterruptPushbackPx?: number;
