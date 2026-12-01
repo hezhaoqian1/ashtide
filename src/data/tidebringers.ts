@@ -101,7 +101,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   tideNumber: 10,
   deathTier: 'standard',
   spawnDelaySec: 3,
-  baseHp: 420,
+  baseHp: 950,
   bodyRadius: 40,
   contactDamage: 26,
   attackCooldownSec: 2.1,
@@ -142,7 +142,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       name: '交叉火力',
       hpThresholdRatio: 0.65,
       transitionStaggerSec: 0.45,
-      speed: 28,
+      speed: 34,
       stopRange: 380,
       shieldGrantRatio: 0.1,
       shieldDamageReduction: 0.32,
@@ -158,8 +158,8 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       },
       pressure: {
         kind: 'ranged_barrage',
-        range: 520,
-        intervalSec: 5.2,
+        range: 600,
+        intervalSec: 4.4,
         telegraphSec: 0.95,
         projectileCount: 3,
         damagePerHit: 2,
@@ -186,8 +186,8 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       },
       pressure: {
         kind: 'ranged_barrage',
-        range: 520,
-        intervalSec: 4.8,
+        range: 600,
+        intervalSec: 4.2,
         telegraphSec: 0.85,
         projectileCount: 3,
         damagePerHit: 3,
@@ -315,9 +315,9 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
 /**
  * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
- *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 80% while venting +10 heat_flare and summoning ember-spitters.
- *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +16% with 16% non-stacking escort DR under 5-bolt ranged_barrage and continuous fissure-husk reinforcements.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +20% while granting +35% damage at >=50% heat (1.9575x stacked with redline) during relentless lunge_surges.
+ *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage and continuous fissure-husk reinforcements.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +35% damage at >=50% heat (1.9575x stacked with redline) during relentless lunge_surges.
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',
@@ -326,10 +326,10 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   tideNumber: 20,
   deathTier: 'climax',
   spawnDelaySec: 1.5,
-  baseHp: 6800,
+  baseHp: 4500,
   bodyRadius: 44,
-  contactDamage: 18,
-  attackCooldownSec: 2.1,
+  contactDamage: 15,
+  attackCooldownSec: 2.3,
   reward: 220,
   threatWeight: 16,
   phases: [
@@ -340,29 +340,29 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       transitionStaggerSec: 0,
       speed: 38,
       stopRange: 400,
-      shieldGrantRatio: 0.06,
-      shieldDamageReduction: 0.25,
-      armorHardness: 0.54,
+      shieldGrantRatio: 0.04,
+      shieldDamageReduction: 0.24,
+      armorHardness: 0.32,
       knockbackResist: 0.88,
       summon: {
         ashlingId: 'ember-spitter',
         onEnterCount: 1,
         periodicCount: 1,
-        intervalSec: 12.0,
-        maxTotalSummons: 5,
+        intervalSec: 15.0,
+        maxTotalSummons: 2,
         flankOffset: 95,
       },
       pressure: {
         kind: 'heat_flare',
-        intervalSec: 8.0,
+        intervalSec: 8.5,
         telegraphSec: 0.9,
-        turretHeatAdd: 10,
+        turretHeatAdd: 8,
       },
       ruleOverride: {
         kind: 'thermal_suppression',
         label: '热律封锁',
-        summary: '炮台被动散热降至 80%',
-        coolRateMultiplier: 0.8,
+        summary: '炮台被动散热降至 82%',
+        coolRateMultiplier: 0.82,
       },
     },
     {
@@ -372,9 +372,9 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       transitionStaggerSec: 0.55,
       speed: 32,
       stopRange: 340,
-      shieldGrantRatio: 0.16,
-      shieldDamageReduction: 0.36,
-      armorHardness: 0.6,
+      shieldGrantRatio: 0.18,
+      shieldDamageReduction: 0.35,
+      armorHardness: 0.44,
       knockbackResist: 0.86,
       summon: {
         ashlingId: 'fissure-husk',
@@ -387,17 +387,17 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'ranged_barrage',
         range: 600,
-        intervalSec: 6.5,
+        intervalSec: 6.2,
         telegraphSec: 1.0,
-        projectileCount: 5,
-        damagePerHit: 4,
+        projectileCount: 4,
+        damagePerHit: 3,
       },
       ruleOverride: {
         kind: 'swarm_tempo_surge',
         label: '灰潮沸腾',
-        summary: '全场灰者移速 +16% 且获 16% 护幕',
-        enemySpeedMultiplier: 1.16,
-        escortDamageReduction: 0.16,
+        summary: '全场灰者移速 +15% 且获 15% 护幕',
+        enemySpeedMultiplier: 1.15,
+        escortDamageReduction: 0.15,
       },
     },
     {
@@ -405,11 +405,11 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       name: '三律·红线死斗',
       hpThresholdRatio: 0.33,
       transitionStaggerSec: 0.6,
-      speed: 20,
+      speed: 14,
       stopRange: 0,
-      shieldGrantRatio: 0.24,
-      shieldDamageReduction: 0.42,
-      armorHardness: 0.68,
+      shieldGrantRatio: 0.28,
+      shieldDamageReduction: 0.4,
+      armorHardness: 0.5,
       knockbackResist: 0.92,
       summon: {
         ashlingId: 'cinder-dart',
@@ -421,17 +421,17 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       },
       pressure: {
         kind: 'lunge_surge',
-        intervalSec: 6.5,
+        intervalSec: 6.2,
         telegraphSec: 1.0,
         durationSec: 1.0,
-        speedMultiplier: 2.5,
+        speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,
       },
       ruleOverride: {
         kind: 'redline_brinkmanship',
         label: '红线死斗',
-        summary: '单发产热 +20%，热量≥50% 伤害 +35%',
-        heatPerShotMultiplier: 1.2,
+        summary: '单发产热 +18%，热量≥50% 伤害 +35%',
+        heatPerShotMultiplier: 1.18,
         heatThresholdRatio: 0.5,
         hotDamageBonusRatio: 0.35,
       },

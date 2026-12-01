@@ -1495,7 +1495,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t10Boss.id).toBe('tidebringer-veilcaster');
     expect(t10Boss.name).toBe('灰幕铸潮者');
     expect(t10Boss.formIndex).toBe(1);
-    expect(t10Boss.maxHp).toBe(504);
+    expect(t10Boss.maxHp).toBe(1140);
     expect(t10Boss.radius).toBe(46);
     expect(t10Boss.shieldTetherReduction).toBe(0.45);
     expect(t10Boss.shieldTetherMaxLinks).toBe(2);
@@ -1510,7 +1510,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t20Boss.id).toBe('tidebringer-ashencrown');
     expect(t20Boss.name).toBe('终烬执潮者');
     expect(t20Boss.formIndex).toBe(1);
-    expect(t20Boss.maxHp).toBe(10_880);
+    expect(t20Boss.maxHp).toBe(7200);
     expect(t20Boss.radius).toBe(51);
     expect(makeWardenSpec(25).formIndex).toBe(4);
 

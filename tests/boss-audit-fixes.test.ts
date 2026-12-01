@@ -1837,10 +1837,12 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     vBoss.telegraphTotalTicks = 57;
 
     const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
-    expect(thresholdDmg).toBeGreaterThan(30);
-    expect(thresholdDmg).toBeLessThanOrEqual(60);
+    const halfPlusShot = Math.ceil(thresholdDmg * 0.6);
+    expect(halfPlusShot).toBeLessThan(thresholdDmg);
+    expect(halfPlusShot * 2).toBeGreaterThanOrEqual(thresholdDmg);
+    state1.turret.spec = { ...state1.turret.spec, damage: halfPlusShot };
 
-    // Hit 1 (30 dmg < 10% maxHp): accumulates telegraphDamageTaken without interrupting
+    // Hit 1 (< 10% maxHp): accumulates telegraphDamageTaken without interrupting
     let hit1Done = false;
     for (let t = 0; t < 15 && !hit1Done; t += 1) {
       const evs = stepSim(state1, { aimX: vBoss.x, aimY: vBoss.y, holdFire: t === 0 });
@@ -1853,18 +1855,18 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
     expect(hit1Done).toBe(true);
     expect(vBoss.telegraphKind).toBe('ranged_barrage');
-    expect(vBoss.telegraphDamageTaken).toBeCloseTo(30, 6);
+    expect(vBoss.telegraphDamageTaken).toBeCloseTo(halfPlusShot, 6);
 
     // Hash sensitivity & JSON round-trip for telegraphDamageTaken
     const hashBefore = hashSimState(state1);
     const cloned = JSON.parse(JSON.stringify(state1)) as SimState;
     expect(hashSimState(cloned)).toBe(hashBefore);
-    vBoss.telegraphDamageTaken = 31;
+    vBoss.telegraphDamageTaken = halfPlusShot + 1;
     expect(hashSimState(state1)).not.toBe(hashBefore);
-    vBoss.telegraphDamageTaken = 30;
+    vBoss.telegraphDamageTaken = halfPlusShot;
     expect(hashSimState(state1)).toBe(hashBefore);
 
-    // Hit 2 (+30 dmg -> 60 >= thresholdDmg): triggers charge_interrupt!
+    // Hit 2 (+halfPlusShot -> >= thresholdDmg): triggers charge_interrupt!
     const expectedVeilFullCd = Math.max(1, Math.round(p2Veil.pressure.intervalSec * TICK_RATE));
     let interrupted = false;
     let interruptVal = 0;
@@ -1885,7 +1887,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(60);
+    expect(interruptVal).toBe(halfPlusShot * 2);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);

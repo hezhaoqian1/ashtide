@@ -234,8 +234,8 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(t10.isBossTide).toBe(true);
     const bossGroup = t10.groups.find((g) => g.spec.isBoss);
     expect(bossGroup?.spec.id).toBe('tidebringer-veilcaster');
-    expect(bossGroup?.spec.maxHp).toBe(504); // 420 * 1.2
-    expect(bossGroup?.spec.maxShield).toBe(81); // round(504 * 0.16)
+    expect(bossGroup?.spec.maxHp).toBe(1140); // 950 * 1.2
+    expect(bossGroup?.spec.maxShield).toBe(182); // round(1140 * 0.16)
     expect(bossGroup?.spec.shieldTetherReduction).toBe(0.45);
     expect(bossGroup?.spec.shieldTetherMaxLinks).toBe(2);
     expect(bossGroup?.startDelayTicks).toBe(Math.round(3 * TICK_RATE));
@@ -289,8 +289,8 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(boss.kind).toBe('tidebringer-veilcaster');
     expect(boss.tidebringerId).toBe('tidebringer-veilcaster');
     expect(boss.radius).toBe(46);
-    expect(boss.hp).toBe(504);
-    expect(boss.shield).toBe(81);
+    expect(boss.hp).toBe(1140);
+    expect(boss.shield).toBe(182);
     expect(isBossEntering(boss)).toBe(true);
     expect(boss.phase1SummonTriggered).toBe(false);
 
@@ -501,7 +501,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
   });
 
-  it('3. enforces Phase-Gate anti-skip clamp at 65% (328 HP) and 32% (162 HP) with transition invulnerability and clears tether on Phase 2 entry', () => {
+  it('3. enforces Phase-Gate anti-skip clamp at 65% (741 HP) and 32% (365 HP) with transition invulnerability and clears tether on Phase 2 entry', () => {
     const state = createSimState(10003, {
       totalTides: 1,
       enableUpgrades: false,
@@ -518,7 +518,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(boss.activeTetherCount).toBe(2);
 
-    // Fire 9999-damage burst at boss -> must clamp strictly at ceil(504 * 0.65) = 328, NEVER skip Phase 2!
+    // Fire 9999-damage burst at boss -> must clamp strictly at ceil(1140 * 0.65) = 741, NEVER skip Phase 2!
     let phase2Ev: BossPhaseChangeEvent | undefined;
     for (let t = 0; t < 15 && !phase2Ev; t += 1) {
       const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
@@ -529,8 +529,8 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(phase2Ev?.fromForm).toBe(1);
     expect(phase2Ev?.toForm).toBe(2);
     expect(phase2Ev?.phaseName).toBe('交叉火力');
-    expect(phase2Ev?.shieldGranted).toBe(50); // round(504 * 0.10)
-    expect(boss.hp).toBe(328); // ceil(504 * 0.65)
+    expect(phase2Ev?.shieldGranted).toBe(114); // round(1140 * 0.10)
+    expect(boss.hp).toBe(741); // ceil(1140 * 0.65)
     expect(boss.formIndex).toBe(2);
     expect(boss.phaseTransitionTicks).toBe(Math.round(0.45 * TICK_RATE)); // 27 ticks
     expect(boss.shieldTetherReduction).toBe(0);
@@ -544,7 +544,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       state.turret.fireCooldown = 0;
       const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
       expect(evs.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
-      expect(boss.hp).toBe(328);
+      expect(boss.hp).toBe(741);
     }
     expect(boss.phaseTransitionTicks).toBe(1);
 
@@ -553,7 +553,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
     expect(boss.phaseTransitionTicks).toBe(0);
 
-    // Fire 9999-damage burst -> clamps strictly at ceil(504 * 0.32) = 162 into Phase 3!
+    // Fire 9999-damage burst -> clamps strictly at ceil(1140 * 0.32) = 365 into Phase 3!
     state.turret.fireCooldown = 0;
     let phase3Ev: BossPhaseChangeEvent | undefined;
     for (let t = 0; t < 15 && !phase3Ev; t += 1) {
@@ -564,8 +564,8 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(phase3Ev?.fromForm).toBe(2);
     expect(phase3Ev?.toForm).toBe(3);
     expect(phase3Ev?.phaseName).toBe('孤幕崩压');
-    expect(phase3Ev?.shieldGranted).toBe(40); // round(504 * 0.08)
-    expect(boss.hp).toBe(162); // ceil(504 * 0.32)
+    expect(phase3Ev?.shieldGranted).toBe(91); // round(1140 * 0.08)
+    expect(boss.hp).toBe(365); // ceil(1140 * 0.32)
     expect(boss.formIndex).toBe(3);
     expect(boss.phaseTransitionTicks).toBe(Math.round(0.5 * TICK_RATE)); // 30 ticks
   });
@@ -582,7 +582,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const boss = findBoss(state);
     boss.x = TURRET_X;
-    boss.y = 220; // Out of barrage range: 820 - 220 = 600 > 520 * 0.75 = 390
+    boss.y = 220; // Out of barrage range: 820 - 220 = 600 > 600 * 0.75 = 450
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
 
     // Trigger Phase 2
@@ -590,6 +590,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
     }
     expect(boss.formIndex).toBe(2);
+    expect(boss.speed).toBe(34);
     expect(boss.stopRange).toBeCloseTo(380 * ROAD_TO_WORLD_SCALE, 5); // 285 -> stopY = 535
 
     // Verify 2 entry ember-spitters summoned
@@ -602,7 +603,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     // Remove spitters so turret_hit events come ONLY from Veilcaster's ranged_barrage
     state.ashers = state.ashers.filter((a) => a.isBoss);
 
-    // Wait out stagger + pin Veilcaster out of range (y = 220, speed = 0) past 5.2s cooldown -> MUST NOT fire!
+    // Wait out stagger + pin Veilcaster out of range (y = 220, speed = 0) past 4.4s cooldown -> MUST NOT fire!
     boss.speed = 0;
     boss.vy = 0;
     let outOfRangeBarrageEvents = 0;
@@ -618,9 +619,9 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(state.hp).toBe(500);
     expect(boss.telegraphKind).toBeNull();
 
-    // Now move Veilcaster just above stopY (y = 510, within 390px range) with real P2 speed (28)
+    // Now move Veilcaster just above stopY (y = 510, within 450px range) with real P2 speed (34)
     boss.y = 510;
-    boss.speed = 28;
+    boss.speed = 34;
     boss.pressureCooldownTicks = 5;
 
     let teleTick = -1;
@@ -694,7 +695,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(scaledHit?.damage).toBe(Math.round(6 * state.cardMods.breachDamageMultiplier));
   });
 
-  it('5. executes P3 孤幕崩压: marches forward (stopRange=0) while firing 3x3=9 ranged_barrage on 4.8s cadence and accounts entry cinder-darts in totalToSpawn', () => {
+  it('5. executes P3 孤幕崩压: marches forward (stopRange=0) while firing 3x3=9 ranged_barrage on 4.2s cadence and accounts entry cinder-darts in totalToSpawn', () => {
     const state = createSimState(10005, {
       totalTides: 1,
       enableUpgrades: false,
@@ -765,10 +766,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     }
 
     // Marched steadily forward toward defense line during Phase 3 barrages
-    expect(boss.y).toBeGreaterThan(yStart + 250);
+    expect(boss.y).toBeGreaterThan(yStart + 220);
     expect(triggerTicks.length).toBe(2);
     expect(triggerTicks[0]! - teleTicks[0]!).toBe(Math.round(0.85 * TICK_RATE)); // 51 ticks
-    expect(teleTicks[1]! - triggerTicks[0]!).toBe(Math.round(4.8 * TICK_RATE)); // 288 ticks
+    expect(teleTicks[1]! - triggerTicks[0]!).toBe(Math.round(4.2 * TICK_RATE)); // 252 ticks
     expect(barrageDamages).toEqual([9, 9]); // 3 * 3 = 9 dmg per barrage
 
     // Kill Veilcaster while its P3 summoned cinder-darts are still alive -> tide MUST NOT early-clear!
