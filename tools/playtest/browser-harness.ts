@@ -791,7 +791,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
-        hasEngageable: aimDecision.hasEngageable,
+        // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
+        hasEngageable: aimDecision.hasEngageable && !aimDecision.holdFire,
         aimX: aimDecision.aimX,
         aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
@@ -1629,15 +1630,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           lastNonCombatEndWallMs = tBefore;
         }
       }
+      // [R43-D3] Only bridge inter-frame combat gaps when BOTH the prior frame ended in combat
+      // (lastWindowWasCombat) AND this frame started in combat (lastPhase === 'combat'), and carry
+      // forward true only when telemetryAfter.phase === 'combat' so 1-frame non-combat gaps never bleed.
       recordCombatWallFrame(
         tBefore,
         tAfter,
         minEnclosingStart,
         renderedFrames,
         combatFrameTide,
-        lastWindowWasCombat,
+        lastWindowWasCombat && lastPhase === 'combat',
       );
-      lastWindowWasCombat = true;
+      lastWindowWasCombat = telemetryAfter.phase === 'combat';
+      if (telemetryAfter.phase !== 'combat' && tAfter > lastNonCombatEndWallMs) {
+        lastNonCombatEndWallMs = tAfter;
+      }
     } else {
       lastWindowWasCombat = false;
       if (tAfter > lastNonCombatEndWallMs) {

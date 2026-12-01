@@ -183,7 +183,11 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
-function runGitCapture(projectRoot: string, args: readonly string[]): string | null {
+function runGitCapture(
+  projectRoot: string,
+  args: readonly string[],
+  preserveLeadingWhitespace = false,
+): string | null {
   try {
     // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
     // never redirects provenance probes away from projectRoot.
@@ -200,7 +204,7 @@ function runGitCapture(projectRoot: string, args: readonly string[]): string | n
       timeout: 5_000,
     });
     if (res.status === 0 && typeof res.stdout === 'string') {
-      return res.stdout.trim();
+      return preserveLeadingWhitespace ? res.stdout.trimEnd() : res.stdout.trim();
     }
   } catch {
     // Ignore git subprocess errors
@@ -209,23 +213,45 @@ function runGitCapture(projectRoot: string, args: readonly string[]): string | n
 }
 
 /**
- * [C3-1] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness provenance
- * (`qaHarnessTreeHash` / `qaHarnessDirty`) so QA-only commits never make identical `src/` builds
- * appear to be different game commits.
+ * [C3-1 / R38-4 / R38-6] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
+ * provenance (`qaHarnessTreeHash` / `qaHarnessDirty`) in 4 git spawns (down from 9) so QA-only commits
+ * never make identical `src/` builds appear to be different game commits and missing `src/` yields null.
  */
 export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
   const gitCommit = rev !== null && rev.length > 0 ? rev : null;
 
-  const srcTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:src']);
-  const idxBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:index.html']);
-  const pkgBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package.json']);
-  const lockBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package-lock.json']);
-  const viteBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:vite.config.ts']);
-  const gameHashParts = [srcTree, idxBlob, pkgBlob, lockBlob, viteBlob].filter(
-    (part): part is string => part !== null && part.length > 0,
-  );
-  const gameTreeHash = gameHashParts.length > 0 ? gameHashParts.join('-') : null;
+  const gameLsTreeRaw = runGitCapture(projectRoot, [
+    'ls-tree',
+    'HEAD',
+    '--',
+    'src',
+    'index.html',
+    'package.json',
+    'package-lock.json',
+    'vite.config.ts',
+  ]);
+  const gameEntries = new Map<string, { readonly type: string; readonly sha: string }>();
+  if (gameLsTreeRaw !== null && gameLsTreeRaw.length > 0) {
+    for (const line of gameLsTreeRaw.split(/\r?\n/)) {
+      const m = /^\d+\s+(blob|tree)\s+([0-9a-f]{40})\t(.+)$/i.exec(line);
+      if (m && m[1] && m[2] && m[3]) {
+        gameEntries.set(m[3].trim(), { type: m[1].toLowerCase(), sha: m[2] });
+      }
+    }
+  }
+  const srcEntry = gameEntries.get('src');
+  let gameTreeHash: string | null = null;
+  if (srcEntry && srcEntry.type === 'tree') {
+    const gameHashParts: string[] = [srcEntry.sha.slice(0, 12)];
+    for (const blobPath of ['index.html', 'package.json', 'package-lock.json', 'vite.config.ts']) {
+      const entry = gameEntries.get(blobPath);
+      if (entry && entry.type === 'blob') {
+        gameHashParts.push(entry.sha.slice(0, 8));
+      }
+    }
+    gameTreeHash = gameHashParts.join('-');
+  }
 
   // [R34-3D] Exclude curated docs screenshots under tools/playtest/screens from QA harness provenance
   // so refreshing PNG captures never invalidates --compare-pair or flips qaHarnessDirty.
@@ -242,26 +268,57 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       ? createHash('sha256').update(qaLsTreeFiltered, 'utf8').digest('hex').slice(0, 12)
       : null;
 
-  const gameStatus = runGitCapture(projectRoot, [
-    'status',
-    '--porcelain',
-    '--',
-    'src/',
-    'index.html',
-    'package.json',
-    'package-lock.json',
-    'vite.config.ts',
-  ]);
-  const gameDirty = gameStatus !== null ? gameStatus.length > 0 : null;
-
-  const qaStatus = runGitCapture(projectRoot, [
-    'status',
-    '--porcelain',
-    '--',
-    'tools/playtest/',
-    ':(exclude)tools/playtest/screens',
-  ]);
-  const qaHarnessDirty = qaStatus !== null ? qaStatus.length > 0 : null;
+  const combinedStatus = runGitCapture(
+    projectRoot,
+    [
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+      '--',
+      'src/',
+      'index.html',
+      'package.json',
+      'package-lock.json',
+      'vite.config.ts',
+      'tools/playtest/',
+      ':(exclude)tools/playtest/screens',
+    ],
+    true,
+  );
+  let gameDirty: boolean | null = null;
+  let qaHarnessDirty: boolean | null = null;
+  if (combinedStatus !== null) {
+    gameDirty = false;
+    qaHarnessDirty = false;
+    for (const line of combinedStatus.split(/\r?\n/)) {
+      if (line.length < 4) {
+        continue;
+      }
+      const rawPath = line.slice(3);
+      for (const segment of rawPath.split(' -> ')) {
+        const unquoted =
+          segment.startsWith('"') && segment.endsWith('"') ? segment.slice(1, -1) : segment;
+        const normalized = unquoted.replace(/\\/g, '/');
+        if (normalized === 'tools/playtest' || normalized.startsWith('tools/playtest/')) {
+          if (
+            normalized !== 'tools/playtest/screens' &&
+            !normalized.startsWith('tools/playtest/screens/')
+          ) {
+            qaHarnessDirty = true;
+          }
+        } else if (
+          normalized === 'src' ||
+          normalized.startsWith('src/') ||
+          normalized === 'index.html' ||
+          normalized === 'package.json' ||
+          normalized === 'package-lock.json' ||
+          normalized === 'vite.config.ts'
+        ) {
+          gameDirty = true;
+        }
+      }
+    }
+  }
 
   const gitDirty =
     gameDirty === null && qaHarnessDirty === null
@@ -571,6 +628,63 @@ export async function captureEndPhaseHeapSnapshot(
     postGcEndMb: null,
     postGcEndFrame: null,
   };
+}
+
+export interface ScreenshotBridgeEventParams {
+  readonly key: string;
+  readonly frame: number;
+  readonly tide: number;
+  readonly hasEndPhaseHeapSnapshot: boolean;
+  readonly isSettled: () => boolean;
+  readonly drainPendingHeapSamples: () => Promise<void>;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapMetricsMb: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+  readonly captureScreenshot?: () => Promise<void>;
+  readonly resume: () => Promise<void>;
+}
+
+/**
+ * [R38-6] In stress/timeout runs (where `end-phase-enter` never fires), capture pre-GC and post-GC
+ * end heap snapshots strictly BEFORE `final` PNG capture so compositor screenshot allocation never
+ * pollutes `cdpJsHeapUsedMb` or `cdpPostGcEndMb`.
+ */
+export async function handleScreenshotBridgeEvent(
+  params: ScreenshotBridgeEventParams,
+): Promise<{
+  readonly preGcUsedMb: number | null;
+  readonly preGcTotalMb: number | null;
+  readonly postGcEndMb: number | null;
+  readonly postGcEndFrame: number | null;
+} | null> {
+  if (params.isSettled()) {
+    return null;
+  }
+  let endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null = null;
+  if (params.key === 'final' && !params.hasEndPhaseHeapSnapshot) {
+    endHeapSnap = await captureEndPhaseHeapSnapshot({
+      isSettled: params.isSettled,
+      drainPendingHeapSamples: params.drainPendingHeapSamples,
+      endFrame: params.frame,
+      endTide: params.tide,
+      cdpHeapTimeline: params.cdpHeapTimeline,
+      readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
+      readHeapMetricsMb: params.readHeapMetricsMb,
+      collectPostGcMb: params.collectPostGcMb,
+    });
+  }
+  if (!params.isSettled() && params.captureScreenshot) {
+    await params.captureScreenshot();
+  }
+  if (!params.isSettled()) {
+    await params.resume();
+  }
+  return endHeapSnap;
 }
 
 export interface BootTimeoutProbe {
@@ -940,28 +1054,49 @@ async function executeIsolatedChromeRun(
 
         if (msg.type === 'screenshot') {
           screenshotQueue = screenshotQueue.then(async () => {
-            if (settled) {
-              return;
-            }
-            if (screenshotDir !== undefined) {
-              const fileName =
-                options.runLabel !== undefined && options.runLabel.length > 0
-                  ? `${options.runLabel}-${msg.key}.png`
-                  : `${msg.key}.png`;
-              const filePath = join(screenshotDir, fileName);
-              const shot = await cdp.captureScreenshot(filePath);
-              screenshots.push({
-                key: msg.key,
-                path: filePath,
-                frame: msg.frame,
-                tick: msg.tick,
-                tide: msg.tide,
-                phase: msg.phase,
-                bytes: shot.bytes,
-              });
-            }
-            if (!settled) {
-              await cdp.evaluate('window.__playtestResume()');
+            const snap = await handleScreenshotBridgeEvent({
+              key: msg.key,
+              frame: msg.frame,
+              tide: msg.tide,
+              hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+              isSettled: () => settled,
+              drainPendingHeapSamples: () => heapSampleQueue,
+              cdpHeapTimeline,
+              readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
+              collectPostGcMb: () => collectPostGcHeapMb(cdp),
+              captureScreenshot:
+                screenshotDir !== undefined
+                  ? async () => {
+                      const fileName =
+                        options.runLabel !== undefined && options.runLabel.length > 0
+                          ? `${options.runLabel}-${msg.key}.png`
+                          : `${msg.key}.png`;
+                      const filePath = join(screenshotDir, fileName);
+                      const shot = await cdp.captureScreenshot(filePath);
+                      screenshots.push({
+                        key: msg.key,
+                        path: filePath,
+                        frame: msg.frame,
+                        tick: msg.tick,
+                        tide: msg.tide,
+                        phase: msg.phase,
+                        bytes: shot.bytes,
+                      });
+                    }
+                  : undefined,
+              resume: async () => {
+                await cdp.evaluate('window.__playtestResume()');
+              },
+            });
+            if (snap !== null) {
+              if (snap.preGcUsedMb !== null) {
+                cdpPreGcEndUsedMb = snap.preGcUsedMb;
+                cdpPreGcEndTotalMb = snap.preGcTotalMb;
+              }
+              if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+                cdpPostGcEndMb = snap.postGcEndMb;
+                cdpPostGcEndFrame = snap.postGcEndFrame;
+              }
             }
           });
           screenshotQueue.catch((err) => {
