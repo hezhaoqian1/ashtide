@@ -67,6 +67,14 @@ interface BridgeWarmupCompleteMessage {
   readonly phase: string;
 }
 
+interface BridgeEndPhaseEnterMessage {
+  readonly type: 'end-phase-enter';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
 interface BridgeDoneMessage {
   readonly type: 'done';
   readonly outcome: string;
@@ -89,6 +97,7 @@ type BridgeMessage =
   | BridgeBootedMessage
   | BridgeScreenshotMessage
   | BridgeWarmupCompleteMessage
+  | BridgeEndPhaseEnterMessage
   | BridgeDoneMessage
   | BridgeProgressMessage;
 
@@ -383,6 +392,15 @@ function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
         phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
       };
     }
+    if (parsed['type'] === 'end-phase-enter') {
+      return {
+        type: 'end-phase-enter',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
     if (parsed['type'] === 'done') {
       return {
         type: 'done',
@@ -477,6 +495,47 @@ function createAbortError(signal: AbortSignal): Error {
     return reason;
   }
   return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
+}
+
+export interface EndPhaseHeapSnapshotParams {
+  readonly isSettled: () => boolean;
+  readonly drainPendingHeapSamples: () => Promise<void>;
+  readonly endFrame: number;
+  readonly endTide: number;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapUsedMb: () => Promise<number | null>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+}
+
+export async function captureEndPhaseHeapSnapshot(
+  params: EndPhaseHeapSnapshotParams,
+): Promise<{ readonly postGcEndMb: number | null; readonly postGcEndFrame: number | null }> {
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  await params.drainPendingHeapSamples();
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  const usedMb = await params.readHeapUsedMb();
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  if (usedMb !== null) {
+    const lastSample = params.cdpHeapTimeline[params.cdpHeapTimeline.length - 1];
+    if (!lastSample || lastSample.frame !== params.endFrame) {
+      params.cdpHeapTimeline.push({
+        frame: params.endFrame,
+        tide: params.endTide,
+        usedMb,
+      });
+    }
+  }
+  const capturedEndMb = await params.collectPostGcMb();
+  if (capturedEndMb !== null) {
+    return { postGcEndMb: capturedEndMb, postGcEndFrame: params.endFrame };
+  }
+  return { postGcEndMb: null, postGcEndFrame: null };
 }
 
 export interface BootTimeoutProbe {
@@ -621,6 +680,8 @@ async function executeIsolatedChromeRun(
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
     let cdpPostGcStartFrame: number | null = null;
+    let cdpPostGcEndMb: number | null = null;
+    let cdpPostGcEndFrame: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
@@ -769,9 +830,42 @@ async function executeIsolatedChromeRun(
             if (settled) {
               return;
             }
+            await heapSampleQueue;
+            if (settled) {
+              return;
+            }
             cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
             if (cdpPostGcStartMb !== null) {
               cdpPostGcStartFrame = startFrame;
+            }
+            if (!settled) {
+              await cdp.evaluate('window.__playtestResume()');
+            }
+          });
+          screenshotQueue.catch((err) => {
+            finishErr(err instanceof Error ? err : new Error(String(err)));
+          });
+          return;
+        }
+
+        if (msg.type === 'end-phase-enter') {
+          // [R29-D3-1/R29-R2-P2-1] Drain pending progress heap samples before recording endFrame
+          // and invoking pre-settlement GC so cdpHeapTimeline stays strictly ordered and race-free.
+          const endFrame = msg.frame;
+          const endTide = msg.tide;
+          screenshotQueue = screenshotQueue.then(async () => {
+            const snap = await captureEndPhaseHeapSnapshot({
+              isSettled: () => settled,
+              drainPendingHeapSamples: () => heapSampleQueue,
+              endFrame,
+              endTide,
+              cdpHeapTimeline,
+              readHeapUsedMb: async () => (await readCdpHeapMetricsMb(cdp)).usedMb,
+              collectPostGcMb: () => collectPostGcHeapMb(cdp),
+            });
+            if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+              cdpPostGcEndMb = snap.postGcEndMb;
+              cdpPostGcEndFrame = snap.postGcEndFrame;
             }
             if (!settled) {
               await cdp.evaluate('window.__playtestResume()');
@@ -895,7 +989,7 @@ async function executeIsolatedChromeRun(
       throw new Error('Browser harness did not return a valid result payload');
     }
     const cdpHeap = await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null) {
+    if (cdpHeap.usedMb !== null && cdpPostGcEndFrame === null) {
       const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
       if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
         cdpHeapTimeline.push({
@@ -905,7 +999,12 @@ async function executeIsolatedChromeRun(
         });
       }
     }
-    const cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+    if (cdpPostGcEndMb === null) {
+      cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+      if (cdpPostGcEndMb !== null) {
+        cdpPostGcEndFrame = rawResult.renderedFrames;
+      }
+    }
     const cdpRetainedDeltaMb =
       cdpPostGcStartMb !== null && cdpPostGcEndMb !== null
         ? roundMetric(cdpPostGcEndMb - cdpPostGcStartMb, 2)
@@ -1109,6 +1208,7 @@ async function executeIsolatedChromeRun(
         cdpPostGcStartMb,
         cdpPostGcStartFrame,
         cdpPostGcEndMb,
+        cdpPostGcEndFrame,
         cdpRetainedDeltaMb,
         cdpHeapTimeline,
         heapSummarySource,

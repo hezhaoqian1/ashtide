@@ -143,6 +143,8 @@ export interface TelemetrySnapshot {
   readonly devStartTide?: number | null;
   readonly appliedUpgrades?: readonly string[];
   readonly upgradeChoices?: readonly TelemetryUpgradeChoice[];
+  readonly climaxOutroAct?: 'idle' | 'detonation' | 'tide_recede' | 'settlement';
+  readonly climaxOutroHoldingSettlement?: boolean;
 }
 
 export interface UpgradePickRecord {
@@ -372,6 +374,7 @@ export interface PlaytestPerfMetrics {
   readonly cdpPostGcStartMb: number | null;
   readonly cdpPostGcStartFrame: number | null;
   readonly cdpPostGcEndMb: number | null;
+  readonly cdpPostGcEndFrame: number | null;
   readonly cdpRetainedDeltaMb: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
   readonly heapSummarySource: HeapSummarySource;
