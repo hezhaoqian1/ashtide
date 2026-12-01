@@ -2241,9 +2241,11 @@ export function parseSceneQueryConfig(search: string): SceneQueryConfig {
   );
 }
 
+const DEFAULT_RUN_SEED = 20261129;
+
 export class AshtideScene extends Phaser.Scene {
   private sim!: SimState;
-  private runSeed = 20261129;
+  private runSeed = DEFAULT_RUN_SEED;
   private stressTargetCount = 0;
   private stressDisableHitstop = false;
   private devStartTide: number | null = null;
@@ -2546,6 +2548,7 @@ export class AshtideScene extends Phaser.Scene {
   private metaStore: MetaProgressionStore | null = null;
   private metaStoreRevision = 0;
   private unsubscribeMetaStore: (() => void) | null = null;
+  private stressQueryConfigRead = false;
   private cachedLoadoutSignature = '';
   private cachedLoadoutSignatureRevision = -1;
   private cachedMetaSaveFailed = false;
@@ -3361,6 +3364,10 @@ export class AshtideScene extends Phaser.Scene {
 
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
+      if (!this.stressQueryConfigRead) {
+        this.readStressQueryConfig();
+        this.stressQueryConfigRead = true;
+      }
       this.metaStore = new MetaProgressionStore(
         undefined,
         this.isMetaPersistenceDisabled() ? { readOnly: true } : undefined,
@@ -3440,6 +3447,15 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.soundEngine.setMuted(this.audioMuted);
     this.readStressQueryConfig();
+    this.stressQueryConfigRead = true;
+    if (
+      this.metaStore !== null &&
+      this.metaStore.isReadOnly() !== this.isMetaPersistenceDisabled()
+    ) {
+      this.unsubscribeMetaStore?.();
+      this.unsubscribeMetaStore = null;
+      this.metaStore = null;
+    }
     const store = this.getMetaStore();
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
@@ -3541,9 +3557,7 @@ export class AshtideScene extends Phaser.Scene {
         ? window.location.search
         : '';
     const parsed = parseSceneQueryConfig(search);
-    if (parsed.seed !== null) {
-      this.runSeed = parsed.seed;
-    }
+    this.runSeed = parsed.seed ?? DEFAULT_RUN_SEED;
     this.stressTargetCount = parsed.stressTargetCount;
     this.stressDisableHitstop = parsed.stressDisableHitstop;
     this.devStartTide = parsed.devStartTide;
@@ -7273,6 +7287,8 @@ export class AshtideScene extends Phaser.Scene {
       this.wheelDeltaAccum = 0;
       this.lastWheelEventMs = -1000;
       this.throttleCacheVisualTimeMs = Number.NaN;
+      this.metaStore = null;
+      this.stressQueryConfigRead = false;
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
