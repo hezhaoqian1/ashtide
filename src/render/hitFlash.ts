@@ -255,11 +255,10 @@ export class HitFlashController {
     const alpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity * falloff
       : 0;
-    const nonFlashCueAlpha = !flashAllowed
-      ? this.config.nonFlashCueAlpha * (1 - progress)
-      : entry.suppressedStrobe
+    const nonFlashCueAlpha =
+      !flashAllowed || entry.suppressedStrobe
         ? this.config.nonFlashCueAlpha * (1 - progress)
-        : 0;
+        : this.config.nonFlashCueAlpha * (1 - progress) * clamp01(1 - intensity);
 
     if (out !== undefined) {
       out.active = true;
