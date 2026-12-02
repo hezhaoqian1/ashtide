@@ -2975,25 +2975,38 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(chokeA.worstDy, 'R52-D3 Case A zero backward motion').toBeGreaterThanOrEqual(-1e-6);
     expect(chokeA.maxLatDx, 'R52-D3 Case A bounded lateral motion').toBeLessThanOrEqual(4.5);
 
-    // Case B: Full-road-width saturated entry wall (11 slow slag-aegis across x=70..470 at y=-12) + 12 aged ash-dragger
-    const runWallStampede = (): {
+    // Case B: Full-road-width saturated slow walls (slag-aegis / kiln-ram) + fast aged units (cinder-dart / ember-spitter)
+    // marched through full stepSim(...) entry without offscreen or on-screen collision collapse
+    const runWallMarchIn = (
+      seed: number,
+      wallKind: 'slag-aegis' | 'kiln-ram',
+      agedKind: 'cinder-dart' | 'ember-spitter',
+      agedCount: number,
+      maxTicks: number,
+    ): {
       readonly firstTickSpawned: number;
-      readonly minRatio: number;
-      readonly worstPair: string;
-      readonly remaining: number;
+      readonly firstTickRemaining: number;
+      readonly overallMinRatio: number;
+      readonly overallWorst: string;
+      readonly onscreenMinRatio: number;
+      readonly onscreenWorst: string;
+      readonly worstDy: number;
+      readonly maxLatDx: number;
+      readonly pending: number;
+      readonly stillOffscreen: number;
       readonly spawned: number;
       readonly hash: string;
     } => {
-      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
-      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
-      const state = createSimState(5204, {
+      const agedSpec = makeDataAsherSpec(agedKind, 1);
+      const wallSpec = makeDataAsherSpec(wallKind, 1);
+      const state = createSimState(seed, {
         totalTides: 1,
         maxHp: 1_000_000,
         enableUpgrades: false,
         tideProvider: makeStaticFormationTide([
           {
-            spec: draggerSpec,
-            count: 12,
+            spec: agedSpec,
+            count: agedCount,
             spawnIntervalTicks: 1,
             startDelayTicks: 0,
           },
@@ -3004,95 +3017,388 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
         spawnAtTick: 0,
       }));
       for (let k = 0; k <= 10; k += 1) {
-        spawnAsherFromSpec(state, aegisSpec, 70 + 40 * k, [], -12);
+        spawnAsherFromSpec(state, wallSpec, 70 + 40 * k, [], -12);
       }
       state.tideState.tideTick = 600;
 
-      stepTideSpawner(state, []);
-      const firstTickSpawned = state.tideState.spawnedCount;
-      for (let step = 1; step < 12; step += 1) {
-        stepTideSpawner(state, []);
-      }
+      const prevPos = new Map<number, { x: number; y: number }>();
+      let firstTickSpawned = 0;
+      let firstTickRemaining = 0;
+      let overallMinRatio = Number.POSITIVE_INFINITY;
+      let overallWorst = '';
+      let onscreenMinRatio = Number.POSITIVE_INFINITY;
+      let onscreenWorst = '';
+      let worstDy = 0;
+      let maxLatDx = 0;
+      let postEntryTicks = 0;
 
-      for (const a of state.ashers) {
-        expect(Number.isFinite(a.x)).toBe(true);
-        expect(Number.isFinite(a.y)).toBe(true);
-        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
-        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
-        if (a.kind === 'ash-dragger') {
-          expect(a.y).toBeLessThanOrEqual(-a.radius + 1e-6);
+      for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) prevPos.set(a.id, { x: a.x, y: a.y });
+        }
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (t === 0) {
+          firstTickSpawned = state.tideState.spawnedCount;
+          firstTickRemaining = state.tideState.pendingSpawns.length;
+        }
+        let stillOffscreenNow = 0;
+        for (const a of state.ashers) {
+          if (a.hp <= 0) continue;
+          expect(Number.isFinite(a.x)).toBe(true);
+          expect(Number.isFinite(a.y)).toBe(true);
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          if (a.y < 0) stillOffscreenNow += 1;
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            if (dy < worstDy) worstDy = dy;
+            const dx = Math.abs(a.x - prev.x);
+            if (dx > maxLatDx) maxLatDx = dx;
+          }
+        }
+        const check = computeMinPairRatio(state.ashers);
+        if (check.minRatio < overallMinRatio) {
+          overallMinRatio = check.minRatio;
+          overallWorst = `t+${t}: ${check.worstPair}`;
+        }
+        const onscreenAshers = state.ashers.filter((a) => a.hp > 0 && a.y >= 0);
+        if (onscreenAshers.length >= 2) {
+          const onscreenCheck = computeMinPairRatio(onscreenAshers);
+          if (onscreenCheck.minRatio < onscreenMinRatio) {
+            onscreenMinRatio = onscreenCheck.minRatio;
+            onscreenWorst = `t+${t}: ${onscreenCheck.worstPair}`;
+          }
+        }
+        if (state.tideState.pendingSpawns.length === 0 && stillOffscreenNow === 0) {
+          postEntryTicks += 1;
+          if (postEntryTicks >= 90) {
+            break;
+          }
         }
       }
-      const check = computeMinPairRatio(state.ashers);
+
+      const stillOffscreen = state.ashers.filter((a) => a.hp > 0 && a.y < 0).length;
       return {
         firstTickSpawned,
-        minRatio: check.minRatio,
-        worstPair: check.worstPair,
-        remaining: state.tideState.pendingSpawns.length,
+        firstTickRemaining,
+        overallMinRatio,
+        overallWorst,
+        onscreenMinRatio,
+        onscreenWorst,
+        worstDy,
+        maxLatDx,
+        pending: state.tideState.pendingSpawns.length,
+        stillOffscreen,
         spawned: state.tideState.spawnedCount,
         hash: hashSimState(state),
       };
     };
 
-    const wallA = runWallStampede();
-    const wallB = runWallStampede();
-    expect(wallA.hash, 'R52-D3 Case B twin-run determinism').toBe(wallB.hash);
-    expect(wallA.firstTickSpawned, 'R52-D3 Case B max 1 forced-timeout spawn on tick 600').toBe(1);
-    expect(wallA.remaining, 'R52-D3 Case B all 12 spawned in 12 ticks').toBe(0);
-    expect(wallA.spawned).toBe(12);
-    expect(
-      wallA.minRatio,
-      `R52-D3 Case B full-wall offscreen staging minPairRatio: ${wallA.worstPair}`,
-    ).toBeGreaterThanOrEqual(0.65);
+    const wallScenarios = [
+      {
+        label: 'slag-aegis wall + 24 cinder-dart (multi-row offscreen queue)',
+        seed: 5204,
+        wallKind: 'slag-aegis' as const,
+        agedKind: 'cinder-dart' as const,
+        agedCount: 24,
+        maxTicks: 540,
+      },
+      {
+        label: 'kiln-ram wall + 12 ember-spitter',
+        seed: 5206,
+        wallKind: 'kiln-ram' as const,
+        agedKind: 'ember-spitter' as const,
+        agedCount: 12,
+        maxTicks: 600,
+      },
+    ];
+    for (const sc of wallScenarios) {
+      const runA = runWallMarchIn(sc.seed, sc.wallKind, sc.agedKind, sc.agedCount, sc.maxTicks);
+      const runB = runWallMarchIn(sc.seed, sc.wallKind, sc.agedKind, sc.agedCount, sc.maxTicks);
+      expect(runA.hash, `R52-D3 Case B (${sc.label}) twin-run determinism`).toBe(runB.hash);
+      expect(
+        runA.firstTickSpawned,
+        `R52-D3 Case B (${sc.label}) max 1 forced-timeout spawn on tick 600`,
+      ).toBe(1);
+      expect(
+        runA.firstTickRemaining,
+        `R52-D3 Case B (${sc.label}) remaining ${sc.agedCount - 1} stay FIFO`,
+      ).toBe(sc.agedCount - 1);
+      expect(runA.pending, `R52-D3 Case B (${sc.label}) zero pending starvation`).toBe(0);
+      expect(runA.spawned, `R52-D3 Case B (${sc.label}) all spawned`).toBe(sc.agedCount);
+      expect(
+        runA.stillOffscreen,
+        `R52-D3 Case B (${sc.label}) all units marched onscreen (y >= 0)`,
+      ).toBe(0);
+      expect(
+        runA.overallMinRatio,
+        `R52-D3 Case B (${sc.label}) overall minPairRatio: ${runA.overallWorst}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        runA.onscreenMinRatio,
+        `R52-D3 Case B (${sc.label}) onscreen(y>=0) minPairRatio: ${runA.onscreenWorst}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        runA.worstDy,
+        `R52-D3 Case B (${sc.label}) zero backward motion`,
+      ).toBeGreaterThanOrEqual(-1e-6);
+      expect(
+        runA.maxLatDx,
+        `R52-D3 Case B (${sc.label}) bounded lateral motion`,
+      ).toBeLessThanOrEqual(4.5);
+    }
 
-    // Case C: Boss corridor active with both flanks blocked + 6 aged ash-dragger
-    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
-    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
-    const bossCorridorState = createSimState(5205, {
+    // Case C: Boss corridor active with both flanks blocked + fast aged units (6 ember-spitter / 12 cinder-dart)
+    // marched through full stepSim(...), PLUS same-tick Boss & explicit-lane non-starvation after forcedByTimeout sets queueBlocked=true
+    const runBossCorridorMarchIn = (
+      seed: number,
+      agedKind: 'ember-spitter' | 'cinder-dart',
+      agedCount: number,
+      bossSpawnAtTick: number,
+      maxTicks: number,
+    ): {
+      readonly firstTickNonBossSpawned: number;
+      readonly firstTickBossSpawned: boolean;
+      readonly firstTickRemaining: number;
+      readonly overallMinRatio: number;
+      readonly overallWorst: string;
+      readonly onscreenMinRatio: number;
+      readonly onscreenWorst: string;
+      readonly worstDy: number;
+      readonly maxLatDx: number;
+      readonly pending: number;
+      readonly stillOffscreen: number;
+      readonly hash: string;
+    } => {
+      const agedSpec = makeDataAsherSpec(agedKind, 1);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const bossSpec = makeWardenSpec(5);
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: agedSpec,
+            count: agedCount,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+          },
+        ]),
+      });
+      state.tideState.pendingSpawns = [
+        ...state.tideState.pendingSpawns.map((entry) => ({ ...entry, spawnAtTick: 0 })),
+        { spawnAtTick: bossSpawnAtTick, spec: bossSpec, laneX: TURRET_X },
+      ];
+      state.tideState.totalToSpawn = state.tideState.pendingSpawns.length;
+      state.tideState.bossWarningTicksLeft = Math.max(1, bossSpawnAtTick - 600);
+      state.tideState.bossWarningName = bossSpec.name;
+      for (const bx of [70, 110, 150, 390, 430, 470]) {
+        spawnAsherFromSpec(state, aegisSpec, bx, [], -12);
+      }
+      state.tideState.tideTick = 600;
+
+      const prevPos = new Map<number, { x: number; y: number }>();
+      let firstTickNonBossSpawned = 0;
+      let firstTickBossSpawned = false;
+      let firstTickRemaining = 0;
+      let overallMinRatio = Number.POSITIVE_INFINITY;
+      let overallWorst = '';
+      let onscreenMinRatio = Number.POSITIVE_INFINITY;
+      let onscreenWorst = '';
+      let worstDy = 0;
+      let maxLatDx = 0;
+      let postEntryTicks = 0;
+
+      for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) prevPos.set(a.id, { x: a.x, y: a.y });
+        }
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (t === 0) {
+          firstTickBossSpawned = state.ashers.some((a) => a.isBoss);
+          firstTickNonBossSpawned = state.ashers.filter((a) => a.kind === agedKind).length;
+          firstTickRemaining = state.tideState.pendingSpawns.length;
+        }
+        let stillOffscreenNow = 0;
+        for (const a of state.ashers) {
+          if (a.hp <= 0) continue;
+          expect(Number.isFinite(a.x)).toBe(true);
+          expect(Number.isFinite(a.y)).toBe(true);
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          if (a.y < 0) stillOffscreenNow += 1;
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            if (dy < worstDy) worstDy = dy;
+            const dx = Math.abs(a.x - prev.x);
+            if (dx > maxLatDx) maxLatDx = dx;
+          } else if (a.kind === agedKind && t < agedCount) {
+            expect(
+              Math.abs(a.x - TURRET_X),
+              `R52-D3 Case C (${agedKind}) unit ${a.id} violated Boss corridor on spawn tick t+${t} at x=${a.x.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH + a.radius - 4.0 - 1e-6);
+          }
+        }
+        const check = computeMinPairRatio(state.ashers);
+        if (check.minRatio < overallMinRatio) {
+          overallMinRatio = check.minRatio;
+          overallWorst = `t+${t}: ${check.worstPair}`;
+        }
+        const onscreenAshers = state.ashers.filter((a) => a.hp > 0 && a.y >= 0);
+        if (onscreenAshers.length >= 2) {
+          const onscreenCheck = computeMinPairRatio(onscreenAshers);
+          if (onscreenCheck.minRatio < onscreenMinRatio) {
+            onscreenMinRatio = onscreenCheck.minRatio;
+            onscreenWorst = `t+${t}: ${onscreenCheck.worstPair}`;
+          }
+        }
+        if (state.tideState.pendingSpawns.length === 0 && stillOffscreenNow === 0) {
+          postEntryTicks += 1;
+          if (postEntryTicks >= 90) {
+            break;
+          }
+        }
+      }
+
+      const stillOffscreen = state.ashers.filter((a) => a.hp > 0 && a.y < 0).length;
+      return {
+        firstTickNonBossSpawned,
+        firstTickBossSpawned,
+        firstTickRemaining,
+        overallMinRatio,
+        overallWorst,
+        onscreenMinRatio,
+        onscreenWorst,
+        worstDy,
+        maxLatDx,
+        pending: state.tideState.pendingSpawns.length,
+        stillOffscreen,
+        hash: hashSimState(state),
+      };
+    };
+
+    const corridorSpitterA = runBossCorridorMarchIn(5205, 'ember-spitter', 6, 600, 540);
+    const corridorSpitterB = runBossCorridorMarchIn(5205, 'ember-spitter', 6, 600, 540);
+    expect(corridorSpitterA.hash, 'R52-D3 Case C (6 ember-spitter) twin-run determinism').toBe(
+      corridorSpitterB.hash,
+    );
+    expect(
+      corridorSpitterA.firstTickNonBossSpawned,
+      'R52-D3 Case C (6 ember-spitter) max 1 forced-timeout spawn on tick 600',
+    ).toBe(1);
+    expect(
+      corridorSpitterA.firstTickBossSpawned,
+      'R52-D3 Case C same-tick Boss (spawnAtTick=600) MUST NOT be delayed by forcedByTimeout queueBlocked=true',
+    ).toBe(true);
+    expect(
+      corridorSpitterA.firstTickRemaining,
+      'R52-D3 Case C remaining 5 aged ember-spitter stay queued while Boss spawned on tick 600',
+    ).toBe(5);
+    expect(corridorSpitterA.pending, 'R52-D3 Case C (6 ember-spitter) pending === 0').toBe(0);
+    expect(
+      corridorSpitterA.stillOffscreen,
+      'R52-D3 Case C (6 ember-spitter) stillOffscreen === 0',
+    ).toBe(0);
+    expect(
+      corridorSpitterA.overallMinRatio,
+      `R52-D3 Case C (6 ember-spitter) overall minPairRatio: ${corridorSpitterA.overallWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(
+      corridorSpitterA.onscreenMinRatio,
+      `R52-D3 Case C (6 ember-spitter) onscreen(y>=0) minPairRatio: ${corridorSpitterA.onscreenWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(
+      corridorSpitterA.worstDy,
+      'R52-D3 Case C (6 ember-spitter) zero backward motion',
+    ).toBeGreaterThanOrEqual(-1e-6);
+    expect(
+      corridorSpitterA.maxLatDx,
+      'R52-D3 Case C (6 ember-spitter) bounded lateral motion',
+    ).toBeLessThanOrEqual(4.5);
+
+    const corridorDartA = runBossCorridorMarchIn(5207, 'cinder-dart', 12, 650, 600);
+    const corridorDartB = runBossCorridorMarchIn(5207, 'cinder-dart', 12, 650, 600);
+    expect(corridorDartA.hash, 'R52-D3 Case C (12 cinder-dart) twin-run determinism').toBe(
+      corridorDartB.hash,
+    );
+    expect(
+      corridorDartA.firstTickNonBossSpawned,
+      'R52-D3 Case C (12 cinder-dart) max 1 forced-timeout spawn on tick 600',
+    ).toBe(1);
+    expect(corridorDartA.pending, 'R52-D3 Case C (12 cinder-dart) pending === 0').toBe(0);
+    expect(
+      corridorDartA.stillOffscreen,
+      'R52-D3 Case C (12 cinder-dart) stillOffscreen === 0',
+    ).toBe(0);
+    expect(
+      corridorDartA.overallMinRatio,
+      `R52-D3 Case C (12 cinder-dart) overall minPairRatio: ${corridorDartA.overallWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(
+      corridorDartA.onscreenMinRatio,
+      `R52-D3 Case C (12 cinder-dart) onscreen(y>=0) minPairRatio: ${corridorDartA.onscreenWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(
+      corridorDartA.worstDy,
+      'R52-D3 Case C (12 cinder-dart) zero backward motion',
+    ).toBeGreaterThanOrEqual(-1e-6);
+    expect(
+      corridorDartA.maxLatDx,
+      'R52-D3 Case C (12 cinder-dart) bounded lateral motion',
+    ).toBeLessThanOrEqual(4.5);
+
+    // Explicit same-tick Boss + explicit-lane (laneX !== null) non-starvation check when forcedByTimeout sets queueBlocked=true on tick 600
+    const sameTickState = createSimState(5208, {
       totalTides: 1,
       maxHp: 1_000_000,
       enableUpgrades: false,
       tideProvider: makeStaticFormationTide([
         {
-          spec: draggerSpec,
-          count: 6,
+          spec: makeDataAsherSpec('ash-dragger', 1),
+          count: 2,
           spawnIntervalTicks: 1,
           startDelayTicks: 0,
         },
       ]),
     });
-    bossCorridorState.tideState.pendingSpawns = [
-      ...bossCorridorState.tideState.pendingSpawns.map((entry) => ({ ...entry, spawnAtTick: 0 })),
-      { spawnAtTick: 650, spec: makeWardenSpec(5), laneX: TURRET_X },
+    const explicitLaneSpec = makeDataAsherSpec('cinder-dart', 1);
+    const sameTickBossSpec = makeWardenSpec(5);
+    sameTickState.tideState.pendingSpawns = [
+      ...sameTickState.tideState.pendingSpawns.map((entry) => ({ ...entry, spawnAtTick: 0 })),
+      { spawnAtTick: 600, spec: explicitLaneSpec, laneX: HIGHWAY_LANES[0]! },
+      { spawnAtTick: 600, spec: sameTickBossSpec, laneX: TURRET_X },
     ];
-    bossCorridorState.tideState.totalToSpawn = bossCorridorState.tideState.pendingSpawns.length;
-    bossCorridorState.tideState.bossWarningTicksLeft = 50;
-    bossCorridorState.tideState.bossWarningName = makeWardenSpec(5).name;
-    for (const bx of [70, 110, 150, 390, 430, 470]) {
-      spawnAsherFromSpec(bossCorridorState, aegisSpec, bx, [], -12);
-    }
-    bossCorridorState.tideState.tideTick = 600;
-    stepTideSpawner(bossCorridorState, []);
-    expect(bossCorridorState.tideState.spawnedCount).toBe(1);
-    for (let step = 1; step < 6; step += 1) {
-      stepTideSpawner(bossCorridorState, []);
-    }
-    expect(bossCorridorState.tideState.pendingSpawns.length).toBe(1);
-    expect(bossCorridorState.tideState.pendingSpawns[0]!.spec.isBoss).toBe(true);
-    expect(bossCorridorState.tideState.spawnedCount).toBe(6);
-    const corridorDraggers = bossCorridorState.ashers.filter((a) => a.kind === 'ash-dragger');
-    expect(corridorDraggers.length).toBe(6);
-    for (const d of corridorDraggers) {
-      expect(
-        Math.abs(d.x - TURRET_X),
-        `R52-D3 Case C dragger ${d.id} violated Boss corridor at x=${d.x.toFixed(2)}`,
-      ).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH + d.radius - 1e-6);
-    }
-    const corridorCheck = computeMinPairRatio(bossCorridorState.ashers);
+    sameTickState.tideState.totalToSpawn = sameTickState.tideState.pendingSpawns.length;
+    sameTickState.cardMods.spawnWidthMultiplier = 0.05;
+    spawnAsherFromSpec(sameTickState, makeDataAsherSpec('slag-aegis', 1), TURRET_X, [], -14);
+    sameTickState.tideState.tideTick = 600;
+    stepTideSpawner(sameTickState, []);
     expect(
-      corridorCheck.minRatio,
-      `R52-D3 Case C Boss corridor minPairRatio: ${corridorCheck.worstPair}`,
-    ).toBeGreaterThanOrEqual(0.65);
+      sameTickState.tideState.spawnedCount,
+      'R52-D3 Case C tick 600: 1 forcedByTimeout + 1 explicit-lane + 1 Boss all spawn on tick 600',
+    ).toBe(3);
+    expect(
+      sameTickState.tideState.pendingSpawns.length,
+      'R52-D3 Case C tick 600: only 2nd aged free-lane entry stays deferred by queueBlocked',
+    ).toBe(1);
+    expect(sameTickState.tideState.pendingSpawns[0]!.laneX).toBeNull();
+    expect(sameTickState.tideState.pendingSpawns[0]!.spec.isBoss).toBeFalsy();
+    const expectedExplicitX = TURRET_X + (HIGHWAY_LANES[0]! - TURRET_X) * 0.05;
+    expect(
+      sameTickState.ashers.some(
+        (a) => a.kind === 'cinder-dart' && Math.abs(a.x - expectedExplicitX) < 1e-6,
+      ),
+      'R52-D3 Case C explicit-lane (laneX !== null) entry spawned on tick 600 without delay',
+    ).toBe(true);
+    expect(
+      sameTickState.ashers.some((a) => a.isBoss),
+      'R52-D3 Case C Boss entry spawned on tick 600 without delay',
+    ).toBe(true);
   });
 
   it('[R52-D4 On-Time Heterogeneous Radius Entry Fallback] prevents slag-aegis (r=20) from spawning at 0.6335 overlap beside 11 ash-mite (r=10) when right flank is open', () => {

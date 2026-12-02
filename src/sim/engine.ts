@@ -13264,6 +13264,7 @@ function runPostPassTrafficBrakeSweep(
   roadRight: number,
   maxRadius: number,
   statMaxR: number,
+  enableOffscreenBrake: boolean,
 ): void {
   for (let i = 0; i < movingLen; i += 1) {
     movingOrderScratch[i] = i;
@@ -13273,13 +13274,13 @@ function runPostPassTrafficBrakeSweep(
     const keyIdx = movingOrderScratch[oi]!;
     const keyY = mYScratch[keyIdx]!;
     const keyId = mIdScratch[keyIdx]!;
-    const keyAtEntry = keyY <= 3.0;
+    const keyAtEntry = enableOffscreenBrake ? keyY > 0 && keyY <= 3.0 : keyY <= 3.0;
     let k = oi - 1;
     while (k >= 0) {
       const prevIdx = movingOrderScratch[k]!;
       const prevY = mYScratch[prevIdx]!;
       const prevId = mIdScratch[prevIdx]!;
-      const prevAtEntry = prevY <= 3.0;
+      const prevAtEntry = enableOffscreenBrake ? prevY > 0 && prevY <= 3.0 : prevY <= 3.0;
       const keyBeforePrev =
         prevAtEntry && keyAtEntry
           ? keyId < prevId
@@ -13300,15 +13301,16 @@ function runPostPassTrafficBrakeSweep(
   for (let oi = 0; oi < movingLen; oi += 1) {
     const i = movingOrderScratch[oi]!;
     let ay = mYScratch[i]!;
-    if (mIsBossScratch[i]! !== 0 || ay <= 0) {
+    if (mIsBossScratch[i]! !== 0 || (!enableOffscreenBrake && ay <= 0)) {
       continue;
     }
+    const isOffscreen = enableOffscreenBrake && ay <= 0;
     const ax = mXScratch[i]!;
     const ar = mRScratch[i]!;
     const aId = mIdScratch[i]!;
     const preYA = movingPreYScratch[i]!;
     const origAY = ay;
-    const baseMinAY = preYA < 0 ? 0 : preYA;
+    const baseMinAY = isOffscreen ? preYA : preYA < 0 ? 0 : preYA;
     const aWasEngageable = origAY + ar > TOP_ENGAGE_Y;
     const engageMinAY = aWasEngageable
       ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - ar + 0.5))
@@ -13319,7 +13321,7 @@ function runPostPassTrafficBrakeSweep(
     }
 
     const statExempt = statBrakeExemptScratch[i]!;
-    if (stationaryLen > 0 && (statExempt === 0 || statExempt === 3)) {
+    if (!isOffscreen && stationaryLen > 0 && (statExempt === 0 || statExempt === 3)) {
       const statReqRatio = statExempt === 3 ? 0.665 : 0.90;
       const groupIdx = moverRadiusGroupScratch[i]!;
       if (groupIdx >= 0) {
@@ -13400,10 +13402,12 @@ function runPostPassTrafficBrakeSweep(
             const leadY = by - ay;
             const bId = mIdScratch[j]!;
             const youngerMustYieldAtEntry =
-              preYA <= 2 && preYB <= 2 && aId > bId && leadY > -3.0;
+              !isOffscreen && preYA <= 2 && preYB <= 2 && aId > bId && leadY > -3.0;
             if (leadY > 0.25 || youngerMustYieldAtEntry) {
               const br = mRScratch[j]!;
-              const reqDist = (ar + br) * ASHER_SEPARATION_RATIO * 0.94;
+              const reqDist = isOffscreen
+                ? (ar + br) * 0.84
+                : (ar + br) * ASHER_SEPARATION_RATIO * 0.94;
               const bx = mXScratch[j]!;
               const dx = ax - bx;
               if (dx < reqDist && dx > -reqDist) {
@@ -13421,7 +13425,11 @@ function runPostPassTrafficBrakeSweep(
                   const isClosingOrDeep = dispA > dispB + 0.02 || isDeeplyOverlapping;
                   const isActuallyAhead = leadY >= absDx * 0.28 || isDeeplyOverlapping;
                   const newerLeapfrogAtEntry =
-                    preYA <= 2 && preYB <= 2 && leadY < 3.0 && bId > aId;
+                    (!isOffscreen || by > 0) &&
+                    preYA <= 2 &&
+                    preYB <= 2 &&
+                    leadY < 3.0 &&
+                    bId > aId;
                   const aWallPinLeft = ax <= roadLeft + ar + 0.5;
                   const aWallPinRight = ax >= roadRight - ar - 0.5;
                   const bPin = statPushDirScratch[j]!;
@@ -13470,6 +13478,7 @@ function runPostPassTrafficBrakeSweep(
                     }
                   }
                   const openDoorwayBypass =
+                    !isOffscreen &&
                     !isDeeplyOverlapping &&
                     leadY <= reqDist * 0.45 &&
                     statPushDirScratch[i] === 0 &&
@@ -13605,6 +13614,7 @@ function separateMovingAshers(
   movingBossCount = 0;
   movingNonBossCount = 0;
   movingNonBossMaxR = 0;
+  let anyOffscreenStaged = false;
   for (let i = 0; i < movingLen; i += 1) {
     const m = movingScratch[i]!;
     const mr = m.radius;
@@ -13629,6 +13639,12 @@ function separateMovingAshers(
       movingBossCount += 1;
     } else {
       mIsBossScratch[i] = 0;
+      if (movingPreYScratch[i]! < -mr - 1e-6 && m.offscreenStaged !== true) {
+        m.offscreenStaged = true;
+      }
+      if (m.offscreenStaged === true) {
+        anyOffscreenStaged = true;
+      }
       const stopCapY =
         (m.stopRange ?? 0) > 0 ? defenseLineY - m.stopRange! : defenseLineY - 0.5;
       const hardCeilY = defenseLineY - 0.5 < stopCapY ? defenseLineY - 0.5 : stopCapY;
@@ -14001,6 +14017,7 @@ function separateMovingAshers(
       roadRight,
       maxRadius,
       statMaxR,
+      anyOffscreenStaged,
     );
   }
 

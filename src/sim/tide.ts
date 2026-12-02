@@ -1104,6 +1104,13 @@ export function spawnAsherFromSpec(
     hitFlashMs: 0,
   };
 
+  if (
+    !isBoss &&
+    ((forceTimeoutSpread && overrideY === undefined) || y < -radius - 1e-6)
+  ) {
+    asher.offscreenStaged = true;
+  }
+
   if (isBoss) {
     asher.entranceComplete = entranceComplete;
     asher.meleeAttackIntervalTicks = Math.max(

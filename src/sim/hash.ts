@@ -280,6 +280,7 @@ export function hashSimState(state: SimState): string {
     if (a.lastStunAppliedTick !== undefined && a.lastStunAppliedTick >= 0) {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
     }
+    h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
   }
 
   h = hashInt32(h, state.projectiles.length);
