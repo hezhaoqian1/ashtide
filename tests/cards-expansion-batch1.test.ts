@@ -3657,9 +3657,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const visitEvs = stepAndCollect(visitSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const visitArcs = visitEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain');
     expect(visitArcs.length).toBe(1);
-    expect(5000 - a2.hp).toBeCloseTo(100 * 0.4, 2);
+    expect(5000 - a2.hp).toBeCloseTo(100 * 0.45, 2);
 
-    // 4. Bug ②: #56 pylon relay undoes ONLY its own 0.92x direct tax (preserving #42's 0.84x tax) and passes pre-relay triggerDamage (84) to #42 (NOT 0.50*0.40 double-shrink!)
+    // 4. Bug ②: #56 pylon relay undoes ONLY its own 0.92x direct tax (preserving #42's 0.88x tax) and passes pre-relay triggerDamage (88) to #42 (NOT 0.50*0.45 double-shrink!)
     const noDoubleDiscSim = createSimState(10603, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
       enableUpgrades: false,
@@ -3693,10 +3693,10 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const chainToR2 = ndEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.toX === r2.x)!;
     expect(relayToR1).toBeDefined();
     expect(chainToR2).toBeDefined();
-    expect(relayToR1.damage).toBeCloseTo(100 * 0.84 * 0.5, 2);
-    expect(chainToR2.damage).toBeCloseTo(100 * 0.84 * 0.4, 2);
+    expect(relayToR1.damage).toBeCloseTo(100 * 0.88 * 0.5, 2);
+    expect(chainToR2.damage).toBeCloseTo(100 * 0.88 * 0.45, 2);
 
-    // 5. Pre-crit trigger base guard: guaranteed 2.5x crit strips critMultiplier before 0.40x arc ratio (and undoes 0.84x direct tax)!
+    // 5. Pre-crit trigger base guard: guaranteed 2.5x crit strips critMultiplier before 0.45x arc ratio (and undoes 0.88x direct tax)!
     const critArcSim = createSimState(10604, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 1.0, critMultiplier: 2.5, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
       enableUpgrades: false,
@@ -3710,8 +3710,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     critArcSim.ashers.push(c1, c2);
     const critArcEvs = stepAndCollect(critArcSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const critArc = critArcEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    // Pre-crit hit damage (with 0.84x direct tax undone) is 100 -> arc = 100 * 0.40 = 40 (NOT 250 * 0.40 = 100!)
-    expect(critArc.damage).toBeCloseTo(100 * 0.4, 2);
+    // Pre-crit hit damage (with 0.88x direct tax undone) is 100 -> arc = 100 * 0.45 = 45 (NOT 250 * 0.45 = 112.5!)
+    expect(critArc.damage).toBeCloseTo(100 * 0.45, 2);
 
     // 6. #05 ricochet isolation: ricochet shots CANNOT plant or trigger #42 anchors!
     const ricoArcSim = createSimState(10605, {
@@ -4113,7 +4113,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('minMaxBarrier: 48');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore']");
     expect(doc).toContain('hitsPerShieldRefill: 2');
     expect(doc).toContain('shieldRefillAmount: 4');
     expect(doc).toContain('forgeCooldownSec: 0.45');
@@ -4305,10 +4305,10 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const directChainEvs = stepAndCollect(comboSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const directHit = directChainEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 701)!;
     const directArc = directChainEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(directHit.damage).toBeCloseTo(100 * 0.84 * 0.92, 2);
-    expect(directArc.damage).toBeCloseTo(100 * 0.92 * 0.4, 2);
+    expect(directHit.damage).toBeCloseTo(100 * 0.88 * 0.92, 2);
+    expect(directArc.damage).toBeCloseTo(100 * 0.92 * 0.45, 2);
 
-    // 2. Mortar relay with #42 + #56 undoes ONLY #56's own 0.92 tax (keeping #42's 0.84 tax -> spec.damage * 0.84 * 0.50)!
+    // 2. Mortar relay with #42 + #56 undoes ONLY #56's own 0.92 tax (keeping #42's 0.88 tax -> spec.damage * 0.88 * 0.50)!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
     const mortarCombo = createSimState(18705, {
       ...cinderOpts,
@@ -4330,7 +4330,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const mortarEvs = stepAndCollect(mortarCombo, 45, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }));
     const mortarArc = mortarEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(mortarArc).toBeDefined();
-    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.84 * 0.5, 2);
+    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.88 * 0.5, 2);
 
     // 3. Anti-nuke <= 2.0x cap STILL strictly enforced after undoing own direct tax with redline + aegis + gearshift!
     const capSim = createSimState(18706, {
@@ -5467,10 +5467,10 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     stackSim.ashers.push(a1, a2);
     const arcEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const arcEv = arcEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    // #42 undoes ONLY 0.84, keeping #56 (0.92) * #36 (0.80) intact -> 100 * 0.92 * 0.80 * 0.40 = 29.44!
-    expect(arcEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.4, 2);
+    // #42 undoes ONLY 0.88, keeping #56 (0.92) * #36 (0.80) intact -> 100 * 0.92 * 0.80 * 0.45 = 33.12!
+    expect(arcEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.45, 2);
 
-    // #56 projectile relay with #42 (0.84) + #56 (0.92) + #36 (0.80): undoes ONLY 0.92 -> 100 * 0.84 * 0.80 * 0.50 = 33.6!
+    // #56 projectile relay with #42 (0.88) + #56 (0.92) + #36 (0.80): undoes ONLY 0.92 -> 100 * 0.88 * 0.80 * 0.50 = 35.2!
     stackSim.ashers = [makeTestAsher({ id: 9513, x: TURRET_X + 60, y: 550, hp: 5000, maxHp: 5000 })];
     stackSim.deployables = [
       {
@@ -5494,7 +5494,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const pylonEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     const relayEv = pylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(relayEv).toBeDefined();
-    expect(relayEv.damage).toBeCloseTo(100 * 0.84 * 0.8 * 0.5, 2);
+    expect(relayEv.damage).toBeCloseTo(100 * 0.88 * 0.8 * 0.5, 2);
 
     // 2. Same-tick discharge & re-anchor block: single mortar blast hitting anchored A+B and unanchored C discharges A->B and MUST NOT plant an anchor on C on that same tick!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);

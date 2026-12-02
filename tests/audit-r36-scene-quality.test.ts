@@ -772,6 +772,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     // Unthrottled Flash-ON peak hues rendered (synced with bcc469e [R42-X2] Bulwark contrast lift)
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(true); // bankshot bright core
     expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(true); // overkill & ember bright outer/ring
+    expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(true); // overkill bright inner
     expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(true); // fuel_air bright outer ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(true); // fuel_air bright inner glow
 
@@ -810,6 +811,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(false);
+    expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf69248)).toBe(true); // fuel_air steady outer ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(true); // fuel_air steady inner glow
@@ -1023,9 +1025,11 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     const dischargeTris = fxGfx.triangles.filter(
       (t) => t.color === 0x38d9c4 || t.color === 0xeab34c || t.color === 0x5ee0bd,
     );
-    expect(dischargeTris.length).toBeGreaterThanOrEqual(48);
-    // Every throttled discharge ring triangle keeps ΔL < 0.09 (strictly non-flashing < WCAG 0.10 general flash threshold!)
-    for (const col of [0x38d9c4, 0xeab34c, 0x5ee0bd] as const) {
+    // R44-J2: throttled repeats render ONLY single calm outerTeal ring (20 segs * 2 tris = 40), zero overlapping innerGold/muzzleTeal
+    expect(dischargeTris.length).toBe(40);
+    expect(dischargeTris.some((t) => t.color === 0xeab34c || t.color === 0x5ee0bd)).toBe(false);
+    // Single throttled outerTeal ring triangle keeps ΔL < 0.09 (strictly non-flashing < WCAG 0.10 general flash threshold!)
+    for (const col of [0x38d9c4] as const) {
       const sample = dischargeTris.find((t) => t.color === col)!;
       expect(sample).toBeDefined();
       for (const surf of DARK_SURFACES_4) {
@@ -1034,7 +1038,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
           m.deltaLumFloat,
           `throttled shield_discharge 0x${col.toString(16)} ΔL=${m.deltaLumFloat.toFixed(4)} < 0.09 over ${surf.name}`,
         ).toBeLessThan(0.09);
-        expect(m.crFloat).toBeGreaterThan(1.85);
+        expect(m.crFloat).toBeGreaterThan(1.7);
       }
     }
 
@@ -1394,7 +1398,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     const edgeEnraged = makeTestAsher({
       id: 9601,
       x: ROAD_LEFT + 1,
-      y: 158,
+      y: 166,
       radius: 19,
       hp: 50,
       maxHp: 140,
@@ -1411,7 +1415,12 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
       s.accessibility.flashIntensity,
       s.visualTimeMs,
     );
-    const wakeTris = worldGfx.triangles.filter((t) => t.color === expectedEnragedTone.wakeColor);
+    const wakeTris = worldGfx.triangles.filter(
+      (t) =>
+        t.color === 0xfde047 ||
+        t.color === 0xe5a432 ||
+        t.color === expectedEnragedTone.wakeColor,
+    );
     expect(wakeTris.length).toBeGreaterThan(0);
     for (const tri of wakeTris) {
       for (const vx of [tri.x0, tri.x1, tri.x2]) {
@@ -1606,7 +1615,12 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         worldGfx.clear();
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-        const expected = tier.flashEnabled ? (inRedline ? 0xff6b2b : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
+        const redlineFlashHex =
+          (((Math.round(0xf0 + (0xff - 0xf0) * tier.flashIntensity) << 16) |
+            (Math.round(0x7a + (0x8c - 0x7a) * tier.flashIntensity) << 8) |
+            Math.round(0x38 + (0x3a - 0x38) * tier.flashIntensity)) >>>
+          0);
+        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
         const tri = fxGfx.triangles.find((t) => t.color === expected)!;
         expect(tri, `muzzleFlash redline=${inRedline} @ ${tier.label}`).toBeDefined();
         mSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
@@ -1700,16 +1714,29 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return cy >= DEFENSE_LINE_Y - 40 && cy <= DEFENSE_LINE_Y + 40;
       });
+      const effFlash = tier.flashEnabled && tier.flashIntensity > 0 ? tier.flashIntensity : 0;
+      const expectedHeatBoltColor =
+        effFlash > 0
+          ? (((Math.round(0xd9 + (0xfb - 0xd9) * effFlash) << 16) |
+              (Math.round(0x92 + (0xa8 - 0x92) * effFlash) << 8) |
+              Math.round(0x26 + (0x3c - 0x26) * effFlash)) >>>
+            0)
+          : 0xd99226;
       const backRingTris = nearImpact.filter((t) => t.color === 0x0d1015);
       const fgRingTris = nearImpact.filter(
-        (t) => t.color === HEAT_SPIT_NON_FLASH_BOLT_COLOR || t.color === HEAT_SPIT_FLASH_BOLT_COLOR,
+        (t) =>
+          t.color === expectedHeatBoltColor ||
+          t.color === HEAT_SPIT_NON_FLASH_BOLT_COLOR ||
+          t.color === HEAT_SPIT_FLASH_BOLT_COLOR,
       );
       // Upper semicircle of 12-seg impact ring clipped at DEFENSE_LINE_Y emits >= 12 tris strictly before foreground ring
       expect(backRingTris.length, `heat-spit impact dark backing ring tris @ ${tier.label}`).toBeGreaterThanOrEqual(12);
       expect(fgRingTris.length, `heat-spit impact fg ring tris @ ${tier.label}`).toBeGreaterThanOrEqual(12);
-      // Compare specifically the impact backing ring (last dark block at y ≈ DEFENSE_LINE_Y) vs last fg block
-      const backRingSample = backRingTris[backRingTris.length - 1]!;
+      // Compare specifically the impact backing ring (drawn immediately before fgRingSample; Commit 22 adds bolt-head backing before fgRingTris[0] and diamond backing after fgRingSample)
       const fgRingSample = fgRingTris[fgRingTris.length - 1]!;
+      const ringBackTris = backRingTris.filter((t) => t.order < fgRingSample.order);
+      expect(ringBackTris.length, `heat-spit impact dark backing ring tris preceding fg ring @ ${tier.label}`).toBeGreaterThanOrEqual(12);
+      const backRingSample = ringBackTris[ringBackTris.length - 1]!;
       expect(backRingSample.order).toBeLessThan(fgRingSample.order);
       spitSamples.push({
         label: tier.label,

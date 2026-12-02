@@ -108,7 +108,7 @@ export interface TurretCameraShakePreset {
   readonly impactTrauma: number;
   /** Whether impacts/detonations may use the heavy directional shake envelope. */
   readonly heavyImpact: boolean;
-  /** Bounded peak offset in px (strictly <= 7.0 normal / <= 8.2 heavy). */
+  /** Bounded peak offset in px (strictly <= 5.0 normal / <= 6.5 heavy). */
   readonly maxOffsetPx: number;
   /** Bounded camera roll in radians (0 for non-heavy, strictly <= 0.003 rad max). */
   readonly maxRotationRad: number;
@@ -135,8 +135,8 @@ export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
   maxHitstopScale: 1.0,
   maxFireShakeTrauma: 0.32,
   maxDetonationShakeTrauma: 0.48,
-  maxNormalShakeOffsetPx: 7.0,
-  maxHeavyShakeOffsetPx: 8.2,
+  maxNormalShakeOffsetPx: 5.0,
+  maxHeavyShakeOffsetPx: 6.5,
   maxShakeRotationRad: 0.003,
 });
 
@@ -166,13 +166,16 @@ const BURN_ORBIT_SPARK_TABLE = new Float64Array([
 ]);
 
 // Industrial heavy-metal chassis tones matching src/render/palette.ts.
+const COLOR_PROJECTILE_CASING_DARK = 0x0d1015;
 const COLOR_CHASSIS_DARK = 0x11151d;
 const COLOR_CHASSIS_OUTLINE = 0x181c24;
 const COLOR_CHASSIS_SHADOW = 0x2b3038;
 const COLOR_CHASSIS_BASE = 0x4a525d;
 const COLOR_CHASSIS_MID = 0x5d6775;
+const COLOR_MORTAR_CASING = 0x687382;
 const COLOR_CHASSIS_STEEL = 0x7e8896;
 const COLOR_CHASSIS_BRIGHT = 0x9aa4b2;
+const COLOR_DART_ALLOY = 0xb6c0ce;
 const COLOR_CHASSIS_TRIM = 0xd9cbb5;
 
 // Thermal & emissive pairs guaranteeing WCAG 1.4.11 >= 3.0:1 over #25282f
@@ -300,7 +303,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.24,
       impactTrauma: 0.34,
       heavyImpact: true,
-      maxOffsetPx: 7.0,
+      maxOffsetPx: 6.0,
       maxRotationRad: 0.002,
     }),
   }),
@@ -314,7 +317,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.26,
       impactTrauma: 0.3,
       heavyImpact: true,
-      maxOffsetPx: 6.8,
+      maxOffsetPx: 5.8,
       maxRotationRad: 0.002,
     }),
   }),
@@ -342,7 +345,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.16,
       impactTrauma: 0.44,
       heavyImpact: true,
-      maxOffsetPx: 8.0,
+      maxOffsetPx: 6.5,
       maxRotationRad: 0.0028,
     }),
   }),
@@ -1441,8 +1444,22 @@ export function drawDeliveryProjectile(
           px - dirX * 4 - perpX * (halfW * 1.35),
           py - dirY * 4 - perpY * (halfW * 1.35),
         );
-        // Heavy armored tungsten dart body + stabilizer fins
-        g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
+        // Heavy armored tungsten dart body + stabilizer fins (dark 0x0d1015 outer casing + lifted alloy >= 3.05:1 over 2x Bulwark)
+        g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(
+          g,
+          px,
+          py,
+          dirX,
+          dirY,
+          perpX,
+          perpY,
+          -bodyLen * 0.55 - 1.2,
+          halfW * 0.85 + 1.2,
+          bodyLen * 0.35 + 1.0,
+          halfW * 0.65 + 1.2,
+        );
+        g.fillStyle(COLOR_DART_ALLOY, 1);
         fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
         // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
         fillThickLine(
@@ -1706,10 +1723,10 @@ export function drawDeliveryProjectile(
           px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
           py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
         );
-        // Heavy mortar bomb casing + dark recessed nose collar (WCAG >= 5.5:1 under glowing warhead cap)
-        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        // Heavy mortar bomb casing (0x0d1015 outer outline + lifted 0x687382 shell >= 3.05:1) + dark recessed nose collar
+        g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
         fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
-        g.fillStyle(COLOR_CHASSIS_MID, 1);
+        g.fillStyle(COLOR_MORTAR_CASING, 1);
         fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
         const warheadX = px + dirX * (shellR * 0.28);
         const warheadY = py + dirY * (shellR * 0.28);

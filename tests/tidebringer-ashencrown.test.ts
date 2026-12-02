@@ -31,6 +31,7 @@ import {
   hashSimState,
   isBossEntering,
   makeWardenSpec,
+  resolveTidebringerPhaseSummon,
   stepSim,
   turretDefToSimSpec,
   type Asher,
@@ -394,7 +395,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(sawOverheatedFlare).toBe(true);
   });
 
-  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (4752 HP), lifts thermal_suppression, speeds non-bosses +15% (Boss unaffected), grants non-stacking 15% DR even with 0 aura emitters, summons 2 fissure-husks, and fires 4x3 ranged_barrage', () => {
+  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (4752 HP), lifts thermal_suppression, speeds non-bosses +15% (Boss unaffected), grants non-stacking 15% DR even with 0 aura emitters, summons ash-warder, and fires 4x3 ranged_barrage', () => {
     const coolRate = 40;
     const state = createSimState(20003, {
       totalTides: 1,
@@ -440,11 +441,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       enemySpeedMultiplier: 1.15,
       escortDamageReduction: 0.15,
     });
-    expect(
-      state.ashers.filter(
-        (a) => !a.isBoss && a.kind === 'fissure-husk' && a.summonerBossId === boss.id,
-      ).length,
-    ).toBe(2);
+    const p2Warders = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'ash-warder' && a.summonerBossId === boss.id,
+    );
+    expect(p2Warders.length).toBe(1);
+    expect(p2Warders[0]!.bulwarkAura?.damageReduction).toBeCloseTo(0.32, 6);
+    expect(p2Warders[0]!.bulwarkAura?.radius).toBeCloseTo(135 * 0.75, 4);
 
     // Wait out 33-tick phase stagger, then verify Law 1 thermal_suppression is IMMEDIATELY lifted (1.0x cooling)
     for (let t = 0; t < 35; t += 1) {
@@ -593,11 +595,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(boss.formIndex).toBe(3);
     expect(boss.hp).toBe(Math.ceil(7200 * 0.33)); // 2376
     expect(boss.shield).toBe(Math.round(7200 * 0.12)); // 864
-    expect(
-      state.ashers.filter(
-        (a) => !a.isBoss && a.kind === 'cinder-dart' && a.summonerBossId === boss.id,
-      ).length,
-    ).toBe(2);
+    const p3Skitters = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'flare-skitter' && a.summonerBossId === boss.id,
+    );
+    expect(p3Skitters.length).toBe(1);
+    expect(p3Skitters[0]!.turretHeatOnHit).toBe(10);
+    expect(p3Skitters[0]!.selfDestructOnAttack).toBe(true);
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'redline_brinkmanship',
       label: '红线死斗',
@@ -1614,5 +1617,317 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       res.telemetry.hullRepaired,
       '[R18-2 sim.ts] escort #2 + Boss backfire shatter heal hull twice after runner scratch',
     ).toBeCloseTo(healOnBreak * 2, 5);
+  });
+
+  it('12. [Commit #46] T20 P2 summoned ash-warder projects non-stacking 32% Bulwark aura onto nearby grunts without buffing Ashencrown, and T15/T20 preserve Yield-to-SSOT fallback', () => {
+    const state = createSimState(20046, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Push into Phase 2 -> summons 1 ash-warder (#9) immediately
+    let enteredP2 = false;
+    for (let t = 0; t < 15 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const warder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(warder).toBeDefined();
+
+    // Wait out Phase 2 transition stagger & verify warder Bulwark upgrades an adjacent grunt's DR from Law 2 15% -> 32% (non-stacking)
+    // while leaving Ashencrown itself at 0% Bulwark aura DR!
+    boss.phaseTransitionTicks = 0;
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    warder!.x = TURRET_X - 95;
+    warder!.y = 480;
+    warder!.speed = 0;
+    warder!.vy = 0;
+    const nearbyGrunt: Asher = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 9461,
+      kind: 'ash-dragger',
+      name: '近护灰者',
+      archetype: 'crawler',
+      x: TURRET_X - 45, // 50px from warder (< 101.25px aura radius)
+      y: 480,
+      radius: 12,
+      hp: 1000,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      vx: 0,
+      vy: 0,
+      contactDamage: 1,
+      reward: 1,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+      kbResist: 1,
+    };
+    state.ashers = [boss, warder!, nearbyGrunt];
+    state.projectiles = [];
+    state.turret.spec = makePrecisionTurret({ damage: 100, heatPerShot: 0 });
+    state.turret.fireCooldown = 0;
+
+    // 1. Shoot nearby grunt -> takes round(100 * (1 - 0.32)) = 68 damage (NOT 15% Law 2 and NOT 15%+32%=47%!)
+    const hpBeforeGrunt = nearbyGrunt.hp;
+    for (let t = 0; t < 45 && nearbyGrunt.hp === hpBeforeGrunt; t += 1) {
+      stepSim(state, { aimX: nearbyGrunt.x, aimY: nearbyGrunt.y, holdFire: t === 0 });
+    }
+    expect(hpBeforeGrunt - nearbyGrunt.hp).toBeCloseTo(68, 1);
+
+    // 2. Shoot Ashencrown parked directly inside warder's aura -> takes full 100 damage (0% Bulwark aura DR on Boss!)
+    boss.x = warder!.x + 40;
+    boss.y = warder!.y - 65;
+    boss.speed = 0;
+    boss.vy = 0;
+    state.ashers = [boss, warder!];
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    const hpBeforeBoss = boss.hp;
+    for (let t = 0; t < 60 && boss.hp === hpBeforeBoss; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(hpBeforeBoss - boss.hp).toBeCloseTo(100, 1);
+
+    // 3. Yield-to-SSOT guard: canonical T15 P2 & T20 P2/P3 resolve to #9/#10, while T20 P1 & T5/T10 and custom overrides stay untouched
+    const breach = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+    const ashen = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    expect(resolveTidebringerPhaseSummon(breach.id, breach.phases[1])?.ashlingId).toBe('flare-skitter');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[0])?.ashlingId).toBe('ember-spitter');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[1])?.ashlingId).toBe('ash-warder');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[2])?.ashlingId).toBe('flare-skitter');
+    // T5 & T10 stay untouched
+    expect(resolveTidebringerPhaseSummon('tidebringer-ironspine', TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[1])?.ashlingId).toBe('ash-mite');
+    expect(resolveTidebringerPhaseSummon('tidebringer-veilcaster', TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[0])?.ashlingId).toBe('fissure-husk');
+    // Custom cloned summon object is preserved untouched
+    const customPhase = {
+      ...ashen.phases[1],
+      summon: { ...ashen.phases[1].summon!, ashlingId: 'ash-dragger' },
+    };
+    expect(resolveTidebringerPhaseSummon(ashen.id, customPhase)?.ashlingId).toBe('ash-dragger');
+  });
+
+  it('13. [R22-1] single-escort Phase 2/3 summons honor alternating flankOffset (clearing Boss prow, Interrupt Arc, molten fangs & firing axis) while wall-hugging Boss flanks to open road and T20 P1 stays bit-identical', () => {
+    // 1. T20 P2 ash-warder (onEnter: 1 + periodic: 1) spawns on alternating left/right flanks at boss.y + 6, NOT dead-center on x=270 / y=boss.y+75!
+    const state = createSimState(22047, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // T20 P1 entrance ember-spitter stays centered near boss.x (preserves audit-r29-perf 360-tick golden hash)
+    const p1Spitter = state.ashers.find((a) => !a.isBoss && a.kind === 'ember-spitter');
+    expect(p1Spitter).toBeDefined();
+    expect(Math.abs(p1Spitter!.x - boss.x)).toBeLessThan(15);
+
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.y = 565;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Enter P2 -> spawns 1st ash-warder on left flank (-82) at y ≈ boss.y + 6 (571), clearing Boss prow & Interrupt Arc (640)!
+    let enteredP2 = false;
+    for (let t = 0; t < 35 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const warder1 = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(warder1).toBeDefined();
+    expect(Math.abs(warder1!.x - boss.x), '[R22-1] T20 P2 1st ash-warder must flank clear of Boss radius + own radius').toBeGreaterThanOrEqual(
+      boss.radius + warder1!.radius - 1,
+    );
+    expect(warder1!.x, '[R22-1] 1st single-summon alternates left (-flank)').toBeLessThan(boss.x);
+    expect(warder1!.y, '[R22-1] flanking ash-warder spawns near boss.y+6, NOT at Interrupt Arc y=boss.y+75').toBeLessThan(boss.y + 25);
+
+    // Trigger 2nd periodic ash-warder -> alternates to RIGHT flank (+82)!
+    boss.phaseTransitionTicks = 0;
+    boss.summonCooldownTicks = 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wardersAfter2 = state.ashers.filter((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(wardersAfter2.length).toBe(2);
+    const warder2 = wardersAfter2.find((w) => w.id !== warder1!.id)!;
+    expect(warder2.x, '[R22-1] 2nd single-summon alternates right (+flank)').toBeGreaterThan(boss.x + boss.radius);
+    expect(warder2.y).toBeLessThan(boss.y + 25);
+
+    // 2. Wall-hugging Boss near left guardrail (x = 50 + 51 = 101): even-index summon (-flank would clamp on top of Boss!) automatically flips to OPEN right flank!
+    state.ashers = [boss];
+    boss.x = state.world.roadLeft + boss.radius;
+    boss.y = 565;
+    boss.summonedInPhaseCount = 2; // even -> preferred -flank would collide with left wall
+    boss.summonCooldownTicks = 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wallWarder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(wallWarder).toBeDefined();
+    expect(wallWarder!.x - boss.x, '[R22-1] wall-hugging Boss single-summon flips to open road side').toBeGreaterThanOrEqual(
+      boss.radius + wallWarder!.radius - 1,
+    );
+
+    // 3. T20 P3 flare-skitter (onEnter: 1, flank: 80) flanks at boss.y + 6 instead of jumping +66px toward defense line!
+    state.ashers = [boss];
+    boss.x = TURRET_X;
+    boss.y = 565;
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    let enteredP3 = false;
+    for (let t = 0; t < 35 && !enteredP3; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP3 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 3);
+    }
+    expect(enteredP3).toBe(true);
+    const p3Skitter = state.ashers.find((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(p3Skitter).toBeDefined();
+    expect(Math.abs(p3Skitter!.x - boss.x), '[R22-1] T20 P3 flare-skitter flanks clear of Boss prow').toBeGreaterThanOrEqual(
+      boss.radius + p3Skitter!.radius - 1,
+    );
+    expect(p3Skitter!.y, '[R22-1] T20 P3 flare-skitter does not jump +66px forward toward wall').toBeLessThan(boss.y + 25);
+  });
+
+  it('14. [R23-2] wall-hugging count=2 summons redirect to open-side staggered flanks (never onto Boss prow/fangs/Interrupt Arc) and T15/T20 P2/P3 escorts clear Boss astral rings & Interrupt Arc', () => {
+    // 1. Centered T20 Ashencrown (r=51, midRingR=67, interruptArcR=75): P2 ash-warder (r=20) & P3 flare-skitter (r=11)
+    //    must spawn with inner edge (dist - escort.radius) cleanly outside interruptArcR=75!
+    const state = createSimState(23048, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    let enteredP2 = false;
+    for (let t = 0; t < 35 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const p2Warder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(p2Warder).toBeDefined();
+    const ashenInterruptArcR = boss.radius + 24; // 75px
+    const warderInnerEdge =
+      Math.hypot(p2Warder!.x - boss.x, p2Warder!.y - boss.y) - p2Warder!.radius;
+    expect(
+      warderInnerEdge,
+      '[R23-2] T20 P2 ash-warder inner edge must clear Ashencrown Interrupt Arc (75px) & midRingR (67px)',
+    ).toBeGreaterThanOrEqual(ashenInterruptArcR + 2);
+
+    // P3 flare-skitter inner edge also clears Ashencrown Interrupt Arc (75px)
+    state.ashers = [boss];
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.shield = 0;
+    boss.phaseTransitionTicks = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    let enteredP3 = false;
+    for (let t = 0; t < 35 && !enteredP3; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP3 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 3);
+    }
+    expect(enteredP3).toBe(true);
+    const p3Skitter = state.ashers.find((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(p3Skitter).toBeDefined();
+    const skitterInnerEdge =
+      Math.hypot(p3Skitter!.x - boss.x, p3Skitter!.y - boss.y) - p3Skitter!.radius;
+    expect(
+      skitterInnerEdge,
+      '[R23-2] T20 P3 flare-skitter inner edge must clear Ashencrown Interrupt Arc (75px)',
+    ).toBeGreaterThanOrEqual(ashenInterruptArcR + 2);
+
+    // 2. Wall-hugging count=2 Boss: T15 Breachfang P2 (onEnterCount: 2 flare-skitters, r=49, interruptArcR=80)
+    //    at left guardrail x = roadLeft + 49 = 99: BOTH escorts must clear Breachfang's Interrupt Arc (80px)
+    //    and stay at flank y (< boss.y + 25), NEVER dropping onto left molten fang (forwardY = boss.y + 64)!
+    const bfState = createSimState(23049, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: (tide) => ({
+        tide,
+        name: 'T15 Breachfang Wall-Hug',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: makeWardenSpec(15),
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    stepSim(bfState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bfBoss = findBoss(bfState);
+    bfBoss.x = bfState.world.roadLeft + bfBoss.radius; // 99px (hugging left guardrail)
+    bfBoss.y = 300;
+    bfBoss.entranceComplete = true;
+    bfBoss.phase1SummonTriggered = true;
+    bfState.ashers = [bfBoss];
+    bfBoss.shield = 0;
+    bfBoss.pressureCooldownTicks = 500;
+    bfBoss.summonCooldownTicks = 500;
+
+    let bfEnteredP2 = false;
+    for (let t = 0; t < 35 && !bfEnteredP2; t += 1) {
+      const evs = stepSim(bfState, { aimX: bfBoss.x, aimY: bfBoss.y, holdFire: t === 0 });
+      bfEnteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(bfEnteredP2).toBe(true);
+    const bfSkitters = bfState.ashers.filter((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(bfSkitters.length).toBe(2);
+    const bfInterruptArcR = Math.ceil(bfBoss.radius * 1.48 + 7); // 80px
+    for (const sk of bfSkitters) {
+      const innerEdge = Math.hypot(sk.x - bfBoss.x, sk.y - bfBoss.y) - sk.radius;
+      expect(
+        innerEdge,
+        '[R23-2] wall-hugging Breachfang P2 count=2 flare-skitter must clear Interrupt Arc (80px) & molten fangs',
+      ).toBeGreaterThanOrEqual(bfInterruptArcR + 2);
+      expect(
+        sk.y,
+        '[R23-2] wall-hugging Breachfang P2 count=2 flare-skitter must NOT drop forward onto left fang (boss.y+64)',
+      ).toBeLessThan(bfBoss.y + 25);
+    }
   });
 });

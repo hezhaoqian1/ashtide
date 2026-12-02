@@ -55,6 +55,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         : 650 * ROAD_TO_WORLD_SCALE,
     quenchCoolFireRateMult:
       quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
+    quenchCooldownTicks:
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
     fuelAirHeatMult:
@@ -298,6 +300,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseEnteredWallMs = null;
   let inEndPhase = false;
   let combatWallDurationMs = 0;
+  let prevCombatEndWallMs = null;
   let finishedWallMs = null;
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
@@ -1316,6 +1319,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         capturedScreenshots.final = true;
         requestScreenshotPause('final', t);
       } else {
+        // [R40-6] Freeze rAF immediately before notifying 'done' so Phaser executes 0 callbacks
+        // while runner captures pre-GC & post-GC end heap in screenshot-free runs.
+        pausedForScreenshot = 'done';
+        cancelScheduledNativeRaf();
         notifyHost({
           type: 'done',
           outcome,
@@ -1459,8 +1466,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rafScheduled = false;
   let nativeRafHandle = 0;
 
+  function cancelScheduledNativeRaf() {
+    if (rafScheduled && nativeRafHandle !== 0) {
+      realCaf(nativeRafHandle);
+      nativeRafHandle = 0;
+      rafScheduled = false;
+    }
+  }
+
   function scheduleNativeRafIfNeeded() {
-    if (!rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
+    if (!finished && !rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
       rafScheduled = true;
       nativeRafHandle = realRaf(onRealRaf);
     }
@@ -1469,7 +1484,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function onRealRaf() {
     rafScheduled = false;
     nativeRafHandle = 0;
-    if (pausedForScreenshot !== null) {
+    if (pausedForScreenshot !== null || finished) {
       return;
     }
 
@@ -1489,11 +1504,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (finished) {
-      const batch = Array.from(pendingCallbacks.values());
-      pendingCallbacks.clear();
-      for (let i = 0; i < batch.length; i += 1) {
-        batch[i](virtualNowMs);
-      }
       return;
     }
 
@@ -1690,10 +1700,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
-          combatWallDurationMs += rafDt;
-        } else {
-          combatWallDurationMs += workMs;
         }
+        // [R39-7] Telescope combatWallDurationMs cleanly via prevCombatEndWallMs so segment-start
+        // frame 1 workMs is never double-counted into rafDt_2 (guarantees combatWallDurationMs <= wallDurationMs).
+        if (lastPhase === 'combat' && prevCombatEndWallMs !== null) {
+          combatWallDurationMs += Math.max(0, tAfter - prevCombatEndWallMs);
+        } else {
+          combatWallDurationMs += Math.max(0, tAfter - tBefore);
+        }
+        prevCombatEndWallMs = tAfter;
         combatFrameWorkMs.push(workMs);
         const tideKey = String(telemetryAfter.tide);
         let arr = combatFrameWorkByTide[tideKey];
@@ -1711,7 +1726,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
           activeArr.push(workMs);
         }
+      } else {
+        prevCombatEndWallMs = null;
       }
+    } else {
+      prevCombatEndWallMs = null;
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
@@ -1775,9 +1794,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
-    pausedForScreenshot = null;
     prevRealRafMs = null;
+    prevCombatEndWallMs = null;
     if (wasFinished) {
+      pausedForScreenshot = 'done';
+      cancelScheduledNativeRaf();
       notifyHost({
         type: 'done',
         outcome,
@@ -1788,6 +1809,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       });
       return;
     }
+    pausedForScreenshot = null;
     scheduleNativeRafIfNeeded();
   };
 

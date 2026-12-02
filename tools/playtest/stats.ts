@@ -78,6 +78,57 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
   };
 }
 
+export interface MultiRunSpreadEvaluation {
+  readonly count: number;
+  readonly min: number;
+  readonly median: number;
+  readonly max: number;
+  readonly spreadRatio: number;
+  readonly highVarianceWarning: boolean;
+}
+
+/**
+ * [R40-9] Evaluates intra-build multi-run dispersion (`(max - min) / median`) so high-variance
+ * benchmark series (>15% by default) are flagged instead of attributed via single-series medians.
+ */
+export function evaluateMultiRunSpread(
+  samples: readonly number[],
+  warnThresholdRatio = 0.15,
+): MultiRunSpreadEvaluation {
+  const finite: number[] = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = samples[i];
+    if (v !== undefined && Number.isFinite(v)) {
+      finite.push(v);
+    }
+  }
+  if (finite.length === 0) {
+    return {
+      count: 0,
+      min: 0,
+      median: 0,
+      max: 0,
+      spreadRatio: 0,
+      highVarianceWarning: false,
+    };
+  }
+  finite.sort((a, b) => a - b);
+  const minRaw = finite[0] ?? 0;
+  const maxRaw = finite[finite.length - 1] ?? 0;
+  const medianRaw = pickPercentile(finite, 50);
+  const rawSpreadRatio = medianRaw > 0 ? (maxRaw - minRaw) / medianRaw : 0;
+  const safeThreshold =
+    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
+  return {
+    count: finite.length,
+    min: roundMetric(minRaw, 3),
+    median: roundMetric(medianRaw, 3),
+    max: roundMetric(maxRaw, 3),
+    spreadRatio: roundMetric(rawSpreadRatio, 4),
+    highVarianceWarning: finite.length >= 2 && rawSpreadRatio > safeThreshold,
+  };
+}
+
 /**
  * Computes heap start/peak/end MB and linear-regression leak slope (MB per 1,000 frames)
  * over either CDP heap timeline samples or periodic frame-60 `performance.memory` samples.
@@ -889,24 +940,58 @@ export function evaluatePolicyPairGate(
     d.finalTide === dumbReportedStart &&
     t.finalTide === tactReportedStart;
   const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
+  const tHpRatio =
+    t.finalHp !== null &&
+    t.maxHp !== null &&
+    Number.isFinite(t.finalHp) &&
+    Number.isFinite(t.maxHp) &&
+    t.maxHp > 0
+      ? t.finalHp / t.maxHp
+      : 0;
+  const dHpRatio =
+    d.finalHp !== null &&
+    d.maxHp !== null &&
+    Number.isFinite(d.finalHp) &&
+    Number.isFinite(d.maxHp) &&
+    d.maxHp > 0
+      ? d.finalHp / d.maxHp
+      : 0;
+  const tacticalBeatDumbOnDoubleVictory =
+    tHpRatio > dHpRatio + 1e-9 ||
+    (Math.abs(tHpRatio - dHpRatio) <= 1e-9 &&
+      (t.overheatCount < d.overheatCount ||
+        (t.overheatCount === d.overheatCount && t.kills > d.kills)));
   if (
     (dumbWon && !tacticalWon) ||
+    (dumbWon && tacticalWon && !tacticalBeatDumbOnDoubleVictory) ||
     (!dumbWon &&
       !tacticalWon &&
       (t.finalTide < d.finalTide || (t.finalTide === d.finalTide && !tacticalBeatDumbOnTiedLoss)))
   ) {
+    const tHpLabel = `${String(t.finalHp ?? 'n/a')}/${String(t.maxHp ?? 'n/a')} (${(tHpRatio * 100).toFixed(1)}%)`;
+    const dHpLabel = `${String(d.finalHp ?? 'n/a')}/${String(d.maxHp ?? 'n/a')} (${(dHpRatio * 100).toFixed(1)}%)`;
     alarms.push({
       code: 'tactical_underperformed_dumb',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} kills=${d.kills}) — check bot policy / drafting regressions!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} hp=${tHpLabel} oh=${t.overheatCount} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} hp=${dHpLabel} oh=${d.overheatCount} kills=${d.kills}) — check bot policy / drafting regressions!`,
     });
   }
 
-  if (combatFrames > 0 && tacticalTier0Ratio > 0.65) {
+  if (
+    combatFrames > 0 &&
+    tacticalTier0Ratio > 0.65 &&
+    (!Number.isFinite(t.redlineFrameRatio) ||
+      t.redlineFrameRatio < 0.65 ||
+      tacticalTier0Ratio > 0.8 ||
+      t.outcome !== 'victory')
+  ) {
+    const redlineLabel = Number.isFinite(t.redlineFrameRatio)
+      ? `${(t.redlineFrameRatio * 100).toFixed(1)}%`
+      : 'n/a';
     alarms.push({
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
     });
   }
 

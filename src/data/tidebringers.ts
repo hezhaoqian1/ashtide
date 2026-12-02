@@ -1,4 +1,9 @@
-import type { TidebringerDef, TidebringerId, TidebringerPresentation } from './types.ts';
+import type {
+  TidebringerDef,
+  TidebringerId,
+  TidebringerPresentation,
+  TidebringerSummonDef,
+} from './types.ts';
 
 /**
  * Tide 5 milestone Tidebringer: 铁脊执潮者 (Ironspine Tidebringer).
@@ -458,6 +463,47 @@ export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [VEILCASTER_TIDEBRINGER.tideNumber]: VEILCASTER_TIDEBRINGER,
   [BREACHFANG_TIDEBRINGER.tideNumber]: BREACHFANG_TIDEBRINGER,
   [ASHENCROWN_TIDEBRINGER.tideNumber]: ASHENCROWN_TIDEBRINGER,
+};
+
+/**
+ * Yield-to-SSOT expansion escort upgrades for T15 Breachfang P2 and T20 Ashencrown P2/P3.
+ * Keeps base `TIDEBRINGERS` 100% compatible with core 6-species `ASHLINGS` validation bundles
+ * and offline 1D `tools/balance/sim.ts`, preserves Tide 20 P1 entrance `ember-spitter` parity
+ * (`tests/audit-r29-perf.test.ts` 360-tick golden hash & `tests/audit-r26-fixes.test.ts` T20 s=1018
+ * anti-stall invariant, since Tide 20 already spawns 7 native `#8 scorch-hexer`s in its tide),
+ * while live 2D `src/sim/` upgrades T15 P2 & T20 P2/P3 to `#9 ash-warder` and `#10 flare-skitter`.
+ */
+export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
+  Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>
+> = {
+  'tidebringer-breachfang': {
+    2: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 2,
+      periodicCount: 1,
+      intervalSec: 7.5,
+      maxTotalSummons: 5,
+      flankOffset: 98,
+    },
+  },
+  'tidebringer-ashencrown': {
+    2: {
+      ashlingId: 'ash-warder',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 11.5,
+      maxTotalSummons: 4,
+      flankOffset: 104,
+    },
+    3: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 8.5,
+      maxTotalSummons: 5,
+      flankOffset: 94,
+    },
+  },
 };
 
 export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {

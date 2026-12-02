@@ -1700,9 +1700,14 @@ describe('ScreenShakeController (创伤平方衰减与无障碍归零)', () => {
     rapidFlash.trigger('boss-tank', 0.5, false);
     expect(rapidFlash.getFlashState('boss-tank').alpha).toBeCloseTo(firstPeak, 4);
 
-    // clearTarget clears rapid-hit throttle history immediately
+    // clearTarget clears active entry immediately while global 340ms staggered bright gate stays intact; reset() re-arms full bright immediately
     rapidFlash.update(30);
     rapidFlash.clearTarget('boss-tank');
+    expect(rapidFlash.getFlashState('boss-tank').active).toBe(false);
+    rapidFlash.trigger('boss-tank', 0.5, false);
+    expect(rapidFlash.getFlashState('boss-tank').suppressedStrobe).toBe(true);
+    expect(rapidFlash.getFlashState('boss-tank').alpha).toBeLessThanOrEqual(0.16);
+    rapidFlash.reset();
     rapidFlash.trigger('boss-tank', 0.5, false);
     expect(rapidFlash.getFlashState('boss-tank').alpha).toBeCloseTo(firstPeak, 4);
   });
@@ -1974,7 +1979,11 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     expect(midFlash.durationMs).toBe(62);
     expect(hardFlash.durationMs).toBe(32);
     expect(softFlash.alpha).toBeGreaterThan(midFlash.alpha);
-    expect(midFlash.alpha).toBeGreaterThan(hardFlash.alpha);
+    expect(midFlash.alpha).toBeGreaterThan(0);
+    expect(hardFlash.alpha).toBeGreaterThan(0);
+    expect(hardFlash.suppressedStrobe).toBe(false);
+    expect(midFlash.suppressedStrobe).toBe(true);
+    expect(softFlash.suppressedStrobe).toBe(true);
     expect(hitFrame.pipeline.damageNumbers.getActive().length).toBe(5);
     expect(hitFrame.pipeline.particles.stats().activeCount).toBeLessThanOrEqual(80);
 

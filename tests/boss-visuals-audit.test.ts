@@ -157,6 +157,7 @@ class AuditMockGraphics {
   public strokePathCount = 0;
   public strokeRectCount = 0;
   public pathYs: number[] = [];
+  public pathXs: number[] = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -195,6 +196,7 @@ class AuditMockGraphics {
     this.strokePathCount = 0;
     this.strokeRectCount = 0;
     this.pathYs = [];
+    this.pathXs = [];
     return this;
   }
 
@@ -225,13 +227,19 @@ class AuditMockGraphics {
   public beginPath(): this {
     return this;
   }
-  public moveTo(_x?: number, y?: number): this {
+  public moveTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
     return this;
   }
-  public lineTo(_x?: number, y?: number): this {
+  public lineTo(x?: number, y?: number): this {
+    if (x !== undefined) {
+      this.pathXs.push(x);
+    }
     if (y !== undefined) {
       this.pathYs.push(y);
     }
@@ -3769,7 +3777,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         assertMonotonic(shieldRimLums, 'shieldRim');
       }
 
-      // 7C. Non-Boss shielded unit Flash-OFF parity (R42-J4): uses steady 0x5ea3cc @ 0.92 & 0x38bdf8 @ 0.22 in Flash-OFF (zero raw 0x7dd3fc leak)
+      // 7C. Non-Boss shielded unit Flash-OFF parity (R42-J4 + R44-J4): uses steady 0x5ea3cc @ 0.92 over 0x0d1015 @ 0.78 dark casing in Flash-OFF (zero raw 0x7dd3fc leak)
       const sNonBoss = attachSceneMocks(new AshtideScene(), true);
       sNonBoss.accessibility = makeFlashA11y(0);
       const shieldedGrunt: Asher = {
@@ -3784,7 +3792,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x5ea3cc && Math.abs(o.alpha - 0.92) < 1e-4).length,
       ).toBe(12); // 6-seg arc * 2 tris
       expect(
-        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.22) < 1e-4).length,
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs(o.alpha - 0.78) < 1e-4).length,
       ).toBe(12);
     });
   });
@@ -5791,8 +5799,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const barRects = s.worldGfx.ops.filter(
           (o) =>
             o.op === 'rect' &&
-            o.color === 0x94a3b8 &&
-            Math.abs(o.alpha - 0.85) < 0.02 &&
+            (o.color === 0x94a3b8 || o.color === 0xcbd5e1) &&
+            o.alpha >= 0.83 &&
             o.y !== undefined,
         );
         expect(barRects.length, `escort HP bar drawn in ${lod}`).toBeGreaterThan(0);
@@ -5801,12 +5809,21 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
 
-      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge
+      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge (drawn on worldGfx in Pass 2 so Pass 3 Boss stays strictly on top)
+      s.aimX = 270;
+      s.aimY = 760;
       s.sim.ashers = [topEscort];
+      s.worldGfx.clear();
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(internals.asherMarkerClipScratch.minY, 'marker clip minY clears Law Badge (131)').toBe(131);
-      const markerTris = s.fxGfx.ops.filter((o) => o.op === 'tri');
+      const leakedEscortFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
+      expect(leakedEscortFxTris.length, '[R20-3] non-Boss grunt markers must not leak onto depth-20 fxGfx').toBe(0);
+      const markerTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.y ?? 0) >= 130 && Math.abs((o.y ?? -999) - topEscort.y) <= 45,
+      );
       expect(markerTris.length).toBeGreaterThan(0);
       for (const tri of markerTris) {
         for (const vy of [tri.y, tri.y1, tri.y2].filter((v): v is number => v !== undefined)) {
@@ -6417,7 +6434,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const cyanProtectedTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) =>
+          o.op === 'tri' &&
+          (o.color === 0x68c4e4 || o.color === 0x72d0ee || o.color === 0x7dd3fc),
       );
       expect(
         cyanProtectedTris.length,
@@ -6431,7 +6450,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const enteringCyanTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) =>
+          o.op === 'tri' &&
+          (o.color === 0x68c4e4 || o.color === 0x72d0ee || o.color === 0x7dd3fc),
       );
       expect(enteringCyanTris.length, 'entering Boss must NOT grant escort_bulwark cue').toBe(0);
 
@@ -9615,12 +9636,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
         const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
         const coreRimOp = s.fxGfx.ops.find(
-          (o) => o.op === 'tri' && o.color === coreRimColor && (o.alpha ?? 0) >= 0.65,
+          (o) =>
+            o.op === 'tri' &&
+            o.color === coreRimColor &&
+            (o.alpha ?? 0) >= (fi > 0 ? 0.65 : 0.61) &&
+            (fi > 0 || (o.alpha ?? 0) <= 0.63),
         );
-        expect(coreRimOp, `fi=${fi} core silhouette rim drawn with elevated alpha >= 0.65`).toBeDefined();
+        expect(coreRimOp, `fi=${fi} core silhouette rim drawn cleanly`).toBeDefined();
+        const coreRimBg = fi === 0 ? blendOverBg(0x0d1015, 0.8, laneDashHex) : laneDashHex;
         expect(
-          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, laneDashHex),
-          `fi=${fi} core rim CR >= 3.40:1 vs #333845`,
+          blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, coreRimBg),
+          `fi=${fi} core rim CR >= 3.40:1 vs ${fi === 0 ? 'backed ' : ''}#333845`,
         ).toBeGreaterThanOrEqual(3.4);
         const coreRimLum = relativeLuminance(blendOverBg(coreRimOp!.color, coreRimOp!.alpha, BOSS_ASPHALT_HEX));
         expect(coreRimLum).toBeGreaterThanOrEqual(prevCoreRimLum - 1e-6);
@@ -10006,6 +10032,1221 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.impactRings.filter((r) => r.active).length, 'Breachfang pushback interrupt preserves exact 2 base rings').toBe(2);
       expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length, 'Breachfang pushback preserves exact 10 sparks').toBe(10);
       expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length, 'Breachfang pushback preserves exact 6 drag shards').toBe(6);
+    });
+  });
+
+  describe('Commit #43: [R44-J5 Boss 侧] lunge_surge speed streaks 8-tier WCAG >= 3.2:1 over 2x Bulwark & centerline', () => {
+    it('1. lifts outer & inner lunge_surge speed streaks to CR >= 3.2:1 over #333845, 2x Bulwark cyan/gold, and #685434 across all 8 Flash levels with strict monotonicity (0 strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeBreachfangAsher({
+        id: 4301,
+        formIndex: 3,
+        x: 270,
+        y: 360,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 30,
+      });
+      const road = 0x333845;
+      const bulwCyan2 = blendOverBg(0x38bdf8, 0.12, blendOverBg(0x38bdf8, 0.12, road));
+      const bulwGold2 = blendOverBg(0xfbbf24, 0.12, blendOverBg(0xfbbf24, 0.12, road));
+      const stripe = 0x685434;
+      const worstBgs = [road, bulwCyan2, bulwGold2, stripe];
+
+      let prevOuterLum = -1;
+      let prevInnerLum = -1;
+      for (const fi of [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const streakRects = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'rect' &&
+            (o.y ?? 999) < boss.y - boss.radius &&
+            (Math.abs((o.w ?? 0) - 3.2) < 0.05 || Math.abs((o.w ?? 0) - 1.8) < 0.05),
+        );
+        const outerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 3.2) < 0.05);
+        const innerRect = streakRects.find((o) => Math.abs((o.w ?? 0) - 1.8) < 0.05);
+        expect(outerRect, `fi=${fi}: outer 3.2px surge streak exists`).toBeDefined();
+        expect(innerRect, `fi=${fi}: inner 1.8px surge streak exists`).toBeDefined();
+        for (const bg of worstBgs) {
+          expect(
+            blendedContrastRatio(outerRect!.color!, outerRect!.alpha ?? 1, bg),
+            `fi=${fi} outer CR vs 0x${bg.toString(16)} >= 3.2:1`,
+          ).toBeGreaterThanOrEqual(3.2);
+          expect(
+            blendedContrastRatio(innerRect!.color!, innerRect!.alpha ?? 1, bg),
+            `fi=${fi} inner CR vs 0x${bg.toString(16)} >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+        const outerLum = relativeLuminance(blendOverBg(outerRect!.color!, outerRect!.alpha ?? 1, road));
+        const innerLum = relativeLuminance(blendOverBg(innerRect!.color!, innerRect!.alpha ?? 1, road));
+        if (prevOuterLum >= 0) {
+          expect(outerLum, `fi=${fi}: outer luminance monotonic`).toBeGreaterThanOrEqual(prevOuterLum - 1e-6);
+          expect(innerLum, `fi=${fi}: inner luminance monotonic`).toBeGreaterThanOrEqual(prevInnerLum - 1e-6);
+        }
+        prevOuterLum = outerLum;
+        prevInnerLum = innerLum;
+      }
+    });
+  });
+
+  describe('Commit #44 (R20 Audit Closure): Pass 2/3 z-order separation & Canvas2D highway clipping', () => {
+    it('1. [R20-3] renders non-Boss expansion markers on depth-10 worldGfx BEFORE Pass 3 Boss (0 grunt marker leak onto depth-20 fxGfx), while Boss markers render on fxGfx', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const taggedGrunt = makeIronspineAsher({
+        id: 4401,
+        isBoss: false,
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 360,
+        radius: 17,
+        emberChargeCount: 3,
+        ruptureMarkTicksLeft: 30,
+        arcAnchorTicksLeft: 30,
+      });
+      const overlappingBoss = makeBreachfangAsher({
+        id: 4402,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        entranceComplete: true,
+        emberChargeCount: 0,
+        ruptureMarkTicksLeft: 0,
+        arcAnchorTicksLeft: 0,
+      });
+      s.aimX = 270;
+      s.aimY = 760;
+      s.sim.ashers = [taggedGrunt, overlappingBoss];
+      (s as unknown as { renderInterp: { snap: (sim: unknown) => void } }).renderInterp.snap(s.sim);
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+
+      const gruntFxTrisNearBoss = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 60,
+      );
+      expect(
+        gruntFxTrisNearBoss.length,
+        '[R20-3] overlapping tagged grunt emits ZERO depth-20 fxGfx triangles above Boss',
+      ).toBe(0);
+
+      // Control: when Boss itself carries expansion markers, Boss's own markers still render on depth-20 fxGfx
+      overlappingBoss.emberChargeCount = 2;
+      overlappingBoss.ruptureMarkTicksLeft = 30;
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const bossOwnFxTris = s.fxGfx.ops.filter(
+        (o) => o.op === 'tri' && Math.abs((o.y ?? -999) - overlappingBoss.y) <= 75,
+      );
+      expect(
+        bossOwnFxTris.length,
+        'Boss own expansion markers still render cleanly on depth-20 fxGfx',
+      ).toBeGreaterThan(0);
+    });
+
+    it('2. [R20-4] clips Canvas2D fallback lunge_surge streaks, dorsal spikes, and lunge chevrons strictly inside WORLD_HIGHWAY_CLIP_BOUNDS', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 2A. lunge_surge speed streaks near top highway edge (y = 155 -> cy - r*2.95 would be ~10 without clipping!)
+      const surgeTop = makeBreachfangAsher({
+        id: 4403,
+        formIndex: 3,
+        x: 270,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 25,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, surgeTop, 270, 155, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge streak & crown spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge streak X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge streak X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // 2B. lunge_surge chevrons hugging left highway wall (cx = ROAD_LEFT + 12 -> cx - r*0.58 would exit left guardrail!)
+      const wallLunge = makeIronspineAsher({
+        id: 4404,
+        formIndex: 3,
+        x: ROAD_LEFT + 12,
+        y: 155,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 45,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, wallLunge, ROAD_LEFT + 12, 155, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, 'Canvas2D lunge_surge chevron & dorsal spike X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #45: R21 Canvas2D Breachfang fangs & Ashencrown spires highway clipping', () => {
+    it('1. [R21-1] clips Breachfang Canvas2D molten pincer fang blades strictly <= DEFENSE_LINE_Y at melee contact (y = 820)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const meleeBreachfang = makeBreachfangAsher({
+        id: 4501,
+        formIndex: 3,
+        x: 270,
+        y: DEFENSE_LINE_Y,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, meleeBreachfang, 270, DEFENSE_LINE_Y, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-1] Canvas2D Breachfang fang X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-1] Canvas2D Breachfang fang X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+    });
+
+    it('2. [R21-2] clips Ashencrown Canvas2D drawAshencrownSpire crown petals strictly >= TOP_ENGAGE_Y during walk-in (y = 128)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const walkInAshen = makeAshencrownAsher({
+        id: 4502,
+        formIndex: 3,
+        x: 270,
+        y: 128,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: false,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, walkInAshen, 270, 128, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #48: R23 Canvas2D Ironspine spikes / lunge_surge chevrons parity & Boss HUD/Law-Badge telegraph top clip', () => {
+    it('1. [R23-4a] Canvas2D Ironspine dorsal crown spikes use Sutherland-Hodgman fillClippedTriangleCanvas2D (exact y=66 intersection width, not vertex-clamped apex) and generic warden omits extra spike strokePath', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      // Generic non-Ironspine warden near top edge (y=112, r=44): WebGL emits NO spike stroke; Canvas2D must match
+      const genericWarden = makeIronspineAsher({
+        id: 4801,
+        kind: 'warden',
+        tidebringerId: undefined,
+        formIndex: 1,
+        x: 270,
+        y: 112,
+        radius: 44,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, genericWarden, 270, 112, 1, 'elite');
+      // Generic warden uses crownStroke=0xf97316; WebGL omits spike strokes when !isIronspine -> Canvas2D must match (0 spike strokes of 0xf97316)
+      const genericSpikeStrokes = s.worldGfx.ops.filter(
+        (op) => op.op === 'strokePath' && op.color === 0xf97316,
+      );
+      expect(
+        genericSpikeStrokes.length,
+        '[R23-4a] generic warden Canvas2D crown spikes must match WebGL (zero 0xf97316 spike strokePath)',
+      ).toBe(0);
+
+      // Ironspine Form 3 near TOP_ENGAGE_Y=74 (y=123, r=44, crownLift=1.28 -> tipY=66.68 < 74, baseY=85.16 > 74):
+      // True clipped spike at y=74 has TWO distinct intersection X coords (sx ± ~2.61), NOT a single vertex-clamped apex sx!
+      const ironP3 = makeIronspineAsher({
+        id: 4802,
+        kind: 'tidebringer-ironspine',
+        tidebringerId: 'tidebringer-ironspine',
+        formIndex: 3,
+        x: 270,
+        y: 123,
+        radius: 44,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironP3, 270, 123, 1, 'elite');
+      // Center spike sx=270: check path points sitting on clip edge y≈TOP_ENGAGE_Y near x=270
+      const topClipXsNearCenter: number[] = [];
+      for (let i = 0; i < s.worldGfx.pathXs.length; i += 1) {
+        const px = s.worldGfx.pathXs[i]!;
+        const py = s.worldGfx.pathYs[i]!;
+        if (Math.abs(py - TOP_ENGAGE_Y) < 0.05 && Math.abs(px - 270) < 6) {
+          topClipXsNearCenter.push(px);
+        }
+      }
+      // True Sutherland-Hodgman clip produces sx - dx and sx + dx (both != 270), NEVER the raw clamped apex x=270
+      expect(
+        topClipXsNearCenter.some((x) => Math.abs(x - 270) > 1.5),
+        '[R23-4a] clipped Ironspine center crown spike must intersect TOP_ENGAGE_Y at true sloped edges, not clamped apex x=270',
+      ).toBe(true);
+    });
+
+    it('2. [R23-4b] Canvas2D lunge_surge chevrons route through Liang-Barsky fillThickLineFast (zero bent guardrail vertices and clips partially-visible bottom chevron instead of dropping)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      // Breachfang at y=686 (molten fangs end at 686+67.6=753.6, interrupt arc ends at 686+80=766):
+      // Chevron 2 sits at cyChev = 686 + 80 + 18 + 36 = 820 -> topY=812 (<820), tipY=824 (>820):
+      // Old Canvas2D dropped chevron 2 completely (no pathYs in 811..820); fillThickLineFast clips it cleanly!
+      const breachLunge = makeBreachfangAsher({
+        id: 4803,
+        formIndex: 3,
+        x: 76,
+        y: 686,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachLunge, 76, 686, 1, 'elite');
+      for (const px of s.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      const hasChevronNearWall = s.worldGfx.pathYs.some((py) => py >= 811 && py <= DEFENSE_LINE_Y + 1e-4);
+      expect(
+        hasChevronNearWall,
+        '[R23-4b] Canvas2D lunge_surge chevron straddling y=820 must clip cleanly via fillThickLineFast instead of dropping',
+      ).toBe(true);
+    });
+
+    it('3. [R23-4c] clips Boss heat_flare / ranged_barrage / lunge_surge telegraph rings strictly below active Top Boss HP Bar (y>=110) and Live Law Badge (y>=131)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      (s as unknown as { bossBarBoundsApplied: boolean }).bossBarBoundsApplied = true;
+      (s as unknown as { bossLawBadgeVisible: boolean }).bossLawBadgeVisible = true;
+      // Place T20 Ashencrown at engage floor y=181 with heat_flare overheat danger ring (dangerRingR = 51+36 = 87 -> top y = 94 < 131!)
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat - 4;
+      const ashenFlare = makeAshencrownAsher({
+        id: 4804,
+        formIndex: 1,
+        x: 270,
+        y: 181,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 54,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ashenFlare, 270, 181, 1, 'elite');
+      // Filter triangles drawn by the heat_flare danger ring (0xff9494..0xffb4be) and shrinking amber ring (0xf59e0b..0xfef08a)
+      const flareRingTris = s.worldGfx.ops.filter(
+        (op) => op.op === 'tri' && (op.color === 0xffb4be || op.color === 0xff9494),
+      );
+      expect(flareRingTris.length).toBeGreaterThan(0);
+      for (const tri of flareRingTris) {
+        const minTriY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        expect(
+          minTriY,
+          '[R23-4c] Ashencrown heat_flare overheat ring must clip cleanly below Live Law Badge (y>=131)',
+        ).toBeGreaterThanOrEqual(131 - 1e-4);
+      }
+
+      // Also verify ranged_barrage ring with Boss HP bar active (no Law Badge -> y>=110) by diffing ops vs non-telegraphing baseline
+      (s as unknown as { bossLawBadgeVisible: boolean }).bossLawBadgeVisible = false;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const veilBase = makeVeilcasterAsher({
+        id: 4805,
+        formIndex: 2,
+        x: 270,
+        y: 154,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veilBase, 270, 154, 1, 'elite');
+      const baseOpCount = s.worldGfx.ops.length;
+
+      const veilBarrage = makeVeilcasterAsher({
+        id: 4805,
+        formIndex: 2,
+        x: 270,
+        y: 154, // r~50, barrage ring R~60 -> top y~94 < 110!
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 57,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veilBarrage, 270, 154, 1, 'elite');
+      // Inspect exclusively the telegraph ops emitted AFTER the Boss hull/body baseline
+      const barrageTeleOps = s.worldGfx.ops.slice(baseOpCount).filter((op) => op.op === 'tri');
+      expect(barrageTeleOps.length).toBeGreaterThan(0);
+      for (const tri of barrageTeleOps) {
+        const minTriY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        expect(
+          minTriY,
+          '[R23-4c] Veilcaster ranged_barrage telegraph ring must clip cleanly below Top Boss HP Bar (y>=110)',
+        ).toBeGreaterThanOrEqual(110 - 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #49: Boss Flank-Escort Deployment Cue (#9 ash-warder & #10 flare-skitter)', () => {
+    interface FlankCuePoolEntry {
+      active: boolean;
+      sx: number;
+      sy: number;
+      tx: number;
+      ty: number;
+      targetRadius: number;
+      isWarder: boolean;
+      bright: boolean;
+      elapsedMs: number;
+      lifeMs: number;
+    }
+
+    it('1. emits flank deployment cues exclusively for newly spawned #9/#10 escorts, expires at 360ms, resets cleanly, and clips below active Boss HUD / Live Law Badge on WebGL & Canvas2D', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntry[];
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+        resetExpansionFxPools: () => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      expect(internals.bossFlankCuePool.length, 'fixed 8-slot bossFlankCuePool').toBe(8);
+
+      const ashen = makeAshencrownAsher({ id: 4900, formIndex: 2, x: 270, y: 181, radius: 51 });
+      const oldWarder: Asher = {
+        ...makeTetheredHusk(4901, 4900, 166, 187),
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 20,
+      };
+      const ignoredSpitter: Asher = {
+        ...makeTetheredHusk(4902, 4900, 270, 220),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      };
+      s.sim.ashers = [ashen, oldWarder, ignoredSpitter];
+      // Snapshot pre-step ashers so oldWarder is recognized as pre-existing
+      internals.capturePreStepAsherSnapshots();
+
+      // Append freshly summoned right-flank #9 ash-warder on tick 100
+      const newWarder: Asher = {
+        ...makeTetheredHusk(4903, 4900, 374, 187),
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 20,
+      };
+      s.sim.ashers.push(newWarder);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 100,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+
+      const activeAfterWarder = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(activeAfterWarder.length, 'only the newly spawned #9 ash-warder spawns a flank cue').toBe(1);
+      expect(activeAfterWarder[0]!.isWarder).toBe(true);
+      expect(activeAfterWarder[0]!.tx).toBe(374);
+      expect(activeAfterWarder[0]!.sx).toBeGreaterThan(ashen.x);
+      expect(activeAfterWarder[0]!.bright).toBe(true);
+
+      // Draw near Live Law Badge (y=131): every WebGL triangle must stay >= 131 & inside highway bounds, with 0 strokePath
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      activeAfterWarder[0]!.sy = 140;
+      activeAfterWarder[0]!.ty = 140;
+      internals.updateVisualEffects(100, 100, 0);
+      expect(activeAfterWarder[0]!.active).toBe(true);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      expect(s.fxGfx.strokePathCount, 'WebGL zero strokePath on flank deploy cue').toBe(0);
+      const cueTris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+      expect(cueTris.length).toBeGreaterThan(0);
+      for (const tri of cueTris) {
+        const minY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        const maxY = Math.max(tri.y ?? -999, tri.y1 ?? -999, tri.y2 ?? -999);
+        const minX = Math.min(tri.x ?? 999, tri.x1 ?? 999, tri.x2 ?? 999);
+        const maxX = Math.max(tri.x ?? -999, tri.x1 ?? -999, tri.x2 ?? -999);
+        expect(minY, 'flank cue clips strictly below Live Law Badge (y>=131)').toBeGreaterThanOrEqual(131 - 1e-4);
+        expect(maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(minX).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(maxX).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Canvas2D fallback also clips strictly inside bounds
+      const c2dGfx = new AuditMockGraphics(false);
+      internals.drawBossFlankCues(c2dGfx, true, 1);
+      expect(c2dGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of c2dGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(131 - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of c2dGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Advancing past 360ms life expires the cue cleanly
+      internals.updateVisualEffects(265, 265, 0);
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+
+      // Re-spawn and verify resetExpansionFxPools clears active cues immediately
+      activeAfterWarder[0]!.active = true;
+      internals.resetExpansionFxPools();
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+    });
+
+    it('2. satisfies WCAG >= 3.0:1 and strict 8-tier Flash monotonicity across all 7 highway/aura surfaces for both #9 cyan-steel & #10 ember-amber cues', () => {
+      const surfaces = [
+        0x181c23, // dark edge
+        0x25282f, // asphalt
+        0x333845, // lane dash
+        0x685434, // centerline
+        0x34566d, // 2x Bulwark cyan
+        0x60563e, // 2x Bulwark gold
+        0x316165, // 2x Warder aura
+      ];
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lerpHex = (a: number, b: number, t: number): number => {
+        const ar = (a >>> 16) & 0xff;
+        const ag = (a >>> 8) & 0xff;
+        const ab = a & 0xff;
+        const br = (b >>> 16) & 0xff;
+        const bg = (b >>> 8) & 0xff;
+        const bb = b & 0xff;
+        return (
+          (Math.round(ar + (br - ar) * t) << 16) |
+          (Math.round(ag + (bg - ag) * t) << 8) |
+          Math.round(ab + (bb - ab) * t)
+        );
+      };
+
+      const palettes = [
+        { label: '#9 ash-warder', low: 0x7be0f2, high: 0xcffafe },
+        { label: '#10 flare-skitter', low: 0xf5b342, high: 0xfde047 },
+      ];
+      for (const pal of palettes) {
+        for (const bg of surfaces) {
+          let prevLum = -1;
+          const backedBg = blendOverBg(0x0d1015, 0.78, bg);
+          for (const fi of tiers) {
+            const color = fi > 0 ? lerpHex(pal.low, pal.high, fi) : pal.low;
+            const alpha = 0.9 + 0.08 * fi;
+            const blendedBare = blendOverBg(color, alpha, bg);
+            const blendedBacked = blendOverBg(color, alpha, backedBg);
+            const crBare = wcagContrastRatio(blendedBare, bg);
+            const crBacked = wcagContrastRatio(blendedBacked, bg);
+            expect(crBare, `${pal.label} bare CR >= 3.0 at fi=${fi} over 0x${bg.toString(16)}`).toBeGreaterThanOrEqual(3.0);
+            expect(crBacked, `${pal.label} backed CR >= 3.0 at fi=${fi} over 0x${bg.toString(16)}`).toBeGreaterThanOrEqual(3.0);
+            const lum = relativeLuminance(blendedBare);
+            expect(lum, `${pal.label} monotonic luminance at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+            prevLum = lum;
+          }
+        }
+      }
+    });
+
+    it('3. shares 340ms anti-strobe bright window across same-tick dual escorts (T15 P2) while throttling <340ms repeats to calm trim (|dL| < 0.09, zero dark backing)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntry[];
+        bossFlankCueBrightCooldownMs: number;
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      const breach = makeBreachfangAsher({ id: 4910, formIndex: 2, x: 270, y: 360, radius: 49 });
+      s.sim.ashers = [breach];
+      internals.capturePreStepAsherSnapshots();
+
+      // Same-tick dual flare-skitter summon (T15 P2 onEnterCount: 2) -> BOTH share bright=true!
+      const skL: Asher = { ...makeTetheredHusk(4911, 4910, 172, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      const skR: Asher = { ...makeTetheredHusk(4912, 4910, 368, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(skL, skR);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 200,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 2,
+        },
+      ]);
+      const dualCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(dualCues.length).toBe(2);
+      expect(dualCues.every((e) => e.bright), 'same-tick dual flank escorts share bright=true').toBe(true);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(340);
+
+      // Repeat summon 100ms later (< 340ms cooldown via real updateVisualEffects decay) -> throttled to bright=false with ZERO 0x0d1015 dark backing
+      internals.updateVisualEffects(100, 100, 0);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(240);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      const sk3: Asher = { ...makeTetheredHusk(4913, 4910, 172, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(sk3);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 206,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 1,
+        },
+      ]);
+      const throttledCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(throttledCues.length).toBe(1);
+      expect(throttledCues[0]!.bright, '<340ms repeat throttles to bright=false').toBe(false);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      const darkBackingOps = s.fxGfx.ops.filter((op) => op.color === 0x0d1015);
+      expect(darkBackingOps.length, 'throttled flank cue omits 0x0d1015 dark backing').toBe(0);
+
+      // Verify throttled trim |ΔL| < 0.09 across all 7 surfaces for both #9 and #10
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+      for (const bg of surfaces) {
+        const bgLum = relativeLuminance(bg);
+        const wDelta = Math.abs(relativeLuminance(blendOverBg(0x60bcd8, 0.3, bg)) - bgLum);
+        const sDelta = Math.abs(relativeLuminance(blendOverBg(0xd4a56a, 0.32, bg)) - bgLum);
+        expect(wDelta, '#9 throttled |dL| < 0.09').toBeLessThan(0.09);
+        expect(sDelta, '#10 throttled |dL| < 0.09').toBeLessThan(0.09);
+      }
+
+      // After remaining 240ms cooldown expires via real updateVisualEffects, next summon re-arms bright=true
+      internals.updateVisualEffects(245, 245, 0);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(0);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      const sk4: Asher = { ...makeTetheredHusk(4914, 4910, 368, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(sk4);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 230,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 1,
+        },
+      ]);
+      const rearmedCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(rearmedCues.length).toBe(1);
+      expect(rearmedCues[0]!.bright, '>=340ms re-arms bright=true').toBe(true);
+    });
+  });
+
+  describe('Commit #50: [R24-1] Enraged #12 kiln-ram wake chevrons under Boss HP Bar / Live Law Badge', () => {
+    it('passes Boss HUD barSafeTopY into computeAsherBarLayout for enraged #12 kiln-ram wake chevrons so flipped-below HP bars keep chevrons visible below y=109 / y=130', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+
+      // Case A: T15 Boss HP Bar active (overlayClip.minY=109, barSafeTopY=110), enraged kiln-ram (r=18) at y=144
+      // Real HP bar flips below hull (barY=172), freeing y=114 above hull -> wake chevrons MUST emit visible 0xe5a432 triangles!
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = false;
+      const ramT15: Asher = {
+        ...makeTetheredHusk(5001, 0, 270, 144),
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        radius: 18,
+        hp: 80,
+        maxHp: 200,
+        shield: 0,
+        maxShield: 0,
+        enraged: true,
+        summonerBossId: undefined,
+      };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ramT15, 270, 144, 1, 'normal');
+      const t15WakeTris = s.worldGfx.ops.filter(
+        (op) =>
+          op.op === 'tri' &&
+          op.color === 0xe5a432 &&
+          Math.max(op.y ?? -999, op.y1 ?? -999, op.y2 ?? -999) < 144 - 18,
+      );
+      expect(
+        t15WakeTris.length,
+        '[R24-1] enraged kiln-ram wake chevrons must remain visible below T15 Boss HP Bar (y>=109) when HP bar flips below',
+      ).toBeGreaterThan(0);
+
+      // Case B: T20 Live Law Badge active (overlayClip.minY=130, barSafeTopY=131), enraged kiln-ram (r=18) at y=165
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      const ramT20: Asher = { ...ramT15, id: 5002, y: 165 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ramT20, 270, 165, 1, 'normal');
+      const t20WakeTris = s.worldGfx.ops.filter(
+        (op) =>
+          op.op === 'tri' &&
+          op.color === 0xe5a432 &&
+          Math.max(op.y ?? -999, op.y1 ?? -999, op.y2 ?? -999) < 165 - 18,
+      );
+      expect(
+        t20WakeTris.length,
+        '[R24-1] enraged kiln-ram wake chevrons must remain visible below T20 Live Law Badge (y>=130) when HP bar flips below',
+      ).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Commit #51: T10 Veilcaster flank deploy cues & T20 Live Law Badge decree sweep', () => {
+    interface FlankCuePoolEntryV2 {
+      active: boolean;
+      sx: number;
+      sy: number;
+      tx: number;
+      ty: number;
+      targetRadius: number;
+      isWarder: boolean;
+      cueKind: 0 | 1 | 2 | 3;
+      bright: boolean;
+      elapsedMs: number;
+      lifeMs: number;
+    }
+
+    it('1. extends bossFlankCuePool to T10 Veilcaster fissure-husk (cueKind=2 ice-cyan) & ember-spitter (cueKind=3 amber-gold) with WebGL zero-strokePath, Canvas2D HUD clip, and non-Veilcaster scoping', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntryV2[];
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      expect(internals.bossFlankCuePool.length, 'fixed 8-slot pool').toBe(8);
+
+      const veil = makeVeilcasterAsher({ id: 5100, formIndex: 1, x: 270, y: 185, radius: 40 });
+      const oldHusk = makeTetheredHusk(5101, 5100, 194, 190);
+      s.sim.ashers = [veil, oldHusk];
+      internals.capturePreStepAsherSnapshots();
+
+      // Newly summoned Veilcaster P1 tethered fissure-husk -> cueKind=2 (ice-cyan 0x7dd3fc->0xe0f2fe)
+      const newHusk = makeTetheredHusk(5102, 5100, 346, 190);
+      s.sim.ashers.push(newHusk);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 100,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+
+      const huskCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(huskCues.length, 'only newly summoned fissure-husk activates cue').toBe(1);
+      expect(huskCues[0]!.cueKind).toBe(2);
+      expect(huskCues[0]!.isWarder).toBe(false);
+      expect(huskCues[0]!.bright).toBe(true);
+      expect(huskCues[0]!.tx).toBe(346);
+
+      // Draw near T10 Boss HP Bar (y=110) on WebGL & Canvas2D: zero strokePath, clipped inside bounds, ice-cyan color
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = false;
+      huskCues[0]!.sy = 118;
+      huskCues[0]!.ty = 118;
+      internals.updateVisualEffects(100, 100, 0);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, false, 0);
+      expect(s.fxGfx.strokePathCount, 'WebGL zero strokePath for T10 husk cue').toBe(0);
+      const huskTris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+      expect(huskTris.length).toBeGreaterThan(0);
+      expect(huskTris.some((op) => op.color === 0x7dd3fc), 'uses ice-cyan 0x7dd3fc at fi=0').toBe(true);
+      for (const tri of huskTris) {
+        const minY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        const maxY = Math.max(tri.y ?? -999, tri.y1 ?? -999, tri.y2 ?? -999);
+        const minX = Math.min(tri.x ?? 999, tri.x1 ?? 999, tri.x2 ?? 999);
+        const maxX = Math.max(tri.x ?? -999, tri.x1 ?? -999, tri.x2 ?? -999);
+        expect(minY).toBeGreaterThanOrEqual(110 - 1e-4);
+        expect(maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(minX).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(maxX).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      const c2dGfx = new AuditMockGraphics(false);
+      internals.drawBossFlankCues(c2dGfx, true, 1);
+      expect(c2dGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of c2dGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(110 - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of c2dGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Advance past 360ms expiry + 340ms cooldown, then Veilcaster P2 ember-spitter summon -> cueKind=3 (amber-gold)
+      internals.updateVisualEffects(300, 300, 0);
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+      veil.formIndex = 2;
+      internals.capturePreStepAsherSnapshots();
+      const newSpitter: Asher = {
+        ...makeTetheredHusk(5103, 5100, 186, 195),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      };
+      s.sim.ashers.push(newSpitter);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 200,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+      const spitterCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(spitterCues.length).toBe(1);
+      expect(spitterCues[0]!.cueKind).toBe(3);
+      expect(spitterCues[0]!.bright).toBe(true);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, false, 0);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      expect(
+        s.fxGfx.ops.some((op) => op.op === 'tri' && op.color === 0xfbbf24),
+        'uses amber-gold 0xfbbf24 at fi=0',
+      ).toBe(true);
+
+      // Scoping guard: non-Veilcaster (T5 Ironspine) summoning fissure-husk or ember-spitter does NOT emit flank cue
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      const iron = makeIronspineAsher({ id: 5110, formIndex: 2, x: 270, y: 240, radius: 38 });
+      s.sim.ashers = [iron];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push(
+        makeTetheredHusk(5111, 5110, 190, 245),
+        { ...makeTetheredHusk(5112, 5110, 350, 245), kind: 'ember-spitter', archetype: 'spitter', radius: 13 },
+      );
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 300,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 2,
+        },
+      ]);
+      expect(
+        internals.bossFlankCuePool.filter((e) => e.active).length,
+        'non-Veilcaster fissure-husk/ember-spitter summons do not trigger bossFlankCuePool',
+      ).toBe(0);
+    });
+
+    it('2. satisfies WCAG >= 3.0:1, 8-tier Flash monotonicity, and 340ms anti-strobe (|dL| < 0.09, zero dark backing / zero bright tip dot) for T10 cues across all 7 surfaces', () => {
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lerpHex = (a: number, b: number, t: number): number => {
+        const ar = (a >>> 16) & 0xff;
+        const ag = (a >>> 8) & 0xff;
+        const ab = a & 0xff;
+        const br = (b >>> 16) & 0xff;
+        const bg = (b >>> 8) & 0xff;
+        const bb = b & 0xff;
+        return (
+          (Math.round(ar + (br - ar) * t) << 16) |
+          (Math.round(ag + (bg - ag) * t) << 8) |
+          Math.round(ab + (bb - ab) * t)
+        );
+      };
+
+      const t10Palettes = [
+        { label: 'T10 fissure-husk ice-cyan', low: 0x7dd3fc, high: 0xe0f2fe, calm: 0x5ea3cc, calmA: 0.3 },
+        { label: 'T10 ember-spitter amber-gold', low: 0xfbbf24, high: 0xfef08a, calm: 0xd99a24, calmA: 0.3 },
+      ];
+      for (const pal of t10Palettes) {
+        for (const bg of surfaces) {
+          let prevLum = -1;
+          const backedBg = blendOverBg(0x0d1015, 0.78, bg);
+          for (const fi of tiers) {
+            const color = fi > 0 ? lerpHex(pal.low, pal.high, fi) : pal.low;
+            const alpha = 0.9 + 0.08 * fi;
+            const blendedBare = blendOverBg(color, alpha, bg);
+            const blendedBacked = blendOverBg(color, alpha, backedBg);
+            expect(wcagContrastRatio(blendedBare, bg), `${pal.label} bare CR >= 3.0 at fi=${fi}`).toBeGreaterThanOrEqual(3.0);
+            expect(wcagContrastRatio(blendedBacked, bg), `${pal.label} backed CR >= 3.0 at fi=${fi}`).toBeGreaterThanOrEqual(3.0);
+            const lum = relativeLuminance(blendedBare);
+            expect(lum, `${pal.label} monotonic lum at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+            prevLum = lum;
+          }
+          const calmDL = Math.abs(relativeLuminance(blendOverBg(pal.calm, pal.calmA, bg)) - relativeLuminance(bg));
+          expect(calmDL, `${pal.label} calm |dL| < 0.09`).toBeLessThan(0.09);
+        }
+      }
+
+      // Live 340ms anti-strobe check on Veilcaster dual P1 husks -> <340ms P2 spitter -> >=340ms re-arm
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntryV2[];
+        bossFlankCueBrightCooldownMs: number;
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      const veil = makeVeilcasterAsher({ id: 5120, formIndex: 1, x: 270, y: 240, radius: 40 });
+      s.sim.ashers = [veil];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push(makeTetheredHusk(5121, 5120, 194, 246), makeTetheredHusk(5122, 5120, 346, 246));
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 400,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 2,
+        },
+      ]);
+      const p1Dual = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(p1Dual.length).toBe(2);
+      expect(p1Dual.every((e) => e.bright && e.cueKind === 2)).toBe(true);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(340);
+
+      // 110ms later (< 340ms) -> throttled spitter cue has bright=false, zero dark backing, zero bright tip dot
+      internals.updateVisualEffects(110, 110, 0);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push({
+        ...makeTetheredHusk(5123, 5120, 186, 250),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      });
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 407,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+      const throttled = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(throttled.length).toBe(1);
+      expect(throttled[0]!.cueKind).toBe(3);
+      expect(throttled[0]!.bright).toBe(false);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      expect(s.fxGfx.ops.filter((op) => op.color === 0x0d1015).length, 'zero dark backing when !bright').toBe(0);
+      expect(s.fxGfx.ops.some((op) => op.color === 0xd99a24), 'uses calm amber 0xd99a24 when !bright').toBe(true);
+      // 3 bezier segments (6 tris) + 14-seg ring (28 tris) = 34 tris; zero extra 6-tri bright tip dot
+      expect(s.fxGfx.ops.filter((op) => op.op === 'tri').length).toBe(34);
+    });
+
+    it('3. arms T20 Ashencrown Live Law Badge decree sweep on rule_override (Law 1/2/3), sweeps left-to-right inside [lawX+4, lawX+lawW-4], passes 8-tier monotonicity and >= 7:1 text contrast', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossLawSweepMs: number;
+        bossLawSweepBrightCooldownMs: number;
+        bossLawSweepBright: boolean;
+        bossLawSweepLawKind: 1 | 2 | 3;
+      };
+      s.sim.tide = 20;
+      s.bannerTimerMs = 0;
+      s.bannerLabel.setVisible(false);
+      const ashen = makeAshencrownAsher({ id: 5130, formIndex: 1, x: 270, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.bossLawBadgeVisible).toBe(true);
+
+      const findSweepRect = (ops: DrawRecord[]): DrawRecord | undefined =>
+        ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.y === 110 &&
+            o.h === 18 &&
+            (o.w ?? 0) > 0 &&
+            (o.w ?? 0) < 420 &&
+            o.color !== 0x0b0e14,
+        );
+
+      // Arm Law 1 decree sweep
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 500,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+      expect(internals.bossLawSweepMs).toBe(480);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(340);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // Verify left-to-right progress & strict [56, 484] x [110, 128] clipping across p=0.25, 0.50, 0.75
+      const xs: number[] = [];
+      for (const stepDt of [120, 120, 120]) {
+        s.updateVisualEffects(stepDt, stepDt, 0);
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        expect(s.hudGfx.strokeRectCount).toBe(0);
+        const sweep = findSweepRect(s.hudGfx.ops);
+        expect(sweep, `sweep rect drawn after +${stepDt}ms`).toBeDefined();
+        expect(sweep!.x!).toBeGreaterThanOrEqual(56 - 1e-4);
+        expect(sweep!.x! + sweep!.w!).toBeLessThanOrEqual(484 + 1e-4);
+        xs.push(sweep!.x!);
+      }
+      expect(xs[0]!).toBeLessThan(xs[1]!);
+      expect(xs[1]!).toBeLessThan(xs[2]!);
+
+      // Expires cleanly after remaining 120ms (total 480ms)
+      s.updateVisualEffects(125, 125, 0);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(findSweepRect(s.hudGfx.ops)).toBeUndefined();
+
+      // Verify 8-tier Flash monotonicity & WCAG AAA >= 7:1 contrast for Law 1, Law 2, Law 3 (cold & hot) at peak (p=0.5)
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lawCases: Array<{ formIndex: 1 | 2 | 3; heatRatio: number; label: string }> = [
+        { formIndex: 1, heatRatio: 0.2, label: 'Law 1' },
+        { formIndex: 2, heatRatio: 0.2, label: 'Law 2' },
+        { formIndex: 3, heatRatio: 0.2, label: 'Law 3 cold' },
+        { formIndex: 3, heatRatio: 0.65, label: 'Law 3 hot' },
+      ];
+      for (const lc of lawCases) {
+        ashen.formIndex = lc.formIndex;
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * lc.heatRatio;
+        let prevLum = -1;
+        for (const fi of tiers) {
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+          internals.bossLawSweepMs = 240; // exact peak p=0.5 -> sin(pi/2)=1
+          internals.bossLawSweepBright = true;
+          internals.bossLawSweepLawKind = lc.formIndex;
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+          const sweep = findSweepRect(s.hudGfx.ops);
+          expect(sweep, `${lc.label} sweep present at fi=${fi}`).toBeDefined();
+          expect(sweep!.x!).toBeGreaterThanOrEqual(56 - 1e-4);
+          expect(sweep!.x! + sweep!.w!).toBeLessThanOrEqual(484 + 1e-4);
+          if (fi === 0) {
+            expect(sweep!.alpha, `${lc.label} Flash-OFF sweep alpha <= 0.16`).toBeLessThanOrEqual(0.16 + 1e-4);
+          } else {
+            expect(sweep!.alpha, `${lc.label} sweep alpha <= 0.30`).toBeLessThanOrEqual(0.30 + 1e-4);
+          }
+          const hotTint = s.hudGfx.ops.find((o) => o.op === 'rect' && o.x === 56 && o.y === 110 && o.w === 428);
+          const baseUnderSweep = hotTint
+            ? blendOverBg(hotTint.color, hotTint.alpha, BOSS_BAR_TROUGH_HEX)
+            : BOSS_BAR_TROUGH_HEX;
+          const sweptSurface = blendOverBg(sweep!.color, sweep!.alpha, baseUnderSweep);
+          const lum = relativeLuminance(sweptSurface);
+          expect(lum, `${lc.label} monotonic lum at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+          prevLum = lum;
+          const crWhite = wcagContrastRatio(0xf4efe6, sweptSurface);
+          expect(crWhite, `${lc.label} #f4efe6 CR >= 7.0 at fi=${fi}`).toBeGreaterThanOrEqual(7.0);
+          if (lc.label !== 'Law 3 hot') {
+            expect(crWhite, `${lc.label} #f4efe6 CR >= 8.0 at fi=${fi}`).toBeGreaterThanOrEqual(8.0);
+          }
+          const labelCssHex = Number.parseInt(s.bossLawBadgeLabel.style.color.replace('#', ''), 16);
+          expect(wcagContrastRatio(labelCssHex, sweptSurface), `${lc.label} live text CR >= 7.0 at fi=${fi}`).toBeGreaterThanOrEqual(7.0);
+        }
+      }
+    });
+
+    it('4. enforces 340ms anti-strobe bright cooldown (<=0.12 alpha, |dL| < 0.09) and resets all 4 sweep fields on law exit, startNewRun(), and handleSceneCleanup()', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossLawSweepMs: number;
+        bossLawSweepBrightCooldownMs: number;
+        bossLawSweepBright: boolean;
+        bossLawSweepLawKind: 1 | 2 | 3;
+      };
+      s.sim.tide = 20;
+      const ashen = makeAshencrownAsher({ id: 5140, formIndex: 1, x: 270, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(16, 16, 0);
+
+      // First rule_override -> bright=true, cooldown=340ms
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 600,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(340);
+
+      // Second rule_override 100ms later (< 340ms) -> throttled to bright=false, alpha <= 0.12, |dL| < 0.09
+      s.updateVisualEffects(100, 100, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(240);
+      ashen.formIndex = 2;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 606,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 2,
+        },
+      ]);
+      expect(internals.bossLawSweepMs).toBe(480);
+      expect(internals.bossLawSweepLawKind).toBe(2);
+      expect(internals.bossLawSweepBright).toBe(false);
+
+      // Sample throttled sweep at peak p=0.5 under 100% Flash
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      internals.bossLawSweepMs = 240;
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      const throttledSweep = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.y === 110 && o.h === 18 && (o.w ?? 0) > 0 && (o.w ?? 0) < 420 && o.color !== 0x0b0e14,
+      );
+      expect(throttledSweep).toBeDefined();
+      expect(throttledSweep!.alpha).toBeLessThanOrEqual(0.12 + 1e-4);
+      const throttledDL = Math.abs(
+        relativeLuminance(blendOverBg(throttledSweep!.color, throttledSweep!.alpha, BOSS_BAR_TROUGH_HEX)) -
+          relativeLuminance(BOSS_BAR_TROUGH_HEX),
+      );
+      expect(throttledDL, 'throttled law sweep |dL| < 0.09').toBeLessThan(0.09);
+
+      // After remaining 240ms cooldown decays, Law 3 re-arms bright=true
+      s.updateVisualEffects(245, 245, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      ashen.formIndex = 3;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 630,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 3,
+        },
+      ]);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepLawKind).toBe(3);
+
+      // Law exit (Boss dies -> !liveLawActive) clears all 4 fields cleanly
+      s.sim.ashers = [];
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // startNewRun() clears all 4 fields cleanly
+      internals.bossLawSweepMs = 300;
+      internals.bossLawSweepBrightCooldownMs = 200;
+      internals.bossLawSweepBright = true;
+      internals.bossLawSweepLawKind = 3;
+      s.startNewRun(12345);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // handleSceneCleanup() clears all 4 fields cleanly
+      internals.bossLawSweepMs = 300;
+      internals.bossLawSweepBrightCooldownMs = 200;
+      internals.bossLawSweepBright = true;
+      internals.bossLawSweepLawKind = 2;
+      s.cleanupSceneLifecycle?.();
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
     });
   });
 });

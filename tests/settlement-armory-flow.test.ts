@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import {
+  CARD_VISUAL_META_BY_ID,
+  getCardVisualMeta,
+  type CardVisualMeta,
+} from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   createDefaultMetaSaveData,
@@ -29,7 +34,12 @@ import {
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
-import { applyUpgradeCard, rollUpgradeChoices, type createSimState } from '../src/sim/index.ts';
+import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
+  applyUpgradeCard,
+  rollUpgradeChoices,
+  type createSimState,
+} from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -236,9 +246,15 @@ const { MockSceneBase } = vi.hoisted(() => {
     public alpha = 1;
     public depth = 0;
     public width = 80;
+    public height = 18;
     public fontSizePx = 14;
     public lineSpacing = 0;
+    public cjkWidthScale = 1;
+    public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
+    public readonly context: {
+      measureText: (s: string) => { width: number };
+    };
     public readonly style: {
       color: string;
       wordWrap?: {
@@ -277,6 +293,37 @@ const { MockSceneBase } = vi.hoisted(() => {
       if (typeof style?.lineSpacing === 'number') {
         this.lineSpacing = style.lineSpacing;
       }
+      this.context = {
+        measureText: (s: string) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i += 1) {
+            const code = s.charCodeAt(i);
+            w +=
+              code > 0xff
+                ? this.fontSizePx * this.cjkWidthScale
+                : code === 32
+                  ? this.fontSizePx * 0.34
+                  : this.fontSizePx * 0.6;
+          }
+          return { width: w };
+        },
+      };
+      this.recomputeMetrics();
+    }
+
+    private recomputeMetrics(): void {
+      if (this.text.length === 0) {
+        this.height = 0;
+        return;
+      }
+      const wrapped = this.style.wordWrap?.callback
+        ? this.style.wordWrap.callback(this.text, this)
+        : this.text;
+      const lines = wrapped.split('\n');
+      const lineCount = Math.max(1, lines.length);
+      this.height =
+        lineCount * (this.fontSizePx * this.cjkLineHeightRatio) +
+        Math.max(0, lineCount - 1) * this.lineSpacing;
     }
 
     public setOrigin(): this {
@@ -303,6 +350,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public setText(t: string): this {
       this.setTextCalls += 1;
       this.text = t;
+      this.recomputeMetrics();
       return this;
     }
     public setColor(c: string): this {
@@ -318,11 +366,13 @@ const { MockSceneBase } = vi.hoisted(() => {
       const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
       if (Number.isFinite(parsed)) {
         this.fontSizePx = parsed;
+        this.recomputeMetrics();
       }
       return this;
     }
     public setLineSpacing(v: number): this {
       this.lineSpacing = v;
+      this.recomputeMetrics();
       return this;
     }
     public setScale(): this {
@@ -3155,17 +3205,27 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap!.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces 断脊 exclusion before & after unlock
+    // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces turret exclusions before & after unlock
+    const glassExclNames: string[] = [];
+    for (const tid of CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets ?? []) {
+      const name = TURRET_BY_ID[tid]?.name;
+      if (name && !glassExclNames.includes(name)) {
+        glassExclNames.push(name);
+      }
+    }
+    const glassExclTag = `不适${glassExclNames.join('/')}`;
+    expect(glassExclTag).toContain('不适断脊');
+
     const glassSlot = s.armoryCardSlots[3]!;
     expect(glassSlot.titleText.text).toBe('薄壳死斗');
     expect(glassSlot.subText.text).toContain('95灰');
-    expect(glassSlot.subText.text).toContain('不适断脊');
+    expect(glassSlot.subText.text).toContain(glassExclTag);
 
-    // Click 薄壳死斗 with insufficient Ash -> notice includes （不适断脊）, clean · separator, no trailing space before …, and fits 1 line
+    // Click 薄壳死斗 with insufficient Ash -> notice includes （${glassExclTag}）, clean · separator, no trailing space before …, and fits 1 line
     leftClick(s, 393, 532);
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('灰烬不足');
-    expect(s.armoryNoticeLabel.text).toContain('（不适断脊） · ');
+    expect(s.armoryNoticeLabel.text).toContain(`（${glassExclTag}） · `);
     expect(s.armoryNoticeLabel.text).not.toMatch(/\s…|[，、；：]…/);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
 
@@ -3195,7 +3255,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.keysByCode.get(50)?.emit('down', {}, { repeat: true });
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('已解锁并装配 断脊');
-    expect(glassSlot.subText.text).toContain('不适断脊');
+    expect(glassSlot.subText.text).toContain(glassExclTag);
 
     // Verify all 6 turrets' selected/insufficient notices fit <= 450px (1 clean line)
     for (const keyCode of [49, 50, 51, 52, 53, 54]) {
@@ -3215,22 +3275,22 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     leftClick(s, 393, 532);
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toContain('已解锁规则卡「薄壳死斗」');
-    expect(s.armoryNoticeLabel.text).toContain('（不适断脊）');
+    expect(s.armoryNoticeLabel.text).toContain(`（${glassExclTag}）`);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(glassSlot.subText.text).toBe('已入池（当前炮型不抽取）');
     expect(glassSlot.subText.style.color).toBe('#fbbf24');
 
-    // Clicking already-unlocked 薄壳死斗 also keeps （不适断脊） cleanly without dangling punctuation before …
+    // Clicking already-unlocked 薄壳死斗 also keeps （${glassExclTag}） cleanly without dangling punctuation before …
     leftClick(s, 393, 532);
     s.renderOverlays();
-    expect(s.armoryNoticeLabel.text).toContain('「薄壳死斗」已入池（不适断脊）');
+    expect(s.armoryNoticeLabel.text).toContain(`「薄壳死斗」已入池（${glassExclTag}）`);
     expect(s.armoryNoticeLabel.text).not.toMatch(/\s…|[，、；：]…/);
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
 
-    // Switching back to ashrain updates slot subText to 已入池 · 不适断脊 in green
+    // Switching back to ashrain updates slot subText to 已入池 · ${glassExclTag} in green
     s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
     s.renderOverlays();
-    expect(glassSlot.subText.text).toBe('已入池 · 不适断脊');
+    expect(glassSlot.subText.text).toBe(`已入池 · ${glassExclTag}`);
     expect(glassSlot.subText.style.color).toBe('#4ade80');
 
     // formatCardExclusionTag deduplicates turret IDs cleanly
@@ -5963,5 +6023,449 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
     }
+  });
+
+  it('35. [Wave-10 BUG-5] 4-card compact detail panel clears Step 3 onboarding rim (>= 4px) & bottom bar (< 906), fits ALL 35 real cards at >= 10px with 0 truncation, and ellipsis-clamps 260-char overflow stress cards cleanly', () => {
+    type CompactDetailSceneAccess = SceneTestAccess & {
+      upgradeInputLockMs: number;
+      upgradeDetailAppliedText: string;
+      upgradeSubHint: { y: number; visible: boolean };
+      upgradeDetailTitle: {
+        x: number;
+        y: number;
+        text: string;
+        visible: boolean;
+        fontSizePx: number;
+      };
+      upgradeDetailBody: {
+        x: number;
+        y: number;
+        text: string;
+        visible: boolean;
+        height: number;
+        fontSizePx: number;
+        lineSpacing: number;
+        cjkWidthScale: number;
+        cjkLineHeightRatio: number;
+        setTextCalls: number;
+      };
+      upgradeHighlightRectScratch: { x: number; y: number; w: number; h: number };
+      getUpgradeCardLayout: (choiceCount: number) => {
+        readonly compact: boolean;
+        readonly cardH: number;
+        readonly startY: number;
+        readonly gap: number;
+      };
+      hitTestUpgradeCard: (px: number, py: number) => number;
+    };
+
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(35);
+    const allIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
+    for (const keyId of [
+      'survival-kinetic-bulwark-slam',
+      'survival-aegis-discharge',
+      'ballistics-scorch-fuel-air',
+      'ballistics-ember-detonator',
+    ] as const) {
+      expect(allIds.has(keyId), `ALL_IMPLEMENTED_UPGRADE_CARDS contains ${keyId}`).toBe(true);
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as CompactDetailSceneAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.upgradeInputLockMs = 0;
+
+    const layout = s.getUpgradeCardLayout(4);
+    expect(layout.compact).toBe(true);
+    expect(layout.cardH).toBe(144);
+    expect(layout.gap).toBeGreaterThanOrEqual(10);
+
+    const makeChoice = (id: string, name: string, summary: string) => ({
+      id,
+      name,
+      category: '规则改写',
+      summary,
+      kind: 'rule_card' as const,
+    });
+
+    // Seed initial 4-card compact draft with the 4 longest expansion cards and hover Card 0
+    const longest4 = [
+      'survival-kinetic-bulwark-slam',
+      'survival-aegis-discharge',
+      'ballistics-scorch-fuel-air',
+      'ballistics-ember-detonator',
+    ].map((id) => {
+      const card = ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)!;
+      return makeChoice(card.id, card.name, card.ruleHook.ruleChangeSummary);
+    });
+    s.sim.upgradeChoices = longest4;
+
+    // Verify 100% SSOT consistency between compact rendering geometry and hitTestUpgradeCard
+    for (let i = 0; i < 4; i += 1) {
+      const cardY = layout.startY + i * (layout.cardH + layout.gap);
+      expect(s.hitTestUpgradeCard(270, cardY + 2), `compact card ${i} top hit`).toBe(i);
+      expect(
+        s.hitTestUpgradeCard(270, cardY + layout.cardH - 2),
+        `compact card ${i} bottom hit`,
+      ).toBe(i);
+      if (i < 3) {
+        expect(
+          s.hitTestUpgradeCard(270, cardY + layout.cardH + layout.gap * 0.5),
+          `inter-card gap ${i}->${i + 1} misses`,
+        ).toBe(-1);
+      }
+    }
+
+    s.aimX = 270;
+    s.aimY = layout.startY + layout.cardH * 0.5;
+    s.renderOverlays();
+
+    // Verify Step 3 onboarding rim is active, clears upgradeSubHint (y=186, 15px), and clears compact detail panel by >= 4px
+    const rim = s.upgradeHighlightRectScratch;
+    const expectedTotalH = 4 * layout.cardH + 3 * layout.gap;
+    expect(rim.y).toBe(layout.startY - 4);
+    expect(rim.h).toBe(expectedTotalH + 8);
+    expect(
+      rim.y,
+      'Step 3 highlight top clears upgradeSubHint (y=186, 15px at 1.32x)',
+    ).toBeGreaterThan(s.upgradeSubHint.y + 15 * 1.32 * 0.5);
+
+    const panelRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 48 && r.w === 444 && r.color === 0x0d121a && r.y >= 750,
+    );
+    expect(panelRect, 'compact detail panel background rendered').toBeDefined();
+    const panelY = panelRect!.y;
+    const panelH = panelRect!.h;
+    const panelBottom = panelY + panelH;
+    const rimBottom = rim.y + rim.h;
+
+    expect(
+      panelY - rimBottom,
+      `compact detail panel top (${panelY}) must clear Step 3 rim bottom (${rimBottom}) by >= 4px`,
+    ).toBeGreaterThanOrEqual(4);
+    expect(
+      panelBottom,
+      `compact detail panel bottom (${panelBottom}) must stay <= 902 and well above BOTTOM_BAR_TOP_Y (906)`,
+    ).toBeLessThanOrEqual(902);
+    expect(906 - panelBottom).toBeGreaterThanOrEqual(4);
+    expect(s.upgradeDetailTitle.y).toBeGreaterThan(820);
+    expect(s.upgradeDetailTitle.y - 12.5 * 0.5).toBeGreaterThan(panelY + 1.5);
+    expect(s.upgradeDetailBody.y).toBeGreaterThan(s.upgradeDetailTitle.y + 12.5 * 0.5);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.arcCalls).toBe(0);
+
+    // Exhaustively verify ALL 35 implemented cards under both standard 1.32x CJK metrics
+    // and realistic Windows YaHei 1.45x line height (including 1.15x wider glyph width)
+    const metricProfiles: ReadonlyArray<{
+      readonly label: string;
+      readonly cjkLineHeightRatio: number;
+      readonly cjkWidthScale: number;
+    }> = [
+      { label: '1.32x/1.00w', cjkLineHeightRatio: 1.32, cjkWidthScale: 1.0 },
+      { label: '1.45x/1.15w', cjkLineHeightRatio: 1.45, cjkWidthScale: 1.15 },
+    ];
+    for (const profile of metricProfiles) {
+      s.upgradeDetailBody.cjkLineHeightRatio = profile.cjkLineHeightRatio;
+      s.upgradeDetailBody.cjkWidthScale = profile.cjkWidthScale;
+
+      for (let baseIdx = 0; baseIdx < ALL_IMPLEMENTED_UPGRADE_CARDS.length; baseIdx += 4) {
+        const batch = Array.from({ length: 4 }, (_, slotIdx) => {
+          const card =
+            ALL_IMPLEMENTED_UPGRADE_CARDS[
+              (baseIdx + slotIdx) % ALL_IMPLEMENTED_UPGRADE_CARDS.length
+            ]!;
+          return makeChoice(card.id, card.name, card.ruleHook.ruleChangeSummary);
+        });
+        s.sim.upgradeChoices = batch;
+
+        for (let slotIdx = 0; slotIdx < 4; slotIdx += 1) {
+          const choice = batch[slotIdx]!;
+          const meta = getCardVisualMeta(choice.id)!;
+          expect(meta, `${choice.id} has visual meta`).toBeDefined();
+
+          const cardY = layout.startY + slotIdx * (layout.cardH + layout.gap);
+          s.upgradeDetailAppliedText = '';
+          s.aimX = 270;
+          s.aimY = cardY + layout.cardH * 0.5;
+          s.renderOverlays();
+
+          expect(s.upgradeDetailTitle.visible, `${profile.label} ${choice.id} title visible`).toBe(true);
+          expect(s.upgradeDetailBody.visible, `${profile.label} ${choice.id} body visible`).toBe(true);
+          expect(
+            s.upgradeDetailBody.text,
+            `${profile.label} ${choice.id} must NOT truncate real card detailSummary`,
+          ).toBe(meta.detailSummary);
+          expect(s.upgradeDetailBody.text.endsWith('…')).toBe(false);
+          expect(
+            s.upgradeDetailBody.fontSizePx,
+            `${profile.label} ${choice.id} keeps readable >= 10px font`,
+          ).toBeGreaterThanOrEqual(10);
+          expect(
+            s.upgradeDetailBody.y + s.upgradeDetailBody.height,
+            `${profile.label} ${choice.id} fits inside compact detail bottom safe margin (${panelBottom - 5})`,
+          ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
+        }
+      }
+    }
+
+    // Synthetic 260-char overflow stress card: defensive ellipsis guard clamps strictly inside panelBottom - 5
+    const syntheticId = 'synthetic-wave10-overflow-stress';
+    const syntheticSummary =
+      '开潮保底 14 护罩并跨潮保留（单持上限 24、搭泄压罩上限 36）· 低档每 2 击蓄 4 盾且单潮铸盾封顶 36 · 高档耗 6 盾启 0.4 秒超压重轰并附带 132% 伤、+18% 破甲与强震退 · 命中已预热焦区触发油气爆燃，对半径 145% 内目标造成剩余灼烧 165%+34 伤害与 50% 破甲，同目标受爆间隔 0.25 秒 · 过载连击两怪拴 5 秒痛链传导 50% 直伤，并在吸伤满 14 或护罩碎裂时放出半圆反震波（基础 65 + 1.2×吸伤，吸伤封顶 48，45% 破甲），附加高热卸压急冻锥与双哨近防测试超长文案防溢出保护条款。';
+    expect(syntheticSummary.length).toBeGreaterThanOrEqual(260);
+
+    const mutableMetaMap = CARD_VISUAL_META_BY_ID as Record<string, CardVisualMeta>;
+    s.upgradeDetailBody.cjkLineHeightRatio = 1.32;
+    s.upgradeDetailBody.cjkWidthScale = 1.0;
+    try {
+      mutableMetaMap[syntheticId] = {
+        archetype: 'shield',
+        rarity: 'relic',
+        oneLiner: '超长压力测试',
+        cardSummary: '超长详情溢出压力测试卡片。',
+        detailSummary: syntheticSummary,
+        synergyPartnerIds: [],
+      };
+      s.sim.upgradeChoices = [
+        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+        longest4[1]!,
+        longest4[2]!,
+        longest4[3]!,
+      ];
+      s.upgradeDetailAppliedText = '';
+      s.aimX = 270;
+      s.aimY = layout.startY + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      expect(s.upgradeDetailBody.visible).toBe(true);
+      expect(s.upgradeDetailBody.fontSizePx).toBe(9);
+      expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+      expect(/[，、；：·（《【「]…$/.test(s.upgradeDetailBody.text)).toBe(false);
+      expect(s.upgradeDetailBody.text.length).toBeGreaterThan(20);
+      expect(s.upgradeDetailBody.text.length).toBeLessThan(syntheticSummary.length);
+      expect(
+        s.upgradeDetailBody.y + s.upgradeDetailBody.height,
+        `synthetic 260-char stress summary must clamp <= ${panelBottom - 5}`,
+      ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
+
+      // Subsequent animated frame (advancing visualTimeMs so renderUpgradeOverlay actually redraws)
+      // performs 0 extra setText calls on the cached truncated detail text!
+      const clearCallsBeforeRedraw = s.overlayGfx.clearCalls;
+      const setTextCallsAfterFit = s.upgradeDetailBody.setTextCalls;
+      (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
+      expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+
+      // Switching the SAME card from 4-card compact -> 3-card standard invalidates upgradeDetailAppliedCompact & refits in taller 118px box
+      s.sim.upgradeChoices = [
+        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+        longest4[1]!,
+        longest4[2]!,
+      ];
+      const standardLayout = s.getUpgradeCardLayout(3);
+      expect(standardLayout.compact).toBe(false);
+      s.aimX = 270;
+      s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
+      s.renderOverlays();
+      expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+
+      // UTF-16 surrogate pair safety + double-ellipsis strip on compact 4-card overflow
+      const surrogateId = 'synthetic-wave10-surrogate-overflow';
+      const surrogateSummary = `${'🔥热浪连锁…'.repeat(38)}🔥终结`;
+      mutableMetaMap[surrogateId] = {
+        ...mutableMetaMap[syntheticId]!,
+        detailSummary: surrogateSummary,
+      };
+      try {
+        s.sim.upgradeChoices = [
+          makeChoice(surrogateId, '代理对压测卡', surrogateSummary),
+          longest4[1]!,
+          longest4[2]!,
+          longest4[3]!,
+        ];
+        s.aimX = 270;
+        s.aimY = layout.startY + layout.cardH * 0.5;
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+        expect(s.upgradeDetailBody.text.endsWith('……')).toBe(false);
+        expect(/[\uD800-\uDBFF]…$/.test(s.upgradeDetailBody.text)).toBe(false);
+        expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(
+          panelBottom - 5 + 1e-4,
+        );
+      } finally {
+        delete mutableMetaMap[surrogateId];
+      }
+    } finally {
+      delete mutableMetaMap[syntheticId];
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('Armory owned permanent bonus 4-tier visual hierarchy (Maxed > Affordable > Owned Lv.1+ Cyan > Locked Lv.0), cumulative value subtext, zero-earcut segmented level pip bars, WCAG contrast, and 0 idle churn', () => {
+    const channelLin = (c: number): number => {
+      const srgb = c / 255;
+      return srgb <= 0.03928 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    };
+    const relLum = (hex: number): number =>
+      0.2126 * channelLin((hex >> 16) & 0xff) +
+      0.7152 * channelLin((hex >> 8) & 0xff) +
+      0.0722 * channelLin(hex & 0xff);
+    const contrast = (a: number, b: number): number => {
+      const l1 = relLum(a);
+      const l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const measure11px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 11 : 6.2;
+      }
+      return w;
+    };
+
+    const scene = new AshtideScene();
+    // Mixed 4-tier state with 100 Ash:
+    // - slot 0 (hull_reinforce): Lv.1/5, nextCost 85 <= 100 -> OWNED + AFFORDABLE (gold spotlight wins!)
+    // - slot 1 (barrel_calibration): Lv.2/5, nextCost 145 > 100 -> OWNED + NON-AFFORDABLE (cyan tier!)
+    // - slot 2 (cooling_manifold): Lv.5/5 -> MAXED (emerald tier!)
+    // - slot 3 (ash_salvage): Lv.0/4, nextCost 25 <= 100 (also verified at 0 Ash locked Lv.0 below)
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 1500,
+      bonusLevels: {
+        hull_reinforce: 1,
+        barrel_calibration: 2,
+        cooling_manifold: 5,
+        ash_salvage: 0,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      openArmory: (inputLockMs?: number) => void;
+      armoryBonusSlots: Array<{
+        titleText: { x: number; text: string; visible: boolean; style: { color: string } };
+        subText: { x: number; text: string; visible: boolean; style: { color: string } };
+      }>;
+    };
+
+    s.openArmory(0);
+    s.renderOverlays();
+
+    // Slot 0 (hull_reinforce Lv.1, affordable): warm amber fill + 3px gold bar + cumulative value subtext
+    expect(s.armoryBonusSlots[0]!.titleText.text).toBe('壁垒补强  Lv.1/5');
+    expect(s.armoryBonusSlots[0]!.titleText.style.color).toBe('#fef3c7');
+    expect(s.armoryBonusSlots[0]!.subText.text).toBe('当前 +6 耐久 · 下级 85 灰');
+    expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#fbbf24');
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 30 && r.y === 600 && r.w === 234 && r.h === 68 && r.color === 0x221b11),
+    ).toBe(true);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 32 && r.y === 602 && r.w === 3 && r.h === 64 && r.color === 0xfbbf24),
+    ).toBe(true);
+    const slot0Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 40 && r.x < 264);
+    expect(slot0Pips).toHaveLength(5);
+    expect(slot0Pips.filter((r) => r.color === 0xfbbf24)).toHaveLength(1);
+    expect(slot0Pips.filter((r) => r.color === 0x3d311f)).toHaveLength(4);
+
+    // Slot 1 (barrel_calibration Lv.2, owned non-affordable): cyan-tinted owned tier + 2px cyan accent bar + cumulative subtext
+    expect(s.armoryBonusSlots[1]!.titleText.text).toBe('膛线定标  Lv.2/5');
+    expect(s.armoryBonusSlots[1]!.titleText.style.color).toBe('#e2e8f0');
+    expect(s.armoryBonusSlots[1]!.subText.text).toBe('当前 +5% 伤害 · 下级 145 灰');
+    expect(s.armoryBonusSlots[1]!.subText.style.color).toBe('#7dd3fc');
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 276 && r.y === 600 && r.w === 234 && r.h === 68 && r.color === 0x14222b),
+    ).toBe(true);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 277.5 && r.y === 601.5 && r.w === 2 && r.h === 65 && r.color === 0x38bdf8),
+    ).toBe(true);
+    const slot1Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 286 && r.x < 510);
+    expect(slot1Pips).toHaveLength(5);
+    expect(slot1Pips.filter((r) => r.color === 0x38bdf8)).toHaveLength(2);
+    expect(slot1Pips.filter((r) => r.color === 0x243645)).toHaveLength(3);
+
+    // Slot 2 (cooling_manifold Lv.5/5, maxed): emerald tier + 5/5 emerald pips
+    expect(s.armoryBonusSlots[2]!.titleText.text).toBe('散热歧管  Lv.5/5');
+    expect(s.armoryBonusSlots[2]!.titleText.style.color).toBe('#86efac');
+    expect(s.armoryBonusSlots[2]!.subText.text).toBe('已满级（累计 +15% 散热）');
+    const slot2Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 40 && r.x < 264);
+    expect(slot2Pips).toHaveLength(5);
+    expect(slot2Pips.filter((r) => r.color === 0x4ade80)).toHaveLength(5);
+
+    // Zero earcut / strokePath & strict WCAG 1.4.3 (>=4.5:1) & 1.4.11 (>=3.0:1)
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(contrast(0xe2e8f0, 0x14222b)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(0x7dd3fc, 0x14222b)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(0x38bdf8, 0x14222b)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x38bdf8, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x38bdf8, 0x243645)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0xfbbf24, 0x221b11)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0xfbbf24, 0x3d311f)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x4ade80, 0x18241d)).toBeGreaterThanOrEqual(3.0);
+
+    // Zero steady-state idle redraw churn over 60 frames
+    const idleClears = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(2000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleClears);
+
+    // Drop Ash to 0 -> Slot 0 transitions to owned cyan tier while Slot 3 (Lv.0) stays calm recessed slate with 0/4 filled pips
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      totalAshEarned: 1500,
+      bonusLevels: {
+        hull_reinforce: 1,
+        barrel_calibration: 4,
+        cooling_manifold: 4,
+        ash_salvage: 0,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.renderOverlays();
+    expect(s.armoryBonusSlots[0]!.titleText.style.color).toBe('#e2e8f0');
+    expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#7dd3fc');
+    expect(s.armoryBonusSlots[3]!.titleText.style.color).toBe('#94a3b8');
+    expect(s.armoryBonusSlots[3]!.subText.style.color).toBe('#94a3b8');
+    expect(s.armoryBonusSlots[3]!.subText.text).toBe('+10% 灰烬/级 · 升级 25 灰烬');
+    const slot3Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 286 && r.x < 510);
+    expect(slot3Pips).toHaveLength(4);
+    expect(slot3Pips.filter((r) => r.color === 0x252d3b)).toHaveLength(4);
+
+    // Verify all 4 bonuses at every Lv.1..maxLevel-1 stay strictly <= 214px with zero ellipsis/overflow
+    for (const lvl of [1, 2, 3, 4] as const) {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 2000,
+        bonusLevels: {
+          hull_reinforce: lvl,
+          barrel_calibration: lvl,
+          cooling_manifold: lvl,
+          ash_salvage: Math.min(lvl, 3),
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.renderOverlays();
+      for (const slot of s.armoryBonusSlots) {
+        expect(slot.subText.text).not.toContain('…');
+        expect(slot.subText.text).not.toContain('...');
+        expect(measure11px(slot.subText.text)).toBeLessThanOrEqual(214);
+      }
+    }
+
+    s.events.emit('shutdown');
   });
 });

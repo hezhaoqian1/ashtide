@@ -1,5 +1,9 @@
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
-import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
+import {
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+} from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
   resolveAshlingDefById,
@@ -11,6 +15,9 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
+  TidebringerId,
+  TidebringerPhaseDef,
+  TidebringerSummonDef,
 } from '../data/types.ts';
 import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
@@ -156,11 +163,9 @@ export function getBossEngageY(
   asher: Pick<Asher, 'isBoss'> &
     Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
 ): number {
-  if (hasTidebringerRuleOverride(asher)) {
-    const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
-    return Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
-  }
-  return BOSS_ENGAGE_Y;
+  const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
+  const hudBottomY = hasTidebringerRuleOverride(asher) ? 130 : 108;
+  return Math.max(BOSS_ENGAGE_Y, hudBottomY + safeRadius);
 }
 
 export function isBossEntering(
@@ -248,6 +253,31 @@ export function resolveTidebringerPhaseInterruptThresholdRatio(
     return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
   }
   return 0;
+}
+
+/**
+ * Zero-allocation Yield-to-SSOT resolver for Tidebringer phase escort summons.
+ * Upgrades canonical T15 P2 & T20 P2/P3 fallback summons to #9/#10 expansion ashling
+ * escorts when registered in `resolveAshlingDefById`, while preserving custom test `phase.summon`
+ * overrides untouched.
+ */
+export function resolveTidebringerPhaseSummon(
+  tidebringerId: TidebringerId | undefined,
+  phase: Pick<TidebringerPhaseDef, 'phaseIndex' | 'summon'> | undefined,
+): TidebringerSummonDef | undefined {
+  if (phase?.summon === undefined) {
+    return undefined;
+  }
+  if (tidebringerId !== undefined) {
+    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    if (canonicalPhase?.summon === phase.summon) {
+      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
+        return override;
+      }
+    }
+  }
+  return phase.summon;
 }
 
 export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
@@ -644,6 +674,7 @@ export function spawnAsherFromSpec(
   laneX: number | null,
   events: SimEvent[],
   overrideY?: number,
+  useEntryGridFallback = false,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -758,6 +789,51 @@ export function spawnAsherFromSpec(
         bestX = candX;
         if (minClearance >= 4) {
           break;
+        }
+      }
+    }
+    if (
+      !isBoss &&
+      overrideY === undefined &&
+      (avoidCorridor || useEntryGridFallback) &&
+      bestClearance < -radius * 0.25
+    ) {
+      const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+      const preferLeft = baseX < centerX;
+      const pMin = preferLeft ? minX : rightFlankMin;
+      const pMax = preferLeft ? leftFlankMax : maxX;
+      const sMin = preferLeft ? rightFlankMin : minX;
+      const sMax = preferLeft ? maxX : leftFlankMax;
+      const flankSlots = 5;
+      const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+      for (let slot = 0; slot < totalSlots; slot += 1) {
+        let candX: number;
+        if (splitFlanks) {
+          const isPrimary = slot < flankSlots;
+          const fMin = isPrimary ? pMin : sMin;
+          const fMax = isPrimary ? pMax : sMax;
+          candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+        } else {
+          const orderedSlot = preferLeft ? slot : totalSlots - 1 - slot;
+          candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
+        }
+        let minClearance = Number.POSITIVE_INFINITY;
+        for (let ai = 0; ai < state.ashers.length; ai += 1) {
+          const other = state.ashers[ai]!;
+          if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
+            continue;
+          }
+          const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
+          if (clearance < minClearance) {
+            minClearance = clearance;
+          }
+        }
+        if (minClearance > bestClearance + 1e-6) {
+          bestClearance = minClearance;
+          bestX = candX;
+          if (minClearance >= 0) {
+            break;
+          }
         }
       }
     }
@@ -889,9 +965,10 @@ export function spawnAsherFromSpec(
           )
         : 0;
     asher.surgeTicksLeft = 0;
+    const phase1Summon = resolveTidebringerPhaseSummon(def?.id, phase1);
     asher.summonCooldownTicks =
-      phase1?.summon && phase1.summon.periodicCount > 0
-        ? Math.max(1, Math.round(phase1.summon.intervalSec * TICK_RATE))
+      phase1Summon && phase1Summon.periodicCount > 0
+        ? Math.max(1, Math.round(phase1Summon.intervalSec * TICK_RATE))
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {
@@ -1338,6 +1415,66 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function hasEntryLineSpawnClearance(
+  state: SimState,
+  radius: number,
+  avoidCorridor: boolean,
+): boolean {
+  const rawMinX = state.world.roadLeft + radius;
+  const rawMaxX = state.world.roadRight - radius;
+  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const spawnWidthMult = clamp(
+    sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
+    0.05,
+    1,
+  );
+  const compressSpawn = !avoidCorridor && spawnWidthMult < 1;
+  const minX = compressSpawn
+    ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMinX;
+  const maxX = compressSpawn
+    ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMaxX;
+  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+  const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+  const y = -radius;
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+
+  const flankSlots = 5;
+  const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+  for (let slot = 0; slot < totalSlots; slot += 1) {
+    let candX: number;
+    if (splitFlanks) {
+      const isLeft = slot < flankSlots;
+      const fMin = isLeft ? minX : rightFlankMin;
+      const fMax = isLeft ? leftFlankMax : maxX;
+      candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+    } else {
+      candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);
+    }
+    let blocked = false;
+    for (let ai = 0; ai < asherLen; ai += 1) {
+      const other = ashers[ai]!;
+      if (other.hp <= 0 || other.speed <= 0 || other.y > y + radius + other.radius + 48) {
+        continue;
+      }
+      const minDist = (radius + other.radius) * 0.85;
+      const dx = candX - other.x;
+      const dy = y - other.y;
+      if (dx * dx + dy * dy < minDist * minDist) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
@@ -1393,12 +1530,45 @@ export function stepTideSpawner(
   let corridorActive = isBossCorridorActive(state);
   let bossSpawnedThisTick = false;
 
-  let spawnIndex = 0;
-  while (
-    spawnIndex < ts.pendingSpawns.length &&
-    ts.pendingSpawns[spawnIndex]!.spawnAtTick <= currentTideTick
-  ) {
-    const entry = ts.pendingSpawns[spawnIndex]!;
+  // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
+  // units directly on top of a saturated entry row (e.g. T15/T20 Boss-corridor twin swarms).
+  // Keep strict FIFO order among deferred free-lane spawns while never delaying Boss or explicit-lane spawns.
+  let writeIdx = 0;
+  let queueBlocked = false;
+  const pendingLen = ts.pendingSpawns.length;
+  for (let idx = 0; idx < pendingLen; idx += 1) {
+    const entry = ts.pendingSpawns[idx]!;
+    if (entry.spawnAtTick > currentTideTick) {
+      if (writeIdx !== idx) {
+        for (let rem = idx; rem < pendingLen; rem += 1) {
+          ts.pendingSpawns[writeIdx] = ts.pendingSpawns[rem]!;
+          writeIdx += 1;
+        }
+      } else {
+        writeIdx = pendingLen;
+      }
+      break;
+    }
+
+    const entryGateActive =
+      !entry.spec.isBoss &&
+      entry.laneX === null &&
+      entry.spec.speed !== 0 &&
+      (corridorActive || queueBlocked || entry.spawnAtTick < currentTideTick);
+    if (entryGateActive) {
+      const entryRadius = sanitizeFinite(entry.spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
+      const canSpawn =
+        !queueBlocked &&
+        (currentTideTick - entry.spawnAtTick >= 600 ||
+          hasEntryLineSpawnClearance(state, entryRadius, corridorActive));
+      if (!canSpawn) {
+        queueBlocked = true;
+        ts.pendingSpawns[writeIdx] = entry;
+        writeIdx += 1;
+        continue;
+      }
+    }
+
     let effectiveLaneX = entry.laneX;
     if (
       !entry.spec.isBoss &&
@@ -1409,20 +1579,16 @@ export function stepTideSpawner(
       effectiveLaneX =
         ts.spawnedCount % 2 === 0 ? HIGHWAY_LANES[0]! : HIGHWAY_LANES[4]!;
     }
-    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events);
+    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events, undefined, entryGateActive);
     ts.spawnedCount += 1;
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
       corridorActive = isBossCorridorActive(state);
     }
-    spawnIndex += 1;
   }
 
+  ts.pendingSpawns.length = writeIdx;
   ts.tideTick = currentTideTick + 1;
-
-  if (spawnIndex > 0) {
-    ts.pendingSpawns.splice(0, spawnIndex);
-  }
 
   if (bossSpawnedThisTick) {
     ts.bossWarningEmitted = false;
