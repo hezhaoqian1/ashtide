@@ -1828,6 +1828,88 @@ export function fillThickLineFast(
   g.strokePath();
 }
 
+const CLIP_SEG_SCRATCH = new Float64Array(4);
+
+/**
+ * Zero-GC Liang-Barsky segment clipper writing clipped endpoints [x0, y0, x1, y1]
+ * into `CLIP_SEG_SCRATCH`. Returns false if the segment lies completely outside bounds.
+ */
+function clipSegmentLiangBarsky(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    !(minX < maxX) ||
+    !(minY < maxY)
+  ) {
+    return false;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+  for (let edge = 0; edge < 4; edge += 1) {
+    const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
+    const q =
+      edge === 0 ? x0 - minX : edge === 1 ? maxX - x0 : edge === 2 ? y0 - minY : maxY - y0;
+    if (p === 0) {
+      if (q < 0) {
+        return false;
+      }
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) {
+          return false;
+        }
+        if (r > t0) {
+          t0 = r;
+        }
+      } else {
+        if (r < t0) {
+          return false;
+        }
+        if (r < t1) {
+          t1 = r;
+        }
+      }
+    }
+  }
+  if (t1 <= t0 + 1e-9) {
+    return false;
+  }
+  CLIP_SEG_SCRATCH[0] = x0 + t0 * dx;
+  CLIP_SEG_SCRATCH[1] = y0 + t0 * dy;
+  CLIP_SEG_SCRATCH[2] = x0 + t1 * dx;
+  CLIP_SEG_SCRATCH[3] = y0 + t1 * dy;
+  return true;
+}
+
+/** Zero-GC width estimate for Boss HUD single-line labels (CJK=1.0em, ASCII=0.58em). */
+function estimateHudLabelWidthPx(text: string, fontSizePx: number): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    units +=
+      (code >= 0x3000 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef) ? 1 : 0.58;
+  }
+  return units * fontSizePx;
+}
+
 export function drawPrecomputedArcFast(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -3960,6 +4042,10 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarShieldCeil = -1;
   private lastBossBarTetherCount = -1;
   private lastBossBarInterruptStagger = false;
+  private lastBossBarTelegraphTagCode = -1;
+  private lastBossBarNameText = '';
+  private lastBossBarFormText = '';
+  private lastBossBarHpX = -1;
   private lastBossBarTrimHex = -1;
   private lastBossBarTrimCss = '#7dd3fc';
   private lastKnownThrottleTier: number | null = null;
@@ -9485,6 +9571,10 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarShieldCeil = -1;
     this.lastBossBarTetherCount = -1;
     this.lastBossBarInterruptStagger = false;
+    this.lastBossBarTelegraphTagCode = -1;
+    this.lastBossBarNameText = '';
+    this.lastBossBarFormText = '';
+    this.lastBossBarHpX = -1;
     this.lastBossBarTrimHex = -1;
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
@@ -23039,9 +23129,13 @@ export class AshtideScene extends Phaser.Scene {
             ringAlpha,
             bossHudClip,
           );
-          // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway / defenseLineY on both WebGL & Canvas2D via Liang-Barsky fillThickLineFast)
+          // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway / defenseLineY on WebGL via fillThickLineFast & on Canvas2D via exact Liang-Barsky clipped 2.8px strokes)
           // Shift lunge_surge chevrons cleanly below the universal Charge-Interrupt Progress Arc for ALL Bosses ([R9-1], [R23-4b])
           const lungeDefY = this.sim.world.defenseLineY;
+          const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+          const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+          const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+          const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
           for (let c = 0; c < 3; c += 1) {
             const cyChev = cy + interruptArcR + 18 + c * 18;
             if (cyChev - 8 >= lungeDefY) {
@@ -23050,28 +23144,82 @@ export class AshtideScene extends Phaser.Scene {
             const chevAlpha = flashVisible
               ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
               : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
-            fillThickLineFast(
-              g,
-              cx - r * 0.58,
-              cyChev - 8,
-              cx,
-              cyChev + 4,
-              2.8,
-              chargeColor,
-              chevAlpha,
-              WORLD_HIGHWAY_CLIP_BOUNDS,
-            );
-            fillThickLineFast(
-              g,
-              cx,
-              cyChev + 4,
-              cx + r * 0.58,
-              cyChev - 8,
-              2.8,
-              chargeColor,
-              chevAlpha,
-              WORLD_HIGHWAY_CLIP_BOUNDS,
-            );
+            const lx = cx - r * 0.58;
+            const rx = cx + r * 0.58;
+            const topY = cyChev - 8;
+            const tipY = cyChev + 4;
+            if (hasFastTri) {
+              fillThickLineFast(
+                g,
+                lx,
+                topY,
+                cx,
+                tipY,
+                2.8,
+                chargeColor,
+                chevAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+              fillThickLineFast(
+                g,
+                cx,
+                tipY,
+                rx,
+                topY,
+                2.8,
+                chargeColor,
+                chevAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+            } else {
+              const leg1Visible = clipSegmentLiangBarsky(
+                lx,
+                topY,
+                cx,
+                tipY,
+                clipMinX,
+                clipMaxX,
+                clipMinY,
+                clipMaxY,
+              );
+              const ax0 = CLIP_SEG_SCRATCH[0]!;
+              const ay0 = CLIP_SEG_SCRATCH[1]!;
+              const ax1 = CLIP_SEG_SCRATCH[2]!;
+              const ay1 = CLIP_SEG_SCRATCH[3]!;
+              const leg2Visible = clipSegmentLiangBarsky(
+                cx,
+                tipY,
+                rx,
+                topY,
+                clipMinX,
+                clipMaxX,
+                clipMinY,
+                clipMaxY,
+              );
+              if (leg1Visible || leg2Visible) {
+                g.lineStyle(2.8, chargeColor, chevAlpha);
+                g.beginPath();
+                if (leg1Visible) {
+                  g.moveTo(ax0, ay0);
+                  g.lineTo(ax1, ay1);
+                }
+                if (leg2Visible) {
+                  const bx0 = CLIP_SEG_SCRATCH[0]!;
+                  const by0 = CLIP_SEG_SCRATCH[1]!;
+                  const bx1 = CLIP_SEG_SCRATCH[2]!;
+                  const by1 = CLIP_SEG_SCRATCH[3]!;
+                  if (
+                    !leg1Visible ||
+                    Math.abs(bx0 - ax1) > 1e-4 ||
+                    Math.abs(by0 - ay1) > 1e-4
+                  ) {
+                    g.moveTo(bx0, by0);
+                  }
+                  g.lineTo(bx1, by1);
+                }
+                g.strokePath();
+              }
+            }
           }
         } else if (teleKind === 'ranged_barrage') {
           bossHudClip.minY = this.bossLawBadgeVisible
@@ -28570,21 +28718,54 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(this.bossBarNameLabel, bar.displayName);
       this.setTextIfChanged(this.bossBarFormLabel, formDisplay);
       this.setColorIfChanged(this.bossBarFormLabel, this.lastBossBarTrimCss);
+      if (
+        bar.displayName !== this.lastBossBarNameText ||
+        formDisplay !== this.lastBossBarFormText ||
+        this.lastBossBarHpX < 0
+      ) {
+        this.lastBossBarNameText = bar.displayName;
+        this.lastBossBarFormText = formDisplay;
+        const nameRight = 62 + estimateHudLabelWidthPx(bar.displayName, 12);
+        const formLeft = 478 - estimateHudLabelWidthPx(formDisplay, 11);
+        const targetHpX = Math.round((nameRight + formLeft) * 0.5);
+        if (targetHpX !== this.lastBossBarHpX) {
+          this.lastBossBarHpX = targetHpX;
+          this.bossBarHpLabel.setPosition(targetHpX, 76.5);
+        }
+      }
       const hpCeil = Math.ceil(bar.hpCurrent);
       const maxHpCeil = Math.ceil(bar.hpMax);
       const shieldCeil = Math.ceil(bar.shieldCurrent);
+      let telegraphTagCode = 0;
+      if (
+        activeBoss !== null &&
+        activeBoss.hp > 0 &&
+        !isBossEntering(activeBoss) &&
+        !interruptStaggered &&
+        (activeBoss.telegraphTicksLeft ?? 0) > 0
+      ) {
+        if (activeBoss.telegraphKind === 'lunge_surge') {
+          telegraphTagCode = 1;
+        } else if (activeBoss.telegraphKind === 'ranged_barrage') {
+          telegraphTagCode = activeBoss.shield > 0 ? 2 : 3;
+        } else if (activeBoss.telegraphKind === 'heat_flare') {
+          telegraphTagCode = 4;
+        }
+      }
       if (
         hpCeil !== this.lastBossBarHpCeil ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||
         shieldCeil !== this.lastBossBarShieldCeil ||
         tetherCount !== this.lastBossBarTetherCount ||
-        interruptStaggered !== this.lastBossBarInterruptStagger
+        interruptStaggered !== this.lastBossBarInterruptStagger ||
+        telegraphTagCode !== this.lastBossBarTelegraphTagCode
       ) {
         this.lastBossBarHpCeil = hpCeil;
         this.lastBossBarMaxHpCeil = maxHpCeil;
         this.lastBossBarShieldCeil = shieldCeil;
         this.lastBossBarTetherCount = tetherCount;
         this.lastBossBarInterruptStagger = interruptStaggered;
+        this.lastBossBarTelegraphTagCode = telegraphTagCode;
         const baseText =
           shieldCeil > 0
             ? `${hpCeil} / ${maxHpCeil}  [盾 ${shieldCeil}]`
@@ -28592,6 +28773,14 @@ export class AshtideScene extends Phaser.Scene {
         let hpText = tetherCount > 0 ? `${baseText}  [织盾×${tetherCount}]` : baseText;
         if (interruptStaggered) {
           hpText = `${hpText}  [破招僵直]`;
+        } else if (telegraphTagCode === 1) {
+          hpText = `${hpText}  [蓄力可断]`;
+        } else if (telegraphTagCode === 2) {
+          hpText = `${hpText}  [可反噬盾]`;
+        } else if (telegraphTagCode === 3) {
+          hpText = `${hpText}  [齐射可断]`;
+        } else if (telegraphTagCode === 4) {
+          hpText = `${hpText}  [热浪控温]`;
         }
         this.setTextIfChanged(this.bossBarHpLabel, hpText);
       }
