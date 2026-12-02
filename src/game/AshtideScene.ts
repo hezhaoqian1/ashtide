@@ -4043,6 +4043,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarTetherCount = -1;
   private lastBossBarInterruptStagger = false;
   private lastBossBarTelegraphTagCode = -1;
+  private lastBossBarHpColorKey = -1;
   private lastBossBarNameText = '';
   private lastBossBarFormText = '';
   private lastBossBarHpX = -1;
@@ -9572,6 +9573,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarTetherCount = -1;
     this.lastBossBarInterruptStagger = false;
     this.lastBossBarTelegraphTagCode = -1;
+    this.lastBossBarHpColorKey = -1;
     this.lastBossBarNameText = '';
     this.lastBossBarFormText = '';
     this.lastBossBarHpX = -1;
@@ -15474,6 +15476,41 @@ export class AshtideScene extends Phaser.Scene {
     return clamp(ticks / totalTicks, 0, 1);
   }
 
+  private resolveBossEffectiveInterruptThreshold(asher: Asher): number {
+    const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
+    if (rawInterruptThreshold > 0) {
+      return rawInterruptThreshold;
+    }
+    const isBreachfang =
+      asher.kind === 'tidebringer-breachfang' || asher.tidebringerId === 'tidebringer-breachfang';
+    const isWarden = asher.isBoss || asher.archetype === 'warden';
+    const wardenForm = isWarden ? asher.formIndex : 0;
+    return isBreachfang ? (wardenForm >= 3 ? 0.07 : 0.06) : 0.1;
+  }
+
+  private resolveBossTelegraphInterruptRatio(asher: Asher): number {
+    const teleKind = asher.telegraphKind;
+    if (teleKind !== 'lunge_surge' && teleKind !== 'ranged_barrage') {
+      return 0;
+    }
+    const effectiveInterruptThreshold = this.resolveBossEffectiveInterruptThreshold(asher);
+    if (effectiveInterruptThreshold <= 0) {
+      return 0;
+    }
+    const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
+    const damageRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
+    let shieldBreakRatio = 0;
+    const shieldTaken = asher.telegraphShieldDamageTaken ?? 0;
+    if (asher.shield > 0 && shieldTaken > 0) {
+      const minMeaningfulShield = Math.max(10, thresholdHp * 0.2);
+      const totalTelegraphShield = asher.shield + shieldTaken;
+      if (totalTelegraphShield >= minMeaningfulShield) {
+        shieldBreakRatio = clamp(shieldTaken / Math.max(1, totalTelegraphShield), 0, 1);
+      }
+    }
+    return clamp(Math.max(damageRatio, shieldBreakRatio), 0, 1);
+  }
+
   private resolveBossPhaseBannerSubtitle(kind: string, toForm: number): string {
     const def = Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, kind)
       ? TIDEBRINGER_BY_ID[kind as TidebringerId]
@@ -17138,7 +17175,7 @@ export class AshtideScene extends Phaser.Scene {
       fontFamily,
       fontSize: '11px',
       fontStyle: 'bold',
-      color: '#e2e8f0',
+      color: '#f4efe6',
       stroke: '#090b10',
       strokeThickness: 2,
     })
@@ -23288,15 +23325,7 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         // Semicircular Charge-Interrupt Progress Arc (§6.2): forward-facing prow gauge during all interruptible telegraphs (WebGL zero-strokePath, clipped below Top Boss HP Bar / Live Law Badge [R26-R3])
-        const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
-        const effectiveInterruptThreshold =
-          rawInterruptThreshold > 0
-            ? rawInterruptThreshold
-            : isBreachfang
-              ? wardenForm >= 3
-                ? 0.07
-                : 0.06
-              : 0.1;
+        const effectiveInterruptThreshold = this.resolveBossEffectiveInterruptThreshold(asher);
         if (
           (teleKind === 'lunge_surge' || teleKind === 'ranged_barrage') &&
           effectiveInterruptThreshold > 0
@@ -23309,18 +23338,7 @@ export class AshtideScene extends Phaser.Scene {
               ? 110
               : TOP_ENGAGE_Y;
           bossHudClip.maxY = DEFENSE_LINE_Y;
-          const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
-          const damageRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
-          let shieldBreakRatio = 0;
-          const shieldTaken = asher.telegraphShieldDamageTaken ?? 0;
-          if (asher.shield > 0 && shieldTaken > 0) {
-            const minMeaningfulShield = Math.max(10, thresholdHp * 0.2);
-            const totalTelegraphShield = asher.shield + shieldTaken;
-            if (totalTelegraphShield >= minMeaningfulShield) {
-              shieldBreakRatio = clamp(shieldTaken / Math.max(1, totalTelegraphShield), 0, 1);
-            }
-          }
-          const interruptRatio = Math.max(damageRatio, shieldBreakRatio);
+          const interruptRatio = this.resolveBossTelegraphInterruptRatio(asher);
           const arcR = interruptArcR;
           const arcStart = Math.PI * 0.14;
           const arcEnd = Math.PI * 0.86;
@@ -28663,6 +28681,22 @@ export class AshtideScene extends Phaser.Scene {
           : 0;
       const interruptStaggered =
         activeBoss !== null && (activeBoss.chargeInterruptStaggerTicks ?? 0) > 0;
+      let telegraphTagCode = 0;
+      if (
+        activeBoss !== null &&
+        activeBoss.hp > 0 &&
+        !isBossEntering(activeBoss) &&
+        !interruptStaggered &&
+        (activeBoss.telegraphTicksLeft ?? 0) > 0
+      ) {
+        if (activeBoss.telegraphKind === 'lunge_surge') {
+          telegraphTagCode = 1;
+        } else if (activeBoss.telegraphKind === 'ranged_barrage') {
+          telegraphTagCode = activeBoss.shield > 0 ? 2 : 3;
+        } else if (activeBoss.telegraphKind === 'heat_flare') {
+          telegraphTagCode = 4;
+        }
+      }
       if (interruptStaggered && activeBoss !== null) {
         const hudStaggerRatio = this.resolveBossStaggerRatio(activeBoss);
         if (hudStaggerRatio > 0) {
@@ -28675,6 +28709,56 @@ export class AshtideScene extends Phaser.Scene {
           const hudStaggerAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
           g.fillStyle(hudStaggerColor, hudStaggerAlpha);
           g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudStaggerRatio), 3);
+        }
+      } else if (telegraphTagCode > 0 && activeBoss !== null) {
+        // Live 4px counterplay telegraph cast + 2px interrupt-break sub-track (WCAG >= 4.5:1 & monotonic 8-tier Flash on 0x0b0e14, rendered BEFORE carved phase notches)
+        const rawTeleLeft = activeBoss.telegraphTicksLeft ?? 0;
+        const teleLeft = Number.isFinite(rawTeleLeft) ? rawTeleLeft : 0;
+        const rawTeleTotal = activeBoss.telegraphTotalTicks;
+        const teleTotal = Math.max(
+          teleLeft,
+          typeof rawTeleTotal === 'number' && Number.isFinite(rawTeleTotal) ? rawTeleTotal : teleLeft,
+          1,
+        );
+        const teleProgress = clamp(1 - teleLeft / teleTotal, 0, 1);
+        g.fillStyle(0x0b0e14, a);
+        g.fillRect(bx, by + bh - 4, bw, 4);
+        g.fillStyle(0x06080c, a);
+        g.fillRect(bx, by + bh - 4, bw, 1);
+        const teleFillColor =
+          telegraphTagCode === 1
+            ? flashVisible
+              ? lerpColor(0xf97316, 0xfb923c, flashIntensity)
+              : 0xd97706
+            : telegraphTagCode === 2
+              ? flashVisible
+                ? lerpColor(0x38bdf8, 0x7dd3fc, flashIntensity)
+                : 0x3b9ec7
+              : telegraphTagCode === 3
+                ? flashVisible
+                  ? lerpColor(0xfbbf24, 0xfde047, flashIntensity)
+                  : 0xd99226
+                : flashVisible
+                  ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
+                  : 0xe8677a;
+        const teleFillAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
+        g.fillStyle(teleFillColor, teleFillAlpha);
+        g.fillRect(bx, by + bh - 3, Math.max(2, bw * teleProgress), 3);
+        if (telegraphTagCode === 1 || telegraphTagCode === 2 || telegraphTagCode === 3) {
+          const hudInterruptRatio = this.resolveBossTelegraphInterruptRatio(activeBoss);
+          if (hudInterruptRatio > 0.01) {
+            const hudInterruptColor =
+              telegraphTagCode === 2
+                ? flashVisible
+                  ? lerpColor(0xbae6fd, 0xe0f2fe, flashIntensity)
+                  : 0x8ec5df
+                : flashVisible
+                  ? lerpColor(0xfde047, 0xfef08a, flashIntensity)
+                  : 0xdec85e;
+            const hudInterruptAlpha = (flashVisible ? 0.92 + 0.08 * flashIntensity : 0.9) * a;
+            g.fillStyle(hudInterruptColor, hudInterruptAlpha);
+            g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudInterruptRatio), 2);
+          }
         }
       }
 
@@ -28771,22 +28855,6 @@ export class AshtideScene extends Phaser.Scene {
       const hpCeil = Math.ceil(bar.hpCurrent);
       const maxHpCeil = Math.ceil(bar.hpMax);
       const shieldCeil = Math.ceil(bar.shieldCurrent);
-      let telegraphTagCode = 0;
-      if (
-        activeBoss !== null &&
-        activeBoss.hp > 0 &&
-        !isBossEntering(activeBoss) &&
-        !interruptStaggered &&
-        (activeBoss.telegraphTicksLeft ?? 0) > 0
-      ) {
-        if (activeBoss.telegraphKind === 'lunge_surge') {
-          telegraphTagCode = 1;
-        } else if (activeBoss.telegraphKind === 'ranged_barrage') {
-          telegraphTagCode = activeBoss.shield > 0 ? 2 : 3;
-        } else if (activeBoss.telegraphKind === 'heat_flare') {
-          telegraphTagCode = 4;
-        }
-      }
       if (
         hpCeil !== this.lastBossBarHpCeil ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||
@@ -28818,6 +28886,34 @@ export class AshtideScene extends Phaser.Scene {
           hpText = `${hpText}  [热浪控温]`;
         }
         this.setTextIfChanged(this.bossBarHpLabel, hpText);
+      }
+      const hpColorState = interruptStaggered ? 5 : telegraphTagCode;
+      const hpColorKey = (hpColorState << 1) | (flashVisible ? 1 : 0);
+      if (hpColorKey !== this.lastBossBarHpColorKey) {
+        this.lastBossBarHpColorKey = hpColorKey;
+        const hpLabelColor =
+          hpColorState === 5
+            ? flashVisible
+              ? '#fef08a'
+              : '#dec85e'
+            : hpColorState === 1
+              ? flashVisible
+                ? '#fed7aa'
+                : '#e2b687'
+              : hpColorState === 2
+                ? flashVisible
+                  ? '#bae6fd'
+                  : '#8ec5df'
+                : hpColorState === 3
+                  ? flashVisible
+                    ? '#fde68a'
+                    : '#dbc26b'
+                  : hpColorState === 4
+                    ? flashVisible
+                      ? '#fecdd3'
+                      : '#de9fa8'
+                    : '#f4efe6';
+        this.setColorIfChanged(this.bossBarHpLabel, hpLabelColor);
       }
       this.bossBarNameLabel.setAlpha(a).setVisible(true);
       this.bossBarFormLabel.setAlpha(a).setVisible(true);
