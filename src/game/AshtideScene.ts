@@ -236,13 +236,18 @@ import {
   drawArcChainBolt,
   drawAsherExpansionMarkers,
   drawBulwarkSlamRing,
+  drawCapacitorStrikeBolt,
   drawConcussionShockRing,
   drawEmberDetonationBurst,
   drawFuelAirDetonation,
+  drawFurnaceOverpressureBlast,
   drawGuardrailBankshotSpark,
   drawPainShackleTether,
   drawQuenchCryoCone,
+  drawResonanceCraterFx,
+  drawSlagMineStake,
   drawUpgradeCardChrome,
+  drawVacuumSlipstreamLane,
   drawWorldDeployable,
   getArchetypeVisualStyle,
   getRarityVisualStyle,
@@ -251,14 +256,20 @@ import {
   type AsherMarkerDrawOptions,
   type BankshotSparkOptions,
   type BulwarkSlamRingOptions,
+  type CapacitorStrikeBoltOptions,
   type ClipBoundsRect,
   type ConcussionRingOptions,
   type DeployableDrawOptions,
   type EmberDetonationOptions,
   type FuelAirDetonationOptions,
+  type FurnaceOverpressureBlastOptions,
   type PainShackleTetherOptions,
   type QuenchCryoConeOptions,
+  type ResonanceCraterFxOptions,
+  type ResonanceCraterMode,
+  type SlagMineStakeOptions,
   type UpgradeCardChromeParams,
+  type VacuumSlipstreamLaneOptions,
   type VisualCardArchetype,
   type VisualCardRarity,
   type WorldDeployableDrawInput,
@@ -373,6 +384,22 @@ const MAX_FUEL_AIR_FX = 6;
 const FUEL_AIR_FX_LIFE_MS = 380;
 const MAX_BULWARK_SLAM_FX = 3;
 const BULWARK_SLAM_FX_LIFE_MS = 420;
+const MAX_FURNACE_BLAST_FX = 6;
+const FURNACE_BLAST_FX_LIFE_MS = 380;
+const MAX_RESONANCE_CRATER_FX = 6;
+const RESONANCE_CRATER_FX_LIFE_MS = 360;
+const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
+const RESONANCE_CRATER_DEFAULT_RADIUS_PX = 105 * ROAD_TO_WORLD_SCALE;
+const RESONANCE_ANCHOR_DURATION_TICKS = Math.round(2.2 * TICK_RATE);
+const RESONANCE_REQUIRED_STACKS = 3;
+const MAX_CAPACITOR_STRIKE_FX = 8;
+const CAPACITOR_STRIKE_FX_LIFE_MS = 280;
+const MAX_SLAG_MINE_BLAST_FX = 6;
+const SLAG_MINE_BLAST_FX_LIFE_MS = 260;
+const SLAG_MINE_TRIGGER_RADIUS_PX = 42 * ROAD_TO_WORLD_SCALE;
+const SLAG_MINE_ARMING_TICKS = Math.max(1, Math.round(0.3 * TICK_RATE));
+// WCAG 2.1 SC 2.3.1: clamp Batch 2B bright burst cores to <= 2.94 Hz (< 3 Hz)
+const BATCH2B_BRIGHT_COOLDOWN_MS = 340;
 const PAIN_SHACKLE_TENSION_MAX_DIST_PX = 195;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 // WCAG 2.1 SC 2.3.1: clamp bright shield-discharge shock rings to <= 2.94 Hz (< 3 Hz)
@@ -836,6 +863,52 @@ interface BulwarkSlamFxEntry {
   x: number;
   y: number;
   radiusPx: number;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface FurnaceBlastFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  radiusPx: number;
+  stacks: number;
+  seed: number;
+  bright: boolean;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface ResonanceCraterFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  radiusPx: number;
+  seed: number;
+  bright: boolean;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface CapacitorStrikeFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  groundRadiusPx: number;
+  seed: number;
+  bright: boolean;
+  remainingMs: number;
+  lifeMs: number;
+}
+
+interface SlagMineBlastFxEntry {
+  active: boolean;
+  x: number;
+  y: number;
+  radiusPx: number;
+  empowered: boolean;
+  seed: number;
+  bright: boolean;
   remainingMs: number;
   lifeMs: number;
 }
@@ -4079,6 +4152,18 @@ export class AshtideScene extends Phaser.Scene {
   private fuelAirFxCursor = 0;
   private bulwarkSlamFxPool: BulwarkSlamFxEntry[] = [];
   private bulwarkSlamFxCursor = 0;
+  private furnaceBlastFxPool: FurnaceBlastFxEntry[] = [];
+  private furnaceBlastFxCursor = 0;
+  private furnaceBlastBrightCooldownMs = 0;
+  private resonanceCraterFxPool: ResonanceCraterFxEntry[] = [];
+  private resonanceCraterFxCursor = 0;
+  private resonanceCraterBrightCooldownMs = 0;
+  private capacitorStrikeFxPool: CapacitorStrikeFxEntry[] = [];
+  private capacitorStrikeFxCursor = 0;
+  private capacitorStrikeBrightCooldownMs = 0;
+  private slagMineBlastFxPool: SlagMineBlastFxEntry[] = [];
+  private slagMineBlastFxCursor = 0;
+  private slagMineBlastBrightCooldownMs = 0;
   private aegisDischargeFlashMs = 0;
   private aegisDischargeBrightCooldownMs = 0;
   private aegisDischargeFlashBright = false;
@@ -4295,6 +4380,41 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
     alpha: 1,
+  };
+  private readonly furnaceOptScratch: {
+    x: number; y: number; radiusPx: number; stacks: number; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect;
+  } = {
+    x: 0, y: 0, radiusPx: 68, stacks: 1, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly vacuumLaneOptScratch: {
+    x0: number; y0: number; x1: number; y1: number; halfWidthPx: number;
+    remainingRatio: number; timeSec: number; flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect;
+  } = {
+    x0: 0, y0: 0, x1: 0, y1: 0, halfWidthPx: 42 * ROAD_TO_WORLD_SCALE,
+    remainingRatio: 1, timeSec: 0, flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly resonanceOptScratch: {
+    x: number; y: number; radiusPx: number; mode: ResonanceCraterMode; stacks: number; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect;
+  } = {
+    x: 0, y: 0, radiusPx: RESONANCE_ANCHOR_RADIUS_PX, mode: 'anchor', stacks: 1, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly capacitorOptScratch: {
+    x: number; y: number; topY: number; groundRadiusPx: number; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect;
+  } = {
+    x: 0, y: 0, topY: WORLD_HIGHWAY_CLIP_BOUNDS.minY, groundRadiusPx: 32, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly slagMineOptScratch: {
+    x: number; y: number; stakeRadiusPx: number; triggerRadiusPx: number; armedRatio: number;
+    triggeredFlash: number; flashEnabled: boolean; flashIntensity: number; timeSec: number; bounds: ClipBoundsRect;
+  } = {
+    x: 0, y: 0, stakeRadiusPx: 14, triggerRadiusPx: SLAG_MINE_TRIGGER_RADIUS_PX, armedRatio: 1,
+    triggeredFlash: 0, flashEnabled: true, flashIntensity: 1, timeSec: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
   };
   private readonly bankshotAimClipScratch: {
     minX: number;
@@ -9144,6 +9264,18 @@ export class AshtideScene extends Phaser.Scene {
       this.fuelAirFxCursor = 0;
       this.bulwarkSlamFxPool.length = 0;
       this.bulwarkSlamFxCursor = 0;
+      this.furnaceBlastFxPool.length = 0;
+      this.furnaceBlastFxCursor = 0;
+      this.furnaceBlastBrightCooldownMs = 0;
+      this.resonanceCraterFxPool.length = 0;
+      this.resonanceCraterFxCursor = 0;
+      this.resonanceCraterBrightCooldownMs = 0;
+      this.capacitorStrikeFxPool.length = 0;
+      this.capacitorStrikeFxCursor = 0;
+      this.capacitorStrikeBrightCooldownMs = 0;
+      this.slagMineBlastFxPool.length = 0;
+      this.slagMineBlastFxCursor = 0;
+      this.slagMineBlastBrightCooldownMs = 0;
       this.aegisDischargeFlashMs = 0;
       this.aegisDischargeBrightCooldownMs = 0;
       this.aegisDischargeFlashBright = false;
@@ -9942,6 +10074,42 @@ export class AshtideScene extends Phaser.Scene {
       });
     }
 
+    this.furnaceBlastFxPool = [];
+    this.furnaceBlastFxCursor = 0;
+    for (let i = 0; i < MAX_FURNACE_BLAST_FX; i += 1) {
+      this.furnaceBlastFxPool.push({
+        active: false, x: 0, y: 0, radiusPx: 68, stacks: 1, seed: 0, bright: false,
+        remainingMs: 0, lifeMs: FURNACE_BLAST_FX_LIFE_MS,
+      });
+    }
+
+    this.resonanceCraterFxPool = [];
+    this.resonanceCraterFxCursor = 0;
+    for (let i = 0; i < MAX_RESONANCE_CRATER_FX; i += 1) {
+      this.resonanceCraterFxPool.push({
+        active: false, x: 0, y: 0, radiusPx: RESONANCE_CRATER_DEFAULT_RADIUS_PX, seed: 0, bright: false,
+        remainingMs: 0, lifeMs: RESONANCE_CRATER_FX_LIFE_MS,
+      });
+    }
+
+    this.capacitorStrikeFxPool = [];
+    this.capacitorStrikeFxCursor = 0;
+    for (let i = 0; i < MAX_CAPACITOR_STRIKE_FX; i += 1) {
+      this.capacitorStrikeFxPool.push({
+        active: false, x: 0, y: 0, groundRadiusPx: 32, seed: 0, bright: false,
+        remainingMs: 0, lifeMs: CAPACITOR_STRIKE_FX_LIFE_MS,
+      });
+    }
+
+    this.slagMineBlastFxPool = [];
+    this.slagMineBlastFxCursor = 0;
+    for (let i = 0; i < MAX_SLAG_MINE_BLAST_FX; i += 1) {
+      this.slagMineBlastFxPool.push({
+        active: false, x: 0, y: 0, radiusPx: 72, empowered: false, seed: 0, bright: false,
+        remainingMs: 0, lifeMs: SLAG_MINE_BLAST_FX_LIFE_MS,
+      });
+    }
+
     this.barrageBoltPool = [];
     this.barrageBoltCursor = 0;
     for (let i = 0; i < MAX_BARRAGE_BOLT_FX; i += 1) {
@@ -10054,6 +10222,38 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
       const entry = this.bulwarkSlamFxPool[i]!;
       entry.active = false;
+      entry.remainingMs = 0;
+    }
+    this.furnaceBlastFxCursor = 0;
+    this.furnaceBlastBrightCooldownMs = 0;
+    for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
+      const entry = this.furnaceBlastFxPool[i]!;
+      entry.active = false;
+      entry.bright = false;
+      entry.remainingMs = 0;
+    }
+    this.resonanceCraterFxCursor = 0;
+    this.resonanceCraterBrightCooldownMs = 0;
+    for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
+      const entry = this.resonanceCraterFxPool[i]!;
+      entry.active = false;
+      entry.bright = false;
+      entry.remainingMs = 0;
+    }
+    this.capacitorStrikeFxCursor = 0;
+    this.capacitorStrikeBrightCooldownMs = 0;
+    for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
+      const entry = this.capacitorStrikeFxPool[i]!;
+      entry.active = false;
+      entry.bright = false;
+      entry.remainingMs = 0;
+    }
+    this.slagMineBlastFxCursor = 0;
+    this.slagMineBlastBrightCooldownMs = 0;
+    for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
+      const entry = this.slagMineBlastFxPool[i]!;
+      entry.active = false;
+      entry.bright = false;
       entry.remainingMs = 0;
     }
     this.aegisDischargeFlashMs = 0;
@@ -10600,6 +10800,107 @@ export class AshtideScene extends Phaser.Scene {
     target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 240);
     target.remainingMs = BULWARK_SLAM_FX_LIFE_MS;
     target.lifeMs = BULWARK_SLAM_FX_LIFE_MS;
+  }
+
+  private spawnFurnaceBlastFx(
+    x: number, y: number, radiusPx: number, stacks: number, tick: number, bright: boolean,
+  ): void {
+    const len = this.furnaceBlastFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let target: FurnaceBlastFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.furnaceBlastFxCursor + step) % len;
+      const entry = this.furnaceBlastFxPool[idx]!;
+      if (!entry.active) { target = entry; this.furnaceBlastFxCursor = (idx + 1) % len; break; }
+    }
+    if (target === null) {
+      target = this.furnaceBlastFxPool[this.furnaceBlastFxCursor]!;
+      this.furnaceBlastFxCursor = (this.furnaceBlastFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 68);
+    target.stacks = clamp(Number.isFinite(stacks) ? Math.floor(stacks) : 1, 1, 5);
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 13) | 0, 19349663) ^ Math.imul(this.furnaceBlastFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = FURNACE_BLAST_FX_LIFE_MS;
+    target.lifeMs = FURNACE_BLAST_FX_LIFE_MS;
+  }
+
+  private spawnResonanceCraterFx(x: number, y: number, radiusPx: number, tick: number, bright: boolean): void {
+    const len = this.resonanceCraterFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let target: ResonanceCraterFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.resonanceCraterFxCursor + step) % len;
+      const entry = this.resonanceCraterFxPool[idx]!;
+      if (!entry.active) { target = entry; this.resonanceCraterFxCursor = (idx + 1) % len; break; }
+    }
+    if (target === null) {
+      target = this.resonanceCraterFxPool[this.resonanceCraterFxCursor]!;
+      this.resonanceCraterFxCursor = (this.resonanceCraterFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.radiusPx = Math.max(
+      16,
+      Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : RESONANCE_CRATER_DEFAULT_RADIUS_PX,
+    );
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 17) | 0, 83492791) ^ Math.imul(this.resonanceCraterFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = RESONANCE_CRATER_FX_LIFE_MS;
+    target.lifeMs = RESONANCE_CRATER_FX_LIFE_MS;
+  }
+
+  private spawnCapacitorStrikeFx(x: number, y: number, radiusPx: number, tick: number, bright: boolean): void {
+    const len = this.capacitorStrikeFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let target: CapacitorStrikeFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.capacitorStrikeFxCursor + step) % len;
+      const entry = this.capacitorStrikeFxPool[idx]!;
+      if (!entry.active) { target = entry; this.capacitorStrikeFxCursor = (idx + 1) % len; break; }
+    }
+    if (target === null) {
+      target = this.capacitorStrikeFxPool[this.capacitorStrikeFxCursor]!;
+      this.capacitorStrikeFxCursor = (this.capacitorStrikeFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.groundRadiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx * 0.34 : 32, 24, 38);
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 19) | 0, 19349663) ^ Math.imul(this.capacitorStrikeFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = CAPACITOR_STRIKE_FX_LIFE_MS;
+    target.lifeMs = CAPACITOR_STRIKE_FX_LIFE_MS;
+  }
+
+  private spawnSlagMineBlastFx(
+    x: number, y: number, radiusPx: number, empowered: boolean, tick: number, bright: boolean,
+  ): void {
+    const len = this.slagMineBlastFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let target: SlagMineBlastFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.slagMineBlastFxCursor + step) % len;
+      const entry = this.slagMineBlastFxPool[idx]!;
+      if (!entry.active) { target = entry; this.slagMineBlastFxCursor = (idx + 1) % len; break; }
+    }
+    if (target === null) {
+      target = this.slagMineBlastFxPool[this.slagMineBlastFxCursor]!;
+      this.slagMineBlastFxCursor = (this.slagMineBlastFxCursor + 1) % len;
+    }
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72);
+    target.empowered = empowered;
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 23) | 0, 83492791) ^ Math.imul(this.slagMineBlastFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = SLAG_MINE_BLAST_FX_LIFE_MS;
+    target.lifeMs = SLAG_MINE_BLAST_FX_LIFE_MS;
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
@@ -12112,6 +12413,56 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
         lastSectionBoundaryIdx = i;
+      } else if (
+        ev0?.type === 'furnace_blast' ||
+        ev0?.type === 'resonance_crater' ||
+        ev0?.type === 'slag_mine_detonate'
+      ) {
+        const displacesTargets =
+          ev0.type === 'resonance_crater' || (ev0.type === 'slag_mine_detonate' && ev0.empowered === true);
+        this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, ev0.radiusPx + 30);
+        if (typeof ev0.eventSpan === 'number' && Number.isFinite(ev0.eventSpan)) {
+          const startIdx = Math.max(0, i - Math.max(0, Math.trunc(ev0.eventSpan)));
+          for (let j = startIdx; j < i; j += 1) {
+            const prevEv = events[j];
+            if (prevEv?.type === 'hit') {
+              hitSecondaryFlags[j] = 1;
+              if (displacesTargets) this.recordMidTickDisplacedId(prevEv.targetId);
+            }
+          }
+        } else {
+          // Synthetic fallback strictly when eventSpan === undefined
+          const blastLimit = Math.max(0, Math.trunc(ev0.hitCount));
+          const blastReachSq = (ev0.radiusPx + 64) * (ev0.radiusPx + 64);
+          let marked = 0;
+          let lowestMarkedIdx = i;
+          for (let j = i - 1; j > lastSectionBoundaryIdx && marked < blastLimit; j -= 1) {
+            const prev = events[j];
+            if (prev?.type !== 'hit' || hitSecondaryFlags[j] !== 0 || prev.piercedCount !== 0 || prev.isCrit) continue;
+            const bdx = prev.x - ev0.x;
+            const bdy = prev.y - ev0.y;
+            const bDistSq = bdx * bdx + bdy * bdy;
+            if (bDistSq > blastReachSq) continue;
+            const expectedAngle = bDistSq > 1e-9 ? Math.atan2(bdy, bdx) : -Math.PI / 2;
+            if (Math.cos(prev.angle - expectedAngle) <= 0.99) continue;
+            let dup = false;
+            for (let k = j + 1; k < i; k += 1) {
+              const markedEv = events[k];
+              if (hitSecondaryFlags[k] === 3 && markedEv?.type === 'hit' && markedEv.targetId === prev.targetId) {
+                dup = true;
+                break;
+              }
+            }
+            if (dup) break;
+            hitSecondaryFlags[j] = 3;
+            lowestMarkedIdx = j;
+            if (displacesTargets) this.recordMidTickDisplacedId(prev.targetId);
+            marked += 1;
+          }
+          for (let k = lowestMarkedIdx; k < i; k += 1) {
+            if (hitSecondaryFlags[k] === 3) hitSecondaryFlags[k] = 1;
+          }
+        }
       } else if (
         ev0?.type === 'boss_ability' &&
         ev0.abilityKind === 'charge_interrupt' &&
@@ -13662,6 +14013,42 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'bulwark_slam': {
           this.spawnBulwarkSlamFx(ev.x, ev.y, ev.radiusPx);
+          break;
+        }
+        case 'furnace_blast': {
+          let furnaceBright = false;
+          if (this.furnaceBlastBrightCooldownMs <= 0) {
+            furnaceBright = true;
+            this.furnaceBlastBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+          }
+          this.spawnFurnaceBlastFx(ev.x, ev.y, ev.radiusPx, ev.stacks, ev.tick, furnaceBright);
+          break;
+        }
+        case 'resonance_crater': {
+          let craterBright = false;
+          if (this.resonanceCraterBrightCooldownMs <= 0) {
+            craterBright = true;
+            this.resonanceCraterBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+          }
+          this.spawnResonanceCraterFx(ev.x, ev.y, ev.radiusPx, ev.tick, craterBright);
+          break;
+        }
+        case 'capacitor_strike': {
+          let capBright = false;
+          if (this.capacitorStrikeBrightCooldownMs <= 0) {
+            capBright = true;
+            this.capacitorStrikeBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+          }
+          this.spawnCapacitorStrikeFx(ev.x, ev.y, ev.radiusPx, ev.tick, capBright);
+          break;
+        }
+        case 'slag_mine_detonate': {
+          let slagBright = false;
+          if (this.slagMineBlastBrightCooldownMs <= 0) {
+            slagBright = true;
+            this.slagMineBlastBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+          }
+          this.spawnSlagMineBlastFx(ev.x, ev.y, ev.radiusPx, ev.empowered, ev.tick, slagBright);
           break;
         }
       }
@@ -15382,6 +15769,18 @@ export class AshtideScene extends Phaser.Scene {
         this.aegisDischargeBrightCooldownMs - rawDtMs,
       );
     }
+    if (this.furnaceBlastBrightCooldownMs > 0) {
+      this.furnaceBlastBrightCooldownMs = Math.max(0, this.furnaceBlastBrightCooldownMs - rawDtMs);
+    }
+    if (this.resonanceCraterBrightCooldownMs > 0) {
+      this.resonanceCraterBrightCooldownMs = Math.max(0, this.resonanceCraterBrightCooldownMs - rawDtMs);
+    }
+    if (this.capacitorStrikeBrightCooldownMs > 0) {
+      this.capacitorStrikeBrightCooldownMs = Math.max(0, this.capacitorStrikeBrightCooldownMs - rawDtMs);
+    }
+    if (this.slagMineBlastBrightCooldownMs > 0) {
+      this.slagMineBlastBrightCooldownMs = Math.max(0, this.slagMineBlastBrightCooldownMs - rawDtMs);
+    }
     if (this.bossFlankCueBrightCooldownMs > 0) {
       this.bossFlankCueBrightCooldownMs = Math.max(
         0,
@@ -15761,6 +16160,34 @@ export class AshtideScene extends Phaser.Scene {
           entry.active = false;
           entry.remainingMs = 0;
         }
+      }
+
+      for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
+        const entry = this.furnaceBlastFxPool[i]!;
+        if (!entry.active) continue;
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+      }
+
+      for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
+        const entry = this.resonanceCraterFxPool[i]!;
+        if (!entry.active) continue;
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+      }
+
+      for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
+        const entry = this.capacitorStrikeFxPool[i]!;
+        if (!entry.active) continue;
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+      }
+
+      for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
+        const entry = this.slagMineBlastFxPool[i]!;
+        if (!entry.active) continue;
+        entry.remainingMs -= effDtMs;
+        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
       }
 
       if (this.aegisDischargeFlashMs > 0) {
@@ -17813,7 +18240,57 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Batch 1 battlefield deployables (#55 shoulder autocannons on outer road shoulders x=34/506; #56 arc pylons inside highway)
+    // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
+    const vacuumLanes = this.sim.vacuumLanes;
+    if (this.sim.phase === 'combat' && Array.isArray(vacuumLanes) && vacuumLanes.length > 0) {
+      this.vacuumLaneOptScratch.timeSec = this.visualTimeMs * 0.001;
+      this.vacuumLaneOptScratch.flashEnabled = flashVisible;
+      this.vacuumLaneOptScratch.flashIntensity = worldFlashIntensity;
+      this.vacuumLaneOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < vacuumLanes.length; i += 1) {
+        const lane = vacuumLanes[i]!;
+        if (lane.remainingTicks <= 0 || lane.halfWidthPx <= 0) continue;
+        this.vacuumLaneOptScratch.x0 = lane.x0;
+        this.vacuumLaneOptScratch.y0 = lane.y0;
+        this.vacuumLaneOptScratch.x1 = lane.x1;
+        this.vacuumLaneOptScratch.y1 = lane.y1;
+        this.vacuumLaneOptScratch.halfWidthPx = lane.halfWidthPx;
+        this.vacuumLaneOptScratch.remainingRatio =
+          lane.maxTicks > 0 ? clamp(lane.remainingTicks / lane.maxTicks, 0, 1) : 1;
+        drawVacuumSlipstreamLane(g, this.vacuumLaneOptScratch as VacuumSlipstreamLaneOptions);
+      }
+    }
+    const resEm = this.sim.expansionMods;
+    if (
+      this.sim.phase === 'combat' &&
+      resEm !== undefined &&
+      resEm.hasResonanceCrater === true &&
+      (resEm.resonanceAnchorStacks ?? 0) >= 1 &&
+      (resEm.resonanceAnchorExpireTick ?? -1) > this.sim.tick &&
+      Number.isFinite(resEm.resonanceAnchorX) &&
+      Number.isFinite(resEm.resonanceAnchorY)
+    ) {
+      const remainTicks = Math.max(0, (resEm.resonanceAnchorExpireTick ?? 0) - this.sim.tick);
+      const lifeRatio = clamp(remainTicks / RESONANCE_ANCHOR_DURATION_TICKS, 0, 1);
+      this.resonanceOptScratch.x = resEm.resonanceAnchorX;
+      this.resonanceOptScratch.y = resEm.resonanceAnchorY;
+      this.resonanceOptScratch.radiusPx = RESONANCE_ANCHOR_RADIUS_PX;
+      this.resonanceOptScratch.mode = 'anchor';
+      this.resonanceOptScratch.stacks = clamp(
+        Math.trunc(resEm.resonanceAnchorStacks),
+        1,
+        RESONANCE_REQUIRED_STACKS,
+      );
+      this.resonanceOptScratch.progress = lifeRatio < 0.25 ? clamp(1 - lifeRatio / 0.25, 0, 0.92) : 0;
+      this.resonanceOptScratch.flashEnabled = flashVisible;
+      this.resonanceOptScratch.flashIntensity = worldFlashIntensity;
+      this.resonanceOptScratch.seed =
+        (Math.trunc(resEm.resonanceAnchorX * 11) ^ Math.trunc(resEm.resonanceAnchorY * 17)) >>> 0;
+      this.resonanceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      drawResonanceCraterFx(g, this.resonanceOptScratch as ResonanceCraterFxOptions);
+    }
+
+    // Batch 1 & 2B battlefield deployables (#55 shoulder autocannons, #56 arc pylons, #57 slag mine stakes)
     const deployables = this.sim.deployables;
     if (Array.isArray(deployables) && deployables.length > 0) {
       const em = this.sim.expansionMods;
@@ -17830,6 +18307,25 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < deployables.length; i += 1) {
         const dep = deployables[i]!;
         if (!dep.permanent && dep.remainingTicks <= 0) {
+          continue;
+        }
+        if (dep.kind === 'slag_mine_stake') {
+          const armRatio = clamp(1 - dep.actionCooldownTicks / SLAG_MINE_ARMING_TICKS, 0, 1);
+          const trigFlash =
+            armRatio >= 1 && dep.remainingTicks > 0 && dep.remainingTicks <= TICK_RATE * 2
+              ? clamp(1 - dep.remainingTicks / (TICK_RATE * 2), 0, 0.5)
+              : 0;
+          this.slagMineOptScratch.x = dep.x;
+          this.slagMineOptScratch.y = dep.y;
+          this.slagMineOptScratch.stakeRadiusPx = dep.radius;
+          this.slagMineOptScratch.triggerRadiusPx = SLAG_MINE_TRIGGER_RADIUS_PX;
+          this.slagMineOptScratch.armedRatio = armRatio;
+          this.slagMineOptScratch.triggeredFlash = trigFlash;
+          this.slagMineOptScratch.flashEnabled = flashVisible;
+          this.slagMineOptScratch.flashIntensity = worldFlashIntensity;
+          this.slagMineOptScratch.timeSec = this.visualTimeMs * 0.001;
+          this.slagMineOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+          drawSlagMineStake(g, this.slagMineOptScratch as SlagMineStakeOptions);
           continue;
         }
         depScratch.kind = dep.kind;
@@ -18912,6 +19408,97 @@ export class AshtideScene extends Phaser.Scene {
         progress,
         this.quenchOptScratch as QuenchCryoConeOptions,
       );
+    }
+
+    // Batch 2B expansion transient FX pools (#24 furnace blast, #38 resonance crater, #44 capacitor strike, #57 slag mine blast)
+    this.furnaceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
+      const entry = this.furnaceBlastFxPool[i]!;
+      if (!entry.active) continue;
+      const allowBright = entry.bright && flashVisible;
+      this.furnaceOptScratch.x = entry.x;
+      this.furnaceOptScratch.y = entry.y;
+      this.furnaceOptScratch.radiusPx = entry.radiusPx;
+      this.furnaceOptScratch.stacks = entry.stacks;
+      this.furnaceOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.furnaceOptScratch.flashEnabled = allowBright;
+      this.furnaceOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
+      this.furnaceOptScratch.seed = entry.seed;
+      drawFurnaceOverpressureBlast(fx, this.furnaceOptScratch as FurnaceOverpressureBlastOptions);
+    }
+
+    this.resonanceOptScratch.mode = 'detonate';
+    this.resonanceOptScratch.stacks = RESONANCE_REQUIRED_STACKS;
+    this.resonanceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
+      const entry = this.resonanceCraterFxPool[i]!;
+      if (!entry.active) continue;
+      const allowBright = entry.bright && flashVisible;
+      this.resonanceOptScratch.x = entry.x;
+      this.resonanceOptScratch.y = entry.y;
+      this.resonanceOptScratch.radiusPx = entry.radiusPx;
+      this.resonanceOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.resonanceOptScratch.flashEnabled = allowBright;
+      this.resonanceOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
+      this.resonanceOptScratch.seed = entry.seed;
+      drawResonanceCraterFx(fx, this.resonanceOptScratch as ResonanceCraterFxOptions);
+    }
+
+    this.capacitorOptScratch.topY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+    this.capacitorOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
+      const entry = this.capacitorStrikeFxPool[i]!;
+      if (!entry.active) continue;
+      const allowBright = entry.bright && flashVisible;
+      this.capacitorOptScratch.x = entry.x;
+      this.capacitorOptScratch.y = entry.y;
+      this.capacitorOptScratch.groundRadiusPx = entry.groundRadiusPx;
+      this.capacitorOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.capacitorOptScratch.flashEnabled = allowBright;
+      this.capacitorOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
+      this.capacitorOptScratch.seed = entry.seed;
+      drawCapacitorStrikeBolt(fx, this.capacitorOptScratch as CapacitorStrikeBoltOptions);
+    }
+
+    for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
+      const entry = this.slagMineBlastFxPool[i]!;
+      if (!entry.active) continue;
+      const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      const fade = 1 - t;
+      if (fade <= 0.001) continue;
+      const effF = entry.bright && flashVisible ? flashIntensity : 0;
+      const easeOut = 1 - fade * fade;
+      const ringR = Math.max(8, entry.radiusPx * (0.28 + 0.72 * easeOut));
+      const ringColor = lerpColor(0xe89c44, 0xffd47a, effF);
+      const sparkColor = lerpColor(0xf0a848, 0xffe8a0, effF);
+      const ringAlpha = (1 - t * t) * (0.82 + 0.16 * effF);
+      drawPrecomputedRingFast(
+        fx, entry.x, entry.y, ringR, 12,
+        (entry.empowered ? 3.2 : 2.2) * (0.55 + 0.45 * fade),
+        ringColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
+      if (entry.empowered) {
+        drawPrecomputedRingFast(
+          fx, entry.x, entry.y, ringR * 0.64, 10,
+          1.8 * (0.55 + 0.45 * fade),
+          lerpColor(0xd97324, 0xffb454, effF), ringAlpha * 0.88, WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
+      const sparkCount = entry.empowered ? 6 : 4;
+      const baseAngle = ((entry.seed & 0xff) / 255) * Math.PI * 2;
+      const sparkIn = ringR * 0.48;
+      const sparkOut = Math.min(entry.radiusPx, ringR * 1.06);
+      for (let s = 0; s < sparkCount; s += 1) {
+        const ang = baseAngle + (s / sparkCount) * Math.PI * 2;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        fillThickLineFast(
+          fx, entry.x + ca * sparkIn, entry.y + sa * sparkIn,
+          entry.x + ca * sparkOut, entry.y + sa * sparkOut,
+          (entry.empowered ? 2.0 : 1.5) * (0.5 + 0.5 * fade),
+          sparkColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
     }
 
     // Draw ranged ember-spitter acid bolts, Boss ranged_barrage energy bolts & fissure-husk split bursts
@@ -26285,7 +26872,7 @@ export class AshtideScene extends Phaser.Scene {
     const em = this.sim.expansionMods;
     if (em !== undefined) {
       // Note: #37 焦域油气爆 (hasScorchFuelAir / fuelAirHeatMult) permanently scales spec.heatPerShot
-      // on card acquisition (like #55), so baseHeatPerShot already includes its +8% heat tax.
+      // on card acquisition (like #55 & #30 穿幕真空槽 +12%), so baseHeatPerShot already includes its +8% heat tax (and #30 +12%) without double-counting.
       if (em.hasRedlineGovernor === true) {
         const heatRatio = clamp(Number.isFinite(turret.heat) ? turret.heat / spec.maxHeat : 0, 0, 1);
         const redlineMin = Number.isFinite(turret.redlineMinRatio)

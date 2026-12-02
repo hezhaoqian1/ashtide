@@ -303,6 +303,8 @@ export interface Asher {
   lastFuelAirHitTick?: number;
   lastPainShackleTransferTick?: number;
   lastPainShackleSourceTick?: number;
+  stunTicksLeft?: number;
+  lastStunAppliedTick?: number;
 }
 
 export interface Projectile {
@@ -367,8 +369,17 @@ export interface Projectile {
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
   emberVolleyId?: number;
-  /** Shot volley identifier (shotsFired+1) stamped while #43 pain-shackle is active so single-volley multi-tick hits cannot self-transfer on link creation. */
+  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44 is active for single-volley caps & non-self-transfer. */
   volleyId?: number;
+  furnaceBlastStacks?: number;
+  furnaceBlastShotSeq?: number;
+  furnaceOutboundMult?: number;
+  vacuumHitIds?: number[];
+  vacuumFirstHitX?: number;
+  vacuumFirstHitY?: number;
+  vacuumLaneSpawned?: boolean;
+  gearshiftBonusCrit?: number;
+  hasDetonatedSlagMine?: boolean;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -376,7 +387,7 @@ export const MAX_DEPLOYABLES = 6;
 export type DeployableKind =
   | 'shoulder_autocannon'
   | 'arc_pylon'
-  | 'slag_mine'
+  | 'slag_mine_stake'
   | 'thermal_sink'
   | 'weld_drone'
   | 'gravity_barricade';
@@ -417,6 +428,11 @@ export interface PainShackleLink {
   remainingTicks: number;
   maxTicks: number;
   cooldownTicksLeft?: number;
+}
+
+export interface VacuumSlipstreamLane {
+  readonly id: number; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number;
+  readonly halfWidthPx: number; remainingTicks: number; readonly maxTicks: number; readonly createdAtTick: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -717,6 +733,18 @@ export interface ExpansionCardModifiers {
   bulwarkDirectDamageMult: number;
   bulwarkAbsorbedAccum: number;
   bulwarkRebuiltInTide: number;
+  hasFurnaceOverpressure: boolean; furnaceStacks: number; furnaceHeatAccum: number; furnaceIdleTicks: number;
+  furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number; hasVacuumSlipstream: boolean;
+  hasResonanceCrater: boolean; resonanceAnchorX: number; resonanceAnchorY: number; resonanceAnchorStacks: number;
+  resonanceAnchorExpireTick: number; resonanceCooldownTicks: number; resonanceMatchedVolleyId: number;
+  /** Bounded (<=16) flat zero-GC ring of volley IDs that already matched the #38 anchor. */
+  resonanceMatchedVolleyIds: number[];
+  resonancePendingVolleyId: number; resonancePendingX: number; resonancePendingY: number;
+  hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
+  capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
+  /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
+  capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
+  hasSlagMineStake: boolean; slagMineSpawnCooldownTicks: number; slagMineLastFireTick: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -963,7 +991,7 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
-  readonly arcSource?: 'conductor' | 'shackle' | 'pylon';
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor';
 }
 
 export interface ShieldDischargeEvent {
@@ -1026,6 +1054,28 @@ export interface BulwarkSlamEvent {
   readonly hitCount: number;
 }
 
+export interface FurnaceBlastEvent {
+  readonly type: 'furnace_blast'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly stacks: number; readonly damage: number; readonly hitCount: number;
+  readonly eventSpan?: number;
+}
+
+export interface ResonanceCraterEvent {
+  readonly type: 'resonance_crater'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface CapacitorStrikeEvent {
+  readonly type: 'capacitor_strike'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hopCount: number; readonly stunnedCount: number;
+}
+
+export interface SlagMineDetonateEvent {
+  readonly type: 'slag_mine_detonate'; readonly tick: number; readonly deployableId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number; readonly damage: number;
+  readonly empowered: boolean; readonly hitCount: number; readonly eventSpan?: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1053,7 +1103,11 @@ export type SimEvent =
   | DeployableFireEvent
   | QuenchConeEvent
   | FuelAirBlastEvent
-  | BulwarkSlamEvent;
+  | BulwarkSlamEvent
+  | FurnaceBlastEvent
+  | ResonanceCraterEvent
+  | CapacitorStrikeEvent
+  | SlagMineDetonateEvent;
 
 export interface SimState {
   seed: number;
@@ -1077,6 +1131,7 @@ export interface SimState {
   burnZones: BurnZone[];
   deployables: DeployableEntity[];
   painShackles?: PainShackleLink[];
+  vacuumLanes?: VacuumSlipstreamLane[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;

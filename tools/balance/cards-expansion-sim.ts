@@ -80,6 +80,9 @@ const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 210;
 const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
+const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
+const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
+const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
 
 export const EXPANSION_BOT_FALLBACK_DEFAULTS = {
   redlineGovHeatMult: 0.76,
@@ -161,6 +164,18 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
     ],
     turrets: ['ashrain', 'cinderlob', 'mawbore'],
   },
+  {
+    id: 'slag-mine-fuel-air',
+    name: '地桩油气爆 (#57+#37)',
+    cardIds: ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air'],
+    turrets: ['ashrain', 'cinderlob', 'mawbore'],
+  },
+  {
+    id: 'vacuum-skewer',
+    name: '真空贯脊串 (#30+#28)',
+    cardIds: ['ballistics-vacuum-slipstream', 'ballistics-skewer-rupture'],
+    turrets: ['ashlance', 'tidereel'],
+  },
 ];
 
 /** Backward-compatible alias exporting the full expansion synergy preset list. */
@@ -177,6 +192,7 @@ export interface ExpansionBotState {
   ventBarrierHoldActive: boolean;
   shoulderPauseTicks: number;
   lastPylonShotTick: number;
+  lastSlagMineShotTick: number;
 }
 
 export interface ExpansionEvalOptions {
@@ -398,6 +414,7 @@ export function createExpansionBotState(): ExpansionBotState {
     ventBarrierHoldActive: false,
     shoulderPauseTicks: 0,
     lastPylonShotTick: -PYLON_RELAY_SHOOT_COOLDOWN_TICKS - 1,
+    lastSlagMineShotTick: -SLAG_MINE_FLICK_COOLDOWN_TICKS - 1,
   };
 }
 
@@ -700,21 +717,56 @@ function findArcConductorTarget(state: SimState): Asher | null {
   return null;
 }
 
+function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
+  const deployables = state.deployables;
+  if (state.expansionMods?.hasSlagMineStake !== true || !Array.isArray(deployables) || deployables.length === 0) return null;
+  const specRange = state.turret.spec.range ?? 0;
+  let best: DeployableEntity | null = null;
+  let bestNearby = 0;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
+    if (specRange > 0 && Math.hypot(d.x - state.turret.x, d.y - state.turret.y) > specRange + d.radius) continue;
+    const nearby = countEnemiesNearPoint(state, d.x, d.y, SLAG_MINE_EMPOWERED_RADIUS_PX);
+    if (nearby > bestNearby || (nearby > 0 && nearby === bestNearby && best !== null && (d.y > best.y || (d.y === best.y && d.id < best.id)))) {
+      bestNearby = nearby;
+      best = d;
+    }
+  }
+  return bestNearby >= 1 ? best : null;
+}
+
+function findResonanceAnchorTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasResonanceCrater !== true || (em.resonanceAnchorStacks ?? 0) < 1 || state.tick > (em.resonanceAnchorExpireTick ?? -1)) return null;
+  const radiusSq = RESONANCE_ANCHOR_RADIUS_PX * RESONANCE_ANCHOR_RADIUS_PX;
+  let best: Asher | null = null;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const dx = a.x - em.resonanceAnchorX;
+    const dy = a.y - em.resonanceAnchorY;
+    if (dx * dx + dy * dy <= radiusSq && (best === null || compareNearWall(a, best) < 0)) best = a;
+  }
+  return best;
+}
+
 function findSkewerAlignedTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
-  if (em === undefined || em.hasSkewerRupture !== true) {
+  if (em === undefined || (em.hasSkewerRupture !== true && em.hasVacuumSlipstream !== true)) {
     return null;
   }
+  const minLineup = em.hasSkewerRupture === true ? 2 : 3;
   const ashers = state.ashers;
   const tx = state.turret.x;
   const ty = state.turret.y;
   const sampleLimit = Math.min(ashers.length, 14);
-  if (sampleLimit < 2) {
+  if (sampleLimit < minLineup) {
     return null;
   }
 
   let bestTarget: Asher | null = null;
-  let bestScore = 1;
+  let bestScore = minLineup - 1;
   for (let i = 0; i < sampleLimit; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a)) {
@@ -749,12 +801,82 @@ function findSkewerAlignedTarget(state: SimState): Asher | null {
       }
     }
     const score = linedUp + a.y * 0.0005;
-    if (linedUp >= 2 && score > bestScore) {
+    if (linedUp >= minLineup && score > bestScore) {
       bestScore = score;
       bestTarget = a;
     }
   }
   return bestTarget;
+}
+
+function findVacuumLaneTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  const lanes = state.vacuumLanes;
+  if (em?.hasVacuumSlipstream !== true || !Array.isArray(lanes) || lanes.length === 0) {
+    return null;
+  }
+  let bestTarget: Asher | null = null;
+  let bestScore = 0;
+  for (let l = 0; l < lanes.length; l += 1) {
+    const lane = lanes[l]!;
+    if (lane.remainingTicks <= 0) continue;
+    const dx = lane.x1 - lane.x0;
+    const dy = lane.y1 - lane.y0;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) continue;
+    let laneCount = 0;
+    let laneHasBoss = false;
+    let laneBest: Asher | null = null;
+    let laneBestAxisDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a)) continue;
+      const t = clamp(((a.x - lane.x0) * dx + (a.y - lane.y0) * dy) / lenSq, 0, 1);
+      const px = lane.x0 + dx * t;
+      const py = lane.y0 + dy * t;
+      const dist = Math.hypot(a.x - px, a.y - py);
+      if (dist <= lane.halfWidthPx + a.radius) {
+        laneCount += 1;
+        if (a.isBoss) {
+          laneHasBoss = true;
+          laneBest = a;
+          laneBestAxisDist = -1;
+        } else if (!laneHasBoss && (dist < laneBestAxisDist - 4 || (Math.abs(dist - laneBestAxisDist) <= 4 && (laneBest === null || compareNearWall(a, laneBest) < 0)))) {
+          laneBestAxisDist = dist;
+          laneBest = a;
+        }
+      }
+    }
+    if (laneBest !== null && (laneHasBoss || laneCount >= 3)) {
+      const score = laneCount + (laneHasBoss ? 4 : 0) + laneBest.y * 0.001;
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = laneBest;
+      }
+    }
+  }
+  return bestTarget;
+}
+
+function findFurnaceArmedClusterTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasFurnaceOverpressure !== true || em.furnaceOverpressureArmed !== true) {
+    return null;
+  }
+  const blastR = 115 * ROAD_TO_WORLD_SCALE;
+  let best: Asher | null = null;
+  let bestWeight = 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const nearby = countEnemiesNearPoint(state, a.x, a.y, blastR);
+    const weight = nearby + (a.isBoss ? 3 : a.armor > 0 || a.shield > 0 ? 1.5 : 0) + a.y * 0.0005;
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      best = a;
+    }
+  }
+  return best;
 }
 
 function findCasingBypassAlignedTarget(state: SimState): Asher | null {
@@ -1241,6 +1363,9 @@ function selectPrimaryTarget(
     };
   }
 
+  const resonanceTarget = findResonanceAnchorTarget(state);
+  if (resonanceTarget !== null) return { target: resonanceTarget, hasUrgent: false, targetProtected: isProtected(resonanceTarget) };
+
   if (
     prioritizeProtected &&
     bestSpitter === null &&
@@ -1271,8 +1396,26 @@ function selectPrimaryTarget(
     }
   }
 
+  const furnaceTarget = findFurnaceArmedClusterTarget(state);
+  if (furnaceTarget !== null) {
+    return {
+      target: furnaceTarget,
+      hasUrgent: false,
+      targetProtected: isProtected(furnaceTarget),
+    };
+  }
+
+  const vacuumTarget = findVacuumLaneTarget(state);
+  if (vacuumTarget !== null && bestSprinter === null && bestSpitter === null) {
+    return {
+      target: vacuumTarget,
+      hasUrgent: false,
+      targetProtected: isProtected(vacuumTarget),
+    };
+  }
+
   const skewerTarget = findSkewerAlignedTarget(state);
-  if (skewerTarget !== null && bestSprinter === null) {
+  if (skewerTarget !== null && bestSprinter === null && bestSpitter === null) {
     return {
       target: skewerTarget,
       hasUrgent: false,
@@ -1463,6 +1606,7 @@ export function chooseExpansionBotInput(
   let hasUrgent = botState !== null ? botState.cachedHasUrgent : false;
   let targetProtected = botState !== null ? botState.cachedTargetProtected : false;
   let aimedAtPylonThisTick = false;
+  let aimedAtStakeThisTick = false;
 
   if (shouldRecalc) {
     const selection = selectPrimaryTarget(state);
@@ -1474,6 +1618,7 @@ export function chooseExpansionBotInput(
     // guarded against aiming away from imminent defense-line threats (maxEnemyY >= 600) or isolated mawbore pylons
     let aimedAtPylon = false;
     const lastPylonTick = botState !== null ? botState.lastPylonShotTick : -999;
+    const lastStakeTick = botState !== null ? botState.lastSlagMineShotTick : -999;
     const imminentThreat =
       hasUrgent ||
       maxEnemyY >= PYLON_AIM_DANGER_Y ||
@@ -1496,6 +1641,15 @@ export function chooseExpansionBotInput(
         targetProtected = false;
         aimedAtPylon = true;
         aimedAtPylonThisTick = true;
+      }
+    }
+
+    // #57 Slag Mine Stake: deliberate flick-shoot on armed stakes when enemies are inside empowered blast radius
+    if (!aimedAtPylon && em?.hasSlagMineStake === true && canFireAtPylonSoon && !imminentThreat && state.tick - lastStakeTick >= SLAG_MINE_FLICK_COOLDOWN_TICKS) {
+      const stake = findBestShootableSlagMine(state);
+      if (stake !== null) {
+        aimX = stake.x; aimY = stake.y; hasTarget = true; targetProtected = false;
+        aimedAtPylon = true; aimedAtStakeThisTick = true;
       }
     }
 
@@ -1698,8 +1852,22 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Base redline surfing (70%–86% target band) with #23 recovery and #31 protected-target Tier 2/3 awareness
+  // Base redline surfing (70%–86% target band) with #23 recovery, #24 furnace stacking, and #31 Tier 2/3 awareness
   const wantCasingHighTier = hasCasingBypass && targetProtected;
+  const hasFurnace = em?.hasFurnaceOverpressure === true;
+  const furnaceStacksNow = em?.furnaceStacks ?? 0;
+  const furnaceSafeToPush =
+    !hasUrgent &&
+    (furnaceStacksNow >= 4 ? maxEnemyY < 520 : maxEnemyY < 425);
+  const furnacePushOverheat =
+    hasFurnace &&
+    em?.furnaceOverpressureArmed !== true &&
+    !turret.overheated &&
+    !hasRedlineGov &&
+    !bossHeatFlare &&
+    !quenchInRecovery &&
+    furnaceSafeToPush &&
+    (furnaceStacksNow >= 1 || (em?.furnaceHeatAccum ?? 0) > 0 || heatRatio < 0.35);
   let tier: ThrottleTier;
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
@@ -1711,6 +1879,9 @@ export function chooseExpansionBotInput(
     } else {
       tier = 0;
     }
+  } else if (furnacePushOverheat) {
+    // #24 Furnace Overpressure: hold Tier 3 when unarmed from low heat to build stacks and arm post-overheat blast
+    tier = 3;
   } else if (hasRedlineGov) {
     // Strictly step down before 86% to avoid 90% forced overheat lock
     const tier2Ceiling = wantCasingHighTier ? 0.83 : 0.78;
@@ -1785,7 +1956,7 @@ export function chooseExpansionBotInput(
   } else {
     const coolDropRatio = quenchOnCooldown ? 0.91 : 0.86;
     if (heatRatio < 0.7) {
-      tier = 3;
+      tier = hasFurnace ? 2 : 3;
     } else if (heatRatio < 0.78) {
       tier = 2;
     } else if (heatRatio < coolDropRatio) {
@@ -1799,7 +1970,7 @@ export function chooseExpansionBotInput(
   // and not locked inside #23's 0.55x quench recovery span
   // (predictNextShotHeat already accounts for gearshiftStaleHeatMult)
   let willTriggerGearshiftSurge = false;
-  if (hasGearshift && !turret.overheated && !quenchInRecovery && em !== undefined) {
+  if (hasGearshift && !turret.overheated && !quenchInRecovery && !furnacePushOverheat && em !== undefined) {
     const surgeCooldownReady = (em.gearshiftCooldownTicks ?? 0) <= 0;
     const surgeInactive = em.gearshiftSurgeActive !== true;
 
@@ -1849,9 +2020,9 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Single-shot overheat guard (strict 86%/90% guard for #22; proactive non-overheat guard for #55)
+  // Single-shot overheat guard (strict 86%/90% guard for #22; proactive non-overheat guard for #55; bypassed when pushing #24)
   let holdFire = true;
-  if (maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
+  if (!furnacePushOverheat && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
     const hardLimitRatio = hasRedlineGov
       ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
       : hasShoulder
@@ -1893,6 +2064,9 @@ export function chooseExpansionBotInput(
 
   if (holdFire && aimedAtPylonThisTick && botState !== null) {
     botState.lastPylonShotTick = state.tick;
+  }
+  if (holdFire && aimedAtStakeThisTick && botState !== null) {
+    botState.lastSlagMineShotTick = state.tick;
   }
 
   return {
@@ -2036,10 +2210,13 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-scorch-fuel-air':
-      // Balanced turret fit (+0.35 on cinderlob, +0.20 on other turrets with #36) to avoid AUTO_PICK inflation
+      // Balanced turret fit (+0.35 on cinderlob, +0.20 with #36/#57) to avoid AUTO_PICK inflation
       if (stats.burnDps > 0) {
         affinity += 0.35;
-      } else if (state.expansionMods?.hasEmberDetonator === true) {
+      } else if (
+        state.expansionMods?.hasEmberDetonator === true ||
+        state.expansionMods?.hasSlagMineStake === true
+      ) {
         affinity += 0.2;
       } else {
         affinity -= 0.15;
@@ -2053,6 +2230,50 @@ function scoreRuleCardTurretAffinity(
       // Zero-centered across all 6 turrets: favors low-knockback turrets (3 <= 10 vs 3 > 10)
       affinity += stats.knockback <= 10 ? 0.35 : -0.35;
       break;
+    case 'chassis-furnace-overpressure':
+      // Symmetric heavy-lockout precision rifles (ridgebreaker 4.4s & ashlance 4.2s)
+      affinity += turretDef.id === 'ridgebreaker' ? 0.35 : turretDef.id === 'ashlance' ? 0.25 : -0.25;
+      if (state.expansionMods?.hasRedlineGovernor === true) {
+        affinity -= 1.5;
+      }
+      break;
+    case 'ballistics-vacuum-slipstream':
+      affinity += stats.pierce >= 5 ? 0.3 : 0.1;
+      break;
+    case 'ballistics-resonance-crater':
+      // Favors high per-shot base damage (3 * spec.damage * 0.45 -> crater payoff); ashrain excluded
+      affinity += stats.damage >= 55 ? 0.5 : stats.damage >= 35 ? 0.3 : -0.25;
+      break;
+    case 'ballistics-capacitor-strike': {
+      let capAff =
+        hitThroughput >= 4
+          ? 0.95
+          : stats.fireRate >= 1.65
+            ? 0.7
+            : 0.3;
+      if (
+        state.cardMods.offspringMaxStacksPerTide > 0 ||
+        state.expansionMods?.hasGearshiftSurge === true
+      ) {
+        capAff += 0.35;
+      }
+      affinity += capAff;
+      break;
+    }
+    case 'ballistics-slag-mine-stake': {
+      // Differentiated by turret fit & burn synergy (#37); higher on cinderlob, modest on mawbore/ridgebreaker
+      let slagAff =
+        turretDef.delivery === 'delayed_mortar'
+          ? 0.55
+          : turretDef.id === 'mawbore' || turretDef.id === 'ridgebreaker'
+            ? 0.1
+            : 0.35;
+      if (state.expansionMods?.hasScorchFuelAir === true) {
+        slagAff += 0.35;
+      }
+      affinity += slagAff;
+      break;
+    }
     case 'tide-armor-salvage-bounty':
       // Reciprocal anti-synergy with #31 Casing Bypass (suppresses shield-break triggers)
       if (state.expansionMods?.hasCasingBypass === true) {
@@ -2173,6 +2394,7 @@ function recordCardTriggerEvents(
   prevVentBarrierHp: number,
   prevVentArmed: boolean,
   prevMaxShackleId: number,
+  prevMaxVacuumLaneId: number,
   ownedSet: ReadonlySet<string>,
   counts: Map<string, number>,
 ): void {
@@ -2208,6 +2430,11 @@ function recordCardTriggerEvents(
   const hasFuelAir = ownedSet.has('ballistics-scorch-fuel-air');
   const hasPainShackle = ownedSet.has('ballistics-pain-shackle');
   const hasBulwarkSlam = ownedSet.has('survival-kinetic-bulwark-slam');
+  const hasFurnace = ownedSet.has('chassis-furnace-overpressure');
+  const hasVacuumLane = ownedSet.has('ballistics-vacuum-slipstream');
+  const hasResonance = ownedSet.has('ballistics-resonance-crater');
+  const hasCapacitor = ownedSet.has('ballistics-capacitor-strike');
+  const hasSlagMine = ownedSet.has('ballistics-slag-mine-stake');
 
   const postShackles = state.painShackles;
   if (hasPainShackle && Array.isArray(postShackles) && postShackles.length > 0) {
@@ -2220,6 +2447,15 @@ function recordCardTriggerEvents(
     if (newShackleLinks > 0) {
       incrementMap(counts, 'ballistics-pain-shackle', newShackleLinks);
     }
+  }
+
+  const postVacuumLanes = state.vacuumLanes;
+  if (hasVacuumLane && Array.isArray(postVacuumLanes) && postVacuumLanes.length > 0) {
+    let newLanes = 0;
+    for (let i = 0; i < postVacuumLanes.length; i += 1) {
+      if (postVacuumLanes[i]!.id > prevMaxVacuumLaneId) newLanes += 1;
+    }
+    if (newLanes > 0) incrementMap(counts, 'ballistics-vacuum-slipstream', newLanes);
   }
 
   for (let i = 0; i < events.length; i += 1) {
@@ -2316,6 +2552,18 @@ function recordCardTriggerEvents(
           incrementMap(counts, 'survival-kinetic-bulwark-slam', 1);
         }
         break;
+      case 'furnace_blast':
+        if (hasFurnace) incrementMap(counts, 'chassis-furnace-overpressure', 1);
+        break;
+      case 'resonance_crater':
+        if (hasResonance) incrementMap(counts, 'ballistics-resonance-crater', 1);
+        break;
+      case 'capacitor_strike':
+        if (hasCapacitor) incrementMap(counts, 'ballistics-capacitor-strike', 1);
+        break;
+      case 'slag_mine_detonate':
+        if (hasSlagMine) incrementMap(counts, 'ballistics-slag-mine-stake', 1);
+        break;
       default:
         break;
     }
@@ -2349,12 +2597,25 @@ export function stepSimWithCardTelemetry(
     }
   }
 
+  const trackVacuumLane = ownedSet.has('ballistics-vacuum-slipstream');
+  let prevMaxVacuumLaneId = 0;
+  if (trackVacuumLane && Array.isArray(state.vacuumLanes)) {
+    for (let i = 0; i < state.vacuumLanes.length; i += 1) {
+      if (state.vacuumLanes[i]!.id > prevMaxVacuumLaneId) prevMaxVacuumLaneId = state.vacuumLanes[i]!.id;
+    }
+  }
+
   const events = stepSim(state, input);
   const shackleCountIncreased =
     trackPainShackle && (state.painShackles?.length ?? 0) > prevShackleCount;
+  const hasActiveVacuumLanes =
+    trackVacuumLane && Array.isArray(state.vacuumLanes) && state.vacuumLanes.length > 0;
   if (
     ownedSet.size > 0 &&
-    (events.length > 0 || (prevPhase === 'combat' && prevVentArmed) || shackleCountIncreased)
+    (events.length > 0 ||
+      (prevPhase === 'combat' && prevVentArmed) ||
+      shackleCountIncreased ||
+      hasActiveVacuumLanes)
   ) {
     recordCardTriggerEvents(
       state,
@@ -2366,6 +2627,7 @@ export function stepSimWithCardTelemetry(
       prevVentBarrierHp,
       prevVentArmed,
       prevMaxShackleId,
+      prevMaxVacuumLaneId,
       ownedSet,
       counts,
     );
@@ -2678,6 +2940,7 @@ export function runDraftEval(options: {
         !cardRequiresBurnSource(card) ||
         turretHasNativeBurnSource(turretDef) ||
         pickedSet.has('ballistics-ember-detonator') ||
+        pickedSet.has('ballistics-slag-mine-stake') ||
         offeredSet.has(cid);
       const isEligible = isTurretAllowed && hasBurnSourceInRun;
       if (isEligible) {
