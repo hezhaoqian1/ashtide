@@ -380,12 +380,41 @@ function compareTetherEscorts(a: Asher, b: Asher): number {
 const URGENT_SKITTER_INTERCEPT_Y = 520;
 const SKITTER_HEAT_RESERVE_Y = 560;
 const SKITTER_URGENCY_LEAD_PX = 120;
+const URGENT_ENRAGED_INTERCEPT_Y = 540;
+const ENRAGED_URGENCY_LEAD_PX = 100;
+const URGENT_BROOD_INTERCEPT_Y = 560;
+const BROOD_URGENCY_LEAD_PX = 80;
+const MID_BROOD_INTERCEPT_Y = 460;
+
+function isBroodSplitter(a: Asher): boolean {
+  return !a.isBoss && (a.kind === 'cinder-brood' || a.splitIntoId === 'cinder-dart');
+}
 
 function compareUrgentThreats(a: Asher, b: Asher): number {
-  const urgA = a.y + (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
-  const urgB = b.y + (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
+  const leadA =
+    (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!a.isBoss && a.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(a) ? BROOD_URGENCY_LEAD_PX : 0);
+  const leadB =
+    (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!b.isBoss && b.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(b) ? BROOD_URGENCY_LEAD_PX : 0);
+  const urgA = a.y + leadA;
+  const urgB = b.y + leadB;
   if (urgA !== urgB) {
     return urgB - urgA;
+  }
+  return a.id - b.id;
+}
+
+function compareMidBroods(a: Asher, b: Asher): number {
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
   }
   return a.id - b.id;
 }
@@ -423,8 +452,10 @@ function compareBulwarkWarders(a: Asher, b: Asher): number {
  * Selects the deterministic tactical target for the current tick:
  *  (1) Boss telegraphing `lunge_surge` or `ranged_barrage` (interrupt focus)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
- *  (3) Urgent near-wall enemies (`y > 680`) & imminent self-destruct `#10 flare-skitter` (`y >= 520`),
- *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters
+ *  (3) Urgent near-wall enemies (`y > 680`), imminent `#10 flare-skitter` (`y >= 520`),
+ *      enraged `#12 kiln-ram` (`y >= 540`), and close `#11 cinder-brood` (`y >= 560`),
+ *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters,
+ *      then mid-road `#11 cinder-brood` (`y >= 460`) before its `2x` darts split near the wall
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
@@ -475,10 +506,11 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall enemies & imminent #10 flare-skitters, then ranged spitters (#8 first), then #9 ash-warder Bulwark emitters
+  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
   let bestUrgent: Asher | null = null;
   let bestBulwarkWarder: Asher | null = null;
   let bestSpitter: Asher | null = null;
+  let bestMidBrood: Asher | null = null;
   let closestThreat: Asher | null = null;
 
   for (let i = 0; i < ashers.length; i += 1) {
@@ -491,7 +523,11 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
     const isImminentSkitter =
       !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
-    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter) {
+    const isImminentEnragedRam =
+      !a.isBoss && a.enraged === true && a.y >= URGENT_ENRAGED_INTERCEPT_Y;
+    const isBrood = isBroodSplitter(a);
+    const isCloseBrood = isBrood && a.y >= URGENT_BROOD_INTERCEPT_Y;
+    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter || isImminentEnragedRam || isCloseBrood) {
       if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
         bestUrgent = a;
       }
@@ -510,6 +546,11 @@ export function selectBotTarget(state: SimState): Asher | null {
         bestSpitter = a;
       }
     }
+    if (isBrood && a.y >= MID_BROOD_INTERCEPT_Y) {
+      if (bestMidBrood === null || compareMidBroods(a, bestMidBrood) < 0) {
+        bestMidBrood = a;
+      }
+    }
   }
 
   if (bestUrgent !== null) {
@@ -520,6 +561,9 @@ export function selectBotTarget(state: SimState): Asher | null {
   }
   if (bestBulwarkWarder !== null) {
     return bestBulwarkWarder;
+  }
+  if (bestMidBrood !== null) {
+    return bestMidBrood;
   }
 
   // Priority (4): focus engageable boss, or closest threat if boss is entering/staggered/absent

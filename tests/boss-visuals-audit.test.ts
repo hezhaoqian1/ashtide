@@ -10692,4 +10692,61 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(rearmedCues[0]!.bright, '>=340ms re-arms bright=true').toBe(true);
     });
   });
+
+  describe('Commit #50: [R24-1] Enraged #12 kiln-ram wake chevrons under Boss HP Bar / Live Law Badge', () => {
+    it('passes Boss HUD barSafeTopY into computeAsherBarLayout for enraged #12 kiln-ram wake chevrons so flipped-below HP bars keep chevrons visible below y=109 / y=130', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+
+      // Case A: T15 Boss HP Bar active (overlayClip.minY=109, barSafeTopY=110), enraged kiln-ram (r=18) at y=144
+      // Real HP bar flips below hull (barY=172), freeing y=114 above hull -> wake chevrons MUST emit visible 0xe5a432 triangles!
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = false;
+      const ramT15: Asher = {
+        ...makeTetheredHusk(5001, 0, 270, 144),
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        radius: 18,
+        hp: 80,
+        maxHp: 200,
+        shield: 0,
+        maxShield: 0,
+        enraged: true,
+        summonerBossId: undefined,
+      };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ramT15, 270, 144, 1, 'normal');
+      const t15WakeTris = s.worldGfx.ops.filter(
+        (op) =>
+          op.op === 'tri' &&
+          op.color === 0xe5a432 &&
+          Math.max(op.y ?? -999, op.y1 ?? -999, op.y2 ?? -999) < 144 - 18,
+      );
+      expect(
+        t15WakeTris.length,
+        '[R24-1] enraged kiln-ram wake chevrons must remain visible below T15 Boss HP Bar (y>=109) when HP bar flips below',
+      ).toBeGreaterThan(0);
+
+      // Case B: T20 Live Law Badge active (overlayClip.minY=130, barSafeTopY=131), enraged kiln-ram (r=18) at y=165
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      const ramT20: Asher = { ...ramT15, id: 5002, y: 165 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ramT20, 270, 165, 1, 'normal');
+      const t20WakeTris = s.worldGfx.ops.filter(
+        (op) =>
+          op.op === 'tri' &&
+          op.color === 0xe5a432 &&
+          Math.max(op.y ?? -999, op.y1 ?? -999, op.y2 ?? -999) < 165 - 18,
+      );
+      expect(
+        t20WakeTris.length,
+        '[R24-1] enraged kiln-ram wake chevrons must remain visible below T20 Live Law Badge (y>=130) when HP bar flips below',
+      ).toBeGreaterThan(0);
+    });
+  });
 });
