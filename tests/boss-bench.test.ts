@@ -489,7 +489,10 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
       turret: 'ashlance',
       mode: 'scaled',
     });
-    expect(ashlanceT10Report.runs[0]!.barrageCount).toBeGreaterThanOrEqual(1);
+    // [R29-S1] With Veilcaster 4% ranged_barrage interrupt threshold, ashlance can interrupt barrages cleanly
+    expect(
+      ashlanceT10Report.runs[0]!.barrageCount + ashlanceT10Report.runs[0]!.chargeInterruptCount,
+    ).toBeGreaterThanOrEqual(1);
 
     const mawScaled = runBossBenchmark({
       tides: [10],
