@@ -317,6 +317,7 @@ import {
   type SimEvent,
   type SimPhase,
   type SimState,
+  type ThrottleTier,
   type BladePhase,
   type TideDraftKind,
   type TurretDelivery,
@@ -27796,17 +27797,18 @@ export class AshtideScene extends Phaser.Scene {
     const turret = this.sim.turret;
     const heatRatio = turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
     const simThrottle = readOptionalTurretThrottle(turret, this.throttleReadScratch);
+    const baseTier = simThrottle !== null ? simThrottle.throttleTier : undefined;
     const applyPendingPreview =
-      simThrottle !== undefined &&
+      baseTier !== undefined &&
       this.pendingThrottleDelta !== 0 &&
       !this.armoryOpen &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission');
-    const tier =
-      simThrottle === undefined
+    const tier: ThrottleTier | undefined =
+      baseTier === undefined
         ? undefined
         : applyPendingPreview
-          ? clamp(simThrottle.throttleTier + this.pendingThrottleDelta, 0, 3)
-          : simThrottle.throttleTier;
+          ? (clamp(Math.trunc(baseTier + this.pendingThrottleDelta), 0, 3) as ThrottleTier)
+          : baseTier;
     const label =
       tier === undefined
         ? undefined

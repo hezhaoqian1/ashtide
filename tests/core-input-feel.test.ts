@@ -299,7 +299,14 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   overheatUnlockReticleMs: number;
   accessibility: AccessibilitySettings;
   impactRings: Array<{ active: boolean; color: number }>;
-  hitstopController: { trigger(ms: number): void; isFrozen: boolean; remainingMs: number };
+  hitstopController: {
+    trigger(
+      kind: 'normal' | 'armored' | 'crit' | 'kill' | 'boss_kill',
+      durationOverrideMs?: number,
+    ): boolean;
+    isFrozen: boolean;
+    remainingMs: number;
+  };
   touchTracker: {
     isPointerSuppressed(id: number): boolean;
     isAimPointerActive(): boolean;
@@ -532,7 +539,8 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
         expect(s.pendingCardIndex).toBe(0);
         scene.update(100, fixedDtMs);
-        expect(s.sim.phase === 'combat' || s.sim.phase === 'intermission').toBe(true);
+        const phaseAfterPick: string = s.sim.phase;
+        expect(phaseAfterPick === 'combat' || phaseAfterPick === 'intermission').toBe(true);
 
         // Pre-upgrade highway aim restored & held LMB immediately re-armed with ZERO suppression freeze!
         expect(s.aimX).toBe(310);
@@ -713,7 +721,7 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         expect(directThrottleSpy).toHaveBeenCalledTimes(0);
 
         // 2. Hitstop freeze (60ms): pressing E during freeze STILL updates HUD immediately on same frame
-        s.hitstopController.trigger(60);
+        expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
         s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
         s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
         scene.update(134, 16.67);
@@ -844,12 +852,15 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
 
         // Decays cleanly to 0 over 180ms & pauses during hitstop
         s.overheatUnlockReticleMs = 120;
-        s.hitstopController.trigger(50);
+        expect(s.hitstopController.trigger('boss_kill', 50)).toBe(true);
         scene.update(120, fixedDtMs);
+        expect(s.hitstopController.isFrozen).toBe(true);
         expect(s.overheatUnlockReticleMs).toBe(120); // paused during hitstop!
-        scene.update(170, 50); // hitstop finishes
-        scene.update(250, 80);
-        scene.update(330, 80);
+        scene.update(170, 50); // hitstop finishes (~16.67ms effective dt)
+        expect(s.hitstopController.isFrozen).toBe(false);
+        scene.update(220, 50);
+        scene.update(270, 50);
+        scene.update(320, 50);
         expect(s.overheatUnlockReticleMs).toBe(0);
 
         // Upgrade-phase / run-end overheat unlock MUST NOT arm reticle ring
