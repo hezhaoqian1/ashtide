@@ -12363,10 +12363,21 @@ describe('Playtest Harness Regression Suite', () => {
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
-          'cinderlob',
+          'ridgebreaker',
           [
             { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
+            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
           ],
           ctx,
         ),
@@ -12396,7 +12407,7 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
 
-      // #57 slag-mine-stake: 58 - directTaxPenalty on cinderlob, 68 - directTaxPenalty on others (pure rule_card pool)
+      // #57 slag-mine-stake: 5 (excluded) on cinderlob, 68 - directTaxPenalty on others (pure rule_card pool)
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
@@ -13548,13 +13559,13 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(true);
     });
 
-    it('[R43-2] injects #57 slagMineMortarFuseAddSec & #30 vacuumSlipstreamHeatMult from SSOT and updates all 3 cinderlob lead paths to 0.60s', () => {
+    it('[R43-2] injects #57 slagMineMortarFuseAddSec & #30 vacuumSlipstreamHeatMult from SSOT and propagates mortarFuseAddSec across all 3 cinderlob lead paths', () => {
       const liveConsts = readLiveBotCardConstants();
-      expect(liveConsts.slagMineMortarFuseAddSec).toBeCloseTo(0.1, 4);
+      expect(liveConsts.slagMineMortarFuseAddSec).toBeCloseTo(0, 4);
       expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(1.12, 4);
 
       const bot = createBotPolicyRuntime(liveConsts);
-      // Verify live sim cinderlob fuseSec === 0.60 after applying #57 slag-mine-stake
+      // Verify a50952f SSOT excludes cinderlob from #57 slag-mine-stake (mortarFuseAddSec=0)
       const sim = createSimState(20261202, {
         ...turretDefToCreateSimOptions(TURRET_BY_ID['cinderlob']!),
         enableUpgrades: false,
@@ -13562,19 +13573,29 @@ describe('Playtest Harness Regression Suite', () => {
       });
       sim.tide = 10;
       expect(applyUpgradeCard(sim, 'ballistics-slag-mine-stake', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(
-        true,
+        false,
       );
-      expect(sim.turret.spec.fuseSec).toBeCloseTo(0.6, 4);
+      expect(sim.turret.spec.fuseSec).toBeCloseTo(0.5, 4);
 
-      // (1) Regular decideCinderlobAim lead: cinder-dart speed=93 px/s -> 0.50s=346.5, 0.60s=355.8
+      // Default SSOT (0 add) keeps cinderlob lead at 0.50s (cinder-dart speed=93 px/s -> 346.5px)
       const dart = makeAsher({ id: 4310, kind: 'cinder-dart', simX: 270, simY: 300 });
       expect(bot.decideAim('tactical', 'cinderlob', [dart], []).aimY).toBeCloseTo(346.5, 1);
       expect(
         bot.decideAim('tactical', 'cinderlob', [dart], ['ballistics-slag-mine-stake']).aimY,
-        'cinderlob + #57 must lead cinder-dart by 0.60s (355.8px)',
-      ).toBeCloseTo(355.8, 1);
+      ).toBeCloseTo(346.5, 1);
 
-      // (2) Veilcaster tether anchor lead & Boss interrupt lead both use 0.60s with #57
+      // Custom SSOT override dynamically shifts ALL 3 cinderlob lead paths (0.50s + 0.20s = 0.70s) & #30 heat multiplier
+      const customBot = createBotPolicyRuntime({
+        slagMineMortarFuseAddSec: 0.2,
+        vacuumSlipstreamHeatMult: 1.25,
+      });
+      // (1) Regular decideCinderlobAim lead
+      expect(
+        customBot.decideAim('tactical', 'cinderlob', [dart], ['ballistics-slag-mine-stake']).aimY,
+        'cinderlob + custom #57 fuse add must lead cinder-dart by 0.70s (365.1px)',
+      ).toBeCloseTo(300 + 93 * 0.7, 1);
+
+      // (2) Veilcaster tether anchor lead
       const veilBoss = makeAsher({
         id: 4311,
         kind: 'tidebringer-veilcaster',
@@ -13595,10 +13616,12 @@ describe('Playtest Harness Regression Suite', () => {
         summonerBossId: 4311,
       });
       expect(
-        bot.decideAim('tactical', 'cinderlob', [veilBoss, anchorDart], ['ballistics-slag-mine-stake']).aimY,
-        'cinderlob + #57 tether anchor lead must use 0.60s',
-      ).toBeCloseTo(320 + 93 * 0.6, 1);
+        customBot.decideAim('tactical', 'cinderlob', [veilBoss, anchorDart], ['ballistics-slag-mine-stake'])
+          .aimY,
+        'cinderlob + custom #57 tether anchor lead must use 0.70s',
+      ).toBeCloseTo(320 + 93 * 0.7, 1);
 
+      // (3) Boss interrupt lead
       const lungeBoss = makeAsher({
         id: 4313,
         kind: 'tidebringer-breachfang',
@@ -13611,23 +13634,16 @@ describe('Playtest Harness Regression Suite', () => {
         maxHp: 2100,
         telegraphKind: 'lunge_surge',
       });
-      const baseBossAimY = bot.decideAim('tactical', 'cinderlob', [lungeBoss], []).aimY;
-      const stakeBossAimY = bot.decideAim(
+      const baseBossAimY = customBot.decideAim('tactical', 'cinderlob', [lungeBoss], []).aimY;
+      const stakeBossAimY = customBot.decideAim(
         'tactical',
         'cinderlob',
         [lungeBoss],
         ['ballistics-slag-mine-stake'],
       ).aimY;
-      expect(stakeBossAimY - baseBossAimY).toBeGreaterThan(2.5);
+      expect(stakeBossAimY - baseBossAimY).toBeGreaterThan(5.0);
 
-      // (3) Custom override dynamically shifts lead & #30 heat multiplier
-      const customBot = createBotPolicyRuntime({
-        slagMineMortarFuseAddSec: 0.2,
-        vacuumSlipstreamHeatMult: 1.25,
-      });
-      expect(
-        customBot.decideAim('tactical', 'cinderlob', [dart], ['ballistics-slag-mine-stake']).aimY,
-      ).toBeCloseTo(300 + 93 * 0.7, 1);
+      // (4) #30 vacuumSlipstreamHeatMult dynamic scaling
       const baseH = customBot.computeEffectiveHeatPerShot('ashlance', [], 124, 124, 0, 0.75);
       const customH = customBot.computeEffectiveHeatPerShot(
         'ashlance',
@@ -13672,11 +13688,24 @@ describe('Playtest Harness Regression Suite', () => {
         }
       }
 
-      // (2) #38 resonance-crater is a direct-damage-tax card: rejected on 4th tax in pure rule_card pool
+      // (2) #38 resonance-crater is a direct-damage-tax card on eligible turret (ridgebreaker):
+      // beats 10-pt sentinel when clean (50 > 10), but rejected on 4th tax (50 - 48 = 2 < 24) in pure rule_card pool
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
-          'cinderlob',
+          'ridgebreaker',
+          [
+            { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
+            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+        'clean ridgebreaker must recognize #38 resonance-crater as eligible (50 > 10)',
+      ).toBe(0);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
           [
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
             { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
@@ -13690,7 +13719,7 @@ describe('Playtest Harness Regression Suite', () => {
             ],
           },
         ),
-        'cinderlob owning 3 tax cards must reject #38 resonance-crater in pure rule_card draft',
+        'ridgebreaker owning 3 tax cards must reject #38 resonance-crater in pure rule_card draft',
       ).toBe(1);
 
       // (3) #30 vacuum-slipstream on ashlance: rejected when already owning heat-pressure card (#03 adrenaline)
@@ -13736,7 +13765,7 @@ describe('Playtest Harness Regression Suite', () => {
             'chassis-kill-vent',
           ],
         },
-        { turretId: 'cinderlob', cards: ['ballistics-resonance-crater', 'ballistics-slag-mine-stake'] },
+        { turretId: 'ridgebreaker', cards: ['ballistics-resonance-crater', 'ballistics-slag-mine-stake'] },
         { turretId: 'tidereel', cards: ['ballistics-capacitor-strike', 'ballistics-vacuum-slipstream'] },
         { turretId: 'ashrain', cards: ['ballistics-capacitor-strike', 'ballistics-slag-mine-stake'] },
       ];

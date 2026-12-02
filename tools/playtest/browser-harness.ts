@@ -82,7 +82,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     trifurcateDamageMult:
       trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
     slagMineMortarFuseAddSec:
-      slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0.1,
+      slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
       vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
   };

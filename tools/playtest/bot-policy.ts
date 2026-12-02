@@ -282,7 +282,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.slagMineMortarFuseAddSec === 'number' &&
     Number.isFinite(cardConstants.slagMineMortarFuseAddSec)
       ? Math.max(0, cardConstants.slagMineMortarFuseAddSec)
-      : 0.1;
+      : 0;
   const VACUUM_SLIPSTREAM_HEAT_MULT =
     typeof cardConstants?.vacuumSlipstreamHeatMult === 'number' &&
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
@@ -3104,13 +3104,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 72;
       }
       case 'ballistics-resonance-crater':
-        if (turretId === 'mawbore' || turretId === 'ashrain') return 5;
-        return (turretId === 'cinderlob' ? 56 : 50) - directTaxPenalty;
+        if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
+        return 50 - directTaxPenalty;
       case 'ballistics-capacitor-strike':
         if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
-        return (turretId === 'cinderlob' ? 58 : 68) - directTaxPenalty;
+        if (turretId === 'cinderlob') return 5;
+        return 68 - directTaxPenalty;
       default:
         return 50;
     }
