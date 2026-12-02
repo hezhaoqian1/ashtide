@@ -4238,7 +4238,7 @@ function fireTurretVolley(
   const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
   let coldBoreDamageMult = 1;
   let projArmorShredBonus = 0;
-  if (coldThreshold > 0 && shotHeatPct < coldThreshold) {
+  if (coldThreshold > 0 && shotHeatPct <= coldThreshold + 1e-6) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
     projArmorShredBonus = clamp(
       sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1),
@@ -4285,11 +4285,12 @@ function fireTurretVolley(
       projArmorShredMult = clamp(sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1), 0, 1);
     }
   }
+  const polarityAllowExtraKb = polarityKnockbackMult > 0 ? 1 : 0;
   const effectiveKnockback =
     (sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
       splitMods.damageMult *
       polarityKnockbackMult +
-      expansionShotModsScratch.extraKnockbackPerProj) *
+      expansionShotModsScratch.extraKnockbackPerProj * polarityAllowExtraKb) *
     snareKnockbackMult;
   const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
   const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);

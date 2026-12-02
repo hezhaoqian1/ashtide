@@ -280,7 +280,7 @@
 - **硬代价**：常规直击永久缩水 12%，且面对无护卫的孤立执潮者时因缺乏第二目标而无法拉弧（需借护卫或主动射塔折射破局）。
 
 #### #43 `ballistics-pain-shackle` — 痛觉铁链 ★ Batch 2A
-- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ridgebreaker']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2A（已实装）`
+- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ridgebreaker']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2A（已实装）`
 - **它改变什么（26字）**：连击两怪拴链传40%伤(50%破甲)，直伤94%增热
 - **核心规则与精确数值**：2.50 秒（150 ticks）内主炮非哨炮、非跳弹直击/回旋依次命中两名中心距 ≤ 210 路距（157.5 px）的不同存活灰者时，在两者间拴上持续 5.00 秒（300 ticks）的「痛觉铁链」（**每名灰者至多拴 1 条痛链**，新建时先剔除涉及两端点的旧链、全屏上限 3 条按 `id` 升序顶替最旧，重复配对刷新时长）：链中任一目标承受主炮直击/回旋伤害时，取其税前直伤（封顶 `2.0x` 单发基伤）按 40% 以 50% 破甲电弧同步传导至另一端（发出 `arcSource: 'shackle'`；若另一端为执潮者，单次传导比例上限 25%；每条铁链传导后进入 `0.15 秒` = 9 ticks 内置冷却，零暴击、不递归、`shrapnelDepth = 2`）；任一端死亡（含焦区、过热爆、部署物与破防）或中心欧氏间距拉大至 > 260 路距（195 px）时铁链立刻崩断；主炮常规直伤永久降至 94%，且场上存在至少 1 条痛觉铁链期间主炮每发产热额外 +12%（×1.12，排除 `cinderlob` 与 `ridgebreaker`）。
 - **打法转向**：玩出「拴肉打脆、隔山打牛」的高端操作——先摸一下厚盾熔甲重灰，立刻把铁链拴到旁边无甲蠕者身上，猛轰脆皮把 40% 破甲电弧源源不断灌进重甲！

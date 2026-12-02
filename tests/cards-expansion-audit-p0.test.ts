@@ -19,6 +19,7 @@ import {
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
+  getChargeReleaseCooldownProcNorm,
   getDefaultTideConfig,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
@@ -190,6 +191,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(mawSim);
+    mawSim.tide = 3;
     expect(applyUpgradeCard(mawSim, 'ballistics-pain-shackle')).toBe(true);
     mawSim.ashers.push(
       makeTestAsher({ id: 301, x: TURRET_X - 24, y: 740, radius: 18, hp: 5000, maxHp: 5000 }),
@@ -214,6 +216,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(lanceSim);
+    lanceSim.tide = 3;
     expect(applyUpgradeCard(lanceSim, 'ballistics-pain-shackle')).toBe(true);
     const col: Asher[] = [];
     for (let i = 0; i < 6; i += 1) {
@@ -851,6 +854,7 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(c42.hp).toBe(200);
 
     const s43 = makeBase10(9606);
+    s43.tide = 3;
     expect(applyUpgradeCard(s43, 'ballistics-pain-shackle')).toBe(true);
     const a43 = makeTestAsher({ id: 9661, x: TURRET_X, y: 480, hp: 500, maxHp: 500 });
     const b43 = makeTestAsher({ id: 9662, x: TURRET_X + 70, y: 480, hp: 5, maxHp: 200 });
@@ -912,6 +916,7 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(sim);
+    sim.tide = 3;
     expect(applyUpgradeCard(sim, 'ballistics-pain-shackle')).toBe(true);
 
     // Unlinked solo Boss suffers 0.94x direct damage tradeoff
@@ -1209,6 +1214,7 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(pierceSim);
+    pierceSim.tide = 3;
     expect(applyUpgradeCard(pierceSim, 'ballistics-pain-shackle')).toBe(true);
     const pA = makeTestAsher({ id: 9851, x: TURRET_X, y: TURRET_Y - 60, hp: 5000, maxHp: 5000 });
     const pB = makeTestAsher({ id: 9852, x: TURRET_X, y: TURRET_Y - 100, hp: 5000, maxHp: 5000 });
@@ -1244,6 +1250,7 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(swapSim);
+    swapSim.tide = 3;
     expect(applyUpgradeCard(swapSim, 'ballistics-pain-shackle')).toBe(true);
     const sA = makeTestAsher({ id: 9861, x: TURRET_X - 40, y: 500, hp: 5000, maxHp: 5000 });
     const sB = makeTestAsher({ id: 9862, x: TURRET_X + 40, y: 500, hp: 5000, maxHp: 5000 });
@@ -1389,6 +1396,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
         includeExpansionCards: true,
       });
       keepCombatOpen(s);
+      s.tide = 3;
       if (withCharge08) {
         expect(applyUpgradeCard(s, 'chassis-charge-capacitor')).toBe(true);
       }
@@ -1397,15 +1405,17 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
       const b = makeTestAsher({ id: 9922, x: TURRET_X + 60, y: 520, hp: 50_000, maxHp: 50_000 });
       s.ashers.push(a, b);
       s.painShackles = [{ id: 9929, aId: a.id, bId: b.id, remainingTicks: 600, maxTicks: 600 }];
+      const procNorm = getChargeReleaseCooldownProcNorm(s, 9);
       const evs = stepAndCollect(s, 180, { aimX: a.x, aimY: a.y, holdFire: true, throttleTier: 1 });
       const shackleEvs = evs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle');
-      return { totalTransfer: 50_000 - b.hp, firstDmg: shackleEvs[0]?.damage ?? 0 };
+      return { totalTransfer: 50_000 - b.hp, firstDmg: shackleEvs[0]?.damage ?? 0, procNorm };
     };
     const solo43 = runShackleDps(false);
     const combo0843 = runShackleDps(true);
+    expect(solo43.procNorm).toBe(1);
     expect(solo43.firstDmg).toBeCloseTo(18 * 0.94 * 0.4, 2); // solo #43 unchanged: 6.768
-    expect(combo0843.firstDmg).toBeCloseTo(18 * 1.61 * 0.94 * 0.62 * 0.4, 2); // ~6.756 (no 1.61x jump!)
-    expect(combo0843.totalTransfer / solo43.totalTransfer).toBeLessThan(1.3);
+    expect(combo0843.firstDmg).toBeCloseTo(18 * 1.61 * 0.94 * combo0843.procNorm * 0.4, 2); // exact CD-saturation norm (~5.46 -> 1.00x neutral!)
+    expect(combo0843.totalTransfer / solo43.totalTransfer).toBeLessThan(1.15);
   });
 
   it('[6Cat-2 | P1] #37 scorch-fuel-air preserves overlapping BurnZones when all targets in blast radius are on 15-tick CD (both linear #36+#37 and cinderlob mortar)', () => {
@@ -1722,6 +1732,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(lanceSim);
+    lanceSim.tide = 3;
     expect(applyUpgradeCard(lanceSim, 'ballistics-pain-shackle')).toBe(true);
     // 100px spacing at 1600px/s (~26.67px/tick) -> hit(A) & hit(B) land 4 ticks apart (within 2-6 ticks)
     const pA = makeTestAsher({ id: 48211, x: TURRET_X, y: 660, hp: 5000, maxHp: 5000 });
@@ -1752,6 +1763,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(mawSim);
+    mawSim.tide = 3;
     expect(applyUpgradeCard(mawSim, 'ballistics-pain-shackle')).toBe(true);
     const mA = makeTestAsher({ id: 48221, x: TURRET_X - 18, y: 740, radius: 18, hp: 5000, maxHp: 5000 });
     const mB = makeTestAsher({ id: 48222, x: TURRET_X + 22, y: 675, radius: 18, hp: 5000, maxHp: 5000 });
@@ -1770,6 +1782,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(swapSim);
+    swapSim.tide = 3;
     expect(applyUpgradeCard(swapSim, 'ballistics-pain-shackle')).toBe(true);
     const sA = makeTestAsher({ id: 48231, x: TURRET_X - 45, y: 600, hp: 5000, maxHp: 5000 });
     const sB = makeTestAsher({ id: 48232, x: TURRET_X + 45, y: 600, hp: 5000, maxHp: 5000 });
@@ -1800,6 +1813,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(markSim);
+    markSim.tide = 3;
     expect(applyUpgradeCard(markSim, 'ballistics-skewer-rupture')).toBe(true); // #28
     expect(applyUpgradeCard(markSim, 'ballistics-arc-conductor')).toBe(true); // #42
     expect(applyUpgradeCard(markSim, 'ballistics-pain-shackle')).toBe(true); // #43
@@ -1828,6 +1842,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
       enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
     });
     keepCombatOpen(linkSim);
+    linkSim.tide = 3;
     expect(applyUpgradeCard(linkSim, 'ballistics-pain-shackle')).toBe(true);
 
     const linkedBoss = makeTestAsher({
@@ -1938,5 +1953,283 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
     for (const card of Object.values(EXPANSION_CARD_BY_ID)) {
       expect(card.ruleHook.ruleChangeSummary.length, `${card.id} <= 192`).toBeLessThanOrEqual(192);
     }
+  });
+});
+
+describe('6-Category Quality Audit (18c489d0) #4/#5/#7 & Live 16789 #43 Red-to-Green Suite', () => {
+  it('[Audit #4 | P1] #08 exact cooldown-saturation proc norm across #43 (9t), #42 (12t), and #56 (24t) preserves mawbore 1.0x while neutralizing ashrain free proc DPS across tiers', () => {
+    const rainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+
+    const runProcRatio = (
+      turretOpts: ReturnType<typeof turretDefToCreateSimOptions>,
+      cardId: 'ballistics-pain-shackle' | 'ballistics-arc-conductor' | 'ballistics-arc-pylon-beacon',
+      tier: 0 | 1 | 2 | 3,
+      withCharge08: boolean,
+    ) => {
+      const s = createSimState(18401, {
+        ...turretOpts,
+        turretSpec: {
+          ...turretOpts.turretSpec,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+          maxHeat: 100_000,
+          coolRate: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(s);
+      s.tide = 5;
+      if (withCharge08) {
+        expect(applyUpgradeCard(s, 'chassis-charge-capacitor')).toBe(true);
+      }
+      expect(applyUpgradeCard(s, cardId)).toBe(true);
+
+      const a1 = makeTestAsher({ id: 18411, x: TURRET_X, y: 520, radius: 18, hp: 500_000, maxHp: 500_000 });
+      const a2 = makeTestAsher({ id: 18412, x: TURRET_X + 55, y: 520, radius: 18, hp: 500_000, maxHp: 500_000 });
+      if (cardId === 'ballistics-pain-shackle') {
+        s.ashers = [a1, a2];
+        s.painShackles = [{ id: 18491, aId: a1.id, bId: a2.id, remainingTicks: 9999, maxTicks: 9999 }];
+      } else if (cardId === 'ballistics-arc-conductor') {
+        s.ashers = [a1, a2];
+      } else {
+        s.ashers = [a2];
+        s.expansionMods!.pylonHeatThreshold = 1e9;
+        s.deployables.push({
+          id: 18492, kind: 'arc_pylon', x: TURRET_X, y: 520, radius: 18, permanent: false,
+          remainingTicks: 9999, maxTicks: 9999, actionCooldownTicks: 99_999, relayCooldownTicks: 0,
+          hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+        });
+      }
+
+      let procDmg = 0;
+      let firstDmg = 0;
+      for (let t = 0; t < 600; t += 1) {
+        if (cardId === 'ballistics-arc-conductor') {
+          a1.arcAnchorTicksLeft = 300;
+          a2.arcAnchorTicksLeft = 300;
+        }
+        const evs = stepSim(s, { aimX: TURRET_X, aimY: 520, holdFire: true, throttleTier: tier });
+        for (const e of evs) {
+          if (e.type === 'arc_chain') {
+            if (firstDmg === 0) firstDmg = e.damage;
+            procDmg += e.damage;
+          }
+        }
+      }
+      return { procDmg, firstDmg };
+    };
+
+    // 1. #43 on mawbore (non-CD-saturated: 1.6/s -> 0.992/s): MUST suffer 0% penalty (NOT crushed by 0.62x!)
+    const mawSolo43 = runProcRatio(mawOpts, 'ballistics-pain-shackle', 1, false);
+    const maw0843 = runProcRatio(mawOpts, 'ballistics-pain-shackle', 1, true);
+    expect(maw0843.firstDmg / mawSolo43.firstDmg).toBeCloseTo(1.61, 2);
+    expect(maw0843.procDmg / mawSolo43.procDmg).toBeGreaterThan(0.92);
+    expect(maw0843.procDmg / mawSolo43.procDmg).toBeLessThan(1.08);
+
+    // 2. #43 on ashrain: Tier 1 exact neutral (~1.00x, NOT +23%!), Tier 2 non-penalized (~1.00x, NOT -38%!)
+    const rainSolo43T1 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 1, false);
+    const rain0843T1 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 1, true);
+    expect(rain0843T1.procDmg / rainSolo43T1.procDmg).toBeGreaterThan(0.9);
+    expect(rain0843T1.procDmg / rainSolo43T1.procDmg).toBeLessThan(1.08);
+
+    const rainSolo43T2 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 2, false);
+    const rain0843T2 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 2, true);
+    expect(rain0843T2.procDmg / rainSolo43T2.procDmg).toBeGreaterThan(0.92);
+    expect(rain0843T2.procDmg / rainSolo43T2.procDmg).toBeLessThan(1.08);
+
+    // 3. #56 relay (24t CD) on ashrain: eliminates +42%..+61% free relay DPS across Tiers 0/1/2/3 while mawbore stays ~1.00x!
+    const rainSolo56T1 = runProcRatio(rainOpts, 'ballistics-arc-pylon-beacon', 1, false);
+    const rain0856T1 = runProcRatio(rainOpts, 'ballistics-arc-pylon-beacon', 1, true);
+    expect(rain0856T1.procDmg / rainSolo56T1.procDmg).toBeLessThan(1.2);
+    expect(rain0856T1.procDmg / rainSolo56T1.procDmg).toBeGreaterThan(0.85);
+
+    const rainSolo56T2 = runProcRatio(rainOpts, 'ballistics-arc-pylon-beacon', 2, false);
+    const rain0856T2 = runProcRatio(rainOpts, 'ballistics-arc-pylon-beacon', 2, true);
+    expect(rain0856T2.procDmg / rainSolo56T2.procDmg).toBeLessThan(1.08);
+    expect(rain0856T2.procDmg / rainSolo56T2.procDmg).toBeGreaterThan(0.88);
+
+    const mawSolo56 = runProcRatio(mawOpts, 'ballistics-arc-pylon-beacon', 1, false);
+    const maw0856 = runProcRatio(mawOpts, 'ballistics-arc-pylon-beacon', 1, true);
+    expect(maw0856.procDmg / mawSolo56.procDmg).toBeGreaterThan(0.92);
+    expect(maw0856.procDmg / mawSolo56.procDmg).toBeLessThan(1.08);
+
+    // 4. #42 arc conductor (12t CD) on ashrain: eliminates +50%..+94% free arc DPS on T0/T2/T3 while mawbore stays ~1.00x!
+    for (const tier of [0, 2, 3] as const) {
+      const rainSolo42 = runProcRatio(rainOpts, 'ballistics-arc-conductor', tier, false);
+      const rain0842 = runProcRatio(rainOpts, 'ballistics-arc-conductor', tier, true);
+      expect(rain0842.procDmg / rainSolo42.procDmg, `ashrain #08+#42 T${tier}`).toBeLessThan(1.1);
+      expect(rain0842.procDmg / rainSolo42.procDmg, `ashrain #08+#42 T${tier}`).toBeGreaterThan(0.88);
+    }
+    const mawSolo42 = runProcRatio(mawOpts, 'ballistics-arc-conductor', 1, false);
+    const maw0842 = runProcRatio(mawOpts, 'ballistics-arc-conductor', 1, true);
+    expect(maw0842.procDmg / mawSolo42.procDmg).toBeGreaterThan(0.92);
+    expect(maw0842.procDmg / mawSolo42.procDmg).toBeLessThan(1.08);
+
+    // 5. #56 pylon relay triggering #42 anchored chain must NOT double-normalize #42!
+    const comboPylon42 = createSimState(18405, {
+      ...rainOpts,
+      turretSpec: { ...rainOpts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, maxHeat: 100_000, coolRate: 0 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(comboPylon42);
+    comboPylon42.tide = 5;
+    expect(applyUpgradeCard(comboPylon42, 'chassis-charge-capacitor')).toBe(true);
+    expect(applyUpgradeCard(comboPylon42, 'ballistics-arc-pylon-beacon')).toBe(true);
+    expect(applyUpgradeCard(comboPylon42, 'ballistics-arc-conductor')).toBe(true);
+    comboPylon42.expansionMods!.pylonHeatThreshold = 1e9;
+    comboPylon42.deployables.push({
+      id: 18495, kind: 'arc_pylon', x: TURRET_X, y: 520, radius: 18, permanent: false,
+      remainingTicks: 9999, maxTicks: 9999, actionCooldownTicks: 99_999, relayCooldownTicks: 0,
+      hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+    });
+    const anchoredA = makeTestAsher({ id: 18451, x: TURRET_X + 55, y: 520, hp: 5000, maxHp: 5000, arcAnchorTicksLeft: 300 });
+    const anchoredB = makeTestAsher({ id: 18452, x: TURRET_X + 150, y: 520, hp: 5000, maxHp: 5000, arcAnchorTicksLeft: 300 });
+    comboPylon42.ashers = [anchoredA, anchoredB];
+    // At Tier 1: #56 norm (24t) = 0.7513, #42 norm (12t) = 1.0 -> #42 arc damage must NOT inherit #56's 0.7513 norm!
+    const comboEvs = stepAndCollect(comboPylon42, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0, throttleTier: 1 }));
+    const conductorEv = comboEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+    expect(conductorEv).toBeDefined();
+    // Base pre-relay trigger = 18 * 1.61 * 0.88 (#42 tax; #56's 0.92 undone) = 25.5024 -> * 0.45 = 11.476 (NOT * 0.7513 = 8.62!)
+    expect(conductorEv.damage).toBeCloseTo(18 * 1.61 * 0.88 * 0.45, 2);
+  });
+
+  it('[Audit #5 | P1] #49 aegis-discharge empowered knockback strictly yields 0 on #09 alternating-barrels odd shot and non-inflated +1x bonus on even shot', () => {
+    const s = createSimState(18501, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 20,
+        knockback: 20,
+        projectileCount: 1,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        coolRate: 0,
+      },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(s);
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'chassis-alternating-barrels')).toBe(true); // #09: odd kb=0, even kb=2.7x
+    expect(applyUpgradeCard(s, 'survival-aegis-discharge')).toBe(true); // #49: +15u = +11.25px on Tier 2/3
+    s.cardMods.ventBarrierHp = 24;
+
+    // Shot 1 (shotsFired=0 -> ODD shot): MUST have proj.knockback === 0 and 0 pushback!
+    const oddTarget = makeTestAsher({ id: 18511, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, kbResist: 0 });
+    s.ashers = [oddTarget];
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
+    expect(s.projectiles.length).toBe(1);
+    expect(s.projectiles[0]!.knockback ?? 0).toBe(0);
+    stepAndCollect(s, 30, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    expect(500 - oddTarget.y).toBeCloseTo(0, 4);
+
+    // Shot 2 (shotsFired=1 -> EVEN shot, still in #49 empowered window): base 20 * 2.7 + 11.25 = 65.25 (NOT inflated by 2.7x!)
+    const evenTarget = makeTestAsher({ id: 18512, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, kbResist: 0 });
+    s.ashers = [evenTarget];
+    s.turret.fireCooldown = 0;
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
+    expect(s.projectiles.length).toBe(1);
+    const expectedEvenKb = 20 * s.cardMods.evenKnockbackMult + 15 * ROAD_TO_WORLD_SCALE;
+    expect(s.projectiles[0]!.knockback).toBeCloseTo(expectedEvenKb, 3);
+    stepAndCollect(s, 30, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    expect(500 - evenTarget.y).toBeCloseTo(expectedEvenKb, 2);
+  });
+
+  it('[Audit #7 | P2] #02 kill-vent overheat unlock at exact heat===25.0 satisfies #07 Cold-Bore (<= coldThreshold + 1e-6) on immediate next-tick shot', () => {
+    const s = createSimState(18701, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        pierce: 0,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        knockback: 0,
+        maxHeat: 100,
+        overheatUnlockRatio: 0.25,
+        overheatCoolRate: 46,
+        projectileSpeed: 2400,
+      },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(s);
+    expect(applyUpgradeCard(s, 'chassis-kill-vent')).toBe(true); // #02
+    expect(applyUpgradeCard(s, 'chassis-cold-bore-chamber')).toBe(true); // #07 (coldThreshold=25, 1.46x, +0.18 shred)
+
+    // Place turret overheated slightly above unlockThreshold=25 so a non-overheat-blast kill unlocks heat to EXACT 25.0!
+    s.turret.overheated = true;
+    s.turret.heat = 26.5;
+    s.turret.overheatExtraLockTicks = 0;
+    s.turret.overheatCycleInitialLockSec = 75 / 46;
+    s.turret.overheatCycleLockCutUsedSec = 0;
+    const fodder = makeTestAsher({ id: 18711, x: TURRET_X - 90, y: 600, hp: 5, maxHp: 10 });
+    const armored = makeTestAsher({ id: 18712, x: TURRET_X, y: 420, hp: 5000, maxHp: 5000, armor: 100 });
+    s.ashers = [fodder, armored];
+    // Pre-existing in-flight projectile kills fodder on tick 0 -> #02 kill-vent unlocks overheat at heat === 25.0!
+    s.projectiles.push({
+      id: 18799,
+      weaponId: s.turret.spec.id,
+      x: fodder.x,
+      y: fodder.y + 8,
+      prevX: fodder.x,
+      prevY: fodder.y + 20,
+      vx: 0,
+      vy: -1200,
+      radius: 8,
+      damage: 50,
+      baseDamage: 50,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 0,
+    });
+    const unlockEvs = stepSim(s, { aimX: armored.x, aimY: armored.y, holdFire: false });
+    expect(unlockEvs.some((e) => e.type === 'overheat' && !e.entered)).toBe(true);
+    expect(s.turret.overheated).toBe(false);
+    expect(s.turret.heat).toBe(25);
+
+    // Immediate next-tick shot at exact heat === 25.0 MUST trigger #07 Cold-Bore (1.46x dmg + 0.18 armorShredBonus)!
+    const fireEvs = stepSim(s, { aimX: armored.x, aimY: armored.y, holdFire: true });
+    expect(s.projectiles.length).toBe(1);
+    expect(s.projectiles[0]!.armorShredBonus).toBeCloseTo(0.18, 4);
+    const followEvs = [...fireEvs, ...stepAndCollect(s, 25, { aimX: armored.x, aimY: armored.y, holdFire: false })];
+    const hit = followEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === armored.id)!;
+    expect(hit).toBeDefined();
+    expect(hit.damage).toBeCloseTo(100 * 1.46 * (50 / (50 + 100 * (1 - 0.18))), 2);
+  });
+
+  it('[Live 16789] #43 ballistics-pain-shackle defers draftPolicy.minTide to 3 (blocked at Tide 1->2, eligible at Tide 2->3, synced in docs/CARDS.md)', () => {
+    const card43 = EXPANSION_CARD_BY_ID['ballistics-pain-shackle']!;
+    expect(card43.draftPolicy.minTide).toBe(3);
+
+    const sim = createSimState(16789, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    sim.tide = 1; // upcomingTide = 2 < 3 -> BLOCKED
+    expect(rollUpgradeChoices(sim, 40).some((c) => c.id === 'ballistics-pain-shackle')).toBe(false);
+    expect(applyUpgradeCard(sim, 'ballistics-pain-shackle')).toBe(false);
+
+    sim.tide = 2; // upcomingTide = 3 >= 3 -> ELIGIBLE
+    expect(rollUpgradeChoices(sim, 40).some((c) => c.id === 'ballistics-pain-shackle')).toBe(true);
+    expect(applyUpgradeCard(sim, 'ballistics-pain-shackle')).toBe(true);
+
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toMatch(/#### #43 `ballistics-pain-shackle`[\s\S]{0,220}minTide: 3/);
   });
 });

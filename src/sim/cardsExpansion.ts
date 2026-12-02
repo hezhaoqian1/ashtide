@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BOSS_ENGAGE_Y,
   clampThrottleTier,
+  DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
   getThrottleTierSpec,
   REDLINE_MIN_RATIO,
@@ -693,6 +694,67 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
   }
   const chargeDmgMult = getChargeReleaseDamageMult(state);
   return chargeDmgMult > 1 ? specDmg / chargeDmgMult : specDmg;
+}
+
+/**
+ * Exact discrete cooldown-saturation normalization for #08 `charge_release_cadence`
+ * (`damageMultiplier: 1.61`, `fireRateMultiplier: 0.62`) on fixed-cooldown proc triggers
+ * (`#43` 9t, `#42` 12t, `#56` 24t).
+ *
+ * Returns `1` (strictly bit-identical, zero-GC) whenever #08 is inactive OR when the
+ * current turret/tier is not cooldown-saturated (e.g. `mawbore` 1.6/s -> 0.992/s).
+ * Only normalizes out free cooldown-saturation DPS inflation when `rawDpsRatio > 1`.
+ */
+export function getChargeReleaseCooldownProcNorm(
+  state: SimState,
+  procCooldownTicks: number,
+): number {
+  const chargeDmgMult = getChargeReleaseDamageMult(state);
+  const chargeFrMult = getChargeReleaseFireRateMult(state);
+  if (!(chargeDmgMult > 1) || !(chargeFrMult > 0 && chargeFrMult < 1)) {
+    return 1;
+  }
+  const cdTicks = Math.max(1, sanitizeFinite(procCooldownTicks, 1, 1, 60_000));
+  const baseFireRate = sanitizeFinite(
+    state.turret.spec.fireRate,
+    DEFAULT_TURRET_SPEC.fireRate,
+    0.01,
+    1_000,
+  );
+  const tier = clampThrottleTier(state.turret.throttleTier);
+  const tierSpec = getThrottleTierSpec(tier);
+  const tierFireRateMult = computeExpansionThrottleFireRateMult(
+    state,
+    tier,
+    tierSpec.fireRateMult,
+  );
+  const cm = state.cardMods;
+  const tuningFireRateMult = 1 + sanitizeFinite(cm.tuningFireRateBonus, 0, 0, 100);
+  const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+  const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
+  const missingTenPct =
+    safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHpMult =
+    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+  const post08FireRate = sanitizeFinite(
+    baseFireRate * tierFireRateMult * tuningFireRateMult * missingHpMult,
+    baseFireRate,
+    0.01,
+    1_000,
+  );
+  const pre08FireRate = post08FireRate / chargeFrMult;
+  const preIntervalTicks = Math.max(1, TICK_RATE / pre08FireRate);
+  const postIntervalTicks = Math.max(1, TICK_RATE / post08FireRate);
+  const preProcInterval = Math.max(
+    preIntervalTicks,
+    Math.ceil(cdTicks / preIntervalTicks) * preIntervalTicks,
+  );
+  const postProcInterval = Math.max(
+    postIntervalTicks,
+    Math.ceil(cdTicks / postIntervalTicks) * postIntervalTicks,
+  );
+  const rawDpsRatio = (preProcInterval / postProcInterval) * chargeDmgMult;
+  return rawDpsRatio > 1 ? Math.min(1, 1 / rawDpsRatio) : 1;
 }
 
 export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
@@ -3126,9 +3188,14 @@ function triggerArcConductorChain(
   const searchRadiusPx =
     sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
+  const arcCooldownTicks = Math.max(1, Math.trunc(em.arcDischargeCooldownDurationTicks ?? 12));
+  const arcProcNorm = getChargeReleaseCooldownProcNorm(state, arcCooldownTicks);
+  const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
   const specDmg = getUninflatedTurretBaseDamage(state);
   const cappedTriggerDmg =
-    specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
+    specDmg > 0
+      ? Math.min(normalizedTriggerDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+      : normalizedTriggerDmg;
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
 
@@ -3995,9 +4062,12 @@ function handlePainShackleMainHit(
           ? Math.min(rawPreCrit, Math.max(0, clampedAppliedDamage))
           : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
-      const chargeFireRateMult = Math.min(1, getChargeReleaseFireRateMult(state));
+      const shackleProcNorm = getChargeReleaseCooldownProcNorm(
+        state,
+        PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+      );
       const normalizedPreCrit =
-        chargeFireRateMult < 1 ? effectivePreCrit * chargeFireRateMult : effectivePreCrit;
+        shackleProcNorm < 1 ? effectivePreCrit * shackleProcNorm : effectivePreCrit;
       const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
       const cappedPreCrit =
         specDmg > 0 ? Math.min(normalizedPreCrit, specDmg * capMult) : normalizedPreCrit;
@@ -5176,10 +5246,16 @@ function triggerArcPylonRelay(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 3));
+  const relayCooldown = Math.max(1, Math.trunc(em?.pylonRelayCooldownDurationTicks ?? 24));
+  const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
   const specDmg = getUninflatedTurretBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
+  const normalizedPreRelayDmg =
+    relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
   const safePreRelayDmg =
-    specDmg > 0 ? Math.min(rawPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : rawPreRelayDmg;
+    specDmg > 0
+      ? Math.min(normalizedPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+      : normalizedPreRelayDmg;
   const relayDmg =
     safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.5, 0.5, 0, 10);
   const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
@@ -5207,7 +5283,6 @@ function triggerArcPylonRelay(
     if (pylonRelayCandidatesScratch.length === 0) {
       return false;
     }
-    const relayCooldown = Math.max(1, Math.trunc(em?.pylonRelayCooldownDurationTicks ?? 24));
     pylon.relayCooldownTicks = relayCooldown;
     if (em !== undefined) {
       em.pylonGlobalRelayCooldownTicks = relayCooldown;
@@ -5261,7 +5336,8 @@ function triggerArcPylonRelay(
       }
     }
 
-    // Linkage with #42 导弧磁锚: pass pre-crit capped safePreRelayDmg (no 0.35*0.40 double discount!),
+    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit rawPreRelayDmg (triggerArcConductorChain
+    // applies #42's own #08 cooldown proc norm + 2.0x cap once — zero double-normalization!),
     // enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay + #42 chain,
     // and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);
@@ -5282,7 +5358,7 @@ function triggerArcPylonRelay(
           pylonRelayAnchoredXScratch[k]!,
           pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
-          safePreRelayDmg,
+          rawPreRelayDmg,
           events,
           callbacks,
           pylon.id,

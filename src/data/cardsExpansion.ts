@@ -1200,7 +1200,7 @@ const PAIN_SHACKLE: ExpansionUpgradeCardDef = {
     ],
   },
   draftPolicy: {
-    minTide: 1,
+    minTide: 3,
     maxStacks: 1,
     powerBudget: 6,
     excludedTurrets: ['cinderlob', 'ridgebreaker'],
