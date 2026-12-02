@@ -29083,8 +29083,12 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryBonusSlotRect(i);
       const isAffordable = !devCardsReadOnly && !entry.isMaxed && entry.canAfford;
+      const hasLevels = !entry.isMaxed && entry.level > 0;
 
-      g.fillStyle(entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : 0x141922, 0.98);
+      g.fillStyle(
+        entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : hasLevels ? 0x14222b : 0x141922,
+        0.98,
+      );
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
       drawRectTrimFast(
         g,
@@ -29092,30 +29096,50 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        isAffordable ? 2 : 1,
-        entry.isMaxed ? 0x4ade80 : isAffordable ? 0xf59e0b : 0x64748b,
+        isAffordable ? 2 : hasLevels || entry.isMaxed ? 1.5 : 1,
+        entry.isMaxed ? 0x4ade80 : isAffordable ? 0xf59e0b : hasLevels ? 0x38bdf8 : 0x64748b,
         1,
       );
       if (isAffordable) {
         g.fillStyle(0xfbbf24, 1);
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      } else if (hasLevels) {
+        g.fillStyle(0x38bdf8, 1);
+        g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+      }
+
+      // Segmented level progress pip bar along bottom edge (y = sy+59..62, 7.5px clear below subText, 0 earcut)
+      const segCount = Number.isFinite(entry.maxLevel) ? Math.max(1, Math.trunc(entry.maxLevel)) : 1;
+      const pipGap = 4;
+      const pipAreaW = rect.w - 20;
+      const pipW = (pipAreaW - pipGap * (segCount - 1)) / segCount;
+      if (pipW > 0) {
+        const pipY = rect.y + rect.h - 9;
+        const pipFilledColor = entry.isMaxed ? 0x4ade80 : isAffordable ? 0xfbbf24 : 0x38bdf8;
+        const pipEmptyColor = isAffordable ? 0x3d311f : hasLevels ? 0x243645 : 0x252d3b;
+        for (let seg = 0; seg < segCount; seg += 1) {
+          g.fillStyle(seg < entry.level ? pipFilledColor : pipEmptyColor, 1);
+          g.fillRect(rect.x + 10 + seg * (pipW + pipGap), pipY, pipW, 3);
+        }
       }
 
       this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);
       this.setColorIfChanged(
         slot.titleText,
-        entry.isMaxed ? '#86efac' : isAffordable ? '#fef3c7' : '#94a3b8',
+        entry.isMaxed ? '#86efac' : isAffordable ? '#fef3c7' : hasLevels ? '#e2e8f0' : '#94a3b8',
       );
       slot.titleText.setVisible(true);
 
       const subStr =
         entry.isMaxed || entry.nextCost === null
           ? `已满级（累计 ${this.formatBonusValue(entry)}）`
-          : `${this.formatBonusPerLevel(entry)} · 升级 ${entry.nextCost} 灰烬`;
+          : hasLevels
+            ? `当前 ${this.formatBonusValue(entry)} · 下级 ${entry.nextCost} 灰`
+            : `${this.formatBonusPerLevel(entry)} · 升级 ${entry.nextCost} 灰烬`;
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
-        entry.isMaxed ? '#86efac' : isAffordable ? '#fbbf24' : '#94a3b8',
+        entry.isMaxed ? '#86efac' : isAffordable ? '#fbbf24' : hasLevels ? '#7dd3fc' : '#94a3b8',
       );
       slot.subText.setVisible(true);
     }
