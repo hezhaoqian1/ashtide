@@ -1249,7 +1249,13 @@ function selectPrimaryTarget(
   let closestThreat: Asher | null = null;
 
   const isProtected = (a: Asher | null): boolean =>
-    a !== null && (a.shield > 0 || a.armor > 0 || a.isBoss || a.archetype === 'armored');
+    a !== null &&
+    (a.shield > 0 ||
+      a.maxShield > 0 ||
+      a.armor > 0 ||
+      a.isBoss ||
+      a.archetype === 'armored' ||
+      (a.baseHardness ?? a.hardness) >= 0.7);
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -1415,7 +1421,12 @@ function selectPrimaryTarget(
   }
 
   const skewerTarget = findSkewerAlignedTarget(state);
-  if (skewerTarget !== null && bestSprinter === null && bestSpitter === null) {
+  if (
+    skewerTarget !== null &&
+    bestSprinter === null &&
+    bestSpitter === null &&
+    (closestThreat === null || closestThreat.y < 560)
+  ) {
     return {
       target: skewerTarget,
       hasUrgent: false,

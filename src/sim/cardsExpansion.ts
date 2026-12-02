@@ -265,7 +265,7 @@ export const EXPANSION_COND_MULT_SOFT_START = 4.0;
 export const EXPANSION_COND_MULT_HARD_CEILING = 5.5;
 export const EXPANSION_HEAT_MULT_FLOOR = 0.65;
 const CROSS_TIDE_BARRIER_RETENTION_CAP = 24;
-const PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS = 9;
+const PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS = 4;
 const FUEL_AIR_TARGET_COOLDOWN_TICKS = 15;
 
 export function getCrossTideBarrierRetentionCap(state: SimState): number {
@@ -377,12 +377,18 @@ export interface ExpansionDamageParams {
   readonly damageSource: ExpansionDamageSource;
 }
 
+export interface ExpansionDamageOutcome {
+  appliedDamage: number;
+  clampedOrBlocked: boolean;
+}
+
 export interface ExpansionDamageCallbacks {
   readonly applyDamage: (
     state: SimState,
     asher: Asher,
     params: ExpansionDamageParams,
     events: SimEvent[],
+    outcomeOut?: ExpansionDamageOutcome,
   ) => void;
   readonly queueKnockback?: (asher: Asher, rawKnockbackPx: number) => void;
   readonly applyImmediateKnockback?: (
@@ -457,11 +463,17 @@ const pylonRelayHitIdsScratch: number[] = [];
 const pylonRelayAnchoredTargetsScratch: Asher[] = [];
 const pylonRelayAnchoredXScratch: number[] = [];
 const pylonRelayAnchoredYScratch: number[] = [];
+const pylonRelayAnchoredTriggerDmgScratch: number[] = [];
+const pylonRelayOutcomeScratch: ExpansionDamageOutcome = {
+  appliedDamage: 0,
+  clampedOrBlocked: false,
+};
 const quenchTargetsScratch: Asher[] = [];
 const fuelAirTargetsScratch: Asher[] = [];
 const shacklePartnerIdsScratch: number[] = [];
 const shackleActiveLinksScratch: PainShackleLink[] = [];
 const bulwarkTargetsScratch: Asher[] = [];
+const bulwarkKbEntryPool: Array<{ asher: Asher; pushPx: number }> = [];
 const bulwarkKbEntriesScratch: Array<{ readonly asher: Asher; readonly pushPx: number }> = [];
 const batch2bBlastTargetsScratch: Asher[] = [];
 const batch2bBlastSurvivedScratch: Asher[] = [];
@@ -553,6 +565,7 @@ function invokeExpansionApplyDamage(
   damageSource: ExpansionDamageSource,
   events: SimEvent[],
   shrapnelDepth?: number,
+  outcomeOut?: ExpansionDamageOutcome,
 ): void {
   const depth = expansionDamageScratchDepth;
   const slot: MutableExpansionDamageParams =
@@ -580,7 +593,7 @@ function invokeExpansionApplyDamage(
   slot.damageSource = damageSource;
   expansionDamageScratchDepth = depth + 1;
   try {
-    callbacks.applyDamage(state, target, slot, events);
+    callbacks.applyDamage(state, target, slot, events, outcomeOut);
   } finally {
     expansionDamageScratchDepth = depth;
   }
@@ -1638,16 +1651,16 @@ export function applyExpansionCardEffect(
       );
       em.bulwarkCooldownResetTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.cooldownSec, 2.0, 0.05, 120) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.cooldownSec, 2.8, 0.05, 120) * TICK_RATE),
       );
       em.bulwarkCooldownTicks = 0;
       em.bulwarkMaxCycleAbsorbCap = round2(
         sanitizeFinite(effect.maxCycleAbsorbCap, 48, 0, 1_000_000),
       );
       em.bulwarkSlamRadiusRoadUnits = round2(
-        sanitizeFinite(effect.slamRadiusRoadUnits, 320, 1, 10_000),
+        sanitizeFinite(effect.slamRadiusRoadUnits, 260, 1, 10_000),
       );
-      em.bulwarkBaseDamage = round2(sanitizeFinite(effect.baseDamage, 65, 0, 1_000_000));
+      em.bulwarkBaseDamage = round2(sanitizeFinite(effect.baseDamage, 50, 0, 1_000_000));
       em.bulwarkDamagePerAbsorbed = round4(
         sanitizeFinite(effect.damagePerAbsorbed, 1.2, 0, 100),
       );
@@ -1655,7 +1668,7 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
       );
       em.bulwarkKnockbackRoadUnits = round2(
-        sanitizeFinite(effect.knockbackRoadUnits, 135, 0, 10_000),
+        sanitizeFinite(effect.knockbackRoadUnits, 115, 0, 10_000),
       );
       em.bulwarkKbResistBypassRatio = round4(
         clamp(sanitizeFinite(effect.kbResistBypassRatio, 0.5, 0, 1), 0, 1),
@@ -3199,7 +3212,7 @@ export function computePierceAndBankshotMult(
   ) {
     mult *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.28, 1.28, 0.05, 10)
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.2, 1.2, 0.05, 10)
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.84, 0.84, 0.05, 10);
   }
 
@@ -3349,7 +3362,7 @@ export function commitGuardrailBounce(
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
   proj.armorShredBonus = clamp(
     sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
-      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.2, 0.2, 0, 1), 0, 1),
+      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.15, 0.15, 0, 1), 0, 1),
     0,
     1,
   );
@@ -4104,6 +4117,22 @@ export function checkMortarFuelAirDetonationExpansion(
   return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks);
 }
 
+function hasActiveShackleForAsher(
+  shackles: readonly PainShackleLink[] | undefined,
+  asherId: number,
+): boolean {
+  if (!Array.isArray(shackles) || shackles.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < shackles.length; i += 1) {
+    const link = shackles[i]!;
+    if (link.remainingTicks > 0 && (link.aId === asherId || link.bId === asherId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function handlePainShackleMainHit(
   state: SimState,
   target: Asher,
@@ -4115,6 +4144,7 @@ function handlePainShackleMainHit(
   originY = target.y,
   sourceProjectile?: Projectile,
   clampedAppliedDamage?: number,
+  isSecondaryPierceHit = false,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -4129,11 +4159,15 @@ function handlePainShackleMainHit(
   const sourceVolleyId =
     sourceProjectile !== undefined ? Math.max(0, Math.trunc(sourceProjectile.volleyId ?? 0)) : 0;
 
-  // Create or refresh link between previous target and current engageable target
+  // Create or refresh link between previous target and current engageable target.
+  // Pierced/secondary hits (piercedBeforeHit > 0 || hadPriorHit) MUST NOT sever/thrash
+  // an existing active shackle on either endpoint (a12180df D1) while still allowing
+  // unlinked 2-target piercing shots to establish an initial link (preserving R48-D2).
   if (isAsherEngageable(target, state.tick)) {
     const prevId = Math.trunc(em.lastShackleTargetId ?? 0);
     const prevTick = Math.trunc(em.lastShackleHitTick ?? -1);
     const prevVolleyId = Math.trunc(em.lastShackleVolleyId ?? -1);
+    let createdNewLink = false;
     if (
       prevId > 0 &&
       prevId !== target.id &&
@@ -4145,6 +4179,7 @@ function handlePainShackleMainHit(
         const dx = originX - prevAsher.x;
         const dy = originY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
+          pruneDeadPainShackles(state);
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
           for (let i = 0; i < shackles.length; i += 1) {
@@ -4160,9 +4195,13 @@ function handlePainShackleMainHit(
           if (existing !== null) {
             existing.remainingTicks = durationTicks;
             existing.maxTicks = durationTicks;
-          } else {
-            // Preserve remaining 9-tick (0.15s) cooldown across link replacement / dead-endpoint pruning
-            // so multi-pellet mawbore or deep-pierce ashlance hitting A->B->C cannot reset cooldownTicksLeft to 0.
+          } else if (
+            !isSecondaryPierceHit ||
+            (!hasActiveShackleForAsher(shackles, prevAsher.id) &&
+              !hasActiveShackleForAsher(shackles, target.id))
+          ) {
+            // Preserve remaining 4-tick (0.07s) cooldown across link replacement / dead-endpoint pruning
+            // so multi-pellet volleys or deep-pierce ashlance hitting A->B->C cannot reset cooldownTicksLeft to 0.
             let inheritedCooldownTicks = 0;
             for (let i = 0; i < shackles.length; i += 1) {
               const link = shackles[i]!;
@@ -4198,7 +4237,6 @@ function handlePainShackleMainHit(
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - tSend);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
-            pruneDeadPainShackles(state);
             // Enforce max 1 active pain shackle per enemy (prune any existing link containing either endpoint)
             let write = 0;
             for (let i = 0; i < shackles.length; i += 1) {
@@ -4241,13 +4279,16 @@ function handlePainShackleMainHit(
               maxTicks: durationTicks,
               cooldownTicksLeft: initialCooldownTicks,
             });
+            createdNewLink = true;
           }
         }
       }
     }
-    em.lastShackleTargetId = target.id;
-    em.lastShackleHitTick = state.tick;
-    em.lastShackleVolleyId = sourceVolleyId > 0 ? sourceVolleyId : -1;
+    if (!isSecondaryPierceHit || createdNewLink) {
+      em.lastShackleTargetId = target.id;
+      em.lastShackleHitTick = state.tick;
+      em.lastShackleVolleyId = sourceVolleyId > 0 ? sourceVolleyId : -1;
+    }
   }
 
   // Damage propagation across all active shackles involving target.id (even if this hit killed target)
@@ -4261,7 +4302,11 @@ function handlePainShackleMainHit(
   try {
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
-      if (link.remainingTicks <= 0 || (link.cooldownTicksLeft ?? 0) > 0) {
+      if (
+        link.remainingTicks <= 0 ||
+        (link.cooldownTicksLeft ?? 0) > 0 ||
+        (sourceVolleyId > 0 && link.lastTransferVolleyId === sourceVolleyId)
+      ) {
         continue;
       }
       if (link.aId === target.id) {
@@ -4331,6 +4376,9 @@ function handlePainShackleMainHit(
           continue;
         }
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
+        if (sourceVolleyId > 0) {
+          shackleActiveLinksScratch[i]!.lastTransferVolleyId = sourceVolleyId;
+        }
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
         const hitX = partner.x;
@@ -4423,15 +4471,15 @@ export function onBarrierAbsorbedExpansion(
     return false;
   }
 
-  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 120));
+  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 168));
   const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 48, 48, 0, 1_000_000);
   const cycleAbsorbed = Math.min(nextAccum, cap);
   em.bulwarkAbsorbedAccum = 0;
 
   const scale = clamp(cycleAbsorbed / threshold, 0, 1);
   const radiusPx =
-    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 320, 320, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 65, 65, 0, 1_000_000);
+    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 260, 260, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 50, 50, 0, 1_000_000);
   const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
   const slamDamage = baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed;
   const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
@@ -4439,7 +4487,7 @@ export function onBarrierAbsorbedExpansion(
     sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
     getGlobalKnockbackMultExpansion(state);
   const rawKbPx =
-    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 135, 135, 0, 10_000) *
+    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 115, 115, 0, 10_000) *
     ROAD_TO_WORLD_SCALE *
     scale *
     snareKbMult;
@@ -4454,6 +4502,7 @@ export function onBarrierAbsorbedExpansion(
   bulwarkTargetsScratch.length = 0;
   bulwarkKbEntriesScratch.length = 0;
   let hitCount = 0;
+  let kbUsedCount = 0;
   try {
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -4500,17 +4549,30 @@ export function onBarrierAbsorbedExpansion(
         const kbResist = clamp(sanitizeFinite(target.kbResist ?? 0, 0, 0, 1), 0, 1);
         const effKb = rawKbPx * (1 - (1 - resistBypass) * kbResist);
         if (effKb > 0) {
-          bulwarkKbEntriesScratch.push({ asher: target, pushPx: effKb });
+          let entry = bulwarkKbEntryPool[kbUsedCount];
+          if (entry === undefined) {
+            entry = { asher: target, pushPx: effKb };
+            bulwarkKbEntryPool[kbUsedCount] = entry;
+          } else {
+            entry.asher = target;
+            entry.pushPx = effKb;
+          }
+          bulwarkKbEntriesScratch[kbUsedCount] = entry;
+          kbUsedCount += 1;
         }
       }
     }
 
-    if (bulwarkKbEntriesScratch.length > 0) {
+    if (kbUsedCount > 0) {
+      bulwarkKbEntriesScratch.length = kbUsedCount;
       callbacks.applyImmediateCustomKnockback?.(state, bulwarkKbEntriesScratch, true);
     }
   } finally {
     bulwarkTargetsScratch.length = 0;
     bulwarkKbEntriesScratch.length = 0;
+    for (let i = 0; i < kbUsedCount; i += 1) {
+      (bulwarkKbEntryPool[i]! as { asher: Asher | null }).asher = null;
+    }
   }
 
   pruneDeadPainShackles(state);
@@ -4756,6 +4818,7 @@ export function onMainHitAsherExpansion(
       hitOriginY,
       sourceProjectile,
       clampedAppliedDamage,
+      piercedBeforeHit > 0 || hadPriorHit,
     );
   }
 
@@ -5556,6 +5619,7 @@ function triggerArcPylonRelay(
   pylonRelayAnchoredTargetsScratch.length = 0;
   pylonRelayAnchoredXScratch.length = 0;
   pylonRelayAnchoredYScratch.length = 0;
+  pylonRelayAnchoredTriggerDmgScratch.length = 0;
   try {
     collectNearestAshersInRadius(
       state,
@@ -5586,6 +5650,8 @@ function triggerArcPylonRelay(
       const dx = hitX - pylon.x;
       const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+      pylonRelayOutcomeScratch.appliedDamage = 0;
+      pylonRelayOutcomeScratch.clampedOrBlocked = false;
       invokeExpansionApplyDamage(
         callbacks,
         state,
@@ -5598,6 +5664,7 @@ function triggerArcPylonRelay(
         'arc_chain',
         events,
         2,
+        pylonRelayOutcomeScratch,
       );
       pylonRelayHitIdsScratch.push(target.id);
       if (target.hp <= 0) {
@@ -5617,17 +5684,30 @@ function triggerArcPylonRelay(
       });
       relayArcsEmitted += 1;
       if (wasAnchored) {
-        pylonRelayAnchoredTargetsScratch.push(target);
-        pylonRelayAnchoredXScratch.push(hitX);
-        pylonRelayAnchoredYScratch.push(hitY);
+        // [R51-D2] Honor Boss phase-gate clampedAppliedDamage on #56 -> #42 linkage:
+        // 0 applied damage skips #42 chain entirely; clamped damage caps trigger dmg to appliedDamage.
+        if (pylonRelayOutcomeScratch.clampedOrBlocked) {
+          const clampedApplied = Math.max(0, pylonRelayOutcomeScratch.appliedDamage);
+          if (clampedApplied > 0) {
+            pylonRelayAnchoredTargetsScratch.push(target);
+            pylonRelayAnchoredXScratch.push(hitX);
+            pylonRelayAnchoredYScratch.push(hitY);
+            pylonRelayAnchoredTriggerDmgScratch.push(Math.min(rawPreRelayDmg, clampedApplied));
+          }
+        } else {
+          pylonRelayAnchoredTargetsScratch.push(target);
+          pylonRelayAnchoredXScratch.push(hitX);
+          pylonRelayAnchoredYScratch.push(hitY);
+          pylonRelayAnchoredTriggerDmgScratch.push(rawPreRelayDmg);
+        }
       }
     }
 
-    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit rawPreRelayDmg + #56's relayCooldown
-    // gating override (triggerArcConductorChain normalizes once with #56's 24t gating cadence + 2.0x cap,
-    // zero double-normalization, exact #42/#56 = 0.45/0.50 = 0.9000 across all 4 throttle tiers!),
-    // enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay + #42 chain,
-    // and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
+    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit (or R51-D2 phase-clamped) trigger dmg
+    // + #56's relayCooldown gating override (triggerArcConductorChain normalizes once with #56's
+    // 24t gating cadence + 2.0x cap, zero double-normalization, exact #42/#56 = 0.45/0.50 = 0.9000
+    // across all 4 throttle tiers!), enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay +
+    // #42 chain, and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);
     if (
       em !== undefined &&
@@ -5646,7 +5726,7 @@ function triggerArcPylonRelay(
           pylonRelayAnchoredXScratch[k]!,
           pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
-          rawPreRelayDmg,
+          pylonRelayAnchoredTriggerDmgScratch[k]!,
           events,
           callbacks,
           pylon.id,
@@ -5665,13 +5745,16 @@ function triggerArcPylonRelay(
     pylonRelayAnchoredTargetsScratch.length = 0;
     pylonRelayAnchoredXScratch.length = 0;
     pylonRelayAnchoredYScratch.length = 0;
+    pylonRelayAnchoredTriggerDmgScratch.length = 0;
+    pylonRelayOutcomeScratch.appliedDamage = 0;
+    pylonRelayOutcomeScratch.clampedOrBlocked = false;
   }
 }
 
 /**
  * Canonical weapon distance falloff multiplier shared by direct enemy hits (engine.ts)
  * and #56 pylon relays (cardsExpansion.ts), preserving pre-bankshot falloffMaxRange
- * and evaluating direct origin-to-target Euclidean distance consistently.
+ * and evaluating bounced path distance for wall-banked shots (blocking Euclidean bypass).
  */
 export function computeProjectileRangeFalloffMult(
   proj: Projectile,
@@ -5695,11 +5778,24 @@ export function computeProjectileRangeFalloffMult(
     return 1;
   }
   const directDist = Math.hypot(targetX - originX, targetY - originY);
-  if (directDist <= proj.optimalRangeMax) {
+  let effectiveDist = directDist;
+  if (
+    proj.hasWallBounced === true &&
+    proj.traveledDist !== undefined &&
+    Number.isFinite(proj.traveledDist)
+  ) {
+    const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
+    const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
+    const bouncedPathDist = distAtSegStart + Math.hypot(targetX - proj.prevX, targetY - proj.prevY);
+    if (bouncedPathDist > effectiveDist) {
+      effectiveDist = bouncedPathDist;
+    }
+  }
+  if (effectiveDist <= proj.optimalRangeMax) {
     return 1;
   }
   const span = falloffRange - proj.optimalRangeMax;
-  const t = span > 0 ? clamp((directDist - proj.optimalRangeMax) / span, 0, 1) : 1;
+  const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
   return 1 - t * (1 - proj.farRangeDamageMult);
 }
 
@@ -5734,7 +5830,7 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.28, 1.28, 0.05, 10)
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.2, 1.2, 0.05, 10)
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.84, 0.84, 0.05, 10);
   }
   return dmg;
@@ -5750,7 +5846,11 @@ export function checkProjectilePylonRelayExpansion(
   overrideCircleRadius?: number,
   maxSegmentT?: number,
 ): PylonRelayOutcome {
-  if (proj.isDeployableShot === true) {
+  if (
+    proj.isDeployableShot === true ||
+    proj.isRicochetShot === true ||
+    proj.bouncedCount > 0
+  ) {
     return 'none';
   }
   if (proj.delivery === 'returning_blade' && proj.pierceLeft < 0) {

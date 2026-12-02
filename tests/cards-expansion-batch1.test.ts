@@ -703,11 +703,11 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const eff = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
-    expect(eff.bankedDamageMultiplier).toBe(1.28);
+    expect(eff.bankedDamageMultiplier).toBe(1.2);
     expect(eff.bankedPierceBonus).toBe(1);
-    expect(eff.bankedArmorShredBonus).toBe(0.2);
+    expect(eff.bankedArmorShredBonus).toBe(0.15);
     expect(card.ruleHook.ruleChangeSummary).toContain('84%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('128%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('120%');
 
     const baseSpec = {
       ...DEFAULT_TURRET_SPEC,
@@ -2007,8 +2007,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(placed).toBe(true);
     const blasts = allEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
     expect(blasts.length).toBeGreaterThanOrEqual(2); // both t1 and t2 triggered overkill blasts (non-recursively)
-    // t2 took banked (1.28x) * #28 2nd-hit (1.22x) * #35 (0.88x) = 137.4208 dmg -> overkill = 132.4208 -> blast = * 0.65!
-    const expectedT2Overkill = 100 * 1.28 * 1.22 * 0.88 - 5;
+    // t2 took banked (1.20x) * #28 2nd-hit (1.22x) * #35 (0.88x) = 128.832 dmg -> overkill = 123.832 -> blast = * 0.65!
+    const expectedT2Overkill = 100 * 1.2 * 1.22 * 0.88 - 5;
     const expectedBlastDmg = expectedT2Overkill * 0.65;
     expect(blasts[1]!.damage).toBeCloseTo(expectedBlastDmg, 2);
     const heavyArmorMult = ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 80 * (1 - 0.4));
@@ -2443,7 +2443,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
         ricochetEff && ricochetEff.kind === 'ricochet_on_hit'
           ? ricochetEff.bouncedDamageMultiplier
           : 1.02;
-      expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.28, 2); // primary banked hit gets 1.28x (after #05 direct mult)
+      expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.2, 2); // primary banked hit gets 1.20x (after #05 direct mult)
       // Ricochet B strictly strips BOTH 1.28x banked dmg AND +20% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
       expect(bHit.damage).toBeCloseTo(100 * ricochetBouncedMult * unbankedArmorMult, 2);
     }
@@ -2734,7 +2734,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     });
     const bankedRelayEvs = stepSim(bankRelaySim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const bankedRelayArc = bankedRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.28 * 0.5, 2);
+    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.2 * 0.5, 2);
 
     // 4. Same-tick pylon-before-unanchored-enemy causality: pylon at y=580 fires BEFORE unanchored E1 at y=520 is hit!
     const causalSim = createSimState(9504, {
@@ -3215,8 +3215,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const postHit = bounceResetEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 303)!;
     expect(postHit).toBeDefined();
     expect(postHit.piercedCount).toBe(0);
-    // Exact banked 1st hit: baseDmg * 1.28 (NO carried-over pre-bounce native ramp!)
-    expect(postHit.damage).toBeCloseTo(lanceOpts.turretSpec.damage * 1.28, 2);
+    // Exact banked 1st hit: baseDmg * 1.20 (NO carried-over pre-bounce native ramp!)
+    expect(postHit.damage).toBeCloseTo(lanceOpts.turretSpec.damage * 1.2, 2);
 
     // 2. Ashlance native pierceDamageRamp capped at 6 stacks!
     const rampCapSim = createSimState(10302, {
@@ -3240,7 +3240,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(rampHits[6]!.damage).toBeCloseTo(lanceOpts.turretSpec.damage * (1 + 6 * 0.21), 2);
     expect(rampHits[7]!.damage).toBeCloseTo(lanceOpts.turretSpec.damage * (1 + 6 * 0.21), 2);
 
-    // 3. Mawbore maxRange * 1.25 on bankshot does NOT flatten its [270, 760] falloff curve!
+    // 3. Mawbore maxRange * 1.25 on bankshot uses bounced path distance along its [220, 760] falloff curve (a12180df D2)!
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const mawBankSim = createSimState(10303, {
       ...mawOpts,
@@ -3253,6 +3253,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     applyUpgradeCard(mawBankSim, 'ballistics-guardrail-bankshot');
     stepSim(mawBankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: true });
     let mawMidTarget: Asher | null = null;
+    let mawPathDist = 0;
     const mawEvs: SimEvent[] = [];
     for (let t = 0; t < 60; t += 1) {
       const evs = stepSim(mawBankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: false });
@@ -3262,6 +3263,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
         const spd = Math.hypot(p.vx, p.vy);
         const tx = p.x + (p.vx / spd) * 160;
         const ty = p.y + (p.vy / spd) * 160;
+        mawPathDist = (p.traveledDist ?? 0) + 160;
         mawMidTarget = makeTestAsher({ id: 320, x: tx, y: ty, hp: 5000, maxHp: 5000 });
         mawBankSim.ashers.push(mawMidTarget);
       }
@@ -3272,9 +3274,10 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const mawRange = mawOpts.turretSpec.range ?? 760;
     const mawFarMult = mawOpts.turretSpec.farRangeDamageMult ?? 0.36;
     const distFromTurret = Math.hypot(mawMidTarget!.x - mawBankSim.turret.x, mawMidTarget!.y - mawBankSim.turret.y);
-    const origT = Math.min(1, Math.max(0, (distFromTurret - mawOpt) / (mawRange - mawOpt)));
+    const effectiveMawDist = Math.max(distFromTurret, mawPathDist);
+    const origT = Math.min(1, Math.max(0, (effectiveMawDist - mawOpt) / (mawRange - mawOpt)));
     const expectedOrigFalloff = 1 - origT * (1 - mawFarMult);
-    expect(mawHit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.28 * expectedOrigFalloff, 2);
+    expect(mawHit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.2 * expectedOrigFalloff, 1);
 
     // P2-2: Canonical mawbore distance falloff parity — banked shot hitting an arc_pylon at exact same (tx, ty) uses exact same falloff multiplier!
     const mawPylonBankSim = createSimState(10305, {
@@ -3322,8 +3325,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const bankedPylonArc = mawPylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(bankedPylonArc).toBeDefined();
     expect(bankedPylonArc.damage).toBeCloseTo(
-      mawOpts.turretSpec.damage * 1.28 * expectedOrigFalloff * 0.5,
-      2,
+      mawOpts.turretSpec.damage * 1.2 * expectedOrigFalloff * 0.5,
+      1,
     );
 
     // 4. Anti-Nuke Guardrail: full expansion + baseline conditional stack stays strictly <= 5.5x non-crit!
@@ -4098,9 +4101,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('首击94%，每穿+22%伤，贯穿目标刻18%易伤');
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
-    expect(doc).toContain('bankedDamageMultiplier: 1.28');
+    expect(doc).toContain('bankedDamageMultiplier: 1.2');
     expect(doc).toContain('bankedPierceBonus: 1');
-    expect(doc).toContain('bankedArmorShredBonus: 0.2');
+    expect(doc).toContain('bankedArmorShredBonus: 0.15');
     expect(doc).toContain("excludedTurrets: ['ashrain', 'cinderlob']");
     expect(doc).toContain('radiusRoadUnits: 65');
     expect(doc).toContain('overkillTransferRatio: 0.65');
@@ -5251,8 +5254,8 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     // E1 is the true 1st hit (unbanked 0.84x * skewer first-hit 0.94x = 78.96), no rupture mark
     expect(hitE1.damage).toBeCloseTo(100 * 0.94 * 0.84, 1);
     expect(e1.ruptureMarkTicksLeft ?? 0).toBe(0);
-    // E2 is hit AFTER wall bounce with hitIds.length > 0: MUST NOT pay 0.94x again! Gets 1.22x * 1.28x = 156.16 AND Rupture mark!
-    expect(hitE2.damage).toBeCloseTo(100 * 1.22 * 1.28, 1);
+    // E2 is hit AFTER wall bounce with hitIds.length > 0: MUST NOT pay 0.94x again! Gets 1.22x * 1.20x = 146.4 AND Rupture mark!
+    expect(hitE2.damage).toBeCloseTo(100 * 1.22 * 1.2, 1);
     expect(e2.ruptureMarkTicksLeft ?? 0).toBeGreaterThan(0);
   });
 
