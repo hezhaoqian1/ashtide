@@ -542,7 +542,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = 84; // 112 * 0.75
           break;
         case 'cinder-brood':
-          speed = 27; // 36 * 0.75
+          speed = 33; // 44 * 0.75
           break;
         case 'kiln-ram':
           speed = isKilnRamEnraged(a) ? 42.9 : 19.5; // 26 * 0.75 (2.2x enraged = 57.2 * 0.75 = 42.9)
