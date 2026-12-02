@@ -1674,6 +1674,23 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(wrongTotalRes.ok).toBe(false);
         expect(wrongTotalRes.errors.some((e) => /SSOT|total|999/i.test(e))).toBe(true);
 
+        const belowMinPoolDoc = baseDoc.replace(`31/${totalCards}`, '5/10');
+        const belowMinRes = validatePlaytestDocHonesty(belowMinPoolDoc, tmpScreensDir);
+        expect(belowMinRes.ok).toBe(false);
+        expect(belowMinRes.errors.some((e) => /SSOT|bounds/i.test(e))).toBe(true);
+
+        // Historical valid ratio (e.g., 31/35 when live SSOT is 40) passes default cross-team-safe mode,
+        // while strict exactCardTotal rejects stale totals cleanly.
+        const historicalDoc = baseDoc.replace(`31/${totalCards}`, '31/35');
+        expect(validatePlaytestDocHonesty(historicalDoc, tmpScreensDir).ok).toBe(true);
+        const strictStaleRes = validatePlaytestDocHonesty(historicalDoc, tmpScreensDir, {
+          exactCardTotal: totalCards,
+        });
+        if (totalCards !== 35) {
+          expect(strictStaleRes.ok).toBe(false);
+          expect(strictStaleRes.errors.some((e) => /exact SSOT total/i.test(e))).toBe(true);
+        }
+
         // 5. Commit hash mismatch between github/main@<hash> and screenshot prefixes MUST fail
         const mismatchedHashDoc = baseDoc.replace(`github/main@${hash}`, 'github/main@47391ee');
         const mismatchRes = validatePlaytestDocHonesty(mismatchedHashDoc, tmpScreensDir);
@@ -1720,6 +1737,7 @@ interface PlaytestDocHonestyResult {
 
 interface PlaytestDocHonestyOptions {
   readonly requireFullExpansionRoster?: boolean;
+  readonly exactCardTotal?: number;
 }
 
 const PNG_MAGIC_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
@@ -1766,7 +1784,7 @@ function validatePlaytestDocHonesty(
     errors.push('Contains prohibited terminology');
   }
 
-  const expectedCardTotal = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+  const liveCardTotal = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
   const cardPoolPattern = /`(\d+)\/(\d+)`\s*实时卡池/g;
   let cardPoolRatio: { readonly active: number; readonly total: number } | null = null;
   let cardPoolMatches = 0;
@@ -1776,9 +1794,15 @@ function validatePlaytestDocHonesty(
     const total = Number(match[2]);
     if (!Number.isInteger(active) || !Number.isInteger(total) || active <= 0 || total <= 0 || active > total) {
       errors.push(`Invalid live card pool ratio "${match[0]}": expected 0 < X <= Y`);
-    } else if (total !== expectedCardTotal) {
+    } else if (
+      options?.exactCardTotal !== undefined
+        ? total !== options.exactCardTotal
+        : total < 20 || total > liveCardTotal
+    ) {
       errors.push(
-        `Card pool total mismatch in "${match[0]}": expected SSOT total ${expectedCardTotal}, got ${total}`,
+        options?.exactCardTotal !== undefined
+          ? `Card pool total mismatch in "${match[0]}": expected exact SSOT total ${options.exactCardTotal}, got ${total}`
+          : `Card pool total out of live SSOT bounds [20, ${liveCardTotal}] in "${match[0]}": got ${total}`,
       );
     } else if (cardPoolRatio === null) {
       cardPoolRatio = { active, total };
