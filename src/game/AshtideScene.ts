@@ -30855,7 +30855,11 @@ export class AshtideScene extends Phaser.Scene {
     if (mode === 'unlock' || this.touchTracker.isTouchModeActive()) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
     }
-    this.turretShowcase.open(turretId, mode);
+    const { damageBonusRatio, coolRateBonusRatio } = this.getMetaStore().buildSimOptions();
+    this.turretShowcase.open(turretId, mode, {
+      damageBonusRatio,
+      coolRateBonusRatio,
+    });
     this.resetArmoryOverlayCache();
   }
 
