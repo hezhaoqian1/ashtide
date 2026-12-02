@@ -125,7 +125,7 @@ export function buildBaseCardDetailSummary(card: UpgradeCardDef): string {
     case 'tide_rush_wager':
       return `刷怪加速 ${formatOneLinerPct(eff.spawnRateMultiplier - 1)}、灰者移速 +${formatOneLinerPct(eff.enemySpeedMultiplier - 1)}、破防伤 ${formatOneLinerPct(eff.breachDamageTakenMultiplier)} · 掉血≤${formatOneLinerPct(eff.cleanClearMaxHullLossRatio ?? 0)}下潮 +${formatOneLinerPct(eff.cleanClearNextTideDamageBonus)} 伤、+${formatOneLinerPct(eff.cleanClearNextTideArmorShredBonus)} 破甲、选卡 +${formatOneLinerNumber(eff.cleanClearExtraDraftChoices)}`;
     case 'cold_bore_burst':
-      return `热量<${formatOneLinerNumber(eff.coldThreshold)}%：伤 ${formatOneLinerPct(eff.coldDamageMultiplier)}、破甲 +${formatOneLinerPct(eff.coldArmorShredBonus)} · 热量>${formatOneLinerNumber(eff.hotThreshold)}%：伤降至 ${formatOneLinerPct(eff.hotDamageMultiplier)} · 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
+      return `热量≤${formatOneLinerNumber(eff.coldThreshold)}%：伤 ${formatOneLinerPct(eff.coldDamageMultiplier)}、破甲 +${formatOneLinerPct(eff.coldArmorShredBonus)} · 热量>${formatOneLinerNumber(eff.hotThreshold)}%：伤降至 ${formatOneLinerPct(eff.hotDamageMultiplier)} · 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
     case 'charge_release_cadence':
       return `射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 单发伤 ${formatOneLinerPct(eff.damageMultiplier)}、贯穿 +${formatOneLinerNumber(eff.pierceBonus)}、击退 ${formatOneLinerPct(eff.knockbackMultiplier)} · 单发产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)}`;
     case 'alternating_salvo_polarity':
@@ -1177,7 +1177,7 @@ const PAIN_SHACKLE: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '2.50 秒内主炮非跳弹直击/回旋依次命中两名邻近存活灰者时拴上 5.00 秒「痛觉铁链」（每怪限 1 条、全屏上限 3 条）：任一端受直伤按 40% 以 50% 破甲电弧传导至另一端（执潮者上限 25%，每链冷却 0.15 秒，不递归）；超距即断；主炮常规直伤降至 94%，挂链期间产热 +12%（排除迫炮与重轨炮）。',
+      '2.50 秒内主炮非跳弹直击/回旋依次命中两名邻近存活灰者时拴上 5.00 秒「痛觉铁链」（每怪限 1 条、全屏上限 3 条）：任一端受直伤按 40% 以 50% 破甲电弧传导至另一端（执潮者上限 25%，每链冷却 0.15 秒，不递归）；超距即断；主炮常规直伤降至 94%，挂链期间产热 +12%（排除迫炮、重轨炮与霰炮）。',
     playstyleShift:
       '玩出「拴肉打脆、隔山打牛」的高端操作——先摸一下厚盾熔甲重灰，立刻把铁链拴到旁边无甲蠕者身上，猛轰脆皮把 40% 破甲电伤源源不断灌进重甲。',
     tradeoffSummary:
@@ -1203,7 +1203,7 @@ const PAIN_SHACKLE: ExpansionUpgradeCardDef = {
     minTide: 3,
     maxStacks: 1,
     powerBudget: 6,
-    excludedTurrets: ['cinderlob', 'ridgebreaker'],
+    excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore'],
   },
 };
 

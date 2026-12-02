@@ -3808,6 +3808,17 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const simActualEffectiveFireRate = 1 / s.sim.turret.fireCooldown;
       expect(hudGenNoCool).toBeCloseTo(simActualEffectiveFireRate * simActualHeatPerShot, 4);
 
+      // Invulnerable phase-transitioning Boss link pauses +12% HUD heat projection in exact sim parity (hasActivePainShackle)
+      liveA.isBoss = true;
+      liveA.entranceComplete = true;
+      liveA.phaseTransitionTicks = 27;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
+        4,
+      );
+      liveA.phaseTransitionTicks = 0;
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(stackedT0ExpectedGen, 4);
+
       // Clearing painShackles immediately removes the +12% heat surcharge
       s.sim.painShackles = [];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
