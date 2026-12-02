@@ -6066,7 +6066,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       hitTestUpgradeCard: (px: number, py: number) => number;
     };
 
-    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(35);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
     const allIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
     for (const keyId of [
       'survival-kinetic-bulwark-slam',
