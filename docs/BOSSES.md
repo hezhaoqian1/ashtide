@@ -124,7 +124,7 @@ export type TidebringerRuleOverride =
    - 执潮者本体的 `shieldTether` 独立减伤（如 `45%`）**不可被 `armorShred` 绕过**：`afterTether = rawDamage × (1 - tetherDr)`，随后再进入 `shieldDamageReduction × (1 - armorShred)` 与护盾扣减——这是二号「必须转火断链、不能靠高破甲硬穿本体」的数学保证。
    - `shieldTether` 仅绑定本形态内**由该执潮者召唤并带 `summonerBossId === boss.id` 标记的存活随从**（上限取 `maxLinks` 条链索）；当所有绑定随从死亡或执潮者切入无链结形态时，减伤当帧清零。
 3. **远距齐射（`ranged_barrage`）执行规则**：
-   - 当 `entranceComplete === true` 且非切态僵直时每 tick 递减冷却 `pressureCooldownTicks`（首轮按 `0.35×` 提前就绪）；冷却归零**且**执潮者距防线路距 `<= pressure.range` 时进入 `telegraphSec` 瞄准前摇（发 `boss_ability(ranged_barrage, telegraph)`，期间保持当前移动/驻停状态）。
+   - 当 `entranceComplete === true` 且非切态僵直时每 tick 递减冷却 `pressureCooldownTicks`（首轮按 `0.35×` 提前就绪）；冷却归零**且**执潮者距防线路距 `<= pressure.range` 时进入 `telegraphSec` 瞄准前摇（发 `boss_ability(ranged_barrage, telegraph)`，期间保持当前移动/驻停状态；其中 `stopRange === 0` 推进形态抵达 `defenseLineY - 2` 后改走近战，而 `stopRange > 0` 驻停齐射形态即使位于 `defenseLineY` 仍允许齐射以杜绝停驻死锁，见 Commit #48）。
    - 前摇结束瞬间发射 `projectileCount` 发齐射（发 `boss_ability(ranged_barrage, trigger)`），单发命中防线造成 `damagePerHit × effectiveBreachMult` 伤害；**多弹齐射面对 `剥蚀护板`（Aegis）仅抵消首弹，其余 `projectileCount - 1` 弹照常命中防线**；与 `ember-spitter` 保持统一 `hullLossInTide` 口径并触发 `turret_hit (attackKind: 'barrage')`。
    - **通用前摇爆伤/碎盾打断回退（含 `[C4-S10]` 明确建档）**：对未显式配置 `chargeInterrupt` 的 `ranged_barrage` / `lunge_surge` 蓄力前摇（如灰幕 P2/P3 齐射、铁脊 P3 冲锋），若玩家在前摇内单轮打出 **`>= 10% maxHp` 爆伤或击碎护盾**，同样触发 `charge_interrupt`（取消本次技能、小幅震退并重置完整冷却），奖励高风险读前摇抢断。
 4. **冲锋蓄力打断（`chargeInterrupt`）执行规则**：
@@ -216,7 +216,7 @@ export type TidebringerRuleOverride =
 | 阶段 | 形态名（`phaseIndex`） | 触发血线 / 僵直 | 移速 / 停驻距 | 护盾（实盾 / 减伤） | 硬度 / 抗击退 | 随从召唤 (`summon`) | 压迫与签名机制 | **改变的核心战斗规则与玩家反制** |
 |:---:|---|---:|---:|---|---:|---|---|---|
 | **I** | **锋牙突进** (`1`) | `100%` / `0s` | `28` / `0` | `14%`（`294` 盾 / `35%` DR） | `0.70` / `0.85` | `cinder-dart`：入态 `2`，每 `7.5s` 召 `2`（上限 `8`，侧偏 `78`） | `lunge_surge`（每 `5.2s` / 首招 `0.35×` 提前，前摇 `1.15s`，冲 `0.90s`，`2.20×` 速，`0.94` 抗击退）<br>**签名 `chargeInterrupt`**：`damageThresholdRatio: 0.06`（`126` 伤），`staggerSec: 0.90s`（**易伤僵直**），`pushbackRoadUnits: 105`（`78.75px`） | **规则改动**：开局带掠灰疾足逼线，反复蓄力 `1.15s` 准备高速冲撞防线；但前摇内打足 **`6%` 最大生命（`126` 伤）或击碎护盾即可强行打断冲锋、令其进入 `0.90s` 易伤僵直并无视抗击退震退 `105` 路距**（同时自动清开落点周围小怪防重叠）！<br>**玩家反制**：读到伏身前摇与前鼻打断进度弧立刻升档进红线集火打断，趁易伤僵直倾泻伤害。 |
-| **II** | **炽喉裂锋** (`2`) | `65%`（`1,365 HP`）/ `0.45s` | `36` / `320`（`y=580`） | `5%`（`105` 盾 / `22%` DR） | `0.42` / `0.70` | **`flare-skitter`（#10 燃爆疾虫）**：入态 `2`，每 `7.5s` 召 `1`（上限 `5`，侧偏 `84`）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础校验回退 `fissure-husk`）* | `heat_flare`（每 `5.0s` / 首招 `0.35×`，前摇 `0.90s`，`+16` 炮热） | **规则改动**：恰在玩家经历 P1 频繁升档打断、炮管滚烫之际，止步近中距 `320` 薄盾露核，转为每 `5.0s` 反灌 `+16` 热量并在两侧放出高速自爆燃爆疾虫（触墙 `14` 伤 + `+10` 炮热）！<br>**玩家反制**：立刻降档（`0 省热 / 1 标准`）泄温防锁死，同时第一时间甩枪拦截两侧燃爆疾虫避免 `+10` 热量叠加 `+16` 热涌引爆过热，再趁 `0.42` 低硬窗口打进三态。 |
+| **II** | **炽喉裂锋** (`2`) | `65%`（`1,365 HP`）/ `0.45s` | `36` / `320`（`y=580`） | `5%`（`105` 盾 / `22%` DR） | `0.42` / `0.70` | **`flare-skitter`（#10 燃爆疾虫）**：入态 `2`，每 `7.5s` 召 `1`（上限 `5`，侧偏 **`98`**）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础回退 `fissure-husk` 侧偏 `84`；周期单招走 Commit #47 左右交替侧翼展开，入态双招贴护栏走 Commit #48 开放侧错位部署）* | `heat_flare`（每 `5.0s` / 首招 `0.35×`，前摇 `0.90s`，`+16` 炮热） | **规则改动**：恰在玩家经历 P1 频繁升档打断、炮管滚烫之际，止步近中距 `320` 薄盾露核，转为每 `5.0s` 反灌 `+16` 热量并在两侧放出高速自爆燃爆疾虫（触墙 `14` 伤 + `+10` 炮热）！<br>**玩家反制**：立刻降档（`0 省热 / 1 标准`）泄温防锁死，同时第一时间甩枪拦截两侧燃爆疾虫避免 `+10` 热量叠加 `+16` 热涌引爆过热，再趁 `0.42` 低硬窗口打进三态。 |
 | **III** | **终段碾壁** (`3`) | `30%`（`630 HP`）/ `0.50s` | `36` / `0` | `8%`（`168` 盾 / `30%` DR） | `0.68` / `0.86` | `cinder-dart`：入态 `2`，每 `6.0s` 召 `2`（上限 `8`，侧偏 `80`） | `lunge_surge`（每 `4.4s` / 首招 `0.35×`，前摇 `1.05s`，冲 `0.90s`，`2.25×` 速，`0.96` 抗击退）<br>**签名 `chargeInterrupt`**：`damageThresholdRatio: 0.07`（`147` 伤），`staggerSec: 0.80s`（**易伤僵直**），`pushbackRoadUnits: 90`（`67.5px`） | **规则改动**：冲锋周期缩至 `4.4s`、打断前摇 `1.05s`、门槛抬至 **`7%` 最大生命（`147` 伤）**，同时伴随疾足冲脸。<br>**玩家反制**：把档位贴紧红线甜区，每次前摇精准交出爆发完成打断震退并趁僵直收割（10 种子真机实测全 6 炮场均冲锋 `3.85` 次、打断 `1.25` 次）。 |
 
 - **6 炮对位要点**：`断脊` 单发高破甲打断极其爽快；`余烬` `0.50s` 引信看见蓄力第一帧朝本体原地砸雷（前摇本体 `vy=0`，`1.15s / 1.05s` 窗口内配合红线/整备吃满爆心+焦区轻松过 `126 / 147` 阈值）；`裂口` 在蚀壁压近 `320` 内时一发满扇秒断；`贯灰` 穿前排叠伤飙破阈值；`骤雨` 与 `折潮` 提前暖管贴红线保证窗口内稳断（`boss-bench` 实测全 6 炮场均破招均 `>= 1.25`，均值 `1.88`）。
@@ -240,8 +240,8 @@ export type TidebringerRuleOverride =
 | 阶段 | 形态名（`phaseIndex`） | 触发血线 / 僵直 | 移速 / 停驻距 | 护盾（实盾 / 减伤） | 硬度 / 抗击退 | 随从召唤 (`summon`) | 压迫与全局律令 (`ruleOverride`) | **改变的核心战斗规则与玩家反制** |
 |:---:|---|---:|---:|---|---:|---|---|---|
 | **I** | **一律·熄冷压膛** (`1`) | `100%` / `0s` | `38` / `400`（`y=520`） | `4%`（`288` 盾 / `24%` DR） | `0.32` / `0.88` | `ember-spitter`：入态 `1`，每 `15.0s` 召 `1`（上限 `2`，侧偏 `95`）<br>*（T20 本潮已原生刷 7 只 `#8 炙喉热蚀`；保留入态 `ember-spitter` 以守住 `stopY=325` 无两排停驻死锁与核心组 360-tick 金哈希）* | `heat_flare`（每 `8.5s` / 首招 `0.35×`，前摇 `0.90s`，`+8` 炮热）<br>**全局律令 `thermal_suppression`**：`【热律封锁】` 炮台被动散热降至 **`82%`** | **规则改动**：开启第一律——全局被动散热降至 `0.82×`（不拉长过热锁死恢复），叠加每 `8.5s +8` 热涌与终潮原生 `#8 炙喉热蚀` + 侧翼远吐压缩高档连射余量。<br>**玩家反制**：在连射间隙穿插 `0 省热 / 1 标准` 保持净散热安全余量，点杀远吐/热蚀并把本体压过 `66%` 血线（`4,752 HP`）解除热律。 |
-| **II** | **二律·灰潮沸腾** (`2`) | `66%`（`4,752 HP`）/ `0.55s` | `32` / `340`（`y=565`） | `10%`（`720` 盾 / `24%` DR） | `0.38` / `0.86` | **`ash-warder`（#9 灰幕护卫）**：入态 `1`，每 `11.5s` 召 `1`（上限 `4`，侧偏 `82`）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础回退 `fissure-husk`）* | `ranged_barrage`（射程 `600`，每 `6.2s` / 首招 `0.35×`，前摇 `1.25s`，**`4` 发 × `3` 伤 = `12` 伤/轮**；剥蚀护板仅抵首弹留 `9` 伤；**蓄力期 `3%`（`216` 伤）可破招并反噬 `30%` 最大护盾（`-216` 盾）**）<br>**全局律令 `swarm_tempo_surge`**：`【灰潮沸腾】` 全场非执潮者灰者移速 **`+15%`** 且获 **`15%`** 非叠加护幕 | **规则改动**：解除散热封锁，切入第二律——全场小怪与重甲集体提速 `1.15×` 并罩上 `15%` 非叠加护幕，两翼投入带 `32%` 群体护幕光环（不叠且不加给 Boss 本体）的灰幕护卫领军，同时本体展开 **4 联动态瞄准齐射**！<br>**玩家反制**：优先点杀侧翼灰幕护卫拆掉 `32%` 群体护幕，**盯紧 `1.25s` 齐射蓄力窗集火打出 `216` 伤直接打断齐射并反噬 `216` 点护盾**，迅速撕开 `720` 盾墙压入 `33%`（`2,376 HP`）。 |
-| **III** | **三律·红线死斗** (`3`) | `33%`（`2,376 HP`）/ `0.60s` | `14` / `0` | `12%`（`864` 盾 / `22%` DR） | `0.40` / `0.92` | **`flare-skitter`（#10 燃爆疾虫）**：入态 `1`，每 `8.5s` 召 `1`（上限 `5`，侧偏 `80`）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础回退 `cinder-dart`）* | `lunge_surge`（每 `6.2s` / 首招 `0.35×`，前摇 `1.00s`，冲 `1.00s`，`2.20×` 速，`0.96` 抗击退）<br>**全局律令 `redline_brinkmanship`**：`【红线死斗】` 单发产热 **`+18%`**（`1.18×`），但**热量 `>= 50%` 时最终伤害 `+50%`** | **规则改动**：最后 `2,376 HP + 864 盾` 决死推进！单发产热涨至 `1.18×` 并伴随高速自爆燃爆疾虫（触墙 `+10` 炮热），只要稳在 `>= 50%` 热量即获 `+50%` 伤害（顶部律令徽标实时点亮 `[+50% 生效]` 金标）——**压进 `70%~90%` 红线区叠乘达 `2.175×`**！<br>**玩家反制**：半路拦截燃爆疾虫避免额外热量顶爆炮管，同时在 `0 省热` 与 `1 标准 / 2 急射` 之间精细“冲浪”，吃满 `2.175×` 爆发轰碎 `864` 盾与本体即刻触发终局放逐清场与三幕凯旋收尾！ |
+| **II** | **二律·灰潮沸腾** (`2`) | `66%`（`4,752 HP`）/ `0.55s` | `32` / `340`（`y=565`） | `10%`（`720` 盾 / `24%` DR） | `0.38` / `0.86` | **`ash-warder`（#9 灰幕护卫）**：入态 `1`，每 `11.5s` 召 `1`（上限 `4`，侧偏 **`104`**）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础回退 `fissure-husk` 侧偏 `82`；单招走 Commit #47 左右交替侧翼展开）* | `ranged_barrage`（射程 `600`，每 `6.2s` / 首招 `0.35×`，前摇 `1.25s`，**`4` 发 × `3` 伤 = `12` 伤/轮**；剥蚀护板仅抵首弹留 `9` 伤；**蓄力期 `3%`（`216` 伤）可破招并反噬 `30%` 最大护盾（`-216` 盾）**）<br>**全局律令 `swarm_tempo_surge`**：`【灰潮沸腾】` 全场非执潮者灰者移速 **`+15%`** 且获 **`15%`** 非叠加护幕 | **规则改动**：解除散热封锁，切入第二律——全场小怪与重甲集体提速 `1.15×` 并罩上 `15%` 非叠加护幕，两翼投入带 `32%` 群体护幕光环（不叠且不加给执潮者本体）的灰幕护卫领军，同时本体展开 **4 联动态瞄准齐射**！<br>**玩家反制**：优先点杀侧翼灰幕护卫拆掉 `32%` 群体护幕，**盯紧 `1.25s` 齐射蓄力窗集火打出 `216` 伤直接打断齐射并反噬 `216` 点护盾**，迅速撕开 `720` 盾墙压入 `33%`（`2,376 HP`）。 |
+| **III** | **三律·红线死斗** (`3`) | `33%`（`2,376 HP`）/ `0.60s` | `14` / `0` | `12%`（`864` 盾 / `22%` DR） | `0.40` / `0.92` | **`flare-skitter`（#10 燃爆疾虫）**：入态 `1`，每 `8.5s` 召 `1`（上限 `5`，侧偏 **`94`**）<br>*（实机经 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 生效，基础回退 `cinder-dart` 侧偏 `80`；单招走 Commit #47 左右交替侧翼展开）* | `lunge_surge`（每 `6.2s` / 首招 `0.35×`，前摇 `1.00s`，冲 `1.00s`，`2.20×` 速，`0.96` 抗击退）<br>**全局律令 `redline_brinkmanship`**：`【红线死斗】` 单发产热 **`+18%`**（`1.18×`），但**热量 `>= 50%` 时最终伤害 `+50%`** | **规则改动**：最后 `2,376 HP + 864 盾` 决死推进！单发产热涨至 `1.18×` 并伴随高速自爆燃爆疾虫（触墙 `+10` 炮热），只要稳在 `>= 50%` 热量即获 `+50%` 伤害（顶部律令徽标实时点亮 `[+50% 生效]` 金标）——**压进 `70%~90%` 红线区叠乘达 `2.175×`**！<br>**玩家反制**：半路拦截燃爆疾虫避免额外热量顶爆炮管，同时在 `0 省热` 与 `1 标准 / 2 急射` 之间精细“冲浪”，吃满 `2.175×` 爆发轰碎 `864` 盾与本体即刻触发终局放逐清场与三幕凯旋收尾！ |
 
 #### 三律与 4 档净热量数学校验（以 `src/data/turrets.ts` 实值高/低热炮为例）
 - **一律（`0.82×` 被动散热）**：
@@ -252,26 +252,32 @@ export type TidebringerRuleOverride =
 
 ---
 
-## 5. 随从物种当前兼容映射与 #7–#12 一键升级表
+## 5. 随从物种 12/12 全灰者实装映射与侧翼部署规范
 
-### 5.1 当前兼容策略（零越权、零校验错误）
-`main@aa5ce2c` 的 `src/data/enemies.ts` 当前注册 6 种规范灰者：`ash-dragger`（痂灰蠕者）、`cinder-dart`（掠灰疾足）、`slag-carapace`（熔甲重灰）、`fissure-husk`（裂腔母灰）、`ember-spitter`（烬喉远吐）、`ash-mite`（裂灰幼体）。由于 `tools/balance/validate.ts` 强制校验所有 `summon.ashlingId` 必须存在于 `ASHLINGS`，首领组**不越权修改 `src/data/enemies.ts`**，现阶段二、三、四号全部绑定上述 6 种合法灰者，确保 `validate.ts`、`tsc`、无头模拟与实机 100% 即刻通过。
+### 5.1 12/12 全灰者合流架构与翼侧部署规则（`github/main@305d1fa..6312ccf`）
+截至 `github/main@305d1fa..6312ccf`，全游已注册全部 **12/12** 种规范灰者：基础 6 种保留于 `src/data/enemies.ts`（`ash-dragger` 痂灰蠕者、`cinder-dart` 掠灰疾足、`slag-carapace` 熔甲重灰、`fissure-husk` 裂腔母灰、`ember-spitter` 烬喉远吐、`ash-mite` 裂灰幼体），扩充 6 种全部落地于 `src/data/ashlingsExpansion.ts`（`#7 slag-aegis` 炉盾前卫、`#8 scorch-hexer` 炙喉热蚀、`#9 ash-warder` 灰幕护卫、`#10 flare-skitter` 燃爆疾虫、`#11 cinder-brood` 灰巢重母、`#12 kiln-ram` 焦炉撞角）。
 
-### 5.2 待系统组（`tide-sys`）合入 #7–#12 后的一键 1:1 升级映射表
+- **双层召唤真源（零越权兼容）**：为保证核心 `ASHLINGS`（6 种）静态校验包（`tools/balance/validate.ts`）与离线 1D `tools/balance/sim.ts` 100% 兼容，基础 `TIDEBRINGERS` 仍保留 6 种基础回退物种；2D 实引擎 `src/sim/` 通过 `src/data/tidebringers.ts` 的 **`TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES`** 实时覆写启用 **`#9 ash-warder`**（T20 P2）与 **`#10 flare-skitter`**（T15 P2 & T20 P3）。
+- **侧翼展开与贴护栏防叠怪（Commit #47 / #48）**：
+  - **Commit #47（单招左右交替侧翼 `[R22-1]`）**：`src/sim/tidebringer.ts` 的 `spawnTidebringerSummons` 对 P2/P3 及带链结的 `count === 1` 单体召唤按 `alreadySummoned` 奇偶严格交替落位 `±flankOffset`；若优选侧因贴护栏被夹入 `boss.radius + escort.radius` 内，则自动翻转至道路开放侧（保留 T20 P1 非链结 `ember-spitter` `dx=0` 以守住 360-tick 金哈希与零停滞不变量）。
+  - **Commit #48（贴护栏双招开放侧错位 `[R23-2]`）**：`count === 2` 双体召唤在中路保持 `(-flank, +flank)` 对称；当执潮者贴近单侧护栏导致一翼被夹入 `boss.radius + escort.radius` 内时，将两只随从一并改向开放侧错位展开（`flank` 与 `flank + 2×escort.radius + 8`），并同步调宽 T15 P2（`84→98`）、T20 P2（`82→104`）、T20 P3（`80→94`）侧偏距，彻底清空前鼻、熔牙与打断弧视野。
+- **翼侧部署弧演出（Commit #49）**：`src/game/AshtideScene.ts` 预分配 8 槽零 GC **`bossFlankCuePool`**（单条生命周期 **`360ms`**，配 **`340ms`** WCAG 2.1 SC 2.3.1 光敏防频闪冷却 `acquireBossFlankCueBright(tick)`，同 tick 双招共享亮态、`< 340ms` 连续触发自动降级为柔边），在 T15/T20 召唤 `#9 灰幕护卫`（冰青 `#7be0f2 → #cffafe`）与 `#10 燃爆疾虫`（炽琥珀 `#f5b342 → #fde047`）瞬间绘制二次贝塞尔翼侧部署弧与收缩落点环，WebGL 全程零 `strokePath`、Canvas2D 严格裁切在血条/律令徽标下方。
 
-| 执潮者与形态 | 当前兼容 `ashlingId`（现网可用） | 合入后目标 `ashlingId` | 召唤量调整说明 | 机制协同增强点 |
+### 5.2 四执潮者随从基础回退与实机覆写映射表
+
+| 执潮者与形态 | 基础回退 `ashlingId`（核心 6 怪 / 1D 校验） | 12/12 实机生效 `ashlingId`（`TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES`） | 现网参数与侧翼部署说明 | 机制协同增强点 |
 |---|---|---|---|---|
-| **二号 · 灰幕 P1**（灰幕织盾） | `fissure-husk` (`2+1 / 11.0s / cap 3 / flank 76`) | **保留 `fissure-husk`**（`@tide-sys [10:50]` 裁决：满盾 `slag-aegis` 在 T10 会令 `ashlance` TTK 达 `10.79s` 逼近 `11s` 死锁；未来若引入 `summon.shieldScale: 0.35` 再评估） | 严守 T10 防软锁红线 | 避免护盾链结变为无解 DPS 墙 |
-| **二号 · 灰幕 P2**（交叉火力） | `ember-spitter` (`2+1 / 9.5s / cap 3 / flank 84`) | 保留 `ember-spitter` | 不变 | 稳定保持三线远程交叉火力压迫 |
-| **二号 · 灰幕 P3**（孤幕崩压） | `cinder-dart` (`2+0 / 0s / cap 2 / flank 76`) | **保留 `cinder-dart`**（`@tide-sys [05:26]/[10:50]` 严守 T10 零重甲/零护幕红线，否决 `ash-warder ×2`） | 不变 | 维持 P3 冲脸竞速节奏，零 T10 掉血悬崖 |
-| **三号 · 蚀壁 P1**（锋牙突进） | `cinder-dart` (`2+2 / 7.5s / cap 8 / flank 78`) | 保留 `cinder-dart` | 不变 | 高速脆皮伴冲逼迫转火取舍 |
-| **三号 · 蚀壁 P2**（炽喉裂锋） | `fissure-husk` (`2+1 / 7.5s / cap 6 / flank 84`) | **`flare-skitter`**（燃爆疾虫，**已于 Commit #46 实装生效**） | 精炼为 `2+1 / 7.5s / cap 5 / flank 84` | 高速带热压自爆侧翼突袭，与 `+16` 热涌双重夹击控温 |
-| **三号 · 蚀壁 P3**（终段碾壁） | `cinder-dart` (`2+2 / 6.0s / cap 8 / flank 80`) | 保留 `cinder-dart` | 不变 | 维持终段疾冲节奏 |
-| **四号 · 终烬 P1**（一律·熄冷压膛） | `ember-spitter` (`1+1 / 15.0s / cap 2 / flank 95`) | **保留 `ember-spitter`**（T20 原生已刷 7 只 `#8 炙喉热蚀`；入态改 `scorch-hexer` 会在 `stopY=415` 形成双排错位吐酸停滞，且破坏核心组 360-tick 金哈希） | 不变 | 守住 T20 开场零死锁与双端确定性金哈希 |
-| **四号 · 终烬 P2**（二律·灰潮沸腾） | `fissure-husk` (`2+1 / 8.5s / cap 10 / flank 82`) | **`ash-warder`**（灰幕护卫，**已于 Commit #46 实装生效**） | 收敛至 `1+1 / 11.5s / cap 4 / flank 82`（压低百怪拖沓感） | `32%` 群体护幕领军推进（不叠且不加给 Boss 本体），逼迫转火拆核 |
-| **四号 · 终烬 P3**（三律·红线死斗） | `cinder-dart` (`2+1 / 7.0s / cap 10 / flank 80`) | **`flare-skitter`**（燃爆疾虫，**已于 Commit #46 实装生效**） | 精炼为 `1+1 / 8.5s / cap 5 / flank 80` | 炙热自爆疾袭将红线刀锋决战气氛推向顶点 |
+| **二号 · 灰幕 P1**（灰幕织盾） | `fissure-husk` (`2+1 / 11.0s / cap 3 / flank 76`) | **保留 `fissure-husk`**（`@tide-sys [10:50]` 裁决：满盾 `slag-aegis` 在 T10 会令 `ashlance` TTK 达 `10.79s` 逼近 `11s` 死锁；未来若引入 `summon.shieldScale: 0.35` 再评估） | 严守 T10 防软锁红线（周期单招交替侧翼） | 避免护盾链结变为无解 DPS 墙 |
+| **二号 · 灰幕 P2**（交叉火力） | `ember-spitter` (`2+1 / 9.5s / cap 3 / flank 84`) | 保留 `ember-spitter` | 不变（单招交替 + 贴护栏双招开放侧错位） | 稳定保持三线远程交叉火力压迫 |
+| **二号 · 灰幕 P3**（孤幕崩压） | `cinder-dart` (`2+0 / 0s / cap 2 / flank 76`) | **保留 `cinder-dart`**（`@tide-sys [05:26]/[10:50]` 严守 T10 零重甲/零护幕红线，否决 `ash-warder ×2`） | 不变（贴护栏双招开放侧错位） | 维持 P3 冲脸竞速节奏，零 T10 掉血悬崖 |
+| **三号 · 蚀壁 P1**（锋牙突进） | `cinder-dart` (`2+2 / 7.5s / cap 8 / flank 78`) | 保留 `cinder-dart` | 不变（贴护栏双招开放侧错位） | 高速脆皮伴冲逼迫转火取舍 |
+| **三号 · 蚀壁 P2**（炽喉裂锋） | `fissure-husk` (`2+1 / 7.5s / cap 6 / flank 84`) | **`flare-skitter`**（#10 燃爆疾虫，**Commit #46 实装 / Commit #48 调宽侧偏**） | **`2+1 / 7.5s / cap 5 / flank 98`**（`84 → 98`，Commit #47 单招交替 + #48 贴护栏错位 + #49 炽琥珀翼侧部署弧） | 高速带热压自爆侧翼突袭，与 `+16` 热涌双重夹击控温且零遮挡前鼻 |
+| **三号 · 蚀壁 P3**（终段碾壁） | `cinder-dart` (`2+2 / 6.0s / cap 8 / flank 80`) | 保留 `cinder-dart` | 不变（贴护栏双招开放侧错位） | 维持终段疾冲节奏 |
+| **四号 · 终烬 P1**（一律·熄冷压膛） | `ember-spitter` (`1+1 / 15.0s / cap 2 / flank 95`) | **保留 `ember-spitter`**（T20 原生已刷 7 只 `#8 炙喉热蚀`；入态改 `scorch-hexer` 会在 `stopY=415` 形成双排错位吐酸停滞，且破坏核心组 360-tick 金哈希） | 不变（保留 P1 非链结 `dx=0` 金哈希契约） | 守住 T20 开场零死锁与双端确定性金哈希 |
+| **四号 · 终烬 P2**（二律·灰潮沸腾） | `fissure-husk` (`2+1 / 8.5s / cap 10 / flank 82`) | **`ash-warder`**（#9 灰幕护卫，**Commit #46 实装 / Commit #48 调宽侧偏**） | **`1+1 / 11.5s / cap 4 / flank 104`**（`82 → 104`，Commit #47 左右交替侧翼 + #49 冰青翼侧部署弧） | `32%` 群体护幕领军推进（不叠且不加给执潮者本体），逼迫转火拆核 |
+| **四号 · 终烬 P3**（三律·红线死斗） | `cinder-dart` (`2+1 / 7.0s / cap 10 / flank 80`) | **`flare-skitter`**（#10 燃爆疾虫，**Commit #46 实装 / Commit #48 调宽侧偏**） | **`1+1 / 8.5s / cap 5 / flank 94`**（`80 → 94`，Commit #47 左右交替侧翼 + #49 炽琥珀翼侧部署弧） | 炙热自爆疾袭将红线刀锋决战气氛推向顶点 |
 
-> **其余 2 种新灰者（`cinder-brood` 炽孵母灰、`kiln-ram` 窑撞重灰）**：归属常规高潮次精英编队，不纳入执潮者召唤槽，避免与裂腔/蚀壁冲锋剪影重叠并守住全场 `<= 200` 并发预算。
+> **其余 2 种扩充灰者（`#11 cinder-brood` 灰巢重母、`#12 kiln-ram` 焦炉撞角）**：归属常规高潮次精英编队（T12 / T13 起登场，Commit #50 已纳入 `boss-bench` 拦截优先级），不纳入执潮者召唤槽，避免与裂腔/蚀壁冲锋剪影重叠并守住全场 `<= 200` 并发预算。
 
 ---
 
@@ -398,20 +404,40 @@ export type TidebringerRuleOverride =
 - **`16784` T1→T20 真机连续通关实证（`ashrain`, `seed=7`, `b207af6`）**：全程 `11,338` 帧（`outcome: victory`，`74/104 HP`，`2,885` 击杀，`0` 报错、`0` 叠字、全 20 潮 `combatFrameWorkMs p50/p95/p99 = 0.50 / 1.29 / 2.04ms`，T20 同屏峰值 `152` 灰者 **`p99 = 2.66ms`**）；四执潮者依次击破（铁脊 `16.3s` / 灰幕 `22.6s` / 蚀壁 `31.2s` / **终烬 `75.7s`**），五张逐张目检实拍图落盘：
   - `docs/screens/20261201-t20-ashencrown-f1.png`（形态一 `一律·熄冷压膛` + 蓝霜律令徽标）
   - `docs/screens/20261201-t20-ashencrown-f2.png`（形态二 `二律·灰潮沸腾` + 动态 4 束瞄准齐射）
-  - `docs/screens/20261201-t20-ashencrown-f3.png`（形态三 `三律·红线死斗` + `[+35% 生效]` + 三层星环）
+  - `docs/screens/20261201-t20-ashencrown-f3.png`（形态三 `三律·红线死斗` + 现行 `[+50% 生效]` 律令标签［历史拍图 `b207af6` 为初版 `+35%`，后已统一上调至 `+50%`］+ 三层星环）
   - `docs/screens/20261201-t20-ashencrown-death-recede.png`（第二幕 `终烬崩解 · 灰潮退散` 金晖与碎甲退潮）
   - `docs/screens/20261201-t20-ashencrown-victory-settlement.png`（第三幕 `终烬崩落` 王冠纹章双金框胜利结算）
 
-### 7.4 工程落地模块分工与验收命令
+### 7.4 12/12 全灰者合流后实引擎 `boss-bench` 标定（`b288965`）与 `16784` 实机验收
 
-1. **数据层**：`src/data/types.ts`（扩展类型与 `TIDEBRINGER_IDS`）、`src/data/tidebringers.ts`（录入四名执潮者真机标定参数）、`tools/balance/validate.ts`（新增 3 项签名机制与 `deathTier` 门禁）。
-2. **模拟层**：`src/sim/tidebringer.ts` 集中实现通用三形态、光环、召唤、`ranged_barrage`、`shieldTether`、`chargeInterrupt`、`ruleOverride` 与 `isClimaxTidebringer()` 终局放逐清场（`src/sim/engine.ts` 与 `tools/balance/sim.ts` 仅保留最小调用挂钩，确保真机与平衡模拟零语义漂移）。
-3. **表现与音效层**：`src/render/bossPresentation.ts`、`src/render/bossDeathFx.ts`、`src/render/tidebringerRegistry.ts`、`src/render/victoryOutro.ts`（三幕终局凯旋与王冠纹章）及 `src/audio/soundEngine.ts`，`src/game/AshtideScene.ts` 仅做薄接入。
+> **实引擎基准命令**：`node --experimental-strip-types tools/balance/boss-bench.ts --tide=5,10,15,20 --runs=6 --mode=scaled`  
+> **采样快照**：`dev-boss@b288965`（已合入 `github/main@305d1fa..6312ccf` 全部 12/12 灰者及 Commit #46–#50），`Seed = 20261129`，6 炮 × 6 局/潮（共 `144` 局），`applyFieldTuning` 标配 `T5=+2 / T10=+4 / T15=+6 / T20=+9`（T20 另配 `8` 张规则卡），指纹 **`55323c39`**。
+
+| 潮次 | 执潮者 | 击杀率 (`Kill Rate`) | 清潮率 (`Tide Clear`) | 均执潮者 TTK (`Avg Boss TTK`) | 均掉血 (`Avg Hull Dmg`) | P2 / P3 到达 | 峰值并发 (`Avg/Max`) | 均齐射 (`Avg Barrages`) | 断链均值 (`Tether Break`) | 均破招 (`Avg Interrupts`) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **T5** | 铁脊执潮者 (`tidebringer-ironspine`) | `100.0%` | `100.0%` | `15.24s` | `14.8` | `100.0% / 100.0%` | `49.5 / 59` | `0.00` | `—` | `0.03` |
+| **T10** | 灰幕铸潮者 (`tidebringer-veilcaster`) | `80.6%` | `80.6%` | `26.71s` | `51.6` | `100.0% / 97.2%` | `67.9 / 83` | `1.17` | `2.10s` | `1.61` |
+| **T15** | 蚀壁冲潮者 (`tidebringer-breachfang`) | `66.7%` | `66.7%` | `46.32s` | `82.5` | `86.1% / 75.0%` | `74.0 / 88` | `0.00` | `—` | `2.44` |
+| **T20** | 终烬执潮者 (`tidebringer-ashencrown`) | `16.7%` | `16.7%` | `79.74s` | `103.0` | `33.3% / 22.2%` | `126.2 / 143` | `0.92` | `—` | `0.64` |
+
+- **`16784` WebGL 实机 T1→T20 全灰者验收（`90e31ec`，12/12 全灰者 + Commit #49 翼侧部署弧）**：
+  - `ashlance seed=7` 自然构筑全程通关 **`victory`**（剩余防线 `hp=15.22/124`），四执潮者依次击破耗时 **`T5 21.10s / T10 40.45s / T15 48.78s / T20 135.68s`**；
+  - T20 同屏峰值 `113` 灰者，`T20 frameWorkMs p99 = 1.75ms`，全程 20 潮 `frameWorkMs p99 = 1.99ms`，`0` 重叠（`0` overlaps）、`0` 报错（`0` errors）。
+- **跨组平衡发现 `[R24-3]`（已同步报备 `@tide-ashlings` / `@tide-sys`）**：
+  - `305d1fa` 合入 `#11 灰巢重母` 与 `#12 焦炉撞角` 进驻高潮次常规潮池后，T15 与 T20 非执潮者有效总血池大幅抬升：实测 T15 `nonBossEhp = 6,072`，T20 `nonBossEhp = 13,114`（已达终烬执潮者本体有效血量 `7,488` 的 `1.75×`）。
+  - 在 `boss-bench --mode=scaled` 固定标配基准下，该非首领潮池压迫导致 T20 清潮率回落至 `16.7%`（仅 `mawbore` `100.0%` 过线，其余 5 炮多在 P1 即被杂兵洪峰压穿防线），同时自然成长实机 T20 耗时亦较 6 灰者时期（`75.7s`）拉长至 `135.68s`。首领组已将该外生潮池膨胀项建档为 **`[R24-3]`** 并提交 `@tide-ashlings` 与 `@tide-sys` 统筹评估，暂不单方面削弱执潮者核心机制。
+
+### 7.5 工程落地模块分工与验收命令
+
+1. **数据层**：`src/data/types.ts`（扩展类型与 `TIDEBRINGER_IDS`）、`src/data/tidebringers.ts`（录入四名执潮者真机标定参数及 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES`）、`tools/balance/validate.ts`（新增 3 项签名机制与 `deathTier` 门禁）。
+2. **模拟层**：`src/sim/tidebringer.ts` 集中实现通用三形态、光环、召唤（含 Commit #47 单招交替侧翼与 Commit #48 贴护栏双招开放侧错位）、`ranged_barrage`（含 `stopRange > 0` 防停驻死锁）、`shieldTether`、`chargeInterrupt`、`ruleOverride` 与 `isClimaxTidebringer()` 终局放逐清场（`src/sim/engine.ts` 与 `tools/balance/sim.ts` 仅保留最小调用挂钩，确保真机与平衡模拟零语义漂移）。
+3. **表现与音效层**：`src/render/bossPresentation.ts`、`src/render/bossDeathFx.ts`、`src/render/tidebringerRegistry.ts`、`src/render/victoryOutro.ts`（三幕终局凯旋与王冠纹章）及 `src/audio/soundEngine.ts`，`src/game/AshtideScene.ts` 仅做薄接入（含 Commit #49 零 GC `bossFlankCuePool` 翼侧部署弧）。
 4. **标准验收命令**：
    ```bash
    npx tsc --noEmit
    node tools/balance/validate.ts
    npx vitest run
+   node --experimental-strip-types tools/balance/boss-bench.ts --tide=5,10,15,20 --runs=6 --mode=scaled
    node tools/balance/sim.ts --runs=180 --seed=20261129 --profile=tactical
    node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=novice
    node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=tactical
