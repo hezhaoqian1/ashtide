@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TurretId } from '../../src/data/types.ts';
 import { MIN_VALID_SCREENSHOT_BYTES } from './cdp.ts';
-import { PLAYTEST_TURRET_IDS, isSupportedPlaytestTurret } from './meta-seed.ts';
+import { LIVE_CARD_POOL_COUNTS, PLAYTEST_TURRET_IDS, isSupportedPlaytestTurret } from './meta-seed.ts';
 import { DEFAULT_PLAYTEST_PORT, DEFAULT_TMP_ROOT } from './process-manager.ts';
 import {
   DEFAULT_NORMAL_MAX_FRAMES,
@@ -61,41 +61,50 @@ export interface RunValidationResult {
   readonly errors: readonly string[];
 }
 
-function printUsage(): void {
+export function formatCliUsage(): string {
   const turrets = PLAYTEST_TURRET_IDS.join('|');
-  console.log(
-    [
-      'Ashtide Automated Headless-Chrome CDP Playtest Bot',
-      '',
-      'Usage:',
-      '  node tools/playtest/cli.ts [options]',
-      '',
-      'Options:',
-      `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain)`,
-      '  --seed=<uint32>                Run seed query param (default: 20261129)',
-      '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
-      '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
-      '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
-      '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
-      '  --unlock-all-cards             Unlock all 20 meta cards in seeded save (default: starter 16/20 pool)',
-      '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
-      '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
-      '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
-      `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
-      `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
-      '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
-      '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
-      '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
-      '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
-      '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
-      '  --out=<json-path>              Write structured JSON report to file',
-      '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
-      `  --port=<int>                   Vite dev server port (default: ${DEFAULT_PLAYTEST_PORT})`,
-      '  --chrome-path=<path>           Explicit Chrome executable path',
-      `  --tmp-root=<dir>               Temp profile root (default: ${DEFAULT_TMP_ROOT})`,
-      '  --help                         Show this message',
-    ].join('\n'),
-  );
+  const {
+    baseCardCount,
+    starterBaseCardCount,
+    expansionCardCount,
+    defaultPoolSize,
+    fullPoolSize,
+  } = LIVE_CARD_POOL_COUNTS;
+  return [
+    'Ashtide Automated Headless-Chrome CDP Playtest Bot',
+    '',
+    'Usage:',
+    '  node tools/playtest/cli.ts [options]',
+    '',
+    'Options:',
+    `  --turret=<${turrets}>   Turret to equip via checksummed localStorage (default: ashrain; --mode=stress always uses autocannon)`,
+    '  --seed=<uint32>                Run seed query param (default: 20261129)',
+    '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
+    '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
+    '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
+    '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
+    `  --unlock-all-cards             Unlock all ${baseCardCount} base meta cards -> ${fullPoolSize}/${fullPoolSize} live pool (default: ${starterBaseCardCount} starter base + ${expansionCardCount} expansion = ${defaultPoolSize}/${fullPoolSize} pool)`,
+    '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
+    '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
+    '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
+    `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
+    `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
+    '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
+    '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
+    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
+    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
+    '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
+    '  --out=<json-path>              Write structured JSON report to file',
+    '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
+    `  --port=<int>                   Vite dev server port (default: ${DEFAULT_PLAYTEST_PORT})`,
+    '  --chrome-path=<path>           Explicit Chrome executable path',
+    `  --tmp-root=<dir>               Temp profile root (default: ${DEFAULT_TMP_ROOT})`,
+    '  --help                         Show this message',
+  ].join('\n');
+}
+
+function printUsage(): void {
+  console.log(formatCliUsage());
 }
 
 function parseUint32Arg(flag: string, rawValue: string): number {
@@ -334,6 +343,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       '--start-tide cannot be combined with --mode=stress (AshtideScene ignores ?tide when ?stress is active)',
     );
   }
+  if (noHitstop === true && mode === 'normal') {
+    throw new Error(
+      '--no-hitstop cannot be combined with --mode=normal (AshtideScene ignores ?nohitstop in normal mode)',
+    );
+  }
 
   return {
     help,
@@ -438,7 +452,7 @@ function printConsoleErrors(label: string, report: PlaytestRunReport): void {
   }
 }
 
-function formatRunSummary(label: string, report: PlaytestRunReport): string {
+export function formatRunSummary(label: string, report: PlaytestRunReport): string {
   const g = report.gameplay;
   const p = report.performance;
   const env = report.environment;
@@ -460,6 +474,8 @@ function formatRunSummary(label: string, report: PlaytestRunReport): string {
         ];
 
   const startTideNote = (g.startTide ?? null) !== null ? ` startTide=T${g.startTide}` : '';
+  const preAppliedCount = g.preAppliedUpgrades?.length ?? 0;
+  const preAppliedNote = preAppliedCount > 0 ? `(pre=${preAppliedCount})` : '';
   const seenKindsStr = Object.entries(g.seenAshlingKinds ?? {})
     .map(([kind, count]) => `${kind}:${count}`)
     .join(', ');
@@ -471,15 +487,16 @@ function formatRunSummary(label: string, report: PlaytestRunReport): string {
     coverageWarnings.push(`unrecognizedCards=[${g.unrecognizedOfferedCardIds.join(', ')}]`);
   }
   const coverageLine = `  coverage: seenKinds=${seenKindsStr || 'none'}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
+  const gameHashStr = `${env.gameTreeHash ?? 'n/a'}${env.gameDirty === true ? '(dirty)' : ''}`;
 
   return [
-    `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')}`,
-    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
+    `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')} vp=${env.viewport.width}x${env.viewport.height}@${env.viewport.dpr}x pace=${env.pace} tpf=${report.ticksPerFrame} noHitstop=${String(report.noHitstop)} game=${gameHashStr}`,
+    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
     `  hpByTide: ${hpCurve || 'none'}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks || 'none'}`,
     coverageLine,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} fps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
+    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} fps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
     `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
   ].join('\n');
 }

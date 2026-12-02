@@ -1,7 +1,10 @@
 import type Phaser from 'phaser';
-import { DEFAULT_FEEL_CONFIG, clamp01 } from './config';
+import { DEFAULT_FEEL_CONFIG, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
 import { PALETTE } from './palette';
+
+/** WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for transient impact slashes & normal baselines. */
+export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
 const NUMBER_FONT_FAMILY =
   '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
@@ -83,6 +86,9 @@ interface PooledMainText {
   lastRotation: number;
   lastScale: number;
   lastAlpha: number;
+  lastAgeMs: number;
+  brightBaseline: boolean;
+  baselineEvaluated: boolean;
 }
 
 type CritBadgeDisplayObj = Phaser.GameObjects.Text | Phaser.GameObjects.Image;
@@ -316,6 +322,14 @@ export class PhaserDamageNumberRenderer {
   private readonly badgeSlotById = new Map<number, number>();
   private readonly seenIds = new Set<number>();
   private readonly seenCritIds = new Set<number>();
+  private readonly seenSlashIds = new Set<number>();
+  private readonly slashDecisionIds: Float64Array;
+  private readonly slashDecisionBright: Uint8Array;
+  private slashDecisionCount = 0;
+  private slashDecisionCursor = 0;
+  private critSlashBrightCdMs = 0;
+  private normalBaselineBrightCdMs = 0;
+  private lastSceneTimeNow = Number.NaN;
   private readonly metricsCacheByTier: readonly [
     Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
     Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
@@ -341,6 +355,9 @@ export class PhaserDamageNumberRenderer {
   ) {
     this.scene = scene;
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    const slashDecisionCap = Math.max(64, this.capacity * 2);
+    this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
+    this.slashDecisionBright = new Uint8Array(slashDecisionCap);
     this.textResolution = Math.max(
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
@@ -415,6 +432,9 @@ export class PhaserDamageNumberRenderer {
         lastRotation: Number.NaN,
         lastScale: Number.NaN,
         lastAlpha: Number.NaN,
+        lastAgeMs: Number.NaN,
+        brightBaseline: false,
+        baselineEvaluated: false,
       });
 
       if (this.bakedBadgeTexKey !== null) {
@@ -745,20 +765,17 @@ export class PhaserDamageNumberRenderer {
     const guideDx = cx - ox;
     const guideDy = cy - oy;
     const guideDist = Math.hypot(guideDx, guideDy);
+    const backAlpha = slashAlpha * 0.88;
     if (guideDist > 6) {
       const leadLen = Math.min(10, guideDist * 0.38);
       const ux = guideDx / guideDist;
       const uy = guideDy / guideDist;
-      fillThickSegment(
-        g,
-        ox + ux * 3,
-        oy + uy * 3,
-        ox + ux * (3 + leadLen),
-        oy + uy * (3 + leadLen),
-        1.8,
-        COLOR_CRIT_ACCENT,
-        slashAlpha * 0.78,
-      );
+      const gx0 = ox + ux * 3;
+      const gy0 = oy + uy * 3;
+      const gx1 = ox + ux * (3 + leadLen);
+      const gy1 = oy + uy * (3 + leadLen);
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
     }
 
     // Compact diagonal X-fracture at struck entity edge (precomputed trig constants)
@@ -767,6 +784,9 @@ export class PhaserDamageNumberRenderer {
     const c2 = 6.0582; // cos(0.92) * 10
     const s2 = 7.956; // sin(0.92) * 10
 
+    // Paint both dark backing arms before colored arms so arm 2 backing never cuts across gold arm 1
+    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
+    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
     const safeFlash = clamp01(flashIntensity);
@@ -795,6 +815,30 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  private resolveCritSlashBright(itemId: number): boolean {
+    for (let i = 0; i < this.slashDecisionCount; i += 1) {
+      if (this.slashDecisionIds[i] === itemId) {
+        return this.slashDecisionBright[i] === 1;
+      }
+    }
+    const isBright = this.critSlashBrightCdMs <= 0;
+    if (isBright) {
+      this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    }
+    const cap = this.slashDecisionIds.length;
+    let writeIdx: number;
+    if (this.slashDecisionCount < cap) {
+      writeIdx = this.slashDecisionCount;
+      this.slashDecisionCount += 1;
+    } else {
+      writeIdx = this.slashDecisionCursor;
+      this.slashDecisionCursor = (this.slashDecisionCursor + 1) % cap;
+    }
+    this.slashDecisionIds[writeIdx] = itemId;
+    this.slashDecisionBright[writeIdx] = isBright ? 1 : 0;
+    return isBright;
+  }
+
   private drawCritBackdrop(
     item: DamageNumberItem,
     fontSizePx: number,
@@ -817,9 +861,9 @@ export class PhaserDamageNumberRenderer {
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
-    // 1. Entity-edge X-impact slash on baseGfx
+    // 1. Entity-edge X-impact slash on baseGfx (gated by >= 340ms bright refractory cooldown)
     const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
-    if (slashAlpha > 0.01) {
+    if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
       const ox = finiteOr(item.originX, cx);
       const oy = finiteOr(item.originY, cy);
       this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
@@ -911,13 +955,16 @@ export class PhaserDamageNumberRenderer {
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Crisp diagonal corner gleams (compact, zero clutter)
+    // Crisp diagonal corner gleams with dark backing (compact, zero clutter, WCAG >= 4.1:1 over Bulwark aura)
+    const gleamBackAlpha = alpha * 0.88;
     projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
     fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
 
     projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
     fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
     // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
@@ -1069,29 +1116,84 @@ export class PhaserDamageNumberRenderer {
     items: readonly DamageNumberItem[],
     pendingSlashes: readonly PendingImpactSlash[] = [],
     flashIntensity = 1,
+    dtMs?: number,
   ): void {
     if (this.destroyed) {
       return;
     }
 
+    // Advance independent >= 340ms bright refractory cooldowns (explicit dtMs -> scene.time.now -> surviving item ageMs delta)
+    const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
+    let sceneDt = 0;
+    if (typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow)) {
+      if (Number.isFinite(this.lastSceneTimeNow)) {
+        sceneDt = Math.max(0, sceneTimeNow - this.lastSceneTimeNow);
+      }
+      this.lastSceneTimeNow = sceneTimeNow;
+    }
+
+    let frameDt = 0;
+    if (dtMs !== undefined && Number.isFinite(dtMs)) {
+      frameDt = sanitizeDtMs(dtMs);
+    } else if (sceneDt > 0) {
+      frameDt = sceneDt;
+    } else if (this.mainSlotById.size > 0) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item) {
+          continue;
+        }
+        const idx = this.mainSlotById.get(item.id);
+        if (idx === undefined) {
+          continue;
+        }
+        const existingSlot = this.mainTexts[idx];
+        if (
+          existingSlot &&
+          Number.isFinite(existingSlot.lastAgeMs) &&
+          Number.isFinite(item.ageMs) &&
+          item.ageMs > existingSlot.lastAgeMs
+        ) {
+          const delta = item.ageMs - existingSlot.lastAgeMs;
+          if (delta > frameDt) {
+            frameDt = delta;
+          }
+        }
+      }
+    }
+    if (frameDt > 0) {
+      if (this.critSlashBrightCdMs > 0) {
+        this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - frameDt);
+      }
+      if (this.normalBaselineBrightCdMs > 0) {
+        this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - frameDt);
+      }
+    }
+
     const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
     this.baseGfx.clear();
     this.critGfx.clear();
+    this.seenSlashIds.clear();
 
     // Render immediate frame-0 crit X-slashes during the freeze/flash beat before plates burst
+    // (gated by >= 340ms bright refractory cooldown; active bright slashes finish uninterrupted)
     for (let i = 0; i < pendingSlashes.length; i += 1) {
       const slash = pendingSlashes[i];
       if (!slash) {
         continue;
       }
-      this.drawCritImpactSlash(
-        finiteOr(slash.originX, 0),
-        finiteOr(slash.originY, 0),
-        finiteOr(slash.targetX, 0),
-        finiteOr(slash.targetY, 0),
-        clamp01(finiteOr(slash.alpha, 1)),
-        safeFlashIntensity,
-      );
+      this.seenSlashIds.add(slash.id);
+      const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+      if (slashAlpha > 0.01 && this.resolveCritSlashBright(slash.id)) {
+        this.drawCritImpactSlash(
+          finiteOr(slash.originX, 0),
+          finiteOr(slash.originY, 0),
+          finiteOr(slash.targetX, 0),
+          finiteOr(slash.targetY, 0),
+          slashAlpha,
+          safeFlashIntensity,
+        );
+      }
     }
 
     // Pass 1: release only slots whose bound item id expired (or left crit tier for badges)
@@ -1103,6 +1205,7 @@ export class PhaserDamageNumberRenderer {
         this.seenIds.add(item.id);
         if (item.tier === 'crit') {
           this.seenCritIds.add(item.id);
+          this.seenSlashIds.add(item.id);
         }
       }
     }
@@ -1116,6 +1219,9 @@ export class PhaserDamageNumberRenderer {
         const id = slot.boundItemId;
         if (id !== null && !this.seenIds.has(id)) {
           slot.boundItemId = null;
+          slot.lastAgeMs = Number.NaN;
+          slot.brightBaseline = false;
+          slot.baselineEvaluated = false;
           if (slot.visible) {
             slot.obj.setVisible(false);
             slot.visible = false;
@@ -1171,6 +1277,7 @@ export class PhaserDamageNumberRenderer {
         const alpha = clamp01(finiteOr(item.alpha, 1));
         const tiltRad = finiteOr(item.tiltRad, 0);
         const ageMs = finiteOr(item.ageMs, 0);
+        slot.lastAgeMs = ageMs;
 
         let textX = cx;
         let textY = cy;
@@ -1179,7 +1286,18 @@ export class PhaserDamageNumberRenderer {
           this.drawArmoredAccent(item.text.length, fontSizePx, cx, cy, scale, alpha);
           textX = cx + 4 * scale;
         } else if (item.tier === 'normal') {
-          this.drawNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+          if (!slot.baselineEvaluated && ageMs >= 0 && ageMs < 100 && alpha > 0.01) {
+            slot.baselineEvaluated = true;
+            if (this.normalBaselineBrightCdMs <= 0) {
+              slot.brightBaseline = true;
+              this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+            } else {
+              slot.brightBaseline = false;
+            }
+          }
+          if (slot.brightBaseline) {
+            this.drawNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+          }
         } else {
           const badge = this.acquireCritBadge(item.id);
           if (badge) {
@@ -1225,6 +1343,68 @@ export class PhaserDamageNumberRenderer {
         }
       }
     }
+
+    // Prune expired crit slash decisions in-place (zero allocations) so tracked IDs stay bounded to active crits
+    let k = 0;
+    while (k < this.slashDecisionCount) {
+      const trackedId = this.slashDecisionIds[k]!;
+      if (this.seenSlashIds.has(trackedId)) {
+        k += 1;
+      } else {
+        this.slashDecisionCount -= 1;
+        if (k < this.slashDecisionCount) {
+          this.slashDecisionIds[k] = this.slashDecisionIds[this.slashDecisionCount]!;
+          this.slashDecisionBright[k] = this.slashDecisionBright[this.slashDecisionCount]!;
+        }
+        this.slashDecisionIds[this.slashDecisionCount] = -1;
+        this.slashDecisionBright[this.slashDecisionCount] = 0;
+      }
+    }
+  }
+
+  clear(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.baseGfx.clear();
+    this.critGfx.clear();
+    this.critSlashBrightCdMs = 0;
+    this.normalBaselineBrightCdMs = 0;
+    this.lastSceneTimeNow = Number.NaN;
+    this.slashDecisionIds.fill(-1);
+    this.slashDecisionBright.fill(0);
+    this.slashDecisionCount = 0;
+    this.slashDecisionCursor = 0;
+    this.seenIds.clear();
+    this.seenCritIds.clear();
+    this.seenSlashIds.clear();
+    this.mainSlotById.clear();
+    this.badgeSlotById.clear();
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (!slot) {
+        continue;
+      }
+      slot.boundItemId = null;
+      slot.lastAgeMs = Number.NaN;
+      slot.brightBaseline = false;
+      slot.baselineEvaluated = false;
+      if (slot.visible) {
+        slot.obj.setVisible(false);
+        slot.visible = false;
+      }
+    }
+    for (let i = 0; i < this.critBadges.length; i += 1) {
+      const badge = this.critBadges[i];
+      if (!badge) {
+        continue;
+      }
+      badge.boundItemId = null;
+      if (badge.visible) {
+        badge.obj.setVisible(false);
+        badge.visible = false;
+      }
+    }
   }
 
   private removeCritBadgeTexture(key: string): void {
@@ -1244,10 +1424,18 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     this.destroyed = true;
+    this.critSlashBrightCdMs = 0;
+    this.normalBaselineBrightCdMs = 0;
+    this.lastSceneTimeNow = Number.NaN;
+    this.slashDecisionIds.fill(-1);
+    this.slashDecisionBright.fill(0);
+    this.slashDecisionCount = 0;
+    this.slashDecisionCursor = 0;
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     this.seenIds.clear();
     this.seenCritIds.clear();
+    this.seenSlashIds.clear();
     this.metricsCacheByTier[0].clear();
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();

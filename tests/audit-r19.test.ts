@@ -722,8 +722,12 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     bs.worldGfx.clear();
     bs.drawAsher(bs.worldGfx, boss, 270, 120, 1, 'elite');
     expect(bs.worldGfx.lineCalls.some((l) => l.color === 0xfbbf24)).toBe(false);
-    // Lunge surge chevrons in Flash-OFF must use steady 0xe87a3e rather than bright flash coral-red
-    expect(bs.worldGfx.lineCalls.some((l) => l.color === 0xe87a3e)).toBe(true);
+    expect(bs.worldGfx.triangles.some((t) => t.color === 0xfbbf24)).toBe(false);
+    // Lunge surge chevrons in Flash-OFF must use steady 0xe87a3e (WebGL fillThickLineFast triangles or Canvas lineCalls) rather than bright flash coral-red
+    expect(
+      bs.worldGfx.triangles.some((t) => t.color === 0xe87a3e) ||
+        bs.worldGfx.lineCalls.some((l) => l.color === 0xe87a3e),
+    ).toBe(true);
   });
 
   it('R19-4 [Finding 4 Cat 4 掉帧]: steady-state 60Hz worldGfx moves sightline/cap/redline bracket to WebGL triangles & batches throttle pips (<=4 strokePath) and hudGfx emits 0 strokePath & 0 strokeRect', () => {
@@ -801,9 +805,9 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     expect(crawlerChev).toBeDefined();
     expect(contrastRatioHex(crawlerChev!.color, crawlerChev!.alpha, 0x333842)).toBeGreaterThanOrEqual(3.0);
 
-    // 2. Non-flash / cooldown muzzle ember plume >= 3.0:1 over #25282f asphalt AND bright muzzle flash monotonicity
+    // 2. Non-flash unthrottled muzzle ember plume >= 3.0:1 over #25282f asphalt AND bright muzzle flash monotonicity
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
-    s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline: false, bright: false };
+    s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline: false, bright: true };
     s.fxGfx.clear();
     s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
     const emberFill = s.fxGfx.fillCalls.find((f) => f.color === 0xd99226 || f.color === 0x9a5b25);
@@ -822,7 +826,7 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
         s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline, bright: true };
         s.fxGfx.clear();
         s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
-        const starFill = s.fxGfx.fillCalls[0]!;
+        const starFill = s.fxGfx.fillCalls.find((f) => f.color !== 0x0d1015)!;
         outerLums.push(hexRelLum(blendOverBg(starFill.color, starFill.alpha, 0x25282f)));
       }
       expect(outerLums[0]!).toBeLessThanOrEqual(outerLums[1]! + 1e-5);
@@ -857,6 +861,7 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     expect(contrastRatioHex(sightTri!.color, sightTri!.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
 
     // 4. Upgrade card idle (aim off-card -> 0x64748b vs #151820) & hovered (aim on card -> 0x8b95a3 vs #202632) dividers >= 3.0:1
+    //    (After R47-D3 WebGL zero-strokePath refactor, horizontal divider emits triangle quads when fillTriangle is present.)
     s.sim.phase = 'upgrade';
     s.sim.upgradeChoices = [
       { id: 'c1', name: '测试卡', category: '生存', summary: '测试说明', kind: 'rule_card' },
@@ -865,7 +870,14 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     s.aimY = 0;
     s.overlayGfx.clear();
     s.renderOverlays();
-    const idleDivider = s.overlayGfx.lineCalls.find((l) => l.width === 1);
+    const idleDivider =
+      s.overlayGfx.lineCalls.find((l) => l.width === 1) ??
+      s.overlayGfx.triangles.find(
+        (t) =>
+          t.color === 0x64748b &&
+          Math.max(t.y1, t.y2, t.y3) - Math.min(t.y1, t.y2, t.y3) <= 1.5 &&
+          Math.max(t.x1, t.x2, t.x3) - Math.min(t.x1, t.x2, t.x3) > 100,
+      );
     expect(idleDivider).toBeDefined();
     expect(idleDivider!.color).toBe(0x64748b);
     expect(contrastRatioHex(idleDivider!.color, idleDivider!.alpha, 0x151820)).toBeGreaterThanOrEqual(3.0);
@@ -874,7 +886,14 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     s.aimY = 300;
     s.overlayGfx.clear();
     s.renderOverlays();
-    const hoveredDivider = s.overlayGfx.lineCalls.find((l) => l.width === 1);
+    const hoveredDivider =
+      s.overlayGfx.lineCalls.find((l) => l.width === 1) ??
+      s.overlayGfx.triangles.find(
+        (t) =>
+          t.color === 0x8b95a3 &&
+          Math.max(t.y1, t.y2, t.y3) - Math.min(t.y1, t.y2, t.y3) <= 1.5 &&
+          Math.max(t.x1, t.x2, t.x3) - Math.min(t.x1, t.x2, t.x3) > 100,
+      );
     expect(hoveredDivider).toBeDefined();
     expect(hoveredDivider!.color).toBe(0x8b95a3);
     expect(contrastRatioHex(hoveredDivider!.color, hoveredDivider!.alpha, 0x202632)).toBeGreaterThanOrEqual(3.0);

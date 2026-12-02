@@ -12,7 +12,7 @@ It is written specifically so **`tide-juice`** can replace or upgrade the in-sce
 | --- | --- | --- | --- |
 | **Meta Core** | `src/meta/` (`index.ts`, `types.ts`, `catalog.ts`, `storage.ts`, `store.ts`) | `src/data/`, `src/sim/turretAdapter.ts`, `src/sim/types.ts`, `src/sim/upgrades.ts` (ZERO Phaser or DOM imports) | Persistent Ash currency, turret/card/bonus unlocks, settlement math, milestone view models, corruption-proof version-migrating save persistence with future-schema archive, reactive store. |
 | **Sim Turret Adapter** | `src/sim/turretAdapter.ts` | `src/data/types.ts`, `src/sim/constants.ts`, `src/sim/types.ts` (100% deterministic, ZERO Phaser or DOM imports) | Converts any canonical `TurretDef` + meta bonuses into `TurretSpec` and `AdaptedTurretSimOptions` (`maxHp`, `clearHealAmount`, `baseArmorShred`). |
-| **Settlement Presentation Contract** | `src/game/settlementFlow.ts` | `src/data/turrets.ts`, `src/data/types.ts`, `src/meta/types.ts` (ZERO Phaser or DOM imports) | Pure deterministic rolling-counter math (`computeSettlementRollDisplay`), `RunSettlementViewState` snapshot builder (`buildRunSettlementViewState` with desktop/touch copy), and Armory card tile subtext/exclusion formatting (`formatArmoryCardTileSubtext`, `formatArmoryCardExclusionTag`). |
+| **Settlement Presentation Contract** | `src/game/settlementFlow.ts` | `src/data/turrets.ts`, `src/data/types.ts`, `src/meta/types.ts` (ZERO Phaser or DOM imports) | Pure deterministic rolling-counter math (`computeSettlementRollDisplay`), `RunSettlementViewState` snapshot builder (`buildRunSettlementViewState` with desktop/touch copy, `quickRestartCtaLabel`, and `isClimaxVictory`), Armory card tile subtext/exclusion formatting (`formatArmoryCardTileSubtext`, `formatArmoryCardExclusionTag`), and post-purchase Armory guidance (`formatArmoryPostPurchaseNotice`). |
 | **Live 6-Turret Showcase Sim** | `src/game/turretShowcase.ts` | `src/data/turrets.ts`, `src/data/types.ts`, `src/render/turretVisuals.ts` (ZERO Phaser or DOM imports) | Pure deterministic miniature Firing Range simulation (`TurretShowcaseController`) across all 6 turret deliveries with 60Hz zero-alloc `stepInto` / `fillRenderState` pooling, WCAG `< 3 Hz` bright-flash gating (`SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS = 350`), and normalized 4-bar stat profiles (`computeTurretStatBars`). |
 | **Armory & Showcase Renderer** | `src/game/armoryShowcaseRenderer.ts` | `src/data/types.ts`, `src/render/turretVisuals.ts`, `src/game/turretShowcase.ts` (ZERO Phaser or DOM imports) | Pure zero-earcut `GraphicsLike` renderer for Settlement milestone/new-best extras (`drawSettlementMilestoneExtras`), Armory `"试射当前炮"` preview button (`ARMORY_PREVIEW_BTN`, `drawArmoryPreviewButton`), 420ms unlock pulse (`drawArmoryUnlockPulse`), and the live Turret Showcase modal (`drawTurretShowcaseModal`). |
 | **First-30s Onboarding Flow** | `src/game/onboardingFlow.ts` | `src/sim/types.ts` (ZERO Phaser or DOM imports) | Pure zero-alloc 3-step live onboarding state machine (`OnboardingFlowController`: `aim` → `throttle_redline` → `pick_card` → `done`) with combat timeout fallbacks, veteran skip, desktop/touch prompt switching, and WCAG `1.5 Hz` pulse timing. |
@@ -190,7 +190,7 @@ export interface ResolvedMetaSimOptions extends CreateSimOptions {
   readonly maxHp: number;
   readonly clearHealAmount: number;
   readonly baseArmorShred: number;
-  readonly upgradeCards: readonly UpgradeCardDef[];
+  readonly upgradeCards: readonly AnyUpgradeCardDef[];
   readonly damageBonusRatio: number;
   readonly coolRateBonusRatio: number;
   readonly maxHpBonus: number;
@@ -227,16 +227,18 @@ Purchasing a locked turret deducts its Ash cost, unlocks it, and **auto-selects*
   - `survival-recoil-bulwark`（静默自修）— `75` Ash
   - `ballistics-shrapnel-deathburst`（碎壳殉爆）— `85` Ash
   - `tide-glass-bounty`（薄壳死斗）— `95` Ash
-- **Forward Compatibility (`resolveUnlockedUpgradeCards(unlockedCardIds, allCards)`)**:
-  Returns every card in `allCards` that is either **not gated** by an unlockable meta entry OR present in `unlockedCardIds`. When `tide-sys` adds future implemented cards, they automatically become eligible without being locked out.
+- **Forward Compatibility & Default Batch-1 Pool (`resolveUnlockedUpgradeCards(unlockedCardIds, allCards = ALL_IMPLEMENTED_UPGRADE_CARDS)`)**:
+  Defaults `allCards` to `ALL_IMPLEMENTED_UPGRADE_CARDS` (`20` base + `10` Batch-1 expansion = `30` cards), returning every card in `allCards` that is either **not gated** by `META_GATED_CARD_IDS` OR present in `unlockedCardIds`. On a fresh save (`STARTER_CARD_IDS`), this yields **26 unlocked cards** (`16` starter base + `10` Batch-1 expansion, 0 duplicates) while keeping the `4` `META_GATED_CARD_IDS` strictly locked until purchased (`30` cards once all 4 are bought). Passing `IMPLEMENTED_UPGRADE_CARDS` explicitly resolves the base-only pool (`16` starter / `20` full).
 
 ### Permanent Capped Bonuses (`META_BONUSES`)
-| `MetaBonusId` | Name | Effect / Level | Max Level | Level Costs (Ash) |
-| --- | --- | --- | ---: | --- |
-| `hull_reinforce` | 壁垒补强 | `+6` max HP | 5 | `[40, 75, 120, 180, 260]` |
-| `barrel_calibration` | 膛线定标 | `+2.5%` damage | 5 | `[45, 85, 135, 200, 290]` |
-| `cooling_manifold` | 散热歧管 | `+3%` passive coolRate | 5 | `[40, 75, 120, 180, 260]` |
-| `ash_salvage` | 灰烬收集器 | `+10%` end-of-run Ash | 4 | `[50, 100, 175, 275]` |
+| `MetaBonusId` | Name | Effect / Level | Max Level | Level Costs (Ash) | Track Sum |
+| --- | --- | --- | ---: | --- | ---: |
+| `hull_reinforce` | 壁垒补强 | `+6` max HP | 5 | `[20, 85, 125, 185, 260]` | `675` |
+| `barrel_calibration` | 膛线定标 | `+2.5%` damage | 5 | `[22, 98, 145, 200, 290]` | `755` |
+| `cooling_manifold` | 散热歧管 | `+3%` passive coolRate | 5 | `[20, 85, 125, 185, 260]` | `675` |
+| `ash_salvage` | 灰烬收集器 | `+10%` end-of-run Ash | 4 | `[25, 115, 185, 275]` | `600` |
+
+- **First-Run Unlock Pacing & Total Economy Invariant**: Lv.1 bonus costs (`20 / 22 / 20 / 25`) make 3 permanent upgrades immediately reachable after an early Run-1 Tide-4 defeat (`~22 Ash`: `壁垒补强 20`, `散热歧管 20`, `膛线定标 22`) and all 4 immediately reachable after a Run-1 Tide-5 defeat (`~27 Ash`, adding `灰烬收集器 25`), while preserving strictly monotonic curves, identical max-level stats (`+30 HP`, `+12.5%` damage, `+15%` coolRate, `+40%` Ash), identical per-track sums (`675 / 755 / 675 / 600` = `2,705` Ash), and the exact **`3,855 Ash` grand total** (`830` turrets + `320` cards + `2,705` bonuses).
 
 ### End-of-Run Ash Settlement (`calculateRunAshSettlement`)
 ```ts
@@ -299,9 +301,11 @@ totalAshEarned = Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMulti
 ```ts
 const store = new MetaProgressionStore(optionalStorage);
 
+store.revision: number // monotonic revision counter (alias: store.getRevision())
 store.getState(): MetaSaveData
 store.getLoadStatus(): MetaLoadStatus
 store.getLastSaveResult(): MetaSaveResult
+store.syncFromStorage(): boolean
 store.getCatalogSnapshot(): MetaCatalogSnapshot
 
 store.selectTurret(turretId: TurretId): MetaPurchaseResult
@@ -313,13 +317,19 @@ store.markOnboardingProgress(patch: Partial<MetaOnboardingState>): MetaSaveData
 store.completeOnboarding(): MetaSaveData
 
 store.settleRun(summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>): RunAshSettlement
-store.buildSimOptions(allCards?: readonly UpgradeCardDef[]): ResolvedMetaSimOptions
+store.buildSimOptions(allCards?: readonly AnyUpgradeCardDef[]): ResolvedMetaSimOptions
 
 const unsubscribe = store.subscribe((state, snapshot) => { /* re-render Hangar UI */ });
 unsubscribe();
 
 store.resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData
 ```
+
+### Multi-Tab Storage Sync (`syncFromStorage()` & `ExternalSyncOutcome.saveStatusChanged`)
+- `store.syncFromStorage(): boolean` reconciles external tab writes without clobbering future-schema saves or throwing on restricted storage:
+  - **O(1) steady-state fast path**: skips backup reads, JSON parsing, revision bumps, and subscriber calls whenever `META_SAVE_KEY` matches `lastSyncedRaw`.
+  - **Monotonic merge & pending-op replay**: merges external v2/migrated saves via `mergeMonotonicMetaSave()` and replays bounded unsaved `pendingMutations` (preserving Ash conservation under `QuotaExceededError` / transient `SecurityError` so purchases are never duplicated or granted for free).
+  - **Save-status transition notification (`ExternalSyncOutcome.saveStatusChanged`)**: returns `true` when external storage updates in-memory state; also bumps `revision` and notifies subscribers whenever `ExternalSyncOutcome.saveStatusChanged === true` (entering or clearing a `future_version_conflict`, including empty storage, equal-v2 restore, and early-return mutation paths) so UI save-warning badges refresh immediately with zero steady-state churn.
 
 ### Persistence Status Inspection (`getLastSaveResult()`)
 - `store.getLastSaveResult(): MetaSaveResult` is the canonical public persistence-health accessor on `MetaProgressionStore` (returns a shallow copy of `{ ok, error?, primarySaved?, backupSaved? }`).
@@ -328,9 +338,9 @@ store.resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData
   - Check `!store.getLastSaveResult().ok` to detect write/storage failures (there is no separate `isSaveFailed()` or `getLastPersistResult()` method on `MetaProgressionStore`; `AshtideScene` wraps `!this.getMetaStore().getLastSaveResult().ok` inside its private revision-cached `isMetaSaveFailed()` helper).
 - `store.resetForTesting(overrides?)` clears `META_SAVE_KEY`, `META_SAVE_BACKUP_KEY`, and `META_SAVE_FUTURE_BACKUP_KEY`, resets `readError`, and re-initializes state/status cleanly.
 
-### Forward-Compatibility Note (`@tide-cards` / `@tide-core`)
-- Today `store.buildSimOptions(allCards = IMPLEMENTED_UPGRADE_CARDS)` returns `ResolvedMetaSimOptions` (extending `CreateSimOptions`), filtering `allCards` through `resolveUnlockedUpgradeCards(this.state.unlockedCardIds, allCards)` so non-meta-gated canonical cards automatically pass through.
-- **Agreed expansion naming**: once `SimOptions.includeExpansionCards?: boolean` (`CreateSimOptions.includeExpansionCards?: boolean`) lands on `main`, `buildSimOptions` will adopt the exact agreed `includeExpansionCards?: boolean` option name for forwarding expansion-pool selection into `createSimState()`. Save persistence (`storage.ts`'s `canonicalCardSet` / `extraCardSet` assembly) already preserves future expansion card IDs losslessly across migrations.
+### Default Batch-1 Expansion Pool & Forward Compatibility (`@tide-cards` / `@tide-core`)
+- `store.buildSimOptions(allCards = ALL_IMPLEMENTED_UPGRADE_CARDS)` returns `ResolvedMetaSimOptions` (extending `CreateSimOptions`), filtering `allCards` through `resolveUnlockedUpgradeCards(this.state.unlockedCardIds, allCards)`. Any caller invoking `buildSimOptions()` with default arguments automatically receives the **26 unlocked starter cards** (`16` starter base + `10` Batch-1 expansion, 0 duplicates) with the `4` `META_GATED_CARD_IDS` excluded until purchased (`30` cards full), while explicit `buildSimOptions(IMPLEMENTED_UPGRADE_CARDS)` continues to resolve the `16` / `20` base-only pool.
+- `CreateSimOptions.includeExpansionCards?: boolean` is supported on `src/sim/types.ts`, and save persistence (`storage.ts`'s `canonicalCardSet` / `extraCardSet` assembly) preserves future expansion card IDs losslessly across migrations.
 
 ---
 
@@ -382,19 +392,21 @@ Pure, framework-free module shared by `AshtideScene` and future `tide-juice` Set
 - `formatAshBreakdownText(settlement: RunAshSettlement | null): string`
   - Formats `'潮次 +X · 击杀 +Y'`, appending `' · 通关 +Z'` when `victoryBonusAsh > 0` and `' · 收集器 ×M'` when `salvageLevel > 0` (`''` when `settlement === null`).
 - `buildRunSettlementViewState(input: BuildRunSettlementViewInput): RunSettlementViewState` (type alias `RunSettlementViewInput`)
-  - Accepts optional `milestones?: MetaUnlockMilestones | null`, `fallbackAshBalance?: number`, and `isTouchMode?: boolean` (switches `secondaryHintText` to touch-native wording without PC key hints).
-  - Produces the full presentation state (`active`, `isStressMode`, `outcome`, `elapsedMs`, `durationMs`, `runDurationMs`, `scrap`, `score`, `settlement`, `roll`, `titleText`, `primaryCtaLabel`, `secondaryHintText`, `ashBreakdownText`, `newBestBadgeText`, `hasAffordableUnlock`, `unlockTeaserText`, `unlockProgressRatio`).
-- Armory card tile subtext helpers (preventing mid-sentence truncation on `390×844` portrait viewports):
+  - Accepts optional `milestones?: MetaUnlockMilestones | null`, `fallbackAshBalance?: number`, `isTouchMode?: boolean` (switches `quickRestartCtaLabel` and `secondaryHintText` to touch-native wording without PC key hints), and `isClimaxVictory?: boolean` (enables T20 Climax Victory presentation when true on a valid non-stress victory settlement: `titleText = CLIMAX_VICTORY_TITLE_TEXT` `'终烬崩落'`, `climaxSubtitleText = CLIMAX_VICTORY_SUBTITLE_TEXT` `'三律灰冠已覆灭 · 二十潮全清'`).
+  - Produces the full presentation state (`active`, `isStressMode`, `outcome`, `elapsedMs`, `durationMs`, `runDurationMs`, `scrap`, `score`, `settlement`, `roll`, `isClimaxVictory`, `titleText`, `climaxSubtitleText`, `primaryCtaLabel`, `quickRestartCtaLabel` (`'[R] 再来一局'` desktop / `'再来一局'` touch / `''` stress), `secondaryHintText`, `ashBreakdownText`, `newBestBadgeText`, `hasAffordableUnlock`, `unlockTeaserText`, `unlockProgressRatio`).
+- Armory card tile subtext & post-purchase guidance helpers (preventing mid-sentence truncation / single-line wrap overflow on `390×844` portrait viewports):
   - `ARMORY_CARD_TILE_MAX_WIDTH_PX = 214`, `ARMORY_CARD_CONCISE_TAGS` (4 canonical unlockable card tags)
-  - `estimateCjk11PxWidth(text: string): number`
+  - `estimateCjk11PxWidth(text: string): number`, `estimateCjk12PxWidth(text: string): number`
   - `formatArmoryCardExclusionTag(excludedTurrets?: readonly TurretId[]): string`
   - `formatArmoryCardTileSubtext(input: ArmoryCardTileSubtextInput): string`
+  - `ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448`
+  - `formatArmoryPostPurchaseNotice(baseText: string, milestones: MetaUnlockMilestones | null | undefined, options?: ArmoryPostPurchaseNoticeOptions): string` — appends `' · 还可解锁 N 项'` when `affordableCount > 0` or `' · 点「出击」开战'` / `' · 轻点「出击」开战'` when `affordableCount === 0` with remaining unlocks, strictly when the combined line fits within `maxWidthPx` (default `448px` at 12px CJK width); returns `baseText` untouched during mid-run Armory (`isMidRun: true`), missing milestones, maxed Armory, or width overflow.
 
 ### Behavior Contract in `AshtideScene`
 1. **Fresh boot & mode isolation**: starts directly in combat using `createSimState(seed, this.getMetaStore().buildSimOptions())` and surfaces the bottom-left Armory pill (`[H] 军械库` on desktop, or touch-native `军械库` when `touchTracker.isTouchModeActive()` is true).
    - **`?stress=N` mode**: bypasses `metaOptions` completely (calls `createStressSimState(seed, stressTargetCount)`), along with Armory pill/overlay, Turret Showcase, Onboarding, and Settlement Ash rewards.
-   - **Dev-jump mode** (`?tide=N` with `N >= 2` or `?turret=<id>`, parsed via `parseSceneQueryConfig`): still spreads saved permanent meta bonuses from `buildSimOptions()` into `createSimState()` — overriding the turret via `turretDefToCreateSimOptions` (preserving `damageBonusRatio`, `coolRateBonusRatio`, `maxHpBonus`) when `?turret=<id>` is set, and/or setting `startTide` + `upgradeCards: IMPLEMENTED_UPGRADE_CARDS` when `?tide=N` is set — while bypassing Armory pill/overlay, Turret Showcase, Onboarding, and Settlement Ash rewards.
-2. **`run_end` (`victory` / `defeat`)**: settles Ash strictly once per run via `hasSettledCurrentRun` guard, resets `settlementRollMs = 0`, and displays the rolling Settlement screen (`抵达潮次`, `击杀灰者`, `灰烬收益 +X（累计 Y）`, Ash breakdown, `新纪录！` badge, and unlock milestone progress bar) with a high-contrast `"前往军械库"` CTA button.
+   - **Dev-jump mode** (`?tide=N` with `N >= 2` or `?turret=<id>`, parsed via `parseSceneQueryConfig`): still spreads saved permanent meta bonuses from `buildSimOptions()` into `createSimState()` — overriding the turret via `turretDefToCreateSimOptions` (preserving `damageBonusRatio`, `coolRateBonusRatio`, `maxHpBonus`) when `?turret=<id>` is set, and/or setting `startTide` + `upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS` when `?tide=N` is set — while bypassing Armory pill/overlay, Turret Showcase, Onboarding, and Settlement Ash rewards.
+2. **`run_end` (`victory` / `defeat`)**: settles Ash strictly once per run via `hasSettledCurrentRun` guard, resets `settlementRollMs = 0`, and displays the rolling Settlement screen (`抵达潮次`, `击杀灰者`, `灰烬收益 +X（累计 Y）`, Ash breakdown, `新纪录！` badge, and unlock milestone progress bar) with both `"前往军械库"` (`SETTLEMENT_CTA_BTN`) and 1-tap quick-restart (`SETTLEMENT_QUICK_RESTART_BTN`, `quickRestartCtaLabel`), where solid primary amber follows `hasAffordableUnlock` (Armory CTA primary when an unlock is affordable; Quick Restart primary when none is affordable).
 3. **Settlement → Armory transition**:
    - **Desktop (`!useTouchHit`)**: clicking `SETTLEMENT_CTA_BTN` or anywhere on the canvas — or pressing `Enter` / `Space` — (after `endCooldownMs = 300ms`) calls `openArmoryFromSettlement()`, snapping the rolling counter and engaging `ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240` to prevent double-click pass-through purchases or accidental launches.
    - **Touch mode (`useTouchHit`)**: **only** tapping `SETTLEMENT_CTA_BTN` (`{ x: 100, y: 556, w: 340, h: 48 }`) calls `openArmoryFromSettlement()`; tapping elsewhere on the canvas snaps `settlementRollMs = SETTLEMENT_ROLL_DURATION_MS` without entering Armory.

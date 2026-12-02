@@ -26,6 +26,7 @@ import {
   TOUCH_AUDIO_PILL_LEFT_X,
   TOUCH_BOTTOM_BAR_PILL_SLOP_Y,
   TOUCH_BOTTOM_BAR_TOP_Y,
+  TOUCH_COOL_PAD_HIT_RECT,
   TOUCH_COOL_PAD_RECT,
   TOUCH_COOL_PAD_SLOP_X,
   TOUCH_COOL_PAD_SLOP_Y,
@@ -714,36 +715,327 @@ describe('OnboardingFlowController', () => {
       pickedCard: true,
     });
   });
+
+  it('Audit #6: bannerDeferred freezes confirmRemainingMs and stepElapsedMs so confirm toasts and step timeouts survive central banners', () => {
+    const viewInput = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Card pick ('✓ 上手完成', 1200ms) stays frozen across a 1500ms central card banner, then plays & fades cleanly over 1200ms
+    const doneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(doneCtrl.getStep()).toBe('pick_card');
+    expect(doneCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    expect(doneCtrl.isCompleted()).toBe(true);
+    expect(doneCtrl.getStep()).toBe('done');
+
+    for (let elapsed = 0; elapsed < 1500; elapsed += 50) {
+      expect(doneCtrl.step(50, 'combat', true)).toBe(false);
+    }
+    const afterDeferredDone = doneCtrl.getViewState(viewInput);
+    expect(afterDeferredDone.active).toBe(true);
+    expect(afterDeferredDone.confirmText).toBe('✓ 上手完成');
+    expect(afterDeferredDone.confirmAlpha).toBe(1);
+
+    // Un-deferred: full 1200ms confirm toast plays (steady before 35% fade tail, fading during tail, then inactive)
+    expect(doneCtrl.step(780, 'combat', false)).toBe(false);
+    const beforeTail = doneCtrl.getViewState(viewInput);
+    expect(beforeTail.active).toBe(true);
+    expect(beforeTail.confirmText).toBe('✓ 上手完成');
+    expect(beforeTail.confirmAlpha).toBe(1);
+
+    expect(doneCtrl.step(220, 'combat', false)).toBe(false); // 200ms left in 420ms fade tail
+    const midFade = doneCtrl.getViewState(viewInput);
+    expect(midFade.active).toBe(true);
+    expect(midFade.confirmText).toBe('✓ 上手完成');
+    expect(midFade.confirmAlpha).toBeCloseTo(200 / (ONBOARDING_CONFIRM_DONE_MS * 0.35), 5);
+    expect(midFade.confirmAlpha).toBeGreaterThan(0);
+    expect(midFade.confirmAlpha).toBeLessThan(1);
+
+    expect(doneCtrl.step(200, 'combat', false)).toBe(false);
+    const finishedDone = doneCtrl.getViewState(viewInput);
+    expect(finishedDone.active).toBe(false);
+    expect(finishedDone.confirmText).toBe('');
+    expect(finishedDone.confirmAlpha).toBe(0);
+
+    // 2. Step 1 timeout budget (9000ms) is NOT consumed while bannerDeferred = true (e.g., 1500ms Tide 1 banner)
+    const step1TimeoutCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    for (let elapsed = 0; elapsed < 1500; elapsed += 50) {
+      expect(step1TimeoutCtrl.step(50, 'combat', true)).toBe(false);
+    }
+    expect(step1TimeoutCtrl.getStep()).toBe('aim');
+    expect(step1TimeoutCtrl.step(ONBOARDING_AIM_TIMEOUT_MS - 100, 'combat', false)).toBe(false);
+    expect(step1TimeoutCtrl.getStep()).toBe('aim');
+    expect(step1TimeoutCtrl.step(100, 'combat', false)).toBe(true);
+    expect(step1TimeoutCtrl.getStep()).toBe('throttle_redline');
+
+    // 3. Step 1 manual completion ('✓ 瞄准就绪', 1100ms) & Step 2 timeout budget (16000ms) both freeze while bannerDeferred = true
+    const aimConfirmCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    aimConfirmCtrl.recordAimMove(200, 400);
+    aimConfirmCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(aimConfirmCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+
+    // 1500ms (> 1100ms) deferred banner preserves full '✓ 瞄准就绪' toast and freezes Step 2 stepElapsedMs at 0
+    expect(aimConfirmCtrl.step(1500, 'combat', true)).toBe(false);
+    const preservedAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(preservedAimToast.confirmText).toBe('✓ 瞄准就绪');
+    expect(preservedAimToast.confirmAlpha).toBe(1);
+
+    // Un-deferred: plays & fades over exact ONBOARDING_CONFIRM_STEP_MS (1100ms)
+    expect(aimConfirmCtrl.step(ONBOARDING_CONFIRM_STEP_MS - 100, 'combat', false)).toBe(false);
+    const fadingAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(fadingAimToast.confirmText).toBe('✓ 瞄准就绪');
+    expect(fadingAimToast.confirmAlpha).toBeGreaterThan(0);
+    expect(fadingAimToast.confirmAlpha).toBeLessThan(1);
+
+    expect(aimConfirmCtrl.step(100, 'combat', false)).toBe(false);
+    const clearedAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(clearedAimToast.confirmText).toBe('');
+    expect(clearedAimToast.confirmAlpha).toBe(0);
+
+    // Step 2 still has exact remaining timeout (16000 - 1100 = 14900ms), and mid-step deferral (e.g., Ashling Debut) also freezes it
+    expect(
+      aimConfirmCtrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - ONBOARDING_CONFIRM_STEP_MS - 100, 'combat', false),
+    ).toBe(false);
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+    expect(aimConfirmCtrl.step(2000, 'combat', true)).toBe(false);
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+    expect(aimConfirmCtrl.step(100, 'combat')).toBe(true); // 2-arg default stays bannerDeferred = false
+    expect(aimConfirmCtrl.getStep()).toBe('pick_card');
+
+    // 4. Mid-toast interruption: a banner appearing mid-toast pauses remaining duration cleanly and resumes afterward
+    const midInterruptCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    midInterruptCtrl.recordCardPicked();
+    midInterruptCtrl.step(600, 'combat', false); // 600ms remaining
+    midInterruptCtrl.step(2000, 'combat', true); // paused behind banner
+    const resumedToast = midInterruptCtrl.getViewState(viewInput);
+    expect(resumedToast.confirmText).toBe('✓ 上手完成');
+    expect(resumedToast.confirmAlpha).toBe(1);
+    midInterruptCtrl.step(599, 'combat', false); // 1ms remaining
+    expect(midInterruptCtrl.getViewState(viewInput).confirmAlpha).toBeGreaterThan(0);
+    midInterruptCtrl.step(1, 'combat', false);
+    expect(midInterruptCtrl.getViewState(viewInput).confirmAlpha).toBe(0);
+  });
+
+  it('BUG-5A: syncExternalProgress monotonically merges multi-tab progress, clears stale patches/timers on completion, and preserves single-tab confirm toasts', () => {
+    const viewInput = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Fresh controller receives external completed=true while holding active aim toast & unflushed patch
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(ctrl.recordHit(1)).toEqual({ aimed: true });
+    expect(ctrl.hasPendingPatch()).toBe(true);
+    expect(ctrl.getViewState(viewInput).confirmText).toBe('✓ 瞄准就绪');
+    expect(ctrl.getViewState(viewInput).confirmAlpha).toBe(1);
+    expect(ctrl.step(1000, 'combat', false)).toBe(false); // accrue stepElapsedMs on throttle_redline
+
+    expect(
+      ctrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(true);
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(ctrl.getStep()).toBe('done');
+    expect(ctrl.getProgressSnapshot()).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(ctrl.hasPendingPatch()).toBe(false);
+    expect(ctrl.consumePendingPatch()).toBeNull();
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    const doneView = ctrl.getViewState(viewInput);
+    expect(doneView.active).toBe(false);
+    expect(doneView.bannerVisible).toBe(false);
+    expect(doneView.cueTarget).toBe('none');
+    expect(doneView.confirmText).toBe('');
+    expect(doneView.confirmAlpha).toBe(0);
+
+    // Steady-state no-op returns false (O(1) zero-churn) and never regresses on stale false fields
+    expect(
+      ctrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(false);
+    expect(
+      ctrl.syncExternalProgress({
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      }),
+    ).toBe(false);
+    expect(ctrl.isCompleted()).toBe(true);
+
+    // 2. Partial external advancement: advances step cleanly without double-triggering confirm toasts or losing timeout budget
+    const partialCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    expect(partialCtrl.step(4000, 'combat', false)).toBe(false);
+    expect(partialCtrl.syncExternalProgress({ aimed: true })).toBe(true);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+    expect(partialCtrl.isCompleted()).toBe(false);
+    expect(partialCtrl.consumeStepCompletedCue()).toBe(false);
+    expect(partialCtrl.getViewState(viewInput).confirmAlpha).toBe(0);
+    // Reset stepElapsedMs grants full Step 2 timeout budget (16000ms)
+    expect(partialCtrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - 100, 'combat', false)).toBe(false);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+
+    // External pickedCard while throttle still incomplete keeps currentStep on first incomplete step ('throttle_redline')
+    expect(partialCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+    expect(partialCtrl.isCompleted()).toBe(false);
+    expect(partialCtrl.getProgressSnapshot()).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: true,
+    });
+    // Upgrade view now hides Step 3 banner because pickedCard is already externally satisfied
+    expect(
+      partialCtrl.getViewState({ ...viewInput, phase: 'upgrade' }).bannerVisible,
+    ).toBe(false);
+
+    // Completing final remaining milestone externally transitions cleanly to completed=true & done
+    expect(partialCtrl.syncExternalProgress({ shiftedThrottle: true })).toBe(true);
+    expect(partialCtrl.isCompleted()).toBe(true);
+    expect(partialCtrl.getStep()).toBe('done');
+    expect(partialCtrl.getViewState(viewInput).active).toBe(false);
+
+    // 3. Selective stale pendingPatch clearing: preserves local unflushed milestone not yet in external state
+    const patchCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    patchCtrl.recordAimMove(200, 400);
+    patchCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    patchCtrl.recordHit(1);
+    expect(patchCtrl.hasPendingPatch()).toBe(true);
+    // External only reports shiftedThrottle -> aimed remains pending, shiftedThrottle is NOT duplicated
+    expect(patchCtrl.syncExternalProgress({ shiftedThrottle: true })).toBe(true);
+    expect(patchCtrl.getStep()).toBe('pick_card');
+    expect(patchCtrl.consumePendingPatch()).toEqual({ aimed: true });
+    // Now external reports aimed=true on a fresh unflushed aim patch -> clears redundant patch bit cleanly
+    const redundantCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    redundantCtrl.recordAimMove(200, 400);
+    redundantCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    redundantCtrl.recordHit(1);
+    expect(redundantCtrl.hasPendingPatch()).toBe(true);
+    expect(redundantCtrl.syncExternalProgress({ aimed: true })).toBe(true);
+    expect(redundantCtrl.hasPendingPatch()).toBe(false);
+    expect(redundantCtrl.consumePendingPatch()).toBeNull();
+
+    // 4. Single-tab local completion toast survival: synchronous subscribe echo after local recordCardPicked() is a no-op
+    const localDoneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(localDoneCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    expect(localDoneCtrl.consumePendingPatch()).toEqual({ pickedCard: true, completed: true });
+    expect(
+      localDoneCtrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(false);
+    const preservedToast = localDoneCtrl.getViewState(viewInput);
+    expect(preservedToast.active).toBe(true);
+    expect(preservedToast.confirmText).toBe('✓ 上手完成');
+    expect(preservedToast.confirmAlpha).toBe(1);
+
+    // 5. Disabled controller ignores external sync
+    const disabledCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+      disabled: true,
+    });
+    expect(disabledCtrl.syncExternalProgress({ completed: true })).toBe(false);
+    expect(disabledCtrl.isCompleted()).toBe(false);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {
-  it('places TOUCH_COOL_PAD_RECT safely inside right bunker flank with >= 42 CSS px touch target on 390x844', () => {
+  it('places TOUCH_COOL_PAD_RECT safely inside right bunker flank with >= 35 CSS px touch target on 390x844 while clearing rawY <= 850 defense-line aim', () => {
     const TURRET_TAG_RIGHT_X = 382;
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 850
 
     // Raw visual rect clearance
+    expect(Object.isFrozen(TOUCH_COOL_PAD_RECT)).toBe(true);
+    expect(Object.isFrozen(TOUCH_COOL_PAD_HIT_RECT)).toBe(true);
     expect(TOUCH_COOL_PAD_RECT.x).toBeGreaterThan(TURRET_TAG_RIGHT_X);
     expect(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w).toBeLessThanOrEqual(WORLD_WIDTH);
     expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
     expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
 
-    // Touch-slop expanded rect (118x60 logical) clears all neighbors and reaches >= 42 CSS px tall on 390x844
-    const expandedLeft = TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X;
-    const expandedRight = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X;
-    const expandedTop = TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y;
-    const expandedBottom = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h + TOUCH_COOL_PAD_SLOP_Y;
-    const expandedW = expandedRight - expandedLeft;
-    const expandedH = expandedBottom - expandedTop;
+    // Explicit TOUCH_COOL_PAD_HIT_RECT (118x54 logical, y=851..905) matches TOUCH_ARMORY_PILL_HIT_RECT vertical band
+    const expandedLeft = TOUCH_COOL_PAD_HIT_RECT.x;
+    const expandedRight = TOUCH_COOL_PAD_HIT_RECT.x + TOUCH_COOL_PAD_HIT_RECT.w;
+    const expandedTop = TOUCH_COOL_PAD_HIT_RECT.y;
+    const expandedBottom = TOUCH_COOL_PAD_HIT_RECT.y + TOUCH_COOL_PAD_HIT_RECT.h;
+    const expandedW = TOUCH_COOL_PAD_HIT_RECT.w;
+    const expandedH = TOUCH_COOL_PAD_HIT_RECT.h;
 
     expect(expandedW).toBe(118);
-    expect(expandedH).toBe(60);
+    expect(expandedH).toBe(54);
+    expect(expandedLeft).toBe(TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X);
+    expect(expandedRight).toBe(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X);
+    expect(expandedTop).toBe(TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y);
+    expect(expandedTop).toBe(TOUCH_ARMORY_PILL_HIT_RECT.y);
+    expect(expandedTop).toBeGreaterThan(maxDefenseAimRawY);
     expect(expandedLeft).toBeGreaterThan(TURRET_TAG_RIGHT_X);
     expect(expandedRight).toBeLessThanOrEqual(WORLD_WIDTH);
     expect(expandedTop).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(expandedBottom).toBe(905);
     expect(expandedBottom).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
-    // Also clears bottom-bar touch slop top edge (917 - TOUCH_SLOP_PX = 907)
+    // Also clears bottom-bar touch slop top edges (throttle 907, a11y pills 909)
     expect(expandedBottom).toBeLessThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y - TOUCH_SLOP_PX);
 
-    // Verify real CSS tap-target size on 390x844 portrait phone
+    // Verify real CSS tap-target size on 390x844 portrait phone (~85.2 x 39.0 CSS px)
     const mobileViewport = computeViewportScale({
       viewportWidth: 390,
       viewportHeight: 844,
@@ -753,12 +1045,13 @@ describe('TouchControls & TouchInputTracker', () => {
     });
     const cssTouchHeight = expandedH * (mobileViewport.displayHeight / WORLD_HEIGHT);
     const cssTouchWidth = expandedW * (mobileViewport.displayWidth / WORLD_WIDTH);
-    expect(cssTouchHeight).toBeGreaterThanOrEqual(42);
+    expect(cssTouchHeight).toBeGreaterThanOrEqual(35);
     expect(cssTouchWidth).toBeGreaterThanOrEqual(80);
 
-    // Hit-test verifies slop only applies in touch mode
+    // Hit-test verifies slop only applies in touch mode and strictly rejects rawY <= 850
     expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, false)).toBe(false);
     expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, true)).toBe(true);
+    expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x, maxDefenseAimRawY, true)).toBe(false);
     expect(hitTestTouchCoolPad(TURRET_TAG_RIGHT_X, TOUCH_COOL_PAD_RECT.y + 10, true)).toBe(false);
   });
 
@@ -1123,7 +1416,7 @@ describe('TouchControls & TouchInputTracker', () => {
     const flushGuardLayout = {
       down: { x: 250, y: 917, w: 38, h: 32 },
       badge: { x: 290, y: 917, w: 42, h: 32 },
-      up: { x: 344, y: 917, w: 38, h: 32 }, // right edge === 382 === AUDIO_PILL.x
+      up: { x: TOUCH_AUDIO_PILL_LEFT_X - 38, y: 917, w: 38, h: 32 }, // right edge === TOUCH_AUDIO_PILL_LEFT_X
     };
     const flushTouch = getTouchThrottleHitRects(
       flushGuardLayout,
@@ -1142,17 +1435,17 @@ describe('TouchControls & TouchInputTracker', () => {
     ).toBeNull();
 
     // 6. Accessibility pills with TOUCH_PILL_SLOP_X + TOUCH_SLOP_PX stay strictly disjoint
-    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
-    const shakePill = { x: 432, y: 917, w: 44, h: 32 };
-    const flashPill = { x: 482, y: 917, w: 44, h: 32 };
+    const audioPill = { x: 390, y: 917, w: 42, h: 32 };
+    const shakePill = { x: 439, y: 917, w: 42, h: 32 };
+    const flashPill = { x: 488, y: 917, w: 42, h: 32 };
     expect(audioPill.x + audioPill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
       shakePill.x - TOUCH_PILL_SLOP_X,
     );
     expect(shakePill.x + shakePill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
       flashPill.x - TOUCH_PILL_SLOP_X,
     );
-    expect(hitTestRectWithSlop(429, 930, audioPill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
-    expect(hitTestRectWithSlop(429, 930, shakePill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(435.5, 930, audioPill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(435.5, 930, shakePill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
 
     // 7. Mid-drag wasTouch promotion keeps isAimTouchActive() and getActiveAimFinger() consistent
     const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
@@ -1473,7 +1766,7 @@ describe('TouchControls & TouchInputTracker', () => {
   it('Audit D8b: TOUCH_ARMORY_PILL_HIT_RECT & hitTestTouchArmoryPill expand armory tap target (>= 30 CSS px) with strict neighbor clearance', () => {
     const RAW_ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 };
 
-    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 842, w: 108, h: 42 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 54 });
     expect(Object.isFrozen(TOUCH_ARMORY_PILL_HIT_RECT)).toBe(true);
 
     // Strictly encloses raw ARMORY_PILL
@@ -1486,9 +1779,10 @@ describe('TouchControls & TouchInputTracker', () => {
       RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h,
     );
 
-    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y, TURRET_X, and TOUCH_COOL_PAD_RECT
+    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y (<= 905), TURRET_X, and TOUCH_COOL_PAD_RECT
     expect(TOUCH_ARMORY_PILL_HIT_RECT.x).toBeGreaterThanOrEqual(0);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThanOrEqual(905);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThan(
       TOUCH_BOTTOM_BAR_TOP_Y,
     );
@@ -1509,26 +1803,58 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(cssHeight).toBeGreaterThanOrEqual(30);
 
     // Hit-test boundaries & NaN resilience
-    expect(hitTestTouchArmoryPill(60, 866)).toBe(true); // raw pill center
-    expect(hitTestTouchArmoryPill(8, 842)).toBe(true); // expanded top-left
-    expect(hitTestTouchArmoryPill(116, 884)).toBe(true); // expanded bottom-right
+    expect(hitTestTouchArmoryPill(61, 866)).toBe(true); // raw pill center
+    expect(hitTestTouchArmoryPill(8, 851)).toBe(true); // expanded top-left
+    expect(hitTestTouchArmoryPill(112, 905)).toBe(true); // expanded bottom-right
     expect(hitTestTouchArmoryPill(7.9, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(116.1, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, 841.9)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, 884.1)).toBe(false);
+    expect(hitTestTouchArmoryPill(112.1, 866)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 850.9)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 905.1)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 906)).toBe(false);
     expect(hitTestTouchArmoryPill(Number.NaN, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, Number.POSITIVE_INFINITY)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, Number.NEGATIVE_INFINITY)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, Number.NEGATIVE_INFINITY)).toBe(false);
   });
 
-  it('Audit D8b: hitTestTouchBottomBarPills expands vertical slop and resolves adjacent [M]/[V]/[B] pills by nearest center X without mis-routing', () => {
+  it('Audit #1: TOUCH_ARMORY_PILL_HIT_RECT has zero overlap with Lane-1 defense-line touch aiming (x in [50..116], y in [842..850]) while covering visual pill and clearing bottom bar', () => {
+    const RAW_ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 };
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 808 - (-42) = 850
+    expect(maxDefenseAimRawY).toBe(850);
+    expect(TOUCH_ARMORY_PILL_HIT_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
+
+    // Every Lane-1 defense-line aim thumb point (x in [50, 116], y in [842, 850]) MUST NOT trigger Armory pill
+    for (let x = ROAD_LEFT; x <= 116; x += 1) {
+      for (let y = 842; y <= 850; y += 1) {
+        const aim = computeTouchAimPoint(x, y);
+        expect(aim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+        expect(hitTestTouchArmoryPill(x, y)).toBe(false);
+      }
+    }
+
+    // Visual pill center, all 4 corners, and downward touch slop hit cleanly
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w * 0.5, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h * 0.5)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x, RAW_ARMORY_PILL.y)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w, RAW_ARMORY_PILL.y)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h)).toBe(true);
+    expect(hitTestTouchArmoryPill(61, 895)).toBe(true);
+    expect(hitTestTouchArmoryPill(10, 892)).toBe(true);
+
+    // Bottom edge <= 905 clears TOUCH_BOTTOM_BAR_TOP_Y (906) cleanly
+    const hitBottomY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h;
+    expect(hitBottomY).toBeLessThanOrEqual(905);
+    expect(hitBottomY).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(isInBottomBarBand(hitBottomY)).toBe(false);
+  });
+
+  it('Audit D8b + Wave-7 BUG-2: hitTestTouchBottomBarPills expands vertical slop, reserves >= 2px inter-pill dead-zones, and resolves overlaps deterministically without array-order bias', () => {
     expect(TOUCH_BOTTOM_BAR_PILL_SLOP_Y).toBe(8);
 
-    // 1. Real AshtideScene bottom-bar pills (6px gap): [M], [V], [B]
+    // 1. Real AshtideScene bottom-bar pills (7px gap): [M], [V], [B]
     const scenePills = [
-      { x: 382, y: 917, w: 44, h: 32 }, // centerX = 404, span [382..426]
-      { x: 432, y: 917, w: 44, h: 32 }, // centerX = 454, span [432..476]
-      { x: 482, y: 917, w: 44, h: 32 }, // centerX = 504, span [482..526]
+      { x: 390, y: 917, w: 42, h: 32 }, // centerX = 411, span [390..432], touch [388..434]
+      { x: 439, y: 917, w: 42, h: 32 }, // centerX = 460, span [439..481], touch [437..483]
+      { x: 488, y: 917, w: 42, h: 32 }, // centerX = 509, span [488..530], touch [486..532]
     ] as const;
 
     // Expanded vertical height = 32 + 16 = 48 logical px (~34.7 CSS px on 390x844), staying inside [906, 960]
@@ -1547,59 +1873,58 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(hitTestTouchBottomBarPills(404, 908.9, scenePills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(454, 957.1, scenePills)).toBe(-1);
 
-    // Outer left clears throttle [+] touch hit rect (right edge 376) cleanly
+    // Outer left clears throttle [+] touch hit rect (right edge 376) with 12px dead-zone (376..388)
     const throttleTouch = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
     expect(
       hitTestTouchBottomBarPills(throttleTouch.up.x + throttleTouch.up.w, 933, scenePills),
     ).toBe(-1);
-    expect(hitTestTouchBottomBarPills(380, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(379, 933, scenePills)).toBe(-1);
-    expect(hitTestTouchBottomBarPills(528, 933, scenePills)).toBe(2);
-    expect(hitTestTouchBottomBarPills(529, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(388, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(387.9, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(532, 933, scenePills)).toBe(2);
+    expect(hitTestTouchBottomBarPills(532.1, 933, scenePills)).toBe(-1);
 
-    // Zero mis-routing across 6px gaps (midpoints 429 and 479)
-    expect(hitTestTouchBottomBarPills(427, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(428.5, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(429, 933, scenePills)).toBe(0); // exact tie -> deterministic index 0
-    expect(hitTestTouchBottomBarPills(429.5, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(431, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(477, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(478.5, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(479, 933, scenePills)).toBe(1); // exact tie -> deterministic index 1
-    expect(hitTestTouchBottomBarPills(479.5, 933, scenePills)).toBe(2);
-    expect(hitTestTouchBottomBarPills(481, 933, scenePills)).toBe(2);
+    // 3px dead-zones across 7px gaps: [434..437] and [483..486]
+    expect(hitTestTouchBottomBarPills(434, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(435, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(436, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(437, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(483, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(484, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(484.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(485, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(486, 933, scenePills)).toBe(2);
 
-    // 2. Tight 4px-gap pills: [382..426], [430..474], [478..522] (midpoints 428 and 476)
+    // 2. Tight 4px-gap pills: [382..426], [430..474], [478..522] -> 1px inner slop, 2px dead-zones (427..429, 475..477)
     const tightGapPills = [
       { x: 382, y: 917, w: 44, h: 32 },
       { x: 430, y: 917, w: 44, h: 32 },
       { x: 478, y: 917, w: 44, h: 32 },
     ] as const;
     expect(hitTestTouchBottomBarPills(427, 933, tightGapPills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(428, 933, tightGapPills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(428, 933, tightGapPills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(429, 933, tightGapPills)).toBe(1);
     expect(hitTestTouchBottomBarPills(475, 933, tightGapPills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(476, 933, tightGapPills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(476, 933, tightGapPills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(477, 933, tightGapPills)).toBe(2);
 
-    // 3. Unequal-width adjacent pills (4px gap, midpoint 382): half-gap boundary protects wider pill,
-    //    while exact midpoint tie-breaks by nearest center X!
+    // 3. Unequal-width adjacent pills (4px gap, midpoint 382): 2px dead-zone strictly isolates both pills
     const unequalPills = [
-      { x: 300, y: 917, w: 80, h: 32 }, // centerX = 340, span [300..380]
-      { x: 384, y: 917, w: 20, h: 32 }, // centerX = 394, span [384..404]
+      { x: 300, y: 917, w: 80, h: 32 }, // centerX = 340, span [300..380], touch right 381
+      { x: 384, y: 917, w: 20, h: 32 }, // centerX = 394, span [384..404], touch left 383
     ] as const;
-    expect(hitTestTouchBottomBarPills(381, 933, unequalPills)).toBe(0); // strictly left of midpoint 382
-    expect(hitTestTouchBottomBarPills(383, 933, unequalPills)).toBe(1); // strictly right of midpoint 382
-    expect(hitTestTouchBottomBarPills(382, 933, unequalPills)).toBe(1); // exact midpoint -> closer to center 394 (12px) than 340 (42px)
+    expect(hitTestTouchBottomBarPills(381, 933, unequalPills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(382, 933, unequalPills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(383, 933, unequalPills)).toBe(1);
 
-    // 4. Reversed ordering (including exact midpoint ties!), concentric pills, overlapping unequal-width pills,
+    // 4. Reversed ordering, concentric pills, overlapping unequal-width pills,
     //    and distant non-adjacent pills keep zero array-order bias & zero slop theft
     const reversedPills = [scenePills[2], scenePills[1], scenePills[0]] as const;
-    expect(hitTestTouchBottomBarPills(428.5, 933, reversedPills)).toBe(2); // AUDIO
-    expect(hitTestTouchBottomBarPills(429, 933, reversedPills)).toBe(2); // exact midpoint tie -> AUDIO (lower centerX 404 < 454)
-    expect(hitTestTouchBottomBarPills(429.5, 933, reversedPills)).toBe(1); // SHAKE
-    expect(hitTestTouchBottomBarPills(479, 933, reversedPills)).toBe(1); // exact midpoint tie -> SHAKE (lower centerX 454 < 504)
-    expect(hitTestTouchBottomBarPills(479.5, 933, reversedPills)).toBe(0); // FLASH
+    expect(hitTestTouchBottomBarPills(434, 933, reversedPills)).toBe(2); // AUDIO
+    expect(hitTestTouchBottomBarPills(435.5, 933, reversedPills)).toBe(-1); // dead-zone
+    expect(hitTestTouchBottomBarPills(437, 933, reversedPills)).toBe(1); // SHAKE
+    expect(hitTestTouchBottomBarPills(484.5, 933, reversedPills)).toBe(-1); // dead-zone
+    expect(hitTestTouchBottomBarPills(486, 933, reversedPills)).toBe(0); // FLASH
 
     const outerPill = { x: 400, y: 917, w: 40, h: 32 }; // centerX = 420, left = 400
     const innerPill = { x: 410, y: 917, w: 20, h: 32 }; // centerX = 420, left = 410
@@ -1620,8 +1945,8 @@ describe('TouchControls & TouchInputTracker', () => {
       { x: 14, y: 917, w: 60, h: 32 },
       ...scenePills,
     ] as const;
-    expect(hitTestTouchBottomBarPills(379, 933, distantClusterPills)).toBe(-1); // AUDIO left still stops at 380
-    expect(hitTestTouchBottomBarPills(380, 933, distantClusterPills)).toBe(1); // AUDIO
+    expect(hitTestTouchBottomBarPills(387.9, 933, distantClusterPills)).toBe(-1); // AUDIO left stops at 388
+    expect(hitTestTouchBottomBarPills(388, 933, distantClusterPills)).toBe(1); // AUDIO
 
     // 5. Custom slopY, empty/invalid pills, and NaN/Infinity resilience
     expect(hitTestTouchBottomBarPills(404, 916, scenePills, 0)).toBe(-1);
@@ -2611,6 +2936,140 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(canvasBlocks.length).toBeGreaterThanOrEqual(1);
     const canvasCss = canvasBlocks.map((m) => m[1] ?? '').join('\n');
     expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
+  });
+
+  it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..905) protecting rawY <= 850 defense-line aim', () => {
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 808 - (-42) = 850
+    expect(maxDefenseAimRawY).toBe(850);
+
+    // Shifted visual rect: { x: 420, y: 854, w: 106, h: 42 } -> bottom 896 (10px clear of bottom bar 906)
+    expect(TOUCH_COOL_PAD_RECT).toEqual({ x: 420, y: 854, w: 106, h: 42 });
+    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 54 });
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
+    expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBe(896);
+    expect(TOUCH_BOTTOM_BAR_TOP_Y - (TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h)).toBe(10);
+
+    // Every right-flank defense-line aim point (x in [414..532], rawY in [839..850]) MUST NOT trigger Cool Pad
+    for (let x = 414; x <= 532; x += 2) {
+      for (let y = 839; y <= 850; y += 1) {
+        const aim = computeTouchAimPoint(x, y);
+        expect(aim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+        expect(hitTestTouchCoolPad(x, y, true)).toBe(false);
+      }
+    }
+
+    // Touch hit rect exact inclusive boundaries: x in [414..532], y in [851..905] (symmetric with Armory pill y=851..905)
+    expect(hitTestTouchCoolPad(414, 851, true)).toBe(true);
+    expect(hitTestTouchCoolPad(532, 905, true)).toBe(true);
+    expect(hitTestTouchCoolPad(473, 875, true)).toBe(true);
+    expect(hitTestTouchCoolPad(413.9, 875, true)).toBe(false);
+    expect(hitTestTouchCoolPad(532.1, 875, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 850.9, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 905.1, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 906, true)).toBe(false);
+
+    // Mouse mode strictly uses visual rect (420..526, 854..896)
+    expect(hitTestTouchCoolPad(420, 854, false)).toBe(true);
+    expect(hitTestTouchCoolPad(526, 896, false)).toBe(true);
+    expect(hitTestTouchCoolPad(420, 853.9, false)).toBe(false);
+    expect(hitTestTouchCoolPad(419.9, 875, false)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 896.1, false)).toBe(false);
+  });
+
+  it('Wave-7 BUG-2: bottom-bar [+] vs [M]/[V]/[B] reserves >= 12 logical px dead-zone, clears #21 highlight (381.75), and guarantees >= 2 logical px inter-pill dead-zones', () => {
+    expect(TOUCH_AUDIO_PILL_LEFT_X).toBe(390);
+
+    const scenePills = [
+      { x: 390, y: 917, w: 42, h: 32 }, // [M]: [390..432]
+      { x: 439, y: 917, w: 42, h: 32 }, // [V]: [439..481]
+      { x: 488, y: 917, w: 42, h: 32 }, // [B]: [488..530]
+    ] as const;
+
+    const throttleTouch = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      TOUCH_AUDIO_PILL_LEFT_X,
+    );
+    const upRight = throttleTouch.up.x + throttleTouch.up.w;
+    expect(upRight).toBeLessThanOrEqual(376);
+
+    // [+] right edge (376) to [M] touch left edge (388): >= 12 logical px (~8.67 CSS px on 390x844, 3x wider than 4px)
+    const audioTouchLeft = TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X;
+    expect(audioTouchLeft).toBeGreaterThanOrEqual(388);
+    expect(audioTouchLeft - upRight).toBeGreaterThanOrEqual(12);
+    expect((audioTouchLeft - upRight) * (390 / WORLD_WIDTH)).toBeGreaterThanOrEqual(8.6);
+
+    // Strictly clears #21 Gearshift Surge throttle highlight right edge (381.75) by >= 6.25 logical px
+    const gearshiftHighlightRightX = 244 + 137.75;
+    expect(audioTouchLeft - gearshiftHighlightRightX).toBeGreaterThanOrEqual(6.25);
+
+    for (const deadX of [377, 380, 381.75, 382, 385, 387.9]) {
+      expect(hitTestTouchThrottleControl(deadX, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+      expect(hitTestTouchBottomBarPills(deadX, 933, scenePills)).toBe(-1);
+    }
+
+    // Legacy center coordinates (404, 454, 504) stay strictly inside raw pills [0], [1], [2]
+    expect(hitTestTouchBottomBarPills(404, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(454, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(504, 933, scenePills)).toBe(2);
+
+    // Inter-pill dead-zones: [M] right=434, [V] left=437 (3px dead-zone); [V] right=483, [B] left=486 (3px dead-zone)
+    expect(hitTestTouchBottomBarPills(434, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(434.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(436.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(437, 933, scenePills)).toBe(1);
+
+    expect(hitTestTouchBottomBarPills(483, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(483.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(484.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(485.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(486, 933, scenePills)).toBe(2);
+
+    // 4px-gap pills also reserve >= 2px dead-zone (midpoint returns -1)
+    const gap4Pills = [
+      { x: 390, y: 917, w: 42, h: 32 }, // [390..432] -> touch right 433
+      { x: 436, y: 917, w: 42, h: 32 }, // [436..478] -> touch left 435
+    ] as const;
+    expect(hitTestTouchBottomBarPills(433, 933, gap4Pills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(434, 933, gap4Pills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435, 933, gap4Pills)).toBe(1);
+  });
+
+  it('Wave-8 BUG-4: TOUCH_COOL_PAD_HIT_RECT & TOUCH_ARMORY_PILL_HIT_RECT cover y=851..905 (h=54) to close the y=901..905 seam while strictly clearing rawY <= 850 and BOTTOM_BAR_TOP_Y = 906', () => {
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 850
+    expect(maxDefenseAimRawY).toBe(850);
+    expect(TOUCH_BOTTOM_BAR_TOP_Y).toBe(906);
+
+    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 54 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 54 });
+
+    // Seam strip y=901..905 hits Cool Pad and Armory Pill cleanly
+    expect(hitTestTouchCoolPad(470, 903, true)).toBe(true);
+    expect(hitTestTouchArmoryPill(55, 903)).toBe(true);
+    for (let y = 901; y <= 905; y += 1) {
+      expect(hitTestTouchCoolPad(470, y, true)).toBe(true);
+      expect(hitTestTouchArmoryPill(55, y)).toBe(true);
+      expect(isInBottomBarBand(y)).toBe(false);
+    }
+
+    // Strict exclusion of defense-line aim ceiling (y=850) and bottom-bar top (y=906)
+    expect(hitTestTouchCoolPad(470, 850, true)).toBe(false);
+    expect(hitTestTouchCoolPad(470, 906, true)).toBe(false);
+    expect(hitTestTouchArmoryPill(55, 850)).toBe(false);
+    expect(hitTestTouchArmoryPill(55, 906)).toBe(false);
+    expect(isInBottomBarBand(906)).toBe(true);
+
+    // Verify expanded height = 54 logical px (~39.0 CSS px on 390x844 phone)
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const cssHeight = TOUCH_COOL_PAD_HIT_RECT.h * (mobileViewport.displayHeight / WORLD_HEIGHT);
+    expect(cssHeight).toBeGreaterThanOrEqual(38.5);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

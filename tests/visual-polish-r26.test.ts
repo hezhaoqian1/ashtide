@@ -411,6 +411,7 @@ interface R26SceneAccess {
     recordHit(): unknown;
     recordRedlineEntered(): unknown;
     recordCardPicked(): unknown;
+    syncExternalProgress(progress: { completed: boolean }): boolean;
     step(dtMs: number, phase: string): boolean;
   };
   syncDamageNumberTopBound(
@@ -861,9 +862,12 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       }
     }
 
-    // 3. When Boss HP bar is HIDDEN, reticle at aimY = 92 remains unshifted around y = 92 (preserving non-Boss behavior)
+    // 3. When Boss HP bar is HIDDEN (bare highway without startup/onboarding banner), reticle at aimY = 92 remains unshifted around y = 92 (preserving non-Boss behavior)
     bar.visible = false;
     bar.alpha = 0;
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     s.sim.turret.spec = baseSpec;
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
@@ -2070,13 +2074,15 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
     expect(popped).toBeDefined();
     expect(popped.y - popped.boxHeight * 0.5, 'normal damage number clears onboarding banner bottom y=104').toBeGreaterThanOrEqual(104);
 
-    // 2. Boss HP bar (118) & Ashencrown Live Law Badge (140) keep exact authoritative Boss floors
+    // 2. While combat onboarding is active alongside Boss HUD, R28-A3 clears the shifted onboarding capsule
+    //    (Boss bar + onboarding y=118..148 -> 154; Law Badge + onboarding y=136..166 -> 172)
     s.syncDamageNumberTopBound(true, 0, false);
-    expect(s.damageNumberPool.bounds!.top, 'Boss HP bar keeps exact 118 top floor').toBe(118);
+    expect(s.damageNumberPool.bounds!.top, 'Boss HP bar + active onboarding clears shifted capsule (148+6=154)').toBe(154);
     s.syncDamageNumberTopBound(true, 0, true);
-    expect(s.damageNumberPool.bounds!.top, 'Ashencrown Live Law Badge keeps exact 140 top floor').toBe(140);
+    expect(s.damageNumberPool.bounds!.top, 'Law Badge + active onboarding clears shifted capsule (166+6=172)').toBe(172);
 
     // 3. Complete all 3 real onboarding milestones + let confirm toast fade -> restores baseline TOP_ENGAGE_Y - 8 (66)
+    //    AND exact authoritative Boss HP bar (118) / Ashencrown Live Law Badge (140) floors
     s.onboardingFlow.recordAimMove(200, 300);
     s.onboardingFlow.recordAimMove(340, 300);
     s.onboardingFlow.recordHit();
@@ -2085,5 +2091,9 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
     s.onboardingFlow.step(5000, 'combat');
     s.syncDamageNumberTopBound(false, 0, false);
     expect(s.damageNumberPool.bounds!.top, 'completed onboarding restores baseline top bound').toBe(TOP_ENGAGE_Y - 8);
+    s.syncDamageNumberTopBound(true, 0, false);
+    expect(s.damageNumberPool.bounds!.top, 'completed onboarding restores exact 118 Boss HP bar top floor').toBe(118);
+    s.syncDamageNumberTopBound(true, 0, true);
+    expect(s.damageNumberPool.bounds!.top, 'completed onboarding restores exact 140 Law Badge top floor').toBe(140);
   });
 });

@@ -1,4 +1,9 @@
-import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
+import {
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+} from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
   resolveAshlingDefById,
@@ -10,8 +15,11 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
-  UpgradeCardDef,
+  TidebringerId,
+  TidebringerPhaseDef,
+  TidebringerSummonDef,
 } from '../data/types.ts';
+import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -36,6 +44,8 @@ import { nextFloat, nextRange } from './rng.ts';
 import {
   applyFieldTuning,
   applyUpgradeCard,
+  normalizeHp,
+  recordOfferedRuleCards,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -134,14 +144,35 @@ export function resolveTideProvider(
 
 export interface FastForwardTideOptions {
   readonly tideProvider?: TideProvider;
-  readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly upgradeCards?: readonly AnyUpgradeCardDef[];
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
-export function isBossEntering(
-  asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'>,
+export function hasTidebringerRuleOverride(
+  asher: Pick<Asher, 'isBoss'> & Partial<Pick<Asher, 'tidebringerId' | 'formIndex'>>,
 ): boolean {
-  return asher.isBoss && asher.entranceComplete !== true && asher.y < BOSS_ENGAGE_Y;
+  if (!asher.isBoss || asher.tidebringerId === undefined) {
+    return false;
+  }
+  const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+  const phaseIdx = (asher.formIndex ?? 1) - 1;
+  return def?.phases[phaseIdx]?.ruleOverride !== undefined;
+}
+
+export function getBossEngageY(
+  asher: Pick<Asher, 'isBoss'> &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
+): number {
+  const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
+  const hudBottomY = hasTidebringerRuleOverride(asher) ? 130 : 108;
+  return Math.max(BOSS_ENGAGE_Y, hudBottomY + safeRadius);
+}
+
+export function isBossEntering(
+  asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'> &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
+): boolean {
+  return asher.isBoss && asher.entranceComplete !== true && asher.y < getBossEngageY(asher);
 }
 
 export function isBossCorridorActive(
@@ -209,6 +240,46 @@ export function getTideHpScale(tideNumber: number): number {
   return 1;
 }
 
+export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
+export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
+
+export function resolveTidebringerPhaseInterruptThresholdRatio(
+  phase: Pick<TidebringerDef['phases'][number], 'chargeInterrupt' | 'pressure' | 'ruleOverride'>,
+): number {
+  if (phase.chargeInterrupt !== undefined) {
+    return clamp(sanitizeFinite(phase.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35), 0, 0.35);
+  }
+  if (phase.pressure?.kind === 'ranged_barrage' && phase.ruleOverride !== undefined) {
+    return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
+  }
+  return 0;
+}
+
+/**
+ * Zero-allocation Yield-to-SSOT resolver for Tidebringer phase escort summons.
+ * Upgrades canonical T15 P2 & T20 P2/P3 fallback summons to #9/#10 expansion ashling
+ * escorts when registered in `resolveAshlingDefById`, while preserving custom test `phase.summon`
+ * overrides untouched.
+ */
+export function resolveTidebringerPhaseSummon(
+  tidebringerId: TidebringerId | undefined,
+  phase: Pick<TidebringerPhaseDef, 'phaseIndex' | 'summon'> | undefined,
+): TidebringerSummonDef | undefined {
+  if (phase?.summon === undefined) {
+    return undefined;
+  }
+  if (tidebringerId !== undefined) {
+    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    if (canonicalPhase?.summon === phase.summon) {
+      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
+        return override;
+      }
+    }
+  }
+  return phase.summon;
+}
+
 export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
@@ -236,10 +307,7 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     phase1.shieldTether !== undefined
       ? Math.max(0, Math.trunc(sanitizeFinite(phase1.shieldTether.maxLinks, 0, 0, 16)))
       : 0;
-  const chargeInterruptThresholdRatio =
-    phase1.chargeInterrupt !== undefined
-      ? clamp(sanitizeFinite(phase1.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35), 0, 0.35)
-      : 0;
+  const chargeInterruptThresholdRatio = resolveTidebringerPhaseInterruptThresholdRatio(phase1);
 
   return {
     id: def.id,
@@ -606,6 +674,7 @@ export function spawnAsherFromSpec(
   laneX: number | null,
   events: SimEvent[],
   overrideY?: number,
+  useEntryGridFallback = false,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -723,13 +792,67 @@ export function spawnAsherFromSpec(
         }
       }
     }
+    if (
+      !isBoss &&
+      overrideY === undefined &&
+      (avoidCorridor || useEntryGridFallback) &&
+      bestClearance < -radius * 0.25
+    ) {
+      const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+      const preferLeft = baseX < centerX;
+      const pMin = preferLeft ? minX : rightFlankMin;
+      const pMax = preferLeft ? leftFlankMax : maxX;
+      const sMin = preferLeft ? rightFlankMin : minX;
+      const sMax = preferLeft ? maxX : leftFlankMax;
+      const flankSlots = 5;
+      const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+      for (let slot = 0; slot < totalSlots; slot += 1) {
+        let candX: number;
+        if (splitFlanks) {
+          const isPrimary = slot < flankSlots;
+          const fMin = isPrimary ? pMin : sMin;
+          const fMax = isPrimary ? pMax : sMax;
+          candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+        } else {
+          const orderedSlot = preferLeft ? slot : totalSlots - 1 - slot;
+          candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
+        }
+        let minClearance = Number.POSITIVE_INFINITY;
+        for (let ai = 0; ai < state.ashers.length; ai += 1) {
+          const other = state.ashers[ai]!;
+          if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
+            continue;
+          }
+          const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
+          if (clearance < minClearance) {
+            minClearance = clearance;
+          }
+        }
+        if (minClearance > bestClearance + 1e-6) {
+          bestClearance = minClearance;
+          bestX = candX;
+          if (minClearance >= 0) {
+            break;
+          }
+        }
+      }
+    }
     x = bestX;
   }
 
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
-  const entranceComplete = isBoss ? y >= BOSS_ENGAGE_Y : undefined;
+  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
+  const bossEngageY = isBoss
+    ? getBossEngageY({
+        isBoss,
+        tidebringerId: spec.tidebringerId,
+        formIndex,
+        radius,
+      })
+    : BOSS_ENGAGE_Y;
+  const entranceComplete = isBoss ? y >= bossEngageY : undefined;
   const safeSpeed = sanitizeFinite(speed, 0, 0, 5_000);
   const initialVy =
     isBoss && entranceComplete === false
@@ -737,7 +860,6 @@ export function spawnAsherFromSpec(
         ? Math.max(MIN_BOSS_ENTRANCE_SPEED, safeSpeed * BOSS_ENTRANCE_SPEED_MULT)
         : 0
       : speed;
-  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
   const hardness =
     spec.hardness !== undefined && Number.isFinite(spec.hardness)
       ? clamp(spec.hardness, 0, 1)
@@ -822,6 +944,7 @@ export function spawnAsherFromSpec(
     asher.telegraphTicksLeft = 0;
     asher.telegraphTotalTicks = 0;
     asher.telegraphDamageTaken = 0;
+    asher.telegraphShieldDamageTaken = 0;
     const rawInterruptRatio =
       spec.chargeInterruptThresholdRatio ??
       phase1?.chargeInterrupt?.damageThresholdRatio ??
@@ -842,9 +965,10 @@ export function spawnAsherFromSpec(
           )
         : 0;
     asher.surgeTicksLeft = 0;
+    const phase1Summon = resolveTidebringerPhaseSummon(def?.id, phase1);
     asher.summonCooldownTicks =
-      phase1?.summon && phase1.summon.periodicCount > 0
-        ? Math.max(1, Math.round(phase1.summon.intervalSec * TICK_RATE))
+      phase1Summon && phase1Summon.periodicCount > 0
+        ? Math.max(1, Math.round(phase1Summon.intervalSec * TICK_RATE))
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {
@@ -980,8 +1104,19 @@ export function beginTide(
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
-  cm.ventBarrierHp = 0;
+  const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
+  // Base #16 and expansion #49/#50 preserve cross-tide barrier clamped to ventBarrierMax
+  const preservesCrossTideBarrier =
+    cm.hasManualVentBarrier ||
+    state.expansionMods?.hasAegisDischarge === true ||
+    state.expansionMods?.hasBulwarkSlam === true;
+  cm.ventBarrierHp =
+    preservesCrossTideBarrier && maxVentBar > 0
+      ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
+      : 0;
   cm.ventBarrierArmed = false;
+  cm.ventBarrierGrantsInTide = 0;
+  cm.fieldRepairUsedInTide = 0;
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -992,6 +1127,7 @@ export function beginTide(
   if (sanitizedKillRefundCap > 0) {
     cm.killHeatRefundBudget = sanitizedKillRefundCap;
   }
+  onBeginTideExpansion(state, events);
 
   const extraArmored = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
   const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
@@ -1164,6 +1300,9 @@ export function fastForwardSimToTide(
             ? rollFieldTuningChoices(state, draftCount, tuningPool)
             : [];
       if (draftKind !== null && choices.length > 0) {
+        if (draftKind === 'rule_card') {
+          recordOfferedRuleCards(state, choices, cardPool);
+        }
         let candidateChoices = choices;
         if (draftKind === 'rule_card' && choices.length > 1) {
           let minPenalty = Number.POSITIVE_INFINITY;
@@ -1206,7 +1345,7 @@ export function fastForwardSimToTide(
     }
 
     cm.pendingDraftChoicesCount = 3;
-    state.hp = state.maxHp;
+    state.hp = normalizeHp(state.maxHp, state.maxHp);
     state.turret.heat = 0;
     state.turret.overheated = false;
     state.turret.overheatExtraLockTicks = 0;
@@ -1276,11 +1415,71 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function hasEntryLineSpawnClearance(
+  state: SimState,
+  radius: number,
+  avoidCorridor: boolean,
+): boolean {
+  const rawMinX = state.world.roadLeft + radius;
+  const rawMaxX = state.world.roadRight - radius;
+  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const spawnWidthMult = clamp(
+    sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
+    0.05,
+    1,
+  );
+  const compressSpawn = !avoidCorridor && spawnWidthMult < 1;
+  const minX = compressSpawn
+    ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMinX;
+  const maxX = compressSpawn
+    ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMaxX;
+  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+  const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+  const y = -radius;
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+
+  const flankSlots = 5;
+  const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+  for (let slot = 0; slot < totalSlots; slot += 1) {
+    let candX: number;
+    if (splitFlanks) {
+      const isLeft = slot < flankSlots;
+      const fMin = isLeft ? minX : rightFlankMin;
+      const fMax = isLeft ? leftFlankMax : maxX;
+      candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+    } else {
+      candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);
+    }
+    let blocked = false;
+    for (let ai = 0; ai < asherLen; ai += 1) {
+      const other = ashers[ai]!;
+      if (other.hp <= 0 || other.speed <= 0 || other.y > y + radius + other.radius + 48) {
+        continue;
+      }
+      const minDist = (radius + other.radius) * 0.85;
+      const dx = candX - other.x;
+      const dy = y - other.y;
+      if (dx * dx + dy * dy < minDist * minDist) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
-  cardPoolOverride?: readonly UpgradeCardDef[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
 ): void {
   if (state.phase === 'intermission') {
@@ -1300,6 +1499,9 @@ export function stepTideSpawner(
               ? rollFieldTuningChoices(state, draftCount, tuningPoolOverride)
               : [];
         if (draftKind !== null && choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';
@@ -1328,12 +1530,45 @@ export function stepTideSpawner(
   let corridorActive = isBossCorridorActive(state);
   let bossSpawnedThisTick = false;
 
-  let spawnIndex = 0;
-  while (
-    spawnIndex < ts.pendingSpawns.length &&
-    ts.pendingSpawns[spawnIndex]!.spawnAtTick <= currentTideTick
-  ) {
-    const entry = ts.pendingSpawns[spawnIndex]!;
+  // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
+  // units directly on top of a saturated entry row (e.g. T15/T20 Boss-corridor twin swarms).
+  // Keep strict FIFO order among deferred free-lane spawns while never delaying Boss or explicit-lane spawns.
+  let writeIdx = 0;
+  let queueBlocked = false;
+  const pendingLen = ts.pendingSpawns.length;
+  for (let idx = 0; idx < pendingLen; idx += 1) {
+    const entry = ts.pendingSpawns[idx]!;
+    if (entry.spawnAtTick > currentTideTick) {
+      if (writeIdx !== idx) {
+        for (let rem = idx; rem < pendingLen; rem += 1) {
+          ts.pendingSpawns[writeIdx] = ts.pendingSpawns[rem]!;
+          writeIdx += 1;
+        }
+      } else {
+        writeIdx = pendingLen;
+      }
+      break;
+    }
+
+    const entryGateActive =
+      !entry.spec.isBoss &&
+      entry.laneX === null &&
+      entry.spec.speed !== 0 &&
+      (corridorActive || queueBlocked || entry.spawnAtTick < currentTideTick);
+    if (entryGateActive) {
+      const entryRadius = sanitizeFinite(entry.spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
+      const canSpawn =
+        !queueBlocked &&
+        (currentTideTick - entry.spawnAtTick >= 600 ||
+          hasEntryLineSpawnClearance(state, entryRadius, corridorActive));
+      if (!canSpawn) {
+        queueBlocked = true;
+        ts.pendingSpawns[writeIdx] = entry;
+        writeIdx += 1;
+        continue;
+      }
+    }
+
     let effectiveLaneX = entry.laneX;
     if (
       !entry.spec.isBoss &&
@@ -1344,20 +1579,16 @@ export function stepTideSpawner(
       effectiveLaneX =
         ts.spawnedCount % 2 === 0 ? HIGHWAY_LANES[0]! : HIGHWAY_LANES[4]!;
     }
-    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events);
+    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events, undefined, entryGateActive);
     ts.spawnedCount += 1;
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
       corridorActive = isBossCorridorActive(state);
     }
-    spawnIndex += 1;
   }
 
+  ts.pendingSpawns.length = writeIdx;
   ts.tideTick = currentTideTick + 1;
-
-  if (spawnIndex > 0) {
-    ts.pendingSpawns.splice(0, spawnIndex);
-  }
 
   if (bossSpawnedThisTick) {
     ts.bossWarningEmitted = false;
@@ -1397,7 +1628,7 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = Math.min(state.maxHp, state.hp + totalRepair);
+        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
       }
 
       const cm = state.cardMods;
@@ -1453,6 +1684,9 @@ export function stepTideSpawner(
             ? rollUpgradeChoices(state, draftCount, cardPoolOverride)
             : rollFieldTuningChoices(state, draftCount, tuningPoolOverride);
         if (choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';

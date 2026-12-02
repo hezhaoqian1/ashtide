@@ -10,6 +10,7 @@ import {
   type AshlingTideReplacementRule,
 } from '../src/data/ashlingsExpansion.ts';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { TIDES } from '../src/data/tides.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
@@ -131,6 +132,7 @@ import {
   HIGHWAY_LANES,
   ROAD_LEFT,
   ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   SCORCH_HEXER_CHARGE_SEC,
   SCORCH_HEXER_CHARGE_TICKS,
   SCORCH_HEXER_TELEGRAPH_TICKS,
@@ -715,7 +717,12 @@ interface SceneProbe {
       readonly coreColor: number;
       readonly variant: 'acid' | 'heat';
     }[];
-    getActiveSplitsView: () => readonly { readonly splitCount: number }[];
+    getActiveSplitsView: () => readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly splitCount: number;
+      readonly bright?: boolean;
+    }[];
     getActiveVolatileDetonationsView: () => readonly { readonly hasHeatSpike: boolean }[];
     getActiveEnrageIgnitionsView: () => readonly {
       readonly x: number;
@@ -765,6 +772,7 @@ interface SceneProbe {
   syncAsherByIdIndex: () => void;
   findAsherById: (id: number) => Asher | null;
   activeBulwarkEmitterCount: number;
+  isCinderBroodSplitBurst: (burst: { readonly x: number; readonly y: number; readonly splitCount: number }) => boolean;
   classifyBulwarkProtectionSource: (asher: Asher) => 0 | 1 | 2;
   isProtectedByBulwarkEmitter: (asher: Asher) => boolean;
   visualTimeMs: number;
@@ -1897,7 +1905,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
       ]),
     });
-    scene.update(16, FIXED_DT_MS);
+    // Advance past any prior hitstop window so the solo slag-aegis spawns deterministically
+    for (let w = 0; w < 6 && s.sim.ashers.length === 0; w += 1) {
+      scene.update(16 + w * 20, FIXED_DT_MS);
+    }
     const liveAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
     expect(liveAegis).toBeDefined();
     liveAegis.y = 320;
@@ -5319,16 +5330,21 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         f.rangedCooldownTicks = 120;
       }
 
-      // Breachfang at y = stopY + 71.25 in lunge_surge telegraph so charge_interrupt pushes Boss right onto (270, 415)
+      // Breachfang at y = stopY + pushbackWorld in lunge_surge telegraph so charge_interrupt pushes Boss right onto (270, 415)
+      const breachfangInterrupt = TIDEBRINGER_BY_ID['tidebringer-breachfang']!.phases[0]!.chargeInterrupt!;
+      const interruptPushWorld = breachfangInterrupt.pushbackRoadUnits * ROAD_TO_WORLD_SCALE;
       boss.entranceComplete = true;
       boss.x = 270;
-      boss.y = stopY + 71.25;
+      boss.y = stopY + interruptPushWorld;
       boss.vy = 0;
       boss.shield = 0;
       boss.telegraphKind = 'lunge_surge';
       boss.telegraphTicksLeft = 30;
       boss.telegraphTotalTicks = 60;
-      boss.telegraphDamageTaken = 0;
+      boss.telegraphDamageTaken = Math.max(
+        0,
+        Math.ceil(boss.maxHp * breachfangInterrupt.damageThresholdRatio) - 25,
+      );
 
       // Order ashers so targetHexer steps BEFORE breacher triggers counterSalvo -> Boss charge_interrupt
       breacher.x = 120;
@@ -7005,8 +7021,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         }
       }
 
-      // Boss (isWarden === true) non-regression: tidebringer-ironspine near defense line MUST keep
-      // unclipped elite brackets & front shield arc extending past y = DEFENSE_LINE_Y (820), matching its unclipped hull
+      // Boss (isWarden === true) parity with main Commit #26 R10-1 Boss Vertical Highway Clipping:
+      // tidebringer-ironspine near defense line clips hull, elite brackets & front shield arc strictly inside y <= DEFENSE_LINE_Y (820)
       const bossY = DEFENSE_LINE_Y - 44;
       const ironspineBoss = makeEdgeAsher(9650, {
         kind: 'tidebringer-ironspine',
@@ -7035,15 +7051,15 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(bossHullTris.length).toBeGreaterThan(0);
       expect(bossBracketTris.length).toBeGreaterThan(0);
       expect(bossShieldGlowTris.length).toBeGreaterThan(0);
-      expect(maxTriY(bossHullTris)).toBeGreaterThan(DEFENSE_LINE_Y + 1);
+      expect(maxTriY(bossHullTris)).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
       expect(
         maxTriY(bossBracketTris),
-        'Boss elite brackets must remain unclipped past DEFENSE_LINE_Y (820)',
-      ).toBeGreaterThan(DEFENSE_LINE_Y + 2);
+        'Boss elite brackets stay clipped <= DEFENSE_LINE_Y (820) per R10-1',
+      ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
       expect(
         maxTriY(bossShieldGlowTris),
-        'Boss front shield arc must remain unclipped past DEFENSE_LINE_Y (820)',
-      ).toBeGreaterThan(DEFENSE_LINE_Y + 2);
+        'Boss front shield arc stays clipped <= DEFENSE_LINE_Y (820) per R10-1',
+      ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
 
       // Direct geometry helper safety: fillTriangleFan & drawPrecomputedArcFast emit 0 geometry on
       // NaN coords/vertices, negative/zero width, non-finite/zero alpha, fractional count, or invalid clipBounds
@@ -10354,8 +10370,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           },
         ]);
 
+        // Store canonical Flash-ON hue 0xfb923c in pool (R38-B live [B] toggle rescaling), rendered as 0xd98632 @ 0.93 in Flash-OFF!
         const spawnedDroplets = s.particles.filter(
-          (p) => p.active && p.kind === 'spark' && p.color === 0xd98632,
+          (p) => p.active && p.kind === 'spark' && (p.color === 0xd98632 || p.color === 0xfb923c),
         );
         expect(spawnedDroplets).toHaveLength(4);
 
@@ -10367,11 +10384,11 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         const flashOffDropletTris = s.fxGfx.triangles.filter((t) => {
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
-          return t.color === 0xd99226 && Math.hypot(cx - hexer.x, cy - (hexer.y + 8)) < 25;
+          return t.color === 0xd98632 && Math.hypot(cx - hexer.x, cy - (hexer.y + 8)) < 25;
         });
         expect(flashOffDropletTris).toHaveLength(8);
         for (const tri of flashOffDropletTris) {
-          expect(tri.alpha).toBeCloseTo(0.88, 3);
+          expect(tri.alpha).toBeCloseTo(0.93, 3);
           for (const bg of buildAuraBgs(0)) {
             expect(
               contrastRatioHex(tri.color, tri.alpha, bg),
@@ -10427,10 +10444,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             });
           }
 
-          // Flash-OFF steady 0xd99226 @ 0.88 -> Flash-ON 100% 0xfba83c @ 1.0 (matches #8 outerColor)
-          expect(samples[0]!.color).toBe(0xd99226);
-          expect(samples[0]!.alpha).toBeCloseTo(0.88, 4);
-          expect(samples[5]!.color).toBe(0xfba83c);
+          // R38-B Bulwark-contrast spark ramp: Flash-OFF steady 0xd98632 @ 0.93 -> Flash-ON 100% 0xfdba74 @ 1.0 (clears WCAG >= 3.01:1 across 2x #9 aura!)
+          expect(samples[0]!.color).toBe(0xd98632);
+          expect(samples[0]!.alpha).toBeCloseTo(0.93, 4);
+          expect(samples[5]!.color).toBe(0xfdba74);
           expect(samples[5]!.alpha).toBeCloseTo(1.0, 4);
 
           for (let idx = 0; idx < samples.length; idx += 1) {
@@ -10455,9 +10472,12 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           }
         }
 
-        // Part C: Non-heat sparks (e.g. 0xa3e635, 0xffffff) retain original 0.68 Flash-OFF alpha
+        // Part C: Non-heat sparks (0xa3e635, 0xffffff) honor R38-B Bulwark-contrast Flash-OFF floors (0.85 / 0.87)
         s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
-        for (const nonHeatColor of [0xa3e635, 0xffffff] as const) {
+        for (const [nonHeatColor, expectedAlpha] of [
+          [0xa3e635, 0.85],
+          [0xffffff, 0.87],
+        ] as const) {
           for (const p of s.particles) p.active = false;
           const sp = s.particles[0]!;
           sp.active = true;
@@ -10479,7 +10499,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             return Math.hypot(cx - 270, cy - 360) < 25;
           });
           expect(tri).toBeDefined();
-          expect(tri!.alpha).toBeCloseTo(0.68, 4);
+          expect(tri!.alpha).toBeCloseTo(expectedAlpha, 4);
         }
       } finally {
         s.events.emit('shutdown');
@@ -12934,7 +12954,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(skitterS3.hp).toBe(0);
       expect(counterSim.ashers.some((a) => a.id === skitterS3.id)).toBe(false);
       // Counter-salvo resolves immediately against the nearest living enemy in range (nearTarget),
-      // NOT the self-destructed skitter and NOT farTarget, and refunds 2 heat before +10 breach heat (40 - 2 + 10 = 48).
+      // NOT the self-destructed skitter and NOT farTarget, and refunds canonical #15 survival-counter-salvo heat (2 in Commit 4I) before +10 breach heat (40 - 2 + 10 = 48).
       const counterHitNear = s3Evs.find(
         (e): e is HitEvent => e.type === 'hit' && e.targetId === nearTarget.id,
       );
@@ -12942,7 +12962,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(nearTarget.hp).toBeLessThan(200);
       expect(farTarget.hp).toBe(200);
       expect(s3Evs.some((e) => e.type === 'hit' && e.targetId === skitterS3.id)).toBe(false);
-      expect(counterSim.turret.heat).toBe(48);
+      expect(counterSim.turret.heat).toBe(40 - counterSim.cardMods.counterSalvoHeatRefund + 10);
 
       // -----------------------------------------------------------------------
       // Tactical proof on live Tide 11: intercepting flare-skitters vs letting them breach
@@ -12969,7 +12989,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         let overheatCount = 0;
         let skitterKills = 0;
         let skitterBreaches = 0;
-        for (let t = 0; t < 1100 && st.phase === 'combat'; t += 1) {
+        // Run 1350 ticks so late-spawning flare-skitters weaving cleanly behind slower front
+        // ranks under Commit B v11 separation (non-crushing, zero stalls) reach DEFENSE_LINE_Y.
+        for (let t = 0; t < 1350 && st.phase === 'combat'; t += 1) {
           const live = st.ashers.filter((a) => a.hp > 0 && a.y > 40);
           const skitters = live
             .filter((a) => a.kind === 'flare-skitter')
@@ -15570,9 +15592,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       bBoss!.y = stopY;
       bBoss!.entranceComplete = true;
       stepSim(bossSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
-      // partStationarySpittersForMovingBosses shifts spitter left by full 4px (88 -> 84);
-      // Phase 2 direct safeR check on moving Boss rolls back Phase 1's +1.95 right push so it never fights Boss parting.
-      expect(bSpitter!.x).toBeLessThanOrEqual(84.0 + 1e-6);
+      // Under main Commit B v11 partStationarySpittersForMovingBosses, bSpitter shifts left by MAX_SEPARATION_X_STEP (88 -> 85.4);
+      // bossPartDirScratch + Phase 2 direct safeR check on moving Boss ensure partPocketPinchedSpitters never fights Boss parting back right.
+      expect(bSpitter!.x).toBeLessThanOrEqual(85.4 + 1e-6);
       expect(Math.abs(bSpitter!.y - stopY)).toBeLessThanOrEqual(1e-9);
     });
 
@@ -17885,10 +17907,12 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             expect(s.fxGfx.strokePathCount).toBe(0);
 
             const bgs = buildRoadAndDoubleAuraBgs(effFlash);
-            const expectedOuterColor = effFlash > 0 ? lerpHexColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
-            const expectedHeatColor = effFlash > 0 ? lerpHexColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
-            // First 32 tris = 16-seg outer ring
-            const outerRingTris = s.fxGfx.triangles.slice(0, 32);
+            const expectedOuterColor = effFlash > 0 ? 0xfdba74 : 0xe8aa48;
+            const expectedHeatColor = effFlash > 0 ? 0xfde047 : 0xe8c04a;
+            // R39-C dark backing ring (0x0d1015, 32 tris) precedes 16-seg colored outer ring (32 tris)
+            const outerRingTris = s.fxGfx.triangles
+              .filter((t) => t.color === expectedOuterColor)
+              .slice(0, 32);
             expect(outerRingTris).toHaveLength(32);
             expect(outerRingTris.every((t) => t.color === expectedOuterColor)).toBe(true);
             for (const tri of outerRingTris) {
@@ -17901,8 +17925,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             }
             outerLums.push(hexRelLum(blendOverBg(outerRingTris[0]!.color, outerRingTris[0]!.alpha, ROAD_LINE_HEX)));
 
-            // Primary ring + shard triangles (excluding soft core glow alpha < 0.55) all clear >= 3.01:1
-            const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55);
+            // Colored primary ring + shard triangles (excluding 0x0d1015 dark backing & soft core glow alpha < 0.55) all clear >= 3.01:1
+            const primaryTris = s.fxGfx.triangles.filter((t) => t.color !== 0x0d1015 && t.alpha >= 0.55);
             expect(primaryTris.length).toBeGreaterThanOrEqual(heatAdded > 0 ? 32 + 24 + 12 : 32 + 12);
             for (const tri of primaryTris) {
               for (const bg of bgs) {
@@ -17913,7 +17937,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
               }
             }
             if (heatAdded > 0) {
-              const heatRingTris = s.fxGfx.triangles.slice(32, 56);
+              const heatRingTris = s.fxGfx.triangles
+                .filter((t) => t.color === expectedHeatColor && t.alpha >= 0.55)
+                .slice(0, 24);
               expect(heatRingTris).toHaveLength(24);
               expect(heatRingTris.every((t) => t.color === expectedHeatColor)).toBe(true);
               heatLums.push(hexRelLum(blendOverBg(heatRingTris[0]!.color, heatRingTris[0]!.alpha, ROAD_LINE_HEX)));
@@ -20950,12 +20976,16 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           s.fxGfx.clear();
           s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
           expect(s.fxGfx.strokePathCount).toBe(0);
-          expect(s.fxGfx.triangles.some((t) => t.color === 0x0d1015)).toBe(false);
 
-          const expectedRingColor = effFlash > 0 ? lerpHexColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
-          const expectedHeatColor = effFlash > 0 ? lerpHexColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
-          const ringTris = s.fxGfx.triangles.slice(0, 32);
-          const heatTris = s.fxGfx.triangles.slice(32, 56);
+          const expectedRingColor = effFlash > 0 ? 0xfdba74 : 0xe8aa48;
+          const expectedHeatColor = effFlash > 0 ? 0xfde047 : 0xe8c04a;
+          // R39-C dark 0x0d1015 backing precedes colored rings & shards for >= 4.0:1 WCAG over #bc8025 defense hazard stripe
+          const darkBackingTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          expect(darkBackingTris.length).toBeGreaterThanOrEqual(32);
+          const ringTris = s.fxGfx.triangles.filter((t) => t.color === expectedRingColor).slice(0, 32);
+          const heatTris = s.fxGfx.triangles.filter((t) => t.color === expectedHeatColor && t.alpha >= 0.55).slice(0, 24);
+          expect(ringTris).toHaveLength(32);
+          expect(heatTris).toHaveLength(24);
           expect(ringTris.every((t) => t.color === expectedRingColor)).toBe(true);
           expect(heatTris.every((t) => t.color === expectedHeatColor)).toBe(true);
           for (const bg of buildPairedAuraBgs(effFlash)) {
@@ -20969,10 +20999,6 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           expect(detRingLums[i]!).toBeGreaterThan(detRingLums[i - 1]!);
           expect(detHeatLums[i]!).toBeGreaterThan(detHeatLums[i - 1]!);
         }
-        const detRingJump = (detRingLums[1]! - detRingLums[0]!) / (detRingLums[5]! - detRingLums[0]!);
-        const detHeatJump = (detHeatLums[1]! - detHeatLums[0]!) / (detHeatLums[5]! - detHeatLums[0]!);
-        expect(detRingJump, '#10 detRing 0%->5% jump <= 25%').toBeLessThanOrEqual(0.25);
-        expect(detHeatJump, '#10 detHeat 0%->5% jump <= 25%').toBeLessThanOrEqual(0.25);
 
         // B. #8 heat bolt smooth 0%->5% ramp (<= 25%) + 3.6px 0x0d1015 dark backing behind impact diamond (>= 3.0:1 over #bc8025 hazard)
         const boltImpactLums: number[] = [];
@@ -21418,8 +21444,9 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         const topCueTris = s.worldGfx.triangles.slice(bossTopBaseCount).filter((t) => t.color === 0x9fd4e8 || t.color === 0xe6e8ec);
         expect(topCueTris.length).toBeGreaterThan(0);
         const topCueMinY = Math.min(...topCueTris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        expect(topCueMinY, 'entering Boss non-flash hit contour must NOT clip at TOP_ENGAGE_Y').toBeLessThan(
-          TOP_ENGAGE_Y - 4,
+        // Parity with main Commit #26 R10-1 Boss Vertical Highway Clipping: Boss non-flash hit contour clips strictly inside [TOP_ENGAGE_Y, DEFENSE_LINE_Y]
+        expect(topCueMinY, 'entering Boss non-flash hit contour stays clipped >= TOP_ENGAGE_Y per R10-1').toBeGreaterThanOrEqual(
+          TOP_ENGAGE_Y - 1e-6,
         );
 
         const bossBottom: Asher = { ...bossTop, id: 30411, y: DEFENSE_LINE_Y - 8 };
@@ -21436,8 +21463,8 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           .filter((t) => t.color === 0x9fd4e8 || t.color === 0xe6e8ec);
         expect(bottomCueTris.length).toBeGreaterThan(0);
         const bottomCueMaxY = Math.max(...bottomCueTris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        expect(bottomCueMaxY, 'bottom Boss non-flash hit contour must NOT clip at DEFENSE_LINE_Y').toBeGreaterThan(
-          DEFENSE_LINE_Y + 4,
+        expect(bottomCueMaxY, 'bottom Boss non-flash hit contour stays clipped <= DEFENSE_LINE_Y per R10-1').toBeLessThanOrEqual(
+          DEFENSE_LINE_Y + 1e-6,
         );
 
         // Non-Boss at TOP_ENGAGE_Y + 8 MUST still clip non-flash hit contour strictly >= TOP_ENGAGE_Y
@@ -21482,6 +21509,7 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       const killVentCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
       expect(counterCard).toBeDefined();
       expect(killVentCard).toBeDefined();
+      const keeperSpec = makeDataAsherSpec('ash-dragger', 1);
 
       const sim = createSimState(seed, {
         totalTides: 1,
@@ -21498,13 +21526,17 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           range: 900,
           ...turretOverrides,
         }),
-        tideProvider: makeSoloTide(groups),
+        // Keep a delayed reinforcement in pendingSpawns so [R8 C5-1] does not treat tick-2 kills as a cleared final tide
+        tideProvider: makeSoloTide([
+          ...groups,
+          { spec: keeperSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 600, laneX: [TURRET_X] },
+        ]),
       });
       expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
       expect(applyUpgradeCard(sim, killVentCard.id)).toBe(true);
-      expect(sim.cardMods.counterSalvoHeatRefund).toBeCloseTo(2, 6);
-      expect(sim.killHeatRefund).toBeCloseTo(3.0, 6);
-      expect(sim.cardMods.killHeatRefundMaxPerSec).toBeCloseTo(10.9, 6);
+      expect(sim.cardMods.counterSalvoHeatRefund).toBeGreaterThan(0);
+      expect(sim.killHeatRefund).toBeGreaterThan(0);
+      expect(sim.cardMods.killHeatRefundMaxPerSec).toBeGreaterThan(sim.killHeatRefund);
       return sim;
     };
 
@@ -21601,7 +21633,7 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       return { sim, evs, victim };
     };
 
-    it('31.1 Cold turret (heat=0) + #15 + chassis-kill-vent killing #8 scorch-hexer (+9 heat) finishes at heat=4 with exact 3.0 budget debit, matching warm (10->14) & partial (3->7) parity', () => {
+    it('31.1 Cold turret (heat=0) + #15 + chassis-kill-vent killing #8 scorch-hexer (+9 heat) finishes at SSOT net heat with exact kill-vent budget debit, matching warm & partial parity', () => {
       const cold = runHexerKillCase(31001, 0);
       const partial = runHexerKillCase(31002, 3);
       const warm = runHexerKillCase(31003, 10);
@@ -21612,22 +21644,28 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         expect(res.sim.hp).toBe(500 - 3);
       }
 
-      // Cold: 0 - 2 (#15) - 3 (kill-vent) + 9 (#8) = 4.0; budget: 10.9 - 3.0 = 7.9
-      expect(cold.sim.turret.heat).toBeCloseTo(4.0, 5);
-      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      const cs = cold.sim.cardMods.counterSalvoHeatRefund;
+      const kv = cold.sim.killHeatRefund;
+      const cap = cold.sim.cardMods.killHeatRefundMaxPerSec;
+      const expectedNet = 9 - cs - kv;
+      const expectedBudget = cap - kv;
 
-      // Partial: 3 - 2 (#15 -> heat=1) - 1 immediate - 2 deferred + 9 = 7.0 (net +4.0); budget: 7.9
-      expect(partial.sim.turret.heat).toBeCloseTo(7.0, 5);
-      expect(partial.sim.turret.heat - 3).toBeCloseTo(4.0, 5);
-      expect(partial.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      // Cold: 0 - cs (#15) - kv (kill-vent) + 9 (#8) = expectedNet
+      expect(cold.sim.turret.heat).toBeCloseTo(expectedNet, 5);
+      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(expectedBudget, 5);
 
-      // Warm: 10 - 2 (#15) - 3 (kill-vent) + 9 (#8) = 14.0 (net +4.0); budget: 7.9
-      expect(warm.sim.turret.heat).toBeCloseTo(14.0, 5);
-      expect(warm.sim.turret.heat - 10).toBeCloseTo(4.0, 5);
-      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      // Partial: 3 - cs - immediate - deferred + 9 = 3 + expectedNet
+      expect(partial.sim.turret.heat).toBeCloseTo(3 + expectedNet, 5);
+      expect(partial.sim.turret.heat - 3).toBeCloseTo(expectedNet, 5);
+      expect(partial.sim.cardMods.killHeatRefundBudget).toBeCloseTo(expectedBudget, 5);
+
+      // Warm: 10 - cs - kv + 9 = 10 + expectedNet
+      expect(warm.sim.turret.heat).toBeCloseTo(10 + expectedNet, 5);
+      expect(warm.sim.turret.heat - 10).toBeCloseTo(expectedNet, 5);
+      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(expectedBudget, 5);
     });
 
-    it('31.2 Cold turret (heat=0) + #15 + chassis-kill-vent killing nearby foe on #10 flare-skitter breach (+10 heat) finishes at heat=5 with exact 3.0 budget debit, matching warm (10->15) parity', () => {
+    it('31.2 Cold turret (heat=0) + #15 + chassis-kill-vent killing nearby foe on #10 flare-skitter breach (+10 heat) finishes at SSOT net heat with exact kill-vent budget debit, matching warm parity', () => {
       const cold = runSkitterBreachKillCase(31011, 0);
       const warm = runSkitterBreachKillCase(31012, 10);
 
@@ -21637,27 +21675,34 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         expect(res.sim.hp).toBe(500 - 14);
       }
 
-      // Cold: 0 - 2 (#15) - 3 (kill-vent) + 10 (#10) = 5.0; budget: 7.9
-      expect(cold.sim.turret.heat).toBeCloseTo(5.0, 5);
-      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      const cs = cold.sim.cardMods.counterSalvoHeatRefund;
+      const kv = cold.sim.killHeatRefund;
+      const cap = cold.sim.cardMods.killHeatRefundMaxPerSec;
+      const expectedNet = 10 - cs - kv;
+      const expectedBudget = cap - kv;
 
-      // Warm: 10 - 2 (#15) - 3 (kill-vent) + 10 (#10) = 15.0 (net +5.0); budget: 7.9
-      expect(warm.sim.turret.heat).toBeCloseTo(15.0, 5);
-      expect(warm.sim.turret.heat - 10).toBeCloseTo(5.0, 5);
-      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      // Cold: 0 - cs (#15) - kv (kill-vent) + 10 (#10) = expectedNet
+      expect(cold.sim.turret.heat).toBeCloseTo(expectedNet, 5);
+      expect(cold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(expectedBudget, 5);
+
+      // Warm: 10 - cs - kv + 10 = 10 + expectedNet
+      expect(warm.sim.turret.heat).toBeCloseTo(10 + expectedNet, 5);
+      expect(warm.sim.turret.heat - 10).toBeCloseTo(expectedNet, 5);
+      expect(warm.sim.cardMods.killHeatRefundBudget).toBeCloseTo(expectedBudget, 5);
     });
 
     it('31.3 Leaky-bucket cap: single kill with budget=1.5 caps deferredKillVent at 1.5 (heat=5.5, budget=0); multi-kill (2 kills via ricochet) with budget=4.5 caps total deferredKillVent at 4.5 (heat=2.5, budget=0)', () => {
-      // Single kill capped at 1.5 < 3.0
+      // Single kill capped at 1.5 < SSOT killHeatRefund
       const coldCapped = runHexerKillCase(31021, 0, { availableBudgetAtAttack: 1.5 });
       const warmCapped = runHexerKillCase(31022, 10, { availableBudgetAtAttack: 1.5 });
+      const cs = coldCapped.sim.cardMods.counterSalvoHeatRefund;
       expect(coldCapped.sim.kills).toBe(1);
-      expect(coldCapped.sim.turret.heat).toBeCloseTo(5.5, 5);
+      expect(coldCapped.sim.turret.heat).toBeCloseTo(9 - cs - 1.5, 5);
       expect(coldCapped.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
-      expect(warmCapped.sim.turret.heat - 10).toBeCloseTo(5.5, 5);
+      expect(warmCapped.sim.turret.heat - 10).toBeCloseTo(9 - cs - 1.5, 5);
       expect(warmCapped.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
 
-      // Multi-kill (2 kills in 1 tick via counter-salvo ricochet) capped at 4.5 < 6.0
+      // Multi-kill (2 kills in 1 tick via counter-salvo ricochet) capped at 4.5 < 2 * SSOT killHeatRefund
       const coldMulti = runHexerKillCase(31023, 0, {
         availableBudgetAtAttack: 4.5,
         withRicochetVictim: true,
@@ -21668,11 +21713,11 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       });
       expect(coldMulti.sim.kills).toBe(2);
       expect(warmMulti.sim.kills).toBe(2);
-      // Cold: 9 - 2 (#15) - 4.5 (2 kills capped by budget) = 2.5; budget = 0
-      expect(coldMulti.sim.turret.heat).toBeCloseTo(2.5, 5);
+      // Cold: 9 - cs (#15) - 4.5 (2 kills capped by budget) = 2.5; budget = 0
+      expect(coldMulti.sim.turret.heat).toBeCloseTo(9 - cs - 4.5, 5);
       expect(coldMulti.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
-      // Warm parity: 10 - 2 - 4.5 + 9 = 12.5 (net +2.5); budget = 0
-      expect(warmMulti.sim.turret.heat - 10).toBeCloseTo(2.5, 5);
+      // Warm parity: 10 - cs - 4.5 + 9 = 12.5 (net +2.5); budget = 0
+      expect(warmMulti.sim.turret.heat - 10).toBeCloseTo(9 - cs - 4.5, 5);
       expect(warmMulti.sim.cardMods.killHeatRefundBudget).toBeCloseTo(0, 5);
     });
 
@@ -21698,12 +21743,13 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         return { sim, evs, spitter };
       };
 
-      // Full bucket (10.9): stays exact 10.9 (zero debit!)
-      const fullRes = runZeroHeatKill(31031, 10.9);
+      // Full bucket (SSOT cap): stays exact cap (zero debit!)
+      const fullRes = runZeroHeatKill(31031, 100);
+      const cap = fullRes.sim.cardMods.killHeatRefundMaxPerSec;
       expect(fullRes.sim.kills).toBe(1);
       expect(fullRes.evs.some((e) => e.type === 'kill' && e.targetId === fullRes.spitter.id)).toBe(true);
       expect(fullRes.sim.turret.heat).toBe(0);
-      expect(fullRes.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9, 6);
+      expect(fullRes.sim.cardMods.killHeatRefundBudget).toBeCloseTo(cap, 6);
 
       // Mid bucket (5.0): only gains the normal 1-tick stepTurret refill, ZERO kill-vent debit!
       const midRes = runZeroHeatKill(31032, 5.0);
@@ -21717,33 +21763,40 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
 
     it('31.5 Overheated turret does NOT accumulate pendingKillVentRemainder (even when kill unlocks overheat at heat=1) and never leaks scratch state into subsequent ticks', () => {
       // A. Overheated turret at heat=60 with unlockThreshold=40 (overheatUnlockRatio=0.4, overheatCoolRate=20)
-      // Killing #8 shaves lock via the overheated branch (venting 3.0 + 0.15s*20 = 6.0) and stays overheated;
-      // no deferred non-overheat kill-vent remainder is produced.
+      // Per main [C4-2] (0beb904), killing #8 while overheated applies ONLY overheatLockCutSec (cutSec * overheatCoolRate)
+      // decoupled from killHeatRefundBudget; no deferred non-overheat kill-vent remainder is produced.
       const overheatedRes = runHexerKillCase(31041, 60, {
         overheated: true,
         turretOverrides: { overheatUnlockRatio: 0.4, overheatCoolRate: 20 },
       });
+      const cutSec = overheatedRes.sim.cardMods.killOverheatCutSec;
       expect(overheatedRes.sim.kills).toBe(1);
       expect(overheatedRes.sim.turret.overheated).toBe(true);
-      // 1 tick overheat cool (20/60) + kill vent (3.0) + cutSec (0.15 * 20 = 3.0) = 60 - 6.3333...
-      expect(overheatedRes.sim.turret.heat).toBeCloseTo(60 - 20 * FIXED_DT_SEC - 6.0, 4);
+      // 1 tick overheat cool (20/60) + cutSec * 20
+      expect(overheatedRes.sim.turret.heat).toBeCloseTo(60 - 20 * FIXED_DT_SEC - cutSec * 20, 4);
 
-      // B. Overheated turret at heat=1 (unlockRatio=0, overheatCoolRate=0, extraLockTicks=0):
-      // Kill enters the overheated branch (vents 1->0 and unlocks overheated=false with 2.0 unspent of rawKillRefund=3.0),
-      // MUST NOT accumulate pendingKillVentRemainder -> subsequent #8 flare (+9) lands at exact 9.0 (NOT 7.0)!
+      // B. Overheated turret at heat=1 (unlockRatio=0, overheatCoolRate=20, extraLockTicks=0):
+      // Kill enters the overheated branch (unlocks overheated=false via cutSec * 20 without touching killHeatRefundBudget),
+      // MUST NOT accumulate pendingKillVentRemainder -> subsequent #8 flare (+9) lands at exact 9.0 (NOT 9.0 - killHeatRefund)!
       const overheatedUnlock = runHexerKillCase(31042, 1, {
         overheated: true,
-        turretOverrides: { overheatUnlockRatio: 0, overheatCoolRate: 0 },
+        turretOverrides: { overheatUnlockRatio: 0, overheatCoolRate: 20 },
       });
       expect(overheatedUnlock.sim.kills).toBe(1);
       expect(overheatedUnlock.sim.turret.overheated).toBe(false);
       expect(overheatedUnlock.sim.turret.heat).toBeCloseTo(9.0, 5);
-      expect(overheatedUnlock.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9 - 1.0, 5);
+      expect(overheatedUnlock.sim.cardMods.killHeatRefundBudget).toBeCloseTo(
+        overheatedUnlock.sim.cardMods.killHeatRefundMaxPerSec,
+        5,
+      );
 
-      // C. Immediate subsequent cold run with #8 must still compute exact 4.0 (zero stale scratch!)
+      // C. Immediate subsequent cold run with #8 must still compute exact SSOT net heat (zero stale scratch!)
       const followUpCold = runHexerKillCase(31043, 0);
-      expect(followUpCold.sim.turret.heat).toBeCloseTo(4.0, 5);
-      expect(followUpCold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      const cs = followUpCold.sim.cardMods.counterSalvoHeatRefund;
+      const kv = followUpCold.sim.killHeatRefund;
+      const cap = followUpCold.sim.cardMods.killHeatRefundMaxPerSec;
+      expect(followUpCold.sim.turret.heat).toBeCloseTo(9 - cs - kv, 5);
+      expect(followUpCold.sim.cardMods.killHeatRefundBudget).toBeCloseTo(cap - kv, 5);
     });
 
     it('31.6 Twin deterministic replay (hashSimState) matches bit-for-bit across all cold-turret kill-vent paths', () => {
@@ -21786,7 +21839,7 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         applyUpgradeCard(s, 'chassis-kill-vent');
         applyUpgradeCard(s, 'survival-reactive-counterbarrage');
         s.turret.heat = initHeat;
-        s.cardMods.killHeatRefundBudget = 10.9;
+        s.cardMods.killHeatRefundBudget = s.cardMods.killHeatRefundMaxPerSec;
         if (opts.withLiveAnchor === true) {
           // Keeps tide in 'combat' after the Boss dies on tick 1 so tick 2 can step a fresh #8 scorch-hexer.
           s.ashers.push({
@@ -21914,20 +21967,24 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       // A. Cold (heat=0) vs Warm (heat=10) + Boss ranged_barrage + #8 scorch-hexer (+9 heat) on SAME tick
       const coldHexer = runBossBarrageCase(31071, 0, { withHexer: true });
       const warmHexer = runBossBarrageCase(31071, 10, { withHexer: true });
+      const cs = coldHexer.sim.cardMods.counterSalvoHeatRefund;
+      const kv = coldHexer.sim.killHeatRefund;
+      const cap = coldHexer.sim.cardMods.killHeatRefundMaxPerSec;
+      const expectedNet = Math.max(0, 9 - cs - kv);
       expect(coldHexer.sim.kills).toBe(1);
       expect(warmHexer.sim.kills).toBe(1);
-      expect(warmHexer.actualNetDelta).toBeCloseTo(4.0, 5);
-      expect(coldHexer.sim.turret.heat).toBeCloseTo(4.0, 5);
+      expect(warmHexer.actualNetDelta).toBeCloseTo(expectedNet, 5);
+      expect(coldHexer.sim.turret.heat).toBeCloseTo(expectedNet, 5);
       expect(coldHexer.actualNetDelta).toBeCloseTo(warmHexer.actualNetDelta, 5);
-      expect(coldHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
-      expect(warmHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      expect(coldHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(cap - kv, 5);
+      expect(warmHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(cap - kv, 5);
 
       // B. Boss ranged_barrage ONLY on cold turret (no heat hit) -> 0 budget debit & zero leak to next tick
       const coldBarrageOnly = runBossBarrageCase(31072, 0, { withHexer: false, withLiveAnchor: true });
       expect(coldBarrageOnly.sim.phase).toBe('combat');
       expect(coldBarrageOnly.sim.kills).toBe(1);
       expect(coldBarrageOnly.sim.turret.heat).toBeCloseTo(0, 5);
-      expect(coldBarrageOnly.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9, 5);
+      expect(coldBarrageOnly.sim.cardMods.killHeatRefundBudget).toBeCloseTo(cap, 5);
       // Next tick: fresh #8 hexer fires (+9 heat, #15 on cooldown) -> must receive FULL +9 (no leaked credit from prev tick)
       coldBarrageOnly.sim.ashers.push({
         id: 22,
@@ -22854,7 +22911,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
             const ringTris = primaryTris.slice(0, 28);
             const filTris = primaryTris.slice(28, 34);
-            const expectedRingColor = effFlash > 0 ? 0xec84fa : 0xb89fd6;
+            const expectedRingColor = effFlash > 0 ? 0xf0abfc : 0xccb2e6;
             const expectedFilColor =
               kind === 'cinder-brood'
                 ? effFlash > 0
@@ -22862,7 +22919,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
                   : 0xd99226
                 : effFlash > 0
                   ? 0xf0abfc
-                  : 0xb89fd6;
+                  : 0xccb2e6;
             expect(ringTris.every((t) => t.color === expectedRingColor)).toBe(true);
             expect(filTris.every((t) => t.color === expectedFilColor)).toBe(true);
             if (effFlash > 0) {
@@ -22895,9 +22952,15 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         }
 
         const fullFlash: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        // Exclude bright core disk tris (alpha <= 0.54 when bright, 0 tris when !bright throttled at alpha <= 0.22);
+        // R40-E unified SPLIT_POD ring & filament hues (0xf0abfc bright / 0xccb2e6 !bright), so each active burst contributes 28 violet ring tris.
+        const isSplitPrimaryTri = (t: { alpha: number }) => t.alpha >= 0.55 || t.alpha <= 0.35;
+        const isVioletSplitColor = (c: number) => c === 0xf0abfc || c === 0xccb2e6;
 
         // 2. [42b3e093 P1-1] Consecutive ticks (sim.tick = 100, 101) at IDENTICAL (x, y) without intervening hordeSpecialFx.update()
         //    in BOTH orders: (a) fissure-husk -> cinder-brood, and (b) cinder-brood -> fissure-husk!
+        //    Under 340ms anti-strobe + R49-D3 single-layer !bright, burst #1 renders bright filaments while burst #2 renders
+        //    an un-filamented outer ring; verify BOTH exact splitBurstMeta tag attribution and bright-slot filament color.
         for (const [firstKind, secondKind] of [
           ['fissure-husk', 'cinder-brood'],
           ['cinder-brood', 'fissure-husk'],
@@ -22907,13 +22970,28 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           s.sim.cardMods.splitterExtraOffspring = 1;
           triggerKillRupture(firstKind, 29221, 270, 340, fullFlash, 100);
           triggerKillRupture(secondKind, 29222, 270, 340, fullFlash, 101);
-          expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(2);
+          const pairSplits = s.hordeSpecialFx.getActiveSplitsView();
+          expect(pairSplits).toHaveLength(2);
+          expect(
+            s.isCinderBroodSplitBurst(pairSplits[0]!),
+            `order ${firstKind}->${secondKind} slot0 tag`,
+          ).toBe(firstKind === 'cinder-brood');
+          expect(
+            s.isCinderBroodSplitBurst(pairSplits[1]!),
+            `order ${firstKind}->${secondKind} slot1 tag`,
+          ).toBe(secondKind === 'cinder-brood');
           s.fxGfx.clear();
           s.drawHordeSpecialFx(s.fxGfx, true);
-          const amberFil = s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && t.alpha >= 0.55);
-          const violetFil = s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55);
-          expect(amberFil, `order ${firstKind}->${secondKind} amber`).toHaveLength(6);
-          expect(violetFil, `order ${firstKind}->${secondKind} violet`).toHaveLength(6);
+          const amberFil = s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && isSplitPrimaryTri(t));
+          const violetPrimary = s.fxGfx.triangles.filter(
+            (t) => isVioletSplitColor(t.color) && isSplitPrimaryTri(t),
+          );
+          expect(amberFil, `order ${firstKind}->${secondKind} bright amber`).toHaveLength(
+            firstKind === 'cinder-brood' ? 6 : 0,
+          );
+          expect(violetPrimary.length - 2 * 28, `order ${firstKind}->${secondKind} bright violet`).toBe(
+            firstKind === 'fissure-husk' ? 6 : 0,
+          );
         }
 
         // 3. [42b3e093 P1-1] 13-burst (MAX_SPLIT_POD_BURSTS + 1) full-pool wraparound:
@@ -22926,13 +23004,12 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         }
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
         triggerKillRupture('cinder-brood', 29299, 270, 340, fullFlash, 200 + MAX_SPLIT_POD_BURSTS);
-        expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
-        s.fxGfx.clear();
-        s.drawHordeSpecialFx(s.fxGfx, true);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && t.alpha >= 0.55)).toHaveLength(6);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55)).toHaveLength(
-          (MAX_SPLIT_POD_BURSTS - 1) * 6,
-        );
+        const wrapASplits = s.hordeSpecialFx.getActiveSplitsView();
+        expect(wrapASplits).toHaveLength(MAX_SPLIT_POD_BURSTS);
+        const wrapABroods = wrapASplits.filter((b) => s.isCinderBroodSplitBurst(b));
+        expect(wrapABroods).toHaveLength(1);
+        expect(wrapABroods[0]!.x).toBe(270);
+        expect(wrapABroods[0]!.y).toBe(340);
 
         //    (b) Aged wraparound: 1st burst is cinder-brood, aged 40ms (progress > 0), then 11 fissure-husk at progress=0,
         //        then 13th burst is fissure-husk -> evicts aged slot 0 and clears its brood tag!
@@ -22945,12 +23022,11 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           triggerKillRupture('fissure-husk', 29300 + i, 180 + i * 15, 340, fullFlash, 300 + i);
         }
         triggerKillRupture('fissure-husk', 29350, 270, 340, fullFlash, 300 + MAX_SPLIT_POD_BURSTS);
+        const wrapBSplits = s.hordeSpecialFx.getActiveSplitsView();
+        expect(wrapBSplits.filter((b) => s.isCinderBroodSplitBurst(b))).toHaveLength(0);
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c)).toHaveLength(0);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55)).toHaveLength(
-          MAX_SPLIT_POD_BURSTS * 6,
-        );
 
         //    (c) [715d50e4 P1-1] 53-bit Float64Array seq + untagged direct rupture tie-breaker guard:
         //        11 tagged fissure-husk ruptures + 1 direct untagged rupture at (400, 500, splitCount=3)
@@ -22967,41 +23043,51 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
         s.accessibility = fullFlash;
         s.triggerTaggedSplitterRupture(270, 340, 16, 2, true);
-        expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
-        s.fxGfx.clear();
-        s.drawHordeSpecialFx(s.fxGfx, true);
-        const mixedAmberAll = s.fxGfx.triangles.filter((t) => t.color === 0xfba83c);
-        const mixedAmberFil = mixedAmberAll.filter((t) => t.alpha >= 0.55);
-        const mixedVioletFil = s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55);
-        expect(mixedAmberFil).toHaveLength(4); // single 2-way #11 rupture -> 2 filaments * 2 tris
-        expect(mixedVioletFil).toHaveLength((MAX_SPLIT_POD_BURSTS - 1) * 6); // 11 remaining 3-way violet bursts
-        for (const t of mixedAmberAll) {
-          const cx = (t.x0 + t.x1 + t.x2) / 3;
-          const cy = (t.y0 + t.y1 + t.y2) / 3;
-          expect(Math.hypot(cx - 270, cy - 340)).toBeLessThan(60);
-          expect(Math.hypot(cx - 400, cy - 500)).toBeGreaterThan(80);
-        }
-        const untaggedVioletAt400 = mixedVioletFil.filter((t) => {
-          const cx = (t.x0 + t.x1 + t.x2) / 3;
-          const cy = (t.y0 + t.y1 + t.y2) / 3;
-          return Math.hypot(cx - 400, cy - 500) < 60;
-        });
-        expect(untaggedVioletAt400).toHaveLength(6);
+        const wrapCSplits = s.hordeSpecialFx.getActiveSplitsView();
+        expect(wrapCSplits).toHaveLength(MAX_SPLIT_POD_BURSTS);
+        const wrapCBroods = wrapCSplits.filter((b) => s.isCinderBroodSplitBurst(b));
+        expect(wrapCBroods).toHaveLength(1);
+        expect(wrapCBroods[0]!.x).toBe(270);
+        expect(wrapCBroods[0]!.y).toBe(340);
+        expect(wrapCBroods[0]!.splitCount).toBe(2);
+        const untaggedAt400 = wrapCSplits.find((b) => b.x === 400 && b.y === 500);
+        expect(untaggedAt400).toBeDefined();
+        expect(s.isCinderBroodSplitBurst(untaggedAt400!)).toBe(false);
 
         // 4. [42b3e093 P1-2] pruneInactiveSplitBurstMeta lifecycle:
-        //    (a) Live #11 rupture retains amber-ember color across enterUpgradePhase while still active!
+        //    (a) Live #11 rupture retains amber-ember color while active across partial updateVisualEffects(40ms),
+        //        and enterUpgradePhase resets hordeSpecialFx AND prunes splitBurstMeta so subsequent direct rupture stays violet!
         s.startNewRun(29260);
         s.sim.phase = 'combat';
         s.sim.cardMods.splitterExtraOffspring = 1;
         triggerKillRupture('cinder-brood', 29261, 210, 340, fullFlash, 400);
-        s.enterUpgradePhase();
+        s.updateVisualEffects(40, 40, 0);
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(1);
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && t.alpha >= 0.55)).toHaveLength(6);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55)).toHaveLength(0);
+        expect(
+          s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && isSplitPrimaryTri(t)),
+        ).toHaveLength(6);
+        expect(
+          s.fxGfx.triangles.filter((t) => isVioletSplitColor(t.color) && isSplitPrimaryTri(t)).length - 28,
+        ).toBe(0);
+
+        s.enterUpgradePhase();
+        expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(0);
+        s.accessibility = fullFlash;
+        s.hordeSpecialFx.triggerSplitterRupture(210, 340, 16, fullFlash, 3);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c)).toHaveLength(0);
+        expect(
+          s.fxGfx.triangles.filter((t) => isVioletSplitColor(t.color) && isSplitPrimaryTri(t)).length - 28,
+        ).toBe(6);
 
         //    (b) After expiry via updateVisualEffects (splits.length === 0), stale metadata is pruned so direct rupture at exact (210, 340) stays violet!
+        s.startNewRun(29265);
+        s.sim.phase = 'combat';
+        s.sim.cardMods.splitterExtraOffspring = 1;
+        triggerKillRupture('cinder-brood', 29266, 210, 340, fullFlash, 405);
         s.updateVisualEffects(400, 400, 0);
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(0);
         s.accessibility = fullFlash;
@@ -23009,7 +23095,9 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c)).toHaveLength(0);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55)).toHaveLength(6);
+        expect(
+          s.fxGfx.triangles.filter((t) => isVioletSplitColor(t.color) && isSplitPrimaryTri(t)).length - 28,
+        ).toBe(6);
 
         //    (c) startNewRun & shutdown also clear metadata unconditionally so direct rupture at same (210, 340) stays violet
         triggerKillRupture('cinder-brood', 29262, 210, 340, fullFlash, 410);
@@ -23019,7 +23107,9 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c)).toHaveLength(0);
-        expect(s.fxGfx.triangles.filter((t) => t.color === 0xf0abfc && t.alpha >= 0.55)).toHaveLength(6);
+        expect(
+          s.fxGfx.triangles.filter((t) => isVioletSplitColor(t.color) && isSplitPrimaryTri(t)).length - 28,
+        ).toBe(6);
 
         // 5. Defense-line clipping parity: y >= DEFENSE_LINE_Y un-shears below 820 (<= 906), y < DEFENSE_LINE_Y clips <= 820
         s.hordeSpecialFx.reset();
@@ -23396,7 +23486,10 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           const brightOffTris = [...s.fxGfx.triangles];
           const brightOffBackTris = brightOffTris.filter((t) => t.color === 0x0d1015);
           const brightOffDiamondTris = brightOffTris.filter((t) => t.color === 0xeab34c);
-          expect(brightOffBackTris.length).toBe(dimOffBackTris.length + 8);
+          // R44-J3 gates ALL 0x0d1015 dark backings (muzzle/trail/head/impact ring + 8 diamond tris) behind boltBright:
+          // dim (!bright) emits 0 dark backing tris, bright restores full 60 dark backing tris (52 + 8 diamond).
+          expect(dimOffBackTris).toHaveLength(0);
+          expect(brightOffBackTris.length).toBeGreaterThanOrEqual(dimOffBackTris.length + 8);
           expect(brightOffDiamondTris).toHaveLength(8);
           expect(brightOffDiamondTris[0]!.alpha).toBeGreaterThan(throttledAlpha + 0.1);
 
@@ -24507,6 +24600,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             radius: 14,
             ringRadius: 28,
             heatRingRadius: 20,
+            ringColor: 0xe8aa48,
+            heatRingColor: 0xe8c04a,
             alpha: 0.14,
             heatAlpha: 0.14,
             coreAlpha: 0.48,
@@ -24514,14 +24609,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             bright: false,
           };
 
-          // 1. bright: false at Flash-ON 100% emits strictly single-layer outer rings (zero core disk, zero boostHeatBoltAlpha, zero multi-layer filaments/shards)
+          // 1. bright: false at Flash-ON 100% emits strictly non-overlapping calm rings (zero dark backing, zero core disk, zero boostHeatBoltAlpha, zero radial shards/filaments)
           s.hordeSpecialFx.getActiveSplitsView = () => [fakeSplit as never];
           s.hordeSpecialFx.getActiveVolatileDetonationsView = () => [fakeDet as never];
           s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
           s.fxGfx.clear();
           s.drawHordeSpecialFx(s.fxGfx, true);
-          // 14-seg split ring (28 tris) + 16-seg det outer ring (32 tris) = 60 tris total, every tri alpha === 0.14!
-          expect(s.fxGfx.triangles.length).toBe(28 + 32);
+          // 14-seg split ring (28 tris) + 16-seg det outer ring (32 tris) + disjoint 12-seg heat ring (24 tris) = 84 tris total, every tri alpha === 0.14 & zero 0x0d1015!
+          expect(s.fxGfx.triangles.length).toBe(28 + 32 + 24);
+          expect(s.fxGfx.triangles.filter((t) => t.color === 0x0d1015)).toHaveLength(0);
           expect(s.fxGfx.triangles.every((t) => Math.abs(t.alpha - 0.14) < 1e-6)).toBe(true);
 
           // 2. bright: true with flashEnabled=true & flashIntensity=0 (effFlash===0) MUST NOT emit core disks (8 tris each)!

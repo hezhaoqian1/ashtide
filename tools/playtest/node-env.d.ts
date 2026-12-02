@@ -86,11 +86,21 @@ declare module 'node:child_process' {
   ): SpawnSyncResult;
 }
 
+declare module 'node:crypto' {
+  export interface Hash {
+    update(data: string, inputEncoding?: 'utf8'): this;
+    digest(encoding: 'hex'): string;
+  }
+
+  export function createHash(algorithm: string): Hash;
+}
+
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
   export function mkdtempSync(prefix: string): string;
   export function readdirSync(path: string): string[];
+  export function readFileSync(path: string): Uint8Array;
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function writeFileSync(path: string, data: string | Uint8Array, encoding?: 'utf8'): void;
   export function rmSync(
@@ -149,8 +159,10 @@ declare module 'node:net' {
 
   export interface Socket {
     setTimeout(timeoutMs: number): this;
-    once(event: 'connect' | 'timeout' | 'close', listener: () => void): this;
+    once(event: 'connect' | 'timeout' | 'close' | 'data', listener: () => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
+    on(event: 'error', listener: (err: Error) => void): this;
+    end(data?: string): this;
     destroy(): void;
   }
 

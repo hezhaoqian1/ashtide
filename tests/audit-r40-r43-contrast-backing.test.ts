@@ -1,0 +1,1315 @@
+import type Phaser from 'phaser';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BULWARK_AURA_PULSE_HZ,
+  DEFAULT_ACCESSIBILITY,
+  DEFAULT_DEFENSE_LINE_Y,
+  PALETTE,
+  createBulwarkAuraToneScratch,
+  fillBulwarkAuraVisualTone,
+  getEliteVisualMarker,
+  type AccessibilitySettings,
+  type BulwarkAuraTone,
+  type DamageNumberItem,
+  type GraphicsLike,
+  type PendingImpactSlash,
+} from '../src/render/index.ts';
+import { PhaserDamageNumberRenderer } from '../src/render/phaserDamageNumbers.ts';
+import {
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  type Asher,
+  type SimState,
+} from '../src/sim/index.ts';
+
+// ---------------------------------------------------------------------------
+// WCAG 1.4.11 Float & 8-Bit Contrast Helpers (bare + 1x / 2x Bulwark Aura + #bc8025)
+// ---------------------------------------------------------------------------
+
+const SURFACE_HAZARD_STRIPE = 0xbc8025;
+const SURFACE_CENTER_STRIPE = 0x685434;
+
+const DARK_SURFACES = [
+  { label: '#181c23', hex: 0x181c23 },
+  { label: '#1e2027', hex: 0x1e2027 },
+  { label: '#25282f', hex: 0x25282f },
+  { label: '#2f343e', hex: 0x2f343e },
+  { label: '#333845', hex: 0x333845 },
+] as const;
+
+const AURA_FLASH_TIERS = [
+  { label: 'OFF(0%)', flashEnabled: false, flashIntensity: 0 },
+  { label: 'ON(1%)', flashEnabled: true, flashIntensity: 0.01 },
+  { label: 'ON(50%)', flashEnabled: true, flashIntensity: 0.5 },
+  { label: 'ON(100%)', flashEnabled: true, flashIntensity: 1.0 },
+] as const;
+
+const AURA_LAYERS = [
+  { label: 'bare', count: 0 as const },
+  { label: '1x-aura', count: 1 as const },
+  { label: '2x-aura', count: 2 as const },
+] as const;
+
+type RgbTuple = readonly [number, number, number];
+
+function unpackHex(hex: number): RgbTuple {
+  return [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+}
+
+function srgbToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function rgbLum(rgb: RgbTuple): number {
+  return (
+    0.2126 * srgbToLinear(rgb[0]) +
+    0.7152 * srgbToLinear(rgb[1]) +
+    0.0722 * srgbToLinear(rgb[2])
+  );
+}
+
+function blendFloat(fg: RgbTuple, alpha: number, bg: RgbTuple): RgbTuple {
+  const a = Math.max(0, Math.min(1, alpha));
+  return [
+    fg[0] * a + bg[0] * (1 - a),
+    fg[1] * a + bg[1] * (1 - a),
+    fg[2] * a + bg[2] * (1 - a),
+  ];
+}
+
+function blend8Bit(fg: RgbTuple, alpha: number, bg: RgbTuple): RgbTuple {
+  const a = Math.max(0, Math.min(1, alpha));
+  return [
+    Math.round(fg[0] * a + bg[0] * (1 - a)),
+    Math.round(fg[1] * a + bg[1] * (1 - a)),
+    Math.round(fg[2] * a + bg[2] * (1 - a)),
+  ];
+}
+
+function contrastRatio(l1: number, l2: number): number {
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function resolveAuraBg(
+  baseHex: number,
+  aura: BulwarkAuraTone,
+  layers: 0 | 1 | 2,
+): { readonly f: RgbTuple; readonly b8: RgbTuple } {
+  const fill = unpackHex(aura.fillColor);
+  let f = unpackHex(baseHex);
+  let b8 = unpackHex(baseHex);
+  for (let i = 0; i < layers; i += 1) {
+    f = blendFloat(fill, aura.fillAlpha, f);
+    b8 = blend8Bit(fill, aura.fillAlpha, b8);
+  }
+  return { f, b8 };
+}
+
+function buildAuraPhases(): ReadonlyArray<{
+  readonly label: string;
+  readonly tones: readonly BulwarkAuraTone[];
+}> {
+  const periodMs = 1000 / BULWARK_AURA_PULSE_HZ;
+  const troughMs = periodMs * 0.75;
+  const peakMs = periodMs * 0.25;
+  return [
+    {
+      label: 'aura-trough',
+      tones: AURA_FLASH_TIERS.map((t) =>
+        fillBulwarkAuraVisualTone(
+          createBulwarkAuraToneScratch(),
+          t.flashEnabled,
+          t.flashIntensity,
+          troughMs,
+        ),
+      ),
+    },
+    {
+      label: 'aura-peak',
+      tones: AURA_FLASH_TIERS.map((t) =>
+        fillBulwarkAuraVisualTone(
+          createBulwarkAuraToneScratch(),
+          t.flashEnabled,
+          t.flashIntensity,
+          peakMs,
+        ),
+      ),
+    },
+  ];
+}
+
+function computeStrokeCrOverAuraMatrix(
+  fgHex: number,
+  fgAlpha: number,
+  backing: { readonly color: number; readonly alpha: number } | null,
+  auraPhases: ReadonlyArray<{ readonly label: string; readonly tones: readonly BulwarkAuraTone[] }>,
+): {
+  readonly minFloat: number;
+  readonly min8Bit: number;
+  readonly worstCaseLabel: string;
+} {
+  const fgRgb = unpackHex(fgHex);
+  const bkRgb = backing !== null ? unpackHex(backing.color) : null;
+  let minFloat = Number.POSITIVE_INFINITY;
+  let min8Bit = Number.POSITIVE_INFINITY;
+  let worstCaseLabel = '';
+
+  for (const phase of auraPhases) {
+    for (const surf of DARK_SURFACES) {
+      for (const layer of AURA_LAYERS) {
+        for (let i = 0; i < AURA_FLASH_TIERS.length; i += 1) {
+          const tier = AURA_FLASH_TIERS[i]!;
+          const aura = phase.tones[i]!;
+          const bg = resolveAuraBg(surf.hex, aura, layer.count);
+          const effBgF = bkRgb !== null && backing !== null ? blendFloat(bkRgb, backing.alpha, bg.f) : bg.f;
+          const effBg8 = bkRgb !== null && backing !== null ? blend8Bit(bkRgb, backing.alpha, bg.b8) : bg.b8;
+          const outF = blendFloat(fgRgb, fgAlpha, effBgF);
+          const out8 = blend8Bit(fgRgb, fgAlpha, effBg8);
+          const crF = contrastRatio(rgbLum(outF), rgbLum(effBgF));
+          const cr8 = contrastRatio(rgbLum(out8), rgbLum(effBg8));
+          if (crF < minFloat || cr8 < min8Bit) {
+            if (crF < minFloat) {
+              minFloat = crF;
+              worstCaseLabel = `${surf.label} + ${layer.label} ${tier.label} (${phase.label})`;
+            }
+            if (cr8 < min8Bit) {
+              min8Bit = cr8;
+              if (cr8 <= minFloat) {
+                worstCaseLabel = `${surf.label} + ${layer.label} ${tier.label} (${phase.label})`;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { minFloat, min8Bit, worstCaseLabel };
+}
+
+function computeBackedMetricsOverSurface(
+  fgHex: number,
+  fgAlpha: number,
+  backHex: number,
+  backAlpha: number,
+  surfaceHex: number,
+): {
+  readonly backVsBgFloat: number;
+  readonly backVsBg8Bit: number;
+  readonly fgVsBackFloat: number;
+  readonly fgVsBack8Bit: number;
+  readonly fgLumFloat: number;
+  readonly fgLum8Bit: number;
+} {
+  const bg = unpackHex(surfaceHex);
+  const bkF = blendFloat(unpackHex(backHex), backAlpha, bg);
+  const bk8 = blend8Bit(unpackHex(backHex), backAlpha, bg);
+  const fgF = blendFloat(unpackHex(fgHex), fgAlpha, bkF);
+  const fg8 = blend8Bit(unpackHex(fgHex), fgAlpha, bk8);
+  const lBg = rgbLum(bg);
+  const lBkF = rgbLum(bkF);
+  const lBk8 = rgbLum(bk8);
+  const lFgF = rgbLum(fgF);
+  const lFg8 = rgbLum(fg8);
+  return {
+    backVsBgFloat: contrastRatio(lBkF, lBg),
+    backVsBg8Bit: contrastRatio(lBk8, lBg),
+    fgVsBackFloat: contrastRatio(lFgF, lBkF),
+    fgVsBack8Bit: contrastRatio(lFg8, lBk8),
+    fgLumFloat: lFgF,
+    fgLum8Bit: lFg8,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Recording WebGL & Canvas2D Graphics Spy + Headless Phaser Harness
+// ---------------------------------------------------------------------------
+
+interface RecordedTri {
+  readonly order: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedStroke {
+  readonly order: number;
+  readonly width: number;
+  readonly color: number;
+  readonly alpha: number;
+  readonly points: readonly (readonly [number, number])[];
+}
+
+interface ReconstructedSegment {
+  readonly firstOrder: number;
+  readonly lastOrder: number;
+  readonly midX: number;
+  readonly midY: number;
+  readonly length: number;
+  readonly width: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+function reconstructSegmentsFromTriangles(tris: readonly RecordedTri[]): ReconstructedSegment[] {
+  const out: ReconstructedSegment[] = [];
+  for (let i = 0; i + 1 < tris.length; i += 2) {
+    const t0 = tris[i]!;
+    const t1 = tris[i + 1]!;
+    if (t0.color !== t1.color || Math.abs(t0.alpha - t1.alpha) > 1e-6) {
+      i -= 1;
+      continue;
+    }
+    const width = Math.hypot(t0.x2 - t0.x1, t0.y2 - t0.y1);
+    const length = Math.hypot(t0.x1 - t0.x0, t0.y1 - t0.y0);
+    const midX = (t0.x0 + t0.x2) * 0.5;
+    const midY = (t0.y0 + t0.y2) * 0.5;
+    out.push({
+      firstOrder: t0.order,
+      lastOrder: t1.order,
+      midX,
+      midY,
+      length,
+      width,
+      color: t0.color,
+      alpha: t0.alpha,
+    });
+  }
+  return out;
+}
+
+function findMatchingBackingSegment(
+  segments: readonly ReconstructedSegment[],
+  fg: ReconstructedSegment,
+  expectedBackColor: number,
+  expectedWidthDelta: number,
+): ReconstructedSegment | null {
+  for (let i = 0; i < segments.length; i += 1) {
+    const s = segments[i]!;
+    if (
+      s.color === expectedBackColor &&
+      s.lastOrder < fg.firstOrder &&
+      Math.hypot(s.midX - fg.midX, s.midY - fg.midY) < 0.25 &&
+      Math.abs(s.length - fg.length) < 0.25 &&
+      Math.abs(s.width - (fg.width + expectedWidthDelta)) < 0.15
+    ) {
+      return s;
+    }
+  }
+  return null;
+}
+
+class RecordingGraphics implements GraphicsLike {
+  public fillColor = 0xffffff;
+  public fillAlpha = 1;
+  public lineWidth = 1;
+  public lineColor = 0xffffff;
+  public lineAlpha = 1;
+  public opSeq = 0;
+  public triangles: RecordedTri[] = [];
+  public strokes: RecordedStroke[] = [];
+  public fills: Array<{
+    readonly order: number;
+    readonly color: number;
+    readonly alpha: number;
+    readonly points: ReadonlyArray<readonly [number, number]>;
+  }> = [];
+  public strokePathCalls = 0;
+  public fillPathCalls = 0;
+  public depth = 0;
+  private curPoints: Array<readonly [number, number]> = [];
+
+  public clear(): this {
+    this.opSeq = 0;
+    this.triangles.length = 0;
+    this.strokes.length = 0;
+    this.fills.length = 0;
+    this.strokePathCalls = 0;
+    this.fillPathCalls = 0;
+    this.curPoints = [];
+    return this;
+  }
+  public setDepth(d: number): this {
+    this.depth = d;
+    return this;
+  }
+  public setScrollFactor(): this {
+    return this;
+  }
+  public fillStyle(color: number, alpha = 1): this {
+    this.fillColor = color;
+    this.fillAlpha = alpha;
+    return this;
+  }
+  public lineStyle(width: number, color: number, alpha = 1): this {
+    this.lineWidth = width;
+    this.lineColor = color;
+    this.lineAlpha = alpha;
+    return this;
+  }
+  public fillRect(): this {
+    return this;
+  }
+  public strokeRect(): this {
+    return this;
+  }
+  public fillTriangle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): this {
+    this.triangles.push({
+      order: this.opSeq++,
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+    });
+    return this;
+  }
+  public beginPath(): this {
+    this.curPoints = [];
+    return this;
+  }
+  public moveTo(x: number, y: number): this {
+    this.curPoints.push([x, y]);
+    return this;
+  }
+  public lineTo(x: number, y: number): this {
+    this.curPoints.push([x, y]);
+    return this;
+  }
+  public closePath(): this {
+    return this;
+  }
+  public fillPath(): this {
+    this.fillPathCalls += 1;
+    this.fills.push({
+      order: this.opSeq++,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      points: this.curPoints.slice(),
+    });
+    return this;
+  }
+  public strokePath(): this {
+    this.strokePathCalls += 1;
+    this.strokes.push({
+      order: this.opSeq++,
+      width: this.lineWidth,
+      color: this.lineColor,
+      alpha: this.lineAlpha,
+      points: this.curPoints.slice(),
+    });
+    return this;
+  }
+  public generateTexture(): this {
+    return this;
+  }
+  public destroy(): void {}
+}
+
+function createCanvas2DFallbackGraphics(): RecordingGraphics {
+  const g = new RecordingGraphics();
+  (g as unknown as { fillTriangle: undefined }).fillTriangle = undefined;
+  return g;
+}
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public alpha = 1;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(a = 1): this { this.alpha = a; return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public setStroke(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = { width: 540, height: 960, on: () => {}, off: () => {} };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = { exists: () => false, addCanvas: () => null, remove: () => {} };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: () => {},
+      off: () => {},
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey();
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69, H: 72,
+          ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+interface R43SceneAccess {
+  sim: SimState;
+  worldGfx: RecordingGraphics;
+  fxGfx: RecordingGraphics;
+  hudGfx: RecordingGraphics;
+  accessibility: AccessibilitySettings;
+  aimX: number;
+  aimY: number;
+  pointerDownLeft: boolean;
+  visualTimeMs: number;
+  bannerTimerMs: number;
+  bannerLabel: { setVisible(v: boolean): void };
+  onboardingHintMs: number;
+  onboardingHintLabel: { setVisible(v: boolean): void };
+  onboardingFlow: { syncExternalProgress(progress: { completed: boolean }): boolean };
+  events: { emit(event: string): void };
+  renderInterp: { snap(sim: SimState): void };
+  renderWorld(alpha: number): void;
+  drawAsher(
+    g: GraphicsLike,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    activeCount: number,
+    lodTier: 'elite' | 'standard' | 'swarm_lod',
+    skipGroundAura?: boolean,
+  ): void;
+}
+
+function createSceneHarness(): {
+  readonly scene: AshtideScene;
+  readonly s: R43SceneAccess;
+  readonly worldGfx: RecordingGraphics;
+  readonly fxGfx: RecordingGraphics;
+} {
+  const scene = new AshtideScene();
+  scene.create();
+  const s = scene as unknown as R43SceneAccess;
+  const worldGfx = new RecordingGraphics();
+  const fxGfx = new RecordingGraphics();
+  const hudGfx = new RecordingGraphics();
+  s.worldGfx = worldGfx;
+  s.fxGfx = fxGfx;
+  s.hudGfx = hudGfx;
+  s.sim.phase = 'combat';
+  s.sim.ashers = [];
+  s.sim.projectiles = [];
+  s.bannerTimerMs = 0;
+  s.bannerLabel.setVisible(false);
+  s.onboardingHintMs = 0;
+  s.onboardingHintLabel.setVisible(false);
+  s.onboardingFlow.syncExternalProgress({ completed: true });
+  return { scene, s, worldGfx, fxGfx };
+}
+
+function makeEliteAsher(overrides: Partial<Asher>): Asher {
+  return {
+    id: 4001,
+    kind: 'armored',
+    name: '重甲灰者',
+    archetype: 'armored',
+    x: 270,
+    y: 340,
+    vx: 0,
+    vy: 30,
+    radius: 22,
+    hp: 240,
+    maxHp: 240,
+    shield: 0,
+    maxShield: 0,
+    armor: 16,
+    hardness: 0.75,
+    speed: 30,
+    contactDamage: 18,
+    reward: 25,
+    isBoss: false,
+    formIndex: 0,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+}
+
+function createDamageRendererMockScene(useWebGLFastTriangle: boolean): {
+  readonly scene: Phaser.Scene;
+  readonly baseGfx: RecordingGraphics;
+  readonly critGfx: RecordingGraphics;
+} {
+  const createdGfx: RecordingGraphics[] = [];
+  const makeGfx = (): RecordingGraphics => {
+    const g = useWebGLFastTriangle ? new RecordingGraphics() : createCanvas2DFallbackGraphics();
+    createdGfx.push(g);
+    return g;
+  };
+  const makeStubText = () => ({
+    style: {
+      getTextMetrics: () => ({ ascent: 16, descent: 4, fontSize: 20 }),
+      setStyle: () => {},
+    },
+    setOrigin() { return this; },
+    setDepth() { return this; },
+    setVisible() { return this; },
+    setPosition() { return this; },
+    setRotation() { return this; },
+    setScale() { return this; },
+    setAlpha() { return this; },
+    setText() { return this; },
+    setStyle() { return this; },
+    setResolution() { return this; },
+    destroy() {},
+  });
+  const scene = {
+    textures: {
+      exists: () => false,
+      createCanvas: () => null,
+      remove: () => {},
+    },
+    add: {
+      graphics: () => makeGfx(),
+      text: () => makeStubText(),
+    },
+  } as unknown as Phaser.Scene;
+
+  return {
+    scene,
+    get baseGfx(): RecordingGraphics {
+      return createdGfx[0]!;
+    },
+    get critGfx(): RecordingGraphics {
+      return createdGfx[1]!;
+    },
+  };
+}
+
+function makeCritDamageItem(overrides: Partial<DamageNumberItem> = {}): DamageNumberItem {
+  return {
+    id: 701,
+    x: 270,
+    y: 320,
+    originX: 220,
+    originY: 370,
+    targetId: 't-701',
+    comboIndex: 0,
+    damage: 196,
+    text: '196',
+    tier: 'crit',
+    ageMs: 30,
+    lifetimeMs: 850,
+    alpha: 1,
+    scale: 1,
+    fontSizePx: 28,
+    color: PALETTE.damageNumber.crit,
+    strokeColor: PALETTE.damageNumber.critStroke,
+    tiltRad: 0,
+    slashAlpha: 1,
+    boxWidth: 78,
+    boxHeight: 54,
+    ...overrides,
+  };
+}
+
+describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      location: { search: '?tide=1&seed=4301' },
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('[R43-J1 · P1] backs all 8 elite corner brackets & 2 prow chevron lines with 0x0d1015@0.88 (+2.0px) on WebGL & Canvas2D so all 4 archetypes achieve >= 3.8:1 over bare/1x/2x Bulwark aura while keeping hordeVisuals.ts hex contracts untouched', () => {
+    const auraPhases = buildAuraPhases();
+    const { s } = createSceneHarness();
+
+    // 1. Preserve hordeVisuals.ts hex contracts 100% unmodified
+    const expectedContracts = [
+      { archetype: 'warden' as const, isBoss: true, kind: 'tidebringer-ironspine', rim: 0xe6e8ec, accent: 0xf59e0b, bracketW: 2.2 },
+      { archetype: 'splitter' as const, isBoss: false, kind: 'splitter', rim: 0xfbbf24, accent: 0xf97316, bracketW: 1.8 },
+      { archetype: 'armored' as const, isBoss: false, kind: 'armored', rim: 0xb8c4d4, accent: 0xf59e0b, bracketW: 1.8 },
+      { archetype: 'spitter' as const, isBoss: false, kind: 'spitter', rim: 0xa3e635, accent: 0xd9f99d, bracketW: 1.8 },
+    ] as const;
+
+    const scorchMarker = getEliteVisualMarker('spitter', false, 300, DEFAULT_DEFENSE_LINE_Y, undefined, 'scorch-hexer');
+    expect(scorchMarker?.rimColor).toBe(0xfb923c);
+    expect(scorchMarker?.accentColor).toBe(0xfef08a);
+
+    // 2. Render each elite archetype at far-field (near-minimum bracketAlpha ~0.72) & mid-road through real AshtideScene.drawAsher
+    const testPositions = [
+      { label: 'far-field-min-alpha', x: 270, y: 150 },
+      { label: 'mid-road', x: 270, y: 420 },
+    ] as const;
+
+    for (const c of expectedContracts) {
+      const mContract = getEliteVisualMarker(c.archetype, c.isBoss, 300, DEFAULT_DEFENSE_LINE_Y, undefined, c.kind);
+      expect(mContract).not.toBeNull();
+      expect(mContract!.rimColor, `${c.archetype} rimColor preserved`).toBe(c.rim);
+      expect(mContract!.accentColor, `${c.archetype} accentColor preserved`).toBe(c.accent);
+
+      for (const pos of testPositions) {
+        const asher = makeEliteAsher({
+          archetype: c.archetype,
+          isBoss: c.isBoss,
+          kind: c.kind,
+          formIndex: c.isBoss ? 1 : 0,
+          x: pos.x,
+          y: pos.y,
+          radius: c.isBoss ? 34 : 20,
+        });
+        const marker = getEliteVisualMarker(c.archetype, c.isBoss, pos.y, DEFENSE_LINE_Y, undefined, c.kind)!;
+        const expectedBracketAlpha = 0.72 + 0.26 * marker.threatUrgency;
+
+        // 2a. WebGL fast path: ZERO strokePath, exact 0x0d1015@0.88 backing (+2.0px) painted before every colored line
+        const webglGfx = new RecordingGraphics();
+        s.drawAsher(webglGfx, asher, pos.x, pos.y, 1, 'elite', true);
+        expect(webglGfx.strokePathCalls, `${c.archetype} (${pos.label}) WebGL emits 0 strokePath`).toBe(0);
+
+        const allSegs = reconstructSegmentsFromTriangles(webglGfx.triangles);
+        const bracketFgSegs = allSegs.filter(
+          (seg) =>
+            seg.color === marker.rimColor &&
+            Math.abs(seg.alpha - expectedBracketAlpha) < 1e-4 &&
+            Math.abs(seg.width - c.bracketW) < 0.15,
+        );
+        const chevronFgSegs = allSegs.filter(
+          (seg) =>
+            seg.color === marker.accentColor &&
+            Math.abs(seg.alpha - 0.92) < 1e-4 &&
+            Math.abs(seg.width - 1.8) < 0.15,
+        );
+
+        expect(bracketFgSegs.length, `${c.archetype} (${pos.label}) emits 8 corner bracket lines`).toBe(8);
+        expect(chevronFgSegs.length, `${c.archetype} (${pos.label}) emits 2 prow chevron lines`).toBe(2);
+
+        // Verify every corner bracket & prow chevron line has matching 0x0d1015 @ 0.88 (+2.0px) backing painted strictly before it
+        let bracketBack: { readonly color: number; readonly alpha: number } | null = null;
+        for (const fg of bracketFgSegs) {
+          const bk = findMatchingBackingSegment(allSegs, fg, 0x0d1015, 2.0);
+          if (bk !== null) {
+            expect(bk.alpha, `${c.archetype} bracket backing alpha`).toBeCloseTo(0.88, 4);
+            bracketBack = { color: bk.color, alpha: bk.alpha };
+          } else {
+            bracketBack = null;
+            break;
+          }
+        }
+        let chevronBack: { readonly color: number; readonly alpha: number } | null = null;
+        for (const fg of chevronFgSegs) {
+          const bk = findMatchingBackingSegment(allSegs, fg, 0x0d1015, 2.0);
+          if (bk !== null) {
+            expect(bk.alpha, `${c.archetype} prow chevron backing alpha`).toBeCloseTo(0.88, 4);
+            expect(bk.width, `${c.archetype} prow chevron backing width 3.8px`).toBeCloseTo(3.8, 2);
+            chevronBack = { color: bk.color, alpha: bk.alpha };
+          } else {
+            chevronBack = null;
+            break;
+          }
+        }
+
+        // Exact WCAG 1.4.11 float & 8-bit contrast check over bare + 1x/2x ON/OFF Bulwark aura (at rendered alpha AND worst-case 0.72 floor)
+        const bracketRes = computeStrokeCrOverAuraMatrix(marker.rimColor, expectedBracketAlpha, bracketBack, auraPhases);
+        const bracketFloorRes = computeStrokeCrOverAuraMatrix(marker.rimColor, 0.72, bracketBack, auraPhases);
+        const chevronRes = computeStrokeCrOverAuraMatrix(marker.accentColor, 0.92, chevronBack, auraPhases);
+
+        expect(bracketBack, `${c.archetype} (${pos.label}) must emit 0x0d1015@0.88 backing under all 8 corner brackets`).not.toBeNull();
+        expect(chevronBack, `${c.archetype} (${pos.label}) must emit 0x0d1015@0.88 backing under both prow chevron lines`).not.toBeNull();
+
+        expect(
+          bracketRes.minFloat,
+          `${c.archetype} (${pos.label}) bracket float CR=${bracketRes.minFloat.toFixed(3)} at ${bracketRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+        expect(
+          bracketRes.min8Bit,
+          `${c.archetype} (${pos.label}) bracket 8-bit CR=${bracketRes.min8Bit.toFixed(3)} at ${bracketRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+        expect(
+          bracketFloorRes.minFloat,
+          `${c.archetype} floor(@0.72) bracket float CR=${bracketFloorRes.minFloat.toFixed(3)} at ${bracketFloorRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+        expect(
+          bracketFloorRes.min8Bit,
+          `${c.archetype} floor(@0.72) bracket 8-bit CR=${bracketFloorRes.min8Bit.toFixed(3)} at ${bracketFloorRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+        expect(
+          chevronRes.minFloat,
+          `${c.archetype} (${pos.label}) prow chevron float CR=${chevronRes.minFloat.toFixed(3)} at ${chevronRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+        expect(
+          chevronRes.min8Bit,
+          `${c.archetype} (${pos.label}) prow chevron 8-bit CR=${chevronRes.min8Bit.toFixed(3)} at ${chevronRes.worstCaseLabel} >= 3.8`,
+        ).toBeGreaterThanOrEqual(3.8);
+
+        // 2b. Canvas2D fallback parity:
+        // - Boss (warden) keeps strokePath with dark 0x0d1015 @ 0.88 strokes strictly before foreground strokes.
+        // - Non-Boss elites route through Commit 14 highway-clipped Canvas2D quads (fillThickLineFast -> fillPath),
+        //   preserving 0x0d1015 @ 0.88 (+2.0px) dark backing quads strictly before foreground quads.
+        const fallbackGfx = createCanvas2DFallbackGraphics();
+        s.drawAsher(fallbackGfx, asher, pos.x, pos.y, 1, 'elite', true);
+        if (c.isBoss) {
+          const fbBracketBack = fallbackGfx.strokes.find(
+            (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - (c.bracketW + 2.0)) < 0.05,
+          );
+          const fbBracketFg = fallbackGfx.strokes.find(
+            (st) => st.color === marker.rimColor && Math.abs(st.alpha - expectedBracketAlpha) < 1e-4 && Math.abs(st.width - c.bracketW) < 0.05,
+          );
+          const fbChevBack = fallbackGfx.strokes.find(
+            (st) => st.color === 0x0d1015 && Math.abs(st.alpha - 0.88) < 1e-4 && Math.abs(st.width - 3.8) < 0.05 && st.points.length === 3,
+          );
+          const fbChevFg = fallbackGfx.strokes.find(
+            (st) => st.color === marker.accentColor && Math.abs(st.alpha - 0.92) < 1e-4 && Math.abs(st.width - 1.8) < 0.05 && st.points.length === 3,
+          );
+          expect(fbBracketBack, `${c.archetype} Canvas2D bracket backing stroke`).toBeDefined();
+          expect(fbBracketFg, `${c.archetype} Canvas2D bracket foreground stroke`).toBeDefined();
+          expect(fbBracketBack!.order).toBeLessThan(fbBracketFg!.order);
+          expect(fbChevBack, `${c.archetype} Canvas2D chevron backing stroke`).toBeDefined();
+          expect(fbChevFg, `${c.archetype} Canvas2D chevron foreground stroke`).toBeDefined();
+          expect(fbChevBack!.order).toBeLessThan(fbChevFg!.order);
+        } else {
+          const fbQuadSegs: ReconstructedSegment[] = fallbackGfx.fills
+            .filter((f) => f.points.length === 4)
+            .map((f) => {
+              const p0 = f.points[0]!;
+              const p1 = f.points[1]!;
+              const p2 = f.points[2]!;
+              return {
+                firstOrder: f.order,
+                lastOrder: f.order,
+                midX: (p0[0] + p2[0]) * 0.5,
+                midY: (p0[1] + p2[1]) * 0.5,
+                length: Math.hypot(p1[0] - p0[0], p1[1] - p0[1]),
+                width: Math.hypot(p2[0] - p1[0], p2[1] - p1[1]),
+                color: f.color,
+                alpha: f.alpha,
+              };
+            });
+          const fbBracketFgs = fbQuadSegs.filter(
+            (seg) =>
+              seg.color === marker.rimColor &&
+              Math.abs(seg.alpha - expectedBracketAlpha) < 1e-4 &&
+              Math.abs(seg.width - c.bracketW) < 0.15,
+          );
+          const fbChevFgs = fbQuadSegs.filter(
+            (seg) =>
+              seg.color === marker.accentColor &&
+              Math.abs(seg.alpha - 0.92) < 1e-4 &&
+              Math.abs(seg.width - 1.8) < 0.15,
+          );
+          expect(fbBracketFgs.length, `${c.archetype} Canvas2D emits 8 clipped bracket quads`).toBe(8);
+          expect(fbChevFgs.length, `${c.archetype} Canvas2D emits 2 clipped chevron quads`).toBe(2);
+          for (const fg of fbBracketFgs) {
+            const bk = findMatchingBackingSegment(fbQuadSegs, fg, 0x0d1015, 2.0);
+            expect(bk, `${c.archetype} Canvas2D bracket clipped backing quad`).not.toBeNull();
+            expect(bk!.alpha).toBeCloseTo(0.88, 4);
+          }
+          for (const fg of fbChevFgs) {
+            const bk = findMatchingBackingSegment(fbQuadSegs, fg, 0x0d1015, 2.0);
+            expect(bk, `${c.archetype} Canvas2D chevron clipped backing quad`).not.toBeNull();
+            expect(bk!.alpha).toBeCloseTo(0.88, 4);
+          }
+        }
+      }
+    }
+
+    // 3. Highway clip integrity: elite near left/right walls never leaks backing triangles outside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y]
+    for (const wallX of [ROAD_LEFT + 6, ROAD_RIGHT - 6]) {
+      const clipGfx = new RecordingGraphics();
+      const edgeElite = makeEliteAsher({ archetype: 'splitter', kind: 'splitter', x: wallX, y: 260, radius: 22 });
+      s.drawAsher(clipGfx, edgeElite, wallX, 260, 1, 'elite', true);
+      const backTris = clipGfx.triangles.filter((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.88) < 1e-4);
+      expect(backTris.length).toBeGreaterThan(0);
+      for (const tri of backTris) {
+        for (const vx of [tri.x0, tri.x1, tri.x2]) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+        }
+        for (const vy of [tri.y0, tri.y1, tri.y2]) {
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+        }
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R43-J2 · P1] backs PhaserDamageNumberRenderer #FF6B2B crit guide tick, X-slash arms, and corner gleams with 0x0e1116@0.88*alpha (+2.0px) on WebGL & Canvas2D so all achieve >= 4.1:1 over bare/1x/2x Bulwark aura while keeping #FF6B2B intact', () => {
+    expect(PALETTE.damageNumber.critAccent).toBe('#FF6B2B');
+    const COLOR_STROKE = 0x0e1116;
+    const COLOR_CRIT_ACCENT = 0xff6b2b;
+    const COLOR_CRIT_GOLD = 0xffe066;
+    const auraPhases = buildAuraPhases();
+
+    // 1. WebGL fast path (fillTriangle present): ZERO strokePath on both baseGfx & critGfx
+    for (const flashIntensity of [0, 1] as const) {
+      const mock = createDamageRendererMockScene(true);
+      const renderer = new PhaserDamageNumberRenderer(mock.scene, 4);
+      const critItem = makeCritDamageItem({ alpha: 1, slashAlpha: 1 });
+      renderer.render([critItem], [], flashIntensity);
+
+      expect(mock.baseGfx.strokePathCalls, `baseGfx WebGL flash=${flashIntensity}: 0 strokePath`).toBe(0);
+      expect(mock.critGfx.strokePathCalls, `critGfx WebGL flash=${flashIntensity}: 0 strokePath`).toBe(0);
+
+      // 1a. baseGfx: guide tick (0xff6b2b@0.78, w=1.8), X-slash arm 1 (0xffe066@0.85, w=2.8), X-slash arm 2 (0xff6b2b@0.82, w=2.4)
+      const baseSegs = reconstructSegmentsFromTriangles(mock.baseGfx.triangles);
+      const guideFg = baseSegs.find(
+        (seg) => seg.color === COLOR_CRIT_ACCENT && Math.abs(seg.alpha - 0.78) < 1e-4 && Math.abs(seg.width - 1.8) < 0.1,
+      );
+      const arm1Fg = baseSegs.find(
+        (seg) => seg.color === COLOR_CRIT_GOLD && Math.abs(seg.alpha - 0.85) < 1e-4 && Math.abs(seg.width - 2.8) < 0.1,
+      );
+      const arm2Fg = baseSegs.find(
+        (seg) => seg.color === COLOR_CRIT_ACCENT && Math.abs(seg.alpha - 0.82) < 1e-4 && Math.abs(seg.width - 2.4) < 0.1,
+      );
+
+      expect(guideFg, 'guide tick foreground rendered').toBeDefined();
+      expect(arm1Fg, 'X-slash arm 1 (gold) rendered').toBeDefined();
+      expect(arm2Fg, 'X-slash arm 2 (#FF6B2B) rendered').toBeDefined();
+
+      const guideBk = findMatchingBackingSegment(baseSegs, guideFg!, COLOR_STROKE, 2.0);
+      const arm1Bk = findMatchingBackingSegment(baseSegs, arm1Fg!, COLOR_STROKE, 2.0);
+      const arm2Bk = findMatchingBackingSegment(baseSegs, arm2Fg!, COLOR_STROKE, 2.0);
+
+      // Both X-slash backing arms must paint before BOTH colored X-slash arms so arm 2's backing never cuts across gold arm 1
+      if (arm1Bk !== null && arm2Bk !== null) {
+        expect(arm2Bk.lastOrder, 'arm 2 backing painted before arm 1 gold foreground').toBeLessThan(arm1Fg!.firstOrder);
+      }
+
+      // 1b. critGfx: top-right corner gleam (0xffe066@0.88, w=1.6) & bottom-left corner gleam (0xff6b2b@0.88, w=1.6)
+      // Filter critGfx segments after the chamfered plate (6 fill tris + 16 border tris + 2 energy bar tris = 24 tris)
+      const critTailTris = mock.critGfx.triangles.slice(24);
+      const critTailSegs = reconstructSegmentsFromTriangles(critTailTris);
+      const gleamTrFg = critTailSegs.find(
+        (seg) => seg.color === COLOR_CRIT_GOLD && Math.abs(seg.alpha - 0.88) < 1e-4 && Math.abs(seg.width - 1.6) < 0.1,
+      );
+      const gleamBlFg = critTailSegs.find(
+        (seg) => seg.color === COLOR_CRIT_ACCENT && Math.abs(seg.alpha - 0.88) < 1e-4 && Math.abs(seg.width - 1.6) < 0.1,
+      );
+
+      expect(gleamTrFg, 'top-right gold corner gleam rendered').toBeDefined();
+      expect(gleamBlFg, 'bottom-left #FF6B2B corner gleam rendered').toBeDefined();
+
+      const gleamTrBk = findMatchingBackingSegment(critTailSegs, gleamTrFg!, COLOR_STROKE, 2.0);
+      const gleamBlBk = findMatchingBackingSegment(critTailSegs, gleamBlFg!, COLOR_STROKE, 2.0);
+
+      const checks = [
+        { label: 'guide-tick #FF6B2B@0.78', fg: guideFg!, bk: guideBk, minCr: 4.1 },
+        { label: 'X-slash arm1 #FFE066@0.85', fg: arm1Fg!, bk: arm1Bk, minCr: 4.1 },
+        { label: 'X-slash arm2 #FF6B2B@0.82', fg: arm2Fg!, bk: arm2Bk, minCr: 4.1 },
+        { label: 'corner-gleam TR #FFE066@0.88', fg: gleamTrFg!, bk: gleamTrBk, minCr: 4.1 },
+        { label: 'corner-gleam BL #FF6B2B@0.88', fg: gleamBlFg!, bk: gleamBlBk, minCr: 4.1 },
+      ] as const;
+
+      for (const ch of checks) {
+        expect(ch.bk, `${ch.label} (flash=${flashIntensity}): missing 0x0e1116@0.88 (+2.0px) backing`).not.toBeNull();
+        expect(ch.bk!.alpha, `${ch.label}: backing alpha = 0.88`).toBeCloseTo(0.88, 4);
+        const res = computeStrokeCrOverAuraMatrix(
+          ch.fg.color,
+          ch.fg.alpha,
+          ch.bk !== null ? { color: ch.bk.color, alpha: ch.bk.alpha } : null,
+          auraPhases,
+        );
+        expect(
+          res.minFloat,
+          `${ch.label} float CR=${res.minFloat.toFixed(3)} at ${res.worstCaseLabel} >= ${ch.minCr}`,
+        ).toBeGreaterThanOrEqual(ch.minCr);
+        expect(
+          res.min8Bit,
+          `${ch.label} 8-bit CR=${res.min8Bit.toFixed(3)} at ${res.worstCaseLabel} >= ${ch.minCr}`,
+        ).toBeGreaterThanOrEqual(ch.minCr);
+      }
+
+      // 1c. Pending frame-0 impact slashes also scale backing alpha linearly with slash.alpha
+      // (reset 340ms strobe cooldown from subcheck 1a so this independent pending slash renders unthrottled)
+      renderer.clear();
+      const pending: PendingImpactSlash = {
+        id: 702,
+        originX: 200,
+        originY: 360,
+        targetX: 250,
+        targetY: 310,
+        alpha: 0.5,
+      };
+      renderer.render([], [pending], flashIntensity);
+      const pendingSegs = reconstructSegmentsFromTriangles(mock.baseGfx.triangles);
+      const pendingGuideFg = pendingSegs.find(
+        (seg) => seg.color === COLOR_CRIT_ACCENT && Math.abs(seg.alpha - 0.5 * 0.78) < 1e-4,
+      );
+      expect(pendingGuideFg, 'pending slash guide tick rendered').toBeDefined();
+      const pendingGuideBk = findMatchingBackingSegment(pendingSegs, pendingGuideFg!, COLOR_STROKE, 2.0);
+      expect(pendingGuideBk, 'pending slash guide tick has scaled dark backing').not.toBeNull();
+      expect(pendingGuideBk!.alpha).toBeCloseTo(0.5 * 0.88, 4);
+
+      renderer.destroy();
+    }
+
+    // 2. Canvas2D fallback path (no fillTriangle): backing strokes precede foreground strokes on baseGfx & critGfx
+    const fbMock = createDamageRendererMockScene(false);
+    const fbRenderer = new PhaserDamageNumberRenderer(fbMock.scene, 4);
+    fbRenderer.render([makeCritDamageItem({ alpha: 1, slashAlpha: 1 })], [], 0);
+
+    const fbGuideFg = fbMock.baseGfx.strokes.find((st) => st.color === COLOR_CRIT_ACCENT && Math.abs(st.width - 1.8) < 0.05);
+    const fbGuideBk = fbMock.baseGfx.strokes.find((st) => st.color === COLOR_STROKE && Math.abs(st.width - 3.8) < 0.05);
+    const fbArm2Fg = fbMock.baseGfx.strokes.find((st) => st.color === COLOR_CRIT_ACCENT && Math.abs(st.width - 2.4) < 0.05);
+    const fbArm2Bk = fbMock.baseGfx.strokes.find((st) => st.color === COLOR_STROKE && Math.abs(st.width - 4.4) < 0.05);
+    const fbBlFg = fbMock.critGfx.strokes.find((st) => st.color === COLOR_CRIT_ACCENT && Math.abs(st.width - 1.6) < 0.05);
+    const fbBlBk = fbMock.critGfx.strokes.find(
+      (st) =>
+        st.color === COLOR_STROKE &&
+        Math.abs(st.width - 3.6) < 0.05 &&
+        fbBlFg !== undefined &&
+        st.order < fbBlFg.order,
+    );
+
+    expect(fbGuideFg).toBeDefined();
+    expect(fbGuideBk).toBeDefined();
+    expect(fbGuideBk!.order).toBeLessThan(fbGuideFg!.order);
+    expect(fbGuideBk!.alpha).toBeCloseTo(0.88, 4);
+    expect(fbArm2Fg).toBeDefined();
+    expect(fbArm2Bk).toBeDefined();
+    expect(fbArm2Bk!.order).toBeLessThan(fbArm2Fg!.order);
+    expect(fbArm2Bk!.alpha).toBeCloseTo(0.88, 4);
+    expect(fbBlFg).toBeDefined();
+    expect(fbBlBk).toBeDefined();
+    expect(fbBlBk!.order).toBeLessThan(fbBlFg!.order);
+    expect(fbBlBk!.alpha).toBeCloseTo(0.88, 4);
+
+    fbRenderer.destroy();
+  });
+
+  it('[R43-J5 · P2] raises aim sightline dark backing alpha from 0.55 to 0.85 (WebGL & Canvas2D) so back/bg >= 4.70:1 and all sightline states achieve >= 3.9:1 (float & 8-bit) over #bc8025 defense hazard stripe', () => {
+    const { s, worldGfx } = createSceneHarness();
+    s.aimX = 270;
+    s.aimY = 360;
+    s.sim.turret.aimAngle = -Math.PI / 2;
+    s.renderInterp.snap(s.sim);
+
+    const SIGHT_BACKING_HEX = 0x0d1015;
+    const states = [
+      {
+        label: 'overheated',
+        overheated: true,
+        pointerDownLeft: false,
+        hasLiveAsher: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        expectedColor: 0xf87171,
+        expectedAlpha: 0.78,
+      },
+      {
+        label: 'standby',
+        overheated: false,
+        pointerDownLeft: false,
+        hasLiveAsher: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        expectedColor: 0x60a5fa,
+        expectedAlpha: 0.72,
+      },
+      {
+        label: 'firing-Flash-OFF',
+        overheated: false,
+        pointerDownLeft: true,
+        hasLiveAsher: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        expectedColor: 0xf0ba45,
+        expectedAlpha: 0.58,
+      },
+      {
+        label: 'firing-Flash-ON',
+        overheated: false,
+        pointerDownLeft: true,
+        hasLiveAsher: false,
+        flashEnabled: true,
+        flashIntensity: 1.0,
+        expectedColor: 0xfde047,
+        expectedAlpha: 0.58,
+      },
+      {
+        label: 'autoFire',
+        overheated: false,
+        pointerDownLeft: false,
+        hasLiveAsher: true,
+        flashEnabled: false,
+        flashIntensity: 0,
+        expectedColor: 0xe2e8f0,
+        expectedAlpha: 0.48,
+      },
+    ] as const;
+
+    for (const st of states) {
+      s.sim.turret.overheated = st.overheated;
+      s.sim.turret.heat = st.overheated ? s.sim.turret.spec.maxHeat : 0;
+      s.pointerDownLeft = st.pointerDownLeft;
+      s.sim.ashers = st.hasLiveAsher
+        ? [makeEliteAsher({ id: 910, archetype: 'crawler', kind: 'crawler', x: 180, y: 300, armor: 0 })]
+        : [];
+      s.accessibility = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: st.flashEnabled,
+        flashIntensity: st.flashIntensity,
+      };
+
+      // 1. WebGL fast path: ZERO strokePath, exact 3.2px backing & 1.5px foreground count parity, backing alpha === 0.85
+      worldGfx.clear();
+      s.renderWorld(1);
+      expect(worldGfx.strokePathCalls, `${st.label} WebGL sightline emits 0 strokePath`).toBe(0);
+
+      const bandTris = worldGfx.triangles.filter((tri) => {
+        const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+        const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+        return Math.abs(cx - 270) < 3 && cy > 460 && cy < 740;
+      });
+      const backTris = bandTris.filter((tri) => tri.color === SIGHT_BACKING_HEX);
+      const fgTris = bandTris.filter((tri) => tri.color !== SIGHT_BACKING_HEX);
+
+      expect(backTris.length, `${st.label}: backing dash tris emitted`).toBeGreaterThanOrEqual(20);
+      expect(fgTris.length, `${st.label}: foreground tris match backing tris`).toBe(backTris.length);
+
+      const actualBackAlpha = backTris[0]!.alpha;
+      const actualFgColor = fgTris[0]!.color;
+      const actualFgAlpha = fgTris[0]!.alpha;
+
+      expect(actualFgColor, `${st.label}: foreground hex`).toBe(st.expectedColor);
+      expect(actualFgAlpha, `${st.label}: foreground alpha`).toBeCloseTo(st.expectedAlpha, 4);
+      expect(actualBackAlpha, `${st.label}: backing alpha raised to 0.85`).toBeCloseTo(0.85, 4);
+
+      const backWidth =
+        Math.max(backTris[0]!.x0, backTris[0]!.x1, backTris[0]!.x2) -
+        Math.min(backTris[0]!.x0, backTris[0]!.x1, backTris[0]!.x2);
+      const fgWidth =
+        Math.max(fgTris[0]!.x0, fgTris[0]!.x1, fgTris[0]!.x2) -
+        Math.min(fgTris[0]!.x0, fgTris[0]!.x1, fgTris[0]!.x2);
+      expect(backWidth, `${st.label}: backing width 3.2px`).toBeCloseTo(3.2, 2);
+      expect(fgWidth, `${st.label}: foreground width 1.5px`).toBeCloseTo(1.5, 2);
+
+      // Exact WCAG 1.4.11 float & 8-bit contrast over #bc8025 defense hazard stripe
+      const mHazard = computeBackedMetricsOverSurface(
+        actualFgColor,
+        actualFgAlpha,
+        SIGHT_BACKING_HEX,
+        actualBackAlpha,
+        SURFACE_HAZARD_STRIPE,
+      );
+      expect(
+        mHazard.backVsBgFloat,
+        `${st.label}: back/bg float CR=${mHazard.backVsBgFloat.toFixed(3)} over #bc8025 >= 4.70`,
+      ).toBeGreaterThanOrEqual(4.7);
+      expect(
+        mHazard.backVsBg8Bit,
+        `${st.label}: back/bg 8-bit CR=${mHazard.backVsBg8Bit.toFixed(3)} over #bc8025 >= 4.70`,
+      ).toBeGreaterThanOrEqual(4.7);
+      expect(
+        mHazard.fgVsBackFloat,
+        `${st.label}: fg/back float CR=${mHazard.fgVsBackFloat.toFixed(3)} over #bc8025 >= 3.9`,
+      ).toBeGreaterThanOrEqual(3.9);
+      expect(
+        mHazard.fgVsBack8Bit,
+        `${st.label}: fg/back 8-bit CR=${mHazard.fgVsBack8Bit.toFixed(3)} over #bc8025 >= 3.9`,
+      ).toBeGreaterThanOrEqual(3.9);
+
+      // Also stays strictly >= 4.0:1 over center ochre stripe (#685434)
+      const mStripe = computeBackedMetricsOverSurface(
+        actualFgColor,
+        actualFgAlpha,
+        SIGHT_BACKING_HEX,
+        actualBackAlpha,
+        SURFACE_CENTER_STRIPE,
+      );
+      expect(mStripe.fgVsBackFloat).toBeGreaterThanOrEqual(4.0);
+      expect(mStripe.fgVsBack8Bit).toBeGreaterThanOrEqual(4.0);
+    }
+
+    // 2. Canvas2D fallback path: 3.2px 0x0d1015@0.85 backing stroke precedes 1.5px foreground stroke
+    const fbWorldGfx = createCanvas2DFallbackGraphics();
+    s.worldGfx = fbWorldGfx;
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.pointerDownLeft = false;
+    s.sim.ashers = [];
+    s.renderWorld(1);
+
+    const fbSightBack = fbWorldGfx.strokes.find(
+      (st) => st.color === SIGHT_BACKING_HEX && Math.abs(st.width - 3.2) < 0.05 && Math.abs(st.alpha - 0.85) < 1e-4,
+    );
+    const fbSightFg = fbWorldGfx.strokes.find(
+      (st) => st.color === 0x60a5fa && Math.abs(st.width - 1.5) < 0.05 && Math.abs(st.alpha - 0.72) < 1e-4,
+    );
+    expect(fbSightBack, 'Canvas2D sightline emits 3.2px 0x0d1015@0.85 backing stroke').toBeDefined();
+    expect(fbSightFg, 'Canvas2D sightline emits 1.5px 0x60a5fa@0.72 foreground stroke').toBeDefined();
+    expect(fbSightBack!.order).toBeLessThan(fbSightFg!.order);
+
+    s.events.emit('shutdown');
+  });
+});

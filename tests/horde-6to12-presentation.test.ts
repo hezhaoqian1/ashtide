@@ -806,14 +806,17 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     expect(l25).toBeLessThanOrEqual(l50 + 1e-6);
     expect(l50).toBeLessThanOrEqual(l100 + 1e-6);
 
-    // Flash-OFF spawn emits muted amber 0xd98632 launch droplets (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
+    // Flash-OFF spawn emits canonical 0xfb923c launch droplets that remap live to muted amber 0xd98632 (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
     for (const p of s.particles) p.active = false;
     s.hordeSpecialFx.reset();
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     hexer.rangedCooldownTicks = 1;
     scene.update(60, FIXED_DT_MS);
     expect(s.hordeSpecialFx.getActiveSpitsView()[0]!.boltColor).toBe(HEAT_SPIT_NON_FLASH_BOLT_COLOR);
-    expect(s.particles.filter((p) => p.active && p.color === 0xd98632).length).toBe(4);
+    expect(s.particles.filter((p) => p.active && p.color === 0xfb923c).length).toBe(4);
+    s.fxGfx.clear();
+    s.renderWorld(1);
+    expect(s.fxGfx.triangles.filter((t) => t.color === 0xd98632).length).toBeGreaterThanOrEqual(8);
 
     // Acid ember-spitter still routes to variant='acid' & playSpitterAcidSpit()
     s.hordeSpecialFx.reset();
@@ -929,8 +932,8 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.drawHordeSpecialFx(s.fxGfx, fOn && fInt > 0);
       expect(s.fxGfx.strokePathCount).toBe(0);
       expect(s.fxGfx.triangles.length).toBeGreaterThan(20);
-      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55);
-      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55);
+      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55 && t.color !== 0x0d1015);
+      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55 && t.color !== 0x0d1015);
       expect(primaryTris.length).toBeGreaterThanOrEqual(24);
       if (!fOn) {
         expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()[0]!.ringColor).toBe(
@@ -1120,9 +1123,12 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       // Soft aura disc alpha must stay strictly <= 0.14
       const softDiscTris = s.worldGfx.triangles.filter((t) => t.alpha > 0.01 && t.alpha <= 0.141);
       expect(softDiscTris.length).toBeGreaterThanOrEqual(20);
+      const maxSoftDiscOrder = Math.max(...softDiscTris.map((t) => t.order));
 
-      // Ground ring triangles sit at radial distance ~auraR around warder (270, 360) and BEFORE asher hull triangles
+      // Ground ring triangles sit at radial distance ~auraR around warder (270, 360), drawn AFTER the soft aura disc
+      // (excluding pre-pass aim sightline dashes crossing x=270) and BEFORE asher hull triangles
       const ringTris = s.worldGfx.triangles.filter((t) => {
+        if (t.order <= maxSoftDiscOrder) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.abs(Math.hypot(cx - 270, cy - 360) - auraR) < 4 && t.alpha >= 0.6;

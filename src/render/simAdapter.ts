@@ -497,6 +497,9 @@ export function adaptSimEventsToRenderEvents(
           x: ev.x,
           y: ev.y,
           value: ev.value,
+          ...(ev.backfireShieldDamage !== undefined
+            ? { backfireShieldDamage: ev.backfireShieldDamage }
+            : {}),
         });
         break;
       case 'upgrade_offered':

@@ -35,6 +35,61 @@ const LANE_RIGHT = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h;
 
+const POPUP_MIN_SEP_X = 26;
+// 21px vertical clearance strictly exceeds rendered 20x19px hit-number glyph bounds across full 520ms drift (R31).
+const POPUP_MIN_SEP_Y = 21;
+// 22px fallback grid step yields 13 rows x 16 cols = 208 cells (>> 11 * 4 = 44 max blocked cells).
+const POPUP_GRID_STEP_Y = 22;
+const POPUP_MIN_X = LANE_LEFT + 18;
+const POPUP_MAX_X = LANE_RIGHT - 18;
+// 28px top spawn margin > 12px ceiling + 14.56px max 520ms drift so popups never compress at the ceiling.
+const POPUP_MIN_SPAWN_Y = LANE_TOP + 28;
+const POPUP_MAX_SPAWN_Y = LANE_BOTTOM - 28;
+// Flat (dx, dy) offset pairs for deterministic zero-GC hit popup de-overlap (X sign alternates per spawn).
+const POPUP_CANDIDATE_OFFSETS: readonly number[] = Object.freeze([
+  0, 0,
+  0, -22,
+  28, 0,
+  -28, 0,
+  14, -22,
+  -14, -22,
+  0, -33,
+  14, -33,
+  -14, -33,
+  28, -22,
+  -28, -22,
+  0, -44,
+  14, -44,
+  -14, -44,
+  28, -44,
+  -28, -44,
+  42, 0,
+  -42, 0,
+  42, -22,
+  -42, -22,
+  0, 22,
+  14, 22,
+  -14, 22,
+  28, 22,
+  -28, 22,
+  56, 0,
+  -56, 0,
+  56, -22,
+  -56, -22,
+  0, -66,
+  28, -66,
+  -28, -66,
+  56, -44,
+  -56, -44,
+  0, 44,
+  28, 44,
+  -28, 44,
+  84, 0,
+  -84, 0,
+  84, -22,
+  -84, -22,
+]);
+
 const MAX_STEP_DT_MS = 50;
 const MAX_PROJECTILES = 48;
 const MAX_BURN_ZONES = 4;
@@ -1729,23 +1784,62 @@ export class TurretShowcaseController {
     }
   }
 
+  private hasHitPopupOverlap(cx: number, cy: number, evictIdx: number): boolean {
+    for (let i = 0; i < this.hitPopups.length; i += 1) {
+      if (i === evictIdx) continue;
+      const existing = this.hitPopups[i]!;
+      if (
+        Math.abs(existing.x - cx) < POPUP_MIN_SEP_X &&
+        Math.abs(existing.y - cy) < POPUP_MIN_SEP_Y
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private pushHitPopup(
     x: number, y: number, text: string, value: number, color: number, isCrit: boolean, isBurn: boolean,
   ): void {
     const full = this.hitPopups.length >= SHOWCASE_MAX_HIT_POPUPS;
     const evictIdx = full ? findMostExpiredSlotIndex(this.hitPopups) : -1;
-    const clampedX = clamp(x, LANE_LEFT + 18, LANE_RIGHT - 18);
-    let targetY = y;
-    for (let i = this.hitPopups.length - 1; i >= 0; i -= 1) {
-      if (i === evictIdx) continue;
-      const existing = this.hitPopups[i]!;
-      if (existing.ageMs < 140 && Math.abs(existing.x - clampedX) < 22 && Math.abs(existing.y - targetY) < 14) {
-        targetY -= 14;
+    const baseX = clamp(x, POPUP_MIN_X, POPUP_MAX_X);
+    const baseY = clamp(y, POPUP_MIN_SPAWN_Y, POPUP_MAX_SPAWN_Y);
+    const spawnOrder = ++this.spawnSeq;
+    const xSign = (spawnOrder & 1) === 0 ? 1 : -1;
+
+    let resolvedX = baseX;
+    let resolvedY = baseY;
+    let placed = false;
+
+    for (let i = 0; i < POPUP_CANDIDATE_OFFSETS.length; i += 2) {
+      const candX = clamp(baseX + POPUP_CANDIDATE_OFFSETS[i]! * xSign, POPUP_MIN_X, POPUP_MAX_X);
+      const candY = clamp(
+        baseY + POPUP_CANDIDATE_OFFSETS[i + 1]!,
+        POPUP_MIN_SPAWN_Y,
+        POPUP_MAX_SPAWN_Y,
+      );
+      if (!this.hasHitPopupOverlap(candX, candY, evictIdx)) {
+        resolvedX = candX;
+        resolvedY = candY;
+        placed = true;
+        break;
       }
     }
-    const clampedY = clamp(targetY, LANE_TOP + 18, LANE_BOTTOM - 28);
+
+    if (!placed) {
+      outer: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
+        for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_MIN_SEP_X) {
+          if (!this.hasHitPopupOverlap(gx, gy, evictIdx)) {
+            resolvedX = gx;
+            resolvedY = gy;
+            break outer;
+          }
+        }
+      }
+    }
+
     const durationMs = isBurn ? 420 : 520;
-    const spawnOrder = ++this.spawnSeq;
     let slot: ShowcaseHitPopup;
     if (full) {
       slot = this.hitPopups[evictIdx]!;
@@ -1753,7 +1847,7 @@ export class TurretShowcaseController {
       slot = this.hitPopupFreePool.pop() ?? createInternalHitPopupSlot();
       this.hitPopups.push(slot);
     }
-    slot.x = clampedX; slot.y = clampedY; slot.text = text; slot.value = value;
+    slot.x = resolvedX; slot.y = resolvedY; slot.text = text; slot.value = value;
     slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
     slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
   }

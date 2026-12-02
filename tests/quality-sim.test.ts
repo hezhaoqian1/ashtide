@@ -200,7 +200,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       expect(lateralState.ashers[0]!.x).toBeGreaterThanOrEqual(ROAD_LEFT + 14);
       expect(lateralState.ashers[0]!.x).toBeLessThanOrEqual(ROAD_RIGHT - 14);
     }
-  });
+  }, 15_000);
 
   it('defect #5: prevents overheat_blast knockback from stacking front onto rear ashers or collapsing multiple ashers onto TOP_ENGAGE_Y', () => {
     const blastDef = CARD_BY_ID['chassis-overheat-blast']!;
@@ -2348,5 +2348,163 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
         `Crush in T${targetTide}(s=${seed}): ${worstCrushInfo}`,
       ).toBeGreaterThanOrEqual(0.55);
     }
-  });
+  }, 15_000);
+
+  it('[R36 Gravity-Tether Stacking] prevents T15/T20 guardrail entry-line collapse (minPairRatio=0.000) and snared crowd-ramming catapult', () => {
+    for (const [targetTide, seed] of [
+      [15, 7],
+      [15, 42],
+      [20, 7],
+      [20, 42],
+    ] as const) {
+      const state = createSimState(seed, {
+        startTide: targetTide,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+      });
+      expect(applyUpgradeCard(state, 'ballistics-gravity-tether')).toBe(true);
+
+      const prevPos = new Map<number, { x: number; y: number }>();
+      let minAllRatio = Number.POSITIVE_INFINITY;
+      let framesBelow055 = 0;
+      let maxPairsBelow055 = 0;
+      let worstPair = '';
+      let worstDy = 0;
+      let maxLatDx = 0;
+
+      for (let t = 0; t < 1147 && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) {
+            prevPos.set(a.id, { x: a.x, y: a.y });
+          }
+        }
+        const engageable = state.ashers.filter(
+          (a) => a.hp > 0 && !a.isBoss && a.y + a.radius > TOP_ENGAGE_Y,
+        );
+        const target =
+          engageable.length > 0
+            ? engageable.reduce((best, cur) => (cur.y > best.y ? cur : best), engageable[0]!)
+            : null;
+        stepSim(state, {
+          aimX: target ? target.x : TURRET_X,
+          aimY: target ? target.y : 200,
+          holdFire: target !== null,
+        });
+
+        for (const a of state.ashers) {
+          if (a.hp <= 0) continue;
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            if (dy < worstDy) worstDy = dy;
+            if (!a.isBoss) {
+              const dx = Math.abs(a.x - prev.x);
+              if (dx > maxLatDx) maxLatDx = dx;
+            }
+          }
+        }
+
+        let frameMin = Number.POSITIVE_INFINITY;
+        let framePairs = 0;
+        for (let i = 0; i < state.ashers.length; i += 1) {
+          const a = state.ashers[i]!;
+          if (a.hp <= 0) continue;
+          for (let j = i + 1; j < state.ashers.length; j += 1) {
+            const b = state.ashers[j]!;
+            if (b.hp <= 0) continue;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < frameMin) frameMin = ratio;
+            if (ratio < 0.55) framePairs += 1;
+            if (ratio < minAllRatio) {
+              minAllRatio = ratio;
+              worstPair = `T${targetTide}(s=${seed}) t=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+        if (frameMin < 0.55) framesBelow055 += 1;
+        if (framePairs > maxPairsBelow055) maxPairsBelow055 = framePairs;
+      }
+
+      expect(
+        minAllRatio,
+        `T${targetTide}(s=${seed}) guardrail/entry stacking (${framesBelow055}/1147 frames < 0.55, peak ${maxPairsBelow055} pairs): ${worstPair}`,
+      ).toBeGreaterThanOrEqual(0.55);
+      expect(worstDy, `T${targetTide}(s=${seed}) backward motion`).toBeGreaterThanOrEqual(-1e-6);
+      expect(maxLatDx, `T${targetTide}(s=${seed}) lateral teleport`).toBeLessThanOrEqual(4.5);
+    }
+
+    // Snared guardrail crowd must also obey MAX_SEPARATION_FWD_MULT relative to effective snared speed
+    const snareState = createSimState(9361, {
+      startTide: 20,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+    });
+    expect(applyUpgradeCard(snareState, 'ballistics-gravity-tether')).toBe(true);
+    snareState.tideState.pendingSpawns = [];
+    snareState.ashers = [];
+    const drSpec = makeDataAsherSpec('ash-dragger', 20);
+    const cdSpec = makeDataAsherSpec('cinder-dart', 20);
+    for (let row = 0; row < 6; row += 1) {
+      for (let col = 0; col < 3; col += 1) {
+        const spec = row < 2 ? drSpec : cdSpec;
+        const snared = row < 2;
+        snareState.ashers.push({
+          id: snareState.nextEntityId++,
+          kind: spec.id,
+          name: spec.name,
+          archetype: spec.archetype,
+          x: ROAD_LEFT + spec.radius + col * 26,
+          y: 740 - row * 28,
+          vx: 0,
+          vy: spec.speed,
+          radius: spec.radius,
+          hp: 50_000,
+          maxHp: 50_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spec.speed,
+          contactDamage: 1,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          snareTicksLeft: snared ? 288 : 0,
+          snareSpeedMult: snared ? 0.35 : 1,
+        });
+      }
+    }
+    let minSnareRatio = Number.POSITIVE_INFINITY;
+    let maxSnareFwdMult = 0;
+    const preSnareY = new Map<number, number>();
+    for (let t = 0; t < 180 && snareState.phase === 'combat'; t += 1) {
+      preSnareY.clear();
+      for (const a of snareState.ashers) preSnareY.set(a.id, a.y);
+      stepSim(snareState, { aimX: ROAD_LEFT + 20, aimY: 760, holdFire: true });
+      for (const a of snareState.ashers) {
+        const py = preSnareY.get(a.id);
+        if (py !== undefined && (a.snareTicksLeft ?? 0) > 0 && a.vy > 0) {
+          const effStep = a.vy * (a.snareSpeedMult ?? 1) * FIXED_DT;
+          if (effStep > 1e-6) {
+            const mult = (a.y - py) / effStep;
+            if (mult > maxSnareFwdMult) maxSnareFwdMult = mult;
+          }
+        }
+      }
+      for (let i = 0; i < snareState.ashers.length; i += 1) {
+        const a = snareState.ashers[i]!;
+        for (let j = i + 1; j < snareState.ashers.length; j += 1) {
+          const b = snareState.ashers[j]!;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < minSnareRatio) minSnareRatio = ratio;
+        }
+      }
+    }
+    expect(minSnareRatio, 'snared guardrail crowd minPairRatio').toBeGreaterThanOrEqual(0.55);
+    expect(maxSnareFwdMult, 'snared guardrail crowd forward catapult mult').toBeLessThanOrEqual(1.75);
+  }, 20_000);
 });

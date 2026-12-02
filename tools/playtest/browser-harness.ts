@@ -1,7 +1,80 @@
+import { UPGRADE_CARDS } from '../../src/data/cards.ts';
+import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
-import { createBotPolicyRuntime } from './bot-policy.ts';
+import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
+import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
 import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
+
+/**
+ * [R34-1A] Reads live SSOT card & field-tuning constants from `src/data/`
+ * so browser-harness injection and regression tests never drift across balance updates.
+ */
+export function readLiveBotCardConstants(): Required<BotCardConstants> {
+  const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
+    (e) => e.kind === 'missing_hp_overdrive',
+  );
+  const cap = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+    (e) => e.kind === 'charge_release_cadence',
+  );
+  const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')?.ruleHook.effects.find(
+    (e) => e.kind === 'mutual_fragility_pact',
+  );
+  const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
+    (e) => e.kind === 'long_range_acceleration',
+  );
+  const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
+    (e) => e.kind === 'quench_discharge_cone',
+  );
+  const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
+    (e) => e.kind === 'scorch_fuel_air_blast',
+  );
+  const feedServo = FIELD_TUNINGS.find((t) => t.id === 'tuning-feed-servo')?.effect;
+  const killVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')?.ruleHook.effects.find(
+    (e) => e.kind === 'kill_heat_vent',
+  );
+  const coolingFins = FIELD_TUNINGS.find((t) => t.id === 'tuning-cooling-fins')?.effect;
+  const trifurcate = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')?.ruleHook.effects.find(
+    (e) => e.kind === 'split_projectile',
+  );
+  return {
+    adrenalineFireRatePer10PctMissing:
+      adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
+    adrenalineHeatPer10PctMissing:
+      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.08,
+    chargeCapacitorFireRateMult:
+      cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.62,
+    chargeCapacitorHeatMult:
+      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.66,
+    glassBountySpeedMult:
+      glass?.kind === 'mutual_fragility_pact' ? glass.enemySpeedMultiplier : 1.1,
+    sniperFarWorldPx:
+      sniper?.kind === 'long_range_acceleration'
+        ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
+        : 650 * ROAD_TO_WORLD_SCALE,
+    quenchCoolFireRateMult:
+      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
+    quenchRecoveryTicks:
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    fuelAirHeatMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
+    fuelAirBlastRadiusMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.95,
+    feedServoFireRateBonus:
+      feedServo?.kind === 'fire_cadence' ? feedServo.fireRateBonusRatio : 0.013,
+    feedServoHeatMult:
+      feedServo?.kind === 'fire_cadence' && typeof feedServo.heatPerShotMultiplier === 'number'
+        ? feedServo.heatPerShotMultiplier
+        : 0.992,
+    killVentPassiveCoolMult:
+      killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
+    coolingFinsCoolRateBonus:
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
+    trifurcateDamageMult:
+      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
+  };
+}
 
 export interface BrowserHarnessConfig {
   readonly mode: PlaytestMode;
@@ -47,6 +120,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
     metaSerializedEnvelope: config.metaSeed.serializedEnvelope,
+    botCardConstants: readLiveBotCardConstants(),
   });
 
   const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
@@ -184,8 +258,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
-  // 3. Shared pure bot policy runtime (zero drift from tools/playtest/bot-policy.ts)
-  const botPolicy = (${embeddedBotPolicyFactory})();
+  // 3. Shared pure bot policy runtime (zero drift from tools/playtest/bot-policy.ts + live SSOT constants)
+  const botPolicy = (${embeddedBotPolicyFactory})(cfg.botCardConstants);
   const botController = botPolicy.createControllerState();
 
   // 4. Deterministic drift-free virtual clock (advances strictly via integer stepIndex)
@@ -218,7 +292,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let hitstopFrozenFrames = 0;
   let firstTelemetryWallMs = null;
   let measuredStartWallMs = null;
+  let lastActiveEndWallMs = null;
+  let screenshotPauseMsAtLastActive = 0;
+  let frozeFromLastActive = false;
+  let endPhaseEnteredWallMs = null;
+  let inEndPhase = false;
   let combatWallDurationMs = 0;
+  let prevCombatEndWallMs = null;
   let finishedWallMs = null;
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
@@ -228,6 +308,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
   let warmupPausedDone = false;
+  let endPhaseHeapPausedDone = false;
+  let endPhaseFrozenFrame = 0;
 
   let lastPhase = 'combat';
   let lastTide = 1;
@@ -246,6 +328,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let upgradePhaseElapsedMs = 0;
   let pendingUpgradePick = null;
   const appliedCardIds = [];
+  const preAppliedUpgrades = [];
 
   let prevOverheated = false;
   let prevThrottleTier = null;
@@ -275,6 +358,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const knownAshlingIdSet = new Set(
     Array.isArray(botPolicy.KNOWN_ASHLING_IDS) ? botPolicy.KNOWN_ASHLING_IDS : [],
   );
+  const stressSyntheticAshlingIds = new Set(['ash_crawler', 'ash_sprinter', 'ash_armored']);
   const knownCardOrTuningIdSet = new Set([
     ...(Array.isArray(botPolicy.KNOWN_RULE_CARD_IDS) ? botPolicy.KNOWN_RULE_CARD_IDS : []),
     ...(Array.isArray(botPolicy.KNOWN_TUNING_IDS) ? botPolicy.KNOWN_TUNING_IDS : []),
@@ -293,6 +377,85 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const heapSamplesMb = [];
   const heapTimeline = [];
   const screenshotPauseWindows = [];
+  // [R32-4] Zero-GC parallel TypedArrays storing per-frame combat wall-clock spans for exact
+  // frame/tide attribution without per-frame object allocations (2048 initial cap covers full stress runs).
+  let combatWinCap = 2048;
+  let combatWinCount = 0;
+  let combatWinStart = new Float64Array(combatWinCap);
+  let combatWinEnd = new Float64Array(combatWinCap);
+  let combatWinMinStart = new Float64Array(combatWinCap);
+  let combatWinFrame = new Int32Array(combatWinCap);
+  let combatWinTide = new Int32Array(combatWinCap);
+  let combatWinContiguous = new Uint8Array(combatWinCap);
+  let lastWindowWasCombat = false;
+  let lastNonCombatEndWallMs = 0;
+  let lastClosedPauseEndWallMs = 0;
+  let warmupResumeWallMs = null;
+  let longTaskObserver = null;
+  // [R33-4] Zero-GC growable Float64Array buffer for raw PerformanceObserver longtasks so classification
+  // runs at __playtestGetResult() once all combatWin[0..N] & closed screenshotPauseWindows are finalized.
+  let rawLtCap = 128;
+  let rawLtCount = 0;
+  let rawLtStart = new Float64Array(rawLtCap);
+  let rawLtDur = new Float64Array(rawLtCap);
+
+  function bufferLongTaskEntries(entries) {
+    if (!entries || entries.length === 0) {
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !Number.isFinite(entry.duration)) {
+        continue;
+      }
+      if (rawLtCount >= rawLtCap) {
+        const nextCap = rawLtCap * 2;
+        const nextStart = new Float64Array(nextCap);
+        nextStart.set(rawLtStart);
+        const nextDur = new Float64Array(nextCap);
+        nextDur.set(rawLtDur);
+        rawLtStart = nextStart;
+        rawLtDur = nextDur;
+        rawLtCap = nextCap;
+      }
+      rawLtStart[rawLtCount] = Number.isFinite(entry.startTime) ? entry.startTime : 0;
+      rawLtDur[rawLtCount] = Math.max(0, entry.duration);
+      rawLtCount += 1;
+    }
+  }
+
+  function recordCombatWallFrame(startMs, endMs, minEnclosingStartMs, frameNum, tideNum, contiguous) {
+    if (combatWinCount >= combatWinCap) {
+      const nextCap = combatWinCap * 2;
+      const nextStart = new Float64Array(nextCap);
+      nextStart.set(combatWinStart);
+      const nextEnd = new Float64Array(nextCap);
+      nextEnd.set(combatWinEnd);
+      const nextMinStart = new Float64Array(nextCap);
+      nextMinStart.set(combatWinMinStart);
+      const nextFrame = new Int32Array(nextCap);
+      nextFrame.set(combatWinFrame);
+      const nextTide = new Int32Array(nextCap);
+      nextTide.set(combatWinTide);
+      const nextContig = new Uint8Array(nextCap);
+      nextContig.set(combatWinContiguous);
+      combatWinStart = nextStart;
+      combatWinEnd = nextEnd;
+      combatWinMinStart = nextMinStart;
+      combatWinFrame = nextFrame;
+      combatWinTide = nextTide;
+      combatWinContiguous = nextContig;
+      combatWinCap = nextCap;
+    }
+    const idx = combatWinCount;
+    combatWinStart[idx] = startMs;
+    combatWinEnd[idx] = endMs;
+    combatWinMinStart[idx] = minEnclosingStartMs;
+    combatWinFrame[idx] = frameNum;
+    combatWinTide[idx] = tideNum;
+    combatWinContiguous[idx] = contiguous ? 1 : 0;
+    combatWinCount = idx + 1;
+  }
 
   let bootLongTaskCount = 0;
   let bootMaxLongTaskMs = 0;
@@ -325,64 +488,150 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return Math.round(v * 10000) / 10000;
   }
 
-  function overlapsScreenshotPause(startTime) {
+  function overlapsScreenshotPause(startTime, durationMs) {
+    const dur = Math.max(0, durationMs);
+    const endTime = startTime + dur;
+    const majorityThreshold = Math.max(15, dur * 0.5);
     for (let i = 0; i < screenshotPauseWindows.length; i += 1) {
       const win = screenshotPauseWindows[i];
       if (!win) continue;
       if (startTime >= win.start && (win.end === null || startTime <= win.end)) {
         return true;
       }
+      // Pause/GC stalls triggered at the pause boundary can have PerformanceLongTaskTiming startTime
+      // coarsened slightly before win.start (<= 5ms); tasks starting earlier belong to prior combat frames.
+      if (win.start - startTime <= 5) {
+        const winEnd = win.end === null ? endTime : win.end;
+        const overlap = Math.max(0, Math.min(endTime, winEnd) - Math.max(startTime, win.start));
+        if (overlap > majorityThreshold) {
+          return true;
+        }
+      }
     }
     return false;
   }
 
-  // Long-task observer gated against finish / screenshot pauses / warmup, split into Boot vs Combat
-  // [R25-3.3] Filter per-entry via overlapsScreenshotPause(startTime) instead of dropping the whole
-  // callback when pausedForScreenshot !== null, so pre-pause combat longtasks are never lost.
-  try {
-    if (typeof PerformanceObserver === 'function') {
-      const observer = new PerformanceObserver((list) => {
-        if (finished) {
-          return;
+  function findCombatWindowForLongTask(startTime, durationMs) {
+    const dur = Math.max(0, durationMs);
+    const endTime = startTime + dur;
+    let bestIdx = -1;
+    let bestOverlap = -1;
+    for (let i = combatWinCount - 1; i >= 0; i -= 1) {
+      const s = combatWinStart[i];
+      const e = combatWinEnd[i];
+      if (e < startTime - 2) {
+        break;
+      }
+      const overlap = Math.max(0, Math.min(endTime, e) - Math.max(startTime, s));
+      // [R35-5B / R36-3] Allow enclosing pre-rAF Blink LongTasks of arbitrary >16ms pre-rAF duration,
+      // clamped strictly at combatWinMinStart[i] (latest boot / warmup resume / prior screenshot pause /
+      // prior non-combat upgrade-or-intermission end / upgrade->combat entry tBefore) in O(1) with 0 GC.
+      const minEnclosingStart = combatWinMinStart[i];
+      if (
+        overlap >= 10 ||
+        (startTime >= minEnclosingStart && startTime <= s && endTime >= e && e > s) ||
+        (startTime >= s - 2 && startTime <= e && endTime >= s)
+      ) {
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestIdx = i;
         }
-        const entries = list.getEntries();
-        for (let i = 0; i < entries.length; i += 1) {
-          const entry = entries[i];
-          if (!entry || !Number.isFinite(entry.duration)) {
+      }
+    }
+    if (bestIdx >= 0) {
+      return {
+        frame: combatWinFrame[bestIdx],
+        tide: combatWinTide[bestIdx],
+      };
+    }
+    // Check contiguous inter-combat-frame gap [end[i-1], start[i]] (same continuous combat segment)
+    for (let i = combatWinCount - 1; i >= 1; i -= 1) {
+      if (combatWinContiguous[i] !== 1) continue;
+      const gapStart = combatWinEnd[i - 1];
+      const gapEnd = combatWinStart[i];
+      if (gapEnd < startTime - 2) {
+        break;
+      }
+      if (startTime >= gapStart && startTime <= gapEnd && endTime >= gapStart) {
+        return {
+          frame: combatWinFrame[i],
+          tide: combatWinTide[i],
+        };
+      }
+    }
+    return null;
+  }
+
+  function classifyBufferedLongTasks() {
+    bootLongTaskCount = 0;
+    bootMaxLongTaskMs = 0;
+    combatLongTaskCount = 0;
+    combatMaxLongTaskMs = 0;
+    combatLongTasks.length = 0;
+    for (let i = 0; i < rawLtCount; i += 1) {
+      const startTime = rawLtStart[i];
+      const dur = rawLtDur[i];
+      const endTime = startTime + dur;
+      if (finishedWallMs !== null) {
+        if (startTime > finishedWallMs) {
+          continue;
+        }
+        if (finishedWallMs - startTime <= 5) {
+          const postFinishOverlap = Math.max(0, endTime - finishedWallMs);
+          if (postFinishOverlap > Math.max(15, dur * 0.5)) {
             continue;
           }
-          const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
-          if (overlapsScreenshotPause(startTime)) {
-            continue;
-          }
-          if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
-            bootLongTaskCount += 1;
-            if (entry.duration > bootMaxLongTaskMs) {
-              bootMaxLongTaskMs = entry.duration;
-            }
-          } else if (
-            lastPhase === 'combat' &&
-            startTime >= firstTelemetryWallMs &&
-            (cfg.warmupFrames === 0 ||
-              (measuredStartWallMs !== null && startTime >= measuredStartWallMs))
-          ) {
+        }
+      }
+      if (overlapsScreenshotPause(startTime, dur)) {
+        continue;
+      }
+      if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
+        bootLongTaskCount += 1;
+        if (dur > bootMaxLongTaskMs) {
+          bootMaxLongTaskMs = dur;
+        }
+      } else if (measuredStartWallMs !== null) {
+        const afterMeasureStart =
+          startTime >= measuredStartWallMs - 2 ||
+          (endTime > measuredStartWallMs &&
+            endTime - measuredStartWallMs >= Math.max(10, dur * 0.5));
+        const afterWarmupResume =
+          warmupResumeWallMs === null ||
+          startTime >= warmupResumeWallMs ||
+          (endTime > warmupResumeWallMs &&
+            endTime - warmupResumeWallMs >= Math.max(10, dur * 0.5));
+        if (afterMeasureStart && afterWarmupResume) {
+          const combatWin = findCombatWindowForLongTask(startTime, dur);
+          if (combatWin !== null) {
             combatLongTaskCount += 1;
-            if (entry.duration > combatMaxLongTaskMs) {
-              combatMaxLongTaskMs = entry.duration;
+            if (dur > combatMaxLongTaskMs) {
+              combatMaxLongTaskMs = dur;
             }
             if (combatLongTasks.length < 50) {
               combatLongTasks.push({
                 startMs: round2(startTime),
-                durationMs: round2(entry.duration),
-                frame: renderedFrames,
-                tide: lastTide,
-                phase: lastPhase,
+                durationMs: round2(dur),
+                frame: combatWin.frame,
+                tide: combatWin.tide,
+                phase: 'combat',
               });
             }
           }
         }
+      }
+    }
+  }
+
+  // Long-task observer gated against post-finish / screenshot pauses / warmup, split into Boot vs Combat.
+  // [R25-3.3 / R31-4 / R33-4] Buffer raw entries in zero-GC TypedArrays and classify at __playtestGetResult()
+  // so live inter-combat-frame stalls delivered before Frame N+1 completes are never silently discarded.
+  try {
+    if (typeof PerformanceObserver === 'function') {
+      longTaskObserver = new PerformanceObserver((list) => {
+        bufferLongTaskEntries(list.getEntries());
       });
-      observer.observe({ type: 'longtask', buffered: true });
+      longTaskObserver.observe({ type: 'longtask', buffered: true });
     }
   } catch {
     // Ignore if longtask observer is unavailable
@@ -539,10 +788,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       cfg.turretId,
       {
         tick: t.tick,
+        tide: t.tide,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
-        hasEngageable: aimDecision.hasEngageable,
+        // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
+        hasEngageable: aimDecision.hasEngageable && !aimDecision.holdFire,
+        aimX: aimDecision.aimX,
+        aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
         turret: t.turret ?? null,
       },
@@ -578,6 +831,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function readHeapUsedMb() {
+    const mem = window.performance && window.performance.memory;
+    if (mem && Number.isFinite(mem.usedJSHeapSize)) {
+      return Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
+    }
+    return null;
+  }
+
+  function recordHeapSampleAt(frameStamp, mb) {
+    if (mb === null || lastHeapSampleFrame === frameStamp) {
+      return;
+    }
+    heapSamplesMb.push(mb);
+    heapTimeline.push({ frame: frameStamp, usedMb: mb });
+    lastHeapSampleFrame = frameStamp;
+  }
+
   function sampleHeapIfDue(force) {
     if (!force && renderedFrames % 60 !== 0) {
       return;
@@ -585,19 +855,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (lastHeapSampleFrame === renderedFrames) {
       return;
     }
-    const mem = window.performance && window.performance.memory;
-    if (mem && Number.isFinite(mem.usedJSHeapSize)) {
-      const mb = Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
-      heapSamplesMb.push(mb);
-      heapTimeline.push({ frame: renderedFrames, usedMb: mb });
-      lastHeapSampleFrame = renderedFrames;
+    const mb = readHeapUsedMb();
+    if (mb !== null) {
+      recordHeapSampleAt(renderedFrames, mb);
     }
   }
 
   function requestScreenshotPause(key, t) {
     const pauseNow = realPerfNow();
     screenshotPauseWindows.push({ start: pauseNow, end: null });
-    if (!finished && measuredStartWallMs !== null) {
+    if (!finished && !inEndPhase && measuredStartWallMs !== null) {
       screenshotPauseStartMs = pauseNow;
     }
     pausedForScreenshot = {
@@ -641,6 +908,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       tideTimelineMap.set(tide, entry);
     }
     return entry;
+  }
+
+  const GENERIC_BOSS_TITLE = '执潮者';
+  function isSpecificBossName(name) {
+    return typeof name === 'string' && name.length > 0 && name !== GENERIC_BOSS_TITLE;
   }
 
   function buildDeathContext(sourceT, defeatTick, defeatTide) {
@@ -689,6 +961,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           ? round4(Math.max(0, Math.min(1, sourceT.boss.hpRatio)))
           : null;
 
+    const defeatEnc = bossEncounterMap.get(defeatTide);
+    const resolvedDeathBossName = !bossAlive
+      ? null
+      : isSpecificBossName(defeatEnc && defeatEnc.displayName)
+        ? defeatEnc.displayName
+        : isSpecificBossName(sourceT.boss && sourceT.boss.displayName)
+          ? sourceT.boss.displayName
+          : isSpecificBossName(bossAsher && bossAsher.name)
+            ? bossAsher.name
+            : isSpecificBossName(bossDisplayName)
+              ? bossDisplayName
+              : GENERIC_BOSS_TITLE;
+
     return {
       tick: defeatTick,
       tide: defeatTide,
@@ -706,12 +991,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       activeByKind: { ...activeByKind },
       nearDefenseLineTop5,
       bossAlive,
-      bossDisplayName:
-        bossAlive && sourceT.boss && typeof sourceT.boss.displayName === 'string' && sourceT.boss.displayName.length > 0
-          ? sourceT.boss.displayName
-          : bossAsher && typeof bossAsher.name === 'string'
-            ? bossAsher.name
-            : null,
+      bossDisplayName: resolvedDeathBossName,
       bossFormIndex: bossAsher
         ? bossAsher.formIndex
         : bossAlive && sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
@@ -901,16 +1181,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
     if (bossUiActive || hasBossAsher) {
       bossEncountered = true;
+      // [R30-3] Never let bossPresentation.reset() generic '执潮者' on defeat overwrite a specific title
+      const specificUiName =
+        bossUiActive && t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
+      const specificAsherName =
+        liveBossAsher && isSpecificBossName(liveBossAsher.name) ? liveBossAsher.name : '';
+      const fallbackSpecificUiName =
+        t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
       const explicitName =
-        t.boss && typeof t.boss.displayName === 'string' && t.boss.displayName.length > 0
-          ? t.boss.displayName
-          : liveBossAsher && typeof liveBossAsher.name === 'string' && liveBossAsher.name.length > 0
-            ? liveBossAsher.name
-            : '';
+        specificUiName || specificAsherName || fallbackSpecificUiName;
       if (explicitName.length > 0) {
-        bossDisplayName = explicitName;
+        if (specificUiName.length > 0 || !isSpecificBossName(bossDisplayName)) {
+          bossDisplayName = explicitName;
+        }
       } else if (bossDisplayName === null) {
-        bossDisplayName = '执潮者';
+        bossDisplayName = GENERIC_BOSS_TITLE;
       }
       if (t.boss && t.boss.barVisible) {
         bossBarVisibleFrames += 1;
@@ -919,7 +1204,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (!enc) {
         enc = {
           tide: t.tide,
-          displayName: explicitName.length > 0 ? explicitName : '执潮者',
+          displayName: explicitName.length > 0 ? explicitName : GENERIC_BOSS_TITLE,
           firstSeenTick: t.tick,
           defeatedTick: null,
           defeated: false,
@@ -927,7 +1212,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           maxFormSeen: 1,
         };
         bossEncounterMap.set(t.tide, enc);
-      } else if (explicitName.length > 0) {
+      } else if (explicitName.length > 0 && (specificUiName.length > 0 || !isSpecificBossName(enc.displayName))) {
         enc.displayName = explicitName;
       }
       if (hasBossAsher) {
@@ -970,7 +1255,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (!isWarmupFrame) {
+    if (!isWarmupFrame && !inEndPhase) {
       sampleHeapIfDue(false);
     }
 
@@ -980,7 +1265,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (t.phase === 'victory' || t.phase === 'defeat') {
         endPhaseSettleFrames += 1;
         const settlementReady = Boolean(t.meta && t.meta.settlementRollComplete);
-        if (endPhaseSettleFrames >= 2 && (settlementReady || endPhaseSettleFrames >= 60)) {
+        const isDevJump = typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide);
+        // [R30-1] 793ec6b Tide 20 3-act Grand Climax Victory Outro holds settlement for 3500ms (210f)
+        // followed by a 900ms (54-56f) ash roll (~266-268f total), including on ?tide=20 dev-jump.
+        const isClimaxOutroHolding = Boolean(t.climaxOutroHoldingSettlement);
+        const isClimaxOutro =
+          isClimaxOutroHolding ||
+          t.climaxOutroAct === 'detonation' ||
+          t.climaxOutroAct === 'tide_recede' ||
+          t.climaxOutroAct === 'settlement';
+        const maxSettleFrames =
+          t.phase === 'victory' && (isClimaxOutro || !isDevJump || t.tide >= 20) ? 320 : 60;
+        if (
+          endPhaseSettleFrames >= 2 &&
+          ((settlementReady && !isClimaxOutroHolding) || endPhaseSettleFrames >= maxSettleFrames)
+        ) {
           finished = true;
           outcome = t.phase;
           reachedEnd = true;
@@ -1001,7 +1300,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     if (reachedEnd) {
       finishedWallMs = realPerfNow();
-      sampleHeapIfDue(true);
+      if (!inEndPhase) {
+        sampleHeapIfDue(true);
+      }
       const { canvas } = getCachedCanvasAndRect();
       releaseRightMouse(canvas);
       if (cachedCanvasResizeObserver) {
@@ -1016,6 +1317,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         capturedScreenshots.final = true;
         requestScreenshotPause('final', t);
       } else {
+        // [R40-6] Freeze rAF immediately before notifying 'done' so Phaser executes 0 callbacks
+        // while runner captures pre-GC & post-GC end heap in screenshot-free runs.
+        pausedForScreenshot = 'done';
+        cancelScheduledNativeRaf();
         notifyHost({
           type: 'done',
           outcome,
@@ -1030,7 +1335,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     // [R25-3.1] Deterministic warmup->measured boundary pause so host can collect post-warmup
     // post-GC retained heap cleanly while rAF is paused (zero GC bleed into measured frames).
-    if (cfg.warmupFrames > 0 && !warmupPausedDone && renderedFrames === cfg.warmupFrames) {
+    if (
+      !inEndPhase &&
+      cfg.warmupFrames > 0 &&
+      !warmupPausedDone &&
+      renderedFrames === cfg.warmupFrames
+    ) {
       warmupPausedDone = true;
       pausedForScreenshot = 'warmup-complete';
       const pauseNow = realPerfNow();
@@ -1046,8 +1356,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
-    // Mid-run screenshot moments (skip during warmup)
-    if (!isWarmupFrame && cfg.screenshotsEnabled && pausedForScreenshot === null) {
+    // Mid-run screenshot moments (skip during warmup and post-end-phase settlement)
+    if (!isWarmupFrame && !inEndPhase && cfg.screenshotsEnabled && pausedForScreenshot === null) {
       const hasMidRoadCombat =
         Array.isArray(t.ashers) &&
         t.ashers.some((asher) => Boolean(asher && asher.hp > 0 && asher.simY >= 240));
@@ -1123,6 +1433,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
         if (
           !capturedScreenshots.boss &&
+          t.phase === 'combat' &&
           t.boss &&
           t.boss.barVisible &&
           ((!t.boss.warningActive && t.boss.fullyInFrame && bossBarVisibleFrames >= 90) ||
@@ -1135,7 +1446,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (renderedFrames % 600 === 0) {
+    if (!isWarmupFrame && !inEndPhase && renderedFrames % 600 === 0) {
       notifyHost({
         type: 'progress',
         frame: renderedFrames,
@@ -1153,8 +1464,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rafScheduled = false;
   let nativeRafHandle = 0;
 
+  function cancelScheduledNativeRaf() {
+    if (rafScheduled && nativeRafHandle !== 0) {
+      realCaf(nativeRafHandle);
+      nativeRafHandle = 0;
+      rafScheduled = false;
+    }
+  }
+
   function scheduleNativeRafIfNeeded() {
-    if (!rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
+    if (!finished && !rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
       rafScheduled = true;
       nativeRafHandle = realRaf(onRealRaf);
     }
@@ -1163,7 +1482,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function onRealRaf() {
     rafScheduled = false;
     nativeRafHandle = 0;
-    if (pausedForScreenshot !== null) {
+    if (pausedForScreenshot !== null || finished) {
       return;
     }
 
@@ -1183,11 +1502,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (finished) {
-      const batch = Array.from(pendingCallbacks.values());
-      pendingCallbacks.clear();
-      for (let i = 0; i < batch.length; i += 1) {
-        batch[i](virtualNowMs);
-      }
       return;
     }
 
@@ -1202,6 +1516,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       const bootTelemetry = readTelemetry();
       lastTelemetry = bootTelemetry;
       syncAppliedUpgrades(bootTelemetry);
+      preAppliedUpgrades.length = 0;
+      for (let i = 0; i < appliedCardIds.length; i += 1) {
+        preAppliedUpgrades.push(appliedCardIds[i]);
+      }
       if (bootTelemetry && Number.isFinite(bootTelemetry.kills)) {
         prevKills = bootTelemetry.kills;
       }
@@ -1255,6 +1573,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       applyBotPolicy(lastTelemetry);
     }
 
+    const preFrameHeapMb = !inEndPhase ? readHeapUsedMb() : null;
     const tWorkStart = realPerfNow();
     stepIndex += 1;
     virtualNowMs = 1000 + stepIndex * (VIRTUAL_STEP_MS + 1e-6);
@@ -1268,30 +1587,106 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     // B1: Single telemetry read per frame, strictly AFTER tAfter
     const telemetryAfter = readTelemetry();
 
-    if (!isWarmupFrame) {
+    const wasInEndPhase = inEndPhase;
+    const isEndPhase = telemetryAfter.phase === 'victory' || telemetryAfter.phase === 'defeat';
+    if (isEndPhase && !inEndPhase) {
+      inEndPhase = true;
+      if (endPhaseEnteredWallMs === null) {
+        if (lastActiveEndWallMs !== null) {
+          endPhaseEnteredWallMs = lastActiveEndWallMs;
+          frozeFromLastActive = true;
+        } else {
+          endPhaseEnteredWallMs = tBefore;
+        }
+      }
+      // [R29-D3-1/R29-R2-P1-2] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
+      endPhaseFrozenFrame =
+        Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
+      if (preFrameHeapMb !== null) {
+        recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
+      }
+    }
+
+    // [R31-4 / R35-5A] LongTask attribution windows (combatWinStart..End) include combat->upgrade
+    // and combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls are always
+    // captured in combatLongTasks, while combatFrameWorkMs/perfByTide/combatWallDurationMs strictly
+    // measure active phase==='combat' frames (preserving 1:1 subset, per-tide count & FPS invariants).
+    const wasCombatFrame =
+      !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
+    const combatFrameTide =
+      lastPhase === 'combat' && lastTelemetry !== null ? lastTelemetry.tide : telemetryAfter.tide;
+    if (wasCombatFrame) {
       if (measuredStartWallMs === null) {
         measuredStartWallMs = tBefore;
       }
+      let minEnclosingStart = firstTelemetryWallMs !== null ? firstTelemetryWallMs : 0;
+      if (warmupResumeWallMs !== null && warmupResumeWallMs > minEnclosingStart) {
+        minEnclosingStart = warmupResumeWallMs;
+      }
+      if (lastClosedPauseEndWallMs > minEnclosingStart) {
+        minEnclosingStart = lastClosedPauseEndWallMs;
+      }
+      if (lastNonCombatEndWallMs > minEnclosingStart) {
+        minEnclosingStart = lastNonCombatEndWallMs;
+      }
+      // [R36-3 / R37-3] When transitioning from a non-combat phase (e.g. upgrade/intermission) into combat,
+      // wall-clock work before tBefore occurred in that non-combat phase and must not enclose this or subsequent frames.
+      if (lastPhase !== 'combat' && tBefore > minEnclosingStart) {
+        minEnclosingStart = tBefore;
+        if (tBefore > lastNonCombatEndWallMs) {
+          lastNonCombatEndWallMs = tBefore;
+        }
+      }
+      // [R43-D3] Only bridge inter-frame combat gaps when BOTH the prior frame ended in combat
+      // (lastWindowWasCombat) AND this frame started in combat (lastPhase === 'combat'), and carry
+      // forward true only when telemetryAfter.phase === 'combat' so 1-frame non-combat gaps never bleed.
+      recordCombatWallFrame(
+        tBefore,
+        tAfter,
+        minEnclosingStart,
+        renderedFrames,
+        combatFrameTide,
+        lastWindowWasCombat && lastPhase === 'combat',
+      );
+      lastWindowWasCombat = telemetryAfter.phase === 'combat';
+      if (telemetryAfter.phase !== 'combat' && tAfter > lastNonCombatEndWallMs) {
+        lastNonCombatEndWallMs = tAfter;
+      }
+    } else {
+      lastWindowWasCombat = false;
+      if (tAfter > lastNonCombatEndWallMs) {
+        lastNonCombatEndWallMs = tAfter;
+      }
+    }
+
+    // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
+    // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
+    // unfreeze drain frames where hitstopMs reaches 0 with effDt < FIXED_DT_MS).
+    const prevHitstopMs =
+      lastTelemetry &&
+      typeof lastTelemetry.hitstopMs === 'number' &&
+      Number.isFinite(lastTelemetry.hitstopMs)
+        ? lastTelemetry.hitstopMs
+        : 0;
+    const afterHitstopMs =
+      typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs)
+        ? telemetryAfter.hitstopMs
+        : 0;
+    const isCombatSimFrozen =
+      lastPhase === 'combat' &&
+      telemetryAfter.phase === 'combat' &&
+      lastTelemetry !== null &&
+      telemetryAfter.tick === lastTelemetry.tick &&
+      (prevHitstopMs > 0 || afterHitstopMs > 0);
+
+    if (!isWarmupFrame && !isEndPhase && !inEndPhase) {
+      if (measuredStartWallMs === null) {
+        measuredStartWallMs = tBefore;
+      }
+      lastActiveEndWallMs = tAfter;
+      screenshotPauseMsAtLastActive = totalScreenshotPauseMs;
       measuredFrames += 1;
-      // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
-      // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
-      // unfreeze drain frames where hitstopMs reaches 0 with effDt < FIXED_DT_MS).
-      const prevHitstopMs =
-        lastTelemetry &&
-        typeof lastTelemetry.hitstopMs === 'number' &&
-        Number.isFinite(lastTelemetry.hitstopMs)
-          ? lastTelemetry.hitstopMs
-          : 0;
-      const afterHitstopMs =
-        typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs)
-          ? telemetryAfter.hitstopMs
-          : 0;
-      const isCombatSimFrozen =
-        lastPhase === 'combat' &&
-        telemetryAfter.phase === 'combat' &&
-        lastTelemetry !== null &&
-        telemetryAfter.tick === lastTelemetry.tick &&
-        (prevHitstopMs > 0 || afterHitstopMs > 0);
       if (isCombatSimFrozen) {
         hitstopFrozenFrames += 1;
       }
@@ -1303,10 +1698,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
-          combatWallDurationMs += rafDt;
-        } else {
-          combatWallDurationMs += workMs;
         }
+        // [R39-7] Telescope combatWallDurationMs cleanly via prevCombatEndWallMs so segment-start
+        // frame 1 workMs is never double-counted into rafDt_2 (guarantees combatWallDurationMs <= wallDurationMs).
+        if (lastPhase === 'combat' && prevCombatEndWallMs !== null) {
+          combatWallDurationMs += Math.max(0, tAfter - prevCombatEndWallMs);
+        } else {
+          combatWallDurationMs += Math.max(0, tAfter - tBefore);
+        }
+        prevCombatEndWallMs = tAfter;
         combatFrameWorkMs.push(workMs);
         const tideKey = String(telemetryAfter.tide);
         let arr = combatFrameWorkByTide[tideKey];
@@ -1324,10 +1724,31 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
           activeArr.push(workMs);
         }
+      } else {
+        prevCombatEndWallMs = null;
       }
+    } else {
+      prevCombatEndWallMs = null;
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
+
+    // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
+    // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.
+    // Latch endPhaseHeapPausedDone only when actually emitted so no concurrent pause can drop it.
+    if (inEndPhase && !endPhaseHeapPausedDone && !finished && pausedForScreenshot === null) {
+      endPhaseHeapPausedDone = true;
+      pausedForScreenshot = 'end-phase-enter';
+      const pauseNow = realPerfNow();
+      screenshotPauseWindows.push({ start: pauseNow, end: null });
+      notifyHost({
+        type: 'end-phase-enter',
+        frame: endPhaseFrozenFrame,
+        tick: telemetryAfter.tick,
+        tide: telemetryAfter.tide,
+        phase: telemetryAfter.phase,
+      });
+    }
   }
 
   window.requestAnimationFrame = function patchedRequestAnimationFrame(callback) {
@@ -1351,10 +1772,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const wasFinished = finished;
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
+    if (pausedForScreenshot === 'warmup-complete') {
+      warmupResumeWallMs = resumeNow;
+    }
+    lastWindowWasCombat = false;
     if (screenshotPauseWindows.length > 0) {
       const openWin = screenshotPauseWindows[screenshotPauseWindows.length - 1];
       if (openWin && openWin.end === null) {
         openWin.end = resumeNow;
+        if (resumeNow > lastClosedPauseEndWallMs) {
+          lastClosedPauseEndWallMs = resumeNow;
+        }
       }
     }
     if (!wasFinished && screenshotPauseStartMs !== null) {
@@ -1364,9 +1792,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
-    pausedForScreenshot = null;
     prevRealRafMs = null;
+    prevCombatEndWallMs = null;
     if (wasFinished) {
+      pausedForScreenshot = 'done';
+      cancelScheduledNativeRaf();
       notifyHost({
         type: 'done',
         outcome,
@@ -1377,18 +1807,32 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       });
       return;
     }
+    pausedForScreenshot = null;
     scheduleNativeRafIfNeeded();
   };
 
   window.__playtestGetResult = function playtestGetResult() {
+    // [R31-4 / R33-4] Drain any pending final-frame longtask records then classify all buffered entries
+    // against finalized combatWin[0..N] & closed screenshotPauseWindows.
+    if (longTaskObserver && typeof longTaskObserver.takeRecords === 'function') {
+      try {
+        bufferLongTaskEntries(longTaskObserver.takeRecords());
+      } catch {
+        // Ignore takeRecords errors
+      }
+    }
+    classifyBufferedLongTasks();
     resolveMountedRendererInfo();
     const t =
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
-    const endWall = finishedWallMs ?? realPerfNow();
+    const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
     const startWall = measuredStartWallMs ?? firstTelemetryWallMs;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
-    const wallDurationMs = Math.max(0, rawWallMs - totalScreenshotPauseMs);
+    const effectivePauseMs = frozeFromLastActive
+      ? screenshotPauseMsAtLastActive
+      : totalScreenshotPauseMs;
+    const wallDurationMs = Math.max(0, rawWallMs - effectivePauseMs);
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)
@@ -1440,7 +1884,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     const unrecognizedAshlingKinds = Array.from(seenNonBossAshlingKinds)
-      .filter((k) => !knownAshlingIdSet.has(k))
+      .filter((k) => !knownAshlingIdSet.has(k) && !(cfg.mode === 'stress' && stressSyntheticAshlingIds.has(k)))
       .sort();
     const unrecognizedOfferedCardIds = offeredKeys
       .filter((k) => !knownCardOrTuningIdSet.has(k))
@@ -1480,6 +1924,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         throttleTierFrames[3],
       ],
       upgradesPicked,
+      appliedUpgrades: appliedCardIds.slice(),
+      preAppliedUpgrades: preAppliedUpgrades.slice(),
       seenAshlingKinds: sortedSeenAshlingKinds,
       offeredCardIds: sortedOfferedCardIds,
       unrecognizedAshlingKinds,
@@ -1516,7 +1962,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       hitstopFrozenFrames,
       wallDurationMs,
       combatWallDurationMs,
-      screenshotPauseMs: totalScreenshotPauseMs,
+      screenshotPauseMs: effectivePauseMs,
       crossOriginIsolated,
       timerResolutionMs,
       rendererType,

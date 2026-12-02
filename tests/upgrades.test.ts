@@ -442,6 +442,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(overheatedState.turret.heat).toBeLessThanOrEqual(25);
 
     // 3. Same-tick double kill while overheated emits overheat(entered: false) only ONCE
+    //    (Kill #1 unlocks via overheatLockCutSec without double-deducting heatRefund; Kill #2 after unlock vents heatRefund)
     const doubleKillState = createSimState(2103, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -450,7 +451,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         critChance: 0,
         pierce: 1,
         projectileSpeed: 6000,
-        overheatCoolRate: 0,
+        overheatCoolRate: 40,
         overheatUnlockRatio: 0.25,
         maxHeat: 100,
       },
@@ -470,7 +471,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     doubleKillState.ashers[2]!.y = 470;
 
     stepSim(doubleKillState, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    doubleKillState.turret.heat = 25 + ventEff.heatRefund;
+    doubleKillState.turret.heat = 25 + 40 * ventEff.overheatLockCutSec;
     doubleKillState.turret.overheated = true;
 
     let doubleUnlockEvents = 0;
@@ -487,7 +488,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(doubleKillState.turret.overheated).toBe(false);
     expect(doubleKillState.turret.heat).toBeLessThanOrEqual(25 - ventEff.heatRefund);
 
-    // 4. Synergy with chassis-overheat-blast: kill shaves cutTicks off overheatExtraLockTicks
+    // 4. Synergy with chassis-overheat-blast: kill shaves cutTicks off overheatExtraLockTicks (without double-deducting heatRefund)
     const comboState = createSimState(2104, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -527,7 +528,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(comboState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(
       initialExtraLockTicks - cutTicks,
     );
-    expect(comboState.turret.heat).toBeCloseTo(100 - ventEff.heatRefund, 2);
+    expect(comboState.turret.heat).toBe(100);
   });
 
   it('executes survival-redline-adrenaline (濒死狂振): boosts fire rate & heat per shot at low HP and cuts tide repair', () => {
@@ -963,8 +964,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       breachEvent = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
     expect(breachEvent).toBeDefined();
-    expect(breachEvent!.damage).toBe(Math.round(20 * wagerEff.breachDamageTakenMultiplier));
-    expect(state.hp).toBe(hpBeforeBreach - Math.round(20 * wagerEff.breachDamageTakenMultiplier));
+    const expectedBreachDamage = Number((20 * wagerEff.breachDamageTakenMultiplier).toFixed(2));
+    expect(breachEvent!.damage).toBe(expectedBreachDamage);
+    expect(state.hp).toBe(Number((hpBeforeBreach - expectedBreachDamage).toFixed(2)));
 
     // Finish remaining Tide 2 asher cleanly by shooting it down -> Tide 2 clear enters field_tuning draft with 3 choices
     advanceUntilPhase(state, 'upgrade', 600, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -1384,6 +1386,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'fieldRepairHoldDelaySec',
       'fieldRepairPerSec',
       'fieldRepairHoldTicks',
+      'fieldRepairMaxPerTide',
+      'fieldRepairUsedInTide',
       'enemyHpMultiplier',
       'incomingDamageMultiplier',
       'hasAlternatingPolarity',
@@ -1421,6 +1425,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'ventBarrierOverheatSelfDamage',
       'ventBarrierHp',
       'ventBarrierArmed',
+      'ventBarrierMaxGrantsPerTide',
+      'ventBarrierGrantsInTide',
       'salvageExtraArmoredPerTide',
       'salvageMinExtraTide',
       'salvagePulseRadius',
@@ -1435,7 +1441,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'offspringHarvestStacks',
     ];
     expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
-    expect(cardModKeys.length).toBe(92);
+    expect(cardModKeys.length).toBe(96);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];
@@ -1495,7 +1501,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t10Boss.id).toBe('tidebringer-veilcaster');
     expect(t10Boss.name).toBe('灰幕铸潮者');
     expect(t10Boss.formIndex).toBe(1);
-    expect(t10Boss.maxHp).toBe(504);
+    expect(t10Boss.maxHp).toBe(1140);
     expect(t10Boss.radius).toBe(46);
     expect(t10Boss.shieldTetherReduction).toBe(0.45);
     expect(t10Boss.shieldTetherMaxLinks).toBe(2);
@@ -1503,14 +1509,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t15Boss.id).toBe('tidebringer-breachfang');
     expect(t15Boss.name).toBe('蚀壁冲潮者');
     expect(t15Boss.formIndex).toBe(1);
-    expect(t15Boss.maxHp).toBe(665);
+    expect(t15Boss.maxHp).toBe(2100);
     expect(t15Boss.radius).toBe(49);
     expect(t15Boss.chargeInterruptThresholdRatio).toBe(0.06);
     const t20Boss = makeWardenSpec(20);
     expect(t20Boss.id).toBe('tidebringer-ashencrown');
     expect(t20Boss.name).toBe('终烬执潮者');
     expect(t20Boss.formIndex).toBe(1);
-    expect(t20Boss.maxHp).toBe(672);
+    expect(t20Boss.maxHp).toBe(7200);
     expect(t20Boss.radius).toBe(51);
     expect(makeWardenSpec(25).formIndex).toBe(4);
 
@@ -2947,8 +2953,16 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       3,
     );
 
-    // Neutral band (heat = coldPct and heat = Math.min(69, hotPct) to avoid overlapping 70..90% redline bonus)
-    const neutralLow = fireSingleHitAtHeat(coldPct);
+    // Cold bore boundary inclusive (heat === coldPct, e.g. #02 kill-vent unlock at exact 25.0)
+    const coldBoundary = fireSingleHitAtHeat(coldPct);
+    expect(coldBoundary.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
+    expect(coldBoundary.hit.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+
+    // Neutral band (heat = coldPct + 0.5 and heat = Math.min(69, hotPct) to avoid overlapping 70..90% redline bonus)
+    const neutralLow = fireSingleHitAtHeat(coldPct + 0.5);
     expect(neutralLow.armorShredBonus).toBe(0);
     expect(neutralLow.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
 
@@ -3247,8 +3261,17 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
     expect(state.hp).toBe(60);
 
-    // Move enemy into engageable corridor -> hold fire for exact 60 ticks (1.0s): ZERO early heal on tick 60!
+    // Move enemy into engageable corridor: BEFORE firing or taking hull damage, opener idle guard blocks AFK healing!
     enemy.y = 400;
+    for (let t = 0; t < delayTicks; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+    expect(state.hp).toBe(60);
+
+    // Fire 1 off-lane shot to engage in Tide 1, then hold fire for exact delayTicks: ZERO early heal on tick delayTicks!
+    stepSim(state, { aimX: 105, aimY: 400, holdFire: true });
+    expect(state.tideState.hasFiredInTide).toBe(true);
     for (let t = 0; t < delayTicks; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
     }
@@ -3378,24 +3401,31 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const breachEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const breach = breachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(breach).toBeDefined();
-    expect(breach!.damage).toBe(Math.round(20 * glassEff.incomingDamageMultiplier));
-    expect(state.hp).toBe(hpBefore - Math.round(20 * glassEff.incomingDamageMultiplier));
+    const expectedGlassBreach = Number((20 * glassEff.incomingDamageMultiplier).toFixed(2));
+    expect(breach!.damage).toBe(expectedGlassBreach);
+    expect(state.hp).toBe(Number((hpBefore - expectedGlassBreach).toFixed(2)));
 
-    // Stacking with tide-blood-surge multiplies breach damage (1.85 * 1.40) and speed (1.18 * 1.08)
+    // Stacking with tide-blood-surge multiplies breach damage with 2dp precision and speed
     expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
     boss.y = DEFENSE_LINE_Y - 0.1;
     const hpBeforeBossBreach = state.hp;
     const stackedEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const bossBreach = stackedEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     expect(bossBreach).toBeDefined();
-    const expectedStacked = Math.round(
-      boss.contactDamage *
+    const expectedStacked = Number(
+      (
+        boss.contactDamage *
         wagerEff.breachDamageTakenMultiplier *
-        glassEff.incomingDamageMultiplier,
+        glassEff.incomingDamageMultiplier
+      ).toFixed(2),
+    );
+    const expectedHpAfterBossBreach = Math.max(
+      0,
+      Number((hpBeforeBossBreach - expectedStacked).toFixed(2)),
     );
     expect(bossBreach!.damage).toBe(expectedStacked);
-    expect(bossBreach!.remainingHp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
-    expect(state.hp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
+    expect(bossBreach!.remainingHp).toBe(expectedHpAfterBossBreach);
+    expect(state.hp).toBe(expectedHpAfterBossBreach);
   });
 
   it('maintains 100% deterministic tick-by-tick hashes and JSON/structuredClone parity with all 4 newly wired rule cards + capped field tunings active', () => {
@@ -4243,9 +4273,10 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(nanNear.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
   });
 
-  it('[Audit Defect 4] enforces kill_heat_vent maxHeatRefundPerSec leaky bucket while overheated (both direct heat cut and extra-lock cut)', () => {
+  it('[Audit Defect 4 / C4-2] caps kill_heat_vent overheated lock-cut strictly at maxLockCutRatio (50%) decoupled from killHeatRefundBudget (preserving budget & sub-threshold heat)', () => {
     const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
-    const maxCap = ventEff.maxHeatRefundPerSec ?? 14;
+    const maxCap = ventEff.maxHeatRefundPerSec ?? 10;
+    const maxCutRatio = ventEff.maxLockCutRatio ?? 0.5;
     const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
       count: 1,
       startDelayTicks: 999_999,
@@ -4329,7 +4360,8 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     };
 
     // Case A: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 0
-    // 12 kills in 1 tick must vent ONLY the 1-tick bucket refill (14/60 = 0.233), NOT 66+ uncapped heat!
+    // [C4-2]: Overheat lock-cut is decoupled from killHeatRefundBudget and strictly capped at maxLockCutRatio (50% = 37.5 heat),
+    // never unlocking in 1 tick and never draining the normal killHeatRefundBudget refill!
     const zeroBudgetState = createSimState(9860, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4351,13 +4383,20 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(zeroBudgetState.kills).toBe(12);
     const oneTickPassiveOverheatCool = 46 / TICK_RATE;
     const oneTickBucketRefill = maxCap / TICK_RATE;
+    const expectedBaseHalfCutHeat = 75 * maxCutRatio; // 37.5
     expect(zeroBudgetState.turret.overheated).toBe(true);
-    expect(zeroBudgetState.turret.heat).toBeGreaterThanOrEqual(
-      100 - oneTickPassiveOverheatCool - oneTickBucketRefill - 0.05,
+    expect(zeroBudgetState.turret.heat).toBeCloseTo(
+      100 - oneTickPassiveOverheatCool - expectedBaseHalfCutHeat,
+      3,
     );
+    expect(zeroBudgetState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
+      (75 / 46) * maxCutRatio,
+      4,
+    );
+    expect(zeroBudgetState.cardMods.killHeatRefundBudget).toBeCloseTo(oneTickBucketRefill, 4);
 
-    // Case B: full budget = 14, overheated = true, heat = 100, overheatExtraLockTicks = 0
-    // 12 kills in 1 tick must vent AT MOST 14 heat total from kill-vent (not 66+!)
+    // Case B: full budget = maxCap, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick STILL cap strictly at 50% (37.5 heat) and preserve full killHeatRefundBudget for post-unlock venting!
     const fullBudgetState = createSimState(9861, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4378,13 +4417,14 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(fullBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(fullBudgetState.kills).toBe(12);
     expect(fullBudgetState.turret.overheated).toBe(true);
-    expect(fullBudgetState.turret.heat).toBeGreaterThanOrEqual(
-      100 - maxCap - oneTickPassiveOverheatCool - 0.05,
+    expect(fullBudgetState.turret.heat).toBeCloseTo(
+      100 - oneTickPassiveOverheatCool - expectedBaseHalfCutHeat,
+      3,
     );
-    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeLessThanOrEqual(0.05);
+    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeCloseTo(maxCap, 4);
 
     // Case C: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 39
-    // 12 kills in 1 tick must NOT shave extraLockTicks down to 0!
+    // 12 kills in 1 tick shave extraLockTicks + heat up to strict 50% of (75/46 + 39/60) without instant unlock!
     const extraLockState = createSimState(9862, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4405,10 +4445,12 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(extraLockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(extraLockState.kills).toBe(12);
     expect(extraLockState.turret.overheated).toBe(true);
-    expect(extraLockState.turret.overheatExtraLockTicks).toBeGreaterThanOrEqual(37);
+    const expectedExtraCapSec = (75 / 46 + 38 / TICK_RATE) * maxCutRatio; // 1 tick passive decrement before kills latch
+    expect(extraLockState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(expectedExtraCapSec, 3);
+    expect(extraLockState.turret.heat).toBeGreaterThan(25);
 
     // [Audit Finding 2.1 P2] While overheated with extraLockTicks > 0 and heat already at unlockThreshold (25),
-    // kill_heat_vent must NOT waste leaky-bucket or overheat-cycle lock-cut budget venting sub-threshold heat!
+    // kill_heat_vent must NOT waste overheat-cycle lock-cut budget venting sub-threshold heat!
     const subThresholdState = createSimState(9863, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4472,8 +4514,8 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     spawnSweepingBolt(subThresholdState);
     subThresholdState.turret.overheated = true;
     subThresholdState.turret.heat = 25; // already at unlockThreshold!
-    subThresholdState.turret.overheatExtraLockTicks = 39;
-    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 39 / TICK_RATE;
+    subThresholdState.turret.overheatExtraLockTicks = 60;
+    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 60 / TICK_RATE;
     subThresholdState.turret.overheatCycleLockCutUsedSec = 0;
     subThresholdState.cardMods.killHeatRefundBudget = maxCap;
 
@@ -4482,28 +4524,28 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(subThresholdState.turret.overheated).toBe(true);
     // Heat must NOT have been vented below unlockThreshold = 25
     expect(subThresholdState.turret.heat).toBe(25);
-    // 1 tick passive decrement (39 -> 38) + ~14 ticks shaved from budget=11 (38 -> <= 25, whereas buggy code left 30!)
-    expect(subThresholdState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(25);
-    const shavedByKills = 38 - subThresholdState.turret.overheatExtraLockTicks;
+    // 1 tick passive decrement (60 -> 59) + 6 kills * round(0.14*60)=8 ticks = 48 shaved (59 -> 11)
+    const shavedByKills = 59 - subThresholdState.turret.overheatExtraLockTicks;
+    expect(shavedByKills).toBeGreaterThanOrEqual(48);
     expect(subThresholdState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
       shavedByKills / TICK_RATE,
       4,
     );
 
-    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap
+    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap via overheatLockCutSec
     const ulpState = createSimState(20261139, {
       totalTides: 1,
       enableUpgrades: false,
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         maxHeat: 100,
-        overheatCoolRate: 0,
+        overheatCoolRate: 10,
         overheatUnlockRatio: 0.28,
       },
       tideProvider: provider,
     });
     expect(applyUpgradeCard(ulpState, 'chassis-kill-vent')).toBe(true);
-    ulpState.killHeatRefund = 50;
+    ulpState.cardMods.killOverheatCutSec = 5; // 5s * 10 heat/s = 50 heat cut
     ulpState.cardMods.killHeatRefundMaxPerSec = 0;
     ulpState.cardMods.killOverheatMaxLockCutRatio = 0;
     ulpState.ashers.push({

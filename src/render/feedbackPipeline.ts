@@ -46,6 +46,17 @@ export interface OverPenTrailSegment {
   readonly alpha: number;
 }
 
+interface MutableOverPenTrailSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  alpha: number;
+}
+
+const OVERPEN_TRAIL_POOL_INITIAL_CAPACITY = 16;
+
 const MAX_RECOIL_OFFSET_PX = 10;
 const RECOIL_RETURN_PX_PER_SEC = 62;
 const BOSS_SPAWN_TRAUMA = 0.62;
@@ -95,6 +106,7 @@ export class FeedbackPipeline {
   private batchHeavyTraumaAdded = 0;
   private batchHeavyEventCount = 0;
   private readonly killedInBatchScratch = new Set<string>();
+  private readonly killedIdsArrayScratch: string[] = [];
   private readonly handoffInputScratch = {
     hitstopMs: 0,
     flashDurationMs: 0,
@@ -150,6 +162,8 @@ export class FeedbackPipeline {
     effectiveDtMs: 0,
     shakeOffset: ZERO_SHAKE,
   };
+  private readonly overPenTrailsScratch: OverPenTrailSegment[] = [];
+  private readonly overPenTrailsPool: MutableOverPenTrailSegment[] = [];
 
   constructor(options: FeedbackPipelineOptions = {}) {
     this.currentAccessibility = normalizeAccessibility(
@@ -171,6 +185,16 @@ export class FeedbackPipeline {
       this.currentFeelConfig.particles,
       (baseSeed ^ 0x9e3779b9) >>> 0,
     );
+    for (let i = 0; i < OVERPEN_TRAIL_POOL_INITIAL_CAPACITY; i += 1) {
+      this.overPenTrailsPool.push({
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+        width: 0,
+        alpha: 0,
+      });
+    }
   }
 
   get accessibility(): AccessibilitySettings {
@@ -186,26 +210,48 @@ export class FeedbackPipeline {
   }
 
   get overPenTrails(): readonly OverPenTrailSegment[] {
-    const activeParticles = this.particles.getActive();
-    const trails: OverPenTrailSegment[] = [];
-    for (const p of activeParticles) {
+    const activeParticles = this.particles.getActiveView();
+    const out = this.overPenTrailsScratch;
+    const pool = this.overPenTrailsPool;
+    let outLen = 0;
+    for (let i = 0; i < activeParticles.length; i += 1) {
+      const p = activeParticles[i]!;
       if (p.kind !== 'overpen_trail') {
         continue;
       }
-      trails.push({
-        x1: p.x,
-        y1: p.y,
-        x2: p.x2,
-        y2: p.y2,
-        width: p.size,
-        alpha: p.alpha,
-      });
+      let seg = pool[outLen];
+      if (seg === undefined) {
+        seg = {
+          x1: p.x,
+          y1: p.y,
+          x2: p.x2,
+          y2: p.y2,
+          width: p.size,
+          alpha: p.alpha,
+        };
+        pool[outLen] = seg;
+      } else {
+        seg.x1 = p.x;
+        seg.y1 = p.y;
+        seg.x2 = p.x2;
+        seg.y2 = p.y2;
+        seg.width = p.size;
+        seg.alpha = p.alpha;
+      }
+      out[outLen] = seg;
+      outLen += 1;
     }
-    return trails;
+    if (out.length !== outLen) {
+      out.length = outLen;
+    }
+    return out;
   }
 
   setAccessibility(partial: Partial<AccessibilitySettings>): void {
     this.currentAccessibility = normalizeAccessibility(partial, this.currentAccessibility);
+    if (!this.currentAccessibility.shakeEnabled || this.currentAccessibility.shakeIntensity <= 0) {
+      this.screenShake.reset();
+    }
   }
 
   setRoadBounds(bounds: RenderRoadBounds | null): void {
@@ -222,7 +268,13 @@ export class FeedbackPipeline {
   }
 
   private pushNormalTrauma(amount: number, dirX: number, dirY: number): void {
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (
+      !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.shakeIntensity <= 0 ||
+      this.screenShake.refractoryRemainingMs > 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return;
     }
     this.batchNormalEventCount += 1;
@@ -245,7 +297,13 @@ export class FeedbackPipeline {
   }
 
   private pushHeavyTrauma(amount: number, dirX: number, dirY: number): void {
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (
+      !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.shakeIntensity <= 0 ||
+      this.screenShake.refractoryRemainingMs > 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return;
     }
     this.batchHeavyEventCount += 1;
@@ -273,7 +331,9 @@ export class FeedbackPipeline {
     }
 
     const killedInBatch = this.killedInBatchScratch;
+    const killedIds = this.killedIdsArrayScratch;
     killedInBatch.clear();
+    killedIds.length = 0;
     const shakeCfg = this.currentFeelConfig.screenShake;
 
     // Pass 1: resolve same-batch kills and escalated hitstop duration up front so damage numbers
@@ -281,7 +341,10 @@ export class FeedbackPipeline {
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i]!;
       if (event.type === 'kill') {
-        killedInBatch.add(event.targetId);
+        if (!killedInBatch.has(event.targetId)) {
+          killedInBatch.add(event.targetId);
+          killedIds.push(event.targetId);
+        }
         this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
       } else if (event.type === 'hit') {
         const hitstopKind = event.isCrit
@@ -311,7 +374,7 @@ export class FeedbackPipeline {
           const kick =
             event.recoil !== undefined && Number.isFinite(event.recoil) && event.recoil > 0
               ? event.recoil
-              : WEAPON_RECOIL_PX[event.weaponId];
+              : (WEAPON_RECOIL_PX[event.weaponId] ?? WEAPON_RECOIL_PX.autocannon);
           this.currentRecoilOffset = clamp(
             Math.max(this.currentRecoilOffset, kick),
             0,
@@ -381,7 +444,9 @@ export class FeedbackPipeline {
           this.hitFlash.clearTarget(event.targetId);
           const killOpts = this.killBurstOptionsScratch;
           killOpts.isBoss = event.isBoss;
-          killOpts.color = PALETTE.enemies[event.kind].shell;
+          killOpts.color =
+            PALETTE.enemies[event.kind]?.shell ??
+            (event.isBoss ? PALETTE.enemies.boss.shell : PALETTE.enemies.crawler.shell);
           this.particles.emitKillBurst(event.x, event.y, event.radius, event.angle, killOpts);
           const killTrauma = event.isBoss ? shakeCfg.bossKillTrauma : shakeCfg.killTrauma;
           const dx = Math.cos(event.angle);
@@ -452,10 +517,11 @@ export class FeedbackPipeline {
       this.pushHeavyTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY);
     }
 
-    for (const targetId of killedInBatch) {
-      this.hitFlash.clearTarget(targetId);
+    for (let i = 0; i < killedIds.length; i += 1) {
+      this.hitFlash.clearTarget(killedIds[i]!);
     }
     killedInBatch.clear();
+    killedIds.length = 0;
   }
 
   /**
@@ -521,10 +587,13 @@ export class FeedbackPipeline {
     this.damageNumbers.clear();
     this.screenShake.reset();
     this.particles.clear();
+    this.overPenTrailsScratch.length = 0;
     this.currentRecoilOffset = 0;
     this.muzzleFlashCooldownMs = 0;
     this.normalTraumaBudgetUsed = 0;
     this.heavyTraumaBudgetUsed = 0;
+    this.killedInBatchScratch.clear();
+    this.killedIdsArrayScratch.length = 0;
     this.shakeScratch.offsetX = 0;
     this.shakeScratch.offsetY = 0;
     this.shakeScratch.rotationRad = 0;

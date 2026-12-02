@@ -916,7 +916,12 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
           s.fxGfx.clear();
           s.renderWorld(1);
           const tri = s.fxGfx.triangles.find(
-            (tr) => tr.color === ringColor || tr.color === 0xf87171 || tr.color === 0xd4a56a,
+            (tr) =>
+              tr.color === ringColor ||
+              tr.color === 0xfca5a5 ||
+              tr.color === 0xfdba74 ||
+              tr.color === 0xf87171 ||
+              tr.color === 0xd4a56a,
           );
           expect(tri).toBeDefined();
           lums.push(hexRelLum(blendOverBg(tri!.color, tri!.alpha, 0x25282f)));
@@ -954,7 +959,8 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
     const scene = new AshtideScene();
     const s = attachSceneMocks(scene);
 
-    // 1. 4-card compact overlay with 153-char REACTIVE_COUNTERBARRAGE must fit inside cardH = 144 without clipping
+    // 1. 4-card compact overlay renders real cards cleanly at crisp 13px <= 2 lines,
+    //    and still steps down to <= 11px for extra-dense >= 135 CJK fallback text without clipping
     const longCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
     expect(longCard).toBeDefined();
     s.sim.phase = 'upgrade';
@@ -966,7 +972,16 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
     ];
     s.renderOverlays();
     const slot0Summary = s.upgradeCardSlots[0]!.summaryText;
-    // With compact 4-card cardH=144, extra-dense >= 135 CJK units steps down to 11px so 5 lines fit cleanly inside 144px
+    expect(slot0Summary.fontSize).toBe(13);
+
+    // Extra-dense unmapped >= 135 CJK fallback summary still steps down to <= 11px inside cardH = 144
+    s.sim.upgradeChoices = [
+      { id: 'synthetic-dense-r18', name: longCard.name, category: '生存', summary: longCard.ruleHook.ruleChangeSummary, kind: 'rule_card' },
+      { id: 'c2', name: '测试卡二', category: '弹道附加', summary: '测试说明', kind: 'rule_card' },
+      { id: 'c3', name: '测试卡三', category: '炮体改造', summary: '测试说明', kind: 'rule_card' },
+      { id: 'c4', name: '测试卡四', category: '潮汐', summary: '测试说明', kind: 'rule_card' },
+    ];
+    s.renderOverlays();
     expect(slot0Summary.fontSize).toBeLessThanOrEqual(11);
 
     // 2. 6-char turret name in overheat lock mode stays strictly clear of throttle '-' button at x = 250

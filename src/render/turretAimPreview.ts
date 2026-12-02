@@ -53,12 +53,12 @@ const BREACH_SCATTER_BASE_HALF_RAD = (19 * Math.PI) / 360;
 const RAPID_STREAM_BASE_HALF_RAD = (1.4 * Math.PI) / 360;
 
 // WCAG 1.4.11 (>= 3.0:1 over #25282f) and channel-wise monotonic (steady <= flash) color pairs
-const COLOR_MORTAR_STEADY = 0xee9244;
+const COLOR_MORTAR_STEADY = 0xf5a646;
 const COLOR_MORTAR_FLASH = 0xfde047;
 
 const COLOR_SCATTER_STEADY = 0xf2a84b;
 const COLOR_SCATTER_FLASH = 0xfde05c;
-const COLOR_SCATTER_ARC_STEADY = 0xe89b3c;
+const COLOR_SCATTER_ARC_STEADY = 0xf2a84b;
 const COLOR_SCATTER_ARC_FLASH = 0xfccf4d;
 
 const COLOR_BLADE_OUT_STEADY = 0x82c4e8;
@@ -80,12 +80,12 @@ const COLOR_SLUG_GOLD_FLASH = 0xfde058;
 
 const COLOR_RAPID_COOL_STEADY = 0x72c2f0;
 const COLOR_RAPID_COOL_FLASH = 0xb0e8ff;
-const COLOR_RAPID_WARM_STEADY = 0xe89b3c;
+const COLOR_RAPID_WARM_STEADY = 0xf2a84b;
 const COLOR_RAPID_WARM_FLASH = 0xfccf4d;
 
 const COLOR_REDLINE_STEADY = 0xf2a33c;
 const COLOR_REDLINE_FLASH = 0xfde047;
-const COLOR_OVERHEAT_STEADY = 0xf58458;
+const COLOR_OVERHEAT_STEADY = 0xfca474;
 const COLOR_OVERHEAT_FLASH = 0xffb48a;
 
 function buildUnitCircleTable(segs: number): Float32Array {
@@ -755,8 +755,8 @@ function drawDelayedMortarPreview(
     : inRedline
       ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
       : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
-  const ringAlpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
-  const tickAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+  const ringAlpha = computePulseAlpha(0.86, 0.06, 0.06, effFlash, pulse01);
+  const tickAlpha = computePulseAlpha(0.88, 0.06, 0.04, effFlash, pulse01);
 
   // 1. Dashed blast-radius landing preview ring (exact blastRadius, clipped cleanly to highway rect)
   if (hasClipRect) {
@@ -914,7 +914,7 @@ function drawBreachScatterPreview(
     : lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash);
 
   const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
-  const arcAlpha = computePulseAlpha(0.76, 0.1, 0.08, effFlash, pulse01);
+  const arcAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
 
   const clampedAimAngle = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
   const leftAngle = Math.max(MIN_AIM_ANGLE, clampedAimAngle - coneHalfRad);

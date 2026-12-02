@@ -225,6 +225,7 @@ export interface RenderBossAbilityEvent {
   readonly x: number;
   readonly y: number;
   readonly value: number;
+  readonly backfireShieldDamage?: number;
 }
 
 export type RenderSimEvent =

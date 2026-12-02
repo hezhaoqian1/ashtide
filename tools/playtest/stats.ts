@@ -1,3 +1,4 @@
+import { createBotPolicyRuntime } from './bot-policy.ts';
 import type {
   BossEncounterRecord,
   CdpHeapTimelineSample,
@@ -74,6 +75,57 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
     p95: roundMetric(pickPercentile(finite, 95)),
     p99: roundMetric(pickPercentile(finite, 99)),
     max: roundMetric(finite[finite.length - 1] ?? 0),
+  };
+}
+
+export interface MultiRunSpreadEvaluation {
+  readonly count: number;
+  readonly min: number;
+  readonly median: number;
+  readonly max: number;
+  readonly spreadRatio: number;
+  readonly highVarianceWarning: boolean;
+}
+
+/**
+ * [R40-9] Evaluates intra-build multi-run dispersion (`(max - min) / median`) so high-variance
+ * benchmark series (>15% by default) are flagged instead of attributed via single-series medians.
+ */
+export function evaluateMultiRunSpread(
+  samples: readonly number[],
+  warnThresholdRatio = 0.15,
+): MultiRunSpreadEvaluation {
+  const finite: number[] = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = samples[i];
+    if (v !== undefined && Number.isFinite(v)) {
+      finite.push(v);
+    }
+  }
+  if (finite.length === 0) {
+    return {
+      count: 0,
+      min: 0,
+      median: 0,
+      max: 0,
+      spreadRatio: 0,
+      highVarianceWarning: false,
+    };
+  }
+  finite.sort((a, b) => a - b);
+  const minRaw = finite[0] ?? 0;
+  const maxRaw = finite[finite.length - 1] ?? 0;
+  const medianRaw = pickPercentile(finite, 50);
+  const rawSpreadRatio = medianRaw > 0 ? (maxRaw - minRaw) / medianRaw : 0;
+  const safeThreshold =
+    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
+  return {
+    count: finite.length,
+    min: roundMetric(minRaw, 3),
+    median: roundMetric(medianRaw, 3),
+    max: roundMetric(maxRaw, 3),
+    spreadRatio: roundMetric(rawSpreadRatio, 4),
+    highVarianceWarning: finite.length >= 2 && rawSpreadRatio > safeThreshold,
   };
 }
 
@@ -480,6 +532,12 @@ export function compareDeterminism(
 
   mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
   mismatches.push(
+    ...compareStringList('appliedUpgrades', g1.appliedUpgrades, g2.appliedUpgrades),
+  );
+  mismatches.push(
+    ...compareStringList('preAppliedUpgrades', g1.preAppliedUpgrades, g2.preAppliedUpgrades),
+  );
+  mismatches.push(
     ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds ?? {}, g2.seenAshlingKinds ?? {}),
   );
   mismatches.push(
@@ -702,13 +760,43 @@ export function evaluatePolicyPairGate(
   if (t.policy !== 'tactical' || tacticalReport.policy !== 'tactical') {
     provenanceIssues.push(`tacticalReport.policy=${t.policy}`);
   }
+  if (d.outcome === 'timeout' || t.outcome === 'timeout') {
+    provenanceIssues.push(`outcome=(${d.outcome}, ${t.outcome})`);
+  }
+  if (d.metaLoadStatus !== 'ok' || t.metaLoadStatus !== 'ok') {
+    provenanceIssues.push(
+      `metaLoadStatus=(${String(d.metaLoadStatus)}, ${String(t.metaLoadStatus)})`,
+    );
+  }
+  if (d.selectedTurretConfirmed !== d.turretId || t.selectedTurretConfirmed !== t.turretId) {
+    provenanceIssues.push(
+      `confirmedTurret=(${String(d.selectedTurretConfirmed)}/${d.turretId}, ${String(t.selectedTurretConfirmed)}/${t.turretId})`,
+    );
+  }
+  if (
+    d.consoleErrorCount > 0 ||
+    dumbReport.consoleErrors.length > 0 ||
+    t.consoleErrorCount > 0 ||
+    tacticalReport.consoleErrors.length > 0
+  ) {
+    provenanceIssues.push(
+      `consoleErrors=(${Math.max(d.consoleErrorCount, dumbReport.consoleErrors.length)}, ${Math.max(t.consoleErrorCount, tacticalReport.consoleErrors.length)})`,
+    );
+  }
   if (d.turretId !== t.turretId) {
     provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
   }
-  const dumbSeed = d.seed ?? d.requestedSeed;
-  const tactSeed = t.seed ?? t.requestedSeed;
-  if (dumbSeed !== tactSeed || d.requestedSeed !== t.requestedSeed) {
-    provenanceIssues.push(`seed=(${String(dumbSeed)}, ${String(tactSeed)})`);
+  if (
+    d.seed === null ||
+    t.seed === null ||
+    d.seed !== d.requestedSeed ||
+    t.seed !== t.requestedSeed ||
+    d.seed !== t.seed ||
+    d.requestedSeed !== t.requestedSeed
+  ) {
+    provenanceIssues.push(
+      `seed=(${String(d.seed)}/${d.requestedSeed}, ${String(t.seed)}/${t.requestedSeed})`,
+    );
   }
   if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
     provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
@@ -722,6 +810,11 @@ export function evaluatePolicyPairGate(
       `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
     );
   }
+  if (dumbReport.ticksPerFrame !== tacticalReport.ticksPerFrame) {
+    provenanceIssues.push(
+      `ticksPerFrame=(${dumbReport.ticksPerFrame}, ${tacticalReport.ticksPerFrame})`,
+    );
+  }
   if (
     Boolean(dumbReport.environment.unlockAllCards) !==
       Boolean(tacticalReport.environment.unlockAllCards) ||
@@ -732,12 +825,93 @@ export function evaluatePolicyPairGate(
     );
   }
   if (
-    dumbReport.environment.gameTreeHash !== null &&
-    tacticalReport.environment.gameTreeHash !== null &&
+    dumbReport.environment.gameTreeHash === null ||
+    tacticalReport.environment.gameTreeHash === null ||
     dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
   ) {
     provenanceIssues.push(
-      `gameTreeHash=(${dumbReport.environment.gameTreeHash}, ${tacticalReport.environment.gameTreeHash})`,
+      `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
+    );
+  }
+  if (
+    dumbReport.environment.gameDirty !== false ||
+    tacticalReport.environment.gameDirty !== false
+  ) {
+    provenanceIssues.push(
+      `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
+    );
+  }
+  if (
+    dumbReport.environment.qaHarnessTreeHash === null ||
+    tacticalReport.environment.qaHarnessTreeHash === null ||
+    dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash
+  ) {
+    provenanceIssues.push(
+      `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
+    );
+  }
+  if (
+    dumbReport.environment.qaHarnessDirty !== false ||
+    tacticalReport.environment.qaHarnessDirty !== false
+  ) {
+    provenanceIssues.push(
+      `qaHarnessDirty=(${String(dumbReport.environment.qaHarnessDirty)}, ${String(tacticalReport.environment.qaHarnessDirty)})`,
+    );
+  }
+  const botRuntime = createBotPolicyRuntime();
+  const expectedDumbVersion = botRuntime.getPolicyVersion('dumb');
+  const expectedTactVersion = botRuntime.getPolicyVersion('tactical');
+  if (
+    dumbReport.environment.policyVersion !== expectedDumbVersion ||
+    tacticalReport.environment.policyVersion !== expectedTactVersion
+  ) {
+    provenanceIssues.push(
+      `policyVersion=(${dumbReport.environment.policyVersion}, ${tacticalReport.environment.policyVersion})`,
+    );
+  }
+  if (d.warmupFrames !== t.warmupFrames) {
+    provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
+  }
+  if (
+    dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
+    dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
+    dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr
+  ) {
+    provenanceIssues.push(
+      `viewport=(${dumbReport.environment.viewport.width}x${dumbReport.environment.viewport.height}@${dumbReport.environment.viewport.dpr}x, ${tacticalReport.environment.viewport.width}x${tacticalReport.environment.viewport.height}@${tacticalReport.environment.viewport.dpr}x)`,
+    );
+  }
+  if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
+    provenanceIssues.push(`pace=(${dumbReport.environment.pace}, ${tacticalReport.environment.pace})`);
+  }
+  if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
+    provenanceIssues.push(
+      `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
+    );
+  }
+  if (dumbReport.environment.crossOriginIsolated !== tacticalReport.environment.crossOriginIsolated) {
+    provenanceIssues.push(
+      `crossOriginIsolated=(${String(dumbReport.environment.crossOriginIsolated)}, ${String(tacticalReport.environment.crossOriginIsolated)})`,
+    );
+  }
+  if (dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion) {
+    provenanceIssues.push(
+      `chromeVersion=(${String(dumbReport.environment.chromeVersion)}, ${String(tacticalReport.environment.chromeVersion)})`,
+    );
+  }
+  if (dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer) {
+    provenanceIssues.push(
+      `webglRenderer=(${String(dumbReport.environment.webglRenderer)}, ${String(tacticalReport.environment.webglRenderer)})`,
+    );
+  }
+  if (dumbReport.environment.platform !== tacticalReport.environment.platform) {
+    provenanceIssues.push(
+      `platform=(${dumbReport.environment.platform}, ${tacticalReport.environment.platform})`,
+    );
+  }
+  if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {
+    provenanceIssues.push(
+      `screenshotsEnabled=(${String(dumbReport.environment.screenshotsEnabled)}, ${String(tacticalReport.environment.screenshotsEnabled)})`,
     );
   }
   if (provenanceIssues.length > 0) {
@@ -760,11 +934,46 @@ export function evaluatePolicyPairGate(
 
   const dumbWon = d.outcome === 'victory';
   const tacticalWon = t.outcome === 'victory';
-  if ((dumbWon && !tacticalWon) || (!dumbWon && !tacticalWon && t.finalTide <= d.finalTide)) {
+  const tiedJumpStartTide =
+    dumbReportedStart !== null &&
+    dumbReportedStart === tactReportedStart &&
+    d.finalTide === dumbReportedStart &&
+    t.finalTide === tactReportedStart;
+  const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
+  const tHpRatio =
+    t.finalHp !== null &&
+    t.maxHp !== null &&
+    Number.isFinite(t.finalHp) &&
+    Number.isFinite(t.maxHp) &&
+    t.maxHp > 0
+      ? t.finalHp / t.maxHp
+      : 0;
+  const dHpRatio =
+    d.finalHp !== null &&
+    d.maxHp !== null &&
+    Number.isFinite(d.finalHp) &&
+    Number.isFinite(d.maxHp) &&
+    d.maxHp > 0
+      ? d.finalHp / d.maxHp
+      : 0;
+  const tacticalBeatDumbOnDoubleVictory =
+    tHpRatio > dHpRatio + 1e-9 ||
+    (Math.abs(tHpRatio - dHpRatio) <= 1e-9 &&
+      (t.overheatCount < d.overheatCount ||
+        (t.overheatCount === d.overheatCount && t.kills > d.kills)));
+  if (
+    (dumbWon && !tacticalWon) ||
+    (dumbWon && tacticalWon && !tacticalBeatDumbOnDoubleVictory) ||
+    (!dumbWon &&
+      !tacticalWon &&
+      (t.finalTide < d.finalTide || (t.finalTide === d.finalTide && !tacticalBeatDumbOnTiedLoss)))
+  ) {
+    const tHpLabel = `${String(t.finalHp ?? 'n/a')}/${String(t.maxHp ?? 'n/a')} (${(tHpRatio * 100).toFixed(1)}%)`;
+    const dHpLabel = `${String(d.finalHp ?? 'n/a')}/${String(d.maxHp ?? 'n/a')} (${(dHpRatio * 100).toFixed(1)}%)`;
     alarms.push({
       code: 'tactical_underperformed_dumb',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide}) did not outperform dumb (${d.outcome} T${d.finalTide}) — check bot policy / drafting regressions!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} hp=${tHpLabel} oh=${t.overheatCount} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} hp=${dHpLabel} oh=${d.overheatCount} kills=${d.kills}) — check bot policy / drafting regressions!`,
     });
   }
 

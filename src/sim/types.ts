@@ -1,13 +1,19 @@
+import type { AnyUpgradeCardDef, CardArchetype } from '../data/cardsExpansion.ts';
 import type {
+  CardRarity,
   FieldTuningDef,
   RecoilTier,
   TideDraftKind,
   TidebringerId,
   TurretDelivery,
-  UpgradeCardDef,
 } from '../data/types.ts';
 
 export type {
+  AnyUpgradeCardDef,
+  CardArchetype,
+} from '../data/cardsExpansion.ts';
+export type {
+  CardRarity,
   FieldTuningDef,
   RecoilTier,
   TideDraftKind,
@@ -257,6 +263,7 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  telegraphShieldDamageTaken?: number;
   chargeInterruptThresholdRatio?: number;
   chargeInterruptStaggerTicks?: number;
   chargeInterruptPushbackPx?: number;
@@ -282,6 +289,20 @@ export interface Asher {
   snareTicksLeft?: number;
   snareSpeedMult?: number;
   isOffspring?: boolean;
+  offspringSpawnTick?: number;
+  ruptureMarkTicksLeft?: number;
+  ruptureBonusRatio?: number;
+  emberChargeCount?: number;
+  emberChargeTicksLeft?: number;
+  emberLastAttachTick?: number;
+  arcAnchorTicksLeft?: number;
+  arcAnchorAttachedTick?: number;
+  lastOverkillHitTick?: number;
+  quenchSlowTicksLeft?: number;
+  quenchSlowSpeedMult?: number;
+  lastFuelAirHitTick?: number;
+  lastPainShackleTransferTick?: number;
+  lastPainShackleSourceTick?: number;
 }
 
 export interface Projectile {
@@ -298,6 +319,7 @@ export interface Projectile {
   baseDamage: number;
   isCrit: boolean;
   inRedline?: boolean;
+  inLaw3Hot?: boolean;
   pierceLeft: number;
   piercedCount: number;
   bouncesLeft: number;
@@ -312,6 +334,7 @@ export interface Projectile {
   originY?: number;
   traveledDist?: number;
   maxRange?: number;
+  falloffMaxRange?: number;
   optimalRangeMax?: number;
   farRangeDamageMult?: number;
   knockback?: number;
@@ -334,6 +357,45 @@ export interface Projectile {
   returnStartX?: number;
   returnStartY?: number;
   bladeMaxPierce?: number;
+  wallBouncesLeft?: number;
+  hasWallBounced?: boolean;
+  isShieldEmpowered?: boolean;
+  isAegisForgeShot?: boolean;
+  /** Snapshot of firing throttle tier >= 2 for #31 ballistics-casing-bypass (undefined outside #31). */
+  isHighThrottleShot?: boolean;
+  isDeployableShot?: boolean;
+  isRicochetShot?: boolean;
+  emberPlantsCount?: number;
+  emberVolleyId?: number;
+  /** Shot volley identifier (shotsFired+1) stamped while #43 pain-shackle is active so single-volley multi-tick hits cannot self-transfer on link creation. */
+  volleyId?: number;
+}
+
+export const MAX_DEPLOYABLES = 6;
+
+export type DeployableKind =
+  | 'shoulder_autocannon'
+  | 'arc_pylon'
+  | 'slag_mine'
+  | 'thermal_sink'
+  | 'weld_drone'
+  | 'gravity_barricade';
+
+export interface DeployableEntity {
+  readonly id: number;
+  readonly kind: DeployableKind;
+  x: number;
+  y: number;
+  radius: number;
+  permanent: boolean;
+  remainingTicks: number;
+  maxTicks: number;
+  actionCooldownTicks: number;
+  relayCooldownTicks: number;
+  hp: number;
+  maxHp: number;
+  createdAtTick: number;
+  side: -1 | 0 | 1;
 }
 
 export interface BurnZone {
@@ -345,6 +407,16 @@ export interface BurnZone {
   armorShred?: number;
   remainingTicks: number;
   maxTicks: number;
+  createdAtTick?: number;
+}
+
+export interface PainShackleLink {
+  readonly id: number;
+  readonly aId: number;
+  readonly bId: number;
+  remainingTicks: number;
+  maxTicks: number;
+  cooldownTicksLeft?: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -393,6 +465,8 @@ export interface CardModifiers {
   fieldRepairHoldDelaySec: number;
   fieldRepairPerSec: number;
   fieldRepairHoldTicks: number;
+  fieldRepairMaxPerTide: number;
+  fieldRepairUsedInTide: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
@@ -430,6 +504,8 @@ export interface CardModifiers {
   ventBarrierOverheatSelfDamage: number;
   ventBarrierHp: number;
   ventBarrierArmed: boolean;
+  ventBarrierMaxGrantsPerTide: number;
+  ventBarrierGrantsInTide: number;
   salvageExtraArmoredPerTide: number;
   salvageMinExtraTide: number;
   salvagePulseRadius: number;
@@ -444,12 +520,217 @@ export interface CardModifiers {
   offspringHarvestStacks: number;
 }
 
+export interface ExpansionCardModifiers {
+  hasGearshiftSurge: boolean;
+  gearshiftTriggerCooldownTicks: number;
+  gearshiftWindowDurationTicks: number;
+  gearshiftMinShots: number;
+  gearshiftMaxShots: number;
+  gearshiftSurgeHeatMult: number;
+  gearshiftSurgeDamageMult: number;
+  gearshiftBonusCritChance: number;
+  gearshiftStaleThresholdTicks: number;
+  gearshiftStaleHeatMult: number;
+  gearshiftCooldownTicks: number;
+  gearshiftSurgeActive: boolean;
+  gearshiftSurgeWindowTicks: number;
+  gearshiftSurgeExpireTicks: number;
+  gearshiftSurgeShotsUsed: number;
+  sameTierFiringTicks: number;
+  gearshiftHoldReleaseTicks: number;
+  hasRedlineGovernor: boolean;
+  redlineGovHeatMult: number;
+  redlineGovPierceBonus: number;
+  redlineGovMortarBlastMult: number;
+  redlineGovArmorShredBonus: number;
+  redlineGovForcedOverheatRatio: number;
+  redlineGovSubRedlineDamageMult: number;
+  hasSkewerRupture: boolean;
+  skewerFirstHitDamageMult: number;
+  skewerPerPierceBonus: number;
+  skewerMaxRampStacks: number;
+  skewerTotalPierceRampHardCap: number;
+  skewerRuptureIncomingBonus: number;
+  skewerRuptureDurationTicks: number;
+  guardrailMaxWallBounces: number;
+  guardrailUnbankedDamageMult: number;
+  guardrailBankedDamageMult: number;
+  guardrailBankedPierceBonus: number;
+  guardrailBankedArmorShredBonus: number;
+  guardrailBankedRangeMult: number;
+  hasOverkillConcussion: boolean;
+  overkillDirectDamageMult: number;
+  overkillTransferRatio: number;
+  overkillRadiusRoadUnits: number;
+  overkillConeHalfAngleDeg: number;
+  overkillArmorShred: number;
+  overkillKnockbackRoadUnits: number;
+  overkillMaxBaseDamageMult: number;
+  overkillMaxTriggersPerTick: number;
+  overkillTriggersThisTick: number;
+  hasEmberDetonator: boolean;
+  emberDirectDamageMult: number;
+  emberMaxChargesPerTarget: number;
+  emberMaxGlobalCharges: number;
+  emberChargeDurationTicks: number;
+  emberAttachCooldownTicks: number;
+  emberHoldFireDetonateTicks: number;
+  emberFlatBlastDamage: number;
+  emberBaseDamageScale: number;
+  emberAutoOverloadDamageMult: number;
+  emberBlastRadiusRoadUnits: number;
+  emberArmorShred: number;
+  emberBurnDurationTicks: number;
+  emberBurnDps: number;
+  emberHoldFireTicks: number;
+  globalEmberChargeCount: number;
+  /** Bounded (<=16 pairs = 32 ints) flat [volleyId, count] records capping multi-pellet ember plants per volley (zero-GC). */
+  emberVolleyPlants: number[];
+  hasArcConductor: boolean;
+  arcDirectDamageMult: number;
+  arcAnchorDurationTicks: number;
+  arcMaxGlobalAnchors: number;
+  arcChainRadiusRoadUnits: number;
+  arcMaxHops: number;
+  arcDamageRatio: number;
+  arcArmorShred: number;
+  arcDischargeCooldownDurationTicks: number;
+  arcDischargeCooldownTicks: number;
+  lastArcDischargeTick: number;
+  hasAegisDischarge: boolean;
+  aegisTideStartShield: number;
+  aegisMinMaxBarrier: number;
+  aegisHitsPerRefill: number;
+  aegisShieldRefillAmount: number;
+  aegisForgeCooldownResetTicks: number;
+  aegisShieldCostPerTrigger: number;
+  aegisDischargeIntervalTicks: number;
+  aegisEmpoweredDamageMult: number;
+  aegisUnempoweredDirectMult: number;
+  aegisEmpoweredArmorShredBonus: number;
+  aegisEmpoweredKnockbackRoadUnits: number;
+  aegisUnshieldedIncomingMult: number;
+  aegisHitCounter: number;
+  aegisForgeCooldownTicks: number;
+  aegisDischargeCooldownTicks: number;
+  aegisEmpoweredWindowTicks: number;
+  aegisEmpoweredMaxShots: number;
+  aegisEmpoweredRemainingTicks: number;
+  aegisEmpoweredShotsLeft: number;
+  aegisMaxShieldForgedPerTide: number;
+  aegisForgedInTide: number;
+  hasShoulderAutocannon: boolean;
+  shoulderFireIntervalTicks: number;
+  shoulderTurretDamage: number;
+  shoulderTurretArmorShred: number;
+  shoulderTurretRangePx: number;
+  shoulderMaxAmmoCharges: number;
+  shoulderTideStartAmmoCharges: number;
+  shoulderHeatPerCharge: number;
+  shoulderMinBaseHeatFloorRatio: number;
+  shoulderAmmoCharges: number;
+  shoulderChargeHeatAccumulator: number;
+  lastMainHitAsherId: number;
+  lastMainHitTick: number;
+  hasArcPylon: boolean;
+  pylonHeatThreshold: number;
+  pylonMinBaseHeatFloorRatio: number;
+  pylonLifetimeTicks: number;
+  pylonMaxActive: number;
+  pylonPulseIntervalTicks: number;
+  pylonPulseRadiusRoadUnits: number;
+  pylonPulseMaxTargets: number;
+  pylonPulseDamage: number;
+  pylonPulseArmorShred: number;
+  pylonRelayRadiusRoadUnits: number;
+  pylonRelayMaxTargets: number;
+  pylonRelayDamageRatio: number;
+  pylonRelayArmorShred: number;
+  pylonRelayCooldownDurationTicks: number;
+  pylonGlobalRelayCooldownTicks: number;
+  pylonDirectDamageMult: number;
+  pylonHeatAccumulator: number;
+  hasQuenchDischarge: boolean;
+  quenchMinHeatRatio: number;
+  quenchCooldownResetTicks: number;
+  quenchCooldownTicks: number;
+  quenchMinVentHeat: number;
+  quenchMaxVentHeat: number;
+  quenchRangeRoadUnits: number;
+  quenchConeHalfAngleDeg: number;
+  quenchBaseDamage: number;
+  quenchDamagePerVentedHeat: number;
+  quenchArmorShred: number;
+  quenchSlowSpeedMult: number;
+  quenchSlowDurationTicks: number;
+  quenchCoolTierFireRateMult: number;
+  quenchRecoveryDurationTicks: number;
+  quenchRecoveryTicks: number;
+  hasCasingBypass: boolean;
+  casingBypassRatio: number;
+  casingHeavyArmorShredBonus: number;
+  casingUnshieldedDamageMult: number;
+  casingSuppressShieldBreak: boolean;
+  hasScorchFuelAir: boolean;
+  fuelAirArmingGraceTicks: number;
+  fuelAirBlastRadiusMult: number;
+  fuelAirMaxBlastRadiusPx: number;
+  fuelAirRemainingBurnRatio: number;
+  fuelAirFlatBonusDamage: number;
+  fuelAirMinDamageCap: number;
+  fuelAirMaxBaseDamageCapMult: number;
+  fuelAirArmorShred: number;
+  fuelAirMaxDetonationsPerTick: number;
+  fuelAirDetonationsThisTick: number;
+  fuelAirHeatMult: number;
+  fuelAirMortarBlastMult: number;
+  hasPainShackle: boolean;
+  shackleLinkTimeoutTicks: number;
+  shackleLinkMaxDistRoadUnits: number;
+  shackleDurationTicks: number;
+  shackleMaxActiveLinks: number;
+  shackleBreakDistRoadUnits: number;
+  shackleTransferRatio: number;
+  shackleBossTransferRatio: number;
+  shackleMaxBaseDamageCapMult: number;
+  shackleActiveHeatMult: number;
+  shackleArmorShred: number;
+  shackleDirectDamageMult: number;
+  lastShackleTargetId: number;
+  lastShackleHitTick: number;
+  lastShackleVolleyId: number;
+  hasBulwarkSlam: boolean;
+  bulwarkTideStartShield: number;
+  bulwarkMinMaxBarrier: number;
+  bulwarkAbsorbThreshold: number;
+  bulwarkMinShatterAbsorb: number;
+  bulwarkCooldownResetTicks: number;
+  bulwarkCooldownTicks: number;
+  bulwarkMaxCycleAbsorbCap: number;
+  bulwarkSlamRadiusRoadUnits: number;
+  bulwarkBaseDamage: number;
+  bulwarkDamagePerAbsorbed: number;
+  bulwarkArmorShred: number;
+  bulwarkKnockbackRoadUnits: number;
+  bulwarkKbResistBypassRatio: number;
+  bulwarkNormalKnockbackMult: number;
+  bulwarkDirectDamageMult: number;
+  bulwarkAbsorbedAccum: number;
+  bulwarkRebuiltInTide: number;
+  lastOfferedRuleCardIds: string[];
+  consecutiveNoExpansionDrafts: number;
+  poolCardIds: string[];
+}
+
 export interface UpgradeChoiceView {
   readonly id: string;
   readonly name: string;
   readonly category: string;
   readonly summary: string;
   readonly kind?: TideDraftKind;
+  readonly archetype?: CardArchetype;
+  readonly rarity?: CardRarity;
+  readonly oneLiner?: string;
 }
 
 export interface RunSummary {
@@ -470,6 +751,7 @@ export interface FireEvent {
   readonly angle: number;
   readonly heatRatio: number;
   readonly inRedline?: boolean;
+  readonly inLaw3Hot?: boolean;
   readonly delivery?: TurretDelivery;
 }
 
@@ -489,6 +771,7 @@ export interface HitEvent {
   readonly angle: number;
   readonly flashMs: number;
   readonly isCounterSalvo?: boolean;
+  readonly bypassedShield?: boolean;
 }
 
 export interface KillEvent {
@@ -609,6 +892,8 @@ export interface BossAbilityEvent {
   readonly x: number;
   readonly y: number;
   readonly value: number;
+  /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
+  readonly backfireShieldDamage?: number;
 }
 
 export interface UpgradeOfferedEvent {
@@ -638,6 +923,109 @@ export interface RunEndEvent {
   readonly score: number;
 }
 
+export interface GuardrailBounceEvent {
+  readonly type: 'guardrail_bounce';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly side: 'left' | 'right';
+}
+
+export interface OverkillBlastEvent {
+  readonly type: 'overkill_blast';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly damage: number;
+  readonly hitCount: number;
+  readonly angle?: number;
+}
+
+export interface EmberDetonateEvent {
+  readonly type: 'ember_detonate';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly charges: number;
+  readonly damage: number;
+  readonly hitCount: number;
+  readonly eventSpan?: number;
+}
+
+export interface ArcChainEvent {
+  readonly type: 'arc_chain';
+  readonly tick: number;
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly toX: number;
+  readonly toY: number;
+  readonly damage: number;
+  readonly viaPylon: boolean;
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon';
+}
+
+export interface ShieldDischargeEvent {
+  readonly type: 'shield_discharge';
+  readonly tick: number;
+  readonly shieldSpent: number;
+  readonly shieldRemaining: number;
+}
+
+export interface DeployableSpawnEvent {
+  readonly type: 'deployable_spawn';
+  readonly tick: number;
+  readonly deployableId: number;
+  readonly kind: DeployableKind;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface DeployableFireEvent {
+  readonly type: 'deployable_fire';
+  readonly tick: number;
+  readonly deployableId: number;
+  readonly kind: DeployableKind;
+  readonly x: number;
+  readonly y: number;
+  readonly targetX: number;
+  readonly targetY: number;
+}
+
+export interface QuenchConeEvent {
+  readonly type: 'quench_cone';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly rangePx: number;
+  readonly halfAngleRad: number;
+  readonly ventedHeat: number;
+  readonly hitCount: number;
+}
+
+export interface FuelAirBlastEvent {
+  readonly type: 'fuel_air_blast';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly damage: number;
+  readonly hitCount?: number;
+  readonly eventSpan?: number;
+}
+
+export interface BulwarkSlamEvent {
+  readonly type: 'bulwark_slam';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly damage: number;
+  readonly hitCount: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -655,7 +1043,17 @@ export type SimEvent =
   | BossAbilityEvent
   | UpgradeOfferedEvent
   | UpgradePickedEvent
-  | RunEndEvent;
+  | RunEndEvent
+  | GuardrailBounceEvent
+  | OverkillBlastEvent
+  | EmberDetonateEvent
+  | ArcChainEvent
+  | ShieldDischargeEvent
+  | DeployableSpawnEvent
+  | DeployableFireEvent
+  | QuenchConeEvent
+  | FuelAirBlastEvent
+  | BulwarkSlamEvent;
 
 export interface SimState {
   seed: number;
@@ -677,6 +1075,8 @@ export interface SimState {
   ashers: Asher[];
   projectiles: Projectile[];
   burnZones: BurnZone[];
+  deployables: DeployableEntity[];
+  painShackles?: PainShackleLink[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;
@@ -684,6 +1084,7 @@ export interface SimState {
   clearHealAmount: number;
   rewardMultiplier: number;
   cardMods: CardModifiers;
+  expansionMods?: ExpansionCardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
   activeDraftKind: TideDraftKind | null;
   summary: RunSummary | null;
@@ -702,6 +1103,7 @@ export interface CreateSimOptions {
   readonly enableUpgrades?: boolean;
   readonly startTide?: number;
   readonly tideProvider?: TideProvider;
-  readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly upgradeCards?: readonly AnyUpgradeCardDef[];
+  readonly includeExpansionCards?: boolean;
   readonly fieldTunings?: readonly FieldTuningDef[];
 }

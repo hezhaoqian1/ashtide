@@ -602,9 +602,9 @@ describe('R25 Scene Audit Regressions (R25-4, R25-5, R25-6, R25-7)', () => {
       expect(ringTris.length).toBeGreaterThanOrEqual(28);
       const sample = ringTris[0]!;
       if (idx === 0) {
-        // Flash-OFF steady look must remain exact 0xd4a56a @ 0.56 (WCAG ~3.07:1)
+        // Flash-OFF steady look remains canonical ochre 0xd4a56a @ 0.78 (>= 3.20:1 even over 2x Bulwark aura)
         expect(sample.color).toBe(0xd4a56a);
-        expect(sample.alpha).toBeCloseTo(0.56, 3);
+        expect(sample.alpha).toBeCloseTo(0.78, 3);
       }
       const cr = wcagContrast(sample.color, sample.alpha, ASPHALT_HEX);
       const lum = relativeLuminanceHex(blendOverHex(sample.color, sample.alpha, ASPHALT_HEX));

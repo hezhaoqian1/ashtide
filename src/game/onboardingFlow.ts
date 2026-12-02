@@ -173,7 +173,7 @@ export function createOnboardingViewScratch(): MutableOnboardingViewState {
  * Guides new players through aiming, throttle/redline heat management, and upgrade card
  * picking during live play without modal walls or combat pauses.
  *
- * `step(dtMs, phase)` is strictly zero-allocation.
+ * `step(dtMs, phase, bannerDeferred)` is strictly zero-allocation.
  */
 export class OnboardingFlowController {
   private readonly disabled: boolean;
@@ -367,15 +367,18 @@ export class OnboardingFlowController {
 
   /**
    * Advances onboarding timers and timeout fallbacks.
+   * When `bannerDeferred` is true (e.g., a central tide/card/debut banner hides onboarding HUD),
+   * freezes `confirmRemainingMs` and `stepElapsedMs` so confirmation toasts and step timeouts
+   * are never silently consumed while hidden.
    * Strictly zero-allocation on every frame.
    * Returns `true` if a step completed during this frame.
    */
-  step(dtMs: number, phase: SimPhase): boolean {
+  step(dtMs: number, phase: SimPhase, bannerDeferred = false): boolean {
     if (this.disabled) {
       return false;
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (safeDt <= 0) {
+    if (safeDt <= 0 || bannerDeferred === true) {
       return false;
     }
 
@@ -533,6 +536,96 @@ export class OnboardingFlowController {
     this.stepElapsedMs = 0;
     this.clearConfirmToast();
     this.currentStep = this.resolveCurrentStep();
+  }
+
+  /**
+   * Monotonically merges externally-synced onboarding progress (e.g. cross-tab storage sync)
+   * without regressing local state or double-triggering confirm toasts.
+   * Clears stale pending patch bits already satisfied externally and clears active step/confirm
+   * timers when external sync transitions the controller to completed.
+   * Returns `true` iff internal controller state actually changed (O(1) steady-state no-op).
+   */
+  syncExternalProgress(progress: OnboardingProgressPatch | OnboardingProgressSnapshot): boolean {
+    if (this.disabled || !progress) {
+      return false;
+    }
+
+    const extCompleted = progress.completed === true;
+    const extAimed = progress.aimed === true || extCompleted;
+    const extShiftedThrottle = progress.shiftedThrottle === true || extCompleted;
+    const extPickedCard = progress.pickedCard === true || extCompleted;
+
+    const prevAimed = this.aimed;
+    const prevShiftedThrottle = this.shiftedThrottle;
+    const prevPickedCard = this.pickedCard;
+    const prevCompleted = this.completed;
+    const prevStep = this.currentStep;
+    const prevPendingMask = this.pendingPatchMask;
+
+    const rawAimed = prevAimed || extAimed;
+    const rawShiftedThrottle = prevShiftedThrottle || extShiftedThrottle;
+    const rawPickedCard = prevPickedCard || extPickedCard;
+    const nextCompleted =
+      prevCompleted || extCompleted || (rawAimed && rawShiftedThrottle && rawPickedCard);
+    const nextAimed = rawAimed || nextCompleted;
+    const nextShiftedThrottle = rawShiftedThrottle || nextCompleted;
+    const nextPickedCard = rawPickedCard || nextCompleted;
+
+    let satisfiedMask = 0;
+    if (extAimed) {
+      satisfiedMask |= PATCH_BIT_AIMED;
+    }
+    if (extShiftedThrottle) {
+      satisfiedMask |= PATCH_BIT_SHIFTED_THROTTLE;
+    }
+    if (extPickedCard) {
+      satisfiedMask |= PATCH_BIT_PICKED_CARD;
+    }
+    if (extCompleted || (extAimed && extShiftedThrottle && extPickedCard)) {
+      satisfiedMask |=
+        PATCH_BIT_AIMED |
+        PATCH_BIT_SHIFTED_THROTTLE |
+        PATCH_BIT_PICKED_CARD |
+        PATCH_BIT_COMPLETED;
+    }
+    const nextPendingMask = prevPendingMask & ~satisfiedMask;
+
+    this.aimed = nextAimed;
+    this.shiftedThrottle = nextShiftedThrottle;
+    this.pickedCard = nextPickedCard;
+    this.completed = nextCompleted;
+    this.pendingPatchMask = nextPendingMask;
+
+    const nextStep = this.resolveCurrentStep();
+    const changed =
+      nextAimed !== prevAimed ||
+      nextShiftedThrottle !== prevShiftedThrottle ||
+      nextPickedCard !== prevPickedCard ||
+      nextCompleted !== prevCompleted ||
+      nextStep !== prevStep ||
+      nextPendingMask !== prevPendingMask;
+
+    if (!changed) {
+      return false;
+    }
+
+    this.currentStep = nextStep;
+    if (nextCompleted && !prevCompleted) {
+      this.stepElapsedMs = 0;
+      this.hasAimAnchor = false;
+      this.aimMoveAccumPx = 0;
+      this.hasLandedHit = false;
+      this.stepCompletedCue = false;
+      this.clearConfirmToast();
+    } else if (nextStep !== prevStep) {
+      this.stepElapsedMs = 0;
+      if (nextAimed && !prevAimed) {
+        this.hasAimAnchor = false;
+        this.aimMoveAccumPx = 0;
+        this.hasLandedHit = false;
+      }
+    }
+    return true;
   }
 
   getViewState(

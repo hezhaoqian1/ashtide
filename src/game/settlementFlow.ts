@@ -5,8 +5,20 @@ import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
 
+/**
+ * Compact T20 Climax Victory headline (4 CJK chars, ~142px at 34px bold + 6px stroke),
+ * centered at x=270 so its right edge (~341px) clears `SETTLEMENT_NEW_BEST_BADGE` (x=374) by >= 30px.
+ */
+export const CLIMAX_VICTORY_TITLE_TEXT = '终烬崩落';
+
+/** Full dramatic subtitle displayed beneath the T20 Climax Victory headline inside the 412px panel width. */
+export const CLIMAX_VICTORY_SUBTITLE_TEXT = '三律灰冠已覆灭 · 二十潮全清';
+
 /** Maximum logical width (px) for an Armory card tile subtext line at 11px CJK sizing. */
 export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
+
+/** Maximum logical width (px) for a single-line Armory post-purchase notice at 12px CJK sizing. */
+export const ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448;
 
 /**
  * Concise, full-meaning Chinese effect tags for the 4 canonical unlockable Armory rule cards
@@ -65,8 +77,13 @@ export interface RunSettlementViewState {
   readonly score: number;
   readonly settlement: RunAshSettlement | null;
   readonly roll: RunSettlementRollDisplay;
+  /** True only when T20 climax victory flag is enabled on a valid non-stress victory settlement. */
+  readonly isClimaxVictory: boolean;
   readonly titleText: string;
+  /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
+  readonly climaxSubtitleText: string | null;
   readonly primaryCtaLabel: string;
+  readonly quickRestartCtaLabel: string;
   readonly secondaryHintText: string;
   readonly ashBreakdownText: string;
   readonly newBestBadgeText: string;
@@ -87,10 +104,14 @@ export interface BuildRunSettlementViewInput {
   readonly settlement: RunAshSettlement | null;
   readonly milestones?: MetaUnlockMilestones | null;
   readonly fallbackAshBalance?: number;
+  /** Live wallet Ash balance from MetaProgressionStore so cross-tab storage sync keeps Settlement total Ash synchronized with milestone progress. */
+  readonly liveAshBalance?: number;
   readonly elapsedMs: number;
   readonly durationMs?: number;
   /** When true, switches Settlement secondary hint copy to touch-first wording without PC key hints. */
   readonly isTouchMode?: boolean;
+  /** When true on a valid non-stress victory settlement, enables T20 Climax Victory presentation. */
+  readonly isClimaxVictory?: boolean;
 }
 
 export type RunSettlementViewInput = BuildRunSettlementViewInput;
@@ -103,6 +124,37 @@ export interface ArmoryCardTileSubtextInput {
   readonly excludedTurrets?: readonly TurretId[];
   readonly selectedTurretId?: TurretId;
   readonly maxWidthPx?: number;
+}
+
+export interface ArmoryPostPurchaseNoticeOptions {
+  readonly isMidRun?: boolean;
+  readonly isTouchMode?: boolean;
+  readonly maxWidthPx?: number;
+}
+
+export interface ArmoryGuidanceInput {
+  readonly affordableTurrets: number;
+  readonly affordableCards: number;
+  readonly affordableBonuses: number;
+  readonly isTouchMode: boolean;
+  readonly isFromEndScreen: boolean;
+  readonly midRunChanged: boolean;
+  readonly activeMidRunProgress: boolean;
+  readonly saveFailed: boolean;
+  readonly devCardsReadOnly: boolean;
+}
+
+export interface ArmoryGuidanceView {
+  readonly hasActionableGuidance: boolean;
+  readonly affordableTotal: number;
+  readonly defaultNotice: string;
+  readonly noticeIsHighlighted: boolean;
+  readonly turretsHeaderText: string;
+  readonly turretsHeaderColor: string;
+  readonly cardsHeaderText: string;
+  readonly cardsHeaderColor: string;
+  readonly bonusesHeaderText: string;
+  readonly bonusesHeaderColor: string;
 }
 
 function hasOwn(obj: object, key: PropertyKey): boolean {
@@ -123,6 +175,66 @@ function estimateCjk11PxTenths(text: string): number {
 /** Estimates rendered logical width (px) at 11px CJK font sizing (CJK > 0xff = 11px, ASCII/Latin = 6.2px). */
 export function estimateCjk11PxWidth(text: string): number {
   return estimateCjk11PxTenths(text) / 10;
+}
+
+function estimateCjk12PxTenths(text: string): number {
+  if (typeof text !== 'string') {
+    return 0;
+  }
+  let tenths = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    tenths += text.charCodeAt(i) > 0xff ? 120 : 68;
+  }
+  return tenths;
+}
+
+/** Estimates rendered logical width (px) at 12px CJK font sizing (CJK > 0xff = 12px, ASCII/Latin = 6.8px). */
+export function estimateCjk12PxWidth(text: string): number {
+  return estimateCjk12PxTenths(text) / 10;
+}
+
+/**
+ * Appends a concise post-settlement Armory purchase next-step nudge ("还可解锁 N 项" or "出击" prompt)
+ * strictly when the combined line fits comfortably within `maxWidthPx` (default `448px` at 12px CJK width).
+ * Returns `baseText` untouched during mid-run Armory, missing milestones, maxed Armory, or width overflow.
+ */
+export function formatArmoryPostPurchaseNotice(
+  baseText: string,
+  milestones: MetaUnlockMilestones | null | undefined,
+  options?: ArmoryPostPurchaseNoticeOptions,
+): string {
+  if (typeof baseText !== 'string') {
+    return '';
+  }
+  const trimmedBase = baseText.trimEnd();
+  if (
+    trimmedBase.length === 0 ||
+    options?.isMidRun === true ||
+    milestones === null ||
+    milestones === undefined
+  ) {
+    return baseText;
+  }
+  const safeMaxWidthPx =
+    options?.maxWidthPx !== undefined &&
+    Number.isFinite(options.maxWidthPx) &&
+    options.maxWidthPx > 0
+      ? options.maxWidthPx
+      : ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const affordableCount = sanitizeNonNegInt(milestones.affordableCount);
+  let suffix = '';
+  if (affordableCount > 0) {
+    suffix = ` · 还可解锁 ${affordableCount} 项`;
+  } else if (milestones.nextCheapestUnlock !== null) {
+    suffix = options?.isTouchMode === true ? ' · 轻点「出击」开战' : ' · 点「出击」开战';
+  } else {
+    return baseText;
+  }
+
+  const candidate = `${trimmedBase}${suffix}`;
+  return estimateCjk12PxTenths(candidate) <= maxWidthTenths ? candidate : baseText;
 }
 
 function toMaxWidthTenths(safeMaxWidthPx: number): number {
@@ -407,15 +519,42 @@ export function buildRunSettlementViewState(
     durationMs,
   );
   const fallbackBal = sanitizeNonNegInt(input.fallbackAshBalance ?? 0);
-  const roll: RunSettlementRollDisplay =
-    input.settlement === null && !input.isStressMode && fallbackBal > 0
-      ? {
-          ...rawRoll,
-          ashBalance: fallbackBal,
-          previousAshBalance: fallbackBal,
-          targetAshBalance: fallbackBal,
-        }
-      : rawRoll;
+  let roll: RunSettlementRollDisplay = rawRoll;
+  let hasExternalLiveSync = false;
+  if (input.settlement === null && !input.isStressMode && fallbackBal > 0) {
+    roll = {
+      ...rawRoll,
+      ashBalance: fallbackBal,
+      previousAshBalance: fallbackBal,
+      targetAshBalance: fallbackBal,
+    };
+  } else if (
+    !input.isStressMode &&
+    input.settlement !== null &&
+    input.liveAshBalance !== undefined &&
+    Number.isFinite(input.liveAshBalance)
+  ) {
+    const liveBal = sanitizeNonNegInt(input.liveAshBalance, rawRoll.targetAshBalance);
+    if (liveBal !== rawRoll.targetAshBalance) {
+      hasExternalLiveSync = true;
+      roll = rawRoll.complete
+        ? {
+            ...rawRoll,
+            ashBalance: liveBal,
+            targetAshBalance: liveBal,
+          }
+        : {
+            ...rawRoll,
+            ashBalance: interpolateCounter(
+              rawRoll.previousAshBalance,
+              liveBal,
+              rawRoll.easedProgress,
+              false,
+            ),
+            targetAshBalance: liveBal,
+          };
+    }
+  }
 
   const ashBreakdownText = input.isStressMode
     ? ''
@@ -430,7 +569,20 @@ export function buildRunSettlementViewState(
   let unlockTeaserText = '';
   let unlockProgressRatio = 0;
   if (milestones !== null) {
-    if (hasAffordableUnlock) {
+    const nextTarget = milestones.nextCheapestUnlock;
+    const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
+    if (
+      nextTarget !== null &&
+      nextCost > 0 &&
+      !roll.complete &&
+      !hasExternalLiveSync &&
+      roll.ashBalance < roll.targetAshBalance &&
+      roll.ashBalance < nextCost
+    ) {
+      const rollingMissingAsh = Math.max(1, nextCost - roll.ashBalance);
+      unlockTeaserText = `距「${nextTarget.name}」还差 ${rollingMissingAsh} 灰烬`;
+      unlockProgressRatio = clampRatio01(roll.ashBalance / nextCost);
+    } else if (hasAffordableUnlock) {
       let firstTurretName = '';
       const turretNames = milestones.affordableTurretNames;
       if (Array.isArray(turretNames)) {
@@ -452,10 +604,10 @@ export function buildRunSettlementViewState(
         unlockTeaserText = `军械库有 ${affordableCount} 项新武装可解锁！`;
       }
       unlockProgressRatio = 1;
-    } else if (milestones.nextCheapestUnlock !== null) {
-      const missingAsh = sanitizeNonNegInt(milestones.nextCheapestUnlock.missingAsh);
-      unlockTeaserText = `距「${milestones.nextCheapestUnlock.name}」还差 ${missingAsh} 灰烬`;
-      unlockProgressRatio = clampRatio01(milestones.nextCheapestUnlock.progressRatio);
+    } else if (nextTarget !== null) {
+      const missingAsh = sanitizeNonNegInt(nextTarget.missingAsh);
+      unlockTeaserText = `距「${nextTarget.name}」还差 ${missingAsh} 灰烬`;
+      unlockProgressRatio = clampRatio01(nextTarget.progressRatio);
     } else {
       unlockTeaserText = '军械库全部武装已满级';
       unlockProgressRatio = 1;
@@ -463,6 +615,13 @@ export function buildRunSettlementViewState(
   }
 
   const isTouchMode = input.isTouchMode === true;
+  const isClimaxVictory =
+    input.isClimaxVictory === true &&
+    !input.isStressMode &&
+    input.outcome === 'victory' &&
+    input.settlement !== null &&
+    input.settlement !== undefined &&
+    input.settlement.outcome === 'victory';
 
   return {
     active: input.active,
@@ -475,12 +634,19 @@ export function buildRunSettlementViewState(
     score: sanitizeNonNegInt(input.score),
     settlement: input.settlement,
     roll,
-    titleText: input.outcome === 'victory' ? '二十潮全清' : '防线失守',
+    isClimaxVictory,
+    titleText: isClimaxVictory
+      ? CLIMAX_VICTORY_TITLE_TEXT
+      : input.outcome === 'victory'
+        ? '二十潮全清'
+        : '防线失守',
+    climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
+    quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
     secondaryHintText: isTouchMode
       ? input.isStressMode
         ? '轻点屏幕任意处重新开局'
-        : '轻点上方按钮前往军械库'
+        : '轻点上方「前往军械库」或「再来一局」'
       : input.isStressMode
         ? '点击画布或按 R 立即重开'
         : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
@@ -489,5 +655,124 @@ export function buildRunSettlementViewState(
     hasAffordableUnlock,
     unlockTeaserText,
     unlockProgressRatio,
+  };
+}
+
+function sanitizeFloorNonNegInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+const ARMORY_DEFAULT_TURRETS_HEADER_COLOR = '#93c5fd';
+const ARMORY_DEFAULT_CARDS_HEADER_COLOR = '#7cc7e8';
+const ARMORY_DEFAULT_BONUSES_HEADER_COLOR = '#8fb88a';
+const ARMORY_ACTIONABLE_HEADER_COLOR = '#fbbf24';
+
+/**
+ * Pure presentation view-model for Armory top guidance copy and section header highlights.
+ * Guides first-unlock players directly toward affordable gold tiles (especially Run-1 Lv.1 bonuses
+ * tucked below 10 locked turrets/cards on 390x844 portrait screens) while preserving calm default
+ * headers when Ash cannot afford anything or when spending is suppressed.
+ */
+export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGuidanceView {
+  const canSpend = !input.devCardsReadOnly;
+  const effTurrets = canSpend ? sanitizeFloorNonNegInt(input.affordableTurrets) : 0;
+  const effCards = canSpend ? sanitizeFloorNonNegInt(input.affordableCards) : 0;
+  const effBonuses = canSpend ? sanitizeFloorNonNegInt(input.affordableBonuses) : 0;
+  const affordableTotal = effTurrets + effCards + effBonuses;
+
+  const defaultTurretsHeaderText = input.isTouchMode
+    ? '炮型装配 / 解锁（轻点切换或解锁）'
+    : '炮型装配 / 解锁（数字键 1-6 或点击）';
+  const defaultCardsHeaderText = '进阶规则卡（解锁后加入局内三选一卡池）';
+  const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
+
+  if (input.saveFailed || input.midRunChanged || affordableTotal === 0) {
+    const defaultNotice = input.saveFailed
+      ? '存档写入失败（可能处于无痕模式或空间不足）'
+      : input.isTouchMode
+        ? input.midRunChanged
+          ? '新装备/改装将于下局生效 · 轻点返回战斗'
+          : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
+        : input.isFromEndScreen
+          ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
+          : input.midRunChanged
+            ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
+            : input.activeMidRunProgress
+              ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
+              : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+
+    return {
+      hasActionableGuidance: false,
+      affordableTotal,
+      defaultNotice,
+      noticeIsHighlighted: false,
+      turretsHeaderText: defaultTurretsHeaderText,
+      turretsHeaderColor: ARMORY_DEFAULT_TURRETS_HEADER_COLOR,
+      cardsHeaderText: defaultCardsHeaderText,
+      cardsHeaderColor: ARMORY_DEFAULT_CARDS_HEADER_COLOR,
+      bonusesHeaderText: defaultBonusesHeaderText,
+      bonusesHeaderColor: ARMORY_DEFAULT_BONUSES_HEADER_COLOR,
+    };
+  }
+
+  let defaultNotice: string;
+  if (effTurrets === 0 && effCards === 0 && effBonuses > 0) {
+    defaultNotice = input.isTouchMode
+      ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · 轻点金框强化`
+      : input.isFromEndScreen
+        ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Enter / Space / H] 出击`
+        : `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Esc] / [H] 返回`;
+  } else if (effTurrets === 0 && effCards > 0) {
+    defaultNotice = input.isTouchMode
+      ? effBonuses > 0
+        ? `▼ 下方规则卡 ${effCards} 项 · 改装 ${effBonuses} 项可解锁 · 轻点金框`
+        : `▼ 下方规则卡可解锁 ${effCards} 项 · 轻点金框解锁`
+      : input.isFromEndScreen
+        ? `▼ 规则卡/改装可解锁 ${affordableTotal} 项 · [Enter / Space / H] 出击`
+        : `▼ 规则卡/改装可解锁 ${affordableTotal} 项 · [Esc] / [H] 返回`;
+  } else {
+    defaultNotice = input.isTouchMode
+      ? `★ 可解锁 ${affordableTotal} 项新武装（含 ${effTurrets} 门新炮）· 轻点金框`
+      : input.isFromEndScreen
+        ? `★ 可解锁 ${affordableTotal} 项新武装 · [Enter / Space / H] 出击`
+        : `★ 可解锁 ${affordableTotal} 项新武装 · [Esc] / [H] 返回`;
+  }
+
+  const turretsHeaderText =
+    effTurrets > 0
+      ? input.isTouchMode
+        ? `★ 炮型装配 · 可解锁 ${effTurrets} 门`
+        : `★ 炮型装配（1-6 · 可解锁 ${effTurrets} 门）`
+      : defaultTurretsHeaderText;
+  const turretsHeaderColor =
+    effTurrets > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_TURRETS_HEADER_COLOR;
+
+  const cardsHeaderText =
+    effCards > 0
+      ? `★ 进阶规则卡 · 可解锁 ${effCards} 项（入局内卡池）`
+      : defaultCardsHeaderText;
+  const cardsHeaderColor =
+    effCards > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_CARDS_HEADER_COLOR;
+
+  const bonusesHeaderText =
+    effBonuses > 0
+      ? input.isTouchMode
+        ? `▼ 永久改装 · 可解锁 ${effBonuses} 项（轻点金框）`
+        : `▼ 永久改装 · 可解锁 ${effBonuses} 项（点击金框）`
+      : defaultBonusesHeaderText;
+  const bonusesHeaderColor =
+    effBonuses > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_BONUSES_HEADER_COLOR;
+
+  return {
+    hasActionableGuidance: true,
+    affordableTotal,
+    defaultNotice,
+    noticeIsHighlighted: true,
+    turretsHeaderText,
+    turretsHeaderColor,
+    cardsHeaderText,
+    cardsHeaderColor,
+    bonusesHeaderText,
+    bonusesHeaderColor,
   };
 }

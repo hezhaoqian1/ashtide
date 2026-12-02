@@ -100,22 +100,34 @@ export interface TouchDeviceProbeEnv {
 
 /**
  * Right bunker flank hold-to-cool ("按住散热") pad in logical 540x960 coordinates.
- * Clears turretTagLabel (x=318..382) by 38px on the left, DEFENSE_LINE_Y (820) by 26px above,
- * BOTTOM_BAR_TOP_Y (906) by 14px below, and WORLD_WIDTH (540) by 14px on the right.
+ * Clears turretTagLabel (x=318..382) by 38px on the left, DEFENSE_LINE_Y (820) by 34px above,
+ * defense-line touch aim (rawY <= 850) by 4px above, BOTTOM_BAR_TOP_Y (906) by 10px below,
+ * and WORLD_WIDTH (540) by 14px on the right.
  */
-export const TOUCH_COOL_PAD_RECT: TouchRect = {
+export const TOUCH_COOL_PAD_RECT: TouchRect = Object.freeze({
   x: 420,
-  y: 846,
+  y: 854,
   w: 106,
-  h: 46,
-};
+  h: 42,
+});
+
+/** Horizontal touch slop expanding TOUCH_COOL_PAD_RECT by 6px on each side (x=414..532). */
+export const TOUCH_COOL_PAD_SLOP_X = 6;
+/** Upward touch slop capped at 3px so hit top stays strictly at y=851 (> rawY=850 defense-line aim). */
+export const TOUCH_COOL_PAD_SLOP_Y = 3;
 
 /**
- * Touch slop expanding TOUCH_COOL_PAD_RECT to 118x60 logical px (~85x43 CSS px on 390x844,
- * strictly >= 42 CSS px tall) while clearing turretTagLabel, DEFENSE_LINE_Y, and BOTTOM_BAR_TOP_Y.
+ * Expanded touch hit rect for TOUCH_COOL_PAD_RECT ({ x: 420, y: 854, w: 106, h: 42 }) in logical 540x960 coords.
+ * Strictly begins at y=851 (matching TOUCH_ARMORY_PILL_HIT_RECT.y) so right-flank defense-line touch aiming
+ * (rawY <= 850 -> aimY <= 808) never misfires Cool Pad, while expanding to 118x54 logical px (~85.2x39.0 CSS px
+ * on 390x844, bottom y=905 closing the y=901..905 seam while strictly clearing BOTTOM_BAR_TOP_Y = 906).
  */
-export const TOUCH_COOL_PAD_SLOP_X = 6;
-export const TOUCH_COOL_PAD_SLOP_Y = 7;
+export const TOUCH_COOL_PAD_HIT_RECT: TouchRect = Object.freeze({
+  x: 414,
+  y: 851,
+  w: 118,
+  h: 54,
+});
 
 /** Upward finger-clearance offset so the player's thumb never hides targets or damage numbers. */
 export const TOUCH_AIM_OFFSET_Y = -42;
@@ -123,19 +135,21 @@ export const TOUCH_AIM_OFFSET_Y = -42;
 /** Generous touch hit slop around HUD controls when touch input is active. */
 export const TOUCH_SLOP_PX = 10;
 
-/** Horizontal slop for tightly packed adjacent bottom-bar pills (6px inter-pill gap). */
+/** Horizontal slop for tightly packed adjacent bottom-bar pills (7px inter-pill gap). */
 export const TOUCH_PILL_SLOP_X = 2;
 
 /**
  * Expanded touch hit rect for ARMORY_PILL ({ x: 14, y: 852, w: 94, h: 28 }) in logical 540x960 coords.
- * Expands gently to 108x42 logical px (~78x30.3 CSS px on 390x844) while clearing DEFENSE_LINE_Y (820),
- * BOTTOM_BAR_TOP_Y (906), turret center (x=270), and TOUCH_COOL_PAD_RECT.
+ * Shifts cleanly below rawY = 850 (TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y = 808 - (-42)) so Lane-1
+ * defense-line touch aiming (rawY <= 850) never misfires the Armory pill, while expanding downward
+ * to 104x54 logical px (~75.1x39.0 CSS px on 390x844, bottom y=905 closing the y=901..905 seam while
+ * strictly clearing BOTTOM_BAR_TOP_Y = 906, DEFENSE_LINE_Y = 820, turret center x=270, and TOUCH_COOL_PAD_RECT).
  */
 export const TOUCH_ARMORY_PILL_HIT_RECT: TouchRect = Object.freeze({
   x: 8,
-  y: 842,
-  w: 108,
-  h: 42,
+  y: 851,
+  w: 104,
+  h: 54,
 });
 
 /** Vertical touch slop expanding bottom-bar pills from 32 to 48 logical px (~34.7 CSS px on 390x844). */
@@ -155,12 +169,13 @@ export const TOUCH_AIM_MAX_X = ROAD_RIGHT + 12;
 export const TOUCH_AIM_MIN_Y = TOP_ENGAGE_Y;
 export const TOUCH_AIM_MAX_Y = DEFENSE_LINE_Y - 12;
 
-export const TOUCH_AUDIO_PILL_LEFT_X = 382;
+export const TOUCH_AUDIO_PILL_LEFT_X = 390;
 export const TOUCH_BOTTOM_BAR_TOP_Y = 906;
 
 const DEFAULT_TOUCH_AIM_X = TURRET_X;
 const DEFAULT_TOUCH_AIM_Y = 420;
-const TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X = 4;
+const TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X = 2;
+const TOUCH_THROTTLE_MAX_RIGHT_SLOP_X = 4;
 const TOUCH_FALLBACK_MAX_WIDTH = 900;
 const EMPTY_RECT: TouchRect = { x: 0, y: 0, w: 0, h: 0 };
 
@@ -289,19 +304,11 @@ export function hitTestRectWithSlop(
 }
 
 /**
- * Hit-tests the mobile hold-to-cool pad, expanding to 118x60 logical px (>= 42 CSS px tall on 390x844) in touch mode.
+ * Hit-tests the mobile hold-to-cool pad: uses TOUCH_COOL_PAD_HIT_RECT (414..532, 851..905) in touch mode
+ * so right-flank defense-line aiming (rawY <= 850) is never hijacked, and exact TOUCH_COOL_PAD_RECT for mouse.
  */
 export function hitTestTouchCoolPad(px: number, py: number, isTouch: boolean): boolean {
-  if (!isTouch) {
-    return hitTestRectWithSlop(px, py, TOUCH_COOL_PAD_RECT, 0, 0);
-  }
-  return hitTestRectWithSlop(
-    px,
-    py,
-    TOUCH_COOL_PAD_RECT,
-    TOUCH_COOL_PAD_SLOP_X,
-    TOUCH_COOL_PAD_SLOP_Y,
-  );
+  return pointInRect(px, py, isTouch ? TOUCH_COOL_PAD_HIT_RECT : TOUCH_COOL_PAD_RECT);
 }
 
 /**
@@ -313,8 +320,8 @@ export function hitTestTouchArmoryPill(x: number, y: number): boolean {
 
 /**
  * Hit-tests horizontally adjacent bottom-bar pills (e.g., [M]/[V]/[B]) with generous vertical slop
- * (default 8px -> 48 logical px = ~34.7 CSS px on 390x844) while bounding horizontal slop strictly
- * inside each inter-pill half-gap midpoint and resolving ties by nearest center X.
+ * (default 8px -> 48 logical px = ~34.7 CSS px on 390x844) while reserving a >= 2 logical px
+ * inter-pill dead-zone between adjacent pills and resolving overlapping ties by nearest center X.
  * Returns the matched pill index, or -1 if no pill matches.
  */
 export function hitTestTouchBottomBarPills(
@@ -327,7 +334,6 @@ export function hitTestTouchBottomBarPills(
     return -1;
   }
   const sy = Number.isFinite(slopY) ? clamp(slopY, 0, WORLD_HEIGHT) : 0;
-  const maxAdjacentGap = TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X * 2;
 
   let bestIndex = -1;
   let bestDistX = Number.POSITIVE_INFINITY;
@@ -381,8 +387,20 @@ export function hitTestTouchBottomBarPills(
       }
     }
 
-    const leftSlop = leftGap <= maxAdjacentGap ? leftGap * 0.5 : TOUCH_PILL_SLOP_X;
-    const rightSlop = rightGap <= maxAdjacentGap ? rightGap * 0.5 : TOUCH_PILL_SLOP_X;
+    const leftSlop =
+      leftGap === Number.POSITIVE_INFINITY
+        ? TOUCH_PILL_SLOP_X
+        : Math.min(
+            TOUCH_PILL_SLOP_X,
+            Math.max(0, Math.floor((leftGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X) * 0.5)),
+          );
+    const rightSlop =
+      rightGap === Number.POSITIVE_INFINITY
+        ? TOUCH_PILL_SLOP_X
+        : Math.min(
+            TOUCH_PILL_SLOP_X,
+            Math.max(0, Math.floor((rightGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X) * 0.5)),
+          );
 
     if (x < pillLeft - leftSlop || x > pillRight + rightSlop) {
       continue;
@@ -415,8 +433,8 @@ export function isInBottomBarBand(y: number): boolean {
 
 /**
  * Computes exact or touch-expanded hit rectangles for the bottom-bar throttle [-] and [+] buttons.
- * In touch mode, expands hit zones generously while guaranteeing strict non-overlap between
- * `down`, `up`, and the adjacent audio pill (default x=382).
+ * In touch mode, expands hit zones generously while guaranteeing strict non-overlap and a wide dead-zone
+ * between `down`, `up` (right slop capped at 4px -> right edge <= 376), and the adjacent audio pill (default x=390).
  */
 export function getTouchThrottleHitRects(
   layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
@@ -462,7 +480,10 @@ export function getTouchThrottleHitRects(
         rightSlop = 0;
       } else {
         const rightGap = rightGuardX - upRawRight;
-        rightSlop = rightGap >= 2 ? Math.min(TOUCH_SLOP_PX, Math.floor(rightGap * 0.5) - 1) : 0;
+        rightSlop =
+          rightGap >= 2
+            ? Math.min(TOUCH_THROTTLE_MAX_RIGHT_SLOP_X, Math.floor(rightGap * 0.5) - 1)
+            : 0;
       }
     }
     const left = Math.max(0, layout.up.x - innerSlop);
@@ -653,6 +674,22 @@ export class TouchInputTracker {
 
   isPointerSuppressed(pointerId: number): boolean {
     return this.suppressedPointerIds.has(pointerId);
+  }
+
+  /**
+   * Returns true iff `pointerId` is currently tracked with verified `wasTouch: true` provenance
+   * (active primary/secondary aim, any Cool Pad finger, touch-originated UI capture, or touch-originated
+   * modal-suppressed finger). Never matches desktop mouse pointers even if a concurrent touch enters touchMode.
+   */
+  isTouchPointerTracked(pointerId: number): boolean {
+    if (!Number.isFinite(pointerId)) {
+      return false;
+    }
+    const normalizedId = normalizeZero(pointerId);
+    return (
+      this.activeTouchPointerIds.has(normalizedId) ||
+      this.suppressedPointerIds.get(normalizedId) === true
+    );
   }
 
   getLastAimPoint(): TouchPoint {

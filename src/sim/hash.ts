@@ -219,6 +219,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.telegraphTicksLeft ?? 0);
     h = hashInt32(h, a.telegraphTotalTicks ?? 0);
     h = hashFloat64(h, a.telegraphDamageTaken ?? 0);
+    h = hashFloat64(h, a.telegraphShieldDamageTaken ?? 0);
     h = hashFloat64(h, a.chargeInterruptThresholdRatio ?? 0);
     h = hashInt32(h, a.chargeInterruptStaggerTicks ?? 0);
     h = hashFloat64(h, a.chargeInterruptPushbackPx ?? 0);
@@ -247,7 +248,27 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.snareSpeedMult ?? 1);
     h = hashBool(h, a.isOffspring === true);
     h = hashFloat64(h, a.unshieldedHardness ?? -1);
+    h = hashInt32(h, a.offspringSpawnTick ?? 0);
     h = hashBool(h, a.shieldBlocksPierce === true);
+    h = hashInt32(h, a.ruptureMarkTicksLeft ?? 0);
+    h = hashFloat64(h, a.ruptureBonusRatio ?? 0);
+    h = hashInt32(h, a.emberChargeCount ?? 0);
+    h = hashInt32(h, a.emberChargeTicksLeft ?? 0);
+    h = hashInt32(h, a.emberLastAttachTick ?? -999);
+    h = hashInt32(h, a.arcAnchorTicksLeft ?? 0);
+    h = hashInt32(h, a.arcAnchorAttachedTick ?? -999);
+    h = hashInt32(h, a.lastOverkillHitTick ?? -1);
+    h = hashInt32(h, a.quenchSlowTicksLeft ?? 0);
+    h = hashFloat64(h, a.quenchSlowSpeedMult ?? 1);
+    h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
+    if (a.lastPainShackleTransferTick !== undefined && a.lastPainShackleTransferTick >= 0) {
+      h = hashInt32(h, 0x50535431);
+      h = hashInt32(h, a.lastPainShackleTransferTick);
+    }
+    if (a.lastPainShackleSourceTick !== undefined && a.lastPainShackleSourceTick >= 0) {
+      h = hashInt32(h, 0x50535331);
+      h = hashInt32(h, a.lastPainShackleSourceTick);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -279,6 +300,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.originY ?? 0);
     h = hashFloat64(h, p.traveledDist ?? 0);
     h = hashFloat64(h, p.maxRange ?? 0);
+    h = hashFloat64(h, p.falloffMaxRange ?? 0);
     h = hashFloat64(h, p.optimalRangeMax ?? 0);
     h = hashFloat64(h, p.farRangeDamageMult ?? 1);
     h = hashFloat64(h, p.knockback ?? 0);
@@ -301,6 +323,30 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.returnStartX ?? 0);
     h = hashFloat64(h, p.returnStartY ?? 0);
     h = hashInt32(h, p.bladeMaxPierce ?? 0);
+    h = hashInt32(h, p.wallBouncesLeft ?? 0);
+    h = hashBool(h, p.hasWallBounced === true);
+    h = hashBool(h, p.isShieldEmpowered === true);
+    h = hashBool(h, p.isAegisForgeShot === true);
+    h = hashBool(h, p.isDeployableShot === true);
+    h = hashBool(h, p.isRicochetShot === true);
+    if (p.isHighThrottleShot === true) {
+      h = hashInt32(h, 0x51a7c3);
+    }
+    if (p.inLaw3Hot === true) {
+      h = hashInt32(h, 0x1a3f9d);
+    }
+    if (p.emberPlantsCount !== undefined && p.emberPlantsCount > 0) {
+      h = hashInt32(h, 0x454d4231);
+      h = hashInt32(h, p.emberPlantsCount);
+    }
+    if (p.emberVolleyId !== undefined && p.emberVolleyId > 0) {
+      h = hashInt32(h, 0x454d4232);
+      h = hashInt32(h, p.emberVolleyId);
+    }
+    if (p.volleyId !== undefined && p.volleyId > 0) {
+      h = hashInt32(h, 0x53484b33);
+      h = hashInt32(h, p.volleyId);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -319,6 +365,39 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, z.armorShred ?? 0);
     h = hashInt32(h, z.remainingTicks);
     h = hashInt32(h, z.maxTicks);
+    h = hashInt32(h, z.createdAtTick ?? 0);
+  }
+
+  const deployables = state.deployables ?? [];
+  h = hashInt32(h, deployables.length);
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    h = hashInt32(h, d.id);
+    h = hashString(h, d.kind);
+    h = hashFloat64(h, d.x);
+    h = hashFloat64(h, d.y);
+    h = hashFloat64(h, d.radius);
+    h = hashBool(h, d.permanent);
+    h = hashInt32(h, d.remainingTicks);
+    h = hashInt32(h, d.maxTicks);
+    h = hashInt32(h, d.actionCooldownTicks);
+    h = hashInt32(h, d.relayCooldownTicks);
+    h = hashFloat64(h, d.hp);
+    h = hashFloat64(h, d.maxHp);
+    h = hashInt32(h, d.createdAtTick);
+    h = hashInt32(h, d.side);
+  }
+
+  const painShackles = state.painShackles ?? [];
+  h = hashInt32(h, painShackles.length);
+  for (let i = 0; i < painShackles.length; i += 1) {
+    const link = painShackles[i]!;
+    h = hashInt32(h, link.id);
+    h = hashInt32(h, link.aId);
+    h = hashInt32(h, link.bId);
+    h = hashInt32(h, link.remainingTicks);
+    h = hashInt32(h, link.maxTicks);
+    h = hashInt32(h, link.cooldownTicksLeft ?? 0);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -419,6 +498,265 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.offspringCritMultPerKill);
   h = hashInt32(h, cm.offspringMaxStacksPerTide);
   h = hashInt32(h, cm.offspringHarvestStacks);
+  h = hashFloat64(h, cm.fieldRepairMaxPerTide ?? 0);
+  h = hashFloat64(h, cm.fieldRepairUsedInTide ?? 0);
+  h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
+  h = hashInt32(h, cm.ventBarrierGrantsInTide ?? 0);
+  // Batch 1 expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
+  const em = state.expansionMods;
+  h = hashBool(h, em?.hasGearshiftSurge === true);
+  h = hashInt32(h, em?.gearshiftTriggerCooldownTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftWindowDurationTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftMinShots ?? 0);
+  h = hashInt32(h, em?.gearshiftMaxShots ?? 0);
+  h = hashFloat64(h, em?.gearshiftSurgeHeatMult ?? 1);
+  h = hashFloat64(h, em?.gearshiftSurgeDamageMult ?? 1);
+  h = hashFloat64(h, em?.gearshiftBonusCritChance ?? 0);
+  h = hashInt32(h, em?.gearshiftStaleThresholdTicks ?? 0);
+  h = hashFloat64(h, em?.gearshiftStaleHeatMult ?? 1);
+  h = hashInt32(h, em?.gearshiftCooldownTicks ?? 0);
+  h = hashBool(h, em?.gearshiftSurgeActive === true);
+  h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);
+  h = hashInt32(h, em?.sameTierFiringTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftHoldReleaseTicks ?? 0);
+  h = hashBool(h, em?.hasRedlineGovernor === true);
+  h = hashFloat64(h, em?.redlineGovHeatMult ?? 1);
+  h = hashInt32(h, em?.redlineGovPierceBonus ?? 0);
+  h = hashFloat64(h, em?.redlineGovMortarBlastMult ?? 1);
+  h = hashFloat64(h, em?.redlineGovArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.redlineGovForcedOverheatRatio ?? 1);
+  h = hashFloat64(h, em?.redlineGovSubRedlineDamageMult ?? 1);
+  h = hashBool(h, em?.hasSkewerRupture === true);
+  h = hashFloat64(h, em?.skewerFirstHitDamageMult ?? 1);
+  h = hashFloat64(h, em?.skewerPerPierceBonus ?? 0);
+  h = hashInt32(h, em?.skewerMaxRampStacks ?? 0);
+  h = hashFloat64(h, em?.skewerTotalPierceRampHardCap ?? 0);
+  h = hashFloat64(h, em?.skewerRuptureIncomingBonus ?? 0);
+  h = hashInt32(h, em?.skewerRuptureDurationTicks ?? 0);
+  h = hashInt32(h, em?.guardrailMaxWallBounces ?? 0);
+  h = hashFloat64(h, em?.guardrailUnbankedDamageMult ?? 1);
+  h = hashFloat64(h, em?.guardrailBankedDamageMult ?? 1);
+  h = hashInt32(h, em?.guardrailBankedPierceBonus ?? 0);
+  h = hashFloat64(h, em?.guardrailBankedArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.guardrailBankedRangeMult ?? 1);
+  h = hashBool(h, em?.hasOverkillConcussion === true);
+  h = hashFloat64(h, em?.overkillDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.overkillTransferRatio ?? 0);
+  h = hashFloat64(h, em?.overkillRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.overkillConeHalfAngleDeg ?? 0);
+  h = hashFloat64(h, em?.overkillArmorShred ?? 0);
+  h = hashFloat64(h, em?.overkillKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.overkillMaxBaseDamageMult ?? 0);
+  h = hashInt32(h, em?.overkillMaxTriggersPerTick ?? 0);
+  h = hashInt32(h, em?.overkillTriggersThisTick ?? 0);
+  h = hashBool(h, em?.hasEmberDetonator === true);
+  h = hashFloat64(h, em?.emberDirectDamageMult ?? 1);
+  h = hashInt32(h, em?.emberMaxChargesPerTarget ?? 0);
+  h = hashInt32(h, em?.emberMaxGlobalCharges ?? 0);
+  h = hashInt32(h, em?.emberChargeDurationTicks ?? 0);
+  h = hashInt32(h, em?.emberAttachCooldownTicks ?? 0);
+  h = hashInt32(h, em?.emberHoldFireDetonateTicks ?? 0);
+  h = hashFloat64(h, em?.emberFlatBlastDamage ?? 0);
+  h = hashFloat64(h, em?.emberBaseDamageScale ?? 0);
+  h = hashFloat64(h, em?.emberAutoOverloadDamageMult ?? 1);
+  h = hashFloat64(h, em?.emberBlastRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.emberArmorShred ?? 0);
+  h = hashInt32(h, em?.emberBurnDurationTicks ?? 0);
+  h = hashFloat64(h, em?.emberBurnDps ?? 0);
+  h = hashInt32(h, em?.emberHoldFireTicks ?? 0);
+  h = hashInt32(h, em?.globalEmberChargeCount ?? 0);
+  if (
+    em !== undefined &&
+    Array.isArray(em.emberVolleyPlants) &&
+    em.emberVolleyPlants.length > 0
+  ) {
+    h = hashInt32(h, 0x454d4233);
+    h = hashInt32(h, em.emberVolleyPlants.length);
+    for (let i = 0; i < em.emberVolleyPlants.length; i += 1) {
+      h = hashInt32(h, em.emberVolleyPlants[i] ?? 0);
+    }
+  }
+  h = hashBool(h, em?.hasArcConductor === true);
+  h = hashFloat64(h, em?.arcDirectDamageMult ?? 1);
+  h = hashInt32(h, em?.arcAnchorDurationTicks ?? 0);
+  h = hashInt32(h, em?.arcMaxGlobalAnchors ?? 0);
+  h = hashFloat64(h, em?.arcChainRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.arcMaxHops ?? 0);
+  h = hashFloat64(h, em?.arcDamageRatio ?? 0);
+  h = hashFloat64(h, em?.arcArmorShred ?? 0);
+  h = hashInt32(h, em?.arcDischargeCooldownDurationTicks ?? 0);
+  h = hashInt32(h, em?.arcDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.lastArcDischargeTick ?? -1);
+  h = hashBool(h, em?.hasAegisDischarge === true);
+  h = hashFloat64(h, em?.aegisTideStartShield ?? 0);
+  h = hashFloat64(h, em?.aegisMinMaxBarrier ?? 0);
+  h = hashInt32(h, em?.aegisHitsPerRefill ?? 0);
+  h = hashFloat64(h, em?.aegisShieldRefillAmount ?? 0);
+  h = hashInt32(h, em?.aegisForgeCooldownResetTicks ?? 0);
+  h = hashFloat64(h, em?.aegisShieldCostPerTrigger ?? 0);
+  h = hashInt32(h, em?.aegisDischargeIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.aegisEmpoweredDamageMult ?? 1);
+  h = hashFloat64(h, em?.aegisUnempoweredDirectMult ?? 1);
+  h = hashFloat64(h, em?.aegisEmpoweredArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.aegisEmpoweredKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.aegisUnshieldedIncomingMult ?? 1);
+  h = hashInt32(h, em?.aegisHitCounter ?? 0);
+  h = hashInt32(h, em?.aegisForgeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.aegisDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredWindowTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredMaxShots ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredRemainingTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredShotsLeft ?? 0);
+  if (
+    em !== undefined &&
+    em.aegisMaxShieldForgedPerTide !== undefined &&
+    em.aegisMaxShieldForgedPerTide > 0
+  ) {
+    h = hashInt32(h, 0x41454731);
+    h = hashFloat64(h, em.aegisMaxShieldForgedPerTide);
+  }
+  if (em !== undefined && em.aegisForgedInTide !== undefined && em.aegisForgedInTide > 0) {
+    h = hashInt32(h, 0x41454732);
+    h = hashFloat64(h, em.aegisForgedInTide);
+  }
+  h = hashBool(h, em?.hasShoulderAutocannon === true);
+  h = hashInt32(h, em?.shoulderFireIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretDamage ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretArmorShred ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretRangePx ?? 0);
+  h = hashInt32(h, em?.shoulderMaxAmmoCharges ?? 0);
+  h = hashInt32(h, em?.shoulderTideStartAmmoCharges ?? 0);
+  h = hashFloat64(h, em?.shoulderHeatPerCharge ?? 0);
+  h = hashFloat64(h, em?.shoulderMinBaseHeatFloorRatio ?? 0);
+  h = hashInt32(h, em?.shoulderAmmoCharges ?? 0);
+  h = hashFloat64(h, em?.shoulderChargeHeatAccumulator ?? 0);
+  h = hashInt32(h, em?.lastMainHitAsherId ?? 0);
+  h = hashInt32(h, em?.lastMainHitTick ?? -1);
+  h = hashBool(h, em?.hasArcPylon === true);
+  h = hashFloat64(h, em?.pylonHeatThreshold ?? 0);
+  h = hashFloat64(h, em?.pylonMinBaseHeatFloorRatio ?? 0);
+  h = hashInt32(h, em?.pylonLifetimeTicks ?? 0);
+  h = hashInt32(h, em?.pylonMaxActive ?? 0);
+  h = hashInt32(h, em?.pylonPulseIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.pylonPulseRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.pylonPulseMaxTargets ?? 0);
+  h = hashFloat64(h, em?.pylonPulseDamage ?? 0);
+  h = hashFloat64(h, em?.pylonPulseArmorShred ?? 0);
+  h = hashFloat64(h, em?.pylonRelayRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.pylonRelayMaxTargets ?? 0);
+  h = hashFloat64(h, em?.pylonRelayDamageRatio ?? 0);
+  h = hashFloat64(h, em?.pylonRelayArmorShred ?? 0);
+  h = hashInt32(h, em?.pylonRelayCooldownDurationTicks ?? 0);
+  h = hashInt32(h, em?.pylonGlobalRelayCooldownTicks ?? 0);
+  h = hashFloat64(h, em?.pylonDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.pylonHeatAccumulator ?? 0);
+  // Batch 2A expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
+  h = hashBool(h, em?.hasQuenchDischarge === true);
+  h = hashFloat64(h, em?.quenchMinHeatRatio ?? 0.6);
+  h = hashInt32(h, em?.quenchCooldownResetTicks ?? 0);
+  h = hashInt32(h, em?.quenchCooldownTicks ?? 0);
+  if (em !== undefined && em.quenchMinVentHeat !== undefined && em.quenchMinVentHeat !== 0) {
+    h = hashFloat64(h, em.quenchMinVentHeat);
+  }
+  h = hashFloat64(h, em?.quenchMaxVentHeat ?? 0);
+  h = hashFloat64(h, em?.quenchRangeRoadUnits ?? 0);
+  h = hashFloat64(h, em?.quenchConeHalfAngleDeg ?? 0);
+  h = hashFloat64(h, em?.quenchBaseDamage ?? 0);
+  h = hashFloat64(h, em?.quenchDamagePerVentedHeat ?? 0);
+  h = hashFloat64(h, em?.quenchArmorShred ?? 0);
+  h = hashFloat64(h, em?.quenchSlowSpeedMult ?? 1);
+  h = hashInt32(h, em?.quenchSlowDurationTicks ?? 0);
+  h = hashFloat64(h, em?.quenchCoolTierFireRateMult ?? 0.65);
+  h = hashInt32(h, em?.quenchRecoveryDurationTicks ?? 0);
+  h = hashInt32(h, em?.quenchRecoveryTicks ?? 0);
+  h = hashBool(h, em?.hasCasingBypass === true);
+  h = hashFloat64(h, em?.casingBypassRatio ?? 0);
+  h = hashFloat64(h, em?.casingHeavyArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.casingUnshieldedDamageMult ?? 1);
+  h = hashBool(h, em?.casingSuppressShieldBreak === true);
+  h = hashBool(h, em?.hasScorchFuelAir === true);
+  h = hashInt32(h, em?.fuelAirArmingGraceTicks ?? 0);
+  h = hashFloat64(h, em?.fuelAirBlastRadiusMult ?? 1);
+  h = hashFloat64(h, em?.fuelAirMaxBlastRadiusPx ?? 0);
+  h = hashFloat64(h, em?.fuelAirRemainingBurnRatio ?? 0);
+  h = hashFloat64(h, em?.fuelAirFlatBonusDamage ?? 0);
+  h = hashFloat64(h, em?.fuelAirMinDamageCap ?? 0);
+  h = hashFloat64(h, em?.fuelAirMaxBaseDamageCapMult ?? 0);
+  h = hashFloat64(h, em?.fuelAirArmorShred ?? 0);
+  h = hashInt32(h, em?.fuelAirMaxDetonationsPerTick ?? 0);
+  h = hashInt32(h, em?.fuelAirDetonationsThisTick ?? 0);
+  h = hashFloat64(h, em?.fuelAirHeatMult ?? 1);
+  h = hashFloat64(h, em?.fuelAirMortarBlastMult ?? 1);
+  h = hashBool(h, em?.hasPainShackle === true);
+  h = hashInt32(h, em?.shackleLinkTimeoutTicks ?? 0);
+  h = hashFloat64(h, em?.shackleLinkMaxDistRoadUnits ?? 0);
+  h = hashInt32(h, em?.shackleDurationTicks ?? 0);
+  h = hashInt32(h, em?.shackleMaxActiveLinks ?? 0);
+  h = hashFloat64(h, em?.shackleBreakDistRoadUnits ?? 0);
+  h = hashFloat64(h, em?.shackleTransferRatio ?? 0);
+  h = hashFloat64(h, em?.shackleBossTransferRatio ?? 0);
+  h = hashFloat64(h, em?.shackleMaxBaseDamageCapMult ?? 0);
+  h = hashFloat64(h, em?.shackleActiveHeatMult ?? 1);
+  if (
+    em !== undefined &&
+    em.shackleArmorShred !== undefined &&
+    em.shackleArmorShred !== 0.5
+  ) {
+    h = hashInt32(h, 0x53484b31);
+    h = hashFloat64(h, em.shackleArmorShred);
+  }
+  if (
+    em !== undefined &&
+    em.shackleDirectDamageMult !== undefined &&
+    em.shackleDirectDamageMult !== 1
+  ) {
+    h = hashInt32(h, 0x53484b32);
+    h = hashFloat64(h, em.shackleDirectDamageMult);
+  }
+  h = hashInt32(h, em?.lastShackleTargetId ?? 0);
+  h = hashInt32(h, em?.lastShackleHitTick ?? -1);
+  if (em !== undefined && em.lastShackleVolleyId !== undefined && em.lastShackleVolleyId >= 0) {
+    h = hashInt32(h, 0x53484b34);
+    h = hashInt32(h, em.lastShackleVolleyId);
+  }
+  h = hashBool(h, em?.hasBulwarkSlam === true);
+  h = hashFloat64(h, em?.bulwarkTideStartShield ?? 0);
+  h = hashFloat64(h, em?.bulwarkMinMaxBarrier ?? 0);
+  h = hashFloat64(h, em?.bulwarkAbsorbThreshold ?? 0);
+  h = hashFloat64(h, em?.bulwarkMinShatterAbsorb ?? 0);
+  h = hashInt32(h, em?.bulwarkCooldownResetTicks ?? 0);
+  h = hashInt32(h, em?.bulwarkCooldownTicks ?? 0);
+  h = hashFloat64(h, em?.bulwarkMaxCycleAbsorbCap ?? 0);
+  h = hashFloat64(h, em?.bulwarkSlamRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.bulwarkBaseDamage ?? 0);
+  h = hashFloat64(h, em?.bulwarkDamagePerAbsorbed ?? 0);
+  h = hashFloat64(h, em?.bulwarkArmorShred ?? 0);
+  h = hashFloat64(h, em?.bulwarkKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.bulwarkKbResistBypassRatio ?? 0);
+  h = hashFloat64(h, em?.bulwarkNormalKnockbackMult ?? 1);
+  h = hashFloat64(h, em?.bulwarkDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.bulwarkAbsorbedAccum ?? 0);
+  if (em !== undefined && em.bulwarkRebuiltInTide !== undefined && em.bulwarkRebuiltInTide > 0) {
+    h = hashInt32(h, 0x42554c31);
+    h = hashFloat64(h, em.bulwarkRebuiltInTide);
+  }
+  const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
+  h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
+  if (Array.isArray(lastOfferedRuleCardIds)) {
+    for (let i = 0; i < lastOfferedRuleCardIds.length; i += 1) {
+      h = hashString(h, lastOfferedRuleCardIds[i] ?? '');
+    }
+  }
+  h = hashInt32(h, em?.consecutiveNoExpansionDrafts ?? 0);
+  const poolCardIds = em?.poolCardIds;
+  h = hashInt32(h, Array.isArray(poolCardIds) ? poolCardIds.length : 0);
+  if (Array.isArray(poolCardIds)) {
+    for (let i = 0; i < poolCardIds.length; i += 1) {
+      h = hashString(h, poolCardIds[i] ?? '');
+    }
+  }
 
   h = hashString(h, state.activeDraftKind ?? '');
 
@@ -443,6 +781,9 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.category);
     h = hashString(h, choice.summary);
     h = hashString(h, choice.kind ?? '');
+    h = hashString(h, choice.archetype ?? '');
+    h = hashString(h, choice.rarity ?? '');
+    h = hashString(h, choice.oneLiner ?? '');
   }
 
   if (state.summary !== null) {

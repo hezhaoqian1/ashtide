@@ -1,4 +1,9 @@
-import type { TidebringerDef, TidebringerId, TidebringerPresentation } from './types.ts';
+import type {
+  TidebringerDef,
+  TidebringerId,
+  TidebringerPresentation,
+  TidebringerSummonDef,
+} from './types.ts';
 
 /**
  * Tide 5 milestone Tidebringer: 铁脊执潮者 (Ironspine Tidebringer).
@@ -101,7 +106,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   tideNumber: 10,
   deathTier: 'standard',
   spawnDelaySec: 3,
-  baseHp: 420,
+  baseHp: 950,
   bodyRadius: 40,
   contactDamage: 26,
   attackCooldownSec: 2.1,
@@ -142,7 +147,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       name: '交叉火力',
       hpThresholdRatio: 0.65,
       transitionStaggerSec: 0.45,
-      speed: 28,
+      speed: 34,
       stopRange: 380,
       shieldGrantRatio: 0.1,
       shieldDamageReduction: 0.32,
@@ -158,8 +163,8 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       },
       pressure: {
         kind: 'ranged_barrage',
-        range: 520,
-        intervalSec: 5.2,
+        range: 600,
+        intervalSec: 4.4,
         telegraphSec: 0.95,
         projectileCount: 3,
         damagePerHit: 2,
@@ -186,8 +191,8 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
       },
       pressure: {
         kind: 'ranged_barrage',
-        range: 520,
-        intervalSec: 4.8,
+        range: 600,
+        intervalSec: 4.2,
         telegraphSec: 0.85,
         projectileCount: 3,
         damagePerHit: 3,
@@ -199,9 +204,9 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
 /**
  * Tide 15 milestone Tidebringer: 蚀壁冲潮者 (Breachfang Tidebringer).
  * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
- *   Phase 1 (锋牙突进): rapid lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during telegraph to interrupt, stagger 0.85s, and shove back 95u.
- *   Phase 2 (炽喉裂锋): halts at mid-close range (300), sheds carapace to expose molten core, vents +14 heat_flare while spawning splitting fissure-husks.
- *   Phase 3 (终段碾壁): accelerates high-frequency 4.8s lunge_surges with raised 7% maxHp interrupt threshold (0.75s stagger, 80u pushback).
+ *   Phase 1 (锋牙突进): rapid 5.2s lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during 1.15s telegraph to interrupt, stagger 0.90s, and shove back 105u.
+ *   Phase 2 (炽喉裂锋): halts at mid-close range (320), thins carapace to 5% shield (0.42 hardness), vents +16 heat_flare while spawning splitting fissure-husks.
+ *   Phase 3 (终段碾壁): accelerates high-frequency 4.4s lunge_surges with raised 7% maxHp interrupt threshold (0.80s stagger, 90u pushback).
  */
 const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-breachfang',
@@ -210,7 +215,7 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   tideNumber: 15,
   deathTier: 'standard',
   spawnDelaySec: 3,
-  baseHp: 475,
+  baseHp: 1500,
   bodyRadius: 42,
   contactDamage: 24,
   attackCooldownSec: 2.0,
@@ -225,29 +230,29 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       speed: 28,
       stopRange: 0,
       shieldGrantRatio: 0.14,
-      shieldDamageReduction: 0.36,
+      shieldDamageReduction: 0.35,
       armorHardness: 0.7,
-      knockbackResist: 0.8,
+      knockbackResist: 0.85,
       summon: {
         ashlingId: 'cinder-dart',
         onEnterCount: 2,
         periodicCount: 2,
         intervalSec: 7.5,
-        maxTotalSummons: 6,
+        maxTotalSummons: 8,
         flankOffset: 78,
       },
       pressure: {
         kind: 'lunge_surge',
-        intervalSec: 6.2,
-        telegraphSec: 1.0,
-        durationSec: 0.85,
-        speedMultiplier: 2.1,
-        surgeKnockbackResist: 0.92,
+        intervalSec: 5.2,
+        telegraphSec: 1.15,
+        durationSec: 0.9,
+        speedMultiplier: 2.2,
+        surgeKnockbackResist: 0.94,
       },
       chargeInterrupt: {
         damageThresholdRatio: 0.06,
-        staggerSec: 0.85,
-        pushbackRoadUnits: 95,
+        staggerSec: 0.9,
+        pushbackRoadUnits: 105,
       },
     },
     {
@@ -255,25 +260,25 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       name: '炽喉裂锋',
       hpThresholdRatio: 0.65,
       transitionStaggerSec: 0.45,
-      speed: 40,
-      stopRange: 300,
-      shieldGrantRatio: 0,
-      shieldDamageReduction: 0,
-      armorHardness: 0.38,
-      knockbackResist: 0.65,
+      speed: 36,
+      stopRange: 320,
+      shieldGrantRatio: 0.05,
+      shieldDamageReduction: 0.22,
+      armorHardness: 0.42,
+      knockbackResist: 0.7,
       summon: {
         ashlingId: 'fissure-husk',
         onEnterCount: 2,
         periodicCount: 1,
-        intervalSec: 8.0,
-        maxTotalSummons: 4,
+        intervalSec: 7.5,
+        maxTotalSummons: 6,
         flankOffset: 84,
       },
       pressure: {
         kind: 'heat_flare',
-        intervalSec: 6.0,
-        telegraphSec: 0.85,
-        turretHeatAdd: 14,
+        intervalSec: 5.0,
+        telegraphSec: 0.9,
+        turretHeatAdd: 16,
       },
     },
     {
@@ -281,32 +286,32 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       name: '终段碾壁',
       hpThresholdRatio: 0.3,
       transitionStaggerSec: 0.5,
-      speed: 42,
+      speed: 36,
       stopRange: 0,
-      shieldGrantRatio: 0.06,
-      shieldDamageReduction: 0.32,
+      shieldGrantRatio: 0.08,
+      shieldDamageReduction: 0.3,
       armorHardness: 0.68,
-      knockbackResist: 0.85,
+      knockbackResist: 0.86,
       summon: {
         ashlingId: 'cinder-dart',
         onEnterCount: 2,
-        periodicCount: 1,
-        intervalSec: 6.5,
-        maxTotalSummons: 5,
+        periodicCount: 2,
+        intervalSec: 6.0,
+        maxTotalSummons: 8,
         flankOffset: 80,
       },
       pressure: {
         kind: 'lunge_surge',
-        intervalSec: 4.8,
-        telegraphSec: 0.9,
-        durationSec: 0.85,
-        speedMultiplier: 2.2,
+        intervalSec: 4.4,
+        telegraphSec: 1.05,
+        durationSec: 0.9,
+        speedMultiplier: 2.25,
         surgeKnockbackResist: 0.96,
       },
       chargeInterrupt: {
         damageThresholdRatio: 0.07,
-        staggerSec: 0.75,
-        pushbackRoadUnits: 80,
+        staggerSec: 0.8,
+        pushbackRoadUnits: 90,
       },
     },
   ],
@@ -315,9 +320,9 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
 /**
  * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
- *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 88% while venting +6 heat_flare and summoning ember-spitters.
- *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +5% with 5% non-stacking escort DR under 2-bolt ranged_barrage.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +12% while granting +35% damage at >=50% heat (1.9575x stacked with redline) during relentless lunge_surges.
+ *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage and continuous fissure-husk reinforcements.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges.
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',
@@ -326,10 +331,10 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   tideNumber: 20,
   deathTier: 'climax',
   spawnDelaySec: 1.5,
-  baseHp: 420,
+  baseHp: 4500,
   bodyRadius: 44,
-  contactDamage: 24,
-  attackCooldownSec: 2.0,
+  contactDamage: 15,
+  attackCooldownSec: 2.3,
   reward: 220,
   threatWeight: 16,
   phases: [
@@ -340,15 +345,15 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       transitionStaggerSec: 0,
       speed: 38,
       stopRange: 400,
-      shieldGrantRatio: 0.05,
-      shieldDamageReduction: 0.2,
-      armorHardness: 0.65,
-      knockbackResist: 0.85,
+      shieldGrantRatio: 0.04,
+      shieldDamageReduction: 0.24,
+      armorHardness: 0.32,
+      knockbackResist: 0.88,
       summon: {
         ashlingId: 'ember-spitter',
         onEnterCount: 1,
         periodicCount: 1,
-        intervalSec: 12.0,
+        intervalSec: 15.0,
         maxTotalSummons: 2,
         flankOffset: 95,
       },
@@ -356,13 +361,13 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
         kind: 'heat_flare',
         intervalSec: 8.5,
         telegraphSec: 0.9,
-        turretHeatAdd: 6,
+        turretHeatAdd: 8,
       },
       ruleOverride: {
         kind: 'thermal_suppression',
         label: '热律封锁',
-        summary: '炮台被动散热降至 88%',
-        coolRateMultiplier: 0.88,
+        summary: '炮台被动散热降至 82%',
+        coolRateMultiplier: 0.82,
       },
     },
     {
@@ -370,34 +375,34 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       name: '二律·灰潮沸腾',
       hpThresholdRatio: 0.66,
       transitionStaggerSec: 0.55,
-      speed: 36,
-      stopRange: 320,
-      shieldGrantRatio: 0.04,
-      shieldDamageReduction: 0.18,
-      armorHardness: 0.55,
-      knockbackResist: 0.8,
+      speed: 32,
+      stopRange: 340,
+      shieldGrantRatio: 0.1,
+      shieldDamageReduction: 0.24,
+      armorHardness: 0.38,
+      knockbackResist: 0.86,
       summon: {
         ashlingId: 'fissure-husk',
-        onEnterCount: 1,
+        onEnterCount: 2,
         periodicCount: 1,
-        intervalSec: 12.0,
-        maxTotalSummons: 2,
+        intervalSec: 8.5,
+        maxTotalSummons: 10,
         flankOffset: 82,
       },
       pressure: {
         kind: 'ranged_barrage',
-        range: 500,
-        intervalSec: 8.0,
-        telegraphSec: 0.95,
-        projectileCount: 2,
-        damagePerHit: 2,
+        range: 600,
+        intervalSec: 6.2,
+        telegraphSec: 1.25,
+        projectileCount: 4,
+        damagePerHit: 3,
       },
       ruleOverride: {
         kind: 'swarm_tempo_surge',
         label: '灰潮沸腾',
-        summary: '全场灰者移速 +5% 且获 5% 护幕',
-        enemySpeedMultiplier: 1.05,
-        escortDamageReduction: 0.05,
+        summary: '全场灰者移速 +15% 且获 15% 护幕',
+        enemySpeedMultiplier: 1.15,
+        escortDamageReduction: 0.15,
       },
     },
     {
@@ -405,35 +410,35 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       name: '三律·红线死斗',
       hpThresholdRatio: 0.33,
       transitionStaggerSec: 0.6,
-      speed: 42,
+      speed: 14,
       stopRange: 0,
-      shieldGrantRatio: 0.03,
-      shieldDamageReduction: 0.15,
-      armorHardness: 0.65,
-      knockbackResist: 0.88,
+      shieldGrantRatio: 0.12,
+      shieldDamageReduction: 0.22,
+      armorHardness: 0.4,
+      knockbackResist: 0.92,
       summon: {
         ashlingId: 'cinder-dart',
-        onEnterCount: 1,
+        onEnterCount: 2,
         periodicCount: 1,
-        intervalSec: 8.5,
-        maxTotalSummons: 3,
+        intervalSec: 7.0,
+        maxTotalSummons: 10,
         flankOffset: 80,
       },
       pressure: {
         kind: 'lunge_surge',
-        intervalSec: 6.0,
-        telegraphSec: 0.85,
-        durationSec: 0.9,
-        speedMultiplier: 1.95,
-        surgeKnockbackResist: 0.92,
+        intervalSec: 6.2,
+        telegraphSec: 1.0,
+        durationSec: 1.0,
+        speedMultiplier: 2.2,
+        surgeKnockbackResist: 0.96,
       },
       ruleOverride: {
         kind: 'redline_brinkmanship',
         label: '红线死斗',
-        summary: '单发产热 +12%，热量≥50% 伤害 +35%',
-        heatPerShotMultiplier: 1.12,
+        summary: '单发产热 +18%，热量≥50% 伤害 +50%',
+        heatPerShotMultiplier: 1.18,
         heatThresholdRatio: 0.5,
-        hotDamageBonusRatio: 0.35,
+        hotDamageBonusRatio: 0.5,
       },
     },
   ],
@@ -458,6 +463,47 @@ export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [VEILCASTER_TIDEBRINGER.tideNumber]: VEILCASTER_TIDEBRINGER,
   [BREACHFANG_TIDEBRINGER.tideNumber]: BREACHFANG_TIDEBRINGER,
   [ASHENCROWN_TIDEBRINGER.tideNumber]: ASHENCROWN_TIDEBRINGER,
+};
+
+/**
+ * Yield-to-SSOT expansion escort upgrades for T15 Breachfang P2 and T20 Ashencrown P2/P3.
+ * Keeps base `TIDEBRINGERS` 100% compatible with core 6-species `ASHLINGS` validation bundles
+ * and offline 1D `tools/balance/sim.ts`, preserves Tide 20 P1 entrance `ember-spitter` parity
+ * (`tests/audit-r29-perf.test.ts` 360-tick golden hash & `tests/audit-r26-fixes.test.ts` T20 s=1018
+ * anti-stall invariant, since Tide 20 already spawns 7 native `#8 scorch-hexer`s in its tide),
+ * while live 2D `src/sim/` upgrades T15 P2 & T20 P2/P3 to `#9 ash-warder` and `#10 flare-skitter`.
+ */
+export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
+  Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>
+> = {
+  'tidebringer-breachfang': {
+    2: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 2,
+      periodicCount: 1,
+      intervalSec: 7.5,
+      maxTotalSummons: 5,
+      flankOffset: 98,
+    },
+  },
+  'tidebringer-ashencrown': {
+    2: {
+      ashlingId: 'ash-warder',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 11.5,
+      maxTotalSummons: 4,
+      flankOffset: 104,
+    },
+    3: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 8.5,
+      maxTotalSummons: 5,
+      flankOffset: 94,
+    },
+  },
 };
 
 export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {

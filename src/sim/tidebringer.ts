@@ -15,13 +15,18 @@ import {
   TOP_ENGAGE_Y,
 } from './constants.ts';
 import {
+  BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
   getTideHpScale,
+  hasTidebringerRuleOverride,
   isBossEntering,
   makeSummonedAsherSpec,
+  resolveTidebringerPhaseInterruptThresholdRatio,
+  resolveTidebringerPhaseSummon,
   sanitizeFinite,
   spawnAsherFromSpec,
   updateTideProgress,
 } from './tide.ts';
+export { hasTidebringerRuleOverride };
 import type { Asher, SimEvent, SimState } from './types.ts';
 
 export interface TidebringerSummonHelpers {
@@ -57,6 +62,7 @@ export interface TidebringerAbilityCallbacks {
     source: Asher,
     rawDamage: number,
     events: SimEvent[],
+    projectileCount?: number,
   ) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
 }
@@ -98,6 +104,14 @@ function clampRoadX(x: number, radius: number, roadLeft: number, roadRight: numb
     return (roadLeft + roadRight) / 2;
   }
   return clamp(x, minX, maxX);
+}
+
+/** Returns true when `asher` is a climax-tier Tidebringer (e.g., Tide 20 Ashencrown). */
+export function isClimaxTidebringer(asher: Pick<Asher, 'isBoss' | 'tidebringerId'>): boolean {
+  if (!asher.isBoss || asher.tidebringerId === undefined) {
+    return false;
+  }
+  return TIDEBRINGER_BY_ID[asher.tidebringerId]?.deathTier === 'climax';
 }
 
 /**
@@ -178,7 +192,8 @@ export function computeShieldTetherReduction(
     | 'shieldTetherReduction'
     | 'shieldTetherMaxLinks'
     | 'activeTetherCount'
-  >,
+  > &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
 ): number {
   if (!boss.isBoss || isBossEntering(boss) || (boss.phaseTransitionTicks ?? 0) > 0) {
     return 0;
@@ -275,18 +290,80 @@ export function spawnTidebringerSummons(
 
   const escortSpec = makeSummonedAsherSpec(summon.ashlingId, getTideHpScale(state.tide));
   const flank = sanitizeFinite(summon.flankOffset, 65, 0, 220);
-  const minY = Math.max(TOP_ENGAGE_Y, 108) + escortSpec.radius + 2;
+  const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
+  const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + escortSpec.radius + 2;
   const maxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
 
   summonOffsetsScratch.length = 0;
   summonOccupiedScratch.length = 0;
   summonCandidateRowsScratch.length = 0;
 
+  const maxTetherLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
+
   try {
     if (count === 1) {
-      summonOffsetsScratch.push(0);
+      // [R22-1] Honor flankOffset for Phase 2/3 & tethered single-escort summons (alternating left/right flanks,
+      // flipping to the open road side when Boss hugs a guardrail) so #9 ash-warder / #10 flare-skitter clear
+      // Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving Phase 1 non-tethered
+      // single summons (T20 P1 ember-spitter) bit-identical for golden-hash & anti-stall parity.
+      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0)) {
+        const preferredDx = (alreadySummoned & 1) === 0 ? -flank : flank;
+        const preferredX = clampRoadX(
+          boss.x + preferredDx,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const oppositeX = clampRoadX(
+          boss.x - preferredDx,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const minFlankClear = boss.radius + escortSpec.radius;
+        const chosenDx =
+          Math.abs(preferredX - boss.x) < minFlankClear &&
+          Math.abs(oppositeX - boss.x) > Math.abs(preferredX - boss.x)
+            ? -preferredDx
+            : preferredDx;
+        summonOffsetsScratch.push(chosenDx);
+      } else {
+        summonOffsetsScratch.push(0);
+      }
     } else if (count === 2) {
-      summonOffsetsScratch.push(-flank, flank);
+      // [R23-2] When Boss hugs a guardrail so one flank would clamp inside Boss radius + escort radius
+      // (dropping the escort forward onto Boss molten fangs / Interrupt Arc), redirect both escorts
+      // cleanly to staggered open-side flanks while leaving centered Bosses strictly symmetric (-flank, +flank).
+      if (flank > 0) {
+        const leftX = clampRoadX(
+          boss.x - flank,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const rightX = clampRoadX(
+          boss.x + flank,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const minFlankClear = boss.radius + escortSpec.radius;
+        const leftClear = Math.abs(leftX - boss.x) >= minFlankClear;
+        const rightClear = Math.abs(rightX - boss.x) >= minFlankClear;
+        if (!leftClear && rightClear) {
+          summonOffsetsScratch.push(flank, flank + escortSpec.radius * 2 + 8);
+        } else if (!rightClear && leftClear) {
+          summonOffsetsScratch.push(-flank, -(flank + escortSpec.radius * 2 + 8));
+        } else {
+          summonOffsetsScratch.push(-flank, flank);
+        }
+      } else {
+        summonOffsetsScratch.push(-flank, flank);
+      }
     } else {
       for (let i = 0; i < count; i += 1) {
         summonOffsetsScratch.push(-flank + (2 * flank * i) / (count - 1));
@@ -302,13 +379,8 @@ export function spawnTidebringerSummons(
 
     helpers.beginPlacementBatch?.(summonOccupiedScratch, count);
 
-    const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
     const minX = state.world.roadLeft + escortSpec.radius;
     const maxX = state.world.roadRight - escortSpec.radius;
-    const maxTetherLinks = Math.max(
-      0,
-      Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
-    );
     let liveTetherLinks = maxTetherLinks > 0 ? countLiveShieldTethers(state, boss) : 0;
 
     for (let i = 0; i < summonOffsetsScratch.length; i += 1) {
@@ -533,15 +605,10 @@ export function transitionTidebringerPhase(
   asher.telegraphTicksLeft = 0;
   asher.telegraphTotalTicks = 0;
   asher.telegraphDamageTaken = 0;
+  asher.telegraphShieldDamageTaken = 0;
   asher.chargeInterruptStaggerTicks = 0;
   asher.chargeInterruptThresholdRatio =
-    nextPhase.chargeInterrupt !== undefined
-      ? clamp(
-          sanitizeFinite(nextPhase.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35),
-          0,
-          0.35,
-        )
-      : 0;
+    resolveTidebringerPhaseInterruptThresholdRatio(nextPhase);
   asher.chargeInterruptPushbackPx =
     nextPhase.chargeInterrupt !== undefined
       ? Number(
@@ -609,10 +676,11 @@ export function transitionTidebringerPhase(
   }
   helpers.registerAuraEmitter?.(asher);
 
+  const resolvedNextSummon = resolveTidebringerPhaseSummon(def.id, nextPhase);
   asher.summonedInPhaseCount = 0;
   asher.summonCooldownTicks =
-    nextPhase.summon && nextPhase.summon.periodicCount > 0
-      ? Math.max(1, Math.round(nextPhase.summon.intervalSec * TICK_RATE))
+    resolvedNextSummon && resolvedNextSummon.periodicCount > 0
+      ? Math.max(1, Math.round(resolvedNextSummon.intervalSec * TICK_RATE))
       : 0;
 
   events.push({
@@ -641,12 +709,12 @@ export function transitionTidebringerPhase(
     });
   }
 
-  if (nextPhase.summon && nextPhase.summon.onEnterCount > 0) {
+  if (resolvedNextSummon && resolvedNextSummon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,
       asher,
-      nextPhase.summon,
-      nextPhase.summon.onEnterCount,
+      resolvedNextSummon,
+      resolvedNextSummon.onEnterCount,
       events,
       helpers,
     );
@@ -677,12 +745,13 @@ function ensurePhase1EntranceSummon(
       value: phase.phaseIndex,
     });
   }
-  if (phase.summon !== undefined && phase.summon.onEnterCount > 0) {
+  const resolvedPhaseSummon = resolveTidebringerPhaseSummon(asher.tidebringerId, phase);
+  if (resolvedPhaseSummon !== undefined && resolvedPhaseSummon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,
       asher,
-      phase.summon,
-      phase.summon.onEnterCount,
+      resolvedPhaseSummon,
+      resolvedPhaseSummon.onEnterCount,
       events,
       helpers,
     );
@@ -766,22 +835,54 @@ export function maybeTriggerTidebringerChargeInterrupt(
     prevShield > 0 &&
     Number.isFinite(asher.shield) &&
     asher.shield <= 0;
+  const shieldDealt =
+    Number.isFinite(prevShield) && prevShield > 0 && Number.isFinite(asher.shield)
+      ? Math.max(0, prevShield - Math.max(0, asher.shield))
+      : 0;
+  const accumulatedShieldDmg =
+    sanitizeFinite(asher.telegraphShieldDamageTaken ?? 0, 0, 0, 1_000_000_000) + shieldDealt;
+  asher.telegraphShieldDamageTaken = accumulatedShieldDmg;
   const safeMaxHp = sanitizeFinite(asher.maxHp, 1, 1);
   const damageThreshold =
     phaseCi !== undefined
       ? Math.max(1, Math.ceil(safeMaxHp * thresholdRatio - 1e-9))
       : Math.max(1, Math.round(safeMaxHp * thresholdRatio));
-  if (!shieldShattered && accumulatedDmg < damageThreshold) {
+  const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
+  const meaningfulShieldBreak =
+    shieldShattered && accumulatedShieldDmg >= minMeaningfulShield;
+  if (!meaningfulShieldBreak && accumulatedDmg < damageThreshold) {
     return false;
   }
 
+  const interruptedKind = asher.telegraphKind;
   asher.telegraphKind = null;
   asher.telegraphTicksLeft = 0;
   asher.telegraphTotalTicks = 0;
   asher.telegraphDamageTaken = 0;
+  asher.telegraphShieldDamageTaken = 0;
   asher.surgeTicksLeft = 0;
   asher.vx = 0;
   asher.vy = 0;
+
+  // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter)
+  let actualBackfireShieldDamage = 0;
+  if (
+    interruptedKind === 'ranged_barrage' &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
+    Number.isFinite(asher.maxShield) &&
+    asher.maxShield > 0
+  ) {
+    const backfireShield = Math.round(
+      sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
+        BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+    );
+    if (backfireShield > 0) {
+      const shieldBeforeBackfire = asher.shield;
+      asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+    }
+  }
 
   if (phaseCi !== undefined) {
     asher.chargeInterruptStaggerTicks = Math.max(
@@ -798,7 +899,8 @@ export function maybeTriggerTidebringerChargeInterrupt(
         : 0;
   const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
   if (pushPx > 0) {
-    const minBossY = Math.max(BOSS_ENGAGE_Y, 108 + asher.radius);
+    const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
+    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
     const floorY = Math.min(asher.y, minBossY);
     asher.y = Math.max(floorY, asher.y - pushPx);
     onPushback?.(state, asher);
@@ -820,6 +922,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
   }
 
+  const roundedBackfireShield = Math.round(actualBackfireShieldDamage);
   events.push({
     type: 'boss_ability',
     tick: state.tick,
@@ -830,6 +933,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     x: asher.x,
     y: asher.y,
     value: Math.round(accumulatedDmg),
+    ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
   });
   return true;
 }
@@ -911,10 +1015,11 @@ export function stepTidebringerAbilities(
     }
 
     // Periodic escort summoning
+    const resolvedSummon = resolveTidebringerPhaseSummon(def.id, phase);
     if (
-      phase.summon !== undefined &&
-      phase.summon.periodicCount > 0 &&
-      (asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons
+      resolvedSummon !== undefined &&
+      resolvedSummon.periodicCount > 0 &&
+      (asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons
     ) {
       const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
       asher.summonCooldownTicks = nextSummonCd;
@@ -922,15 +1027,15 @@ export function stepTidebringerAbilities(
         spawnTidebringerSummons(
           state,
           asher,
-          phase.summon,
-          phase.summon.periodicCount,
+          resolvedSummon,
+          resolvedSummon.periodicCount,
           events,
           callbacks.summonHelpers,
         );
-        if ((asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons) {
+        if ((asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons) {
           asher.summonCooldownTicks = Math.max(
             1,
-            Math.round(phase.summon.intervalSec * TICK_RATE),
+            Math.round(resolvedSummon.intervalSec * TICK_RATE),
           );
         } else {
           asher.summonCooldownTicks = 0;
@@ -956,6 +1061,7 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = 0;
           asher.telegraphTotalTicks = 0;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           asher.pressureCooldownTicks = Math.max(
             1,
             Math.round(pressure.intervalSec * TICK_RATE),
@@ -985,6 +1091,7 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = totalTicks;
           asher.telegraphTotalTicks = totalTicks;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           events.push({
             type: 'boss_ability',
             tick: state.tick,
@@ -1019,6 +1126,7 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = 0;
           asher.telegraphTotalTicks = 0;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
           asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
           asher.kbResist = pressure.surgeKnockbackResist;
@@ -1055,6 +1163,7 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = totalTicks;
           asher.telegraphTotalTicks = totalTicks;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           asher.vy = 0;
           events.push({
             type: 'boss_ability',
@@ -1082,8 +1191,9 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = 0;
           asher.telegraphTotalTicks = 0;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           if (
-            asher.y < state.world.defenseLineY - 2 &&
+            ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
             state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
           ) {
             asher.pressureCooldownTicks = Math.max(
@@ -1106,6 +1216,7 @@ export function stepTidebringerAbilities(
               asher,
               pressure.projectileCount * pressure.damagePerHit,
               events,
+              pressure.projectileCount,
             );
             if (state.hp <= 0) {
               break;
@@ -1122,7 +1233,7 @@ export function stepTidebringerAbilities(
         asher.pressureCooldownTicks = nextCd;
         if (
           nextCd <= 0 &&
-          asher.y < state.world.defenseLineY - 2 &&
+          ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
           state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
         ) {
           const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
@@ -1130,6 +1241,7 @@ export function stepTidebringerAbilities(
           asher.telegraphTicksLeft = totalTicks;
           asher.telegraphTotalTicks = totalTicks;
           asher.telegraphDamageTaken = 0;
+          asher.telegraphShieldDamageTaken = 0;
           events.push({
             type: 'boss_ability',
             tick: state.tick,

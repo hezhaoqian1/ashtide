@@ -1,9 +1,10 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
   META_CARD_UNLOCK_BY_ID,
+  META_GATED_CARD_IDS,
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
@@ -32,7 +33,7 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
-const NON_META_CANONICAL_CARD_COUNT = Object.keys(CARD_BY_ID).filter(
+const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
   (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
 ).length;
 
@@ -133,7 +134,7 @@ function collectValidCards(
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
           anyKnownCard = true;
-        } else if (Object.prototype.hasOwnProperty.call(CARD_BY_ID, trimmed)) {
+        } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
           canonicalCardSet.add(trimmed);
           anyKnownCard = true;
         } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
@@ -262,6 +263,9 @@ interface InternalMigrationResult {
   readonly data: MetaSaveData;
   readonly sourceVersion: number;
   readonly salvagedAnyField: boolean;
+  readonly hasValidAsh: boolean;
+  readonly hasValidSelectedTurret: boolean;
+  readonly rawSelectedTurretId: TurretId | null;
 }
 
 function inspectAndMigrateMetaSave(
@@ -273,6 +277,9 @@ function inspectAndMigrateMetaSave(
       data: createDefaultMetaSaveData(),
       sourceVersion: 0,
       salvagedAnyField: false,
+      hasValidAsh: false,
+      hasValidSelectedTurret: false,
+      rawSelectedTurretId: null,
     };
   }
 
@@ -325,15 +332,24 @@ function inspectAndMigrateMetaSave(
   const unlockedTurretIds: TurretId[] = Array.from(unlockedTurretSet);
 
   let selectedTurretId: TurretId = STARTER_TURRET_ID;
+  let hasValidSelectedTurret = false;
+  let rawSelectedTurretId: TurretId | null = null;
   const selectedTurretKeys = ['selectedTurretId', 'selectedTurret'] as const;
   for (let i = 0; i < selectedTurretKeys.length; i += 1) {
     const key = selectedTurretKeys[i]!;
     if (hasOwn(src, key)) {
       const candidate = src[key];
-      if (isValidTurretId(candidate) && unlockedTurretSet.has(candidate)) {
-        selectedTurretId = candidate;
-        salvagedAnyField = true;
-        break;
+      if (isValidTurretId(candidate)) {
+        if (rawSelectedTurretId === null) {
+          rawSelectedTurretId = candidate;
+        }
+        if (unlockedTurretSet.has(candidate)) {
+          selectedTurretId = candidate;
+          hasValidSelectedTurret = true;
+          salvagedAnyField = true;
+          rawSelectedTurretId = candidate;
+          break;
+        }
       }
     }
   }
@@ -546,6 +562,9 @@ function inspectAndMigrateMetaSave(
     },
     sourceVersion,
     salvagedAnyField,
+    hasValidAsh: ashParsed.valid,
+    hasValidSelectedTurret,
+    rawSelectedTurretId,
   };
 }
 
@@ -556,6 +575,101 @@ function inspectAndMigrateMetaSave(
  */
 export function migrateAndSanitizeMetaSave(raw: unknown): MetaSaveData {
   return inspectAndMigrateMetaSave(raw).data;
+}
+
+/**
+ * Pure monotonic merge between an authoritative external storage snapshot (`external`)
+ * and an in-memory local snapshot (`local`).
+ *
+ * - `ash` & `selectedTurretId` follow `external` so Ash spent in another tab is never duplicated.
+ * - Strictly monotonic progression (`totalAshEarned`, `unlockedTurretIds`, `unlockedCardIds`,
+ *   `bonusLevels`, `stats`, `onboarding` flags) is unioned / maxed so neither tab loses unlocks,
+ *   lifetime stats, or onboarding milestones.
+ */
+export function mergeMonotonicMetaSave(
+  external: MetaSaveData,
+  local: MetaSaveData,
+): MetaSaveData {
+  const ext = migrateAndSanitizeMetaSave(external);
+  const loc = migrateAndSanitizeMetaSave(local);
+
+  const ash = ext.ash;
+  const totalAshEarned = Math.max(ash, ext.totalAshEarned, loc.totalAshEarned);
+
+  const turretSet = new Set<TurretId>(ext.unlockedTurretIds);
+  for (let i = 0; i < loc.unlockedTurretIds.length; i += 1) {
+    turretSet.add(loc.unlockedTurretIds[i]!);
+  }
+  const unlockedTurretIds: TurretId[] = Array.from(turretSet);
+  const selectedTurretId: TurretId = turretSet.has(ext.selectedTurretId)
+    ? ext.selectedTurretId
+    : STARTER_TURRET_ID;
+
+  const mergedCards: string[] = [...ext.unlockedCardIds];
+  const seenCards = new Set<string>(mergedCards);
+  for (let i = 0; i < loc.unlockedCardIds.length; i += 1) {
+    const cardId = loc.unlockedCardIds[i]!;
+    if (!seenCards.has(cardId)) {
+      seenCards.add(cardId);
+      mergedCards.push(cardId);
+    }
+  }
+
+  const bonusLevels: MutableMetaBonusLevels = {
+    hull_reinforce: Math.max(ext.bonusLevels.hull_reinforce, loc.bonusLevels.hull_reinforce),
+    barrel_calibration: Math.max(
+      ext.bonusLevels.barrel_calibration,
+      loc.bonusLevels.barrel_calibration,
+    ),
+    cooling_manifold: Math.max(
+      ext.bonusLevels.cooling_manifold,
+      loc.bonusLevels.cooling_manifold,
+    ),
+    ash_salvage: Math.max(ext.bonusLevels.ash_salvage, loc.bonusLevels.ash_salvage),
+  };
+
+  const victories = Math.max(ext.stats.victories, loc.stats.victories);
+  const runsCompleted = Math.max(victories, ext.stats.runsCompleted, loc.stats.runsCompleted);
+  const bestTide = Math.max(ext.stats.bestTide, loc.stats.bestTide);
+  const totalKills = Math.max(ext.stats.totalKills, loc.stats.totalKills);
+
+  const rawAimed = ext.onboarding.aimed || loc.onboarding.aimed;
+  const rawShiftedThrottle = ext.onboarding.shiftedThrottle || loc.onboarding.shiftedThrottle;
+  const rawPickedCard = ext.onboarding.pickedCard || loc.onboarding.pickedCard;
+  const completed =
+    ext.onboarding.completed ||
+    loc.onboarding.completed ||
+    (rawAimed && rawShiftedThrottle && rawPickedCard);
+  const onboarding: MetaOnboardingState = completed
+    ? {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }
+    : {
+        completed: false,
+        aimed: rawAimed,
+        shiftedThrottle: rawShiftedThrottle,
+        pickedCard: rawPickedCard,
+      };
+
+  return migrateAndSanitizeMetaSave({
+    schemaVersion: META_SAVE_SCHEMA_VERSION,
+    ash,
+    totalAshEarned,
+    selectedTurretId,
+    unlockedTurretIds,
+    unlockedCardIds: mergedCards,
+    bonusLevels,
+    stats: {
+      runsCompleted,
+      victories,
+      bestTide,
+      totalKills,
+    },
+    onboarding,
+  });
 }
 
 export function createMetaSaveEnvelope(data: MetaSaveData): MetaSaveEnvelope {
@@ -615,7 +729,7 @@ function safeParseJson(raw: string | null): { readonly ok: boolean; readonly val
   }
 }
 
-interface StorageReadResult {
+export interface StorageReadResult {
   readonly ok: boolean;
   readonly value: string | null;
   readonly error?: string;
@@ -860,18 +974,423 @@ export function getBrowserMetaStorage(): StorageLike | null {
   }
 }
 
+export type ExternalMetaSaveInspection =
+  | {
+      readonly status: 'ok' | 'migrated' | 'recovered_from_backup';
+      readonly data: MetaSaveData;
+      readonly sourceVersion: number;
+    }
+  | {
+      readonly status: 'future_version';
+      readonly version: number;
+    }
+  | {
+      readonly status: 'empty';
+    }
+  | {
+      readonly status: 'corrupted';
+    }
+  | {
+      readonly status: 'storage_error';
+      readonly error: string;
+    };
+
 /**
- * Persists a sanitized checksummed envelope to primary (`ashtide.meta.save`)
- * and backup mirror (`ashtide.meta.save.bak`), archiving any trusted future-schema
- * save verbatim into `ashtide.meta.save.future.bak` first. Never throws even under
- * `QuotaExceededError`.
+ * Reads the exact raw primary save string from `META_SAVE_KEY` without throwing.
  */
-export function saveMetaSave(
+export function readMetaSavePrimaryRaw(storage: StorageLike | null): StorageReadResult {
+  return tryGetItem(storage, META_SAVE_KEY);
+}
+
+/**
+ * Reads the exact raw backup save string from `META_SAVE_BACKUP_KEY` without throwing.
+ */
+export function readMetaSaveBackupRaw(storage: StorageLike | null): StorageReadResult {
+  return tryGetItem(storage, META_SAVE_BACKUP_KEY);
+}
+
+export interface MetaSaveRawPairReadResult {
+  readonly ok: boolean;
+  readonly primaryRaw: string | null;
+  readonly backupRaw: string | null;
+  readonly error?: string;
+}
+
+/**
+ * Reads the exact raw primary (`META_SAVE_KEY`) and backup (`META_SAVE_BACKUP_KEY`)
+ * save strings without throwing or JSON parsing. Used by `MetaProgressionStore` for
+ * the O(1) zero-parse cross-tab change check across both keys.
+ */
+export function readMetaSaveRawPair(storage: StorageLike | null): MetaSaveRawPairReadResult {
+  const primaryRead = tryGetItem(storage, META_SAVE_KEY);
+  if (!primaryRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: null,
+      backupRaw: null,
+      error: primaryRead.error ?? 'storage_read_failed',
+    };
+  }
+  const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+  if (!backupRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: null,
+      error: backupRead.error ?? 'storage_read_failed',
+    };
+  }
+  return {
+    ok: true,
+    primaryRaw: primaryRead.value,
+    backupRaw: backupRead.value,
+  };
+}
+
+export interface MetaSaveRawTripleReadResult extends MetaSaveRawPairReadResult {
+  readonly futureBackupRaw: string | null;
+}
+
+/**
+ * Pure read-only probe of primary (`META_SAVE_KEY`), backup (`META_SAVE_BACKUP_KEY`),
+ * and optional future archive (`META_SAVE_FUTURE_BACKUP_KEY`) without throwing or writing.
+ * Used by `MetaProgressionStore` to verify storage health before recovering from a boot `readError`.
+ */
+export function readMetaSaveRawTriple(
+  storage: StorageLike | null,
+  includeFutureBackup = true,
+): MetaSaveRawTripleReadResult {
+  const primaryRead = tryGetItem(storage, META_SAVE_KEY);
+  if (!primaryRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: null,
+      backupRaw: null,
+      futureBackupRaw: null,
+      error: primaryRead.error ?? 'storage_read_failed',
+    };
+  }
+  const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+  if (!backupRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: null,
+      futureBackupRaw: null,
+      error: backupRead.error ?? 'storage_read_failed',
+    };
+  }
+  if (!includeFutureBackup) {
+    return {
+      ok: true,
+      primaryRaw: primaryRead.value,
+      backupRaw: backupRead.value,
+      futureBackupRaw: null,
+    };
+  }
+  const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
+  if (!futureRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: backupRead.value,
+      futureBackupRaw: null,
+      error: futureRead.error ?? 'storage_read_failed',
+    };
+  }
+  return {
+    ok: true,
+    primaryRaw: primaryRead.value,
+    backupRaw: backupRead.value,
+    futureBackupRaw: futureRead.value,
+  };
+}
+
+/**
+ * Pure read-only inspection of external storage state (zero writes to primary, `.bak`,
+ * or `future.bak`). Classifies external writes into current/migrated/recovered saves,
+ * future-schema saves, empty storage, corruption, or storage read errors.
+ */
+export function inspectExternalMetaSave(
+  storage: StorageLike | null,
+  preReadPrimary?: string | null,
+  preReadBackup?: string | null,
+): ExternalMetaSaveInspection {
+  if (storage === null) {
+    return { status: 'empty' };
+  }
+  let rawPrimary: string | null;
+  if (preReadPrimary === undefined) {
+    const primaryRead = tryGetItem(storage, META_SAVE_KEY);
+    if (!primaryRead.ok) {
+      return {
+        status: 'storage_error',
+        error: primaryRead.error ?? 'storage_read_failed',
+      };
+    }
+    rawPrimary = primaryRead.value;
+  } else {
+    rawPrimary = preReadPrimary;
+  }
+
+  let rawBackup: string | null;
+  if (preReadBackup === undefined) {
+    const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+    if (!backupRead.ok) {
+      return {
+        status: 'storage_error',
+        error: backupRead.error ?? 'storage_read_failed',
+      };
+    }
+    rawBackup = backupRead.value;
+  } else {
+    rawBackup = preReadBackup;
+  }
+
+  if (rawPrimary === null && rawBackup === null) {
+    return { status: 'empty' };
+  }
+
+  const parsedPrimary = safeParseJson(rawPrimary);
+  const parsedBackup = safeParseJson(rawBackup);
+
+  // 1. Primary valid JSON + valid checksum envelope
+  if (parsedPrimary.ok) {
+    const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
+    if (primaryEnv.valid && primaryEnv.payload !== undefined) {
+      if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: primaryEnv.version };
+      }
+      const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
+      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const needsMigration =
+        primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
+        (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
+          primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
+      return {
+        status: needsMigration ? 'migrated' : 'ok',
+        data: migrated.data,
+        sourceVersion: needsMigration
+          ? Math.min(primaryEnv.version, primaryPayloadVersion)
+          : primaryEnv.version,
+      };
+    }
+
+    // 1b. Primary valid un-enveloped legacy v0 or future raw object (not a broken envelope)
+    if (
+      isPlainObject(parsedPrimary.value) &&
+      !isEnvelopeShaped(parsedPrimary.value) &&
+      hasRecognizedSaveFields(parsedPrimary.value)
+    ) {
+      const backupEnv = parsedBackup.ok ? verifyMetaEnvelope(parsedBackup.value) : null;
+      const detectedVersion = readPayloadVersion(parsedPrimary.value, 0);
+      const migrated = inspectAndMigrateMetaSave(parsedPrimary.value);
+      if (migrated.salvagedAnyField && (backupEnv === null || !backupEnv.valid)) {
+        if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
+          return { status: 'future_version', version: detectedVersion };
+        }
+        return {
+          status: 'migrated',
+          data: migrated.data,
+          sourceVersion: detectedVersion,
+        };
+      }
+    }
+  }
+
+  // 2. Primary missing/corrupted/tampered -> inspect backup key (read-only)
+  if (parsedBackup.ok) {
+    const backupEnv = verifyMetaEnvelope(parsedBackup.value);
+    if (backupEnv.valid && backupEnv.payload !== undefined) {
+      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: backupEnv.version };
+      }
+      const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
+      const backupSourceVersion = Math.min(
+        backupEnv.version,
+        readPayloadVersion(backupEnv.payload, 0),
+      );
+      return {
+        status: 'recovered_from_backup',
+        data: restored.data,
+        sourceVersion: backupSourceVersion,
+      };
+    }
+    if (
+      isPlainObject(parsedBackup.value) &&
+      !isEnvelopeShaped(parsedBackup.value) &&
+      hasRecognizedSaveFields(parsedBackup.value)
+    ) {
+      const restored = inspectAndMigrateMetaSave(parsedBackup.value);
+      if (restored.salvagedAnyField) {
+        if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
+          return { status: 'future_version', version: restored.sourceVersion };
+        }
+        return {
+          status: 'recovered_from_backup',
+          data: restored.data,
+          sourceVersion: restored.sourceVersion,
+        };
+      }
+    }
+  }
+
+  return { status: 'corrupted' };
+}
+
+export interface CorruptedMetaSaveSalvageResult {
+  readonly data: MetaSaveData;
+  readonly sourceVersion: number;
+  readonly salvagedAnyField: boolean;
+}
+
+function hasAnyMetaProgress(data: MetaSaveData): boolean {
+  return (
+    data.ash > 0 ||
+    data.totalAshEarned > 0 ||
+    data.unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
+    data.unlockedCardIds.some((id) => META_GATED_CARD_IDS.has(id)) ||
+    data.bonusLevels.hull_reinforce > 0 ||
+    data.bonusLevels.barrel_calibration > 0 ||
+    data.bonusLevels.cooling_manifold > 0 ||
+    data.bonusLevels.ash_salvage > 0 ||
+    data.stats.runsCompleted > 0 ||
+    data.stats.victories > 0 ||
+    data.stats.bestTide > 0 ||
+    data.stats.totalKills > 0
+  );
+}
+
+/**
+ * Pure read-only best-effort partial-field salvage from corrupted/tampered raw primary & backup JSON strings.
+ * Shared between boot `loadMetaSaveWithRaw()` and `MetaProgressionStore.recoverFromReadError()`.
+ */
+export function salvageCorruptedMetaSavePair(
+  rawPrimary: string | null,
+  rawBackup: string | null,
+): CorruptedMetaSaveSalvageResult {
+  const parsedPrimary = safeParseJson(rawPrimary);
+  const parsedBackup = safeParseJson(rawBackup);
+
+  const primaryCandidate =
+    parsedPrimary.ok && isPlainObject(parsedPrimary.value)
+      ? inspectAndMigrateMetaSave(parsedPrimary.value)
+      : null;
+  const backupCandidate =
+    parsedBackup.ok && isPlainObject(parsedBackup.value)
+      ? inspectAndMigrateMetaSave(parsedBackup.value)
+      : null;
+
+  const hasPrimary = primaryCandidate !== null && primaryCandidate.salvagedAnyField;
+  const hasBackup = backupCandidate !== null && backupCandidate.salvagedAnyField;
+
+  if (hasPrimary && hasBackup) {
+    const merged = mergeMonotonicMetaSave(primaryCandidate.data, backupCandidate.data);
+    const primaryHasProgress = hasAnyMetaProgress(primaryCandidate.data);
+    const shouldTakeBackupAsh =
+      backupCandidate.hasValidAsh &&
+      (!primaryCandidate.hasValidAsh ||
+        (primaryCandidate.data.ash === 0 &&
+          !primaryHasProgress &&
+          backupCandidate.data.ash > 0));
+    const nextAsh = shouldTakeBackupAsh ? backupCandidate.data.ash : merged.ash;
+    const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
+    const primarySelected =
+      primaryCandidate.rawSelectedTurretId !== null &&
+      merged.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId)
+        ? primaryCandidate.rawSelectedTurretId
+        : null;
+    const backupSelected =
+      backupCandidate.rawSelectedTurretId !== null &&
+      merged.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId)
+        ? backupCandidate.rawSelectedTurretId
+        : null;
+    const shouldTakeBackupSelectedTurret =
+      backupSelected !== null &&
+      (primarySelected === null ||
+        (primarySelected === STARTER_TURRET_ID &&
+          !primaryHasProgress &&
+          backupSelected !== STARTER_TURRET_ID));
+    const nextSelectedTurretId = shouldTakeBackupSelectedTurret
+      ? backupSelected
+      : (primarySelected ?? merged.selectedTurretId);
+
+    const combinedData: MetaSaveData =
+      nextAsh === merged.ash &&
+      nextTotalAshEarned === merged.totalAshEarned &&
+      nextSelectedTurretId === merged.selectedTurretId
+        ? merged
+        : {
+            ...merged,
+            ash: nextAsh,
+            totalAshEarned: nextTotalAshEarned,
+            selectedTurretId: nextSelectedTurretId,
+          };
+
+    return {
+      data: combinedData,
+      sourceVersion: Math.max(primaryCandidate.sourceVersion, backupCandidate.sourceVersion),
+      salvagedAnyField: true,
+    };
+  }
+
+  if (hasPrimary) {
+    let data = primaryCandidate.data;
+    if (
+      !primaryCandidate.hasValidSelectedTurret &&
+      backupCandidate !== null &&
+      backupCandidate.rawSelectedTurretId !== null &&
+      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId) &&
+      data.selectedTurretId !== backupCandidate.rawSelectedTurretId
+    ) {
+      data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
+    }
+    return {
+      data,
+      sourceVersion: primaryCandidate.sourceVersion,
+      salvagedAnyField: true,
+    };
+  }
+  if (hasBackup) {
+    let data = backupCandidate.data;
+    if (
+      primaryCandidate !== null &&
+      primaryCandidate.rawSelectedTurretId !== null &&
+      primaryCandidate.rawSelectedTurretId !== STARTER_TURRET_ID &&
+      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId) &&
+      data.selectedTurretId !== primaryCandidate.rawSelectedTurretId
+    ) {
+      data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+    }
+    return {
+      data,
+      sourceVersion: backupCandidate.sourceVersion,
+      salvagedAnyField: true,
+    };
+  }
+  return {
+    data: createDefaultMetaSaveData(),
+    sourceVersion: 0,
+    salvagedAnyField: false,
+  };
+}
+
+export interface MetaSaveWithRawResult {
+  readonly result: MetaSaveResult;
+  readonly encoded: string;
+  readonly backupRaw: string | null;
+}
+
+export function saveMetaSaveWithRaw(
   storage: StorageLike | null,
   data: MetaSaveData,
-): MetaSaveResult {
+): MetaSaveWithRawResult {
   if (storage === null) {
-    return { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false };
+    return {
+      result: { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false },
+      encoded: '',
+      backupRaw: null,
+    };
   }
   const encoded = JSON.stringify(createMetaSaveEnvelope(data));
   const primaryRead = tryGetItem(storage, META_SAVE_KEY);
@@ -879,10 +1398,14 @@ export function saveMetaSave(
   const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
   if (!primaryRead.ok || !backupRead.ok || !futureRead.ok) {
     return {
-      ok: false,
-      error: primaryRead.error ?? backupRead.error ?? futureRead.error ?? 'storage_read_failed',
-      primarySaved: false,
-      backupSaved: false,
+      result: {
+        ok: false,
+        error: primaryRead.error ?? backupRead.error ?? futureRead.error ?? 'storage_read_failed',
+        primarySaved: false,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: backupRead.ok ? backupRead.value : null,
     };
   }
   const rawPrimary = primaryRead.value;
@@ -903,10 +1426,14 @@ export function saveMetaSave(
     );
     if (!archiveWrite.ok) {
       return {
-        ok: false,
-        error: archiveWrite.error,
-        primarySaved: false,
-        backupSaved: false,
+        result: {
+          ok: false,
+          error: archiveWrite.error,
+          primarySaved: false,
+          backupSaved: false,
+        },
+        encoded,
+        backupRaw: rawBackup,
       };
     }
   }
@@ -914,38 +1441,79 @@ export function saveMetaSave(
   const primaryWrite = trySetItem(storage, META_SAVE_KEY, encoded, 'storage_write_failed');
   if (!primaryWrite.ok) {
     return {
-      ok: false,
-      error: primaryWrite.error,
-      primarySaved: false,
-      backupSaved: false,
+      result: {
+        ok: false,
+        error: primaryWrite.error,
+        primarySaved: false,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
     };
   }
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
   if (!backupWrite.ok) {
     return {
-      ok: false,
-      error: backupWrite.error,
-      primarySaved: true,
-      backupSaved: false,
+      result: {
+        ok: false,
+        error: backupWrite.error,
+        primarySaved: true,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
     };
   }
-  return { ok: true, primarySaved: true, backupSaved: true };
+  return {
+    result: { ok: true, primarySaved: true, backupSaved: true },
+    encoded,
+    backupRaw: encoded,
+  };
 }
 
 /**
- * Loads meta progression save data with checksum verification, backup failover,
- * v0/future schema migration, and partial-field corruption repair. Never throws.
+ * Persists a sanitized checksummed envelope to primary (`ashtide.meta.save`)
+ * and backup mirror (`ashtide.meta.save.bak`), archiving any trusted future-schema
+ * save verbatim into `ashtide.meta.save.future.bak` first. Never throws even under
+ * `QuotaExceededError`.
  */
-export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
+export function saveMetaSave(
+  storage: StorageLike | null,
+  data: MetaSaveData,
+): MetaSaveResult {
+  return saveMetaSaveWithRaw(storage, data).result;
+}
+
+export interface MetaLoadOptions {
+  readonly readOnly?: boolean;
+}
+
+export interface MetaLoadWithRawResult {
+  readonly loadResult: MetaLoadResult;
+  readonly primaryRaw: string | null;
+  readonly backupRaw: string | null;
+}
+
+export function loadMetaSaveWithRaw(
+  storage: StorageLike | null,
+  options?: MetaLoadOptions,
+): MetaLoadWithRawResult {
+  const readOnly = options?.readOnly === true;
   const primaryRead = tryGetItem(storage, META_SAVE_KEY);
   const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
-  const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
+  const futureRead = readOnly
+    ? ({ ok: true, value: null } as const)
+    : tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
 
   if (!primaryRead.ok && !backupRead.ok) {
     return {
-      data: createDefaultMetaSaveData(),
-      status: 'fresh',
-      readError: primaryRead.error ?? backupRead.error ?? 'storage_read_failed',
+      loadResult: {
+        data: createDefaultMetaSaveData(),
+        status: 'fresh',
+        readError: primaryRead.error ?? backupRead.error ?? 'storage_read_failed',
+      },
+      primaryRaw: null,
+      backupRaw: null,
     };
   }
 
@@ -960,29 +1528,55 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
         ? (futureRead.error ?? 'storage_read_failed')
         : undefined;
 
-  const persistLoadedSave = (data: MetaSaveData): MetaSaveResult => {
-    if (partialReadError !== undefined) {
+  const persistLoadedSave = (
+    data: MetaSaveData,
+  ): {
+    readonly persistResult?: MetaSaveResult;
+    readonly primaryRaw: string | null;
+    readonly backupRaw: string | null;
+  } => {
+    if (readOnly) {
       return {
-        ok: false,
-        error: partialReadError,
-        primarySaved: false,
-        backupSaved: false,
+        primaryRaw: rawPrimary,
+        backupRaw: rawBackup,
       };
     }
-    return saveMetaSave(storage, data);
+    if (partialReadError !== undefined) {
+      return {
+        persistResult: {
+          ok: false,
+          error: partialReadError,
+          primarySaved: false,
+          backupSaved: false,
+        },
+        primaryRaw: rawPrimary,
+        backupRaw: rawBackup,
+      };
+    }
+    const { result, encoded } = saveMetaSaveWithRaw(storage, data);
+    return {
+      persistResult: result,
+      primaryRaw: result.ok || result.primarySaved === true ? encoded : rawPrimary,
+      backupRaw: result.ok || result.backupSaved === true ? encoded : rawBackup,
+    };
   };
 
   if (rawPrimary === null && rawBackup === null) {
-    return partialReadError !== undefined
-      ? {
-          data: createDefaultMetaSaveData(),
-          status: 'fresh',
-          readError: partialReadError,
-        }
-      : {
-          data: createDefaultMetaSaveData(),
-          status: 'fresh',
-        };
+    return {
+      loadResult:
+        partialReadError !== undefined
+          ? {
+              data: createDefaultMetaSaveData(),
+              status: 'fresh',
+              readError: partialReadError,
+            }
+          : {
+              data: createDefaultMetaSaveData(),
+              status: 'fresh',
+            },
+      primaryRaw: null,
+      backupRaw: null,
+    };
   }
 
   const parsedPrimary = safeParseJson(rawPrimary);
@@ -1000,24 +1594,26 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
           primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
       if (needsMigration) {
         const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
-        const persistResult = persistLoadedSave(migrated.data);
-        return partialReadError !== undefined
-          ? {
-              data: migrated.data,
-              status: 'migrated',
-              sourceVersion,
-              readError: partialReadError,
-              persistResult,
-            }
-          : {
-              data: migrated.data,
-              status: 'migrated',
-              sourceVersion,
-              persistResult,
-            };
+        const {
+          persistResult,
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        } = persistLoadedSave(migrated.data);
+        return {
+          loadResult: {
+            data: migrated.data,
+            status: 'migrated',
+            sourceVersion,
+            ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+            ...(persistResult !== undefined ? { persistResult } : {}),
+          },
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        };
       }
       let healPersistResult: MetaSaveResult | undefined;
-      if (partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
+      let nextBackupRaw: string | null = rawBackup;
+      if (!readOnly && partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
         if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
@@ -1034,7 +1630,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1078,7 +1676,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1090,11 +1690,15 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
         }
       }
       return {
-        data: migrated.data,
-        status: 'ok',
-        sourceVersion: primaryEnv.version,
-        ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
-        ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
+        loadResult: {
+          data: migrated.data,
+          status: 'ok',
+          sourceVersion: primaryEnv.version,
+          ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+          ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
+        },
+        primaryRaw: rawPrimary,
+        backupRaw: nextBackupRaw,
       };
     }
 
@@ -1110,7 +1714,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
       if (migrated.salvagedAnyField && (backupEnv === null || !backupEnv.valid)) {
         if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
           let healPersistResult: MetaSaveResult | undefined;
+          let nextBackupRaw: string | null = rawBackup;
           if (
+            !readOnly &&
             partialReadError === undefined &&
             rawPrimary !== null &&
             rawBackup !== rawPrimary &&
@@ -1126,7 +1732,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1136,28 +1744,33 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
             }
           }
           return {
-            data: migrated.data,
-            status: 'ok',
-            sourceVersion: detectedVersion,
-            ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
-            ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
+            loadResult: {
+              data: migrated.data,
+              status: 'ok',
+              sourceVersion: detectedVersion,
+              ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+              ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
+            },
+            primaryRaw: rawPrimary,
+            backupRaw: nextBackupRaw,
           };
         }
-        const persistResult = persistLoadedSave(migrated.data);
-        return partialReadError !== undefined
-          ? {
-              data: migrated.data,
-              status: 'migrated',
-              sourceVersion: detectedVersion,
-              readError: partialReadError,
-              persistResult,
-            }
-          : {
-              data: migrated.data,
-              status: 'migrated',
-              sourceVersion: detectedVersion,
-              persistResult,
-            };
+        const {
+          persistResult,
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        } = persistLoadedSave(migrated.data);
+        return {
+          loadResult: {
+            data: migrated.data,
+            status: 'migrated',
+            sourceVersion: detectedVersion,
+            ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+            ...(persistResult !== undefined ? { persistResult } : {}),
+          },
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        };
       }
     }
   }
@@ -1171,66 +1784,12 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
         backupEnv.version <= META_SAVE_SCHEMA_VERSION
           ? Math.min(backupEnv.version, readPayloadVersion(backupEnv.payload, 0))
           : backupEnv.version;
-      let persistResult: MetaSaveResult;
+      let persistResult: MetaSaveResult | undefined;
+      let nextPrimaryRaw: string | null = rawPrimary;
+      let nextBackupRaw: string | null = rawBackup;
       if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
-        if (partialReadError !== undefined) {
-          persistResult = {
-            ok: false,
-            error: partialReadError,
-            primarySaved: false,
-            backupSaved: true,
-          };
-        } else if (rawBackup !== null) {
-          const restoreRes = trySetItem(
-            storage,
-            META_SAVE_KEY,
-            rawBackup,
-            'storage_write_failed',
-          );
-          persistResult = restoreRes.ok
-            ? { ok: true, primarySaved: true, backupSaved: true }
-            : {
-                ok: false,
-                error: restoreRes.error,
-                primarySaved: false,
-                backupSaved: true,
-              };
-        } else {
-          persistResult = {
-            ok: false,
-            error: 'storage_write_failed',
-            primarySaved: false,
-            backupSaved: true,
-          };
-        }
-      } else {
-        persistResult = persistLoadedSave(restored.data);
-      }
-      return partialReadError !== undefined
-        ? {
-            data: restored.data,
-            status: 'recovered_from_backup',
-            sourceVersion: backupSourceVersion,
-            readError: partialReadError,
-            persistResult,
-          }
-        : {
-            data: restored.data,
-            status: 'recovered_from_backup',
-            sourceVersion: backupSourceVersion,
-            persistResult,
-          };
-    }
-    if (
-      isPlainObject(parsedBackup.value) &&
-      !isEnvelopeShaped(parsedBackup.value) &&
-      hasRecognizedSaveFields(parsedBackup.value)
-    ) {
-      const restored = inspectAndMigrateMetaSave(parsedBackup.value);
-      if (restored.salvagedAnyField) {
-        let persistResult: MetaSaveResult;
-        if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
+        if (!readOnly) {
           if (partialReadError !== undefined) {
             persistResult = {
               ok: false,
@@ -1245,14 +1804,17 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
               rawBackup,
               'storage_write_failed',
             );
-            persistResult = restoreRes.ok
-              ? { ok: true, primarySaved: true, backupSaved: true }
-              : {
-                  ok: false,
-                  error: restoreRes.error,
-                  primarySaved: false,
-                  backupSaved: true,
-                };
+            if (restoreRes.ok) {
+              persistResult = { ok: true, primarySaved: true, backupSaved: true };
+              nextPrimaryRaw = rawBackup;
+            } else {
+              persistResult = {
+                ok: false,
+                error: restoreRes.error,
+                primarySaved: false,
+                backupSaved: true,
+              };
+            }
           } else {
             persistResult = {
               ok: false,
@@ -1261,64 +1823,122 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
               backupSaved: true,
             };
           }
-        } else {
-          persistResult = persistLoadedSave(restored.data);
         }
-        return partialReadError !== undefined
-          ? {
-              data: restored.data,
-              status: 'recovered_from_backup',
-              sourceVersion: restored.sourceVersion,
-              readError: partialReadError,
-              persistResult,
+      } else {
+        const persisted = persistLoadedSave(restored.data);
+        persistResult = persisted.persistResult;
+        nextPrimaryRaw = persisted.primaryRaw;
+        nextBackupRaw = persisted.backupRaw;
+      }
+      return {
+        loadResult: {
+          data: restored.data,
+          status: 'recovered_from_backup',
+          sourceVersion: backupSourceVersion,
+          ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+          ...(persistResult !== undefined ? { persistResult } : {}),
+        },
+        primaryRaw: nextPrimaryRaw,
+        backupRaw: nextBackupRaw,
+      };
+    }
+    if (
+      isPlainObject(parsedBackup.value) &&
+      !isEnvelopeShaped(parsedBackup.value) &&
+      hasRecognizedSaveFields(parsedBackup.value)
+    ) {
+      const restored = inspectAndMigrateMetaSave(parsedBackup.value);
+      if (restored.salvagedAnyField) {
+        let persistResult: MetaSaveResult | undefined;
+        let nextPrimaryRaw: string | null = rawPrimary;
+        let nextBackupRaw: string | null = rawBackup;
+        if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
+          if (!readOnly) {
+            if (partialReadError !== undefined) {
+              persistResult = {
+                ok: false,
+                error: partialReadError,
+                primarySaved: false,
+                backupSaved: true,
+              };
+            } else if (rawBackup !== null) {
+              const restoreRes = trySetItem(
+                storage,
+                META_SAVE_KEY,
+                rawBackup,
+                'storage_write_failed',
+              );
+              if (restoreRes.ok) {
+                persistResult = { ok: true, primarySaved: true, backupSaved: true };
+                nextPrimaryRaw = rawBackup;
+              } else {
+                persistResult = {
+                  ok: false,
+                  error: restoreRes.error,
+                  primarySaved: false,
+                  backupSaved: true,
+                };
+              }
+            } else {
+              persistResult = {
+                ok: false,
+                error: 'storage_write_failed',
+                primarySaved: false,
+                backupSaved: true,
+              };
             }
-          : {
-              data: restored.data,
-              status: 'recovered_from_backup',
-              sourceVersion: restored.sourceVersion,
-              persistResult,
-            };
+          }
+        } else {
+          const persisted = persistLoadedSave(restored.data);
+          persistResult = persisted.persistResult;
+          nextPrimaryRaw = persisted.primaryRaw;
+          nextBackupRaw = persisted.backupRaw;
+        }
+        return {
+          loadResult: {
+            data: restored.data,
+            status: 'recovered_from_backup',
+            sourceVersion: restored.sourceVersion,
+            ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+            ...(persistResult !== undefined ? { persistResult } : {}),
+          },
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        };
       }
     }
   }
 
   // 3. Both primary & backup corrupted/tampered -> best-effort partial field recovery
-  let repaired = createDefaultMetaSaveData();
-  let sourceVersion = 0;
+  const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
+  const repaired = salvaged.data;
+  const sourceVersion = salvaged.sourceVersion;
 
-  if (parsedPrimary.ok && isPlainObject(parsedPrimary.value)) {
-    const candidate = inspectAndMigrateMetaSave(parsedPrimary.value);
-    if (candidate.salvagedAnyField) {
-      repaired = candidate.data;
-      sourceVersion = candidate.sourceVersion;
-    } else if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
-      const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
-      if (backupCandidate.salvagedAnyField) {
-        repaired = backupCandidate.data;
-        sourceVersion = backupCandidate.sourceVersion;
-      }
-    }
-  } else if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
-    const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
-    if (backupCandidate.salvagedAnyField) {
-      repaired = backupCandidate.data;
-      sourceVersion = backupCandidate.sourceVersion;
-    }
-  }
+  const {
+    persistResult,
+    primaryRaw: nextPrimaryRaw,
+    backupRaw: nextBackupRaw,
+  } = persistLoadedSave(repaired);
+  return {
+    loadResult: {
+      data: repaired,
+      status: 'repaired_corrupt',
+      sourceVersion,
+      ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
+      ...(persistResult !== undefined ? { persistResult } : {}),
+    },
+    primaryRaw: nextPrimaryRaw,
+    backupRaw: nextBackupRaw,
+  };
+}
 
-  const persistResult = persistLoadedSave(repaired);
-  return partialReadError !== undefined
-    ? {
-        data: repaired,
-        status: 'repaired_corrupt',
-        sourceVersion,
-        readError: partialReadError,
-        persistResult,
-      }
-    : {
-        data: repaired,
-        status: 'repaired_corrupt',
-        sourceVersion,
-        persistResult,
-      };
+/**
+ * Loads meta progression save data with checksum verification, backup failover,
+ * v0/future schema migration, and partial-field corruption repair. Never throws.
+ */
+export function loadMetaSave(
+  storage: StorageLike | null,
+  options?: MetaLoadOptions,
+): MetaLoadResult {
+  return loadMetaSaveWithRaw(storage, options).loadResult;
 }

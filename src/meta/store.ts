@@ -1,9 +1,9 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TurretId, UpgradeCardDef } from '../data/types.ts';
+import type { TurretId } from '../data/types.ts';
 import { turretDefToCreateSimOptions } from '../sim/turretAdapter.ts';
-import type { RunSummary } from '../sim/types.ts';
-import { IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
+import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
 import {
   META_BONUSES,
   META_BONUS_BY_ID,
@@ -24,13 +24,19 @@ import {
   META_SAVE_KEY,
   createDefaultMetaSaveData,
   getBrowserMetaStorage,
-  loadMetaSave,
+  inspectExternalMetaSave,
+  loadMetaSaveWithRaw,
+  mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
-  saveMetaSave,
+  readMetaSaveRawPair,
+  readMetaSaveRawTriple,
+  salvageCorruptedMetaSavePair,
+  saveMetaSaveWithRaw,
 } from './storage.ts';
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
+  META_SAVE_SCHEMA_VERSION,
   type MetaBonusCatalogEntry,
   type MetaBonusId,
   type MetaCardCatalogEntry,
@@ -62,6 +68,41 @@ function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
   };
 }
 
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areMetaSavesEqual(a: MetaSaveData, b: MetaSaveData): boolean {
+  return (
+    a.schemaVersion === b.schemaVersion &&
+    a.ash === b.ash &&
+    a.totalAshEarned === b.totalAshEarned &&
+    a.selectedTurretId === b.selectedTurretId &&
+    a.bonusLevels.hull_reinforce === b.bonusLevels.hull_reinforce &&
+    a.bonusLevels.barrel_calibration === b.bonusLevels.barrel_calibration &&
+    a.bonusLevels.cooling_manifold === b.bonusLevels.cooling_manifold &&
+    a.bonusLevels.ash_salvage === b.bonusLevels.ash_salvage &&
+    a.stats.runsCompleted === b.stats.runsCompleted &&
+    a.stats.victories === b.stats.victories &&
+    a.stats.bestTide === b.stats.bestTide &&
+    a.stats.totalKills === b.stats.totalKills &&
+    a.onboarding.completed === b.onboarding.completed &&
+    a.onboarding.aimed === b.onboarding.aimed &&
+    a.onboarding.shiftedThrottle === b.onboarding.shiftedThrottle &&
+    a.onboarding.pickedCard === b.onboarding.pickedCard &&
+    areStringArraysEqual(a.unlockedTurretIds, b.unlockedTurretIds) &&
+    areStringArraysEqual(a.unlockedCardIds, b.unlockedCardIds)
+  );
+}
+
 function round4(value: number): number {
   const rounded = Number(value.toFixed(4));
   return rounded === 0 ? 0 : rounded;
@@ -75,21 +116,111 @@ function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
   return truncated > max ? max : truncated;
 }
 
+interface ExternalSyncOutcome {
+  readonly synced: boolean;
+  readonly saveStatusChanged?: boolean;
+  readonly storageError?: string;
+  readonly recoveredFromReadError?: boolean;
+}
+
+type PendingMetaMutation =
+  | { readonly kind: 'select_turret'; readonly turretId: TurretId }
+  | { readonly kind: 'purchase_turret'; readonly turretId: TurretId }
+  | { readonly kind: 'purchase_card'; readonly cardId: string }
+  | { readonly kind: 'purchase_bonus'; readonly bonusId: MetaBonusId; readonly targetLevel: number }
+  | {
+      readonly kind: 'onboarding';
+      readonly completed: boolean;
+      readonly aimed: boolean;
+      readonly shiftedThrottle: boolean;
+      readonly pickedCard: boolean;
+    }
+  | {
+      readonly kind: 'settle_run';
+      readonly ashEarned: number;
+      readonly runs: number;
+      readonly victories: number;
+      readonly maxBestTide: number;
+      readonly kills: number;
+    };
+
+export interface MetaProgressionStoreOptions {
+  readonly readOnly?: boolean;
+}
+
+function isStrictlyStaleBackupSnapshot(backup: MetaSaveData, local: MetaSaveData): boolean {
+  if (
+    backup.totalAshEarned > local.totalAshEarned ||
+    backup.stats.runsCompleted > local.stats.runsCompleted ||
+    backup.stats.victories > local.stats.victories ||
+    backup.stats.bestTide > local.stats.bestTide ||
+    backup.stats.totalKills > local.stats.totalKills ||
+    backup.bonusLevels.hull_reinforce > local.bonusLevels.hull_reinforce ||
+    backup.bonusLevels.barrel_calibration > local.bonusLevels.barrel_calibration ||
+    backup.bonusLevels.cooling_manifold > local.bonusLevels.cooling_manifold ||
+    backup.bonusLevels.ash_salvage > local.bonusLevels.ash_salvage
+  ) {
+    return false;
+  }
+  const localTurrets = new Set<string>(local.unlockedTurretIds);
+  for (let i = 0; i < backup.unlockedTurretIds.length; i += 1) {
+    if (!localTurrets.has(backup.unlockedTurretIds[i]!)) {
+      return false;
+    }
+  }
+  const localCards = new Set<string>(local.unlockedCardIds);
+  for (let i = 0; i < backup.unlockedCardIds.length; i += 1) {
+    if (!localCards.has(backup.unlockedCardIds[i]!)) {
+      return false;
+    }
+  }
+  return (
+    backup.totalAshEarned < local.totalAshEarned ||
+    backup.stats.runsCompleted < local.stats.runsCompleted ||
+    backup.stats.victories < local.stats.victories ||
+    backup.stats.bestTide < local.stats.bestTide ||
+    backup.stats.totalKills < local.stats.totalKills ||
+    backup.bonusLevels.hull_reinforce < local.bonusLevels.hull_reinforce ||
+    backup.bonusLevels.barrel_calibration < local.bonusLevels.barrel_calibration ||
+    backup.bonusLevels.cooling_manifold < local.bonusLevels.cooling_manifold ||
+    backup.bonusLevels.ash_salvage < local.bonusLevels.ash_salvage ||
+    backup.unlockedTurretIds.length < localTurrets.size ||
+    backup.unlockedCardIds.length < localCards.size
+  );
+}
+
 export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
+  private readonly readOnly: boolean;
   private state: MetaSaveData;
+  private lastSyncedState: MetaSaveData;
+  private pendingMutations: PendingMetaMutation[] = [];
   private loadStatus: MetaLoadStatus;
   private readError: string | null;
   private lastSaveResult: MetaSaveResult;
+  private lastSyncedRaw: string | null;
+  private lastSyncedBackupRaw: string | null;
+  private externalFutureVersion: number | null = null;
+  private pendingStorageHeal = false;
+  private stateRevision = 0;
   private readonly listeners = new Set<MetaStoreListener>();
 
-  public constructor(storage?: StorageLike | null) {
+  public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
-    const loaded = loadMetaSave(this.storage);
+    this.readOnly = options?.readOnly === true;
+    const { loadResult: loaded, primaryRaw, backupRaw } = loadMetaSaveWithRaw(
+      this.storage,
+      this.readOnly ? { readOnly: true } : undefined,
+    );
     this.state = loaded.data;
+    this.lastSyncedState = cloneMetaSaveData(loaded.data);
     this.loadStatus = loaded.status;
     this.readError = loaded.readError ?? null;
-    if (loaded.readError !== undefined) {
+    this.lastSyncedRaw = primaryRaw;
+    this.lastSyncedBackupRaw = backupRaw;
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+    } else if (loaded.readError !== undefined) {
       this.lastSaveResult =
         loaded.persistResult !== undefined && !loaded.persistResult.ok
           ? loaded.persistResult
@@ -111,6 +242,27 @@ export class MetaProgressionStore {
     } else {
       this.lastSaveResult = { ok: true };
     }
+    this.pendingStorageHeal =
+      !this.readOnly &&
+      this.readError === null &&
+      loaded.persistResult !== undefined &&
+      !loaded.persistResult.ok &&
+      loaded.persistResult.primarySaved !== true &&
+      (loaded.status === 'repaired_corrupt' ||
+        loaded.sourceVersion === undefined ||
+        loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION);
+  }
+
+  public isReadOnly(): boolean {
+    return this.readOnly;
+  }
+
+  public get revision(): number {
+    return this.stateRevision;
+  }
+
+  public getRevision(): number {
+    return this.stateRevision;
   }
 
   public getState(): MetaSaveData {
@@ -123,6 +275,22 @@ export class MetaProgressionStore {
 
   public getLastSaveResult(): MetaSaveResult {
     return { ...this.lastSaveResult };
+  }
+
+  /**
+   * Synchronizes external tab writes from storage into memory without clobbering
+   * future-schema saves or throwing on restricted storage.
+   *
+   * Returns `true` when external storage updated this store's state (bumping `revision`
+   * and notifying subscribers), or `false` on the O(1) steady-state no-op fast path
+   * or when storage is unchanged, empty, corrupted, future-schema, or unreadable.
+   * Also bumps `revision` and notifies subscribers whenever `getLastSaveResult().ok`
+   * changes (e.g. entering or clearing a `future_version_conflict`).
+   */
+  public syncFromStorage(): boolean {
+    const sync = this.syncExternalStorage();
+    this.finishEarlySync(sync);
+    return sync.synced;
   }
 
   public getCatalogSnapshot(): MetaCatalogSnapshot {
@@ -151,7 +319,7 @@ export class MetaProgressionStore {
     const cards: MetaCardCatalogEntry[] = [];
     for (let i = 0; i < META_CARD_UNLOCKS.length; i += 1) {
       const entry = META_CARD_UNLOCKS[i]!;
-      const def = CARD_BY_ID[entry.id];
+      const def = ALL_CARD_BY_ID[entry.id];
       if (!def) {
         continue;
       }
@@ -207,10 +375,13 @@ export class MetaProgressionStore {
     if (!isValidTurretId(turretId)) {
       return this.fail('unknown_item');
     }
+    const sync = this.syncExternalStorage();
     if (!this.state.unlockedTurretIds.includes(turretId)) {
+      this.finishEarlySync(sync);
       return this.fail('not_unlocked');
     }
     if (this.state.selectedTurretId === turretId) {
+      this.finishEarlySync(sync);
       return {
         ok: true,
         costSpent: 0,
@@ -223,7 +394,7 @@ export class MetaProgressionStore {
       ...this.state,
       selectedTurretId: turretId,
     };
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, { kind: 'select_turret', turretId });
     return {
       ok: true,
       costSpent: 0,
@@ -236,11 +407,14 @@ export class MetaProgressionStore {
     if (!isValidTurretId(turretId)) {
       return this.fail('unknown_item');
     }
+    const sync = this.syncExternalStorage();
     const unlockDef = META_TURRET_UNLOCK_BY_ID[turretId];
     if (this.state.unlockedTurretIds.includes(turretId)) {
+      this.finishEarlySync(sync);
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
@@ -250,7 +424,7 @@ export class MetaProgressionStore {
       selectedTurretId: turretId,
       unlockedTurretIds: [...this.state.unlockedTurretIds, turretId],
     };
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, { kind: 'purchase_turret', turretId });
     return {
       ok: true,
       costSpent: unlockDef.cost,
@@ -266,10 +440,13 @@ export class MetaProgressionStore {
     if (!unlockDef) {
       return this.fail('unknown_item');
     }
+    const sync = this.syncExternalStorage();
     if (this.state.unlockedCardIds.includes(cardId)) {
+      this.finishEarlySync(sync);
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
@@ -279,7 +456,7 @@ export class MetaProgressionStore {
       unlockedCardIds: [...this.state.unlockedCardIds, cardId],
     };
     this.state = migrateAndSanitizeMetaSave(nextState);
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, { kind: 'purchase_card', cardId });
     return {
       ok: true,
       costSpent: unlockDef.cost,
@@ -295,24 +472,32 @@ export class MetaProgressionStore {
     if (!def) {
       return this.fail('unknown_item');
     }
+    const sync = this.syncExternalStorage();
     const currentLevel = this.state.bonusLevels[bonusId];
     const nextCost = getMetaBonusNextCost(bonusId, currentLevel);
     if (nextCost === null) {
+      this.finishEarlySync(sync);
       return this.fail('max_level');
     }
     if (this.state.ash < nextCost) {
+      this.finishEarlySync(sync);
       return this.fail('insufficient_ash');
     }
 
+    const targetLevel = currentLevel + 1;
     this.state = {
       ...this.state,
       ash: this.state.ash - nextCost,
       bonusLevels: {
         ...this.state.bonusLevels,
-        [bonusId]: currentLevel + 1,
+        [bonusId]: targetLevel,
       },
     };
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, {
+      kind: 'purchase_bonus',
+      bonusId,
+      targetLevel,
+    });
     return {
       ok: true,
       costSpent: nextCost,
@@ -325,6 +510,16 @@ export class MetaProgressionStore {
     if (patch === null || typeof patch !== 'object') {
       return this.getState();
     }
+    const hasPositivePatch =
+      patch.aimed === true ||
+      patch.shiftedThrottle === true ||
+      patch.pickedCard === true ||
+      patch.completed === true;
+    if (!hasPositivePatch) {
+      return this.getState();
+    }
+
+    const sync = this.syncExternalStorage();
     const prev = this.state.onboarding;
     const rawAimed = prev.aimed || patch.aimed === true;
     const rawShiftedThrottle = prev.shiftedThrottle || patch.shiftedThrottle === true;
@@ -343,6 +538,7 @@ export class MetaProgressionStore {
       pickedCard === prev.pickedCard &&
       completed === prev.completed
     ) {
+      this.finishEarlySync(sync);
       return this.getState();
     }
 
@@ -355,7 +551,13 @@ export class MetaProgressionStore {
         pickedCard,
       },
     };
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, {
+      kind: 'onboarding',
+      completed,
+      aimed,
+      shiftedThrottle,
+      pickedCard,
+    });
     return this.getState();
   }
 
@@ -369,6 +571,7 @@ export class MetaProgressionStore {
   public settleRun(
     summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
   ): RunAshSettlement {
+    const sync = this.syncExternalStorage();
     const settlement = calculateRunAshSettlement(
       summary,
       this.state.bonusLevels.ash_salvage,
@@ -406,12 +609,19 @@ export class MetaProgressionStore {
         totalKills: nextTotalKills,
       },
     };
-    this.persistAndNotify();
+    this.persistAndNotify(sync.storageError, {
+      kind: 'settle_run',
+      ashEarned: settlement.totalAshEarned,
+      runs: 1,
+      victories: settlement.outcome === 'victory' ? 1 : 0,
+      maxBestTide: nextBestTide,
+      kills: settlement.kills,
+    });
     return settlement;
   }
 
   public buildSimOptions(
-    allCards: readonly UpgradeCardDef[] = IMPLEMENTED_UPGRADE_CARDS,
+    allCards: readonly AnyUpgradeCardDef[] = ALL_IMPLEMENTED_UPGRADE_CARDS,
   ): ResolvedMetaSimOptions {
     const turretId: TurretId = isValidTurretId(this.state.selectedTurretId)
       ? this.state.selectedTurretId
@@ -459,7 +669,7 @@ export class MetaProgressionStore {
   }
 
   public resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData {
-    if (this.storage !== null) {
+    if (!this.readOnly && this.storage !== null) {
       try {
         this.storage.removeItem(META_SAVE_KEY);
       } catch {
@@ -492,20 +702,679 @@ export class MetaProgressionStore {
         })
       : base;
     this.readError = null;
+    this.externalFutureVersion = null;
+    this.pendingStorageHeal = false;
+    this.lastSyncedState = cloneMetaSaveData(this.state);
+    this.pendingMutations = [];
     this.loadStatus = 'fresh';
-    this.lastSaveResult =
-      this.storage === null
-        ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
-        : { ok: true };
-    if (overrides !== undefined) {
-      const result = saveMetaSave(this.storage, this.state);
-      this.lastSaveResult = result;
-      if (result.ok || result.primarySaved === true) {
-        this.loadStatus = 'ok';
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+    } else {
+      this.lastSyncedRaw = null;
+      this.lastSyncedBackupRaw = null;
+      this.lastSaveResult =
+        this.storage === null
+          ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
+          : { ok: true };
+      if (overrides !== undefined) {
+        const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+        this.lastSaveResult = result;
+        if (result.ok || result.primarySaved === true) {
+          this.loadStatus = 'ok';
+          this.lastSyncedRaw = encoded;
+          this.lastSyncedBackupRaw = backupRaw;
+          this.lastSyncedState = cloneMetaSaveData(this.state);
+        }
       }
     }
+    this.stateRevision += 1;
     this.notify();
     return this.getState();
+  }
+
+  private appendCoalescedSettleRun(
+    list: PendingMetaMutation[],
+    op: Extract<PendingMetaMutation, { kind: 'settle_run' }>,
+  ): void {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i]!;
+      if (entry.kind === 'settle_run') {
+        list[i] = {
+          kind: 'settle_run',
+          ashEarned: clampMetaInt(entry.ashEarned + op.ashEarned, MAX_SAFE_META_INT),
+          runs: clampMetaInt(entry.runs + op.runs, MAX_SAFE_META_INT),
+          victories: clampMetaInt(entry.victories + op.victories, MAX_SAFE_META_INT),
+          maxBestTide: Math.max(entry.maxBestTide, op.maxBestTide),
+          kills: clampMetaInt(entry.kills + op.kills, MAX_SAFE_META_INT),
+        };
+        return;
+      }
+      if (entry.kind === 'select_turret' || entry.kind === 'onboarding') {
+        continue;
+      }
+      // Stop at any Ash-spending purchase_* barrier to preserve exact earn-before/after-purchase order
+      break;
+    }
+    list.push(op);
+  }
+
+  private recordPendingMutation(op: PendingMetaMutation): void {
+    if (this.readOnly || this.storage === null) {
+      return;
+    }
+    if (op.kind === 'settle_run') {
+      this.appendCoalescedSettleRun(this.pendingMutations, op);
+      return;
+    }
+    if (op.kind === 'onboarding') {
+      for (let i = 0; i < this.pendingMutations.length; i += 1) {
+        const existing = this.pendingMutations[i]!;
+        if (existing.kind === 'onboarding') {
+          const completed = existing.completed || op.completed;
+          this.pendingMutations[i] = {
+            kind: 'onboarding',
+            completed,
+            aimed: completed || existing.aimed || op.aimed,
+            shiftedThrottle: completed || existing.shiftedThrottle || op.shiftedThrottle,
+            pickedCard: completed || existing.pickedCard || op.pickedCard,
+          };
+          return;
+        }
+      }
+      this.pendingMutations.push(op);
+      return;
+    }
+    if (op.kind === 'select_turret') {
+      for (let i = this.pendingMutations.length - 1; i >= 0; i -= 1) {
+        if (this.pendingMutations[i]!.kind === 'select_turret') {
+          this.pendingMutations.splice(i, 1);
+        }
+      }
+      this.pendingMutations.push(op);
+      return;
+    }
+    if (op.kind === 'purchase_turret') {
+      if (
+        this.pendingMutations.some(
+          (entry) => entry.kind === 'purchase_turret' && entry.turretId === op.turretId,
+        )
+      ) {
+        return;
+      }
+      this.pendingMutations.push(op);
+      return;
+    }
+    if (op.kind === 'purchase_card') {
+      if (
+        this.pendingMutations.some(
+          (entry) => entry.kind === 'purchase_card' && entry.cardId === op.cardId,
+        )
+      ) {
+        return;
+      }
+      this.pendingMutations.push(op);
+      return;
+    }
+    if (
+      this.pendingMutations.some(
+        (entry) =>
+          entry.kind === 'purchase_bonus' &&
+          entry.bonusId === op.bonusId &&
+          entry.targetLevel === op.targetLevel,
+      )
+    ) {
+      return;
+    }
+    this.pendingMutations.push(op);
+  }
+
+  private replayPendingMutations(base: MetaSaveData): {
+    readonly state: MetaSaveData;
+    readonly remaining: PendingMetaMutation[];
+  } {
+    let current = cloneMetaSaveData(base);
+    const remaining: PendingMetaMutation[] = [];
+
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const op = this.pendingMutations[i]!;
+      switch (op.kind) {
+        case 'settle_run': {
+          const nextAsh = clampMetaInt(current.ash + op.ashEarned, MAX_SAFE_META_INT);
+          const nextTotalAshEarned = Math.max(
+            nextAsh,
+            clampMetaInt(current.totalAshEarned + op.ashEarned, MAX_SAFE_META_INT),
+          );
+          const nextVictories = clampMetaInt(
+            current.stats.victories + op.victories,
+            MAX_SAFE_META_INT,
+          );
+          const nextRunsCompleted = Math.max(
+            nextVictories,
+            clampMetaInt(current.stats.runsCompleted + op.runs, MAX_SAFE_META_INT),
+          );
+          const nextBestTide = Math.max(
+            current.stats.bestTide,
+            clampMetaInt(op.maxBestTide, MAX_BEST_TIDE),
+          );
+          const nextTotalKills = clampMetaInt(
+            current.stats.totalKills + op.kills,
+            MAX_SAFE_META_INT,
+          );
+          current = {
+            ...current,
+            ash: nextAsh,
+            totalAshEarned: nextTotalAshEarned,
+            stats: {
+              runsCompleted: nextRunsCompleted,
+              victories: nextVictories,
+              bestTide: nextBestTide,
+              totalKills: nextTotalKills,
+            },
+          };
+          this.appendCoalescedSettleRun(remaining, op);
+          break;
+        }
+        case 'purchase_turret': {
+          if (current.unlockedTurretIds.includes(op.turretId)) {
+            break;
+          }
+          const unlockDef = META_TURRET_UNLOCK_BY_ID[op.turretId];
+          if (current.ash < unlockDef.cost) {
+            break;
+          }
+          current = {
+            ...current,
+            ash: current.ash - unlockDef.cost,
+            selectedTurretId: op.turretId,
+            unlockedTurretIds: [...current.unlockedTurretIds, op.turretId],
+          };
+          remaining.push(op);
+          break;
+        }
+        case 'purchase_card': {
+          if (current.unlockedCardIds.includes(op.cardId)) {
+            break;
+          }
+          const unlockDef = Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, op.cardId)
+            ? META_CARD_UNLOCK_BY_ID[op.cardId]
+            : undefined;
+          if (!unlockDef || current.ash < unlockDef.cost) {
+            break;
+          }
+          current = migrateAndSanitizeMetaSave({
+            ...current,
+            ash: current.ash - unlockDef.cost,
+            unlockedCardIds: [...current.unlockedCardIds, op.cardId],
+          });
+          remaining.push(op);
+          break;
+        }
+        case 'purchase_bonus': {
+          const curLvl = current.bonusLevels[op.bonusId];
+          if (curLvl >= op.targetLevel || curLvl !== op.targetLevel - 1) {
+            break;
+          }
+          const nextCost = getMetaBonusNextCost(op.bonusId, curLvl);
+          if (nextCost === null || current.ash < nextCost) {
+            break;
+          }
+          current = {
+            ...current,
+            ash: current.ash - nextCost,
+            bonusLevels: {
+              ...current.bonusLevels,
+              [op.bonusId]: op.targetLevel,
+            },
+          };
+          remaining.push(op);
+          break;
+        }
+        case 'onboarding': {
+          const prev = current.onboarding;
+          const rawAimed = prev.aimed || op.aimed;
+          const rawShiftedThrottle = prev.shiftedThrottle || op.shiftedThrottle;
+          const rawPickedCard = prev.pickedCard || op.pickedCard;
+          const completed =
+            prev.completed ||
+            op.completed ||
+            (rawAimed && rawShiftedThrottle && rawPickedCard);
+          const aimed = completed || rawAimed;
+          const shiftedThrottle = completed || rawShiftedThrottle;
+          const pickedCard = completed || rawPickedCard;
+          if (
+            aimed !== prev.aimed ||
+            shiftedThrottle !== prev.shiftedThrottle ||
+            pickedCard !== prev.pickedCard ||
+            completed !== prev.completed
+          ) {
+            current = {
+              ...current,
+              onboarding: {
+                completed,
+                aimed,
+                shiftedThrottle,
+                pickedCard,
+              },
+            };
+            remaining.push({
+              kind: 'onboarding',
+              completed,
+              aimed,
+              shiftedThrottle,
+              pickedCard,
+            });
+          }
+          break;
+        }
+        case 'select_turret': {
+          if (
+            current.unlockedTurretIds.includes(op.turretId) &&
+            current.selectedTurretId !== op.turretId
+          ) {
+            current = {
+              ...current,
+              selectedTurretId: op.turretId,
+            };
+            remaining.push(op);
+          }
+          break;
+        }
+      }
+    }
+
+    return { state: current, remaining };
+  }
+
+  private recoverFromReadError(): ExternalSyncOutcome {
+    if (this.storage === null || this.readError === null) {
+      return { synced: false };
+    }
+
+    const prevLastSaveOk = this.lastSaveResult.ok;
+    const prevLastSaveError = this.lastSaveResult.error;
+    const rawTriple = readMetaSaveRawTriple(this.storage, !this.readOnly);
+    if (!rawTriple.ok) {
+      const nextError = rawTriple.error ?? this.readError;
+      this.readError = nextError;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: nextError,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok,
+        storageError: nextError,
+      };
+    }
+
+    const rawPrimary = rawTriple.primaryRaw;
+    const rawBackup = rawTriple.backupRaw;
+    const inspected = inspectExternalMetaSave(this.storage, rawPrimary, rawBackup);
+    if (inspected.status === 'storage_error') {
+      this.readError = inspected.error;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: inspected.error,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok,
+        storageError: inspected.error,
+      };
+    }
+
+    if (inspected.status === 'future_version') {
+      this.readError = null;
+      this.pendingStorageHeal = false;
+      this.lastSyncedRaw = rawPrimary;
+      this.lastSyncedBackupRaw = rawBackup;
+      this.externalFutureVersion = inspected.version;
+      if (!this.readOnly) {
+        this.lastSaveResult = {
+          ok: false,
+          error: `future_version_conflict: schema v${inspected.version} > v${META_SAVE_SCHEMA_VERSION}`,
+          primarySaved: false,
+          backupSaved: false,
+        };
+      }
+      return {
+        synced: false,
+        saveStatusChanged:
+          prevLastSaveOk !== this.lastSaveResult.ok ||
+          prevLastSaveError !== this.lastSaveResult.error,
+        recoveredFromReadError: true,
+      };
+    }
+
+    this.readError = null;
+    this.externalFutureVersion = null;
+    this.lastSyncedRaw = rawPrimary;
+    this.lastSyncedBackupRaw = rawBackup;
+
+    let externalData: MetaSaveData | null = null;
+    if (inspected.status === 'ok') {
+      this.loadStatus = 'ok';
+      externalData = inspected.data;
+    } else if (inspected.status === 'migrated' || inspected.status === 'recovered_from_backup') {
+      if (this.loadStatus === 'fresh' || this.loadStatus === 'repaired_corrupt') {
+        this.loadStatus = inspected.status;
+      }
+      externalData = inspected.data;
+    } else if (inspected.status === 'corrupted') {
+      const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
+      if (salvaged.salvagedAnyField) {
+        if (this.loadStatus === 'fresh') {
+          this.loadStatus = 'repaired_corrupt';
+        }
+        externalData = salvaged.data;
+      }
+    }
+
+    let stateChanged = false;
+    const recoveredFromBackup = inspected.status === 'recovered_from_backup';
+    if (externalData !== null) {
+      if (this.pendingMutations.length === 0) {
+        const merged = this.mergeExternalSnapshot(recoveredFromBackup, externalData, this.state);
+        this.lastSyncedState = cloneMetaSaveData(merged);
+        stateChanged = !areMetaSavesEqual(this.state, merged);
+        if (stateChanged) {
+          this.state = merged;
+        }
+      } else {
+        const mergedBaseline = this.mergeExternalSnapshot(
+          recoveredFromBackup,
+          externalData,
+          this.lastSyncedState,
+        );
+        this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+        const replayed = this.replayPendingMutations(mergedBaseline);
+        this.pendingMutations = replayed.remaining;
+        stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+        if (stateChanged) {
+          this.state = replayed.state;
+        }
+      }
+    } else if (this.pendingMutations.length > 0) {
+      const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
+      this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+      const replayed = this.replayPendingMutations(mergedBaseline);
+      this.pendingMutations = replayed.remaining;
+      stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+      if (stateChanged) {
+        this.state = replayed.state;
+      }
+    }
+
+    const needsStorageHeal =
+      !this.readOnly &&
+      (inspected.status === 'migrated' ||
+        inspected.status === 'recovered_from_backup' ||
+        inspected.status === 'corrupted' ||
+        (inspected.status === 'ok' && rawPrimary !== null && rawPrimary !== rawBackup));
+    this.pendingStorageHeal = needsStorageHeal;
+
+    if (!this.readOnly && this.pendingMutations.length === 0 && !needsStorageHeal) {
+      this.lastSaveResult = { ok: true };
+    }
+
+    return {
+      synced: stateChanged,
+      saveStatusChanged:
+        prevLastSaveOk !== this.lastSaveResult.ok ||
+        prevLastSaveError !== this.lastSaveResult.error,
+      recoveredFromReadError: true,
+    };
+  }
+
+  private flushPendingOrHealedState(): {
+    readonly saveStatusChanged: boolean;
+  } {
+    if (
+      this.readOnly ||
+      this.storage === null ||
+      this.readError !== null ||
+      this.externalFutureVersion !== null ||
+      (this.pendingMutations.length === 0 && !this.pendingStorageHeal)
+    ) {
+      return { saveStatusChanged: false };
+    }
+
+    const prevLastSaveOk = this.lastSaveResult.ok;
+    const prevLastSaveError = this.lastSaveResult.error;
+    const prevPrimarySaved = this.lastSaveResult.primarySaved;
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    this.lastSaveResult = result;
+    if (result.ok || result.primarySaved === true) {
+      this.loadStatus = 'ok';
+      this.lastSyncedRaw = encoded;
+      this.lastSyncedBackupRaw = backupRaw;
+      this.lastSyncedState = cloneMetaSaveData(this.state);
+      this.pendingMutations = [];
+      this.pendingStorageHeal = false;
+    }
+    return {
+      saveStatusChanged:
+        prevLastSaveOk !== this.lastSaveResult.ok ||
+        prevLastSaveError !== this.lastSaveResult.error ||
+        prevPrimarySaved !== this.lastSaveResult.primarySaved,
+    };
+  }
+
+  private finishEarlySync(sync: ExternalSyncOutcome): void {
+    let flushedStatusChanged = false;
+    if (
+      sync.storageError === undefined &&
+      (this.pendingMutations.length > 0 || this.pendingStorageHeal)
+    ) {
+      flushedStatusChanged = this.flushPendingOrHealedState().saveStatusChanged;
+    }
+    if (sync.synced || sync.saveStatusChanged === true || flushedStatusChanged) {
+      this.commitSyncedStateOnly();
+    }
+  }
+
+  private syncExternalStorage(): ExternalSyncOutcome {
+    if (this.storage === null) {
+      return { synced: false };
+    }
+    if (this.readError !== null) {
+      return this.recoverFromReadError();
+    }
+
+    const rawPair = readMetaSaveRawPair(this.storage);
+    if (!rawPair.ok) {
+      return {
+        synced: false,
+        storageError: rawPair.error ?? 'storage_read_failed',
+      };
+    }
+
+    const rawPrimary = rawPair.primaryRaw;
+    const rawBackup = rawPair.backupRaw;
+    if (rawPrimary === this.lastSyncedRaw && rawBackup === this.lastSyncedBackupRaw) {
+      return { synced: false };
+    }
+
+    const prevLastSaveOk = this.lastSaveResult.ok;
+    const prevLastSaveError = this.lastSaveResult.error;
+    const inspected = inspectExternalMetaSave(this.storage, rawPrimary, rawBackup);
+    switch (inspected.status) {
+      case 'storage_error':
+        return { synced: false, storageError: inspected.error };
+      case 'empty': {
+        this.lastSyncedRaw = null;
+        this.lastSyncedBackupRaw = null;
+        const wasPendingStorageHeal = this.pendingStorageHeal;
+        this.pendingStorageHeal = false;
+        let clearedFutureConflict = false;
+        if (this.externalFutureVersion !== null) {
+          this.externalFutureVersion = null;
+          clearedFutureConflict =
+            this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
+        }
+        if (
+          !this.readOnly &&
+          this.pendingMutations.length === 0 &&
+          (clearedFutureConflict ||
+            (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
+            (!this.lastSaveResult.ok &&
+              this.lastSaveResult.primarySaved === true &&
+              this.lastSaveResult.backupSaved === false))
+        ) {
+          this.lastSaveResult = { ok: true };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error,
+        };
+      }
+      case 'future_version': {
+        const wasExternalFuture = this.externalFutureVersion !== null;
+        this.lastSyncedRaw = rawPrimary;
+        this.lastSyncedBackupRaw = rawBackup;
+        this.externalFutureVersion = inspected.version;
+        this.pendingStorageHeal = false;
+        if (!this.readOnly) {
+          this.lastSaveResult = {
+            ok: false,
+            error: `future_version_conflict: schema v${inspected.version} > v${META_SAVE_SCHEMA_VERSION}`,
+            primarySaved: false,
+            backupSaved: false,
+          };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            (!this.readOnly && !wasExternalFuture),
+        };
+      }
+      case 'corrupted': {
+        this.lastSyncedRaw = rawPrimary;
+        this.lastSyncedBackupRaw = rawBackup;
+        let clearedFutureConflict = false;
+        if (this.externalFutureVersion !== null) {
+          this.externalFutureVersion = null;
+          clearedFutureConflict =
+            this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
+        }
+        if (!this.readOnly && this.pendingMutations.length === 0 && clearedFutureConflict) {
+          this.lastSaveResult = { ok: true };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error,
+        };
+      }
+      case 'ok':
+      case 'migrated':
+      case 'recovered_from_backup': {
+        this.lastSyncedRaw = rawPrimary;
+        this.lastSyncedBackupRaw = rawBackup;
+        const externalHealthy =
+          inspected.status === 'ok' && rawPrimary !== null && rawPrimary === rawBackup;
+        const recoveredFromBackup = inspected.status === 'recovered_from_backup';
+        const localRef = this.pendingMutations.length === 0 ? this.state : this.lastSyncedState;
+        const isStaleBackup =
+          recoveredFromBackup && isStrictlyStaleBackupSnapshot(inspected.data, localRef);
+        if (externalHealthy) {
+          this.pendingStorageHeal = false;
+        } else if (!this.readOnly && isStaleBackup) {
+          this.pendingStorageHeal = true;
+        }
+        let clearedFutureConflict = false;
+        if (this.externalFutureVersion !== null) {
+          this.externalFutureVersion = null;
+          clearedFutureConflict =
+            this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
+        }
+        if (
+          !this.readOnly &&
+          this.pendingMutations.length === 0 &&
+          !this.pendingStorageHeal &&
+          (clearedFutureConflict || (externalHealthy && !this.lastSaveResult.ok))
+        ) {
+          this.lastSaveResult = { ok: true };
+        }
+        if (inspected.status === 'ok') {
+          this.loadStatus = 'ok';
+        } else if (this.loadStatus === 'fresh') {
+          this.loadStatus = inspected.status;
+        }
+        if (this.pendingMutations.length === 0) {
+          const saveStatusChanged =
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error;
+          const merged = this.mergeExternalSnapshot(recoveredFromBackup, inspected.data, this.state);
+          this.lastSyncedState = cloneMetaSaveData(merged);
+          if (areMetaSavesEqual(this.state, merged)) {
+            return { synced: false, saveStatusChanged };
+          }
+          this.state = merged;
+          return { synced: true, saveStatusChanged };
+        }
+        const base = this.mergeExternalSnapshot(
+          recoveredFromBackup,
+          inspected.data,
+          this.lastSyncedState,
+        );
+        this.lastSyncedState = cloneMetaSaveData(base);
+        const replayed = this.replayPendingMutations(base);
+        this.pendingMutations = replayed.remaining;
+        if (
+          !this.readOnly &&
+          replayed.remaining.length === 0 &&
+          !this.pendingStorageHeal &&
+          !this.lastSaveResult.ok &&
+          (clearedFutureConflict || externalHealthy)
+        ) {
+          this.lastSaveResult = { ok: true };
+        }
+        const saveStatusChanged =
+          prevLastSaveOk !== this.lastSaveResult.ok ||
+          prevLastSaveError !== this.lastSaveResult.error;
+        if (areMetaSavesEqual(this.state, replayed.state)) {
+          return { synced: false, saveStatusChanged };
+        }
+        this.state = replayed.state;
+        return { synced: true, saveStatusChanged };
+      }
+    }
+  }
+
+  private mergeExternalSnapshot(
+    recoveredFromBackup: boolean,
+    externalData: MetaSaveData,
+    localRef: MetaSaveData,
+  ): MetaSaveData {
+    const merged = mergeMonotonicMetaSave(externalData, localRef);
+    if (recoveredFromBackup && isStrictlyStaleBackupSnapshot(externalData, localRef)) {
+      return {
+        ...merged,
+        ash: localRef.ash,
+        selectedTurretId: merged.unlockedTurretIds.includes(localRef.selectedTurretId)
+          ? localRef.selectedTurretId
+          : merged.selectedTurretId,
+      };
+    }
+    return merged;
+  }
+
+  private commitSyncedStateOnly(): void {
+    this.stateRevision += 1;
+    this.notify();
   }
 
   private fail(reason: MetaPurchaseFailureReason): MetaPurchaseResult {
@@ -518,8 +1387,17 @@ export class MetaProgressionStore {
     };
   }
 
-  private persistAndNotify(): void {
+  private persistAndNotify(preSyncError?: string, pendingOp?: PendingMetaMutation): void {
+    this.stateRevision += 1;
+    if (this.readOnly) {
+      this.lastSaveResult = { ok: true };
+      this.notify();
+      return;
+    }
     if (this.readError !== null) {
+      if (pendingOp !== undefined) {
+        this.recordPendingMutation(pendingOp);
+      }
       this.lastSaveResult = {
         ok: false,
         error: this.readError,
@@ -529,10 +1407,43 @@ export class MetaProgressionStore {
       this.notify();
       return;
     }
-    const result = saveMetaSave(this.storage, this.state);
+    if (preSyncError !== undefined) {
+      if (pendingOp !== undefined) {
+        this.recordPendingMutation(pendingOp);
+      }
+      this.lastSaveResult = {
+        ok: false,
+        error: preSyncError,
+        primarySaved: false,
+        backupSaved: false,
+      };
+      this.notify();
+      return;
+    }
+    if (this.externalFutureVersion !== null) {
+      if (pendingOp !== undefined) {
+        this.recordPendingMutation(pendingOp);
+      }
+      this.lastSaveResult = {
+        ok: false,
+        error: `future_version_conflict: schema v${this.externalFutureVersion} > v${META_SAVE_SCHEMA_VERSION}`,
+        primarySaved: false,
+        backupSaved: false,
+      };
+      this.notify();
+      return;
+    }
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
+      this.lastSyncedRaw = encoded;
+      this.lastSyncedBackupRaw = backupRaw;
+      this.lastSyncedState = cloneMetaSaveData(this.state);
+      this.pendingMutations = [];
+      this.pendingStorageHeal = false;
+    } else if (pendingOp !== undefined) {
+      this.recordPendingMutation(pendingOp);
     }
     this.notify();
   }

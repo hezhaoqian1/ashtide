@@ -1,5 +1,6 @@
 /// <reference path="./node-env.d.ts" />
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBotPolicyRuntime } from './bot-policy.ts';
@@ -28,6 +29,7 @@ import type {
   ChromeFramePace,
   DeterminismVerificationReport,
   HarnessResultPayload,
+  PercentileStats,
   PlaytestConsoleError,
   PlaytestMode,
   PlaytestRunOptions,
@@ -67,6 +69,14 @@ interface BridgeWarmupCompleteMessage {
   readonly phase: string;
 }
 
+interface BridgeEndPhaseEnterMessage {
+  readonly type: 'end-phase-enter';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
 interface BridgeDoneMessage {
   readonly type: 'done';
   readonly outcome: string;
@@ -89,6 +99,7 @@ type BridgeMessage =
   | BridgeBootedMessage
   | BridgeScreenshotMessage
   | BridgeWarmupCompleteMessage
+  | BridgeEndPhaseEnterMessage
   | BridgeDoneMessage
   | BridgeProgressMessage;
 
@@ -120,6 +131,45 @@ interface RuntimeRemoteArg {
   readonly value?: unknown;
   readonly description?: string;
   readonly type?: string;
+}
+
+export function computeHitstopFrozenFrameRatio(
+  hitstopFrozenFrames: number,
+  combatFrames: number,
+): number {
+  if (!Number.isFinite(hitstopFrozenFrames) || !Number.isFinite(combatFrames) || combatFrames <= 0) {
+    return 0;
+  }
+  return roundMetric(Math.max(0, hitstopFrozenFrames) / combatFrames, 4);
+}
+
+/**
+ * [R40-7] Computes combat effective FPS from matched inter-frame combat rAF intervals
+ * (`1000 / combatRafStats.avg`) so segment-start / post-screenshot resume frames never
+ * inflate 60Hz vsync FPS; falls back to `combatFrames * 1000 / combatWallDurationMs`
+ * only when `combatRafStats.count === 0`.
+ */
+export function computeCombatEffectiveFps(
+  combatRafStats: Pick<PercentileStats, 'count' | 'avg'>,
+  combatFrames: number,
+  measuredFrames: number,
+  combatWallDurationMs: number,
+): number {
+  if (
+    Number.isFinite(combatRafStats.count) &&
+    combatRafStats.count > 0 &&
+    Number.isFinite(combatRafStats.avg) &&
+    combatRafStats.avg > 0
+  ) {
+    return roundMetric(1000 / combatRafStats.avg, 2);
+  }
+  if (Number.isFinite(combatWallDurationMs) && combatWallDurationMs > 0) {
+    return roundMetric(
+      ((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs,
+      2,
+    );
+  }
+  return 0;
 }
 
 export function getProjectRoot(): string {
@@ -163,7 +213,11 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
-function runGitCapture(projectRoot: string, args: readonly string[]): string | null {
+function runGitCapture(
+  projectRoot: string,
+  args: readonly string[],
+  preserveLeadingWhitespace = false,
+): string | null {
   try {
     // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
     // never redirects provenance probes away from projectRoot.
@@ -180,7 +234,7 @@ function runGitCapture(projectRoot: string, args: readonly string[]): string | n
       timeout: 5_000,
     });
     if (res.status === 0 && typeof res.stdout === 'string') {
-      return res.stdout.trim();
+      return preserveLeadingWhitespace ? res.stdout.trimEnd() : res.stdout.trim();
     }
   } catch {
     // Ignore git subprocess errors
@@ -189,44 +243,112 @@ function runGitCapture(projectRoot: string, args: readonly string[]): string | n
 }
 
 /**
- * [C3-1] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness provenance
- * (`qaHarnessTreeHash` / `qaHarnessDirty`) so QA-only commits never make identical `src/` builds
- * appear to be different game commits.
+ * [C3-1 / R38-4 / R38-6] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
+ * provenance (`qaHarnessTreeHash` / `qaHarnessDirty`) in 4 git spawns (down from 9) so QA-only commits
+ * never make identical `src/` builds appear to be different game commits and missing `src/` yields null.
  */
 export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
   const gitCommit = rev !== null && rev.length > 0 ? rev : null;
 
-  const srcTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:src']);
-  const idxBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:index.html']);
-  const pkgBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package.json']);
-  const viteBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:vite.config.ts']);
-  const gameHashParts = [srcTree, idxBlob, pkgBlob, viteBlob].filter(
-    (part): part is string => part !== null && part.length > 0,
-  );
-  const gameTreeHash = gameHashParts.length > 0 ? gameHashParts.join('-') : null;
-
-  const qaTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:tools/playtest']);
-  const qaHarnessTreeHash = qaTree !== null && qaTree.length > 0 ? qaTree : null;
-
-  const gameStatus = runGitCapture(projectRoot, [
-    'status',
-    '--porcelain',
+  const gameLsTreeRaw = runGitCapture(projectRoot, [
+    'ls-tree',
+    'HEAD',
     '--',
-    'src/',
+    'src',
     'index.html',
     'package.json',
+    'package-lock.json',
     'vite.config.ts',
   ]);
-  const gameDirty = gameStatus !== null ? gameStatus.length > 0 : null;
+  const gameEntries = new Map<string, { readonly type: string; readonly sha: string }>();
+  if (gameLsTreeRaw !== null && gameLsTreeRaw.length > 0) {
+    for (const line of gameLsTreeRaw.split(/\r?\n/)) {
+      const m = /^\d+\s+(blob|tree)\s+([0-9a-f]{40})\t(.+)$/i.exec(line);
+      if (m && m[1] && m[2] && m[3]) {
+        gameEntries.set(m[3].trim(), { type: m[1].toLowerCase(), sha: m[2] });
+      }
+    }
+  }
+  const srcEntry = gameEntries.get('src');
+  let gameTreeHash: string | null = null;
+  if (srcEntry && srcEntry.type === 'tree') {
+    const gameHashParts: string[] = [srcEntry.sha.slice(0, 12)];
+    for (const blobPath of ['index.html', 'package.json', 'package-lock.json', 'vite.config.ts']) {
+      const entry = gameEntries.get(blobPath);
+      if (entry && entry.type === 'blob') {
+        gameHashParts.push(entry.sha.slice(0, 8));
+      }
+    }
+    gameTreeHash = gameHashParts.join('-');
+  }
 
-  const qaStatus = runGitCapture(projectRoot, [
-    'status',
-    '--porcelain',
-    '--',
-    'tools/playtest/',
-  ]);
-  const qaHarnessDirty = qaStatus !== null ? qaStatus.length > 0 : null;
+  // [R34-3D] Exclude curated docs screenshots under tools/playtest/screens from QA harness provenance
+  // so refreshing PNG captures never invalidates --compare-pair or flips qaHarnessDirty.
+  const qaLsTreeRaw = runGitCapture(projectRoot, ['ls-tree', '-r', 'HEAD', '--', 'tools/playtest']);
+  const qaLsTreeFiltered =
+    qaLsTreeRaw !== null
+      ? qaLsTreeRaw
+          .split(/\r?\n/)
+          .filter((line) => line.length > 0 && !line.includes('\ttools/playtest/screens/'))
+          .join('\n')
+      : '';
+  const qaHarnessTreeHash =
+    qaLsTreeFiltered.length > 0
+      ? createHash('sha256').update(qaLsTreeFiltered, 'utf8').digest('hex').slice(0, 12)
+      : null;
+
+  const combinedStatus = runGitCapture(
+    projectRoot,
+    [
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+      '--',
+      'src/',
+      'index.html',
+      'package.json',
+      'package-lock.json',
+      'vite.config.ts',
+      'tools/playtest/',
+      ':(exclude)tools/playtest/screens',
+    ],
+    true,
+  );
+  let gameDirty: boolean | null = null;
+  let qaHarnessDirty: boolean | null = null;
+  if (combinedStatus !== null) {
+    gameDirty = false;
+    qaHarnessDirty = false;
+    for (const line of combinedStatus.split(/\r?\n/)) {
+      if (line.length < 4) {
+        continue;
+      }
+      const rawPath = line.slice(3);
+      for (const segment of rawPath.split(' -> ')) {
+        const unquoted =
+          segment.startsWith('"') && segment.endsWith('"') ? segment.slice(1, -1) : segment;
+        const normalized = unquoted.replace(/\\/g, '/');
+        if (normalized === 'tools/playtest' || normalized.startsWith('tools/playtest/')) {
+          if (
+            normalized !== 'tools/playtest/screens' &&
+            !normalized.startsWith('tools/playtest/screens/')
+          ) {
+            qaHarnessDirty = true;
+          }
+        } else if (
+          normalized === 'src' ||
+          normalized.startsWith('src/') ||
+          normalized === 'index.html' ||
+          normalized === 'package.json' ||
+          normalized === 'package-lock.json' ||
+          normalized === 'vite.config.ts'
+        ) {
+          gameDirty = true;
+        }
+      }
+    }
+  }
 
   const gitDirty =
     gameDirty === null && qaHarnessDirty === null
@@ -373,6 +495,15 @@ function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
         phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
       };
     }
+    if (parsed['type'] === 'end-phase-enter') {
+      return {
+        type: 'end-phase-enter',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
     if (parsed['type'] === 'done') {
       return {
         type: 'done',
@@ -469,11 +600,178 @@ function createAbortError(signal: AbortSignal): Error {
   return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
 }
 
+export interface EndPhaseHeapSnapshotParams {
+  readonly isSettled: () => boolean;
+  readonly drainPendingHeapSamples: () => Promise<void>;
+  readonly endFrame: number;
+  readonly endTide: number;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapUsedMb: () => Promise<number | null>;
+  readonly readHeapMetricsMb?: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+}
+
+export async function captureEndPhaseHeapSnapshot(
+  params: EndPhaseHeapSnapshotParams,
+): Promise<{
+  readonly preGcUsedMb: number | null;
+  readonly preGcTotalMb: number | null;
+  readonly postGcEndMb: number | null;
+  readonly postGcEndFrame: number | null;
+}> {
+  if (params.isSettled()) {
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
+  }
+  await params.drainPendingHeapSamples();
+  if (params.isSettled()) {
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
+  }
+  const preMetrics = params.readHeapMetricsMb
+    ? await params.readHeapMetricsMb()
+    : { usedMb: await params.readHeapUsedMb(), totalMb: null };
+  const usedMb = preMetrics.usedMb;
+  if (params.isSettled()) {
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
+  }
+  if (usedMb !== null) {
+    const lastSample = params.cdpHeapTimeline[params.cdpHeapTimeline.length - 1];
+    if (!lastSample || lastSample.frame !== params.endFrame) {
+      params.cdpHeapTimeline.push({
+        frame: params.endFrame,
+        tide: params.endTide,
+        usedMb,
+      });
+    }
+  }
+  const capturedEndMb = await params.collectPostGcMb();
+  if (capturedEndMb !== null) {
+    return {
+      preGcUsedMb: usedMb,
+      preGcTotalMb: preMetrics.totalMb,
+      postGcEndMb: capturedEndMb,
+      postGcEndFrame: params.endFrame,
+    };
+  }
+  return {
+    preGcUsedMb: usedMb,
+    preGcTotalMb: preMetrics.totalMb,
+    postGcEndMb: null,
+    postGcEndFrame: null,
+  };
+}
+
+export interface ScreenshotBridgeEventParams {
+  readonly key: string;
+  readonly frame: number;
+  readonly tide: number;
+  readonly hasEndPhaseHeapSnapshot: boolean;
+  readonly isSettled: () => boolean;
+  readonly drainPendingHeapSamples: () => Promise<void>;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapMetricsMb: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+  readonly captureScreenshot?: () => Promise<void>;
+  readonly resume: () => Promise<void>;
+}
+
+/**
+ * [R38-6] In stress/timeout runs (where `end-phase-enter` never fires), capture pre-GC and post-GC
+ * end heap snapshots strictly BEFORE `final` PNG capture so compositor screenshot allocation never
+ * pollutes `cdpJsHeapUsedMb` or `cdpPostGcEndMb`.
+ */
+export async function handleScreenshotBridgeEvent(
+  params: ScreenshotBridgeEventParams,
+): Promise<{
+  readonly preGcUsedMb: number | null;
+  readonly preGcTotalMb: number | null;
+  readonly postGcEndMb: number | null;
+  readonly postGcEndFrame: number | null;
+} | null> {
+  if (params.isSettled()) {
+    return null;
+  }
+  let endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null = null;
+  if (params.key === 'final' && !params.hasEndPhaseHeapSnapshot) {
+    endHeapSnap = await captureEndPhaseHeapSnapshot({
+      isSettled: params.isSettled,
+      drainPendingHeapSamples: params.drainPendingHeapSamples,
+      endFrame: params.frame,
+      endTide: params.tide,
+      cdpHeapTimeline: params.cdpHeapTimeline,
+      readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
+      readHeapMetricsMb: params.readHeapMetricsMb,
+      collectPostGcMb: params.collectPostGcMb,
+    });
+  }
+  if (!params.isSettled() && params.captureScreenshot) {
+    await params.captureScreenshot();
+  }
+  if (!params.isSettled()) {
+    await params.resume();
+  }
+  return endHeapSnap;
+}
+
+export interface FinalizeEndHeapParams<T> {
+  readonly hasEndPhaseHeapSnapshot: boolean;
+  readonly doneFrame: number;
+  readonly doneTide: number;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapMetricsMb: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+  readonly getResult: () => Promise<T>;
+}
+
+/**
+ * [R39-8] In screenshot-free stress/timeout runs (where neither `end-phase-enter` nor `'final'`
+ * screenshot fires), capture pre-GC & post-GC end heap strictly BEFORE `window.__playtestGetResult()`
+ * serializes thousands of frame floats so `screenshotsEnabled=false` and `screenshotsEnabled=true`
+ * measure heap at identical lifecycle points.
+ */
+export async function finalizeEndHeapBeforeGetResult<T>(
+  params: FinalizeEndHeapParams<T>,
+): Promise<{
+  readonly endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null;
+  readonly rawResult: T;
+}> {
+  let endHeapSnap: {
+    readonly preGcUsedMb: number | null;
+    readonly preGcTotalMb: number | null;
+    readonly postGcEndMb: number | null;
+    readonly postGcEndFrame: number | null;
+  } | null = null;
+  if (!params.hasEndPhaseHeapSnapshot) {
+    endHeapSnap = await captureEndPhaseHeapSnapshot({
+      isSettled: () => false,
+      drainPendingHeapSamples: async () => undefined,
+      endFrame: params.doneFrame,
+      endTide: params.doneTide,
+      cdpHeapTimeline: params.cdpHeapTimeline,
+      readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
+      readHeapMetricsMb: params.readHeapMetricsMb,
+      collectPostGcMb: params.collectPostGcMb,
+    });
+  }
+  const rawResult = await params.getResult();
+  return { endHeapSnap, rawResult };
+}
+
 export interface BootTimeoutProbe {
   readonly hasTelemetry: boolean;
   readonly frames: number;
   readonly href?: string;
   readonly readyState?: string;
+  readonly bindingSilent?: boolean;
 }
 
 export interface BootNetworkFailure {
@@ -495,6 +793,9 @@ export function formatBootTimeoutMessage(
     `href=${String(probe?.href ?? 'unknown')}`,
     `errors=${consoleErrorCount}`,
   ];
+  if (probe?.bindingSilent === true) {
+    parts.push('bindingSilent=true');
+  }
   if (networkFailures.length > 0) {
     const sample = networkFailures
       .slice(0, 3)
@@ -606,11 +907,19 @@ async function executeIsolatedChromeRun(
     let screenshotQueue: Promise<void> = Promise.resolve();
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
+    let cdpPostGcStartFrame: number | null = null;
+    let cdpPreGcEndUsedMb: number | null = null;
+    let cdpPreGcEndTotalMb: number | null = null;
+    let cdpPostGcEndMb: number | null = null;
+    let cdpPostGcEndFrame: number | null = null;
+    let doneFrame: number | null = null;
+    let doneTide: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
       let receivedAnyActivity = false;
+      let bootNetworkStopped = false;
       const bootRequestUrls = new Map<string, string>();
       const bootNetworkFailures: BootNetworkFailure[] = [];
 
@@ -642,10 +951,38 @@ async function executeIsolatedChromeRun(
         });
       };
 
+      const onResponseReceived = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const resp = params['response'] as Record<string, unknown> | undefined;
+        const status = resp && typeof resp['status'] === 'number' ? resp['status'] : 0;
+        if (status < 400) {
+          return;
+        }
+        const respUrl = resp && typeof resp['url'] === 'string' ? resp['url'] : '';
+        const statusText = resp && typeof resp['statusText'] === 'string' ? resp['statusText'] : '';
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        bootNetworkFailures.push({
+          url: respUrl || bootRequestUrls.get(reqId) || reqId || 'unknown',
+          errorText: `HTTP ${status}${statusText.length > 0 ? ` ${statusText}` : ''}`,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
       const stopBootNetworkListeners = (): void => {
+        if (bootNetworkStopped) {
+          return;
+        }
+        bootNetworkStopped = true;
         cdp.off('Network.requestWillBeSent', onRequestWillBeSent);
         cdp.off('Network.loadingFailed', onLoadingFailed);
+        cdp.off('Network.responseReceived', onResponseReceived);
         bootRequestUrls.clear();
+        void cdp.send('Network.disable').catch(() => {
+          // Ignore if CDP socket is already closing
+        });
       };
 
       const finishOk = (): void => {
@@ -681,18 +1018,17 @@ async function executeIsolatedChromeRun(
               '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
             )
             .then((probe) => {
-              if (!probe || !probe.hasTelemetry || probe.frames === 0) {
-                finishErr(
-                  new Error(
-                    formatBootTimeoutMessage(
-                      DEFAULT_BOOT_TIMEOUT_MS,
-                      probe ?? null,
-                      consoleErrors.length,
-                      bootNetworkFailures,
-                    ),
+              const bindingSilent = Boolean(probe && probe.hasTelemetry && probe.frames > 0);
+              finishErr(
+                new Error(
+                  formatBootTimeoutMessage(
+                    DEFAULT_BOOT_TIMEOUT_MS,
+                    probe ? { ...probe, ...(bindingSilent ? { bindingSilent: true } : {}) } : null,
+                    consoleErrors.length,
+                    bootNetworkFailures,
                   ),
-                );
-              }
+                ),
+              );
             })
             .catch((err) => {
               finishErr(err instanceof Error ? err : new Error(String(err)));
@@ -721,11 +1057,53 @@ async function executeIsolatedChromeRun(
         if (msg.type === 'warmup-complete') {
           // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
           // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          const startFrame = msg.frame;
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
             }
+            await heapSampleQueue;
+            if (settled) {
+              return;
+            }
             cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
+            if (cdpPostGcStartMb !== null) {
+              cdpPostGcStartFrame = startFrame;
+            }
+            if (!settled) {
+              await cdp.evaluate('window.__playtestResume()');
+            }
+          });
+          screenshotQueue.catch((err) => {
+            finishErr(err instanceof Error ? err : new Error(String(err)));
+          });
+          return;
+        }
+
+        if (msg.type === 'end-phase-enter') {
+          // [R29-D3-1/R29-R2-P2-1] Drain pending progress heap samples before recording endFrame
+          // and invoking pre-settlement GC so cdpHeapTimeline stays strictly ordered and race-free.
+          const endFrame = msg.frame;
+          const endTide = msg.tide;
+          screenshotQueue = screenshotQueue.then(async () => {
+            const snap = await captureEndPhaseHeapSnapshot({
+              isSettled: () => settled,
+              drainPendingHeapSamples: () => heapSampleQueue,
+              endFrame,
+              endTide,
+              cdpHeapTimeline,
+              readHeapUsedMb: async () => (await readCdpHeapMetricsMb(cdp)).usedMb,
+              readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
+              collectPostGcMb: () => collectPostGcHeapMb(cdp),
+            });
+            if (snap.preGcUsedMb !== null) {
+              cdpPreGcEndUsedMb = snap.preGcUsedMb;
+              cdpPreGcEndTotalMb = snap.preGcTotalMb;
+            }
+            if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+              cdpPostGcEndMb = snap.postGcEndMb;
+              cdpPostGcEndFrame = snap.postGcEndFrame;
+            }
             if (!settled) {
               await cdp.evaluate('window.__playtestResume()');
             }
@@ -757,28 +1135,49 @@ async function executeIsolatedChromeRun(
 
         if (msg.type === 'screenshot') {
           screenshotQueue = screenshotQueue.then(async () => {
-            if (settled) {
-              return;
-            }
-            if (screenshotDir !== undefined) {
-              const fileName =
-                options.runLabel !== undefined && options.runLabel.length > 0
-                  ? `${options.runLabel}-${msg.key}.png`
-                  : `${msg.key}.png`;
-              const filePath = join(screenshotDir, fileName);
-              const shot = await cdp.captureScreenshot(filePath);
-              screenshots.push({
-                key: msg.key,
-                path: filePath,
-                frame: msg.frame,
-                tick: msg.tick,
-                tide: msg.tide,
-                phase: msg.phase,
-                bytes: shot.bytes,
-              });
-            }
-            if (!settled) {
-              await cdp.evaluate('window.__playtestResume()');
+            const snap = await handleScreenshotBridgeEvent({
+              key: msg.key,
+              frame: msg.frame,
+              tide: msg.tide,
+              hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+              isSettled: () => settled,
+              drainPendingHeapSamples: () => heapSampleQueue,
+              cdpHeapTimeline,
+              readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
+              collectPostGcMb: () => collectPostGcHeapMb(cdp),
+              captureScreenshot:
+                screenshotDir !== undefined
+                  ? async () => {
+                      const fileName =
+                        options.runLabel !== undefined && options.runLabel.length > 0
+                          ? `${options.runLabel}-${msg.key}.png`
+                          : `${msg.key}.png`;
+                      const filePath = join(screenshotDir, fileName);
+                      const shot = await cdp.captureScreenshot(filePath);
+                      screenshots.push({
+                        key: msg.key,
+                        path: filePath,
+                        frame: msg.frame,
+                        tick: msg.tick,
+                        tide: msg.tide,
+                        phase: msg.phase,
+                        bytes: shot.bytes,
+                      });
+                    }
+                  : undefined,
+              resume: async () => {
+                await cdp.evaluate('window.__playtestResume()');
+              },
+            });
+            if (snap !== null) {
+              if (snap.preGcUsedMb !== null) {
+                cdpPreGcEndUsedMb = snap.preGcUsedMb;
+                cdpPreGcEndTotalMb = snap.preGcTotalMb;
+              }
+              if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+                cdpPostGcEndMb = snap.postGcEndMb;
+                cdpPostGcEndFrame = snap.postGcEndFrame;
+              }
             }
           });
           screenshotQueue.catch((err) => {
@@ -788,6 +1187,8 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'done') {
+          doneFrame = msg.frame;
+          doneTide = msg.tide;
           screenshotQueue
             .then(() => {
               finishOk();
@@ -806,6 +1207,7 @@ async function executeIsolatedChromeRun(
 
       cdp.on('Network.requestWillBeSent', onRequestWillBeSent);
       cdp.on('Network.loadingFailed', onLoadingFailed);
+      cdp.on('Network.responseReceived', onResponseReceived);
       cdp.on('Runtime.bindingCalled', onBindingCalled);
       const offCdpClose = cdp.onClose((err) => {
         finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
@@ -842,12 +1244,33 @@ async function executeIsolatedChromeRun(
     await runFinished;
     await heapSampleQueue;
 
-    const rawResult = await cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()');
+    const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
+      hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+      doneFrame: doneFrame ?? 0,
+      doneTide: doneTide ?? 1,
+      cdpHeapTimeline,
+      readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
+      collectPostGcMb: () => collectPostGcHeapMb(cdp),
+      getResult: () => cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()'),
+    });
+    if (endHeapSnap !== null) {
+      if (endHeapSnap.preGcUsedMb !== null) {
+        cdpPreGcEndUsedMb = endHeapSnap.preGcUsedMb;
+        cdpPreGcEndTotalMb = endHeapSnap.preGcTotalMb;
+      }
+      if (endHeapSnap.postGcEndMb !== null && endHeapSnap.postGcEndFrame !== null) {
+        cdpPostGcEndMb = endHeapSnap.postGcEndMb;
+        cdpPostGcEndFrame = endHeapSnap.postGcEndFrame;
+      }
+    }
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
-    const cdpHeap = await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null) {
+    const cdpHeap =
+      cdpPreGcEndUsedMb !== null
+        ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
+        : await readCdpHeapMetricsMb(cdp);
+    if (cdpHeap.usedMb !== null && cdpPostGcEndFrame === null) {
       const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
       if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
         cdpHeapTimeline.push({
@@ -857,7 +1280,12 @@ async function executeIsolatedChromeRun(
         });
       }
     }
-    const cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+    if (cdpPostGcEndMb === null) {
+      cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+      if (cdpPostGcEndMb !== null) {
+        cdpPostGcEndFrame = rawResult.renderedFrames;
+      }
+    }
     const cdpRetainedDeltaMb =
       cdpPostGcStartMb !== null && cdpPostGcEndMb !== null
         ? roundMetric(cdpPostGcEndMb - cdpPostGcStartMb, 2)
@@ -896,16 +1324,20 @@ async function executeIsolatedChromeRun(
     const combatWallDurationMs = roundMetric(rawResult.combatWallDurationMs ?? rawResult.wallDurationMs, 2);
     const screenshotPauseMs = roundMetric(rawResult.screenshotPauseMs ?? 0, 2);
     const measuredFrames = rawResult.measuredFrames ?? rawResult.renderedFrames;
+    const combatFrames = rawResult.combatFrames ?? 0;
     const hitstopFrozenFrames = rawResult.hitstopFrozenFrames ?? 0;
-    const hitstopFrozenFrameRatio =
-      measuredFrames > 0 ? roundMetric(hitstopFrozenFrames / measuredFrames, 4) : 0;
+    const hitstopFrozenFrameRatio = computeHitstopFrozenFrameRatio(
+      hitstopFrozenFrames,
+      combatFrames,
+    );
     const effectiveFps =
       wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
-    const combatFrames = rawResult.combatFrames ?? 0;
-    const combatEffectiveFps =
-      combatWallDurationMs > 0
-        ? roundMetric(((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs, 2)
-        : 0;
+    const combatEffectiveFps = computeCombatEffectiveFps(
+      combatRafStats,
+      combatFrames,
+      measuredFrames,
+      combatWallDurationMs,
+    );
 
     let heapPeakMb: number | null = null;
     for (let i = 0; i < rawResult.heapSamplesMb.length; i += 1) {
@@ -968,6 +1400,8 @@ async function executeIsolatedChromeRun(
       throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
       upgradesPickedCount: rawResult.upgradesPicked.length,
       upgradesPicked: rawResult.upgradesPicked,
+      appliedUpgrades: rawResult.appliedUpgrades ?? [],
+      preAppliedUpgrades: rawResult.preAppliedUpgrades ?? [],
       seenAshlingKinds: rawResult.seenAshlingKinds ?? {},
       offeredCardIds: rawResult.offeredCardIds ?? {},
       unrecognizedAshlingKinds: rawResult.unrecognizedAshlingKinds ?? [],
@@ -1000,7 +1434,7 @@ async function executeIsolatedChromeRun(
         gameDirty: gitMeta.gameDirty,
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
-        unlockAllCards: Boolean(options.unlockAllCards),
+        unlockAllCards: Boolean(options.unlockAllCards) || requestedStartTide !== null,
         startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
@@ -1052,10 +1486,12 @@ async function executeIsolatedChromeRun(
         heapSamplesMb: rawResult.heapSamplesMb,
         heapTimeline,
         heapPeakMb,
-        cdpJsHeapUsedMb: cdpHeap.usedMb,
-        cdpJsHeapTotalMb: cdpHeap.totalMb,
+        cdpJsHeapUsedMb: cdpPreGcEndUsedMb ?? cdpHeap.usedMb,
+        cdpJsHeapTotalMb: cdpPreGcEndTotalMb ?? cdpHeap.totalMb,
         cdpPostGcStartMb,
+        cdpPostGcStartFrame,
         cdpPostGcEndMb,
+        cdpPostGcEndFrame,
         cdpRetainedDeltaMb,
         cdpHeapTimeline,
         heapSummarySource,
@@ -1143,6 +1579,12 @@ export function normalizeRunOptions(
     }
     startTide = partial.startTide;
   }
+  if (mode === 'normal' && partial.noHitstop === true) {
+    throw new Error(
+      'noHitstop=true is only supported in mode="stress" (AshtideScene ignores ?nohitstop in normal mode)',
+    );
+  }
+  const effectiveUnlockAllCards = startTide !== null ? true : partial.unlockAllCards;
 
   return {
     turret: partial.turret ?? 'ashrain',
@@ -1152,7 +1594,7 @@ export function normalizeRunOptions(
     // [C3-3] Default stress runs to noHitstop=true so measured stress frames are 100% active sim load
     // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
     noHitstop: partial.noHitstop ?? mode === 'stress',
-    ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
+    ...(effectiveUnlockAllCards !== undefined ? { unlockAllCards: effectiveUnlockAllCards } : {}),
     startTide,
     maxFrames:
       partial.maxFrames !== undefined &&

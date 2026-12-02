@@ -607,14 +607,19 @@ describe('R29 Visual Polish — Mortar Launch Clip (R29-1), Overheat Label Clear
         y: s.sim.turret.y - 34,
         angle: -Math.PI / 2,
         inRedline: true,
-        bright: flashEnabled && flashIntensity > 0,
+        bright: true,
       };
       worldGfx.clear();
       fxGfx.clear();
       s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-      const tri = fxGfx.triangles.find(
-        (t) => t.color === 0xe87a38 || t.color === 0xff6b2b,
-      );
+      const expectedColor =
+        flashEnabled && flashIntensity > 0
+          ? (((Math.round(0xf0 + (0xff - 0xf0) * flashIntensity) << 16) |
+              (Math.round(0x7a + (0x8c - 0x7a) * flashIntensity) << 8) |
+              Math.round(0x38 + (0x3a - 0x38) * flashIntensity)) >>>
+            0)
+          : 0xe87a38;
+      const tri = fxGfx.triangles.find((t) => t.color === expectedColor);
       expect(tri, `redline muzzle flash @ flash=${flashEnabled ? flashIntensity : 0}`).toBeDefined();
       return tri!;
     };

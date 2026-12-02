@@ -47,6 +47,7 @@ import {
   type TideConfig,
   type TideProvider,
 } from '../../src/sim/index.ts';
+import { getBossEngageY } from '../../src/sim/tide.ts';
 
 function createQuietTideProvider(): TideProvider {
   return (tide: number): TideConfig => ({
@@ -252,10 +253,16 @@ describe('Guardian 1: Net-Heat 4-tier throttle exploit & cooldown scaling (3c5f1
     expect(highWaterSim.turret.heat).toBeCloseTo(heatAfterFirstUpshift, 5);
 
     // Surcharge-induced overheat entry tick keeps full maxHeat and full extraLockTicks without premature cooling.
+    // (Use ridgebreaker since 97a57cc excludes cinderlob/mawbore from chassis-overheat-blast.)
+    const ridgeOpts = {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    };
     const surchargeOhSim = createSimState(104, {
-      ...cinderlobOpts,
+      ...ridgeOpts,
       turretSpec: {
-        ...cinderlobOpts.turretSpec,
+        ...ridgeOpts.turretSpec,
         coolRate: 0,
       },
     });
@@ -435,7 +442,7 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
   it('caps total kill_heat_vent lock-cut at maxLockCutRatio (50%) across base and extraLockTicks cycles and preserves sub-threshold heat (e381514, 8d58825)', () => {
     const baseSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     // Part A: Pure chassis-kill-vent 3.0s base overheat lock (maxHeat=40, unlockRatio=0.25, overheatCoolRate=10)
-    // saturates the 50% lock-cut ceiling (1.5s = 15 heat) before the leaky bucket bottlenecks it.
+    // saturates the 50% lock-cut ceiling (1.5s = 15 heat) via [C4-2] decoupled overheat kill lock-cut.
     const sim = createSimState(404, {
       ...baseSpec,
       turretSpec: {
@@ -526,8 +533,8 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
       turretSpec: {
         ...baseSpec.turretSpec,
         damage: 80,
-        pierce: 30,
-        projectileSpeed: 450,
+        pierce: 36,
+        projectileSpeed: 700,
         spreadRad: 0,
         heatSpreadRad: 0,
         maxHeat: 40,
@@ -543,16 +550,18 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(applyUpgradeCard(comboSim, 'chassis-overheat-blast')).toBe(true);
 
     const comboSetupEvents: SimEvent[] = [];
-    // Place 24 targets outside overheat_blast radius (y = 580 down to 120, spaced 20px apart) so the 450 px/s bolt
-    // hits y = 580 before extraLockTicks expires (shaving extraLockTicks) and keeps killing for ~61 ticks so
-    // leaky-bucket supply (> 22 heat) exceeds the 50% cap (1.825s = 18.25 heat).
-    for (let i = 0; i < 24; i += 1) {
+    // Place 30 targets strictly outside overheat_blast radius (firstY = turret.y - blastRadius - 18 ~= 602,
+    // spaced 18px apart down to ~80) so the 700 px/s bolt reaches the first target in ~0.31s (shaving
+    // extraLockTicks under both 0.55s and 0.35s extra-lock tunings) and keeps killing for ~0.78s so
+    // decoupled [C4-2] overheat kill lock-cuts saturate the 50% lock-cut cap cleanly.
+    const comboFirstY = Math.floor(comboSim.turret.y - comboSim.cardMods.overheatBlastRadius - 18);
+    for (let i = 0; i < 30; i += 1) {
       spawnAsherFromSpec(
         comboSim,
         makeTargetSpec({ id: `combo_fodder_${i}`, maxHp: 5, radius: 10 }),
         270,
         comboSetupEvents,
-        580 - i * 20,
+        comboFirstY - i * 18,
       );
     }
 
@@ -611,9 +620,9 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(comboLockedTicks).toBeGreaterThanOrEqual(Math.floor(comboInitialLockSec * 0.5 * TICK_RATE));
     expect(comboLockedTicks).toBeLessThan(Math.ceil(comboInitialLockSec * 0.6 * TICK_RATE));
 
-    // Part C (8d58825): When overheated with extraLockTicks > 0 and heat already at unlockThreshold,
-    // kill_heat_vent MUST NOT waste refund/cycle-cut budget venting heat below unlockThreshold;
-    // it preserves heat === unlockThreshold and redirects budget to shaving extraLockTicks.
+    // Part C (8d58825 / C4-2): When overheated with extraLockTicks > 0 and heat already at unlockThreshold,
+    // kill_heat_vent MUST NOT vent heat below unlockThreshold or drain normal-state killHeatRefundBudget;
+    // it preserves heat === unlockThreshold and applies full decoupled lock-cut to extraLockTicks.
     const subThreshSim = createSimState(406, {
       ...baseSpec,
       turretSpec: {
@@ -648,7 +657,9 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     const baseCoolSec =
       (subThreshSim.turret.spec.maxHeat - unlockThreshold) /
       subThreshSim.turret.spec.overheatCoolRate;
-    const initialExtraLockTicks = 60;
+    // [C4-2] Unthrottled 6 kills * round(0.14*60)=8 ticks shave 48 ticks + ~16 passive ticks = 64 ticks,
+    // so start at 80 extraLockTicks to keep turret overheated after all 6 kills and verify sub-threshold heat preservation.
+    const initialExtraLockTicks = 80;
     subThreshSim.turret.overheated = true;
     subThreshSim.turret.heat = unlockThreshold;
     subThreshSim.turret.overheatExtraLockTicks = initialExtraLockTicks;
@@ -672,7 +683,12 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(subThreshSim.turret.heat).toBe(unlockThreshold);
     const shavedExtraByKills =
       initialExtraLockTicks - passiveTicks - subThreshSim.turret.overheatExtraLockTicks;
-    expect(shavedExtraByKills).toBeGreaterThanOrEqual(10);
+    // [C4-2 / R37-4] 6 decoupled kills shave 6 * round(0.14 * 60) = 48 ticks without draining killHeatRefundBudget
+    expect(shavedExtraByKills).toBeGreaterThanOrEqual(45);
+    expect(subThreshSim.cardMods.killHeatRefundBudget).toBeCloseTo(
+      subThreshSim.cardMods.killHeatRefundMaxPerSec,
+      6,
+    );
     expect(subThreshSim.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
       shavedExtraByKills / TICK_RATE,
       4,
@@ -716,8 +732,8 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     }
     expect(killedAtZeroHeat).toBe(true);
 
-    // Part B: Rapid high-heat kills cap refunded heat at killHeatRefundMaxPerSec (11/s), never uncapped 15 * 2.6 = 39,
-    // and subsequent kills 0.5s later only get the leaky-bucket refill (~5.5 heat), not another full 11.
+    // Part B: Rapid high-heat kills cap refunded heat at killHeatRefundMaxPerSec (10.0/s), never uncapped 15 * 4.4 = 66,
+    // and subsequent kills 0.5s later only get the leaky-bucket refill (~5.0 heat), not another full 10.0.
     const capSim = createSimState(506, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob),
       enableUpgrades: false,
@@ -771,7 +787,7 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(firstDetonatedTick).toBeGreaterThan(0);
 
     // Immediately fire Mortar #2 once cooldown completes (~10 ticks later, detonating ~40 ticks = 0.67s after #1)
-    // into a fresh 15-asher cluster: leaky-bucket refill limits refund to elapsedSec * 11, strictly below 11.
+    // into a fresh 15-asher cluster: leaky-bucket refill limits refund to elapsedSec * 10, strictly below 10.
     spawnCluster('burst_b');
     let secondShotFired = false;
     let secondDetonated = false;
@@ -993,6 +1009,134 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(returnSentinel.y).toBeLessThan(sentinelYBeforeReturn);
   });
 
+  it('[R28-D2.2] enforces non-vacuous shared outbound+hover pierce cap (2 outbound + 2 hover = 4, zero re-hit, return still resets)', () => {
+    const sim = createSimState(708, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    const maxHitsPerPhase = sim.turret.spec.pierce + 1;
+    expect(maxHitsPerPhase).toBe(4);
+
+    // Place 2 targets on the outbound centerline (MUST be hit during outbound -> outboundHitIds.size === 2),
+    // with the second pinned inside the hover apex radius (270, 442 -> dist ~22px <= hoverRadius 26 + r 8 = 34px)
+    // so a regression resetting proj.hitIds on hover entry immediately re-hits it and fails!
+    // Place 5 targets in the lateral hover ring around apex (270, 420) outside outbound sweep reach
+    // (|dx|=26..29 > bladeRadius 14.3 + r 8 = 22.3, inside hover reach 26 + 8 = 34.0).
+    // With shared outbound+hover pierce budget (b4f9bd0), hover MUST cap at 4 - 2 = 2 distinct targets,
+    // continue piercedCount as [2, 3], MUST NOT re-hit outbound targets, and return MUST reset piercedCount to 0.
+    const setupEvents: SimEvent[] = [];
+    const outboundPositions: ReadonlyArray<readonly [number, number, number]> = [
+      [270, 680, 0],
+      [270, 442, 1],
+    ];
+    const hoverRingPositions: ReadonlyArray<readonly [number, number]> = [
+      [244, 420],
+      [296, 420],
+      [243, 408],
+      [297, 408],
+      [243, 432],
+    ];
+    const outboundAshers: Asher[] = outboundPositions.map(([x, y, kbResist], i) =>
+      spawnAsherFromSpec(
+        sim,
+        makeTargetSpec({ id: `blade_outbound_${i}`, maxHp: 600, radius: 8, kbResist }),
+        x,
+        setupEvents,
+        y,
+      ),
+    );
+    const hoverRingAshers: Asher[] = hoverRingPositions.map(([x, y], i) =>
+      spawnAsherFromSpec(
+        sim,
+        makeTargetSpec({ id: `blade_hover_ring_${i}`, maxHp: 600, radius: 8 }),
+        x,
+        setupEvents,
+        y,
+      ),
+    );
+    const returnSentinel = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({ id: 'blade_shared_return_sentinel', maxHp: 600, radius: 12 }),
+      242,
+      setupEvents,
+      560,
+    );
+
+    stepSim(sim, { aimX: 270, aimY: 420, holdFire: true, throttleTier: 1 });
+    expect(sim.projectiles).toHaveLength(1);
+
+    const outboundHitIds = new Set<number>();
+    const hoverHitIds = new Set<number>();
+    const outboundPiercedCounts: number[] = [];
+    const hoverPiercedCounts: number[] = [];
+    const returnPiercedCounts: number[] = [];
+    let enteredHover = false;
+    let enteredReturn = false;
+    let inRangeAtHoverStart = 0;
+    let outboundInHoverRange = 0;
+    let returnHitSentinel = false;
+    let sentinelYBeforeReturn = 0;
+
+    for (let t = 0; t < 160; t += 1) {
+      const bladeBefore = sim.projectiles[0];
+      if (!bladeBefore) break;
+      const phaseBefore = bladeBefore.bladePhase;
+
+      if (phaseBefore === 'hover' && !enteredHover) {
+        enteredHover = true;
+        const hoverRadius = Math.max(bladeBefore.radius, bladeBefore.blastRadius ?? 0);
+        for (const a of hoverRingAshers) {
+          if (Math.hypot(a.x - bladeBefore.x, a.y - bladeBefore.y) <= hoverRadius + a.radius) {
+            inRangeAtHoverStart += 1;
+          }
+        }
+        for (const a of outboundAshers) {
+          if (Math.hypot(a.x - bladeBefore.x, a.y - bladeBefore.y) <= hoverRadius + a.radius) {
+            outboundInHoverRange += 1;
+          }
+        }
+      }
+      if (phaseBefore === 'return' && !enteredReturn) {
+        enteredReturn = true;
+        sentinelYBeforeReturn = returnSentinel.y;
+      }
+
+      const evs = stepSim(sim, { aimX: 270, aimY: 420, holdFire: false, throttleTier: 1 });
+      for (const ev of evs) {
+        if (ev.type !== 'hit') continue;
+        if (phaseBefore === 'outbound') {
+          outboundHitIds.add(ev.targetId);
+          outboundPiercedCounts.push(ev.piercedCount ?? -1);
+        } else if (phaseBefore === 'hover') {
+          hoverHitIds.add(ev.targetId);
+          hoverPiercedCounts.push(ev.piercedCount ?? -1);
+        } else if (phaseBefore === 'return') {
+          returnPiercedCounts.push(ev.piercedCount ?? -1);
+          if (ev.targetId === returnSentinel.id) {
+            returnHitSentinel = true;
+          }
+        }
+      }
+    }
+
+    expect(enteredHover).toBe(true);
+    expect(enteredReturn).toBe(true);
+    expect(outboundHitIds.size).toBe(outboundAshers.length);
+    expect(outboundInHoverRange).toBeGreaterThanOrEqual(1);
+    expect(inRangeAtHoverStart).toBe(hoverRingAshers.length);
+    expect(hoverHitIds.size).toBe(maxHitsPerPhase - outboundAshers.length);
+    expect(outboundHitIds.size + hoverHitIds.size).toBe(maxHitsPerPhase);
+    expect(outboundPiercedCounts).toEqual([0, 1]);
+    expect(hoverPiercedCounts).toEqual([2, 3]);
+    expect(returnPiercedCounts[0]).toBe(0);
+    for (const id of outboundHitIds) {
+      expect(hoverHitIds.has(id)).toBe(false);
+    }
+    expect(returnHitSentinel).toBe(true);
+    expect(returnSentinel.y).toBeLessThan(sentinelYBeforeReturn);
+  });
+
   it('prevents overlapping cinderlob BurnZones from stacking DPS and bounds dense-horde knockback shifts inside road', () => {
     // Part A: Overlapping BurnZones never stack DPS (only highest DPS applies).
     const burnSim = createSimState(808, {
@@ -1064,41 +1208,80 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(burnDrop3Zones).toBeCloseTo(expectedRedlineDps * FIXED_DT, 5);
     expect(burnDrop3Zones).toBeLessThan((baseBurnDps + expectedRedlineDps) * FIXED_DT * 0.8);
 
-    // Part B: Tightly packed full-road multi-asher mortar + overheat_blast knockback saturates the
-    // lateral-shift clamp (reaching > 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
-    const crowdSim = createSimState(809, {
+    // Part B1: Tightly packed full-road multi-asher mortar knockback (cinderlob) strictly keeps |dx| <= 72/tick & in road bounds.
+    const spawnDenseCrowd = (sim: SimState): void => {
+      const setupEventsB: SimEvent[] = [];
+      for (let row = 0; row < 6; row += 1) {
+        for (let col = 0; col < 11; col += 1) {
+          spawnAsherFromSpec(
+            sim,
+            makeTargetSpec({
+              id: `dense_horde_${row}_${col}`,
+              maxHp: 2000,
+              speed: 22,
+              radius: 20,
+              kbResist: 0,
+            }),
+            72 + col * 39.5,
+            setupEventsB,
+            540 + row * 38,
+          );
+        }
+      }
+    };
+
+    const mortarCrowdSim = createSimState(809, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob),
       maxHp: 50_000,
       enableUpgrades: false,
       tideProvider: createQuietTideProvider(),
     });
-    expect(applyUpgradeCard(crowdSim, 'chassis-overheat-blast')).toBe(true);
+    spawnDenseCrowd(mortarCrowdSim);
 
-    const setupEventsB: SimEvent[] = [];
-    // Pack 6 dense rows x 11 cols (radius=20, 39.5px spacing spanning full road width) so knockback
-    // genuinely hits congestion fallback and exercises MAX_KNOCKBACK_LATERAL_SHIFT_PX / originX clamping.
-    for (let row = 0; row < 6; row += 1) {
-      for (let col = 0; col < 11; col += 1) {
-        spawnAsherFromSpec(
-          crowdSim,
-          makeTargetSpec({
-            id: `dense_horde_${row}_${col}`,
-            maxHp: 2000,
-            speed: 22,
-            radius: 20,
-            kbResist: 0,
-          }),
-          72 + col * 39.5,
-          setupEventsB,
-          540 + row * 38,
-        );
+    let mortarDetonations = 0;
+    let mortarKnockbackOccurred = false;
+    for (let t = 0; t < 150; t += 1) {
+      const prevPos = new Map<number, { readonly x: number; readonly y: number }>();
+      for (const a of mortarCrowdSim.ashers) {
+        prevPos.set(a.id, { x: a.x, y: a.y });
+      }
+      const evs = stepSim(mortarCrowdSim, {
+        aimX: 270 + ((t % 3) - 1) * 60,
+        aimY: 700,
+        holdFire: true,
+        throttleTier: 3,
+      });
+      for (const ev of evs) {
+        if (ev.type === 'mortar_detonate') mortarDetonations += 1;
+      }
+      for (const a of mortarCrowdSim.ashers) {
+        expect(a.x).toBeGreaterThanOrEqual(mortarCrowdSim.world.roadLeft + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(mortarCrowdSim.world.roadRight - a.radius + 1e-6);
+        const prev = prevPos.get(a.id);
+        if (prev) {
+          const dx = Math.abs(a.x - prev.x);
+          expect(dx, `mortar tick ${mortarCrowdSim.tick} asher ${a.id} lateral shift ${dx} exceeded 72`).toBeLessThanOrEqual(72 + 1e-6);
+          if (a.y < prev.y - 5) mortarKnockbackOccurred = true;
+        }
       }
     }
+    expect(mortarDetonations).toBeGreaterThanOrEqual(2);
+    expect(mortarKnockbackOccurred).toBe(true);
+
+    // Part B2: Tightly packed full-road overheat_blast knockback (ridgebreaker, eligible after 97a57cc)
+    // saturates the lateral-shift clamp (> 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
+    const crowdSim = createSimState(810, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      maxHp: 50_000,
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    expect(applyUpgradeCard(crowdSim, 'chassis-overheat-blast')).toBe(true);
+    spawnDenseCrowd(crowdSim);
 
     let maxLateralShift = 0;
     let knockbackOccurred = false;
     let overheatBlastFired = false;
-    let mortarDetonations = 0;
 
     for (let t = 0; t < 150; t += 1) {
       const prevPos = new Map<number, { readonly x: number; readonly y: number }>();
@@ -1116,8 +1299,6 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
       for (const ev of evs) {
         if (ev.type === 'overheat_blast') {
           overheatBlastFired = true;
-        } else if (ev.type === 'mortar_detonate') {
-          mortarDetonations += 1;
         }
       }
 
@@ -1142,7 +1323,6 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     }
 
     expect(overheatBlastFired).toBe(true);
-    expect(mortarDetonations).toBeGreaterThanOrEqual(2);
     expect(knockbackOccurred).toBe(true);
     // Verify congested knockback genuinely exercised the lateral clamp (instead of a sparse crowd with tiny dx).
     expect(maxLateralShift).toBeGreaterThan(45);
@@ -1210,22 +1390,26 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     }
     expect(boss.tidebringerId).toBe('tidebringer-ironspine');
     expect(isBossEntering(boss)).toBe(true);
+    const ironspineEngageY = getBossEngageY(boss);
+    expect(ironspineEngageY).toBe(Math.max(BOSS_ENGAGE_Y, 108 + boss.radius));
+    expect(ironspineEngageY).toBe(152);
 
-    // Wait until Ironspine's body is past TOP_ENGAGE_Y (so non-immune units WOULD take hits) yet still < BOSS_ENGAGE_Y,
+    // Wait until Ironspine's body is past TOP_ENGAGE_Y (so non-immune units WOULD take hits) yet still < ironspineEngageY,
     // then fire directly up center lane through Ironspine and assert complete entrance immunity.
     for (let t = 0; t < 300 && boss.y < 90; t += 1) {
       stepSim(sim, { aimX: 270, aimY: 100, holdFire: false, throttleTier: 0 });
     }
     expect(boss.y).toBeGreaterThanOrEqual(90);
     expect(boss.y).toBeGreaterThan(TOP_ENGAGE_Y);
-    expect(boss.y).toBeLessThan(BOSS_ENGAGE_Y);
+    expect(boss.y).toBeLessThan(ironspineEngageY);
     // Remove non-boss fodder so center-lane shots pass directly through Ironspine's bounding circle.
     sim.ashers = sim.ashers.filter((a) => a.id === boss.id);
 
     let projectilesCrossedBoss = 0;
     let bossHitEventsWhileEntering = 0;
+    let verifiedOverlapBandImmunity = false;
 
-    for (let t = 0; t < 200 && boss.y < BOSS_ENGAGE_Y && isBossEntering(boss); t += 1) {
+    for (let t = 0; t < 200 && boss.y < ironspineEngageY && isBossEntering(boss); t += 1) {
       const evs = stepSim(sim, { aimX: boss.x, aimY: 100, holdFire: true, throttleTier: 2 });
       for (const ev of evs) {
         if (ev.type === 'hit' && ev.targetId === boss.id) {
@@ -1239,12 +1423,17 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
           projectilesCrossedBoss += 1;
         }
       }
-      if (boss.y < BOSS_ENGAGE_Y) {
+      if (boss.y < ironspineEngageY) {
         expect(boss.hp).toBe(boss.maxHp);
         expect(boss.shield).toBe(boss.maxShield);
+        if (boss.y >= BOSS_ENGAGE_Y) {
+          expect(isBossEntering(boss)).toBe(true);
+          verifiedOverlapBandImmunity = true;
+        }
       }
     }
 
+    expect(verifiedOverlapBandImmunity).toBe(true);
     expect(boss.y + boss.radius).toBeGreaterThan(TOP_ENGAGE_Y);
     expect(projectilesCrossedBoss).toBeGreaterThanOrEqual(1);
     expect(bossHitEventsWhileEntering).toBe(0);
@@ -1252,7 +1441,7 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     expect(boss.shield).toBe(boss.maxShield);
     expect(boss.entranceComplete).toBe(true);
     expect(isBossEntering(boss)).toBe(false);
-    expect(boss.y).toBeGreaterThanOrEqual(BOSS_ENGAGE_Y);
+    expect(boss.y).toBeGreaterThanOrEqual(ironspineEngageY);
 
     // Once entrance completes, direct shots immediately deal real damage (immunity turns off cleanly).
     sim.ashers = [boss];
@@ -1284,12 +1473,12 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
     const initEvents: SimEvent[] = [];
     beginTide(sim, 5, initEvents);
 
-    // Advance until Ironspine spawns and completes its entrance (y >= BOSS_ENGAGE_Y).
+    // Advance until Ironspine spawns and completes its entrance (y >= getBossEngageY(boss)).
     let boss: Asher | undefined;
     for (let t = 0; t < 500; t += 1) {
       stepSim(sim, { aimX: 270, aimY: 148, holdFire: false, throttleTier: 0 });
       boss = sim.ashers.find((a) => a.isBoss);
-      if (boss && boss.entranceComplete === true && boss.y >= BOSS_ENGAGE_Y) {
+      if (boss && boss.entranceComplete === true && boss.y >= getBossEngageY(boss)) {
         break;
       }
     }
@@ -1298,6 +1487,7 @@ describe('Guardian 4: Tide 5 Ironspine entrance immunity, corridor parting, phas
       return;
     }
     expect(boss.entranceComplete).toBe(true);
+    expect(boss.y).toBeGreaterThanOrEqual(getBossEngageY(boss));
     expect(boss.formIndex).toBe(1);
 
     // Keep only Ironspine on the road so our shots hit it directly with zero interception.

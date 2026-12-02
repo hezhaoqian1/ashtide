@@ -768,7 +768,7 @@ describe('Headless balance simulator', () => {
     const lrEff = lrCard.ruleHook.effects.find((e) => e.kind === 'long_range_acceleration')!;
     const lrFarTurret: TurretDef = {
       ...ridgeBase,
-      stats: { ...ridgeBase.stats, damage: 115, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
+      stats: { ...ridgeBase.stats, damage: 120, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
     };
     const lrNearTurret: TurretDef = {
       ...lrFarTurret,
@@ -776,7 +776,7 @@ describe('Headless balance simulator', () => {
     };
     const draggerNear: AshlingDef = {
       ...dragger155,
-      hp: Math.ceil(2 * 115 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (230 >= hp), 2 penalized near shots cannot
+      hp: Math.ceil(2 * 120 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (240 >= hp), 2 penalized near shots cannot
     };
     const lrCardId = lrCard.id;
     expect(
@@ -4812,5 +4812,485 @@ describe('Headless balance simulator', () => {
       });
       expect(coldTac.avgTideReached - baseTac.avgTideReached).toBeGreaterThan(-0.25);
     }, 45_000);
+
+    it('[R10-Audit] closes ace coldCap self-sabotage, full-barrier vent grant waste, and wall-parked Tidebringer melee+barrage double-attack', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const veilcaster = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-veilcaster')!;
+
+      // 1. [P1-1b] With cold_bore_burst under spitterInRange, ace must apply coldCap (never voluntarily fire in > hotThreshold at penalty DPS)
+      const coldDuelTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 10,
+          fireRate: 10,
+          heatPerShot: 4,
+          coolPerSec: 20,
+          overheatLockSec: 4.0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const coldDummySpitter: AshlingDef = {
+        ...spitterBase,
+        hp: 2000,
+        shield: 0,
+        speed: 40000,
+        attackRange: 600,
+        contactDamage: 1,
+        attackCooldownSec: 1.0,
+        knockbackResist: 1,
+      };
+      const coldDuelData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ashrain' ? coldDuelTurret : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? coldDummySpitter : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·冷膛对比',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+          },
+        ],
+      };
+      const tacColdRes = simulateRun({
+        data: coldDuelData,
+        turretId: 'ashrain',
+        seed: 7,
+        profile: 'tactical',
+        startingCardIds: ['chassis-cold-bore-chamber'],
+        enableDraft: false,
+      });
+      const aceColdRes = simulateRun({
+        data: coldDuelData,
+        turretId: 'ashrain',
+        seed: 7,
+        profile: 'ace',
+        startingCardIds: ['chassis-cold-bore-chamber'],
+        enableDraft: false,
+      });
+      expect(aceColdRes.won).toBe(true);
+      expect(
+        aceColdRes.tideStats[0]!.durationSec,
+        'ace with cold-bore must match or beat tactical kill time (not self-sabotage into >hotThreshold)',
+      ).toBeLessThanOrEqual(tacColdRes.tideStats[0]!.durationSec + 0.5);
+
+      // 2. [P1-4b] manual_vent_barrier at full carried barrier (36/36) must NOT burn the tide's 1/tide grant for +0 barrier
+      const barrierTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 5,
+          heatPerShot: 22,
+          coolPerSec: 30,
+          overheatLockSec: 4.0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const barrierCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+      const singleFullBarrierCard: UpgradeCardDef = {
+        ...barrierCard,
+        ruleHook: {
+          ...barrierCard.ruleHook,
+          effects: [
+            {
+              kind: 'manual_vent_barrier',
+              minPeakHeat: 55,
+              coolTargetHeat: 48,
+              barrierGrant: 36,
+              maxBarrier: 36,
+              maxGrantsPerTide: 1,
+              overheatSelfDamage: 5,
+            },
+          ],
+        },
+      };
+      const tankTarget: AshlingDef = {
+        ...draggerBase,
+        hp: 400,
+        shield: 0,
+        speed: 40,
+        contactDamage: 1,
+        attackCooldownSec: 5,
+        knockbackResist: 1,
+      };
+      const heavyStriker: AshlingDef = {
+        ...spitterBase,
+        hp: 400,
+        shield: 0,
+        speed: 40000,
+        attackRange: 600,
+        contactDamage: 40,
+        attackCooldownSec: 0.9,
+        knockbackResist: 1,
+      };
+      const carryRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? barrierTurret : t)),
+          cards: UPGRADE_CARDS.map((c) => (c.id === barrierCard.id ? singleFullBarrierCard : c)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? tankTarget : a.id === 'ember-spitter' ? heavyStriker : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·满盾跨潮',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+            {
+              tideNumber: 2,
+              label: '第2潮·满盾不空耗再补盾',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 5, intervalSec: 1 },
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 10, intervalSec: 1 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [singleFullBarrierCard.id],
+        enableDraft: false,
+      });
+      // Tide 1 earns full 36 barrier. Tide 2 kills t=0 dragger at full 36 barrier (MUST NOT waste Tide 2's single grant!).
+      // t=5 striker strips 36 barrier (4 hull dmg); venting then earns Tide 2's 36 barrier, blocking t=10 striker (total ~8 hull dmg vs ~44 if grant was wasted!).
+      expect(carryRes.telemetry.ventBarriersEarned).toBe(2);
+      expect(carryRes.telemetry.hullDamageTaken).toBeLessThanOrEqual(12);
+
+      // 2b. [R10-R2] Cooling <= coolTargetHeat at full barrier MUST disarm ventArmed so a later sub-minPeakHeat skirmish cannot claim a phantom barrier
+      const lightStriker: AshlingDef = { ...heavyStriker, hp: 200, attackCooldownSec: 0.2 };
+      const staleArmRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? barrierTurret : t)),
+          cards: UPGRADE_CARDS.map((c) => (c.id === barrierCard.id ? singleFullBarrierCard : c)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? tankTarget : a.id === 'ember-spitter' ? lightStriker : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·满盾跨潮防残存武装',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+            {
+              tideNumber: 2,
+              label: '第2潮·低热小战禁止白嫖护盾',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 5, intervalSec: 1 },
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 10, intervalSec: 1 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [singleFullBarrierCard.id],
+        enableDraft: false,
+      });
+      // Killing 200 HP lightStriker takes only 2 shots (peak heat ~32% < 55% minPeakHeat); stale ventArmed from t=0 must NOT grant a phantom barrier!
+      expect(staleArmRes.telemetry.ventBarriersEarned).toBe(1);
+      expect(staleArmRes.telemetry.hullDamageTaken).toBeGreaterThanOrEqual(40);
+
+      // 3. [P1-4c] Wall-parked Tidebringer (stopRange=0 at x=0) must NOT fire ranged_barrage simultaneously with melee
+      const pacifistWallTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 0.001, fireRate: 0.001, critChance: 0 },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const wallBarrageTb: TidebringerDef = {
+        ...veilcaster,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 10,
+        attackCooldownSec: 5.0,
+        phases: [
+          {
+            ...veilcaster.phases[2],
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            speed: 50000,
+            stopRange: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 0.5,
+              telegraphSec: 0.1,
+              projectileCount: 3,
+              damagePerHit: 50,
+              range: 520,
+            },
+          },
+          { ...veilcaster.phases[2], phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...veilcaster.phases[2], phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ] as const,
+      };
+      const wallBarrageRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? pacifistWallTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·贴壁禁双攻',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [wallBarrageTb],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      // Wall-parked melee only (10 dmg / 5s -> 500 HP survives ~250s -> hits 240s timecap); if ranged_barrage fires at wall (150 dmg / 0.6s), dies in <3s!
+      expect(wallBarrageRes.tideStats[0]!.durationSec).toBeGreaterThan(20);
+    });
+
+    it('[R11-Audit] enforces redline-adrenaline non-inverted low-HP burst, sniper-horizon close-threat priority, and overheat-blast long-lock non-suicide AI', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // 1. [C3-3] survival-redline-adrenaline at 50% HP must NOT invert sustained heat efficiency below 0.85x (old 0.058 crashed to 0.775x)
+      const redlineEff = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.ruleHook.effects[0] as Extract<
+        CardEffect,
+        { kind: 'missing_hp_overdrive' }
+      >;
+      const sustainedEfficiencyAt50Hp = 1 / (1 + 5 * redlineEff.heatPerShotPer10PctMissing);
+      expect(sustainedEfficiencyAt50Hp).toBeGreaterThanOrEqual(0.85);
+      // And in a low-HP burst race (50 HP lost from opener spitter), redline-adrenaline must clear faster than naked baseline
+      const burstTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 20,
+          fireRate: 4,
+          heatPerShot: 2,
+          coolPerSec: 30,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const openerChipper: AshlingDef = {
+        ...spitterBase,
+        hp: 40,
+        shield: 0,
+        speed: 40000,
+        attackRange: 600,
+        contactDamage: 50,
+        attackCooldownSec: 0.4,
+      };
+      const burstTarget: AshlingDef = {
+        ...draggerBase,
+        hp: 800,
+        shield: 0,
+        speed: 10,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const burstBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ashrain' ? burstTurret : t)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'ember-spitter' ? openerChipper : a.id === 'ash-dragger' ? burstTarget : a,
+        ),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·濒死狂振半血爆发验证',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [
+              { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+              { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0.3, intervalSec: 1 },
+            ],
+          },
+        ],
+      };
+      const baseBurst = simulateRun({
+        data: burstBundle,
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [],
+        enableDraft: false,
+      });
+      const redlineBurst = simulateRun({
+        data: burstBundle,
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['survival-redline-adrenaline'],
+        enableDraft: false,
+      });
+      expect(redlineBurst.tideStats[0]!.durationSec).toBeLessThan(baseBurst.tideStats[0]!.durationSec - 2.0);
+
+      // 2. [C3-1b] Long-lock turret (ridgebreaker, 4.4s lock) with overheat-blast must NOT intentionally suicide-overheat when 5 slow draggers are at x~150
+      const blastTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 60,
+          fireRate: 3.0,
+          pierce: 1,
+          heatPerShot: 20,
+          coolPerSec: 15,
+          overheatLockSec: 4.4,
+          critChance: 0,
+          knockback: 25,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 200, tideClearRepair: 0 },
+      };
+      const fivePackDragger: AshlingDef = {
+        ...draggerBase,
+        hp: 150,
+        shield: 0,
+        speed: 120,
+        contactDamage: 5,
+        attackCooldownSec: 2,
+      };
+      const noSuicideRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? blastTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? fivePackDragger : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·长锁炮不自杀过热',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 5, startDelaySec: 0, intervalSec: 0.05 }],
+            },
+          ],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-overheat-blast'],
+        enableDraft: false,
+      });
+      expect(noSuicideRes.telemetry.overheats).toBe(0);
+
+      // 3. [C1-1b] With ballistics-sniper-horizon, ace must NOT abandon an approaching mid-close dragger (<380u) to shoot a harmless far decoy (>650u)
+      const sniperTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 1.0,
+          pierce: 1,
+          heatPerShot: 5,
+          coolPerSec: 20,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const closeRusher: AshlingDef = {
+        ...draggerBase,
+        hp: 100,
+        shield: 0,
+        speed: 90,
+        contactDamage: 30,
+        attackCooldownSec: 1.0,
+      };
+      const farDecoy: AshlingDef = {
+        ...draggerBase,
+        id: 'fissure-husk',
+        hp: 5000,
+        shield: 0,
+        speed: 5,
+        splitCount: 0,
+        contactDamage: 1,
+        attackCooldownSec: 5.0,
+      };
+      const sniperSafetyRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? sniperTurret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? closeRusher : a.id === 'fissure-husk' ? farDecoy : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·远界惯性禁放走中近威胁',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'fissure-husk', count: 1, startDelaySec: 6.5, intervalSec: 1 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-sniper-horizon'],
+        enableDraft: false,
+      });
+      // At t=6.5s, closeRusher is at x = 1000 - 6.5*90 = 415u -> crosses 370u at t=7.0s while farDecoy spawns at x=1000u.
+      // Ace must finish closeRusher before it hits wall (0 hull damage)!
+      expect(sniperSafetyRes.telemetry.hullDamageTaken).toBe(0);
+    });
   });
 });

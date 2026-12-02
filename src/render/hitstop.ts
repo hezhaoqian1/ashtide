@@ -200,7 +200,7 @@ export class HitstopController {
 
     const requiredCooldownMs =
       rank >= 2 ? this.config.priorityCooldownMs : this.config.normalCooldownMs;
-    if (this.cooldownSinceFreezeEndMs < requiredCooldownMs) {
+    if (rank < 4 && this.cooldownSinceFreezeEndMs < requiredCooldownMs) {
       return false;
     }
 

@@ -14,24 +14,24 @@ const BARREL_RIFLING: FieldTuningDef = {
 const FEED_SERVO: FieldTuningDef = {
   id: 'tuning-feed-servo',
   name: '供弹伺服',
-  summary: '自动开火射速永久 +1.1% 且单发产热降低 0.5%（单局最多叠加 5 层），微调爆发与续航。',
+  summary: '自动开火射速永久 +1.3% 且单发产热降低 0.8%（单局最多叠加 5 层），强化爆发与红线续航。',
   maxStacks: 5,
   effect: {
     kind: 'fire_cadence',
-    fireRateBonusRatio: 0.011,
-    heatPerShotMultiplier: 0.995,
+    fireRateBonusRatio: 0.013,
+    heatPerShotMultiplier: 0.992,
   },
 };
 
 const COOLING_FINS: FieldTuningDef = {
   id: 'tuning-cooling-fins',
   name: '散热扩容',
-  summary: '散热速率永久 +1.2%，热量上限提高 +2 点（单局最多叠加 5 层）。',
+  summary: '散热速率永久 +1.7%，热量上限提高 +4 点（单局最多叠加 5 层，拓宽红线甜点区与抗热涌余量）。',
   maxStacks: 5,
   effect: {
     kind: 'cooling_capacity',
-    coolRateBonusRatio: 0.012,
-    heatCapacityBonus: 2,
+    coolRateBonusRatio: 0.017,
+    heatCapacityBonus: 4,
   },
 };
 
@@ -48,12 +48,12 @@ const HULL_PATCH: FieldTuningDef = {
 const BULKHEAD_BRACE: FieldTuningDef = {
   id: 'tuning-bulkhead-brace',
   name: '壁垒加固',
-  summary: '炮体基础最大耐久永久 +10（受耐久倍率影响，单局最多叠加 5 层），并同步修复等量实增耐久。',
+  summary: '炮体基础最大耐久永久 +8（受耐久倍率影响，单局最多叠加 5 层），并立刻修复 4 点耐久（不超过本次实增上限）。',
   maxStacks: 5,
   effect: {
     kind: 'hull_plating',
-    maxHpBonus: 10,
-    instantRepair: 10,
+    maxHpBonus: 8,
+    instantRepair: 4,
   },
 };
 
