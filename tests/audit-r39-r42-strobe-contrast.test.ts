@@ -1473,8 +1473,8 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       // Sample at reticle pulse trough (sin = -1 -> t = 3 / (4 * 1.45) sec) for worst-case alpha
       const troughMs = (0.75 / 1.45) * 1000;
       drawDeliveryProjectile(g, mortarProj, tier.flashEnabled, tier.flashIntensity, troughMs);
-      // Outer reticle ring is emitted first (radius=68), inner countdown ring second (radius<68)
-      const outerTri = g.triangles[0]!;
+      // Outer foreground reticle ring is emitted first after 0x0d1015 dark backing pass (radius=68), inner countdown ring second (radius<68)
+      const outerTri = g.triangles.find((t) => t.color !== 0x0d1015)!;
       const innerTri = g.triangles.find((t) => t.color === outerTri.color && t.alpha < outerTri.alpha - 1e-4)!;
       expect(outerTri).toBeDefined();
       expect(innerTri).toBeDefined();

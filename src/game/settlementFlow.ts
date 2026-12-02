@@ -939,7 +939,15 @@ export function formatRunStartLoadoutCue(
     return '';
   }
 
-  const ordered = filtered
+  // Partition active changes from newly-unlocked turrets that are NOT currently equipped so
+  // multi-item "新武装生效" banners never falsely claim an unequipped turret is active.
+  const activeItems =
+    activeTurretId !== undefined
+      ? filtered.filter((item) => !(item.kind === 'unlock_turret' && item.id !== activeTurretId))
+      : filtered;
+  const displayItems = activeItems.length > 0 ? activeItems : filtered;
+
+  const ordered = displayItems
     .map((item, idx) => ({ item, idx, prio: getRunStartLoadoutPriority(item, activeTurretId) }))
     .sort((a, b) => (a.prio !== b.prio ? a.prio - b.prio : a.idx - b.idx))
     .map((x) => x.item);
