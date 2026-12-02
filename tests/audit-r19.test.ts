@@ -861,6 +861,7 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     expect(contrastRatioHex(sightTri!.color, sightTri!.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
 
     // 4. Upgrade card idle (aim off-card -> 0x64748b vs #151820) & hovered (aim on card -> 0x8b95a3 vs #202632) dividers >= 3.0:1
+    //    (After R47-D3 WebGL zero-strokePath refactor, horizontal divider emits triangle quads when fillTriangle is present.)
     s.sim.phase = 'upgrade';
     s.sim.upgradeChoices = [
       { id: 'c1', name: '测试卡', category: '生存', summary: '测试说明', kind: 'rule_card' },
@@ -869,7 +870,14 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     s.aimY = 0;
     s.overlayGfx.clear();
     s.renderOverlays();
-    const idleDivider = s.overlayGfx.lineCalls.find((l) => l.width === 1);
+    const idleDivider =
+      s.overlayGfx.lineCalls.find((l) => l.width === 1) ??
+      s.overlayGfx.triangles.find(
+        (t) =>
+          t.color === 0x64748b &&
+          Math.max(t.y1, t.y2, t.y3) - Math.min(t.y1, t.y2, t.y3) <= 1.5 &&
+          Math.max(t.x1, t.x2, t.x3) - Math.min(t.x1, t.x2, t.x3) > 100,
+      );
     expect(idleDivider).toBeDefined();
     expect(idleDivider!.color).toBe(0x64748b);
     expect(contrastRatioHex(idleDivider!.color, idleDivider!.alpha, 0x151820)).toBeGreaterThanOrEqual(3.0);
@@ -878,7 +886,14 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     s.aimY = 300;
     s.overlayGfx.clear();
     s.renderOverlays();
-    const hoveredDivider = s.overlayGfx.lineCalls.find((l) => l.width === 1);
+    const hoveredDivider =
+      s.overlayGfx.lineCalls.find((l) => l.width === 1) ??
+      s.overlayGfx.triangles.find(
+        (t) =>
+          t.color === 0x8b95a3 &&
+          Math.max(t.y1, t.y2, t.y3) - Math.min(t.y1, t.y2, t.y3) <= 1.5 &&
+          Math.max(t.x1, t.x2, t.x3) - Math.min(t.x1, t.x2, t.x3) > 100,
+      );
     expect(hoveredDivider).toBeDefined();
     expect(hoveredDivider!.color).toBe(0x8b95a3);
     expect(contrastRatioHex(hoveredDivider!.color, hoveredDivider!.alpha, 0x202632)).toBeGreaterThanOrEqual(3.0);

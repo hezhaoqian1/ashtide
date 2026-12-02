@@ -204,6 +204,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     shackleDirectDamageMult: 1,
     lastShackleTargetId: 0,
     lastShackleHitTick: -1,
+    lastShackleVolleyId: -1,
     hasBulwarkSlam: false,
     bulwarkTideStartShield: 0,
     bulwarkMinMaxBarrier: 0,
@@ -1467,6 +1468,7 @@ export function applyExpansionCardEffect(
       );
       em.lastShackleTargetId = 0;
       em.lastShackleHitTick = -1;
+      em.lastShackleVolleyId = -1;
       break;
     }
 
@@ -1621,6 +1623,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   if (em.hasPainShackle === true) {
     em.lastShackleTargetId = 0;
     em.lastShackleHitTick = -1;
+    em.lastShackleVolleyId = -1;
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkCooldownTicks = 0;
@@ -1699,6 +1702,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   if (em.hasPainShackle === true) {
     em.lastShackleTargetId = 0;
     em.lastShackleHitTick = -1;
+    em.lastShackleVolleyId = -1;
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
@@ -1750,6 +1754,29 @@ export function pruneDeadPainShackles(state: SimState): void {
     write += 1;
   }
   shackles.length = write;
+}
+
+function hasActivePainShackle(state: SimState): boolean {
+  const shackles = state.painShackles;
+  if (!Array.isArray(shackles) || shackles.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < shackles.length; i += 1) {
+    const link = shackles[i]!;
+    if (link.remainingTicks <= 0) {
+      continue;
+    }
+    const a = findLiveAsherById(state, link.aId);
+    if (a === null || !isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const b = findLiveAsherById(state, link.bId);
+    if (b === null || !isAsherEngageable(b, state.tick)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -2282,12 +2309,8 @@ export function computeExpansionShotMods(
     out.mortarBlastMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
 
-  // #43 痛觉铁链: while at least 1 active shackle exists on field, heatPerShot × 1.12
-  if (
-    em.hasPainShackle === true &&
-    Array.isArray(state.painShackles) &&
-    state.painShackles.length > 0
-  ) {
+  // #43 痛觉铁链: while at least 1 active shackle with engageable endpoints exists on field, heatPerShot × 1.12
+  if (em.hasPainShackle === true && hasActivePainShackle(state)) {
     out.heatMult *= sanitizeFinite(em.shackleActiveHeatMult ?? 1.12, 1.12, 1, 10);
   }
 
@@ -3467,7 +3490,7 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   if (
     em === undefined ||
     em.hasArcConductor !== true ||
-    target.hp <= 0 ||
+    !isAsherEngageable(target, state.tick) ||
     em.lastArcDischargeTick === state.tick
   ) {
     return;
@@ -3799,6 +3822,8 @@ function handlePainShackleMainHit(
   callbacks: ExpansionDamageCallbacks,
   originX = target.x,
   originY = target.y,
+  sourceProjectile?: Projectile,
+  clampedAppliedDamage?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -3810,11 +3835,14 @@ function handlePainShackleMainHit(
     sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 210, 210, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const durationTicks = Math.max(1, Math.trunc(em.shackleDurationTicks ?? 300));
   const maxActiveLinks = Math.max(1, Math.trunc(em.shackleMaxActiveLinks ?? 3));
+  const sourceVolleyId =
+    sourceProjectile !== undefined ? Math.max(0, Math.trunc(sourceProjectile.volleyId ?? 0)) : 0;
 
-  // Create or refresh link between previous target and current living target
-  if (target.hp > 0) {
+  // Create or refresh link between previous target and current engageable target
+  if (isAsherEngageable(target, state.tick)) {
     const prevId = Math.trunc(em.lastShackleTargetId ?? 0);
     const prevTick = Math.trunc(em.lastShackleHitTick ?? -1);
+    const prevVolleyId = Math.trunc(em.lastShackleVolleyId ?? -1);
     if (
       prevId > 0 &&
       prevId !== target.id &&
@@ -3909,10 +3937,11 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
-            const initialCooldownTicks =
-              prevTick === state.tick
-                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
-                : inheritedCooldownTicks;
+            const sameVolley =
+              prevTick === state.tick || (sourceVolleyId > 0 && prevVolleyId === sourceVolleyId);
+            const initialCooldownTicks = sameVolley
+              ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+              : inheritedCooldownTicks;
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
@@ -3927,6 +3956,7 @@ function handlePainShackleMainHit(
     }
     em.lastShackleTargetId = target.id;
     em.lastShackleHitTick = state.tick;
+    em.lastShackleVolleyId = sourceVolleyId > 0 ? sourceVolleyId : -1;
   }
 
   // Damage propagation across all active shackles involving target.id (even if this hit killed target)
@@ -3952,14 +3982,22 @@ function handlePainShackleMainHit(
       }
     }
 
-    if (shacklePartnerIdsScratch.length > 0 && rawHitDamage > 0) {
+    if (
+      shacklePartnerIdsScratch.length > 0 &&
+      rawHitDamage > 0 &&
+      (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
+    ) {
       const rawPreCrit = isCrit
         ? rawHitDamage / getEffectiveCritMultiplier(state)
         : rawHitDamage;
+      const effectivePreCrit =
+        clampedAppliedDamage !== undefined
+          ? Math.min(rawPreCrit, Math.max(0, clampedAppliedDamage))
+          : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
       const chargeFireRateMult = Math.min(1, getChargeReleaseFireRateMult(state));
       const normalizedPreCrit =
-        chargeFireRateMult < 1 ? rawPreCrit * chargeFireRateMult : rawPreCrit;
+        chargeFireRateMult < 1 ? effectivePreCrit * chargeFireRateMult : effectivePreCrit;
       const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
       const cappedPreCrit =
         specDmg > 0 ? Math.min(normalizedPreCrit, specDmg * capMult) : normalizedPreCrit;
@@ -4250,6 +4288,7 @@ export function onMainHitAsherExpansion(
   sourceProjectile?: Projectile,
   preHitX?: number,
   preHitY?: number,
+  clampedAppliedDamage?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -4302,7 +4341,7 @@ export function onMainHitAsherExpansion(
     isLinearOrBlade &&
     !isRicochetShot &&
     (piercedBeforeHit >= 1 || hadPriorHit) &&
-    asher.hp > 0
+    isAsherEngageable(asher, state.tick)
   ) {
     asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
     asher.ruptureBonusRatio = Math.max(
@@ -4375,7 +4414,9 @@ export function onMainHitAsherExpansion(
         );
       }
     } else if (asher.hp > 0) {
-      plantArcAnchorOnAsher(state, asher);
+      if (isAsherEngageable(asher, state.tick)) {
+        plantArcAnchorOnAsher(state, asher);
+      }
     } else {
       const transferTarget = findArcTransferTarget(state, asher, hitOriginX, hitOriginY);
       if (transferTarget !== null) {
@@ -4411,6 +4452,8 @@ export function onMainHitAsherExpansion(
       callbacks,
       hitOriginX,
       hitOriginY,
+      sourceProjectile,
+      clampedAppliedDamage,
     );
   }
 }
