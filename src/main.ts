@@ -65,9 +65,13 @@ export interface LifecycleDestroyableGame {
   step?(time: number, delta: number): void;
 }
 
+export interface PageTransitionEventLike {
+  readonly persisted?: boolean;
+}
+
 export interface LifecycleEventTarget {
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
+  addEventListener(type: string, listener: (event?: PageTransitionEventLike) => void): void;
+  removeEventListener(type: string, listener: (event?: PageTransitionEventLike) => void): void;
 }
 
 export interface HotModuleLike {
@@ -112,8 +116,7 @@ export function bindGameLifecycleTeardown(
     }
     listenersDetached = true;
     if (target && typeof target.removeEventListener === 'function') {
-      target.removeEventListener('pagehide', teardown);
-      target.removeEventListener('beforeunload', teardown);
+      target.removeEventListener('pagehide', handlePageHide);
     }
   };
 
@@ -136,7 +139,7 @@ export function bindGameLifecycleTeardown(
         game.destroy(true);
       }
       // Phaser.Game#destroy defers actual teardown (`runDestroy`) until the next
-      // requestAnimationFrame tick (`step()`). During `pagehide` / `beforeunload`
+      // requestAnimationFrame tick (`step()`). During non-persisted `pagehide`
       // or Vite HMR dispose, no further RAF may run, so flush pending destruction
       // synchronously when the game loop is already running.
       if (
@@ -152,9 +155,17 @@ export function bindGameLifecycleTeardown(
     }
   };
 
+  const handlePageHide = (event?: PageTransitionEventLike): void => {
+    // Do not destroy the live game when the browser freezes the page into BFCache;
+    // keep listeners attached so a later non-persisted pagehide or HMR dispose still cleans up.
+    if (event?.persisted === true) {
+      return;
+    }
+    teardown();
+  };
+
   if (target && typeof target.addEventListener === 'function') {
-    target.addEventListener('pagehide', teardown);
-    target.addEventListener('beforeunload', teardown);
+    target.addEventListener('pagehide', handlePageHide);
   }
   if (hot && typeof hot.dispose === 'function') {
     hot.dispose(teardown);

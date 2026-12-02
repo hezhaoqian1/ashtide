@@ -346,8 +346,9 @@ const {
     });
     public readonly step = vi.fn((_time: number, _delta: number) => {
       if (this.pendingDestroy) {
+        // Mirrors real Phaser 3.90 Game#runDestroy(): emits DESTROY and clears
+        // pendingDestroy without resetting isRunning to false.
         this.pendingDestroy = false;
-        this.isRunning = false;
         this.events.emit('destroy');
       }
     });
@@ -477,7 +478,7 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('invokes game.destroy(true) idempotently on pagehide (and flushes Phaser pendingDestroy synchronously) even if beforeunload and HMR dispose also fire', async () => {
+  it('skips teardown on BFCache pagehide ({ persisted: true }) while keeping listeners attached, then destroys cleanly once on real pagehide ({ persisted: false })', async () => {
     const mainModule = await import('../src/main.ts');
     expect(typeof mainModule.bindGameLifecycleTeardown).toBe('function');
 
@@ -494,11 +495,22 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     mainModule.bindGameLifecycleTeardown(game, { target, hot, onDestroy });
 
     expect(target.listenerCount('pagehide')).toBe(1);
-    expect(target.listenerCount('beforeunload')).toBe(1);
+    expect(target.listenerCount('beforeunload')).toBe(0);
     expect(hot.dispose).toHaveBeenCalledTimes(1);
 
-    target.dispatch('pagehide');
-    target.dispatch('beforeunload');
+    // BFCache freeze (persisted === true) must NOT tear down the live game or detach listeners.
+    target.dispatch('pagehide', { persisted: true });
+    target.dispatch('pagehide', { persisted: true });
+
+    expect(game.destroy).not.toHaveBeenCalled();
+    expect(game.step).not.toHaveBeenCalled();
+    expect(onDestroy).not.toHaveBeenCalled();
+    expect(game.pendingDestroy).toBe(false);
+    expect(target.listenerCount('pagehide')).toBe(1);
+
+    // Subsequent real pagehide ({ persisted: false }) tears down cleanly once and detaches listeners.
+    target.dispatch('pagehide', { persisted: false });
+    target.dispatch('pagehide', { persisted: false });
     target.dispatch('pagehide');
     for (const cb of hotCallbacks) {
       cb();
@@ -509,29 +521,38 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     // Real Phaser defers runDestroy() to step(); synchronous flush runs while isRunning && pendingDestroy.
     expect(game.step).toHaveBeenCalledTimes(1);
     expect(game.pendingDestroy).toBe(false);
+    expect(game.isRunning).toBe(true);
     expect(onDestroy).toHaveBeenCalledTimes(1);
     expect(target.listenerCount('pagehide')).toBe(0);
     expect(target.listenerCount('beforeunload')).toBe(0);
   });
 
-  it('invokes game.destroy(true) idempotently on beforeunload and on Vite HMR hot.dispose, detaching pagehide/beforeunload listeners', async () => {
+  it('still destroys cleanly once on omitted-event pagehide or Vite HMR hot.dispose after a BFCache pagehide ({ persisted: true })', async () => {
     const mainModule = await import('../src/main.ts');
 
-    // Case 1: beforeunload triggers teardown
+    // Case 1: BFCache pagehide followed by omitted-event pagehide triggers teardown once
     const targetA = new TrackingEventTarget();
+    const onDestroyA = vi.fn();
     const gameA = new MockPhaser.Game({});
-    mainModule.bindGameLifecycleTeardown(gameA, { target: targetA });
+    mainModule.bindGameLifecycleTeardown(gameA, { target: targetA, onDestroy: onDestroyA });
 
-    targetA.dispatch('beforeunload');
-    targetA.dispatch('beforeunload');
+    targetA.dispatch('pagehide', { persisted: true });
+    expect(gameA.destroy).not.toHaveBeenCalled();
+    expect(gameA.step).not.toHaveBeenCalled();
+    expect(onDestroyA).not.toHaveBeenCalled();
+    expect(targetA.listenerCount('pagehide')).toBe(1);
+
     targetA.dispatch('pagehide');
+    targetA.dispatch('pagehide', { persisted: false });
 
     expect(gameA.destroy).toHaveBeenCalledTimes(1);
     expect(gameA.destroy).toHaveBeenCalledWith(true);
+    expect(gameA.step).toHaveBeenCalledTimes(1);
+    expect(onDestroyA).toHaveBeenCalledTimes(1);
     expect(targetA.listenerCount('pagehide')).toBe(0);
     expect(targetA.listenerCount('beforeunload')).toBe(0);
 
-    // Case 2: Vite HMR hot.dispose triggers teardown
+    // Case 2: BFCache pagehide followed by Vite HMR hot.dispose triggers teardown once
     const targetB = new TrackingEventTarget();
     const hotCallbacks: Array<() => void> = [];
     const hotB = {
@@ -539,21 +560,67 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
         hotCallbacks.push(cb);
       }),
     };
+    const onDestroyB = vi.fn();
     const gameB = new MockPhaser.Game({});
-    mainModule.bindGameLifecycleTeardown(gameB, { target: targetB, hot: hotB });
+    mainModule.bindGameLifecycleTeardown(gameB, {
+      target: targetB,
+      hot: hotB,
+      onDestroy: onDestroyB,
+    });
+
+    targetB.dispatch('pagehide', { persisted: true });
+    expect(gameB.destroy).not.toHaveBeenCalled();
+    expect(gameB.step).not.toHaveBeenCalled();
+    expect(onDestroyB).not.toHaveBeenCalled();
+    expect(targetB.listenerCount('pagehide')).toBe(1);
 
     expect(hotCallbacks).toHaveLength(1);
     hotCallbacks[0]!();
     hotCallbacks[0]!();
-    targetB.dispatch('pagehide');
+    targetB.dispatch('pagehide', { persisted: false });
 
     expect(gameB.destroy).toHaveBeenCalledTimes(1);
     expect(gameB.destroy).toHaveBeenCalledWith(true);
+    expect(gameB.step).toHaveBeenCalledTimes(1);
+    expect(onDestroyB).toHaveBeenCalledTimes(1);
     expect(targetB.listenerCount('pagehide')).toBe(0);
     expect(targetB.listenerCount('beforeunload')).toBe(0);
   });
 
-  it('cleans up its own pagehide/beforeunload listeners when Phaser.Core.Events.DESTROY fires externally without re-invoking game.destroy(true)', async () => {
+  it('does not register beforeunload and leaves the live game running if beforeunload is dispatched', async () => {
+    const mainModule = await import('../src/main.ts');
+
+    const target = new TrackingEventTarget();
+    const onDestroy = vi.fn();
+    const game = new MockPhaser.Game({});
+    const cleanup = mainModule.bindGameLifecycleTeardown(game, { target, onDestroy });
+
+    expect(target.listenerCount('beforeunload')).toBe(0);
+    expect(target.registeredTypes()).toEqual(['pagehide']);
+
+    target.dispatch('beforeunload');
+    target.dispatch('beforeunload');
+
+    expect(game.destroy).not.toHaveBeenCalled();
+    expect(game.step).not.toHaveBeenCalled();
+    expect(onDestroy).not.toHaveBeenCalled();
+    expect(game.pendingDestroy).toBe(false);
+    expect(target.listenerCount('pagehide')).toBe(1);
+
+    // Returned cleanup callback still destroys idempotently and detaches pagehide.
+    cleanup();
+    cleanup();
+    target.dispatch('pagehide', { persisted: false });
+
+    expect(game.destroy).toHaveBeenCalledTimes(1);
+    expect(game.destroy).toHaveBeenCalledWith(true);
+    expect(game.step).toHaveBeenCalledTimes(1);
+    expect(onDestroy).toHaveBeenCalledTimes(1);
+    expect(target.listenerCount('pagehide')).toBe(0);
+    expect(target.listenerCount('beforeunload')).toBe(0);
+  });
+
+  it('cleans up its own pagehide listener when Phaser.Core.Events.DESTROY fires externally without re-invoking game.destroy(true)', async () => {
     const mainModule = await import('../src/main.ts');
 
     const target = new TrackingEventTarget();
@@ -568,7 +635,7 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     mainModule.bindGameLifecycleTeardown(game, { target, hot, onDestroy });
 
     expect(target.listenerCount('pagehide')).toBe(1);
-    expect(target.listenerCount('beforeunload')).toBe(1);
+    expect(target.listenerCount('beforeunload')).toBe(0);
 
     // External destruction emits DESTROY directly
     game.events.emit(MockPhaser.Core.Events.DESTROY);
@@ -578,6 +645,7 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     expect(onDestroy).toHaveBeenCalledTimes(1);
 
     // Subsequent navigation or HMR callbacks must not call game.destroy(true)
+    target.dispatch('pagehide', { persisted: false });
     target.dispatch('pagehide');
     target.dispatch('beforeunload');
     hotCallbacks[0]!();
@@ -594,7 +662,7 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     game.isRunning = false;
 
     mainModule.bindGameLifecycleTeardown(game, { target, onDestroy });
-    target.dispatch('pagehide');
+    target.dispatch('pagehide', { persisted: false });
 
     expect(game.destroy).toHaveBeenCalledTimes(1);
     expect(game.destroy).toHaveBeenCalledWith(true);
@@ -603,7 +671,7 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
     expect(target.listenerCount()).toBe(0);
   });
 
-  it('boots src/main.ts with pagehide/beforeunload teardown and leaves zero leaked window/viewport/observer bindings after pagehide', async () => {
+  it('boots src/main.ts without beforeunload, ignores BFCache pagehide ({ persisted: true }), and leaves zero leaked window/viewport/observer bindings after real pagehide', async () => {
     const winTarget = new TrackingEventTarget();
     const visualViewportTarget = new TrackingEventTarget();
     const dprTarget = new TrackingEventTarget();
@@ -648,14 +716,26 @@ describe('src/main.ts game lifecycle teardown (R41 Observation #4)', () => {
 
     expect(capturedGames).toHaveLength(1);
     const game = capturedGames[0]!;
+    expect(winTarget.listenerCount('beforeunload')).toBe(0);
     expect(winTarget.registeredTypes()).toEqual([
-      'beforeunload',
       'orientationchange',
       'pagehide',
       'resize',
     ]);
 
-    winTarget.dispatch('pagehide');
+    // Dispatching beforeunload or a BFCache-persisted pagehide must leave the live game intact.
+    winTarget.dispatch('beforeunload');
+    winTarget.dispatch('pagehide', { persisted: true });
+
+    expect(game.destroy).not.toHaveBeenCalled();
+    expect(game.step).not.toHaveBeenCalled();
+    expect(winTarget.listenerCount()).toBe(3);
+    expect(visualViewportTarget.listenerCount()).toBe(1);
+    expect(dprTarget.listenerCount()).toBe(1);
+    expect(disconnectSpy).not.toHaveBeenCalled();
+
+    // Real non-persisted pagehide tears down cleanly and leaves zero leaked bindings.
+    winTarget.dispatch('pagehide', { persisted: false });
 
     expect(game.destroy).toHaveBeenCalledTimes(1);
     expect(game.destroy).toHaveBeenCalledWith(true);
@@ -878,5 +958,141 @@ describe('AshtideScene SHUTDOWN/DESTROY global listener & soundEngine cleanup', 
     expect(stubWin.__ashtideTelemetry).toBeUndefined();
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(raw.soundEngineDisposed).toBe(true);
+  });
+
+  it('recreates soundEngine and fresh cleanup closure across scene.create() -> SHUTDOWN -> scene.create() -> DESTROY with single disposal per lifecycle', async () => {
+    const winTarget = new TrackingEventTarget();
+    const docTarget = new TrackingEventTarget();
+    const canvasTarget = new TrackingEventTarget();
+    const createdContexts: Array<{ ctx: AudioContextLike; closeSpy: ReturnType<typeof vi.fn> }> = [];
+
+    function MockAudioContext(): AudioContextLike {
+      const created = createMockAudioContext();
+      createdContexts.push(created);
+      return created.ctx;
+    }
+
+    const stubWin = {
+      innerWidth: 540,
+      innerHeight: 960,
+      location: { search: '?stress=1' },
+      navigator: { maxTouchPoints: 0 },
+      addEventListener: winTarget.addEventListener,
+      removeEventListener: winTarget.removeEventListener,
+      __ashtideTelemetry: undefined as unknown,
+    };
+    const stubDoc = {
+      hidden: false,
+      addEventListener: docTarget.addEventListener,
+      removeEventListener: docTarget.removeEventListener,
+    };
+
+    vi.stubGlobal('window', stubWin);
+    vi.stubGlobal('document', stubDoc);
+    vi.stubGlobal('AudioContext', MockAudioContext);
+
+    const { AshtideScene } = await import('../src/game/AshtideScene.ts');
+    const scene = new AshtideScene();
+    const raw = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      soundEngine: ProceduralSoundEngine;
+      soundEngineDisposed: boolean;
+    };
+    raw.game = {
+      canvas: {
+        addEventListener: canvasTarget.addEventListener,
+        removeEventListener: canvasTarget.removeEventListener,
+      },
+    };
+
+    // Lifecycle 1: create() -> unlock -> SHUTDOWN
+    const firstEngine = raw.soundEngine;
+    const firstDisposeSpy = vi.spyOn(firstEngine, 'dispose');
+
+    scene.create();
+    firstEngine.unlock();
+    expect(createdContexts).toHaveLength(1);
+    expect(createdContexts[0]!.ctx.state).toBe('running');
+    expect(raw.soundEngineDisposed).toBe(false);
+    expect(winTarget.registeredTypes()).toEqual([
+      'blur',
+      'keydown',
+      'pointercancel',
+      'storage',
+      'touchcancel',
+    ]);
+    expect(docTarget.registeredTypes()).toEqual(['visibilitychange']);
+    expect(canvasTarget.registeredTypes()).toEqual(['contextmenu', 'wheel']);
+    expect(typeof stubWin.__ashtideTelemetry).toBe('function');
+
+    const firstLifecycleGraphicsCount = raw.createdGraphics.length;
+    const firstLifecycleTextsCount = raw.createdTexts.length;
+    expect(firstLifecycleGraphicsCount).toBeGreaterThan(0);
+    expect(firstLifecycleTextsCount).toBeGreaterThan(0);
+
+    raw.events.emit(MockPhaser.Scenes.Events.SHUTDOWN);
+    // Duplicate SHUTDOWN in lifecycle 1 must be a no-op
+    raw.events.emit(MockPhaser.Scenes.Events.SHUTDOWN);
+
+    expect(firstDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(createdContexts[0]!.closeSpy).toHaveBeenCalledTimes(1);
+    expect(raw.soundEngineDisposed).toBe(true);
+    expect(winTarget.listenerCount()).toBe(0);
+    expect(docTarget.listenerCount()).toBe(0);
+    expect(canvasTarget.listenerCount()).toBe(0);
+    expect(stubWin.__ashtideTelemetry).toBeUndefined();
+
+    // Lifecycle 2 (scene restart): create() must recreate soundEngine and register a fresh cleanup closure
+    scene.create();
+    const secondEngine = raw.soundEngine;
+    expect(secondEngine).not.toBe(firstEngine);
+    expect(raw.soundEngineDisposed).toBe(false);
+
+    const secondDisposeSpy = vi.spyOn(secondEngine, 'dispose');
+    secondEngine.unlock();
+    expect(createdContexts).toHaveLength(2);
+    expect(createdContexts[1]!.ctx.state).toBe('running');
+    expect(winTarget.registeredTypes()).toEqual([
+      'blur',
+      'keydown',
+      'pointercancel',
+      'storage',
+      'touchcancel',
+    ]);
+    expect(docTarget.registeredTypes()).toEqual(['visibilitychange']);
+    expect(canvasTarget.registeredTypes()).toEqual(['contextmenu', 'wheel']);
+    expect(typeof stubWin.__ashtideTelemetry).toBe('function');
+    expect(raw.createdGraphics.length).toBeGreaterThan(firstLifecycleGraphicsCount);
+    expect(raw.createdTexts.length).toBeGreaterThan(firstLifecycleTextsCount);
+
+    // Tear down lifecycle 2 via DESTROY (plus duplicate DESTROY/SHUTDOWN)
+    raw.events.emit(MockPhaser.Scenes.Events.DESTROY);
+    raw.events.emit(MockPhaser.Scenes.Events.DESTROY);
+    raw.events.emit(MockPhaser.Scenes.Events.SHUTDOWN);
+
+    expect(firstDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(createdContexts[0]!.closeSpy).toHaveBeenCalledTimes(1);
+    expect(secondDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(createdContexts[1]!.closeSpy).toHaveBeenCalledTimes(1);
+    expect(raw.soundEngineDisposed).toBe(true);
+    expect(winTarget.listenerCount()).toBe(0);
+    expect(docTarget.listenerCount()).toBe(0);
+    expect(canvasTarget.listenerCount()).toBe(0);
+    expect(raw.scale.listenerCount(MockPhaser.Scale.Events.RESIZE)).toBe(0);
+    expect(raw.input.listenerCount('pointermove')).toBe(0);
+    expect(raw.input.listenerCount('pointerdown')).toBe(0);
+    expect(raw.input.listenerCount('pointerup')).toBe(0);
+    expect(raw.input.listenerCount('pointerupoutside')).toBe(0);
+    expect(raw.input.listenerCount('pointercancel')).toBe(0);
+    expect(raw.input.listenerCount(MockPhaser.Input.Events.GAME_OUT)).toBe(0);
+    expect(stubWin.__ashtideTelemetry).toBeUndefined();
+
+    // Every display object created across both lifecycles must be destroyed exactly once with no post-destroy text mutations
+    for (const gfx of raw.createdGraphics) {
+      expect(gfx.destroyCount).toBe(1);
+    }
+    for (const txt of raw.createdTexts) {
+      expect(txt.destroyCount).toBe(1);
+      expect(txt.setVisibleAfterDestroyCalls).toBe(0);
+    }
   });
 });
