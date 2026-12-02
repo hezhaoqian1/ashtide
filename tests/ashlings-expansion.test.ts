@@ -15574,6 +15574,450 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(bSpitter!.x).toBeLessThanOrEqual(84.0 + 1e-6);
       expect(Math.abs(bSpitter!.y - stopY)).toBeLessThanOrEqual(1e-9);
     });
+
+    it('21.6 [Commit 27 Bilateral-Gap Tunneling & Bottleneck Mover Crush] ZERO <0.65 spitter pen, <0.55 visible mover crush, stalls>=300, backward Y, or OOB across 2ae5e76b & 212b4707 seeds', () => {
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly tide: number;
+        readonly seed: number;
+        readonly narrowChoke: boolean;
+      }> = [
+        { label: '2ae5e76b vanilla T6 s=18', tide: 6, seed: 18, narrowChoke: false },
+        { label: '2ae5e76b vanilla T6 s=5', tide: 6, seed: 5, narrowChoke: false },
+        { label: '2ae5e76b narrow-choke T8 s=101', tide: 8, seed: 101, narrowChoke: true },
+        { label: '2ae5e76b narrow-choke T6 s=2', tide: 6, seed: 2, narrowChoke: true },
+        { label: '2ae5e76b narrow-choke T8 s=2', tide: 8, seed: 2, narrowChoke: true },
+        { label: '2ae5e76b narrow-choke T6 s=42', tide: 6, seed: 42, narrowChoke: true },
+        { label: '212b4707 P0-1 T10 s=565', tide: 10, seed: 565, narrowChoke: false },
+        { label: '212b4707 P0-1 T6 s=195', tide: 6, seed: 195, narrowChoke: false },
+        { label: 'post-sep-stat wall-pin T8 s=10', tide: 8, seed: 10, narrowChoke: false },
+        { label: 'below-eq bilateral-gap NC T8 s=20', tide: 8, seed: 20, narrowChoke: true },
+        { label: 'below-eq bilateral-gap NC T6 s=17', tide: 6, seed: 17, narrowChoke: true },
+        { label: 'bottleneck crush-order T6 s=11', tide: 6, seed: 11, narrowChoke: false },
+        { label: 'step1 deep-overlap swap T6 s=16', tide: 6, seed: 16, narrowChoke: false },
+        { label: 'doorway crush+pen T6 s=46', tide: 6, seed: 46, narrowChoke: false },
+        { label: 'gs-order crush NC T8 s=16', tide: 8, seed: 16, narrowChoke: true },
+        { label: 'nc corridor crush NC T6 s=10', tide: 6, seed: 10, narrowChoke: true },
+      ];
+
+      const failures: string[] = [];
+
+      for (const tc of cases) {
+        const st = createSimState(tc.seed, {
+          startTide: tc.tide,
+          enableUpgrades: false,
+          maxHp: 999_999,
+        });
+        if (tc.narrowChoke) {
+          expect(applyUpgradeCard(st, 'tide-narrow-choke')).toBe(true);
+        }
+
+        const lastProgress = new Map<number, { y: number; tick: number }>();
+        const stalled300 = new Map<number, { kind: string; y: number; stalledTicks: number }>();
+        const prevY = new Map<number, number>();
+        let worstSpitterPen: {
+          tick: number;
+          mover: string;
+          spitter: string;
+          ratio: number;
+          moverPos: string;
+          spitterPos: string;
+        } | null = null;
+        let worstMoverCrush: {
+          tick: number;
+          a: string;
+          b: string;
+          ratio: number;
+          posA: string;
+          posB: string;
+        } | null = null;
+        let ticksRun = 0;
+
+        for (let tick = 1; tick <= 1800 && st.phase === 'combat' && st.tide === tc.tide; tick += 1) {
+          prevY.clear();
+          for (const a of st.ashers) {
+            if (a.hp > 0) prevY.set(a.id, a.y);
+          }
+          stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
+          ticksRun = tick;
+
+          const haltedRanged = st.ashers.filter(
+            (s) => s.hp > 0 && s.vy === 0 && (s.stopRange ?? 0) > 0 && s.y + s.radius > TOP_ENGAGE_Y,
+          );
+          const visibleMovers: Asher[] = [];
+
+          for (const a of st.ashers) {
+            if (a.hp <= 0) continue;
+            const py = prevY.get(a.id);
+            if (py !== undefined && a.y < py - 1e-9) {
+              failures.push(
+                `${tc.label} t=${tick}: ${a.kind}#${a.id} moved backward (${py.toFixed(2)}->${a.y.toFixed(2)})`,
+              );
+            }
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              if (
+                a.x < st.world.roadLeft + a.radius - 1e-6 ||
+                a.x > st.world.roadRight - a.radius + 1e-6
+              ) {
+                failures.push(
+                  `${tc.label} t=${tick}: ${a.kind}#${a.id} OOB x=${a.x.toFixed(2)} r=${a.radius}`,
+                );
+              }
+            }
+            if (a.vy <= 0 || a.isBoss) continue;
+
+            if (a.y >= TOP_ENGAGE_Y) {
+              visibleMovers.push(a);
+            }
+
+            const highwayCeil = DEFENSE_LINE_Y - a.radius - 6;
+            if (a.y > 0 && a.y < highwayCeil) {
+              const prev = lastProgress.get(a.id);
+              if (prev === undefined || a.y - prev.y >= 1.0) {
+                lastProgress.set(a.id, { y: a.y, tick });
+              } else {
+                const stalledTicks = tick - prev.tick;
+                if (stalledTicks >= 300) {
+                  const existing = stalled300.get(a.id);
+                  if (existing === undefined || stalledTicks > existing.stalledTicks) {
+                    stalled300.set(a.id, { kind: a.kind, y: a.y, stalledTicks });
+                  }
+                }
+              }
+            }
+
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              for (const s of haltedRanged) {
+                const ratio = Math.hypot(a.x - s.x, a.y - s.y) / (a.radius + s.radius);
+                if (ratio < 0.65 && (worstSpitterPen === null || ratio < worstSpitterPen.ratio)) {
+                  worstSpitterPen = {
+                    tick,
+                    mover: `${a.kind}#${a.id}`,
+                    spitter: `${s.kind}#${s.id}`,
+                    ratio,
+                    moverPos: `(${a.x.toFixed(2)},${a.y.toFixed(2)})`,
+                    spitterPos: `(${s.x.toFixed(2)},${s.y.toFixed(2)})`,
+                  };
+                }
+              }
+            }
+          }
+
+          for (let mi = 0; mi < visibleMovers.length; mi += 1) {
+            const a = visibleMovers[mi]!;
+            for (let mj = mi + 1; mj < visibleMovers.length; mj += 1) {
+              const b = visibleMovers[mj]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < 0.55 && (worstMoverCrush === null || ratio < worstMoverCrush.ratio)) {
+                worstMoverCrush = {
+                  tick,
+                  a: `${a.kind}#${a.id}`,
+                  b: `${b.kind}#${b.id}`,
+                  ratio,
+                  posA: `(${a.x.toFixed(2)},${a.y.toFixed(2)})`,
+                  posB: `(${b.x.toFixed(2)},${b.y.toFixed(2)})`,
+                };
+              }
+            }
+          }
+        }
+
+        expect(ticksRun, `${tc.label} must run 1800 ticks`).toBe(1800);
+        expect(lastProgress.size, `${tc.label} must track moving ashers`).toBeGreaterThan(0);
+
+        if (worstSpitterPen !== null) {
+          failures.push(
+            `${tc.label} t=${worstSpitterPen.tick} spitter-pen: ${worstSpitterPen.mover}${worstSpitterPen.moverPos} vs ${worstSpitterPen.spitter}${worstSpitterPen.spitterPos} ratio=${worstSpitterPen.ratio.toFixed(4)}`,
+          );
+        }
+        if (worstMoverCrush !== null) {
+          failures.push(
+            `${tc.label} t=${worstMoverCrush.tick} mover-crush: ${worstMoverCrush.a}${worstMoverCrush.posA} vs ${worstMoverCrush.b}${worstMoverCrush.posB} ratio=${worstMoverCrush.ratio.toFixed(4)}`,
+          );
+        }
+        for (const [id, info] of stalled300.entries()) {
+          failures.push(
+            `${tc.label} stall>=300: ${info.kind}#${id} at y=${info.y.toFixed(1)} (${info.stalledTicks} ticks)`,
+          );
+        }
+      }
+
+      expect(
+        failures,
+        'All Commit 27 bilateral-gap & bottleneck-crush seeds must have ZERO <0.65 spitter pen, <0.55 visible mover crush, stalls>=300, backward Y, or OOB',
+      ).toEqual([]);
+
+      // Unit guard A: below-equator bilateral spitter gap (y > clusterMaxY) stays centered >= 0.65
+      // even when a trailing mover nudges laterally in Step 2, with zero backward Y or OOB.
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+      const gapProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-below-eq-bilateral',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...spitterSpec, maxHp: 5000 }, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [132.7, 169.4] },
+          { spec: { ...draggerSpec, maxHp: 5000 }, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [151.0, 155.0] },
+        ],
+      });
+      const gapSt = createSimState(27001, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: gapProvider });
+      for (let w = 0; w < 4; w += 1) {
+        stepSim(gapSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const gSpitters = gapSt.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+      const gMovers = gapSt.ashers.filter((a) => a.archetype !== 'spitter').sort((a, b) => a.id - b.id);
+      expect(gSpitters).toHaveLength(2);
+      expect(gMovers).toHaveLength(2);
+      gSpitters[0]!.x = 132.7; gSpitters[0]!.y = stopY; gSpitters[0]!.vy = 0;
+      gSpitters[1]!.x = 169.4; gSpitters[1]!.y = stopY; gSpitters[1]!.vy = 0;
+      gMovers[0]!.x = 151.0; gMovers[0]!.y = stopY + 0.5;
+      gMovers[1]!.x = 154.0; gMovers[1]!.y = stopY - 17.5;
+      let gapMinSp = 1;
+      for (let t = 1; t <= 120; t += 1) {
+        const py0 = gMovers[0]!.y;
+        const py1 = gMovers[1]!.y;
+        stepSim(gapSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(gMovers[0]!.y).toBeGreaterThanOrEqual(py0 - 1e-9);
+        expect(gMovers[1]!.y).toBeGreaterThanOrEqual(py1 - 1e-9);
+        for (const s of gSpitters) {
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+        }
+        for (const m of gMovers) {
+          expect(m.x).toBeGreaterThanOrEqual(ROAD_LEFT + m.radius - 1e-6);
+          expect(m.x).toBeLessThanOrEqual(ROAD_RIGHT - m.radius + 1e-6);
+          for (const s of gSpitters) {
+            gapMinSp = Math.min(gapMinSp, Math.hypot(m.x - s.x, m.y - s.y) / (m.radius + s.radius));
+          }
+        }
+      }
+      expect(gapMinSp).toBeGreaterThanOrEqual(0.65);
+      expect(gMovers[0]!.y).toBeGreaterThan(stopY + 50);
+      expect(gMovers[1]!.y).toBeGreaterThan(stopY + 50);
+
+      // Unit guard B: newly-halted spitter separating via separateStationaryRangedAshers never crushes
+      // a right-wall-pinned equator mover below 0.65 sumR.
+      const sepProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-post-sep-stat',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...spitterSpec, maxHp: 5000 }, count: 3, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [410, 431.6, 453.1] },
+          { spec: { ...draggerSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [478] },
+        ],
+      });
+      const sepSt = createSimState(27002, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: sepProvider });
+      for (let w = 0; w < 5; w += 1) {
+        stepSim(sepSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const sSpitters = sepSt.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+      const sMover = sepSt.ashers.find((a) => a.archetype !== 'spitter')!;
+      expect(sSpitters).toHaveLength(3);
+      expect(sMover).toBeDefined();
+      sSpitters[0]!.x = 410.0; sSpitters[0]!.y = stopY; sSpitters[0]!.vy = 0;
+      sSpitters[1]!.x = 431.6; sSpitters[1]!.y = stopY; sSpitters[1]!.vy = 0;
+      sSpitters[2]!.x = 453.1; sSpitters[2]!.y = stopY; sSpitters[2]!.vy = 0;
+      sMover.x = ROAD_RIGHT - sMover.radius;
+      sMover.y = stopY + 1.5;
+      let sepMinSp = 1;
+      for (let t = 1; t <= 120; t += 1) {
+        const py = sMover.y;
+        stepSim(sepSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(sMover.y).toBeGreaterThanOrEqual(py - 1e-9);
+        expect(sMover.x).toBeGreaterThanOrEqual(ROAD_LEFT + sMover.radius - 1e-6);
+        expect(sMover.x).toBeLessThanOrEqual(ROAD_RIGHT - sMover.radius + 1e-6);
+        for (const s of sSpitters) {
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+          sepMinSp = Math.min(sepMinSp, Math.hypot(sMover.x - s.x, sMover.y - s.y) / (sMover.radius + s.radius));
+        }
+      }
+      expect(sepMinSp).toBeGreaterThanOrEqual(0.65);
+      expect(sMover.y).toBeGreaterThan(stopY + 50);
+
+      // Unit guard C [P1-1]: staggered-Y cluster leftU=(200, 400), rightU=(224, 376),
+      // mover ash-dragger at (222, 400.5) uses udy-aware envelope midpoint and never plunges <0.65 into leftU.
+      const stagProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-p1-1-staggered-y',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...spitterSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 400 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [200] },
+          { spec: { ...spitterSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 376 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [224] },
+          { spec: { ...draggerSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [222] },
+        ],
+      });
+      const stagSt = createSimState(27003, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: stagProvider });
+      for (let w = 0; w < 4; w += 1) {
+        stepSim(stagSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const cSpitters = stagSt.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+      const cMover = stagSt.ashers.find((a) => a.archetype !== 'spitter')!;
+      expect(cSpitters).toHaveLength(2);
+      expect(cMover).toBeDefined();
+      cSpitters[0]!.x = 200; cSpitters[0]!.y = 400; cSpitters[0]!.vy = 0;
+      cSpitters[1]!.x = 224; cSpitters[1]!.y = 376; cSpitters[1]!.vy = 0;
+      cMover.x = 222; cMover.y = 400.5;
+      let stagMinSp = 1;
+      for (let t = 1; t <= 120; t += 1) {
+        const py = cMover.y;
+        stepSim(stagSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(cMover.y).toBeGreaterThanOrEqual(py - 1e-9);
+        expect(cMover.x).toBeGreaterThanOrEqual(ROAD_LEFT + cMover.radius - 1e-6);
+        expect(cMover.x).toBeLessThanOrEqual(ROAD_RIGHT - cMover.radius + 1e-6);
+        for (const s of cSpitters) {
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+          stagMinSp = Math.min(stagMinSp, Math.hypot(cMover.x - s.x, cMover.y - s.y) / (cMover.radius + s.radius));
+        }
+      }
+      expect(stagMinSp).toBeGreaterThanOrEqual(0.65);
+      expect(cMover.y).toBeGreaterThan(450);
+
+      // Unit guard D [P1-2]: Step-2b Y-brake below a stationary spitter (cinder-dart pushed laterally under U)
+      // never pulls y back into U <0.65 sumR and never moves backward or OOB.
+      const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+      const brakeProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-p1-2-ybrake-underside',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...spitterSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - stopY }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [200] },
+          { spec: { ...spitterSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - (stopY + 18) }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [232] },
+          { spec: { ...dartSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [210] },
+          { spec: { ...draggerSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [211.5] },
+        ],
+      });
+      const brakeSt = createSimState(27004, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: brakeProvider });
+      for (let w = 0; w < 5; w += 1) {
+        stepSim(brakeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const dSpitters = brakeSt.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+      const dDart = brakeSt.ashers.find((a) => a.kind === 'cinder-dart')!;
+      const dDragger = brakeSt.ashers.find((a) => a.kind === 'ash-dragger')!;
+      expect(dSpitters).toHaveLength(2);
+      expect(dDart).toBeDefined();
+      expect(dDragger).toBeDefined();
+      dSpitters[0]!.x = 200; dSpitters[0]!.y = stopY; dSpitters[0]!.vy = 0;
+      dSpitters[1]!.x = 232; dSpitters[1]!.y = stopY + 18; dSpitters[1]!.vy = 0;
+      dDart.x = 210; dDart.y = stopY + 14.8;
+      dDragger.x = 211.5; dDragger.y = stopY + 18.0;
+      let brakeMinSp = 1;
+      let dartPushedLeft = false;
+      for (let t = 1; t <= 120; t += 1) {
+        const pyD = dDart.y;
+        const pyB = dDragger.y;
+        stepSim(brakeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (dDart.x < 209.5) dartPushedLeft = true;
+        expect(dDart.y).toBeGreaterThanOrEqual(pyD - 1e-9);
+        expect(dDragger.y).toBeGreaterThanOrEqual(pyB - 1e-9);
+        for (const m of [dDart, dDragger]) {
+          expect(m.x).toBeGreaterThanOrEqual(ROAD_LEFT + m.radius - 1e-6);
+          expect(m.x).toBeLessThanOrEqual(ROAD_RIGHT - m.radius + 1e-6);
+        }
+        for (const s of dSpitters) {
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+          for (const m of [dDart, dDragger]) {
+            brakeMinSp = Math.min(brakeMinSp, Math.hypot(m.x - s.x, m.y - s.y) / (m.radius + s.radius));
+          }
+        }
+      }
+      expect(dartPushedLeft).toBe(true);
+      expect(brakeMinSp).toBeGreaterThanOrEqual(0.65);
+      expect(dDart.y).toBeGreaterThan(stopY + 50);
+
+      // Unit guard E [P1-3]: Boss near left wall (x=94, r=44) + wide mover (r=20) at x=75
+      // escapes RIGHT around the Boss without Step-2b reversing it back into the wall pocket.
+      const carapaceSpec = makeDataAsherSpec('slag-carapace', 1);
+      const bossSpecE = makeWardenSpec(1);
+      const bossEscapeProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-p1-3-boss-wall-escape',
+        isBossTide: true,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...bossSpecE, maxHp: 50_000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [94] },
+          { spec: { ...carapaceSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [75] },
+        ],
+      });
+      const bossEscapeSt = createSimState(27005, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: bossEscapeProvider });
+      for (let w = 0; w < 4; w += 1) {
+        stepSim(bossEscapeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const eBoss = bossEscapeSt.ashers.find((a) => a.isBoss)!;
+      const eMover = bossEscapeSt.ashers.find((a) => !a.isBoss)!;
+      expect(eBoss).toBeDefined();
+      expect(eMover).toBeDefined();
+      expect(eBoss.radius).toBe(44);
+      expect(eMover.radius).toBe(20);
+      eBoss.x = 94; eBoss.y = 320; eBoss.entranceComplete = true;
+      eMover.x = 75; eMover.y = 320;
+      for (let t = 1; t <= 90; t += 1) {
+        const py = eMover.y;
+        const px = eMover.x;
+        stepSim(bossEscapeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (t === 1) {
+          expect(eMover.x).toBeGreaterThan(px);
+        }
+        expect(eMover.y).toBeGreaterThanOrEqual(py - 1e-9);
+        expect(eMover.x).toBeGreaterThanOrEqual(ROAD_LEFT + eMover.radius - 1e-6);
+        expect(eMover.x).toBeLessThanOrEqual(ROAD_RIGHT - eMover.radius + 1e-6);
+      }
+      expect(eMover.x).toBeGreaterThan(eBoss.x + eBoss.radius);
+
+      // Unit guard F [4ec0ef03 Class 4]: crossover shoulder-cascade guard — when Phase 1 shifts
+      // upper spitter u LEFT across lower spitter v (v blocked moving RIGHT by equator mover mEq),
+      // rollback must check post-shift separation direction (dx = v.x - u.x) so separateStationaryRangedAshers
+      // cannot shove v RIGHT into mEq and compress the equator corridor.
+      const hexerSpec = makeDataAsherSpec('scorch-hexer', 1);
+      const ramSpec = makeDataAsherSpec('kiln-ram', 1);
+      const crossProvider = (tide: number): TideConfig => ({
+        tide,
+        name: 'commit27-crossover-shoulder-cascade',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          { spec: { ...hexerSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 387.05 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [201.7] },
+          { spec: { ...hexerSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 387.05 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [242.0] },
+          { spec: { ...hexerSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 415.0 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [200.0] },
+          { spec: { ...hexerSpec, maxHp: 5000, stopRange: DEFENSE_LINE_Y - 415.0 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [245.5] },
+          { spec: { ...ramSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [221.0] },
+          { spec: { ...ramSpec, maxHp: 5000 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [222.8] },
+        ],
+      });
+      const crossSt = createSimState(27006, { totalTides: 1, maxHp: 100_000, enableUpgrades: false, tideProvider: crossProvider });
+      for (let w = 0; w < 4; w += 1) {
+        stepSim(crossSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const fSpitters = crossSt.ashers.filter((a) => a.archetype === 'spitter').sort((a, b) => a.id - b.id);
+      const fMovers = crossSt.ashers.filter((a) => a.archetype !== 'spitter').sort((a, b) => a.id - b.id);
+      expect(fSpitters).toHaveLength(4);
+      expect(fMovers).toHaveLength(2);
+      const fU = fSpitters[0]!;
+      const fW = fSpitters[1]!;
+      const fV = fSpitters[2]!;
+      const fVRight = fSpitters[3]!;
+      const fUpper = fMovers[0]!;
+      const fEq = fMovers[1]!;
+      fU.x = 201.7; fU.y = 387.05; fU.vy = 0; fU.rangedCooldownTicks = 9999;
+      fW.x = 242.0; fW.y = 387.05; fW.vy = 0; fW.rangedCooldownTicks = 9999;
+      fV.x = 200.0; fV.y = 415.0; fV.vy = 0; fV.rangedCooldownTicks = 9999;
+      fVRight.x = 245.5; fVRight.y = 415.0; fVRight.vy = 0; fVRight.rangedCooldownTicks = 9999;
+      fUpper.x = 221.0; fUpper.y = 373.0;
+      fEq.x = 222.8; fEq.y = 414.5;
+      const preGapF = fVRight.x - fV.x;
+      stepSim(crossSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(fU.x).toBeGreaterThanOrEqual(fV.x);
+      expect(fV.x).toBeLessThanOrEqual(200.0 + 1e-6);
+      expect(fVRight.x - fV.x).toBeGreaterThanOrEqual(preGapF - 1e-6);
+      expect(Math.hypot(fV.x - fEq.x, fV.y - fEq.y) / (fV.radius + fEq.radius)).toBeGreaterThanOrEqual(0.7);
+    });
   });
 
   describe('25. Slice 5: #11 cinder-brood (T12)', () => {
