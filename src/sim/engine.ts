@@ -369,7 +369,6 @@ let pairBScratch = new Int32Array(2048);
 const bestGapScratch = { x: 0, clearance: 0 };
 const movingScratch: Asher[] = [];
 const stationaryScratch: Asher[] = [];
-const removedSummonedEscortsScratch: Asher[] = [];
 const sweptCandidatesScratch: MutableSweptHitCandidate[] = [];
 let sweptCandidateCount = 0;
 const sweptCandidatePool: MutableSweptHitCandidate[] = [];
@@ -14774,7 +14773,6 @@ function stepAshersAndBreaches(
   }
 
   resetCounterSalvoKbScratch();
-  removedSummonedEscortsScratch.length = 0;
   deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
@@ -14872,7 +14870,7 @@ function stepAshersAndBreaches(
                   releaseAsherEmberCharges(state, asher);
                   asher.hp = 0;
                   if (!asher.isBoss && asher.summonerBossId !== undefined) {
-                    removedSummonedEscortsScratch.push(asher);
+                    notifySummonedEscortKilled(state, asher, events);
                   }
                 }
                 const evLenBeforeAttack = events.length;
@@ -14986,7 +14984,7 @@ function stepAshersAndBreaches(
             releaseAsherEmberCharges(state, asher);
             asher.hp = 0;
             if (asher.summonerBossId !== undefined) {
-              removedSummonedEscortsScratch.push(asher);
+              notifySummonedEscortKilled(state, asher, events);
             }
           }
 
@@ -15072,11 +15070,6 @@ function stepAshersAndBreaches(
       ashers.length = writeIdx;
       pruneDeadPainShackles(state);
 
-      for (let i = 0; i < removedSummonedEscortsScratch.length; i += 1) {
-        notifySummonedEscortKilled(state, removedSummonedEscortsScratch[i]!, events);
-      }
-      removedSummonedEscortsScratch.length = 0;
-
       if (state.hp > 0) {
         stepVacuumSlipstreamPullExpansion(state);
         steerAshersOutOfBossCorridor(state);
@@ -15122,7 +15115,6 @@ function stepAshersAndBreaches(
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
     resetCounterSalvoKbScratch();
-    removedSummonedEscortsScratch.length = 0;
   }
 
   updateTideProgress(state);
