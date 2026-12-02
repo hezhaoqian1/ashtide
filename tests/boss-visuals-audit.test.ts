@@ -10749,4 +10749,504 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       ).toBeGreaterThan(0);
     });
   });
+
+  describe('Commit #51: T10 Veilcaster flank deploy cues & T20 Live Law Badge decree sweep', () => {
+    interface FlankCuePoolEntryV2 {
+      active: boolean;
+      sx: number;
+      sy: number;
+      tx: number;
+      ty: number;
+      targetRadius: number;
+      isWarder: boolean;
+      cueKind: 0 | 1 | 2 | 3;
+      bright: boolean;
+      elapsedMs: number;
+      lifeMs: number;
+    }
+
+    it('1. extends bossFlankCuePool to T10 Veilcaster fissure-husk (cueKind=2 ice-cyan) & ember-spitter (cueKind=3 amber-gold) with WebGL zero-strokePath, Canvas2D HUD clip, and non-Veilcaster scoping', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntryV2[];
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      expect(internals.bossFlankCuePool.length, 'fixed 8-slot pool').toBe(8);
+
+      const veil = makeVeilcasterAsher({ id: 5100, formIndex: 1, x: 270, y: 185, radius: 40 });
+      const oldHusk = makeTetheredHusk(5101, 5100, 194, 190);
+      s.sim.ashers = [veil, oldHusk];
+      internals.capturePreStepAsherSnapshots();
+
+      // Newly summoned Veilcaster P1 tethered fissure-husk -> cueKind=2 (ice-cyan 0x7dd3fc->0xe0f2fe)
+      const newHusk = makeTetheredHusk(5102, 5100, 346, 190);
+      s.sim.ashers.push(newHusk);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 100,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+
+      const huskCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(huskCues.length, 'only newly summoned fissure-husk activates cue').toBe(1);
+      expect(huskCues[0]!.cueKind).toBe(2);
+      expect(huskCues[0]!.isWarder).toBe(false);
+      expect(huskCues[0]!.bright).toBe(true);
+      expect(huskCues[0]!.tx).toBe(346);
+
+      // Draw near T10 Boss HP Bar (y=110) on WebGL & Canvas2D: zero strokePath, clipped inside bounds, ice-cyan color
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = false;
+      huskCues[0]!.sy = 118;
+      huskCues[0]!.ty = 118;
+      internals.updateVisualEffects(100, 100, 0);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, false, 0);
+      expect(s.fxGfx.strokePathCount, 'WebGL zero strokePath for T10 husk cue').toBe(0);
+      const huskTris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+      expect(huskTris.length).toBeGreaterThan(0);
+      expect(huskTris.some((op) => op.color === 0x7dd3fc), 'uses ice-cyan 0x7dd3fc at fi=0').toBe(true);
+      for (const tri of huskTris) {
+        const minY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        const maxY = Math.max(tri.y ?? -999, tri.y1 ?? -999, tri.y2 ?? -999);
+        const minX = Math.min(tri.x ?? 999, tri.x1 ?? 999, tri.x2 ?? 999);
+        const maxX = Math.max(tri.x ?? -999, tri.x1 ?? -999, tri.x2 ?? -999);
+        expect(minY).toBeGreaterThanOrEqual(110 - 1e-4);
+        expect(maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(minX).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(maxX).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      const c2dGfx = new AuditMockGraphics(false);
+      internals.drawBossFlankCues(c2dGfx, true, 1);
+      expect(c2dGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of c2dGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(110 - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of c2dGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Advance past 360ms expiry + 340ms cooldown, then Veilcaster P2 ember-spitter summon -> cueKind=3 (amber-gold)
+      internals.updateVisualEffects(300, 300, 0);
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+      veil.formIndex = 2;
+      internals.capturePreStepAsherSnapshots();
+      const newSpitter: Asher = {
+        ...makeTetheredHusk(5103, 5100, 186, 195),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      };
+      s.sim.ashers.push(newSpitter);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 200,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+      const spitterCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(spitterCues.length).toBe(1);
+      expect(spitterCues[0]!.cueKind).toBe(3);
+      expect(spitterCues[0]!.bright).toBe(true);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, false, 0);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      expect(
+        s.fxGfx.ops.some((op) => op.op === 'tri' && op.color === 0xfbbf24),
+        'uses amber-gold 0xfbbf24 at fi=0',
+      ).toBe(true);
+
+      // Scoping guard: non-Veilcaster (T5 Ironspine) summoning fissure-husk or ember-spitter does NOT emit flank cue
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      const iron = makeIronspineAsher({ id: 5110, formIndex: 2, x: 270, y: 240, radius: 38 });
+      s.sim.ashers = [iron];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push(
+        makeTetheredHusk(5111, 5110, 190, 245),
+        { ...makeTetheredHusk(5112, 5110, 350, 245), kind: 'ember-spitter', archetype: 'spitter', radius: 13 },
+      );
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 300,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 2,
+        },
+      ]);
+      expect(
+        internals.bossFlankCuePool.filter((e) => e.active).length,
+        'non-Veilcaster fissure-husk/ember-spitter summons do not trigger bossFlankCuePool',
+      ).toBe(0);
+    });
+
+    it('2. satisfies WCAG >= 3.0:1, 8-tier Flash monotonicity, and 340ms anti-strobe (|dL| < 0.09, zero dark backing / zero bright tip dot) for T10 cues across all 7 surfaces', () => {
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lerpHex = (a: number, b: number, t: number): number => {
+        const ar = (a >>> 16) & 0xff;
+        const ag = (a >>> 8) & 0xff;
+        const ab = a & 0xff;
+        const br = (b >>> 16) & 0xff;
+        const bg = (b >>> 8) & 0xff;
+        const bb = b & 0xff;
+        return (
+          (Math.round(ar + (br - ar) * t) << 16) |
+          (Math.round(ag + (bg - ag) * t) << 8) |
+          Math.round(ab + (bb - ab) * t)
+        );
+      };
+
+      const t10Palettes = [
+        { label: 'T10 fissure-husk ice-cyan', low: 0x7dd3fc, high: 0xe0f2fe, calm: 0x5ea3cc, calmA: 0.3 },
+        { label: 'T10 ember-spitter amber-gold', low: 0xfbbf24, high: 0xfef08a, calm: 0xd99a24, calmA: 0.3 },
+      ];
+      for (const pal of t10Palettes) {
+        for (const bg of surfaces) {
+          let prevLum = -1;
+          const backedBg = blendOverBg(0x0d1015, 0.78, bg);
+          for (const fi of tiers) {
+            const color = fi > 0 ? lerpHex(pal.low, pal.high, fi) : pal.low;
+            const alpha = 0.9 + 0.08 * fi;
+            const blendedBare = blendOverBg(color, alpha, bg);
+            const blendedBacked = blendOverBg(color, alpha, backedBg);
+            expect(wcagContrastRatio(blendedBare, bg), `${pal.label} bare CR >= 3.0 at fi=${fi}`).toBeGreaterThanOrEqual(3.0);
+            expect(wcagContrastRatio(blendedBacked, bg), `${pal.label} backed CR >= 3.0 at fi=${fi}`).toBeGreaterThanOrEqual(3.0);
+            const lum = relativeLuminance(blendedBare);
+            expect(lum, `${pal.label} monotonic lum at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+            prevLum = lum;
+          }
+          const calmDL = Math.abs(relativeLuminance(blendOverBg(pal.calm, pal.calmA, bg)) - relativeLuminance(bg));
+          expect(calmDL, `${pal.label} calm |dL| < 0.09`).toBeLessThan(0.09);
+        }
+      }
+
+      // Live 340ms anti-strobe check on Veilcaster dual P1 husks -> <340ms P2 spitter -> >=340ms re-arm
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntryV2[];
+        bossFlankCueBrightCooldownMs: number;
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      const veil = makeVeilcasterAsher({ id: 5120, formIndex: 1, x: 270, y: 240, radius: 40 });
+      s.sim.ashers = [veil];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push(makeTetheredHusk(5121, 5120, 194, 246), makeTetheredHusk(5122, 5120, 346, 246));
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 400,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 2,
+        },
+      ]);
+      const p1Dual = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(p1Dual.length).toBe(2);
+      expect(p1Dual.every((e) => e.bright && e.cueKind === 2)).toBe(true);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(340);
+
+      // 110ms later (< 340ms) -> throttled spitter cue has bright=false, zero dark backing, zero bright tip dot
+      internals.updateVisualEffects(110, 110, 0);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers.push({
+        ...makeTetheredHusk(5123, 5120, 186, 250),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      });
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 407,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 1,
+        },
+      ]);
+      const throttled = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(throttled.length).toBe(1);
+      expect(throttled[0]!.cueKind).toBe(3);
+      expect(throttled[0]!.bright).toBe(false);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      expect(s.fxGfx.ops.filter((op) => op.color === 0x0d1015).length, 'zero dark backing when !bright').toBe(0);
+      expect(s.fxGfx.ops.some((op) => op.color === 0xd99a24), 'uses calm amber 0xd99a24 when !bright').toBe(true);
+      // 3 bezier segments (6 tris) + 14-seg ring (28 tris) = 34 tris; zero extra 6-tri bright tip dot
+      expect(s.fxGfx.ops.filter((op) => op.op === 'tri').length).toBe(34);
+    });
+
+    it('3. arms T20 Ashencrown Live Law Badge decree sweep on rule_override (Law 1/2/3), sweeps left-to-right inside [lawX+4, lawX+lawW-4], passes 8-tier monotonicity and >= 7:1 text contrast', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossLawSweepMs: number;
+        bossLawSweepBrightCooldownMs: number;
+        bossLawSweepBright: boolean;
+        bossLawSweepLawKind: 1 | 2 | 3;
+      };
+      s.sim.tide = 20;
+      s.bannerTimerMs = 0;
+      s.bannerLabel.setVisible(false);
+      const ashen = makeAshencrownAsher({ id: 5130, formIndex: 1, x: 270, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.bossLawBadgeVisible).toBe(true);
+
+      const findSweepRect = (ops: DrawRecord[]): DrawRecord | undefined =>
+        ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.y === 110 &&
+            o.h === 18 &&
+            (o.w ?? 0) > 0 &&
+            (o.w ?? 0) < 420 &&
+            o.color !== 0x0b0e14,
+        );
+
+      // Arm Law 1 decree sweep
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 500,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+      expect(internals.bossLawSweepMs).toBe(480);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(340);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // Verify left-to-right progress & strict [56, 484] x [110, 128] clipping across p=0.25, 0.50, 0.75
+      const xs: number[] = [];
+      for (const stepDt of [120, 120, 120]) {
+        s.updateVisualEffects(stepDt, stepDt, 0);
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        expect(s.hudGfx.strokeRectCount).toBe(0);
+        const sweep = findSweepRect(s.hudGfx.ops);
+        expect(sweep, `sweep rect drawn after +${stepDt}ms`).toBeDefined();
+        expect(sweep!.x!).toBeGreaterThanOrEqual(56 - 1e-4);
+        expect(sweep!.x! + sweep!.w!).toBeLessThanOrEqual(484 + 1e-4);
+        xs.push(sweep!.x!);
+      }
+      expect(xs[0]!).toBeLessThan(xs[1]!);
+      expect(xs[1]!).toBeLessThan(xs[2]!);
+
+      // Expires cleanly after remaining 120ms (total 480ms)
+      s.updateVisualEffects(125, 125, 0);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(findSweepRect(s.hudGfx.ops)).toBeUndefined();
+
+      // Verify 8-tier Flash monotonicity & WCAG AAA >= 7:1 contrast for Law 1, Law 2, Law 3 (cold & hot) at peak (p=0.5)
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lawCases: Array<{ formIndex: 1 | 2 | 3; heatRatio: number; label: string }> = [
+        { formIndex: 1, heatRatio: 0.2, label: 'Law 1' },
+        { formIndex: 2, heatRatio: 0.2, label: 'Law 2' },
+        { formIndex: 3, heatRatio: 0.2, label: 'Law 3 cold' },
+        { formIndex: 3, heatRatio: 0.65, label: 'Law 3 hot' },
+      ];
+      for (const lc of lawCases) {
+        ashen.formIndex = lc.formIndex;
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * lc.heatRatio;
+        let prevLum = -1;
+        for (const fi of tiers) {
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+          internals.bossLawSweepMs = 240; // exact peak p=0.5 -> sin(pi/2)=1
+          internals.bossLawSweepBright = true;
+          internals.bossLawSweepLawKind = lc.formIndex;
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+          const sweep = findSweepRect(s.hudGfx.ops);
+          expect(sweep, `${lc.label} sweep present at fi=${fi}`).toBeDefined();
+          expect(sweep!.x!).toBeGreaterThanOrEqual(56 - 1e-4);
+          expect(sweep!.x! + sweep!.w!).toBeLessThanOrEqual(484 + 1e-4);
+          if (fi === 0) {
+            expect(sweep!.alpha, `${lc.label} Flash-OFF sweep alpha <= 0.16`).toBeLessThanOrEqual(0.16 + 1e-4);
+          } else {
+            expect(sweep!.alpha, `${lc.label} sweep alpha <= 0.30`).toBeLessThanOrEqual(0.30 + 1e-4);
+          }
+          const hotTint = s.hudGfx.ops.find((o) => o.op === 'rect' && o.x === 56 && o.y === 110 && o.w === 428);
+          const baseUnderSweep = hotTint
+            ? blendOverBg(hotTint.color, hotTint.alpha, BOSS_BAR_TROUGH_HEX)
+            : BOSS_BAR_TROUGH_HEX;
+          const sweptSurface = blendOverBg(sweep!.color, sweep!.alpha, baseUnderSweep);
+          const lum = relativeLuminance(sweptSurface);
+          expect(lum, `${lc.label} monotonic lum at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+          prevLum = lum;
+          const crWhite = wcagContrastRatio(0xf4efe6, sweptSurface);
+          expect(crWhite, `${lc.label} #f4efe6 CR >= 7.0 at fi=${fi}`).toBeGreaterThanOrEqual(7.0);
+          if (lc.label !== 'Law 3 hot') {
+            expect(crWhite, `${lc.label} #f4efe6 CR >= 8.0 at fi=${fi}`).toBeGreaterThanOrEqual(8.0);
+          }
+          const labelCssHex = Number.parseInt(s.bossLawBadgeLabel.style.color.replace('#', ''), 16);
+          expect(wcagContrastRatio(labelCssHex, sweptSurface), `${lc.label} live text CR >= 7.0 at fi=${fi}`).toBeGreaterThanOrEqual(7.0);
+        }
+      }
+    });
+
+    it('4. enforces 340ms anti-strobe bright cooldown (<=0.12 alpha, |dL| < 0.09) and resets all 4 sweep fields on law exit, startNewRun(), and handleSceneCleanup()', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossLawSweepMs: number;
+        bossLawSweepBrightCooldownMs: number;
+        bossLawSweepBright: boolean;
+        bossLawSweepLawKind: 1 | 2 | 3;
+      };
+      s.sim.tide = 20;
+      const ashen = makeAshencrownAsher({ id: 5140, formIndex: 1, x: 270, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(16, 16, 0);
+
+      // First rule_override -> bright=true, cooldown=340ms
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 600,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(340);
+
+      // Second rule_override 100ms later (< 340ms) -> throttled to bright=false, alpha <= 0.12, |dL| < 0.09
+      s.updateVisualEffects(100, 100, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(240);
+      ashen.formIndex = 2;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 606,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 2,
+        },
+      ]);
+      expect(internals.bossLawSweepMs).toBe(480);
+      expect(internals.bossLawSweepLawKind).toBe(2);
+      expect(internals.bossLawSweepBright).toBe(false);
+
+      // Sample throttled sweep at peak p=0.5 under 100% Flash
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      internals.bossLawSweepMs = 240;
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      const throttledSweep = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.y === 110 && o.h === 18 && (o.w ?? 0) > 0 && (o.w ?? 0) < 420 && o.color !== 0x0b0e14,
+      );
+      expect(throttledSweep).toBeDefined();
+      expect(throttledSweep!.alpha).toBeLessThanOrEqual(0.12 + 1e-4);
+      const throttledDL = Math.abs(
+        relativeLuminance(blendOverBg(throttledSweep!.color, throttledSweep!.alpha, BOSS_BAR_TROUGH_HEX)) -
+          relativeLuminance(BOSS_BAR_TROUGH_HEX),
+      );
+      expect(throttledDL, 'throttled law sweep |dL| < 0.09').toBeLessThan(0.09);
+
+      // After remaining 240ms cooldown decays, Law 3 re-arms bright=true
+      s.updateVisualEffects(245, 245, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      ashen.formIndex = 3;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 630,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 3,
+        },
+      ]);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepLawKind).toBe(3);
+
+      // Law exit (Boss dies -> !liveLawActive) clears all 4 fields cleanly
+      s.sim.ashers = [];
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // startNewRun() clears all 4 fields cleanly
+      internals.bossLawSweepMs = 300;
+      internals.bossLawSweepBrightCooldownMs = 200;
+      internals.bossLawSweepBright = true;
+      internals.bossLawSweepLawKind = 3;
+      s.startNewRun(12345);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+
+      // handleSceneCleanup() clears all 4 fields cleanly
+      internals.bossLawSweepMs = 300;
+      internals.bossLawSweepBrightCooldownMs = 200;
+      internals.bossLawSweepBright = true;
+      internals.bossLawSweepLawKind = 2;
+      s.cleanupSceneLifecycle?.();
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBright).toBe(false);
+      expect(internals.bossLawSweepLawKind).toBe(1);
+    });
+  });
 });

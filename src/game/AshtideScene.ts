@@ -745,6 +745,8 @@ interface BarrageBoltFxEntry {
 const MAX_BARRAGE_BOLT_FX = 12;
 const BARRAGE_BOLT_FX_LIFE_MS = 180;
 
+type BossFlankCueKind = 0 | 1 | 2 | 3;
+
 interface BossFlankCueFxEntry {
   active: boolean;
   sx: number;
@@ -755,6 +757,7 @@ interface BossFlankCueFxEntry {
   ty: number;
   targetRadius: number;
   isWarder: boolean;
+  cueKind: BossFlankCueKind;
   bright: boolean;
   elapsedMs: number;
   lifeMs: number;
@@ -763,6 +766,8 @@ interface BossFlankCueFxEntry {
 const MAX_BOSS_FLANK_CUE_FX = 8;
 const BOSS_FLANK_CUE_LIFE_MS = 360;
 const BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS = 340;
+const BOSS_LAW_SWEEP_DURATION_MS = 480;
+const BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS = 340;
 
 interface BankshotSparkFxEntry {
   active: boolean;
@@ -3167,6 +3172,10 @@ export class AshtideScene extends Phaser.Scene {
   private bossDeathCompositeFlashAlpha = 0;
   private bossBarBoundsApplied = false;
   private bossLawBadgeVisible = false;
+  private bossLawSweepMs = 0;
+  private bossLawSweepBrightCooldownMs = 0;
+  private bossLawSweepBright = false;
+  private bossLawSweepLawKind: 1 | 2 | 3 = 1;
   private damageNumberTopBound = -1;
   private readonly damageBoundsScratch: {
     left: number;
@@ -5054,6 +5063,9 @@ export class AshtideScene extends Phaser.Scene {
               !holdingClimaxBarDrain &&
               barVisible &&
               getActiveTidebringerRuleOverride(this.sim) !== null;
+            if (this.bossLawBadgeVisible && !liveLawActive) {
+              this.resetBossLawSweepState();
+            }
             if (this.bossLawBadgeVisible !== liveLawActive) {
               this.syncDamageNumberTopBound(barVisible, undefined, liveLawActive);
             }
@@ -9270,10 +9282,18 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private resetBossLawSweepState(): void {
+    this.bossLawSweepMs = 0;
+    this.bossLawSweepBrightCooldownMs = 0;
+    this.bossLawSweepBright = false;
+    this.bossLawSweepLawKind = 1;
+  }
+
   private resetBossHudCache(): void {
     this.bossCacheAshersRef = null;
     this.bossWarningPlateBottomY = 0;
     this.bossLawBadgeVisible = false;
+    this.resetBossLawSweepState();
     this.lastBossLawBadgeKey = -1;
     this.lastBossBarHpCeil = -1;
     this.lastBossBarMaxHpCeil = -1;
@@ -9929,6 +9949,7 @@ export class AshtideScene extends Phaser.Scene {
         ty: 0,
         targetRadius: 12,
         isWarder: false,
+        cueKind: 0,
         bright: true,
         elapsedMs: 0,
         lifeMs: BOSS_FLANK_CUE_LIFE_MS,
@@ -9960,9 +9981,12 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
       const entry = this.bossFlankCuePool[i]!;
       entry.active = false;
+      entry.isWarder = false;
+      entry.cueKind = 0;
       entry.bright = false;
       entry.elapsedMs = 0;
     }
+    this.resetBossLawSweepState();
     this.activeLaw2TempoSurge = false;
     this.bankshotBrightCooldownMs = 0;
     this.bankshotSparkFxCursor = 0;
@@ -10120,6 +10144,7 @@ export class AshtideScene extends Phaser.Scene {
     targetRadius: number,
     isWarder: boolean,
     tick: number,
+    cueKind: BossFlankCueKind = isWarder ? 0 : 1,
   ): void {
     const len = this.bossFlankCuePool.length;
     if (
@@ -10154,7 +10179,8 @@ export class AshtideScene extends Phaser.Scene {
     slot.tx = tx;
     slot.ty = ty;
     slot.targetRadius = Number.isFinite(targetRadius) && targetRadius > 0 ? targetRadius : 12;
-    slot.isWarder = isWarder;
+    slot.isWarder = cueKind === 0;
+    slot.cueKind = cueKind;
     slot.bright = this.acquireBossFlankCueBright(tick);
     slot.elapsedMs = 0;
     slot.lifeMs = BOSS_FLANK_CUE_LIFE_MS;
@@ -10168,6 +10194,8 @@ export class AshtideScene extends Phaser.Scene {
     const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
     const warderBrightColor = fi > 0 ? lerpColor(0x7be0f2, 0xcffafe, fi) : 0x7be0f2;
     const skitterBrightColor = fi > 0 ? lerpColor(0xf5b342, 0xfde047, fi) : 0xf5b342;
+    const tetherBrightColor = fi > 0 ? lerpColor(0x7dd3fc, 0xe0f2fe, fi) : 0x7dd3fc;
+    const spitterBrightColor = fi > 0 ? lerpColor(0xfbbf24, 0xfef08a, fi) : 0xfbbf24;
     const brightBaseAlpha = 0.9 + 0.08 * fi;
     const cueClip = this.bossStaggerClipScratch;
     cueClip.minY = this.bossLawBadgeVisible
@@ -10188,16 +10216,25 @@ export class AshtideScene extends Phaser.Scene {
       }
       const headT = clamp(0.18 + (p / 0.55) * 0.82, 0.18, 1);
       const easeP = 1 - (1 - p) * (1 - p);
+      const cueKind = e.cueKind;
       const color = e.bright
-        ? e.isWarder
+        ? cueKind === 0
           ? warderBrightColor
-          : skitterBrightColor
-        : e.isWarder
+          : cueKind === 1
+            ? skitterBrightColor
+            : cueKind === 2
+              ? tetherBrightColor
+              : spitterBrightColor
+        : cueKind === 0
           ? 0x60bcd8
-          : 0xd4a56a;
+          : cueKind === 1
+            ? 0xd4a56a
+            : cueKind === 2
+              ? 0x5ea3cc
+              : 0xd99a24;
       const alpha = e.bright
         ? brightBaseAlpha * fade
-        : (e.isWarder ? 0.3 : 0.32) * fade;
+        : (cueKind === 1 ? 0.32 : 0.3) * fade;
       const arcW = e.bright ? 2.6 : 1.8;
       const ringW = e.bright ? 2.4 : 1.6;
       const ringR = e.targetRadius + 4 + 14 * (1 - easeP);
@@ -13102,11 +13139,15 @@ export class AshtideScene extends Phaser.Scene {
                 flashVisible ? 0xf59e0b : 0xb8864b,
                 160,
               );
-              // [Commit #49] Zero-GC wing-to-escort flank deployment cues for newly summoned #9 ash-warder & #10 flare-skitter
+              // [Commit #49/#51] Zero-GC wing-to-escort flank deployment cues for newly summoned #9 ash-warder, #10 flare-skitter, & T10 Veilcaster fissure-husk/ember-spitter
               const maxExpected =
                 Number.isFinite(ev.value) && ev.value > 0 ? Math.min(4, Math.trunc(ev.value)) : 4;
               const livingBoss = this.findAsherById(ev.targetId);
               const bossR = livingBoss && Number.isFinite(livingBoss.radius) ? livingBoss.radius : 44;
+              const isVeilcaster =
+                livingBoss !== null &&
+                (livingBoss.tidebringerId === 'tidebringer-veilcaster' ||
+                  livingBoss.kind === 'tidebringer-veilcaster');
               const ashers = this.sim.ashers;
               let matched = 0;
               for (let ai = ashers.length - 1; ai >= 0 && matched < maxExpected; ai -= 1) {
@@ -13115,9 +13156,21 @@ export class AshtideScene extends Phaser.Scene {
                   escort.isBoss ||
                   escort.hp <= 0 ||
                   escort.summonerBossId !== ev.targetId ||
-                  (escort.kind !== 'ash-warder' && escort.kind !== 'flare-skitter') ||
                   this.preStepAsherById.has(escort.id)
                 ) {
+                  continue;
+                }
+                let cueKind: BossFlankCueKind | -1 = -1;
+                if (escort.kind === 'ash-warder') {
+                  cueKind = 0;
+                } else if (escort.kind === 'flare-skitter') {
+                  cueKind = 1;
+                } else if (isVeilcaster && escort.kind === 'fissure-husk') {
+                  cueKind = 2;
+                } else if (isVeilcaster && escort.kind === 'ember-spitter') {
+                  cueKind = 3;
+                }
+                if (cueKind === -1) {
                   continue;
                 }
                 const side = escort.x < ev.x ? -1 : 1;
@@ -13127,8 +13180,9 @@ export class AshtideScene extends Phaser.Scene {
                   escort.x,
                   escort.y,
                   escort.radius,
-                  escort.kind === 'ash-warder',
+                  cueKind === 0,
                   ev.tick,
+                  cueKind,
                 );
                 matched += 1;
               }
@@ -13404,9 +13458,17 @@ export class AshtideScene extends Phaser.Scene {
                 'interrupt',
               );
             } else if (ev.abilityKind === 'rule_override') {
-              // Imperial decree shock ring when Ashencrown imposes Law 1/2/3 (WCAG >= 3.0:1, monotonic Flash-OFF dimming)
+              // Imperial decree shock ring + Live Law Badge decree transition sweep when Ashencrown imposes Law 1/2/3 (WCAG >= 3.0:1, monotonic Flash-OFF dimming)
               this.considerCustomShake(2.4, Math.PI / 2, 140);
               const lawIdx = ev.value ?? 1;
+              this.bossLawSweepLawKind = lawIdx === 2 ? 2 : lawIdx === 3 ? 3 : 1;
+              this.bossLawSweepMs = BOSS_LAW_SWEEP_DURATION_MS;
+              if (this.bossLawSweepBrightCooldownMs <= 0) {
+                this.bossLawSweepBright = true;
+                this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
+              } else {
+                this.bossLawSweepBright = false;
+              }
               const decreeRingColor =
                 lawIdx === 1
                   ? flashVisible
@@ -15303,6 +15365,12 @@ export class AshtideScene extends Phaser.Scene {
         this.bossFlankCueBrightCooldownMs - rawDtMs,
       );
     }
+    if (this.bossLawSweepBrightCooldownMs > 0) {
+      this.bossLawSweepBrightCooldownMs = Math.max(
+        0,
+        this.bossLawSweepBrightCooldownMs - rawDtMs,
+      );
+    }
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
     }
@@ -15675,6 +15743,12 @@ export class AshtideScene extends Phaser.Scene {
       if (this.aegisDischargeFlashMs > 0) {
         this.aegisDischargeFlashMs = Math.max(0, this.aegisDischargeFlashMs - effDtMs);
       }
+      if (this.bossLawSweepMs > 0) {
+        this.bossLawSweepMs = Math.max(0, this.bossLawSweepMs - effDtMs);
+        if (this.bossLawSweepMs <= 0) {
+          this.bossLawSweepBright = false;
+        }
+      }
 
       // Flush kill clusterer AFTER aging prior-frame particles/rings/sweeps so fresh bursts render at peak t=0
       if (
@@ -15850,10 +15924,14 @@ export class AshtideScene extends Phaser.Scene {
       const barVisible = bossState.bar.visible && bossState.bar.alpha > 0.01;
       const lawBadgeActive =
         !holdingClimaxBarDrain && barVisible && getActiveTidebringerRuleOverride(this.sim) !== null;
+      if (!lawBadgeActive) {
+        this.resetBossLawSweepState();
+      }
       this.syncDamageNumberTopBound(barVisible, warnPlateBottom, lawBadgeActive);
       this.syncDamageNumberCorridorExclusion(bossState.warning);
       this.syncDamageNumberBossSilhouette(this.currentRenderAlpha, activeBoss);
     } else {
+      this.resetBossLawSweepState();
       this.damageNumberPool?.clearCorridorExclusion();
       this.damageNumberPool?.clearBossSilhouetteExclusion();
     }
@@ -27339,6 +27417,7 @@ export class AshtideScene extends Phaser.Scene {
       (phase === 'victory' && !holdingClimaxOutro)
     ) {
       this.syncDamageNumberTopBound(false, 0);
+      this.resetBossLawSweepState();
       this.damageNumberPool?.clearCorridorExclusion();
       this.damageNumberPool?.clearBossSilhouetteExclusion();
       this.hideBossHudLabels();
@@ -27682,6 +27761,63 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(lawTrimHex, (flashVisible ? 0.14 + 0.1 * flashIntensity : 0.12) * a);
           g.fillRect(lawX + 4, lawY + 1, lawW - 8, lawH - 2);
         }
+        // [Commit #51] Zero-GC left-to-right decree transition sweep strictly inside [lawX+4, lawX+lawW-4] x [lawY+1, lawY+lawH-1]
+        if (this.bossLawSweepMs > 0 && a > 0.01) {
+          const sweepP = clamp(1 - this.bossLawSweepMs / BOSS_LAW_SWEEP_DURATION_MS, 0, 1);
+          const sweepEnv = Math.sin(sweepP * Math.PI);
+          if (sweepEnv > 0.004) {
+            const sweepPeakAlpha = this.bossLawSweepBright
+              ? law3HotActive
+                ? flashVisible
+                  ? 0.04 + 0.02 * flashIntensity
+                  : 0.04
+                : flashVisible
+                  ? 0.16 + 0.14 * flashIntensity
+                  : 0.16
+              : law3HotActive
+                ? flashVisible
+                  ? 0.03 + 0.01 * flashIntensity
+                  : 0.03
+                : flashVisible
+                  ? 0.09 + 0.03 * flashIntensity
+                  : 0.09;
+            const sweepAlpha = sweepPeakAlpha * sweepEnv * a;
+            if (sweepAlpha > 0.004) {
+              const sweepInnerLeft = lawX + 4;
+              const sweepInnerRight = lawX + lawW - 4;
+              const sweepInnerW = sweepInnerRight - sweepInnerLeft;
+              const sweepHalfBand = sweepInnerW * 0.15;
+              const sweepCenter = sweepInnerLeft + sweepInnerW * sweepP;
+              const sweepX0 = Math.max(sweepInnerLeft, sweepCenter - sweepHalfBand);
+              const sweepX1 = Math.min(sweepInnerRight, sweepCenter + sweepHalfBand);
+              const sweepW = sweepX1 - sweepX0;
+              if (sweepW > 0.5) {
+                const activeLawKind: 1 | 2 | 3 =
+                  activeLaw.kind === 'thermal_suppression'
+                    ? 1
+                    : activeLaw.kind === 'swarm_tempo_surge'
+                      ? 2
+                      : 3;
+                const sweepColor =
+                  this.bossLawSweepLawKind === activeLawKind
+                    ? lawTrimHex
+                    : this.bossLawSweepLawKind === 1
+                      ? flashVisible
+                        ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
+                        : 0x5ea3cc
+                      : this.bossLawSweepLawKind === 2
+                        ? flashVisible
+                          ? lerpColor(0xd99a24, 0xfbbf24, flashIntensity)
+                          : 0xd99a24
+                        : flashVisible
+                          ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
+                          : 0xe8677a;
+                g.fillStyle(sweepColor, sweepAlpha);
+                g.fillRect(sweepX0, lawY + 1, sweepW, lawH - 2);
+              }
+            }
+          }
+        }
         g.fillStyle(lawTrimHex, lawTrimAlpha);
         g.fillRect(lawX, lawY, 4, lawH);
         g.fillRect(lawX + lawW - 4, lawY, 4, lawH);
@@ -27736,9 +27872,11 @@ export class AshtideScene extends Phaser.Scene {
           this.bossLawBadgeLabel.setAlpha(a).setVisible(true);
         }
       } else {
+        this.resetBossLawSweepState();
         this.bossLawBadgeLabel?.setVisible(false);
       }
     } else {
+      this.resetBossLawSweepState();
       this.bossBarNameLabel.setVisible(false);
       this.bossBarFormLabel.setVisible(false);
       this.bossBarHpLabel.setVisible(false);
