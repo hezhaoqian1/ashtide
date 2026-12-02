@@ -1700,16 +1700,29 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return cy >= DEFENSE_LINE_Y - 40 && cy <= DEFENSE_LINE_Y + 40;
       });
+      const effFlash = tier.flashEnabled && tier.flashIntensity > 0 ? tier.flashIntensity : 0;
+      const expectedHeatBoltColor =
+        effFlash > 0
+          ? (((Math.round(0xd9 + (0xfb - 0xd9) * effFlash) << 16) |
+              (Math.round(0x92 + (0xa8 - 0x92) * effFlash) << 8) |
+              Math.round(0x26 + (0x3c - 0x26) * effFlash)) >>>
+            0)
+          : 0xd99226;
       const backRingTris = nearImpact.filter((t) => t.color === 0x0d1015);
       const fgRingTris = nearImpact.filter(
-        (t) => t.color === HEAT_SPIT_NON_FLASH_BOLT_COLOR || t.color === HEAT_SPIT_FLASH_BOLT_COLOR,
+        (t) =>
+          t.color === expectedHeatBoltColor ||
+          t.color === HEAT_SPIT_NON_FLASH_BOLT_COLOR ||
+          t.color === HEAT_SPIT_FLASH_BOLT_COLOR,
       );
       // Upper semicircle of 12-seg impact ring clipped at DEFENSE_LINE_Y emits >= 12 tris strictly before foreground ring
       expect(backRingTris.length, `heat-spit impact dark backing ring tris @ ${tier.label}`).toBeGreaterThanOrEqual(12);
       expect(fgRingTris.length, `heat-spit impact fg ring tris @ ${tier.label}`).toBeGreaterThanOrEqual(12);
-      // Compare specifically the impact backing ring (last dark block at y ≈ DEFENSE_LINE_Y) vs last fg block
-      const backRingSample = backRingTris[backRingTris.length - 1]!;
+      // Compare specifically the impact backing ring (drawn immediately before fgRingSample; Commit 22 adds bolt-head backing before fgRingTris[0] and diamond backing after fgRingSample)
       const fgRingSample = fgRingTris[fgRingTris.length - 1]!;
+      const ringBackTris = backRingTris.filter((t) => t.order < fgRingSample.order);
+      expect(ringBackTris.length, `heat-spit impact dark backing ring tris preceding fg ring @ ${tier.label}`).toBeGreaterThanOrEqual(12);
+      const backRingSample = ringBackTris[ringBackTris.length - 1]!;
       expect(backRingSample.order).toBeLessThan(fgRingSample.order);
       spitSamples.push({
         label: tier.label,

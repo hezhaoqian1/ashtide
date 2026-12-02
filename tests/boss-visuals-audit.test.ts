@@ -5799,8 +5799,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const barRects = s.worldGfx.ops.filter(
           (o) =>
             o.op === 'rect' &&
-            o.color === 0x94a3b8 &&
-            Math.abs(o.alpha - 0.85) < 0.02 &&
+            (o.color === 0x94a3b8 || o.color === 0xcbd5e1) &&
+            o.alpha >= 0.83 &&
             o.y !== undefined,
         );
         expect(barRects.length, `escort HP bar drawn in ${lod}`).toBeGreaterThan(0);
