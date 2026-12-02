@@ -4,6 +4,7 @@ import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
+  BOSS_CORRIDOR_HALF_WIDTH,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
@@ -22,7 +23,9 @@ import {
   hashSimState,
   makeDataAsherSpec,
   makeWardenSpec,
+  spawnAsherFromSpec,
   stepSim,
+  stepTideSpawner,
   turretDefToCreateSimOptions,
   type AsherSpec,
   type HitEvent,
@@ -2833,5 +2836,318 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     }
     expect(dummyState.tideState.pendingSpawns.length).toBe(0);
     expect(dummyState.tideState.spawnedCount).toBe(20);
+  });
+
+  it('[R52-D3 600-Tick Force-Spawn Stampede] throttles and spreads timeout-forced spawns across narrow choke, full-road wall jam, and Boss corridor without collapse or starvation', () => {
+    const computeMinPairRatio = (
+      ashers: ReadonlyArray<{
+        readonly id: number;
+        readonly kind: string;
+        readonly x: number;
+        readonly y: number;
+        readonly radius: number;
+        readonly hp: number;
+      }>,
+    ): { readonly minRatio: number; readonly worstPair: string } => {
+      let minRatio = Number.POSITIVE_INFINITY;
+      let worstPair = '';
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (a.hp <= 0) continue;
+        for (let j = i + 1; j < ashers.length; j += 1) {
+          const b = ashers[j]!;
+          if (b.hp <= 0) continue;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < minRatio) {
+            minRatio = ratio;
+            worstPair = `${a.id}(${a.kind}@${a.x.toFixed(2)},${a.y.toFixed(2)},r=${a.radius}) vs ${b.id}(${b.kind}@${b.x.toFixed(2)},${b.y.toFixed(2)},r=${b.radius}) ratio=${ratio.toFixed(4)}`;
+          }
+        }
+      }
+      return { minRatio, worstPair };
+    };
+
+    // Case A: Exact R52-D3 scenario — narrow choke (0.05x) + slow slag-aegis blocker at (270, -14) + 5 aged ash-dragger (spawnAtTick=0) at tideTick=600
+    const runChokeStampede = (): {
+      readonly firstTickSpawned: number;
+      readonly firstTickRemaining: number;
+      readonly firstTickMinRatio: number;
+      readonly firstTickWorst: string;
+      readonly overallMinRatio: number;
+      readonly overallWorst: string;
+      readonly finalRemaining: number;
+      readonly finalSpawned: number;
+      readonly worstDy: number;
+      readonly maxLatDx: number;
+      readonly hash: string;
+    } => {
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const state = createSimState(5203, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: draggerSpec,
+            count: 5,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+          },
+        ]),
+      });
+      state.tideState.pendingSpawns = state.tideState.pendingSpawns.map((entry) => ({
+        ...entry,
+        spawnAtTick: 0,
+      }));
+      state.cardMods.spawnWidthMultiplier = 0.05;
+      spawnAsherFromSpec(state, aegisSpec, TURRET_X, [], -14);
+      state.tideState.tideTick = 600;
+
+      stepTideSpawner(state, []);
+      const firstTickSpawned = state.tideState.spawnedCount;
+      const firstTickRemaining = state.tideState.pendingSpawns.length;
+      const firstCheck = computeMinPairRatio(state.ashers);
+
+      let overallMinRatio = firstCheck.minRatio;
+      let overallWorst = firstCheck.worstPair;
+      let worstDy = 0;
+      let maxLatDx = 0;
+      const prevPos = new Map<number, { x: number; y: number }>();
+
+      for (let t = 0; t < 180 && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) prevPos.set(a.id, { x: a.x, y: a.y });
+        }
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        for (const a of state.ashers) {
+          if (a.hp <= 0) continue;
+          expect(Number.isFinite(a.x)).toBe(true);
+          expect(Number.isFinite(a.y)).toBe(true);
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            if (dy < worstDy) worstDy = dy;
+            const dx = Math.abs(a.x - prev.x);
+            if (dx > maxLatDx) maxLatDx = dx;
+          }
+        }
+        const check = computeMinPairRatio(state.ashers);
+        if (check.minRatio < overallMinRatio) {
+          overallMinRatio = check.minRatio;
+          overallWorst = `t+${t}: ${check.worstPair}`;
+        }
+      }
+
+      return {
+        firstTickSpawned,
+        firstTickRemaining,
+        firstTickMinRatio: firstCheck.minRatio,
+        firstTickWorst: firstCheck.worstPair,
+        overallMinRatio,
+        overallWorst,
+        finalRemaining: state.tideState.pendingSpawns.length,
+        finalSpawned: state.tideState.spawnedCount,
+        worstDy,
+        maxLatDx,
+        hash: hashSimState(state),
+      };
+    };
+
+    const chokeA = runChokeStampede();
+    const chokeB = runChokeStampede();
+    expect(chokeA.hash, 'R52-D3 Case A twin-run determinism').toBe(chokeB.hash);
+    expect(chokeA.firstTickSpawned, 'R52-D3 Case A max 1 forced-timeout spawn per tick').toBe(1);
+    expect(chokeA.firstTickRemaining, 'R52-D3 Case A remaining 4 stay FIFO').toBe(4);
+    expect(
+      chokeA.firstTickMinRatio,
+      `R52-D3 Case A tick 600 minPairRatio: ${chokeA.firstTickWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(
+      chokeA.overallMinRatio,
+      `R52-D3 Case A 180-tick minPairRatio: ${chokeA.overallWorst}`,
+    ).toBeGreaterThanOrEqual(0.65);
+    expect(chokeA.finalRemaining, 'R52-D3 Case A zero starvation').toBe(0);
+    expect(chokeA.finalSpawned, 'R52-D3 Case A all 5 spawned').toBe(5);
+    expect(chokeA.worstDy, 'R52-D3 Case A zero backward motion').toBeGreaterThanOrEqual(-1e-6);
+    expect(chokeA.maxLatDx, 'R52-D3 Case A bounded lateral motion').toBeLessThanOrEqual(4.5);
+
+    // Case B: Full-road-width saturated entry wall (11 slow slag-aegis across x=70..470 at y=-12) + 12 aged ash-dragger
+    const runWallStampede = (): {
+      readonly firstTickSpawned: number;
+      readonly minRatio: number;
+      readonly worstPair: string;
+      readonly remaining: number;
+      readonly spawned: number;
+      readonly hash: string;
+    } => {
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const state = createSimState(5204, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: draggerSpec,
+            count: 12,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+          },
+        ]),
+      });
+      state.tideState.pendingSpawns = state.tideState.pendingSpawns.map((entry) => ({
+        ...entry,
+        spawnAtTick: 0,
+      }));
+      for (let k = 0; k <= 10; k += 1) {
+        spawnAsherFromSpec(state, aegisSpec, 70 + 40 * k, [], -12);
+      }
+      state.tideState.tideTick = 600;
+
+      stepTideSpawner(state, []);
+      const firstTickSpawned = state.tideState.spawnedCount;
+      for (let step = 1; step < 12; step += 1) {
+        stepTideSpawner(state, []);
+      }
+
+      for (const a of state.ashers) {
+        expect(Number.isFinite(a.x)).toBe(true);
+        expect(Number.isFinite(a.y)).toBe(true);
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        if (a.kind === 'ash-dragger') {
+          expect(a.y).toBeLessThanOrEqual(-a.radius + 1e-6);
+        }
+      }
+      const check = computeMinPairRatio(state.ashers);
+      return {
+        firstTickSpawned,
+        minRatio: check.minRatio,
+        worstPair: check.worstPair,
+        remaining: state.tideState.pendingSpawns.length,
+        spawned: state.tideState.spawnedCount,
+        hash: hashSimState(state),
+      };
+    };
+
+    const wallA = runWallStampede();
+    const wallB = runWallStampede();
+    expect(wallA.hash, 'R52-D3 Case B twin-run determinism').toBe(wallB.hash);
+    expect(wallA.firstTickSpawned, 'R52-D3 Case B max 1 forced-timeout spawn on tick 600').toBe(1);
+    expect(wallA.remaining, 'R52-D3 Case B all 12 spawned in 12 ticks').toBe(0);
+    expect(wallA.spawned).toBe(12);
+    expect(
+      wallA.minRatio,
+      `R52-D3 Case B full-wall offscreen staging minPairRatio: ${wallA.worstPair}`,
+    ).toBeGreaterThanOrEqual(0.65);
+
+    // Case C: Boss corridor active with both flanks blocked + 6 aged ash-dragger
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const bossCorridorState = createSimState(5205, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: draggerSpec,
+          count: 6,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+        },
+      ]),
+    });
+    bossCorridorState.tideState.pendingSpawns = [
+      ...bossCorridorState.tideState.pendingSpawns.map((entry) => ({ ...entry, spawnAtTick: 0 })),
+      { spawnAtTick: 650, spec: makeWardenSpec(5), laneX: TURRET_X },
+    ];
+    bossCorridorState.tideState.totalToSpawn = bossCorridorState.tideState.pendingSpawns.length;
+    bossCorridorState.tideState.bossWarningTicksLeft = 50;
+    bossCorridorState.tideState.bossWarningName = makeWardenSpec(5).name;
+    for (const bx of [70, 110, 150, 390, 430, 470]) {
+      spawnAsherFromSpec(bossCorridorState, aegisSpec, bx, [], -12);
+    }
+    bossCorridorState.tideState.tideTick = 600;
+    stepTideSpawner(bossCorridorState, []);
+    expect(bossCorridorState.tideState.spawnedCount).toBe(1);
+    for (let step = 1; step < 6; step += 1) {
+      stepTideSpawner(bossCorridorState, []);
+    }
+    expect(bossCorridorState.tideState.pendingSpawns.length).toBe(1);
+    expect(bossCorridorState.tideState.pendingSpawns[0]!.spec.isBoss).toBe(true);
+    expect(bossCorridorState.tideState.spawnedCount).toBe(6);
+    const corridorDraggers = bossCorridorState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(corridorDraggers.length).toBe(6);
+    for (const d of corridorDraggers) {
+      expect(
+        Math.abs(d.x - TURRET_X),
+        `R52-D3 Case C dragger ${d.id} violated Boss corridor at x=${d.x.toFixed(2)}`,
+      ).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH + d.radius - 1e-6);
+    }
+    const corridorCheck = computeMinPairRatio(bossCorridorState.ashers);
+    expect(
+      corridorCheck.minRatio,
+      `R52-D3 Case C Boss corridor minPairRatio: ${corridorCheck.worstPair}`,
+    ).toBeGreaterThanOrEqual(0.65);
+  });
+
+  it('[R52-D4 On-Time Heterogeneous Radius Entry Fallback] prevents slag-aegis (r=20) from spawning at 0.6335 overlap beside 11 ash-mite (r=10) when right flank is open', () => {
+    const runD4 = (): {
+      readonly aegisX: number;
+      readonly aegisY: number;
+      readonly minPairRatio: number;
+      readonly hash: string;
+    } => {
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const miteSpec = makeDataAsherSpec('ash-mite', 1);
+      const state = createSimState(411, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: aegisSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+          },
+        ]),
+      });
+      for (let k = 0; k <= 10; k += 1) {
+        spawnAsherFromSpec(state, miteSpec, 70 + 34 * k, [], -20);
+      }
+      stepTideSpawner(state, []);
+      const aegis = state.ashers.find((a) => a.kind === 'slag-aegis');
+      expect(aegis).toBeDefined();
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      for (const other of state.ashers) {
+        if (other === aegis) continue;
+        const ratio =
+          Math.hypot(aegis!.x - other.x, aegis!.y - other.y) / (aegis!.radius + other.radius);
+        if (ratio < minPairRatio) {
+          minPairRatio = ratio;
+        }
+      }
+      return {
+        aegisX: aegis!.x,
+        aegisY: aegis!.y,
+        minPairRatio,
+        hash: hashSimState(state),
+      };
+    };
+
+    const runA = runD4();
+    const runB = runD4();
+    expect(runA.hash, 'R52-D4 twin-run determinism').toBe(runB.hash);
+    expect(runA.aegisX).toBeGreaterThanOrEqual(ROAD_LEFT + 20 - 1e-6);
+    expect(runA.aegisX).toBeLessThanOrEqual(ROAD_RIGHT - 20 + 1e-6);
+    expect(
+      runA.minPairRatio,
+      `R52-D4 slag-aegis spawned at x=${runA.aegisX.toFixed(2)}, y=${runA.aegisY.toFixed(2)} with ratio=${runA.minPairRatio.toFixed(4)}`,
+    ).toBeGreaterThanOrEqual(0.85);
   });
 });
