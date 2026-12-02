@@ -5529,9 +5529,28 @@ describe('Ashtide game data validation', () => {
       ),
     ];
 
+    // Batch 2B cards are now officially registered in EXPANSION_UPGRADE_CARDS (20 total);
+    // verify both the live 20-card official bundle and the Commit 4I synthetic Batch 2B fixtures
+    // (filtering out live Batch 2B kinds when injecting synthetic positive/negative probes).
+    expect(
+      validateGameData(cloneBundle()).errors,
+      '[Cards-Batch2B-Unblock] live official 20-card EXPANSION_UPGRADE_CARDS bundle must pass validateGameData with 0 errors',
+    ).toEqual([]);
+
+    const batch2bEffectKinds = new Set([
+      'furnace_overpressure_chamber',
+      'vacuum_slipstream_lane',
+      'resonance_crater_anchor',
+      'capacitor_five_hit_strike',
+      'slag_mine_stake_deploy',
+    ]);
+    const nonBatch2bExpansionCards = EXPANSION_UPGRADE_CARDS.filter(
+      (c) => !c.ruleHook.effects.some((e) => batch2bEffectKinds.has(e.kind)),
+    );
+
     const batch2bBundle: GameDataBundle = {
       ...cloneBundle(),
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...batch2bCards],
+      expansionCards: [...nonBatch2bExpansionCards, ...batch2bCards],
     };
     expect(
       validateGameData(batch2bBundle).errors,
@@ -5542,7 +5561,7 @@ describe('Ashtide game data validation', () => {
     const badBatch2bBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('ballistics-vacuum-slipstream', '穿幕真空槽', 'projectile_trajectory', 'on_hit', {
           kind: 'vacuum_slipstream_lane',
           minDistinctHits: 3,
@@ -5566,7 +5585,7 @@ describe('Ashtide game data validation', () => {
     const unknownExpKindBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('chassis-unknown-probe', '未知探测卡', 'heat_cycle', 'on_fire', {
           kind: 'totally_unknown_effect',
         }),
@@ -5580,7 +5599,7 @@ describe('Ashtide game data validation', () => {
     const nullExpEffectBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard(
           'chassis-null-effect-probe',
           '空效果探测卡',
@@ -5598,7 +5617,7 @@ describe('Ashtide game data validation', () => {
     const badFurnaceAndCrossFields: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('chassis-furnace-overpressure', '窑压蓄爆膛', 'heat_cycle', 'on_overheat', {
           kind: 'furnace_overpressure_chamber',
           heatPerStack: 20,
