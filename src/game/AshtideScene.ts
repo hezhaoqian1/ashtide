@@ -10725,48 +10725,60 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       } else if (ev0?.type === 'ember_detonate') {
-        const emberLimit = Math.max(0, Math.trunc(ev0.hitCount));
-        const emberReach = ev0.radiusPx + 64;
-        const emberReachSq = emberReach * emberReach;
-        let marked = 0;
-        let lowestMarkedIdx = i;
-        for (let j = i - 1; j > lastSectionBoundaryIdx && marked < emberLimit; j -= 1) {
-          const prev = events[j];
-          if (
-            prev?.type === 'hit' &&
-            hitSecondaryFlags[j] === 0 &&
-            prev.piercedCount === 0 &&
-            !prev.isCrit
-          ) {
-            const edx = prev.x - ev0.x;
-            const edy = prev.y - ev0.y;
-            const edDistSq = edx * edx + edy * edy;
-            if (edDistSq <= emberReachSq) {
-              const expectedAngle = edDistSq > 1e-4 ? Math.atan2(edy, edx) : -Math.PI / 2;
-              if (Math.cos(prev.angle - expectedAngle) > 0.99) {
-                let duplicateTarget = false;
-                for (let k = j + 1; k < i; k += 1) {
-                  if (hitSecondaryFlags[k] === 3) {
-                    const markedEv = events[k];
-                    if (markedEv?.type === 'hit' && markedEv.targetId === prev.targetId) {
-                      duplicateTarget = true;
-                      break;
+        const hasExplicitEventSpan =
+          typeof ev0.eventSpan === 'number' && Number.isFinite(ev0.eventSpan);
+        if (hasExplicitEventSpan) {
+          const span = Math.max(0, Math.trunc(ev0.eventSpan!));
+          const startIdx = Math.max(0, i - span);
+          for (let j = startIdx; j < i; j += 1) {
+            if (events[j]?.type === 'hit') {
+              hitSecondaryFlags[j] = 1;
+            }
+          }
+        } else {
+          const emberLimit = Math.max(0, Math.trunc(ev0.hitCount));
+          const emberReach = ev0.radiusPx + 64;
+          const emberReachSq = emberReach * emberReach;
+          let marked = 0;
+          let lowestMarkedIdx = i;
+          for (let j = i - 1; j > lastSectionBoundaryIdx && marked < emberLimit; j -= 1) {
+            const prev = events[j];
+            if (
+              prev?.type === 'hit' &&
+              hitSecondaryFlags[j] === 0 &&
+              prev.piercedCount === 0 &&
+              !prev.isCrit
+            ) {
+              const edx = prev.x - ev0.x;
+              const edy = prev.y - ev0.y;
+              const edDistSq = edx * edx + edy * edy;
+              if (edDistSq <= emberReachSq) {
+                const expectedAngle = edDistSq > 1e-4 ? Math.atan2(edy, edx) : -Math.PI / 2;
+                if (Math.cos(prev.angle - expectedAngle) > 0.99) {
+                  let duplicateTarget = false;
+                  for (let k = j + 1; k < i; k += 1) {
+                    if (hitSecondaryFlags[k] === 3) {
+                      const markedEv = events[k];
+                      if (markedEv?.type === 'hit' && markedEv.targetId === prev.targetId) {
+                        duplicateTarget = true;
+                        break;
+                      }
                     }
                   }
+                  if (duplicateTarget) {
+                    break;
+                  }
+                  hitSecondaryFlags[j] = 3;
+                  lowestMarkedIdx = j;
+                  marked += 1;
                 }
-                if (duplicateTarget) {
-                  break;
-                }
-                hitSecondaryFlags[j] = 3;
-                lowestMarkedIdx = j;
-                marked += 1;
               }
             }
           }
-        }
-        for (let k = lowestMarkedIdx; k < i; k += 1) {
-          if (hitSecondaryFlags[k] === 3) {
-            hitSecondaryFlags[k] = 1;
+          for (let k = lowestMarkedIdx; k < i; k += 1) {
+            if (hitSecondaryFlags[k] === 3) {
+              hitSecondaryFlags[k] = 1;
+            }
           }
         }
       } else if (ev0?.type === 'deployable_fire' && ev0.kind === 'shoulder_autocannon') {

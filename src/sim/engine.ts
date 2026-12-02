@@ -5055,16 +5055,18 @@ function findRicochetTarget(
   ricochetWorldRadius: number,
   ricochetMaxDistSq: number,
   currentTick: number,
+  originX = sourceAsher.x,
+  originY = sourceAsher.y,
 ): Asher | null {
   if (ricochetWorldRadius < 0) {
     return null;
   }
   let nextTarget: Asher | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
-  const rMinX = gridCellX(sourceAsher.x - ricochetWorldRadius);
-  const rMaxX = gridCellX(sourceAsher.x + ricochetWorldRadius);
-  const rMinY = gridCellY(sourceAsher.y - ricochetWorldRadius);
-  const rMaxY = gridCellY(sourceAsher.y + ricochetWorldRadius);
+  const rMinX = gridCellX(originX - ricochetWorldRadius);
+  const rMaxX = gridCellX(originX + ricochetWorldRadius);
+  const rMinY = gridCellY(originY - ricochetWorldRadius);
+  const rMaxY = gridCellY(originY + ricochetWorldRadius);
   for (let cy = rMinY; cy <= rMaxY; cy += 1) {
     const rowOffset = cy * GRID_COLS;
     for (let cx = rMinX; cx <= rMaxX; cx += 1) {
@@ -5076,8 +5078,8 @@ function findRicochetTarget(
           !isAsherProtectedFromDamage(other, currentTick) &&
           !hasHitId(excludeIds, other.id)
         ) {
-          const dx = other.x - sourceAsher.x;
-          const dy = other.y - sourceAsher.y;
+          const dx = other.x - originX;
+          const dy = other.y - originY;
           const distSq = dx * dx + dy * dy;
           if (distSq <= ricochetMaxDistSq) {
             if (
@@ -5324,6 +5326,8 @@ function resolveRicochetVelocity(
   excludeIds: readonly number[],
   ricochetWorldRadius: number,
   ricochetMaxDistSq: number,
+  originX = candidate.hitX,
+  originY = candidate.hitY,
 ): { readonly vx: number; readonly vy: number; readonly target: Asher } | null {
   const nextTarget = findRicochetTarget(
     state.ashers,
@@ -5332,6 +5336,8 @@ function resolveRicochetVelocity(
     ricochetWorldRadius,
     ricochetMaxDistSq,
     state.tick,
+    originX,
+    originY,
   );
   if (nextTarget === null) {
     return null;
@@ -6153,6 +6159,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       blastHitIdsScratch.length = 0;
       let epicenterTarget: Asher | null = null;
       let epicenterDistSq = Number.POSITIVE_INFINITY;
+      let epicenterPreHitX = 0;
+      let epicenterPreHitY = 0;
 
       for (let m = 0; m < blastTargetsScratch.length; m += 1) {
         const asher = blastTargetsScratch[m]!;
@@ -6173,6 +6181,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         ) {
           epicenterDistSq = distSq;
           epicenterTarget = asher;
+          epicenterPreHitX = asher.x;
+          epicenterPreHitY = asher.y;
         }
 
         const isMortarRicochet = proj.isRicochetShot === true || proj.bouncedCount > 0;
@@ -6191,13 +6201,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
         const emberChargesBeforeHit = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
+        const preHitX = asher.x;
+        const preHitY = asher.y;
 
         applyProjectileHitDamage(
           state,
           asher,
           detArmorShred,
-          asher.x,
-          asher.y,
+          preHitX,
+          preHitY,
           blastAngle,
           0,
           events,
@@ -6221,6 +6233,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isMortarRicochet,
           false,
           proj,
+          preHitX,
+          preHitY,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -6269,6 +6283,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           ricochetWorldRadius,
           ricochetMaxDistSq,
           state.tick,
+          epicenterPreHitX,
+          epicenterPreHitY,
         );
         if (nextTarget !== null) {
           const bounceSpeed = Math.max(
@@ -6276,8 +6292,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             sanitizeFinite(state.turret.spec.projectileSpeed, 640, 1, 100_000),
           );
           const { nx, ny } = computeRicochetDirection(
-            epicenterTarget.x,
-            epicenterTarget.y,
+            epicenterPreHitX,
+            epicenterPreHitY,
             nextTarget,
             proj.vx,
             proj.vy,
@@ -6291,10 +6307,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const childProj: Projectile = {
             id: childId,
             weaponId: proj.weaponId,
-            x: epicenterTarget.x,
-            y: epicenterTarget.y,
-            prevX: epicenterTarget.x,
-            prevY: epicenterTarget.y,
+            x: epicenterPreHitX,
+            y: epicenterPreHitY,
+            prevX: epicenterPreHitX,
+            prevY: epicenterPreHitY,
             vx: nx * bounceSpeed,
             vy: ny * bounceSpeed,
             radius: proj.radius,
@@ -6460,6 +6476,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeHighThrottle,
               );
               const shieldBeforeHit = asher.shield;
+              const preHitX = asher.x;
+              const preHitY = asher.y;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -6489,6 +6507,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                preHitX,
+                preHitY,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6522,6 +6542,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   childExcludeIds,
                   ricochetWorldRadius,
                   ricochetMaxDistSq,
+                  preHitX,
+                  preHitY,
                 );
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
@@ -6687,12 +6709,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
+            const preHitX = asher.x;
+            const preHitY = asher.y;
             applyProjectileHitDamage(
               state,
               asher,
               hitArmorShred,
-              asher.x,
-              asher.y,
+              preHitX,
+              preHitY,
               sliceAngle,
               piercedSoFar,
               events,
@@ -6716,6 +6740,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
               proj,
+              preHitX,
+              preHitY,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6873,6 +6899,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 isBladeHighThrottle,
               );
+              const preHitX = asher.x;
+              const preHitY = asher.y;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -6902,6 +6930,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                preHitX,
+                preHitY,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6931,6 +6961,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   childExcludeIds,
                   ricochetWorldRadius,
                   ricochetMaxDistSq,
+                  preHitX,
+                  preHitY,
                 );
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
@@ -7179,6 +7211,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           : 0;
 
         const shieldBeforeHit = asher.shield;
+        const preHitX = asher.x;
+        const preHitY = asher.y;
         applyProjectileHitDamage(
           state,
           asher,
@@ -7209,6 +7243,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
             proj,
+            preHitX,
+            preHitY,
           );
         }
         if (asher.hp <= 0) {
@@ -7239,6 +7275,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               childExcludeIds,
               ricochetWorldRadius,
               ricochetMaxDistSq,
+              preHitX,
+              preHitY,
             );
             if (ricochetVel !== null) {
               const childId = state.nextEntityId;
@@ -7316,6 +7354,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.hitIds,
             ricochetWorldRadius,
             ricochetMaxDistSq,
+            preHitX,
+            preHitY,
           );
 
           if (ricochetVel !== null) {

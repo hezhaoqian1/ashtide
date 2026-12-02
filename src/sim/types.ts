@@ -948,6 +948,7 @@ export interface EmberDetonateEvent {
   readonly charges: number;
   readonly damage: number;
   readonly hitCount: number;
+  readonly eventSpan?: number;
 }
 
 export interface ArcChainEvent {

@@ -413,6 +413,7 @@ const emberMassQueueScratch: Asher[] = [];
 const emberMassXScratch: number[] = [];
 const emberMassYScratch: number[] = [];
 const emberMassChargesScratch: number[] = [];
+const emberMassCarrierIdsScratch: number[] = [];
 const arcVisitedAsherIdsScratch: number[] = [];
 const arcVisitedPylonIdsScratch: number[] = [];
 const pylonPulseCandidatesScratch: Asher[] = [];
@@ -2502,6 +2503,7 @@ function detonateEmberAtPosition(
   isAutoOverload = false,
   overlapCounts?: Map<number, number>,
   allowBurnZone = true,
+  carrierId?: number,
 ): boolean {
   const em = state.expansionMods;
   if (charges <= 0 || em === undefined) {
@@ -2522,6 +2524,7 @@ function detonateEmberAtPosition(
   emberBlastTargetsScratch.length = 0;
   let anyKilled = false;
   let hitCount = 0;
+  const eventsStart = events.length;
   try {
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -2532,7 +2535,7 @@ function detonateEmberAtPosition(
       const dx = other.x - detX;
       const dy = other.y - detY;
       const reach = radiusPx + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      if (other.id === carrierId || dx * dx + dy * dy <= reach * reach) {
         emberBlastTargetsScratch.push(other);
       }
     }
@@ -2622,6 +2625,7 @@ function detonateEmberAtPosition(
     charges,
     damage: blastDamage,
     hitCount,
+    eventSpan: events.length - eventsStart,
   });
 
   return anyKilled;
@@ -2632,6 +2636,8 @@ function detonateEmberTarget(
   carrier: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  originX?: number,
+  originY?: number,
 ): boolean {
   const em = state.expansionMods;
   const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
@@ -2646,7 +2652,20 @@ function detonateEmberTarget(
     Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
   );
 
-  return detonateEmberAtPosition(state, carrier.x, carrier.y, charges, events, callbacks, true);
+  const detX = originX ?? carrier.x;
+  const detY = originY ?? carrier.y;
+  return detonateEmberAtPosition(
+    state,
+    detX,
+    detY,
+    charges,
+    events,
+    callbacks,
+    true,
+    undefined,
+    true,
+    carrier.id,
+  );
 }
 
 export function stepTurretPostFireExpansion(
@@ -2719,6 +2738,7 @@ export function stepTurretPostFireExpansion(
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
+        emberMassCarrierIdsScratch.length = 0;
         emberTargetBlastCountScratch.clear();
         let anyKilled = false;
         try {
@@ -2747,6 +2767,7 @@ export function stepTurretPostFireExpansion(
             emberMassXScratch.push(carrier.x);
             emberMassYScratch.push(carrier.y);
             emberMassChargesScratch.push(charges);
+            emberMassCarrierIdsScratch.push(carrier.id);
           }
           if (totalDetonatedCharges > 0) {
             em.globalEmberChargeCount = Math.max(
@@ -2768,6 +2789,7 @@ export function stepTurretPostFireExpansion(
                 isOverheatOverload,
                 emberTargetBlastCountScratch,
                 burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
+                emberMassCarrierIdsScratch[i]!,
               )
             ) {
               anyKilled = true;
@@ -2781,6 +2803,7 @@ export function stepTurretPostFireExpansion(
           emberMassXScratch.length = 0;
           emberMassYScratch.length = 0;
           emberMassChargesScratch.length = 0;
+          emberMassCarrierIdsScratch.length = 0;
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
@@ -3332,6 +3355,8 @@ function attachEmberChargeToTarget(
   target: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  detonateOriginX?: number,
+  detonateOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3390,7 +3415,7 @@ function attachEmberChargeToTarget(
   target.emberLastAttachTick = state.tick;
   em.globalEmberChargeCount = globalCount + 1;
   if (nextCharges >= maxPerTarget) {
-    detonateEmberTarget(state, target, events, callbacks);
+    detonateEmberTarget(state, target, events, callbacks, detonateOriginX, detonateOriginY);
   }
   return true;
 }
@@ -3398,6 +3423,8 @@ function attachEmberChargeToTarget(
 function findEmberTransferTarget(
   state: SimState,
   deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
 ): Asher | null {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -3418,8 +3445,8 @@ function findEmberTransferTarget(
     ) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - originX;
+    const dy = a.y - originY;
     const distSq = dx * dx + dy * dy;
     const reach = EMBER_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3478,7 +3505,12 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   }
 }
 
-function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null {
+function findArcTransferTarget(
+  state: SimState,
+  deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
+): Asher | null {
   let bestUnanchored: Asher | null = null;
   let bestUnanchoredDistSq = Number.POSITIVE_INFINITY;
   let bestAny: Asher | null = null;
@@ -3489,8 +3521,8 @@ function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null 
     if (a.id === deadAsher.id || !isAsherEngageable(a, state.tick)) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - originX;
+    const dy = a.y - originY;
     const distSq = dx * dx + dy * dy;
     const reach = ARC_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3520,6 +3552,9 @@ function detonateFuelAirBurnZone(
   zoneIndex: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasScorchFuelAir !== true) {
@@ -3553,6 +3588,11 @@ function detonateFuelAirBurnZone(
   const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
+
   let hitCount = 0;
   const eventsStart = events.length;
   fuelAirTargetsScratch.length = 0;
@@ -3570,7 +3610,14 @@ function detonateFuelAirBurnZone(
       const dx = other.x - zone.x;
       const dy = other.y - zone.y;
       const reach = blastRadius + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      const reachSq = reach * reach;
+      let inRange = dx * dx + dy * dy <= reachSq;
+      if (!inRange && hasTriggerOrigin && other.id === triggerAsherId) {
+        const tdx = triggerOriginX - zone.x;
+        const tdy = triggerOriginY - zone.y;
+        inRange = tdx * tdx + tdy * tdy <= reachSq;
+      }
+      if (inRange) {
         fuelAirTargetsScratch.push(other);
       }
     }
@@ -3639,6 +3686,9 @@ function triggerFuelAirForCircleOverlap(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   requireEngageableTarget = false,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3674,12 +3724,38 @@ function triggerFuelAirForCircleOverlap(
     if (dx * dx + dy * dy <= reach * reach) {
       const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
       if (requireEngageableTarget) {
-        if (!hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)) {
+        if (
+          !hasFuelAirEligibleAsherInRadius(
+            state,
+            z.x,
+            z.y,
+            blastRadius,
+            triggerAsherId,
+            triggerOriginX,
+            triggerOriginY,
+          )
+        ) {
           continue;
         }
       } else if (
-        hasEngageableAsherInRadius(state, z.x, z.y, blastRadius) &&
-        !hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)
+        hasEngageableAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        ) &&
+        !hasFuelAirEligibleAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        )
       ) {
         continue;
       }
@@ -3692,7 +3768,15 @@ function triggerFuelAirForCircleOverlap(
   if (bestIdx < 0) {
     return false;
   }
-  return detonateFuelAirBurnZone(state, bestIdx, events, callbacks);
+  return detonateFuelAirBurnZone(
+    state,
+    bestIdx,
+    events,
+    callbacks,
+    triggerAsherId,
+    triggerOriginX,
+    triggerOriginY,
+  );
 }
 
 export function checkMortarFuelAirDetonationExpansion(
@@ -3713,6 +3797,8 @@ function handlePainShackleMainHit(
   isCrit: boolean,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  originX = target.x,
+  originY = target.y,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -3737,8 +3823,8 @@ function handlePainShackleMainHit(
     ) {
       const prevAsher = findLiveAsherById(state, prevId);
       if (prevAsher !== null && isAsherEngageable(prevAsher, state.tick)) {
-        const dx = target.x - prevAsher.x;
-        const dy = target.y - prevAsher.y;
+        const dx = originX - prevAsher.x;
+        const dy = originY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
@@ -3889,8 +3975,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-      const sourceX = target.x;
-      const sourceY = target.y;
+      const sourceX = originX;
+      const sourceY = originY;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -4162,11 +4248,15 @@ export function onMainHitAsherExpansion(
   isRicochetShot = false,
   hadPriorHit = false,
   sourceProjectile?: Projectile,
+  preHitX?: number,
+  preHitY?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
     return;
   }
+  const hitOriginX = preHitX ?? asher.x;
+  const hitOriginY = preHitY ?? asher.y;
 
   // #55 路肩自律哨炮: track priority target hit by main turret
   if (em.hasShoulderAutocannon === true) {
@@ -4239,9 +4329,16 @@ export function onMainHitAsherExpansion(
     ) {
       let planted = false;
       if (asher.hp > 0) {
-        planted = attachEmberChargeToTarget(state, asher, events, callbacks);
+        planted = attachEmberChargeToTarget(
+          state,
+          asher,
+          events,
+          callbacks,
+          hitOriginX,
+          hitOriginY,
+        );
       } else if (emberChargesBeforeHit <= 0) {
-        const transferTarget = findEmberTransferTarget(state, asher);
+        const transferTarget = findEmberTransferTarget(state, asher, hitOriginX, hitOriginY);
         if (transferTarget !== null) {
           planted = attachEmberChargeToTarget(state, transferTarget, events, callbacks);
         }
@@ -4269,8 +4366,8 @@ export function onMainHitAsherExpansion(
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
-          asher.x,
-          asher.y,
+          hitOriginX,
+          hitOriginY,
           asher,
           preCritTriggerDmg,
           events,
@@ -4280,7 +4377,7 @@ export function onMainHitAsherExpansion(
     } else if (asher.hp > 0) {
       plantArcAnchorOnAsher(state, asher);
     } else {
-      const transferTarget = findArcTransferTarget(state, asher);
+      const transferTarget = findArcTransferTarget(state, asher, hitOriginX, hitOriginY);
       if (transferTarget !== null) {
         plantArcAnchorOnAsher(state, transferTarget);
       }
@@ -4289,12 +4386,32 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, asher.x, asher.y, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(
+      state,
+      hitOriginX,
+      hitOriginY,
+      asher.radius,
+      events,
+      callbacks,
+      false,
+      asher.id,
+      hitOriginX,
+      hitOriginY,
+    );
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 40% (25% vs boss) pre-crit direct damage
   if (em.hasPainShackle === true && isLinearOrBlade && !isRicochetShot) {
-    handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks);
+    handlePainShackleMainHit(
+      state,
+      asher,
+      rawHitDamage,
+      isCrit,
+      events,
+      callbacks,
+      hitOriginX,
+      hitOriginY,
+    );
   }
 }
 
@@ -4922,10 +5039,17 @@ function hasEngageableAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -4935,8 +5059,16 @@ function hasEngageableAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
@@ -4947,10 +5079,17 @@ function hasFuelAirEligibleAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -4968,8 +5107,16 @@ function hasFuelAirEligibleAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
