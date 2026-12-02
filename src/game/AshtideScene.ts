@@ -287,6 +287,7 @@ import {
   getCardVisualMeta,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
+  hasActivePainShackle,
   hasTidebringerRuleOverride,
   isBossCorridorActive,
   isBossEntering,
@@ -26165,7 +26166,7 @@ export class AshtideScene extends Phaser.Scene {
     const em = this.sim.expansionMods;
     if (em !== undefined) {
       // Note: #37 焦域油气爆 (hasScorchFuelAir / fuelAirHeatMult) permanently scales spec.heatPerShot
-      // on card acquisition (like #55), so baseHeatPerShot already includes its +10% heat tax.
+      // on card acquisition (like #55), so baseHeatPerShot already includes its +8% heat tax.
       if (em.hasRedlineGovernor === true) {
         const heatRatio = clamp(Number.isFinite(turret.heat) ? turret.heat / spec.maxHeat : 0, 0, 1);
         const redlineMin = Number.isFinite(turret.redlineMinRatio)
@@ -26235,11 +26236,7 @@ export class AshtideScene extends Phaser.Scene {
       if (expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
         expansionHeatMult = EXPANSION_HEAT_MULT_FLOOR;
       }
-      if (
-        em.hasPainShackle === true &&
-        Array.isArray(this.sim.painShackles) &&
-        this.sim.painShackles.length > 0
-      ) {
+      if (em.hasPainShackle === true && hasActivePainShackle(this.sim)) {
         const shackleHeatMult = Number.isFinite(em.shackleActiveHeatMult)
           ? clamp(em.shackleActiveHeatMult, 1, 10)
           : 1.12;

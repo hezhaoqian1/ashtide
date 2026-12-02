@@ -9219,9 +9219,14 @@ describe('Playtest Harness Regression Suite', () => {
         expect(res.shackleSeen, `${tid} must actively form pain shackles during trial`).toBe(true);
         expect(res.overheats, `${tid} + #43 pain-shackle + #22 must stay 0 overheats`).toBe(0);
       }
-      const mawboreShackle = runBatch2aTrial('mawbore', ['ballistics-pain-shackle']);
-      expect(mawboreShackle.shackleSeen, 'mawbore must actively form pain shackles during trial').toBe(true);
-      expect(mawboreShackle.overheats, 'mawbore + #43 pain-shackle must stay 0 overheats').toBe(0);
+      // #43 pain-shackle now excludes mawbore alongside cinderlob & ridgebreaker (af80be28 Defect #4)
+      const mawExcludedSim = createSimState(20261202, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
+        enableUpgrades: false,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      mawExcludedSim.tide = 10;
+      expect(applyUpgradeCard(mawExcludedSim, 'ballistics-pain-shackle', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(false);
 
       const ridgeQuench = runBatch2aTrial('ridgebreaker', [
         'chassis-quench-discharge',

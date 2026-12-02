@@ -4189,7 +4189,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
 
       // Sub-case B (Zero false-positive guard — primary linear kill aligned with burn zone radial ray):
       // Primary piercing shot kills shielded slag-aegis (10 shield, 5 hp) directly above burn zone center (same radial angle -PI/2),
-      // triggering fuel_air_blast (0 remaining targets) -> primary shot MUST NOT be marked secondary and MUST keep its 1 true clang
+      // triggering fuel_air_blast onto an off-axis unshielded bystander (hitCount: 1) -> primary shot MUST NOT be marked secondary and MUST keep its 1 true clang
       {
         const { s } = createSceneHarness('ridgebreaker');
         s.accessibility = makeA11y(true, 1.0);
@@ -4202,7 +4202,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.pointerDownLeft = false;
 
         const targetAegis = { ...makeSlagAegis(1515, 270, 390, 10, 5), armor: 0, kbResist: 1 };
-        s.sim.ashers = [targetAegis];
+        const unshieldedBystander = { ...makeSlagAegis(1516, 220, 420, 0, 200), armor: 0, kbResist: 1 };
+        s.sim.ashers = [targetAegis, unshieldedBystander];
         s.sim.burnZones = [
           {
             id: 9002,

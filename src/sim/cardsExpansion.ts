@@ -6,6 +6,7 @@ import {
   clampThrottleTier,
   DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
+  FIXED_DT,
   getThrottleTierSpec,
   REDLINE_MIN_RATIO,
   ROAD_TO_WORLD_SCALE,
@@ -696,14 +697,57 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
   return chargeDmgMult > 1 ? specDmg / chargeDmgMult : specDmg;
 }
 
+const CHARGE_PROC_NORM_SAMPLES = 48;
+const CHARGE_PROC_NORM_EPS = 1e-9;
+
+function estimateDiscrete60HzTicksPerProc(fireRate: number, cdTicks: number): number {
+  const shotPeriod = 1 / fireRate;
+  // Fast O(1) shortcut for non-CD-saturated turrets (e.g., mawbore/ashlance):
+  // when shotPeriod >= (cdTicks + 1) * FIXED_DT, every shot is strictly >= cdTicks integer ticks apart.
+  if (shotPeriod >= (cdTicks + 1) * FIXED_DT) {
+    return TICK_RATE / fireRate;
+  }
+  let cd = 0;
+  let tick = 0;
+  let lastProcTick = -cdTicks;
+  let firstProcTick = -1;
+  let procs = 0;
+  const maxTicks = Math.max(256, (cdTicks + 2) * (CHARGE_PROC_NORM_SAMPLES + 4) * 3);
+  while (procs < CHARGE_PROC_NORM_SAMPLES && tick < maxTicks) {
+    if (cd > 0) {
+      cd -= FIXED_DT;
+    }
+    let fired = false;
+    let shots = 0;
+    while (cd <= CHARGE_PROC_NORM_EPS && shots < 4) {
+      cd += shotPeriod;
+      fired = true;
+      shots += 1;
+    }
+    if (fired && tick - lastProcTick >= cdTicks) {
+      lastProcTick = tick;
+      if (firstProcTick < 0) {
+        firstProcTick = tick;
+      } else {
+        procs += 1;
+      }
+    }
+    tick += 1;
+  }
+  if (procs > 0 && lastProcTick > firstProcTick) {
+    return (lastProcTick - firstProcTick) / procs;
+  }
+  return Math.max(cdTicks, TICK_RATE / fireRate);
+}
+
 /**
- * Exact discrete cooldown-saturation normalization for #08 `charge_release_cadence`
+ * Exact discrete 60Hz cooldown-saturation normalization for #08 `charge_release_cadence`
  * (`damageMultiplier: 1.61`, `fireRateMultiplier: 0.62`) on fixed-cooldown proc triggers
  * (`#43` 9t, `#42` 12t, `#56` 24t).
  *
- * Returns `1` (strictly bit-identical, zero-GC) whenever #08 is inactive OR when the
- * current turret/tier is not cooldown-saturated (e.g. `mawbore` 1.6/s -> 0.992/s).
- * Only normalizes out free cooldown-saturation DPS inflation when `rawDpsRatio > 1`.
+ * Mirrors `engine.ts` 60Hz `fireCooldown` accumulation with zero GC allocations, avoiding
+ * continuous `Math.ceil` cliff aliasing while returning `1` in O(1) whenever #08 is inactive
+ * or the turret/tier is not cooldown-saturated (e.g. `mawbore`/`ashlance`).
  */
 export function getChargeReleaseCooldownProcNorm(
   state: SimState,
@@ -714,7 +758,7 @@ export function getChargeReleaseCooldownProcNorm(
   if (!(chargeDmgMult > 1) || !(chargeFrMult > 0 && chargeFrMult < 1)) {
     return 1;
   }
-  const cdTicks = Math.max(1, sanitizeFinite(procCooldownTicks, 1, 1, 60_000));
+  const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(procCooldownTicks, 1, 1, 60_000)));
   const baseFireRate = sanitizeFinite(
     state.turret.spec.fireRate,
     DEFAULT_TURRET_SPEC.fireRate,
@@ -743,17 +787,9 @@ export function getChargeReleaseCooldownProcNorm(
     1_000,
   );
   const pre08FireRate = post08FireRate / chargeFrMult;
-  const preIntervalTicks = Math.max(1, TICK_RATE / pre08FireRate);
-  const postIntervalTicks = Math.max(1, TICK_RATE / post08FireRate);
-  const preProcInterval = Math.max(
-    preIntervalTicks,
-    Math.ceil(cdTicks / preIntervalTicks) * preIntervalTicks,
-  );
-  const postProcInterval = Math.max(
-    postIntervalTicks,
-    Math.ceil(cdTicks / postIntervalTicks) * postIntervalTicks,
-  );
-  const rawDpsRatio = (preProcInterval / postProcInterval) * chargeDmgMult;
+  const avgTicksPerProcPre = estimateDiscrete60HzTicksPerProc(pre08FireRate, cdTicks);
+  const avgTicksPerProcPost = estimateDiscrete60HzTicksPerProc(post08FireRate, cdTicks);
+  const rawDpsRatio = (avgTicksPerProcPre / avgTicksPerProcPost) * chargeDmgMult;
   return rawDpsRatio > 1 ? Math.min(1, 1 / rawDpsRatio) : 1;
 }
 
@@ -1818,7 +1854,7 @@ export function pruneDeadPainShackles(state: SimState): void {
   shackles.length = write;
 }
 
-function hasActivePainShackle(state: SimState): boolean {
+export function hasActivePainShackle(state: SimState): boolean {
   const shackles = state.painShackles;
   if (!Array.isArray(shackles) || shackles.length === 0) {
     return false;
@@ -3173,6 +3209,7 @@ function triggerArcConductorChain(
   preVisitedPylonId?: number,
   preVisitedAsherIds?: readonly number[],
   maxTotalArcEvents?: number,
+  gatingCooldownTicksOverride?: number,
 ): number {
   const em = state.expansionMods;
   if (
@@ -3189,7 +3226,11 @@ function triggerArcConductorChain(
     sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
   const arcCooldownTicks = Math.max(1, Math.trunc(em.arcDischargeCooldownDurationTicks ?? 12));
-  const arcProcNorm = getChargeReleaseCooldownProcNorm(state, arcCooldownTicks);
+  const normCooldownTicks =
+    gatingCooldownTicksOverride !== undefined
+      ? Math.max(1, Math.trunc(gatingCooldownTicksOverride))
+      : arcCooldownTicks;
+  const arcProcNorm = getChargeReleaseCooldownProcNorm(state, normCooldownTicks);
   const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
   const specDmg = getUninflatedTurretBaseDamage(state);
   const cappedTriggerDmg =
@@ -3775,7 +3816,6 @@ function triggerFuelAirForCircleOverlap(
   overlapRadiusPx: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
-  requireEngageableTarget = false,
   triggerAsherId?: number,
   triggerOriginX?: number,
   triggerOriginY?: number,
@@ -3813,30 +3853,7 @@ function triggerFuelAirForCircleOverlap(
     const reach = z.radius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
       const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
-      if (requireEngageableTarget) {
-        if (
-          !hasFuelAirEligibleAsherInRadius(
-            state,
-            z.x,
-            z.y,
-            blastRadius,
-            triggerAsherId,
-            triggerOriginX,
-            triggerOriginY,
-          )
-        ) {
-          continue;
-        }
-      } else if (
-        hasEngageableAsherInRadius(
-          state,
-          z.x,
-          z.y,
-          blastRadius,
-          triggerAsherId,
-          triggerOriginX,
-          triggerOriginY,
-        ) &&
+      if (
         !hasFuelAirEligibleAsherInRadius(
           state,
           z.x,
@@ -3877,7 +3894,7 @@ export function checkMortarFuelAirDetonationExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
-  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks, true);
+  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks);
 }
 
 function handlePainShackleMainHit(
@@ -4464,15 +4481,22 @@ export function onMainHitAsherExpansion(
   }
 
   // #42 导弧磁锚: #05 ricochet shots CANNOT plant, transfer, or trigger anchors;
-  // undo ONLY #42's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x spec.damage
+  // undo ONLY #42's own direct tax (never other stacked cards' direct taxes), honor Boss phase-gate clamp, clamped <= 2.0x spec.damage
   if (em.hasArcConductor === true && !isRicochetShot) {
     if (wasAnchoredBeforeHit) {
-      if ((em.arcDischargeCooldownTicks ?? 0) <= 0) {
+      if (
+        (em.arcDischargeCooldownTicks ?? 0) <= 0 &&
+        (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
+      ) {
         const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
         const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
-        const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
+        const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
+        const preCritTriggerDmg =
+          clampedAppliedDamage !== undefined
+            ? Math.min(unClampedTriggerDmg, Math.max(0, clampedAppliedDamage))
+            : unClampedTriggerDmg;
         triggerArcConductorChain(
           state,
           hitOriginX,
@@ -4504,7 +4528,6 @@ export function onMainHitAsherExpansion(
       asher.radius,
       events,
       callbacks,
-      false,
       asher.id,
       hitOriginX,
       hitOriginY,
@@ -5336,8 +5359,9 @@ function triggerArcPylonRelay(
       }
     }
 
-    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit rawPreRelayDmg (triggerArcConductorChain
-    // applies #42's own #08 cooldown proc norm + 2.0x cap once — zero double-normalization!),
+    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit rawPreRelayDmg + #56's relayCooldown
+    // gating override (triggerArcConductorChain normalizes once with #56's 24t gating cadence + 2.0x cap,
+    // zero double-normalization, exact #42/#56 = 0.45/0.50 = 0.9000 across all 4 throttle tiers!),
     // enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay + #42 chain,
     // and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);
@@ -5364,6 +5388,7 @@ function triggerArcPylonRelay(
           pylon.id,
           pylonRelayHitIdsScratch,
           remainingArcBudget,
+          relayCooldown,
         );
         remainingArcBudget = Math.max(0, remainingArcBudget - used);
       }
