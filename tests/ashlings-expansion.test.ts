@@ -113,6 +113,7 @@ import {
 } from '../src/render/index.ts';
 import {
   ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
+  ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
   AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
   AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
   AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
@@ -18192,7 +18193,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           expect(chargeRingTris).toHaveLength(12);
           const expectedHexRingColor = effFlash > 0 ? lerpHexColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
           expect(chargeRingTris.every((t) => t.color === expectedHexRingColor)).toBe(true);
-          expect(chargeRingTris[0]!.alpha).toBeCloseTo(0.86 + 0.14 * effFlash, 5);
+          expect(chargeRingTris[0]!.alpha).toBeCloseTo(0.92 + 0.08 * effFlash, 5);
           for (const bg of bgs) {
             expect(
               contrastRatioHex(chargeRingTris[0]!.color, chargeRingTris[0]!.alpha, bg),
@@ -18218,7 +18219,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           const expectedTeal = effFlash > 0 ? lerpHexColor(0x38a89d, 0x2dd4bf, effFlash) : 0x38a89d;
           const wingTris = warderGfx.triangles.filter((t) => t.color === expectedTeal);
           expect(wingTris.length).toBeGreaterThanOrEqual(8);
-          expect(wingTris[0]!.alpha).toBeCloseTo(0.88 + 0.12 * effFlash, 5);
+          expect(wingTris[0]!.alpha).toBeCloseTo(0.94 + 0.06 * effFlash, 5);
           expect(
             contrastRatioHex(wingTris[0]!.color, wingTris[0]!.alpha, bg2x),
             `#9 wing antenna f=${effFlash} over 2x aura`,
@@ -18232,7 +18233,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           // Emitter diamond is emitted after the 6 hull tris (3 outline + 3 fill)
           const emitDiamondTri = s.worldGfx.triangles[6]!;
           expect(emitDiamondTri.color).toBe(expectedTeal);
-          expect(emitDiamondTri.alpha).toBeCloseTo(0.88 + 0.1 * effFlash, 5);
+          expect(emitDiamondTri.alpha).toBeCloseTo(0.94 + 0.04 * effFlash, 5);
           expect(lodEmitTris.length).toBeGreaterThanOrEqual(2);
           expect(
             contrastRatioHex(emitDiamondTri.color, emitDiamondTri.alpha, bg2x),
@@ -23989,6 +23990,557 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             badC2dNotches,
             `Canvas2D hpThresholdRatio=${String(badRatio)} must emit zero 1.5px notch rects`,
           ).toHaveLength(0);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('34. Commit 31: [R48-D1 / R47-X1 / R47-X2] + 4ec0ef03 Class 2 Anti-Strobe & WCAG Closure', () => {
+    const SHOULDER_HEX = 0x1e2128;
+    const MID_ROAD_HEX = 0x2c303a;
+    const LANE_STRIPE_HEX = 0x333845;
+    const CENTERLINE_HEX = 0x685434;
+    const DEFENSE_HAZARD_HEX = 0xbc8025;
+    const CLIP_BOUNDS = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+    const SIX_FLASH_LEVELS: ReadonlyArray<readonly [boolean, number]> = [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ];
+
+    const lerpHexColor = (a: number, b: number, t: number): number => {
+      const k = Math.max(0, Math.min(1, t));
+      const r8 = Math.round(((a >>> 16) & 0xff) + (((b >>> 16) & 0xff) - ((a >>> 16) & 0xff)) * k);
+      const g8 = Math.round(((a >>> 8) & 0xff) + (((b >>> 8) & 0xff) - ((a >>> 8) & 0xff)) * k);
+      const b8 = Math.round((a & 0xff) + ((b & 0xff) - (a & 0xff)) * k);
+      return ((r8 << 16) | (g8 << 8) | b8) >>> 0;
+    };
+
+    const srgbChannelToLin = (c8: number): number => {
+      const v = c8 / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+
+    const rgbRelLum = (r: number, g: number, b: number): number =>
+      0.2126 * srgbChannelToLin(r) + 0.7152 * srgbChannelToLin(g) + 0.0722 * srgbChannelToLin(b);
+
+    const hexToRgb = (hex: number): readonly [number, number, number] => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+
+    const blendRgbFloat = (
+      fgHex: number,
+      alpha: number,
+      bgRgb: readonly [number, number, number],
+    ): readonly [number, number, number] => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const [fr, fg, fb] = hexToRgb(fgHex);
+      return [
+        fr * a + bgRgb[0] * (1 - a),
+        fg * a + bgRgb[1] * (1 - a),
+        fb * a + bgRgb[2] * (1 - a),
+      ];
+    };
+
+    const blendRgbQuant8 = (
+      fgHex: number,
+      alpha: number,
+      bgRgb: readonly [number, number, number],
+    ): readonly [number, number, number] => {
+      const [r, g, b] = blendRgbFloat(fgHex, alpha, bgRgb);
+      return [Math.round(r), Math.round(g), Math.round(b)];
+    };
+
+    const crFromLum = (l1: number, l2: number): number =>
+      (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+    const buildElevenAuditSurfaces = (
+      effFlash: number,
+    ): ReadonlyArray<readonly [string, readonly [number, number, number]]> => {
+      const discHex = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+      const auraAlpha = 0.06 + 0.08 * effFlash;
+      const twoAura = (baseHex: number): readonly [number, number, number] =>
+        blendRgbFloat(discHex, auraAlpha, blendRgbFloat(discHex, auraAlpha, hexToRgb(baseHex)));
+      const peakStatic = blendRgbFloat(
+        ASH_WARDER_FLASH_TEAL_HEX,
+        0.14,
+        blendRgbFloat(ASH_WARDER_FLASH_TEAL_HEX, 0.14, hexToRgb(LANE_STRIPE_HEX)),
+      );
+      return [
+        ['shoulder #1e2128', hexToRgb(SHOULDER_HEX)],
+        ['asphalt #25282f', hexToRgb(ASPHALT_HEX)],
+        ['midroad #2c303a', hexToRgb(MID_ROAD_HEX)],
+        ['lane #333845', hexToRgb(LANE_STRIPE_HEX)],
+        ['centerline #685434', hexToRgb(CENTERLINE_HEX)],
+        ['hazard #bc8025', hexToRgb(DEFENSE_HAZARD_HEX)],
+        ['2x#9(asphalt)', twoAura(ASPHALT_HEX)],
+        ['2x#9(lane)', twoAura(LANE_STRIPE_HEX)],
+        ['2x#9(centerline)', twoAura(CENTERLINE_HEX)],
+        ['2x#9(hazard)', twoAura(DEFENSE_HAZARD_HEX)],
+        ['2x#9(peak-static)', peakStatic],
+      ];
+    };
+
+    it('34.1 [R48-D1 / R47-X1] AshlingShieldShatterPool enforces 340ms (< 3Hz) anti-strobe for aegis & brood, keeps 1..8 overlapping throttled bursts |ΔL| <= 0.085 across all 11 surfaces x 6 flash levels, and drains 300->340ms tail in AshtideScene', () => {
+      expect(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS).toBe(340);
+      for (const variant of ['aegis', 'brood'] as const) {
+        const pool = new AshlingShieldShatterPool();
+        const gfx = new RecordingWebGLGraphics();
+
+        // A. Rapid 5Hz staggered triggers at 0/100/200/300/340ms: 0ms & 340ms full-bright, 100/200/300ms throttled (|ΔL| <= 0.085 on asphalt & hazard)
+        const timestamps = [0, 100, 200, 300, 340];
+        const freshMaxAsphaltDL: number[] = [];
+        const freshMaxHazardDL: number[] = [];
+        let prevT = 0;
+
+        for (const t of timestamps) {
+          if (t > prevT) {
+            pool.update(t - prevT);
+          }
+          prevT = t;
+          // Separate vertically by 140px so bright shards from t=0ms never enter later burst filter windows
+          const by = 180 + timestamps.indexOf(t) * 140;
+          pool.triggerShieldShatter(270, by, 20, variant);
+          gfx.clear();
+          pool.draw(gfx, true, 1, CLIP_BOUNDS);
+          expect(gfx.strokePathCount).toBe(0);
+
+          // Collect triangles whose centroid belongs to this freshly spawned burst at by
+          const nearTris = gfx.triangles.filter((tri) => {
+            const my = (tri.y0 + tri.y1 + tri.y2) / 3;
+            return Math.abs(my - by) < 42;
+          });
+          expect(nearTris.length, `${variant} burst at t=${t} emits geometry`).toBeGreaterThanOrEqual(32);
+
+          const asphBg = hexToRgb(ASPHALT_HEX);
+          const hazBg = hexToRgb(DEFENSE_HAZARD_HEX);
+          const asphLum = rgbRelLum(...asphBg);
+          const hazLum = rgbRelLum(...hazBg);
+          freshMaxAsphaltDL.push(
+            Math.max(
+              ...nearTris.map((tri) =>
+                Math.abs(rgbRelLum(...blendRgbFloat(tri.color, tri.alpha, asphBg)) - asphLum),
+              ),
+            ),
+          );
+          freshMaxHazardDL.push(
+            Math.max(
+              ...nearTris.map((tri) =>
+                Math.abs(rgbRelLum(...blendRgbFloat(tri.color, tri.alpha, hazBg)) - hazLum),
+              ),
+            ),
+          );
+        }
+
+        // 0ms & 340ms MUST be full-bright (>= 0.30 ΔL on asphalt); 100/200/300ms MUST be throttled (<= 0.085 on BOTH asphalt & #bc8025 hazard — no dark-plate flash!)
+        expect(freshMaxAsphaltDL[0]!, `${variant} t=0ms bright`).toBeGreaterThanOrEqual(0.3);
+        expect(freshMaxAsphaltDL[1]!, `${variant} t=100ms throttled asphalt`).toBeLessThanOrEqual(0.085);
+        expect(freshMaxAsphaltDL[2]!, `${variant} t=200ms throttled asphalt`).toBeLessThanOrEqual(0.085);
+        expect(freshMaxAsphaltDL[3]!, `${variant} t=300ms throttled asphalt`).toBeLessThanOrEqual(0.085);
+        expect(freshMaxAsphaltDL[4]!, `${variant} t=340ms bright again`).toBeGreaterThanOrEqual(0.3);
+        expect(freshMaxHazardDL[1]!, `${variant} t=100ms throttled hazard`).toBeLessThanOrEqual(0.085);
+        expect(freshMaxHazardDL[2]!, `${variant} t=200ms throttled hazard`).toBeLessThanOrEqual(0.085);
+        expect(freshMaxHazardDL[3]!, `${variant} t=300ms throttled hazard`).toBeLessThanOrEqual(0.085);
+
+        // B. 1..7 simultaneous overlapping throttled bursts at the SAME pixel: stacked ring+shard stays |ΔL| <= 0.085 across ALL 11 surfaces x 6 flash levels, strictly monotonic!
+        for (const stackN of [1, 3, 7]) {
+          pool.reset();
+          // Offscreen bright burst arms 340ms cooldown without drawing inside CLIP_BOUNDS
+          pool.triggerShieldShatter(-300, 360, 20, variant);
+          for (let k = 0; k < stackN; k += 1) {
+            pool.triggerShieldShatter(270, 360, 20, variant);
+          }
+
+          const monoBySurface = new Map<string, number[]>();
+          for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+            const effFlash = fOn ? fInt : 0;
+            gfx.clear();
+            pool.draw(gfx, fOn, fInt, CLIP_BOUNDS);
+            expect(gfx.strokePathCount).toBe(0);
+            expect(gfx.triangles.length, `${variant} stackN=${stackN} emits 40*N throttled tris (no dark plates)`).toBe(
+              40 * stackN,
+            );
+            // Sample ring + shard from each stacked burst (each throttled burst emits 32 ring tris + 8 shard tris)
+            const ringSamples = Array.from({ length: stackN }, (_, k) => gfx.triangles[k * 40]!);
+            const shardSamples = Array.from({ length: stackN }, (_, k) => gfx.triangles[k * 40 + 32]!);
+
+            for (const [sName, bgRgb] of buildElevenAuditSurfaces(effFlash)) {
+              const bgLum = rgbRelLum(...bgRgb);
+              let cur = bgRgb;
+              for (let k = 0; k < stackN; k += 1) {
+                cur = blendRgbFloat(ringSamples[k]!.color, ringSamples[k]!.alpha, cur);
+                cur = blendRgbFloat(shardSamples[k]!.color, shardSamples[k]!.alpha, cur);
+              }
+              const stackedLum = rgbRelLum(...cur);
+              expect(
+                Math.abs(stackedLum - bgLum),
+                `${variant} stackN=${stackN} |ΔL| over ${sName} @f=${effFlash}`,
+              ).toBeLessThanOrEqual(0.085);
+              if (stackN === 1) {
+                if (!monoBySurface.has(sName)) monoBySurface.set(sName, []);
+                monoBySurface.get(sName)!.push(stackedLum);
+              }
+            }
+          }
+          if (stackN === 1) {
+            for (const [sName, lums] of monoBySurface) {
+              for (let i = 1; i < lums.length; i += 1) {
+                expect(lums[i]!, `${variant} throttled monotonic on ${sName}`).toBeGreaterThanOrEqual(
+                  lums[i - 1]! - 1e-9,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      // C. AshtideScene [R46-D1] cooldown tail drain: after 300ms burst expires (activeCount===0), remaining 40ms drains to 0 via scene.update()
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.pointerDownLeft = false;
+        s.ashlingShatterPool.reset();
+        s.ashlingShatterPool.triggerShieldShatter(270, 360, 20, 'aegis');
+        // 19 frames (~316.7ms > 300ms burst life, < 340ms cooldown): burst inactive, cooldown tail still live
+        for (let step = 0; step < 19; step += 1) {
+          scene.update(100 + step * FIXED_DT_MS, FIXED_DT_MS);
+        }
+        expect(s.ashlingShatterPool.isActive()).toBe(false);
+        expect(s.ashlingShatterPool.hasActiveBrightCooldown()).toBe(true);
+        expect(s.ashlingShatterPool.getBrightCooldownMs()).toBeGreaterThan(0);
+        // 4 more frames (~66.7ms, total ~383ms > 340ms): cooldown tail MUST drain cleanly
+        for (let step = 19; step < 23; step += 1) {
+          scene.update(100 + step * FIXED_DT_MS, FIXED_DT_MS);
+        }
+        expect(s.ashlingShatterPool.hasActiveBrightCooldown()).toBe(false);
+        expect(s.ashlingShatterPool.getBrightCooldownMs()).toBe(0);
+        // Next isolated shatter MUST fire full-bright (56 tris with full alpha)
+        s.ashlingShatterPool.triggerShieldShatter(270, 360, 20, 'aegis');
+        expect(s.ashlingShatterPool.getBrightActiveCount()).toBe(1);
+        const gfx = new RecordingWebGLGraphics();
+        s.ashlingShatterPool.draw(gfx, true, 1, CLIP_BOUNDS);
+        expect(gfx.triangles.length).toBe(56);
+        expect(gfx.triangles[0]!.alpha).toBeGreaterThanOrEqual(0.95);
+        // reset() clears brightCooldownMs & bright state immediately
+        s.ashlingShatterPool.reset();
+        expect(s.ashlingShatterPool.hasActiveBrightCooldown()).toBe(false);
+        expect(s.ashlingShatterPool.getBrightCooldownMs()).toBe(0);
+        expect(s.ashlingShatterPool.getBrightActiveCount()).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('34.2 [4ec0ef03 Class 2] AshlingAuraCollapsePool caps multi-slot overlapping throttled bursts (2..5 simultaneous #9 deaths) to |ΔL| <= 0.085 across all 11 surfaces x 6 flash levels', () => {
+      const pool = new AshlingAuraCollapsePool();
+      const gfx = new RecordingWebGLGraphics();
+
+      for (const stackN of [2, 3, 5]) {
+        pool.reset();
+        pool.triggerAuraCollapse(-300, 360, 101.25); // offscreen bright arms 340ms cooldown
+        for (let k = 0; k < stackN; k += 1) {
+          pool.triggerAuraCollapse(270, 360, 101.25);
+        }
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          gfx.clear();
+          pool.draw(gfx, fOn, fInt, CLIP_BOUNDS);
+          expect(gfx.strokePathCount).toBe(0);
+          expect(gfx.triangles.length).toBe(24 * stackN);
+
+          for (const [sName, bgRgb] of buildElevenAuditSurfaces(effFlash)) {
+            const bgLum = rgbRelLum(...bgRgb);
+            let cur = bgRgb;
+            for (let k = 0; k < stackN; k += 1) {
+              const ringTri = gfx.triangles[k * 24]!;
+              const shardTri = gfx.triangles[k * 24 + 12]!;
+              cur = blendRgbFloat(ringTri.color, ringTri.alpha, cur);
+              cur = blendRgbFloat(shardTri.color, shardTri.alpha, cur);
+            }
+            const dl = Math.abs(rgbRelLum(...cur) - bgLum);
+            expect(
+              dl,
+              `AshlingAuraCollapsePool stackN=${stackN} |ΔL| over ${sName} @f=${effFlash}`,
+            ).toBeLessThanOrEqual(0.085);
+          }
+        }
+      }
+    });
+
+    it('34.3 [R47-X2] #9 Bulwark outer ring, hex lattice, wing antennas, swarm_lod emitter & #8 charge ring clear BOTH float & 8-bit quantized WCAG >= 3.05:1 over #333845 + 2xBulwark & 2xWarder across all 6 flash levels', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        const warderAsher: Asher = {
+          id: 34301,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          shield: 48,
+          maxShield: 48,
+          armor: 0.38,
+          speed: 38,
+          stopRange: 0,
+          contactDamage: 6,
+          reward: 11,
+          hardness: 0.62,
+          hitFlashMs: 0,
+          isBoss: false,
+          formIndex: 0,
+          bulwarkAura: { radius: 135, damageReduction: 0.32 },
+        };
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          const wDisc = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+          const wAlpha = 0.06 + 0.08 * effFlash;
+          const bAlpha = effFlash > 0 ? 0.06 : 0.04;
+          const laneRgb = hexToRgb(LANE_STRIPE_HEX);
+          const surfaces: ReadonlyArray<
+            readonly [string, readonly [number, number, number], readonly [number, number, number]]
+          > = [
+            ['lane', laneRgb, laneRgb],
+            [
+              '2xWarder',
+              blendRgbFloat(wDisc, wAlpha, blendRgbFloat(wDisc, wAlpha, laneRgb)),
+              blendRgbQuant8(wDisc, wAlpha, blendRgbQuant8(wDisc, wAlpha, laneRgb)),
+            ],
+            [
+              '2xBossBulwark(on-static)',
+              blendRgbFloat(0x38bdf8, 0.06, blendRgbFloat(0x38bdf8, 0.06, laneRgb)),
+              blendRgbQuant8(0x38bdf8, 0.06, blendRgbQuant8(0x38bdf8, 0.06, laneRgb)),
+            ],
+            [
+              '1xWarder+1xBossBulwark',
+              blendRgbFloat(wDisc, wAlpha, blendRgbFloat(0x38bdf8, bAlpha, laneRgb)),
+              blendRgbQuant8(wDisc, wAlpha, blendRgbQuant8(0x38bdf8, bAlpha, laneRgb)),
+            ],
+          ];
+
+          const assertMinCr305 = (label: string, color: number, alpha: number) => {
+            for (const [sName, bgF, bg8] of surfaces) {
+              const crF = crFromLum(rgbRelLum(...blendRgbFloat(color, alpha, bgF)), rgbRelLum(...bgF));
+              const cr8 = crFromLum(rgbRelLum(...blendRgbQuant8(color, alpha, bg8)), rgbRelLum(...bg8));
+              expect(crF, `${label} float CR over ${sName} @f=${effFlash}`).toBeGreaterThanOrEqual(3.05);
+              expect(cr8, `${label} 8-bit CR over ${sName} @f=${effFlash}`).toBeGreaterThanOrEqual(3.05);
+            }
+          };
+
+          // 1. #9 Bulwark field outer ring & hex lattice (strictly 80 tris preserved)
+          const fieldGfx = new RecordingWebGLGraphics();
+          drawAshWarderBulwarkField(fieldGfx, 270, 360, 101.25, fOn, fInt, 185, CLIP_BOUNDS);
+          expect(fieldGfx.triangles.length).toBe(80);
+          assertMinCr305('#9 outer ring', fieldGfx.triangles[24]!.color, fieldGfx.triangles[24]!.alpha);
+          assertMinCr305('#9 hex lattice', fieldGfx.triangles[56]!.color, fieldGfx.triangles[56]!.alpha);
+
+          // 2. #9 detail overlay wing blades & conduits (strictly <= 34 tris)
+          const warderGfx = new RecordingWebGLGraphics();
+          drawAshWarderDetailOverlay(
+            warderGfx,
+            { kind: 'ash-warder', shield: 48, maxShield: 48 },
+            270,
+            360,
+            20,
+            0,
+            fOn,
+            fInt,
+            185,
+            CLIP_BOUNDS,
+          );
+          expect(warderGfx.triangles.length).toBeLessThanOrEqual(34);
+          const expectedTeal =
+            effFlash > 0 ? lerpHexColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : ASH_WARDER_STEADY_TEAL_HEX;
+          const wingTri = warderGfx.triangles.find((t) => t.color === expectedTeal)!;
+          expect(wingTri).toBeDefined();
+          assertMinCr305('#9 wing antenna', wingTri.color, wingTri.alpha);
+
+          // 3. #9 swarm_lod emitter diamond
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, warderAsher, 270, 360, 120, 'swarm_lod');
+          const emitTri = s.worldGfx.triangles[6]!;
+          expect(emitTri.color).toBe(expectedTeal);
+          expect(emitTri.alpha).toBeLessThan(0.99);
+          assertMinCr305('#9 swarm_lod emitter', emitTri.color, emitTri.alpha);
+
+          // 4. #8 scorch-hexer charge convergence ring (strictly 33 <= 34 tris)
+          const hexGfx = new RecordingWebGLGraphics();
+          drawScorchHexerDetailOverlay(
+            hexGfx,
+            { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+            270,
+            360,
+            14,
+            0,
+            0.75,
+            fOn,
+            fInt,
+            185,
+            CLIP_BOUNDS,
+          );
+          expect(hexGfx.triangles.length).toBe(33);
+          const chargeTri = hexGfx.triangles[hexGfx.triangles.length - 1]!;
+          assertMinCr305('#8 charge ring', chargeTri.color, chargeTri.alpha);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('34.4 [4ec0ef03 Class 2] Boss Flash-OFF gold & cyan sparks clear WCAG >= 3.05:1 over lane #333845 & 2x#9 with 6-level monotonicity, and splits/detonations gate core disk & multi-layer alpha on effFlash > 0 && bright', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+
+        // A. Boss gold (0xd99226 / 0xfbbf24) & cyan (0x5ea3cc / 0x7dd3fc) sparks across 6 flash levels
+        const laneRgb = hexToRgb(LANE_STRIPE_HEX);
+        const warder2xOff = blendRgbFloat(0x2ea89a, 0.06, blendRgbFloat(0x2ea89a, 0.06, laneRgb));
+
+        for (const sparkTag of [0xd99226, 0xfbbf24, 0x5ea3cc, 0x7dd3fc] as const) {
+          const laneLums: number[] = [];
+          for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+            for (const p of s.particles) p.active = false;
+            const slot = s.particles[0]!;
+            slot.active = true;
+            slot.kind = 'spark';
+            slot.x = 270;
+            slot.y = 360;
+            slot.vx = 120;
+            slot.vy = -80;
+            slot.size = 4;
+            slot.color = sparkTag;
+            slot.alpha = 1;
+            slot.elapsedMs = 0;
+            slot.lifeMs = 200;
+
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            const tri = s.fxGfx.triangles.find((t) => {
+              const mx = (t.x0 + t.x1 + t.x2) / 3;
+              const my = (t.y0 + t.y1 + t.y2) / 3;
+              return Math.abs(mx - 270) < 25 && Math.abs(my - 360) < 25;
+            });
+            expect(tri, `spark 0x${sparkTag.toString(16)} @f=${fOn ? fInt : 0}`).toBeDefined();
+            const crLane = crFromLum(rgbRelLum(...blendRgbFloat(tri!.color, tri!.alpha, laneRgb)), rgbRelLum(...laneRgb));
+            const cr2x = crFromLum(
+              rgbRelLum(...blendRgbFloat(tri!.color, tri!.alpha, warder2xOff)),
+              rgbRelLum(...warder2xOff),
+            );
+            expect(crLane, `spark 0x${sparkTag.toString(16)} CR over lane @f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(
+              3.05,
+            );
+            expect(cr2x, `spark 0x${sparkTag.toString(16)} CR over 2x#9 @f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(
+              3.05,
+            );
+            laneLums.push(rgbRelLum(...blendRgbFloat(tri!.color, tri!.alpha, laneRgb)));
+          }
+          for (let i = 1; i < laneLums.length; i += 1) {
+            expect(
+              laneLums[i]!,
+              `spark 0x${sparkTag.toString(16)} monotonic step ${i}`,
+            ).toBeGreaterThanOrEqual(laneLums[i - 1]! - 1e-6);
+          }
+        }
+
+        // B. drawHordeSpecialFx splits & detonations: effFlash === 0 (e.g. flashEnabled=true, flashIntensity=0 or NaN)
+        //    and bright === false MUST suppress core disk & boostHeatBoltAlpha & multi-layer overlap
+        const origGetSplits = s.hordeSpecialFx.getActiveSplitsView;
+        const origGetDets = s.hordeSpecialFx.getActiveVolatileDetonationsView;
+        const origGetSpits = s.hordeSpecialFx.getActiveSpitsView;
+        const origGetEnrages = s.hordeSpecialFx.getActiveEnrageIgnitionsView;
+        try {
+          s.hordeSpecialFx.getActiveSpitsView = () => [];
+          s.hordeSpecialFx.getActiveEnrageIgnitionsView = () => [];
+
+          const fakeSplit = {
+            x: 270,
+            y: 360,
+            radius: 16,
+            ringRadius: 24,
+            ringColor: 0xa892cc,
+            filamentColor: 0xfba83c,
+            alpha: 0.14,
+            coreAlpha: 0.48,
+            splitCount: 2,
+            f0x: 250,
+            f0y: 340,
+            f1x: 270,
+            f1y: 335,
+            f2x: 290,
+            f2y: 340,
+            bright: false,
+          };
+          const fakeDet = {
+            x: 270,
+            y: 500,
+            radius: 14,
+            ringRadius: 28,
+            heatRingRadius: 20,
+            alpha: 0.14,
+            heatAlpha: 0.14,
+            coreAlpha: 0.48,
+            hasHeatSpike: true,
+            bright: false,
+          };
+
+          // 1. bright: false at Flash-ON 100% emits strictly single-layer outer rings (zero core disk, zero boostHeatBoltAlpha, zero multi-layer filaments/shards)
+          s.hordeSpecialFx.getActiveSplitsView = () => [fakeSplit as never];
+          s.hordeSpecialFx.getActiveVolatileDetonationsView = () => [fakeDet as never];
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          // 14-seg split ring (28 tris) + 16-seg det outer ring (32 tris) = 60 tris total, every tri alpha === 0.14!
+          expect(s.fxGfx.triangles.length).toBe(28 + 32);
+          expect(s.fxGfx.triangles.every((t) => Math.abs(t.alpha - 0.14) < 1e-6)).toBe(true);
+
+          // 2. bright: true with flashEnabled=true & flashIntensity=0 (effFlash===0) MUST NOT emit core disks (8 tris each)!
+          s.hordeSpecialFx.getActiveSplitsView = () => [{ ...fakeSplit, alpha: 0.7, bright: true } as never];
+          s.hordeSpecialFx.getActiveVolatileDetonationsView = () => [{ ...fakeDet, alpha: 0.7, bright: true } as never];
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 0 };
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          const zeroFlashTriCount = s.fxGfx.triangles.length;
+          // Compare against flashIntensity=1.0 (which DOES emit the two 8-vert / 6-tri convex fan core disks = +12 tris)
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(s.fxGfx.triangles.length).toBe(zeroFlashTriCount + 12);
+        } finally {
+          s.hordeSpecialFx.getActiveSplitsView = origGetSplits;
+          s.hordeSpecialFx.getActiveVolatileDetonationsView = origGetDets;
+          s.hordeSpecialFx.getActiveSpitsView = origGetSpits;
+          s.hordeSpecialFx.getActiveEnrageIgnitionsView = origGetEnrages;
         }
       } finally {
         s.events.emit('shutdown');
