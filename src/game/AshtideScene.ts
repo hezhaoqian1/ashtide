@@ -7519,17 +7519,21 @@ export class AshtideScene extends Phaser.Scene {
           this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
         } else {
           this.hoveredUpgradeIndex = -1;
-          if (
-            wasTouch &&
-            this.touchUpgradeDownPointerId === pointerId &&
-            (!isDown ||
-              !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly))
-          ) {
-            this.touchUpgradeDownPointerId = null;
-            this.touchUpgradeDownCardIdx = null;
-            this.touchUpgradePressedCardIdx = -1;
-            this.touchUpgradeDownMs = 0;
-            this.touchUpgradeLongPressTriggered = false;
+          if (wasTouch && this.touchUpgradeDownPointerId === pointerId) {
+            if (!isDown) {
+              this.touchUpgradeDownPointerId = null;
+              this.touchUpgradeDownCardIdx = null;
+              this.touchUpgradePressedCardIdx = -1;
+              this.touchUpgradeDownMs = 0;
+              this.touchUpgradeLongPressTriggered = false;
+            } else if (
+              !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly)
+            ) {
+              this.touchUpgradeDownCardIdx = null;
+              this.touchUpgradePressedCardIdx = -1;
+              this.touchUpgradeDownMs = 0;
+              this.touchUpgradeLongPressTriggered = false;
+            }
           }
         }
         if (
@@ -7565,7 +7569,10 @@ export class AshtideScene extends Phaser.Scene {
               !isDown ||
               this.armoryOpen ||
               this.sim.phase !== 'victory' ||
-              !this.climaxVictoryOutro.isHoldingSettlement() ||
+              !this.climaxVictoryOutro.isHoldingSettlement()
+            ) {
+              this.clearPendingTouchSettlementTap();
+            } else if (
               !isTouchTapWithinThreshold(
                 this.touchSettlementDownX,
                 this.touchSettlementDownY,
@@ -7573,7 +7580,8 @@ export class AshtideScene extends Phaser.Scene {
                 ly,
               )
             ) {
-              this.clearPendingTouchSettlementTap();
+              this.touchSettlementDownTargetId = null;
+              this.touchSettlementPressedTargetId = null;
             }
           } else if (!isDown) {
             this.clearPendingTouchSettlementTap();

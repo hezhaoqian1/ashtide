@@ -7089,12 +7089,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     sC.input.emit('pointercancel', makePointer(0, 270, 500, false, false, 2));
     expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
     expect(sC.touchSettlementDownPointerId).toBe(2);
-    // Swipe > 28px clears pending tap live; dragging back inside 28px & lifting STILL must NOT skip!
+    // Swipe > 28px disarms pending tap live while keeping pointer lock until release; dragging back inside 28px & lifting STILL must NOT skip!
     sC.input.emit('pointermove', makePointer(2, 310, 500, true, true));
-    expect(sC.touchSettlementDownPointerId).toBeNull();
+    expect(sC.touchSettlementDownPointerId).toBe(2);
     expect(sC.touchSettlementDownTargetId).toBeNull();
     sC.input.emit('pointermove', makePointer(2, 270, 500, true, true));
     sC.input.emit('pointerup', makePointer(2, 270, 500, true, false));
+    expect(sC.touchSettlementDownPointerId).toBeNull();
     expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
 
     // 2. pointercancel, wasCanceled:true pointerup, pointerupoutside, window touchcancel, window pointercancel, and blur all abort cleanly!
@@ -7968,5 +7969,131 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(sInternals.touchIdentifierToPointerId.has(5)).toBe(false);
 
     s.events.emit('shutdown');
+  });
+
+  it('45. [Wave-13 BUG-5.1] Upgrade Overlay & Climax Victory Outro >28px swipe-cancel keeps DownPointerId locked while held so a concurrent 2nd finger cannot pick a card or skip Climax Outro', () => {
+    // --- Part A: Upgrade Overlay ---
+    const sceneUpg = new AshtideScene();
+    sceneUpg.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneUpg.create();
+    const sU = sceneUpg as unknown as SceneTestAccess;
+
+    // Activate touch mode & enter Upgrade phase
+    sU.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sU.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sU.sim.phase = 'upgrade';
+    sU.sim.activeDraftKind = 'rule_card';
+    sU.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    sU.enterUpgradePhase();
+    advanceMs(sceneUpg, 520, 50);
+
+    // Finger #1 presses Card 0 (y=216..380) and drags >28px while STILL DOWN (isDown=true)
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(11, 270, 280, true, true, 11));
+    expect(sU.touchUpgradeDownPointerId).toBe(11);
+    expect(sU.touchUpgradePressedCardIdx).toBe(0);
+    sU.input.emit('pointermove', makePointer(11, 330, 280, true, true, 11)); // +60px > 28px while held!
+    expect(sU.touchUpgradeDownPointerId).toBe(11); // MUST stay locked while Finger #1 is held!
+    expect(sU.touchUpgradePressedCardIdx).toBe(-1);
+
+    // Concurrent Finger #2 taps & releases Card 1 (y=398..562) while Finger #1 is still held -> MUST NOT pick Card 1!
+    sU.input.emit('pointerdown', makePointer(12, 270, 460, true, true, 12));
+    sU.input.emit('pointerup', makePointer(12, 270, 460, true, false, 12));
+    expect(sU.pendingCardIndex).toBeNull();
+    expect(sU.touchUpgradeDownPointerId).toBe(11);
+
+    // Finger #1 drifts back onto Card 0 and lifts -> MUST NOT pick Card 0 or pop detail, and releases lock cleanly!
+    sU.input.emit('pointermove', makePointer(11, 270, 280, true, true, 11));
+    expect(sU.touchUpgradePressedCardIdx).toBe(-1);
+    sU.input.emit('pointerup', makePointer(11, 270, 280, true, false, 11));
+    expect(sU.pendingCardIndex).toBeNull();
+    expect(sU.touchUpgradeDetailIndex).toBe(-1);
+    expect(sU.touchUpgradeDownPointerId).toBeNull();
+
+    // Dropped pointerup (!isDown) after >28px drag ALSO releases lock so Finger #3 can pick Card 1 cleanly!
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(13, 270, 280, true, true, 13));
+    sU.input.emit('pointermove', makePointer(13, 330, 280, true, true, 13));
+    expect(sU.touchUpgradeDownPointerId).toBe(13);
+    sU.input.emit('pointermove', makePointer(13, 330, 280, true, false, 13)); // dropped pointerup
+    expect(sU.touchUpgradeDownPointerId).toBeNull();
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(14, 270, 460, true, true, 14));
+    sU.input.emit('pointerup', makePointer(14, 270, 460, true, false, 14));
+    expect(sU.pendingCardIndex).toBe(1);
+    sU.events.emit('shutdown');
+
+    // --- Part B: Climax Victory Outro ---
+    const sceneClimax = new AshtideScene();
+    sceneClimax.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneClimax.create();
+    const sC = sceneClimax as unknown as SceneTestAccess;
+
+    sC.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sC.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sC.sim.phase = 'victory';
+    sC.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    advanceMs(sceneClimax, 700, 50);
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.endCooldownMs).toBeLessThanOrEqual(0);
+
+    // Finger #1 presses during Climax Outro and slides >28px while STILL DOWN (isDown=true)
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(21, 270, 500, true, true, 21));
+    expect(sC.touchSettlementDownPointerId).toBe(21);
+    expect(sC.touchSettlementDownTargetId).toBe('climax_skip');
+    sC.input.emit('pointermove', makePointer(21, 330, 500, true, true, 21)); // +60px > 28px while held!
+    expect(sC.touchSettlementDownPointerId).toBe(21); // MUST stay locked while Finger #1 is held!
+    expect(sC.touchSettlementDownTargetId).toBeNull();
+
+    // Concurrent Finger #2 taps & releases while Finger #1 is still held -> MUST NOT skip Climax Outro!
+    sC.input.emit('pointerdown', makePointer(22, 200, 500, true, true, 22));
+    sC.input.emit('pointerup', makePointer(22, 200, 500, true, false, 22));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.touchSettlementDownPointerId).toBe(21);
+
+    // Finger #1 drifts back within 28px and lifts -> MUST NOT skip, and releases lock cleanly!
+    sC.input.emit('pointermove', makePointer(21, 270, 500, true, true, 21));
+    sC.input.emit('pointerup', makePointer(21, 270, 500, true, false, 21));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+
+    // Dropped pointerup (!isDown) after >28px drag ALSO releases lock so Finger #4 can skip cleanly!
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(23, 270, 500, true, true, 23));
+    sC.input.emit('pointermove', makePointer(23, 330, 500, true, true, 23));
+    expect(sC.touchSettlementDownPointerId).toBe(23);
+    sC.input.emit('pointermove', makePointer(23, 330, 500, true, false, 23)); // dropped pointerup
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(24, 270, 500, true, true, 24));
+    sC.input.emit('pointerup', makePointer(24, 270, 500, true, false, 24));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    sC.events.emit('shutdown');
   });
 });
