@@ -111,6 +111,7 @@ import {
   isClimaxTidebringer,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
+  notifyTidebringerKilled,
   resolveTidebringerPhaseGate,
   stepTidebringerAbilities,
   syncTidebringerPhase1Entrance,
@@ -2603,6 +2604,7 @@ function applyDamageToAsher(
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
     notifySummonedEscortKilled(state, asher, events);
+    notifyTidebringerKilled(state, asher);
 
     // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
     // non-boss ashers and cancels remaining pending spawns so the Ash Tide recedes cleanly on victory
