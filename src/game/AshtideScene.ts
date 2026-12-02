@@ -4373,6 +4373,17 @@ export class AshtideScene extends Phaser.Scene {
     minY: TOP_ENGAGE_Y,
     maxY: DEFENSE_LINE_Y,
   };
+  private readonly enrageWakeClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
   private readonly asherMarkerOptScratch: {
     flashEnabled: boolean;
     flashIntensity: number;
@@ -22309,6 +22320,16 @@ export class AshtideScene extends Phaser.Scene {
       const wakeBaseY = wakeHasOverheadBar
         ? this.barLayoutScratch.topEdge - 7.5
         : cy - r - 12;
+      const wakeClip =
+        this.bossBarBoundsApplied || this.bossLawBadgeVisible
+          ? this.enrageWakeClipScratch
+          : overlayClip;
+      if (wakeClip !== overlayClip) {
+        wakeClip.minX = overlayClip.minX;
+        wakeClip.maxX = overlayClip.maxX;
+        wakeClip.minY = Math.max(overlayClip.minY, wakeBarSafeTopY);
+        wakeClip.maxY = overlayClip.maxY;
+      }
       const wakeSpan = r * 0.68;
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
@@ -22323,7 +22344,7 @@ export class AshtideScene extends Phaser.Scene {
           wThick,
           wakeColor,
           wakeAlpha,
-          overlayClip,
+          wakeClip,
         );
         fillThickLineFast(
           g,
@@ -22334,7 +22355,7 @@ export class AshtideScene extends Phaser.Scene {
           wThick,
           wakeColor,
           wakeAlpha,
-          overlayClip,
+          wakeClip,
         );
       }
     }
