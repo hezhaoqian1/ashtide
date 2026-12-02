@@ -1897,7 +1897,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
     expect(escortHpBeforeP3 - linkedEscort.hp).toBeCloseTo(1 * 0.4, 4);
   });
 
-  it('[QA-06:30 | P2] ALL 20 base + ALL 15 expansion cardSummary entries satisfy <=28 chars, 0 digits, 0 forbidden/dev terms, and 0 portrait single-char orphans at 14px & 13px (410px & 188px)', () => {
+  it('[QA-06:30 | P2] ALL 20 base + ALL 20 expansion cardSummary entries satisfy <=28 chars, 0 digits, 0 forbidden/dev terms, and 0 portrait single-char orphans at 14px & 13px (410px & 188px)', () => {
     const CJK_NO_LINE_START = /^[，。、；：！？）》】」』％%·—….,;:!?)\]]$/;
     const CJK_NO_LINE_END = /^[（《【「『(\[]$/;
     const wrapPortraitCjk = (text: string, maxW: number, fs: number): string[] => {
@@ -1932,7 +1932,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
     const forbiddenTerms = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bnextWave\b|\bzombies?\b|僵尸|丧尸|波次/i;
     const forbiddenDevCopy = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|max\(|min\(|√|\bO\(/i;
     expect(Object.keys(BASE_CARD_VISUAL_META_BY_ID)).toHaveLength(20);
-    expect(ALL_UPGRADE_CARDS).toHaveLength(35);
+    expect(ALL_UPGRADE_CARDS).toHaveLength(40);
 
     for (const card of ALL_UPGRADE_CARDS) {
       const meta = getCardVisualMeta(card.id)!;
@@ -2235,6 +2235,67 @@ describe('6-Category Quality Audit (18c489d0) #4/#5/#7 & Live 16789 #43 Red-to-G
 
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc).toMatch(/#### #43 `ballistics-pain-shackle`[\s\S]{0,220}minTide: 3/);
+  });
+
+  it('[R49-D1 | P1] #37 preserves BurnZone & #30/#38/#44 guard Boss phaseTransitionTicks>0 invulnerability (detonates once engageable or with escort, keeps bystander kill detonation)', () => {
+    const mkSim = (seed: number) => {
+      const s = createSimState(seed, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, projectileSpeed: 1600, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+        enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+      });
+      keepCombatOpen(s); s.tide = 5; s.tick = 40;
+      return s;
+    };
+    const mkGateBoss = (id: number) => makeTestAsher({
+      id, kind: 'tidebringer-ironspine', name: '铁脊执潮者', x: TURRET_X, y: 520, radius: 38,
+      hp: 651, maxHp: 1000, shield: 0, maxShield: 0, armor: 0,
+      isBoss: true, entranceComplete: true, tidebringerId: 'tidebringer-ironspine', formIndex: 1, phaseTransitionTicks: 0,
+    });
+    const addBurn = (s: SimState, id: number, radius = 30) =>
+      s.burnZones.push({ id, x: TURRET_X, y: 520, radius, dps: 20, armorShred: 0.25, remainingTicks: 300, maxTicks: 300, createdAtTick: 0 });
+
+    // 1) Solo Boss hit at gateHp+1 -> phaseTransitionTicks>0 -> BurnZone preserved (0 fuel_air_blast), then detonates once engageable
+    const s1 = mkSim(49101);
+    expect(applyUpgradeCard(s1, 'ballistics-ember-detonator') && applyUpgradeCard(s1, 'ballistics-scorch-fuel-air')).toBe(true);
+    addBurn(s1, 49101, 30);
+    const b1 = mkGateBoss(49111); s1.ashers.push(b1);
+    const ev1 = stepAndCollect(s1, 18, (t) => ({ aimX: b1.x, aimY: b1.y, holdFire: t === 0 }));
+    expect([b1.hp, b1.formIndex, b1.phaseTransitionTicks! > 0, ev1.filter((e) => e.type === 'fuel_air_blast').length, s1.burnZones.length]).toEqual([650, 2, true, 0, 1]);
+    stepAndCollect(s1, (b1.phaseTransitionTicks ?? 0) + 1, { aimX: b1.x, aimY: b1.y, holdFire: false });
+    s1.ashers = [b1];
+    s1.turret.fireCooldown = 0; const hpPre = b1.hp;
+    const fa1 = stepAndCollect(s1, 18, (t) => ({ aimX: b1.x, aimY: b1.y, holdFire: t === 0 })).filter((e) => e.type === 'fuel_air_blast');
+    expect(fa1.length === 1 && fa1[0]!.type === 'fuel_air_blast' && fa1[0]!.hitCount === 1 && s1.burnZones.length === 0 && hpPre - b1.hp > 120).toBe(true);
+
+    // 2) Boss phase-gate WITH eligible escort in blastRadius -> detonates onto escort while Boss stays at 650
+    const s2 = mkSim(49102);
+    expect(applyUpgradeCard(s2, 'ballistics-ember-detonator') && applyUpgradeCard(s2, 'ballistics-scorch-fuel-air')).toBe(true);
+    addBurn(s2, 49102, 55);
+    const b2 = mkGateBoss(49121); const esc = makeTestAsher({ id: 49122, x: TURRET_X + 60, y: 520, hp: 500, maxHp: 500, armor: 0 });
+    s2.ashers.push(b2, esc);
+    const fa2 = stepAndCollect(s2, 18, (t) => ({ aimX: b2.x, aimY: b2.y, holdFire: t === 0 })).filter((e) => e.type === 'fuel_air_blast');
+    expect(fa2.length === 1 && fa2[0]!.type === 'fuel_air_blast' && (fa2[0]!.hitCount ?? 0) >= 1 && b2.hp === 650 && esc.hp < 500).toBe(true);
+
+    // 3) Normal non-Boss kill inside BurnZone with bystander still emits fuel_air_blast (preserves audit-r32:4225 & b8aa912 zero-hit guard)
+    const s3 = mkSim(49103);
+    expect(applyUpgradeCard(s3, 'ballistics-ember-detonator') && applyUpgradeCard(s3, 'ballistics-scorch-fuel-air')).toBe(true);
+    addBurn(s3, 49103, 55);
+    const mob = makeTestAsher({ id: 49131, x: TURRET_X, y: 520, hp: 10, maxHp: 10, armor: 0 });
+    const bystander = makeTestAsher({ id: 49132, x: TURRET_X + 45, y: 520, hp: 300, maxHp: 300, armor: 0 });
+    s3.ashers.push(mob, bystander);
+    const ev3 = stepAndCollect(s3, 18, (t) => ({ aimX: mob.x, aimY: mob.y, holdFire: t === 0 }));
+    expect(mob.hp === 0 && bystander.hp < 300 && ev3.filter((e) => e.type === 'fuel_air_blast').length === 1).toBe(true);
+
+    // 4) Batch 2B #30/#38/#44 Boss phase-gate guard: gateHp+1 hit does NOT waste #30 lane, #38 3-stack crater, or #44 5-hit strike
+    const s4 = mkSim(49104);
+    expect(applyUpgradeCard(s4, 'ballistics-vacuum-slipstream') && applyUpgradeCard(s4, 'ballistics-resonance-crater') && applyUpgradeCard(s4, 'ballistics-capacitor-strike')).toBe(true);
+    const em4 = s4.expansionMods!;
+    em4.resonanceAnchorX = TURRET_X; em4.resonanceAnchorY = 520; em4.resonanceAnchorStacks = 2; em4.resonanceAnchorExpireTick = s4.tick + 120;
+    em4.capacitorChargeCount = 4;
+    const b4 = mkGateBoss(49141); s4.ashers.push(b4);
+    const ev4 = stepAndCollect(s4, 18, (t) => ({ aimX: b4.x, aimY: b4.y, holdFire: t === 0 }));
+    expect([b4.hp, s4.vacuumLanes?.length ?? 0, em4.resonanceAnchorStacks, em4.capacitorChargeCount]).toEqual([650, 0, 2, 4]);
+    expect(ev4.some((e) => e.type === 'resonance_crater' || e.type === 'capacitor_strike')).toBe(false);
   });
 });
 

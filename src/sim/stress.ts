@@ -1,4 +1,5 @@
 import {
+  BOSS_ENGAGE_Y,
   BOSS_MIN_COLOSSAL_RADIUS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -19,6 +20,9 @@ import { applyUpgradeCard } from './upgrades.ts';
 
 export const DEFAULT_STRESS_ASHER_COUNT = 200;
 const MAX_STRESS_WARDENS = 2;
+// Dedicated Top Boss HP Bar occupies y = 66..108; match campaign getBossEngageY()
+// (max(BOSS_ENGAGE_Y, 108 + radius) = 152 for r = 44) so Stress wardens never spawn behind the HUD.
+const BOSS_HUD_BOTTOM_Y = 108;
 
 // Module-level preallocated spatial grid & flat unit buffers (zero-GC, rebuilt per call).
 // Accelerates placement & Boss-neighbor clearance queries while staying 100% bit-identical
@@ -728,8 +732,12 @@ export function createStressSimState(
       const maxX = state.world.roadRight - spec.radius - bossWallMargin;
       const rawX = roadInnerLeft + col * colSpan + staggerX + jitterX;
       let laneX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
+      const safeSpecRadius = Number.isFinite(spec.radius) && spec.radius > 0 ? spec.radius : 0;
+      const unitMinY = specIsBoss
+        ? Math.min(maxY, Math.max(minY, Math.max(BOSS_ENGAGE_Y, BOSS_HUD_BOTTOM_Y + safeSpecRadius)))
+        : minY;
       const rawY = minY + row * rowSpan + jitterY;
-      let laneY = rawY < minY ? minY : rawY > maxY ? maxY : rawY;
+      let laneY = rawY < unitMinY ? unitMinY : rawY > maxY ? maxY : rawY;
 
       // Ensure initial grid slots respect strict clearance against already-placed units
       // (especially around colossal r=44 Boss wardens where rowSpan=34 < 0.55*(44+20)=35.2).
@@ -756,6 +764,9 @@ export function createStressSimState(
             const fy = (baseFracY + c * 0.38196601125) % 1;
             const cx = minX + fx * spanX;
             const cy = minY + fy * spanY;
+            if (cy < unitMinY) {
+              continue;
+            }
             const sc = evalCreatePlacementScore(
               cx,
               cy,
@@ -906,20 +917,25 @@ export function replenishStressAshers(
         liveWardens += 1;
       }
       // For immovable r=44 Boss wardens, enforce >= 52px flank clearance from both road walls
-      // so armored movers (d=40px) can never get pinned between a wall and a weight=0 Boss.
+      // so armored movers (d=40px) can never get pinned between a wall and a weight=0 Boss,
+      // and clamp top spawn Y to >= max(BOSS_ENGAGE_Y, 108 + radius) so wardens clear the Top Boss HP Bar.
       const bossWallMargin = specIsBoss ? 52 : 0;
       const minX = state.world.roadLeft + spec.radius + bossWallMargin;
       const maxX = Math.max(minX, state.world.roadRight - spec.radius - bossWallMargin);
       const spanX = Math.max(0, maxX - minX);
+      const safeSpecRadius = Number.isFinite(spec.radius) && spec.radius > 0 ? spec.radius : 0;
+      const unitSpawnTopY = specIsBoss
+        ? Math.max(spawnTopY, Math.max(BOSS_ENGAGE_Y, BOSS_HUD_BOTTOM_Y + safeSpecRadius))
+        : spawnTopY;
       const baseX = nextRange(state, minX, maxX);
-      const baseY = spawnTopY + nextRange(state, 0, maxBandSpanY);
+      const baseY = unitSpawnTopY + nextRange(state, 0, maxBandSpanY);
       const bossMaxY = specIsBoss
-        ? Math.min(maxFieldY, spawnTopY + 200)
+        ? Math.min(maxFieldY, unitSpawnTopY + 200)
         : maxFieldY;
-      const effectiveFieldSpanY = Math.max(1, bossMaxY - spawnTopY);
+      const effectiveFieldSpanY = Math.max(1, bossMaxY - unitSpawnTopY);
 
       // Evaluate deterministic clearance candidates derived from (baseX, baseY):
-      // prefer the top entry band first, then widen into open highway lanes across [spawnTopY, bossMaxY]
+      // prefer the top entry band first, then widen into open highway lanes across [unitSpawnTopY, bossMaxY]
       // so 200-unit stress replenishment never overpacks the top strip past geometric packing density.
       let bestX = baseX;
       let bestY = baseY;
@@ -929,7 +945,7 @@ export function replenishStressAshers(
       const fieldRows = 5;
       const totalCandidates = primaryCandidates + fieldCols * fieldRows;
       const seedFracX = (baseX - minX) / Math.max(1, spanX);
-      const seedFracY = (baseY - spawnTopY) / maxBandSpanY;
+      const seedFracY = (baseY - unitSpawnTopY) / maxBandSpanY;
 
       for (let c = 0; c < totalCandidates; c += 1) {
         let cx: number;
@@ -941,7 +957,7 @@ export function replenishStressAshers(
           const fracX = (seedFracX + c * 0.61803398875) % 1;
           const fracY = (seedFracY + c * 0.38196601125) % 1;
           cx = minX + fracX * spanX;
-          cy = spawnTopY + fracY * (maxBandSpanY + 32);
+          cy = unitSpawnTopY + fracY * (maxBandSpanY + 32);
         } else {
           const fi = c - primaryCandidates;
           const col = fi % fieldCols;
@@ -949,7 +965,7 @@ export function replenishStressAshers(
           const fracX = ((col + 0.5) / fieldCols + seedFracX * 0.125) % 1;
           const fracY = ((row + 0.5) / fieldRows + seedFracY * 0.1) % 1;
           cx = minX + fracX * spanX;
-          cy = spawnTopY + fracY * effectiveFieldSpanY;
+          cy = unitSpawnTopY + fracY * effectiveFieldSpanY;
         }
 
         const minRatio = evalReplenishCandidateClearance(
@@ -979,7 +995,7 @@ export function replenishStressAshers(
           const fracX = (((seedFracX + c * 0.7548776662466927 + i * 0.13) % 1) + 1) % 1;
           const fracY = (((seedFracY + c * 0.5698402909980532 + i * 0.07) % 1) + 1) % 1;
           const cx = minX + fracX * spanX;
-          const cy = spawnTopY + fracY * effectiveFieldSpanY;
+          const cy = unitSpawnTopY + fracY * effectiveFieldSpanY;
 
           const minRatio = evalReplenishCandidateClearance(
             cx,

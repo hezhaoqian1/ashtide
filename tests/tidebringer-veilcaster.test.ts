@@ -1324,4 +1324,72 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     }
     expect(p3BarrageTriggers, '[R23-3] stopRange===0 melee Boss at wall must NOT double-dip ranged_barrage').toBe(0);
   });
+
+  it('10. [R25A-1] non-climax Tidebringer death clears transient boss markers and unlinks surviving summoned escorts (summonerBossId === undefined)', () => {
+    const state = createSimState(10025, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 400;
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    boss.phaseTransitionTicks = 0;
+
+    // Advance P1 -> P2 -> P3 (Phase 3 summons 2 cinder-dart escorts linked via summonerBossId = boss.id)
+    for (let t = 0; t < 20 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    boss.phaseTransitionTicks = 0;
+    boss.hp = Math.ceil(boss.maxHp * 0.35);
+    boss.shield = 0;
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 20 && boss.formIndex === 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(3);
+
+    const linkedBefore = state.ashers.filter((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id);
+    expect(linkedBefore.length, 'Phase 3 must have live escorts linked to boss before death').toBeGreaterThanOrEqual(1);
+
+    // Move escorts well off the firing line so only the Boss is killed, and finish off the Boss
+    for (let i = 0; i < linkedBefore.length; i += 1) {
+      linkedBefore[i]!.x = i % 2 === 0 ? 90 : 450;
+      linkedBefore[i]!.y = 260;
+      linkedBefore[i]!.hp = 500;
+      linkedBefore[i]!.maxHp = 500;
+    }
+    boss.phaseTransitionTicks = 0;
+    boss.hp = 1;
+    boss.shield = 0;
+    boss.telegraphKind = 'ranged_barrage';
+    boss.telegraphTicksLeft = 30;
+    boss.activeTetherCount = 1;
+    state.turret.fireCooldown = 0;
+    state.projectiles = [];
+
+    for (let t = 0; t < 30 && boss.hp > 0; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+    }
+    expect(boss.hp, 'Veilcaster must be killed').toBeLessThanOrEqual(0);
+    expect(boss.telegraphKind, '[R25A-1] dead boss telegraphKind cleared').toBeNull();
+    expect(boss.telegraphTicksLeft, '[R25A-1] dead boss telegraphTicksLeft cleared').toBe(0);
+    expect(boss.activeTetherCount, '[R25A-1] dead boss activeTetherCount cleared').toBe(0);
+
+    const aliveSurviving = linkedBefore.filter((e) => e.hp > 0);
+    expect(aliveSurviving.length, 'surviving escorts remain alive after non-climax boss death').toBeGreaterThanOrEqual(1);
+    for (const escort of aliveSurviving) {
+      expect(
+        escort.summonerBossId,
+        '[R25A-1] surviving escort must NOT retain dangling summonerBossId after non-climax boss death',
+      ).toBeUndefined();
+    }
+  });
 });

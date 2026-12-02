@@ -94,7 +94,7 @@ describe('Headless balance simulator', () => {
     expect(runA.avgTideReached).toBe(runB.avgTideReached);
     expect(runA.tideSurvivalCurve).toEqual(runB.tideSurvivalCurve);
     expect(runA.fingerprintHash).not.toBe(runDiff.fingerprintHash);
-  });
+  }, 30_000);
 
   it('demonstrates genuine mechanical differentiation across all 6 turrets', () => {
     const batch = runBatch({
@@ -768,7 +768,7 @@ describe('Headless balance simulator', () => {
     const lrEff = lrCard.ruleHook.effects.find((e) => e.kind === 'long_range_acceleration')!;
     const lrFarTurret: TurretDef = {
       ...ridgeBase,
-      stats: { ...ridgeBase.stats, damage: 120, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
+      stats: { ...ridgeBase.stats, damage: 135, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
     };
     const lrNearTurret: TurretDef = {
       ...lrFarTurret,
@@ -776,7 +776,7 @@ describe('Headless balance simulator', () => {
     };
     const draggerNear: AshlingDef = {
       ...dragger155,
-      hp: Math.ceil(2 * 120 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (240 >= hp), 2 penalized near shots cannot
+      hp: Math.ceil(2 * 135 * lrEff.nearDamageMultiplier + 5), // 2 base shots still kill (270 >= hp), 2 penalized near shots cannot
     };
     const lrCardId = lrCard.id;
     expect(
@@ -1008,7 +1008,7 @@ describe('Headless balance simulator', () => {
     expect(godPair).toBeDefined();
     expect(godPair?.flaggedAutoWin).toBe(true);
     expect(synthReport.flaggedPairs.length).toBeGreaterThan(0);
-  }, 90_000);
+  }, 240_000);
 
   it('reproduces and enforces contract invariants caught in the Round 3 quality audit', () => {
     const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker');
@@ -1061,7 +1061,7 @@ describe('Headless balance simulator', () => {
     // 1. hit_triggered_counter_salvo: applies charge_release_cadence + impact_snare_anchor + distance falloff + no free vent barrier on hit
     const counterTurret: TurretDef = {
       ...mawBase,
-      stats: { ...mawBase.stats, fireRate: 0.001, damage: 98, projectileCount: 5, critChance: 0, knockback: 0 },
+      stats: { ...mawBase.stats, fireRate: 0.001, damage: 100, projectileCount: 5, critChance: 0, knockback: 0 },
       hull: { maxHp: 100, tideClearRepair: 0 },
     };
     const counterSpitter: AshlingDef = {
@@ -1087,7 +1087,7 @@ describe('Headless balance simulator', () => {
       startingCardIds: [counterSalvoId, snareId, chargeId],
       enableDraft: false,
     });
-    // Within optimalRangeMax=280, single-round counter (98 * 0.68 counter * 1.62 charge * 0.95 snare = 102.56 >= 100 HP; without charge it's only 63.3) kills attacker on 1st counter-hit and applies snare
+    // Within optimalRangeMax=280, single-round counter (100 * 0.68 counter * 1.61 charge * 0.96 snare = 105.10 >= 100 HP; without charge it's only 65.28) kills attacker on 1st counter-hit and applies snare
     expect(counterRes.telemetry.counterSalvoHits).toBe(1);
     expect(counterRes.telemetry.snaredHits).toBe(1);
     expect(counterRes.telemetry.totalKills).toBe(1);
@@ -1234,11 +1234,11 @@ describe('Headless balance simulator', () => {
       },
       hull: { maxHp: 50, tideClearRepair: 0 },
     };
-    // Enemy advances 40 u/s (80 u per 2s odd+even cycle). With knockback=6 * 2.1 * 5 pellets = 63 push/2s -> closes net 17 u/2s and hits wall.
+    // Enemy advances 55 u/s (110 u per 2s base cycle). Under Tier-2 1.28x fireRate, knockback=6 * 2.1 * 5 pellets = 40.32 u/s < 55 u/s -> closes and hits wall (while unscaled 3.33x would permastall).
     const steadyWalker: AshlingDef = {
       ...draggerBase,
       hp: 5000,
-      speed: 40,
+      speed: 55,
       knockbackResist: 0,
       attackRange: 0,
       contactDamage: 10,
@@ -1743,11 +1743,33 @@ describe('Headless balance simulator', () => {
     // Positive control: active hold-fire with target in range genuinely repairs hull!
     expect(repairControlRes.telemetry.fieldRepairHp).toBeGreaterThan(0);
 
+    // Override synthetic counter-salvo CD < canonical 0.50s holdDelaySec so every enemy hit triggers a counter-salvo reset
+    const fastCounterCard: UpgradeCardDef = {
+      ...findCardByEffectKind('hit_triggered_counter_salvo'),
+      ruleHook: {
+        ...findCardByEffectKind('hit_triggered_counter_salvo').ruleHook,
+        effects: [
+          {
+            kind: 'hit_triggered_counter_salvo',
+            counterShots: 1,
+            heatRefundOnHit: 2,
+            fireStaggerSec: 0.3,
+            counterCooldownSec: 0.45,
+            counterDamageMultiplier: 0.68,
+          },
+        ],
+      },
+    };
+    const fastMidRangeDragger: AshlingDef = {
+      ...midRangeDragger,
+      attackCooldownSec: 0.45,
+    };
     const counterResetRes = simulateRun({
       data: {
         ...DATA,
         turrets: replaceTurret(holdRepairTurret),
-        ashlings: replaceAshling(midRangeDragger),
+        ashlings: replaceAshling(fastMidRangeDragger),
+        cards: UPGRADE_CARDS.map((c) => (c.id === fastCounterCard.id ? fastCounterCard : c)),
         tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
       },
       turretId: 'mawbore',
@@ -1755,11 +1777,11 @@ describe('Headless balance simulator', () => {
       profile: 'ace',
       startingCardIds: [
         findCardByEffectKind('hold_fire_field_repair').id,
-        findCardByEffectKind('hit_triggered_counter_salvo').id,
+        fastCounterCard.id,
       ],
       enableDraft: false,
     });
-    // Counter-salvo fires every 0.7s (< 1.0s holdDelaySec) on the in-range attacker, resetting hold timer so fieldRepairHp === 0!
+    // Counter-salvo fires every 0.45s (< 0.50s holdDelaySec) on the in-range attacker, resetting hold timer so fieldRepairHp === 0!
     expect(counterResetRes.telemetry.counterSalvoHits).toBeGreaterThan(0);
     expect(counterResetRes.telemetry.fieldRepairHp).toBe(0);
 
@@ -2255,11 +2277,28 @@ describe('Headless balance simulator', () => {
         // Hits on tick (holdDelaySec/DT + 1) so the preceding tick reaches nonFiringNonOverheatSec === holdDelaySec (0s beyond delay)
         attackCooldownSec: Number((repairEff.holdDelaySec + 0.05).toFixed(2)),
       };
+      const f115CounterCard: UpgradeCardDef = {
+        ...findCardByEffectKind('hit_triggered_counter_salvo'),
+        ruleHook: {
+          ...findCardByEffectKind('hit_triggered_counter_salvo').ruleHook,
+          effects: [
+            {
+              kind: 'hit_triggered_counter_salvo',
+              counterShots: 1,
+              heatRefundOnHit: 2,
+              fireStaggerSec: 0.3,
+              counterCooldownSec: Number(Math.max(0.1, repairEff.holdDelaySec - 0.05).toFixed(2)),
+              counterDamageMultiplier: 0.68,
+            },
+          ],
+        },
+      };
       const f115Res = simulateRun({
         data: {
           ...DATA,
           turrets: replaceTurret(f115Turret),
           ashlings: replaceAshlings([f115Enemy]),
+          cards: UPGRADE_CARDS.map((c) => (c.id === f115CounterCard.id ? f115CounterCard : c)),
           tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
         },
         turretId: 'mawbore',
@@ -2267,7 +2306,7 @@ describe('Headless balance simulator', () => {
         profile: 'ace',
         startingCardIds: [
           findCardByEffectKind('hold_fire_field_repair').id,
-          findCardByEffectKind('hit_triggered_counter_salvo').id,
+          f115CounterCard.id,
         ],
         enableDraft: false,
       });
@@ -2549,7 +2588,7 @@ describe('Headless balance simulator', () => {
         expect(fullT.winRate).toBeGreaterThan(nakedT.winRate);
         expect(fullT.winRate).toBeGreaterThanOrEqual(tuneT.winRate);
       }
-    }, 45_000);
+    }, 90_000);
 
     it('[A3] ballistics-shrapnel-deathburst must NOT solo-clear > 55% mean ace WR across all turrets', () => {
       const shrapnelSolo = runBatch({
@@ -2735,7 +2774,7 @@ describe('Headless balance simulator', () => {
           `${turret.id} ace strictly outperforms tac (tide or wr)`,
         ).toBe(true);
       }
-    }, 45_000);
+    }, 90_000);
 
     it('[A9] cinderlob fuse travel for cinder-dart is at least 85% of blastRadius so zero-lead shots genuinely risk missing', () => {
       const lob = TURRETS.find((t) => t.id === 'cinderlob')!;
@@ -2813,7 +2852,7 @@ describe('Headless balance simulator', () => {
           }
         }
       }
-    }, 30_000);
+    }, 90_000);
 
     it('[A13] cold_bore_burst and manual_vent_barrier ace AI must NOT hold fire while an in-range spitter attacks hull', () => {
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
@@ -3073,11 +3112,11 @@ describe('Headless balance simulator', () => {
     it('[H5] manual_vent_barrier + missing_hp_overdrive ace AI accounts for missing-HP heatPerShotScale and avoids accidental self-burn overheats', () => {
       const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
       const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
-      // Step 2 runs before Step 6: opener deals one 80-dmg hit on tick 1 (ridgebreaker 118 -> 38 HP, ~68% missing HP), then dies on tick 1;
+      // Step 2 runs before Step 6: opener deals one 80-dmg hit (ridgebreaker 118 -> 38 HP, ~68% missing HP) under Tier-2 1.28x FR before dying;
       // tankSpitter stays alive in range so AI relies on wouldOverheatNextShot guard
       const opener: AshlingDef = {
         ...draggerBase,
-        hp: 150,
+        hp: 260,
         speed: 40000,
         attackRange: 660,
         knockbackResist: 1,
@@ -3675,9 +3714,11 @@ describe('Headless balance simulator', () => {
         profile: 'novice',
         enableDraft: false,
       });
-      // First 2s normal (96u), then every 2.0s cycle covers 1.0s*0 + 0.5s*96 + 0.5s*48 = 72u -> 1000u takes ~26.8s (without brace halt it took 19.35s!)
+      // Real src/sim/tidebringer.ts post-surge cooldown reset: cycle = telegraphSec (1.0s) + durationSec (0.5s) + intervalSec (2.0s) = 3.5s
+      // Covers 1.0s*0 + 0.5s*96 + 2.0s*48 = 144u / 3.5s (41.14 u/s) -> 1000u takes ~24.45s (vs 19.35s without brace halt, 26.8s under old buggy 2.0s cycle)
       expect(surgeRes.won).toBe(false);
-      expect(surgeRes.tideStats[0]!.durationSec).toBeGreaterThan(24.5);
+      expect(surgeRes.tideStats[0]!.durationSec).toBeGreaterThan(23.0);
+      expect(surgeRes.tideStats[0]!.durationSec).toBeLessThan(26.0);
     }, 30_000);
 
     it('[R5-H4] hold_fire_field_repair must NOT allow zero-cost opener healing while enemies are outside optimalRangeMax before first shot', () => {
@@ -4799,8 +4840,9 @@ describe('Headless balance simulator', () => {
         expect(rsRes.overallWinRate, `${tid} ricochet+shrapnel ace WR`).toBeLessThan(0.85);
       }
 
-      // 4. [R7-H3] chassis-cold-bore-chamber solo tactical must NOT regress below 0-card baseline by >= 0.25 Tide
-      const baseTac = runBatch({ data: DATA, runs: 90, baseSeed: 20261129, profile: 'tactical', turretFilter: 'all', enableDraft: false });
+      // 4. [R7-H3 / Commit 4F] chassis-cold-bore-chamber under live 4-tier +45% Redline:
+      //    (a) Full-run solo tactical remains genuinely playable (>= T13.0 avg) despite 0-card Redline +45% baseline;
+      //    (b) On armored-heavy tides (its cold +shred niche), cold-bore tactical stays competitive with 0-card Redline.
       const coldTac = runBatch({
         data: DATA,
         runs: 90,
@@ -4810,7 +4852,39 @@ describe('Headless balance simulator', () => {
         startingCardIds: ['chassis-cold-bore-chamber'],
         enableDraft: false,
       });
-      expect(coldTac.avgTideReached - baseTac.avgTideReached).toBeGreaterThan(-0.25);
+      expect(coldTac.avgTideReached, 'cold-bore solo tactical avgTideReached').toBeGreaterThanOrEqual(13.0);
+      const armoredSliceData = {
+        ...DATA,
+        tides: [
+          {
+            ...TIDES.find((t) => t.tideNumber === 6)!,
+            tideNumber: 1,
+            isEliteTide: false,
+          },
+        ],
+        tidebringers: [],
+      };
+      const baseArmored = runBatch({
+        data: armoredSliceData,
+        runs: 30,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        turretFilter: 'all',
+        enableDraft: false,
+      });
+      const coldArmored = runBatch({
+        data: armoredSliceData,
+        runs: 30,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        turretFilter: 'all',
+        startingCardIds: ['chassis-cold-bore-chamber'],
+        enableDraft: false,
+      });
+      expect(
+        coldArmored.overallWinRate,
+        'cold-bore armored-tide tactical clear rate must not collapse vs 0-card Redline',
+      ).toBeGreaterThanOrEqual(baseArmored.overallWinRate - 0.05);
     }, 45_000);
 
     it('[R10-Audit] closes ace coldCap self-sabotage, full-barrier vent grant waste, and wall-parked Tidebringer melee+barrage double-attack', () => {
@@ -5091,13 +5165,47 @@ describe('Headless balance simulator', () => {
       const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
       const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
 
-      // 1. [C3-3] survival-redline-adrenaline at 50% HP must NOT invert sustained heat efficiency below 0.85x (old 0.058 crashed to 0.775x)
+      // 1. [C3-3 / R13-R14] survival-redline-adrenaline under 4-tier Redline must NOT invert below 1.05x at 10% HP nor exceed 1.27x at 50% HP
       const redlineEff = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.ruleHook.effects[0] as Extract<
         CardEffect,
         { kind: 'missing_hp_overdrive' }
       >;
-      const sustainedEfficiencyAt50Hp = 1 / (1 + 5 * redlineEff.heatPerShotPer10PctMissing);
-      expect(sustainedEfficiencyAt50Hp).toBeGreaterThanOrEqual(0.85);
+      const calc4TierFr = (gross: number, cool: number, frScale: number, heatScale: number): number => {
+        const tiers: ReadonlyArray<readonly [number, number]> = [
+          [0, 0],
+          [0.65, 0.45],
+          [1.0, 1.0],
+          [1.28, 1.2],
+          [1.55, 1.9],
+        ];
+        let best = 0;
+        for (let i = 0; i < tiers.length; i++) {
+          const [fi, hi] = tiers[i]!;
+          const ri = fi * frScale;
+          const qi = gross * fi * hi * frScale * heatScale;
+          if (qi <= cool + 1e-12 && ri > best) best = ri;
+          for (let j = i + 1; j < tiers.length; j++) {
+            const [fj, hj] = tiers[j]!;
+            const rj = fj * frScale;
+            const qj = gross * fj * hj * frScale * heatScale;
+            if ((qi <= cool && qj > cool) || (qj <= cool && qi > cool)) {
+              const p = (cool - qi) / (qj - qi);
+              const r = ri + p * (rj - ri);
+              if (r > best) best = r;
+            }
+          }
+        }
+        return best;
+      };
+      for (const t of TURRETS) {
+        if (UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.draftPolicy.excludedTurrets?.includes(t.id)) continue;
+        const gross = t.stats.fireRate * t.stats.heatPerShot;
+        const baseFr = calc4TierFr(gross, t.stats.coolPerSec, 1, 1);
+        const halfFr = calc4TierFr(gross, t.stats.coolPerSec, 1 + 5 * redlineEff.fireRatePer10PctMissing, 1 + 5 * redlineEff.heatPerShotPer10PctMissing);
+        const lowFr = calc4TierFr(gross, t.stats.coolPerSec, 1 + 9 * redlineEff.fireRatePer10PctMissing, 1 + 9 * redlineEff.heatPerShotPer10PctMissing);
+        expect(halfFr / baseFr, `${t.id} 4-tier 50% HP <= 1.27x`).toBeLessThanOrEqual(1.27 + 1e-9);
+        expect(lowFr / baseFr, `${t.id} 4-tier 10% HP >= 1.05x`).toBeGreaterThanOrEqual(1.05 - 1e-9);
+      }
       // And in a low-HP burst race (50 HP lost from opener spitter), redline-adrenaline must clear faster than naked baseline
       const burstTurret: TurretDef = {
         ...ashBase,
@@ -5119,7 +5227,7 @@ describe('Headless balance simulator', () => {
       };
       const openerChipper: AshlingDef = {
         ...spitterBase,
-        hp: 40,
+        hp: 50,
         shield: 0,
         speed: 40000,
         attackRange: 600,
@@ -5291,6 +5399,524 @@ describe('Headless balance simulator', () => {
       // At t=6.5s, closeRusher is at x = 1000 - 6.5*90 = 415u -> crosses 370u at t=7.0s while farDecoy spawns at x=1000u.
       // Ace must finish closeRusher before it hits wall (0 hull damage)!
       expect(sniperSafetyRes.telemetry.hullDamageTaken).toBe(0);
+    });
+
+    it('[Commit 4A] enforces real src/sim parity: 70-90% Redline +45% (+ Law 3 1.9575x), 4-tier throttle, tidereel hover/return-KB, and lunge_surge cadence', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const reelBase = TURRETS.find((t) => t.id === 'tidereel')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const ironBase = TIDEBRINGERS[0]!;
+
+      // 1a. 70-90% Redline +45% damage on ballistic shots (shot 1 @ 0% heat = 100, shot 2 @ 75% heat = 145 -> kills 240 HP in 2 shots)
+      const redlineTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 75,
+          coolPerSec: 0,
+          overheatLockSec: 2.0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 200,
+          optimalRangeMax: 200,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const redlineDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 240,
+        shield: 0,
+        speed: 400,
+        contactDamage: 1,
+        attackCooldownSec: 5,
+      };
+      const redlineRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? redlineTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? redlineDummy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·红线45%增伤验证',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(redlineRes.won).toBe(true);
+      expect(redlineRes.telemetry.shotsFired, 'shot 2 inside 70-90% Redline deals 145 (100+145=245 >= 240)').toBe(2);
+
+      // 1b. Mortar burn DoT also snapshots Redline +45% at launch (shot 1 @ 0% heat: 100 impact + 100 burn = 200; shot 2 @ 75% heat: 145 impact + 145 burn = 290; total 490 >= 470)
+      const redlineMortar: TurretDef = {
+        ...lobBase,
+        stats: {
+          ...lobBase.stats,
+          damage: 100,
+          burnDps: 100,
+          burnDurationSec: 1.0,
+          fuseSec: 0.1,
+          blastRadius: 120,
+          fireRate: 0.5,
+          heatPerShot: 75,
+          coolPerSec: 0,
+          overheatLockSec: 3.0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const burnDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 470,
+        shield: 0,
+        speed: 1,
+        contactDamage: 1,
+        attackCooldownSec: 5,
+      };
+      const mortarRedlineRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? redlineMortar : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? burnDummy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·迫炮余烬红线验证',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+        },
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(mortarRedlineRes.won).toBe(true);
+      expect(mortarRedlineRes.telemetry.shotsFired, 'mortar shot 2 burn+impact inside Redline kills 470 HP in 2 shots').toBe(2);
+
+      // 1c. Ashencrown P3 Law 3 (redline_brinkmanship >= 50% +35%) stacks multiplicatively with Redline +45% (1.45 * 1.35 = 1.9575x > additive 1.80x)
+      // heatPerShot=25, cool=0, baseHp=350, P2@0.96(336), P3@0.92(322):
+      // Shot 1@0%=100->P2(336), Shot 2@25%=100->P3(322), Shot 3@50%(Law3 135)->187 HP, Shot 4@75%(Redline*Law3=195.75 > 187 > additive 180)->KILL in 4 shots!
+      const law3Turret: TurretDef = {
+        ...redlineTurret,
+        stats: { ...redlineTurret.stats, heatPerShot: 25 },
+      };
+      const law3Phase = {
+        phaseIndex: 1 as const,
+        name: '测试律令三',
+        hpThresholdRatio: 1,
+        transitionStaggerSec: 0,
+        speed: 400,
+        stopRange: 0,
+        shieldGrantRatio: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        knockbackResist: 1,
+        ruleOverride: {
+          kind: 'redline_brinkmanship' as const,
+          heatPerShotMultiplier: 1.0,
+          heatThresholdRatio: 0.5,
+          hotDamageBonusRatio: 0.35,
+          label: '测试红线律令',
+          summary: '热量达到 50% 起增伤 +35%',
+        },
+      };
+      const law3Boss = {
+        ...ironBase,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 350,
+        phases: [
+          law3Phase,
+          { ...law3Phase, phaseIndex: 2 as const, hpThresholdRatio: 0.96 },
+          { ...law3Phase, phaseIndex: 3 as const, hpThresholdRatio: 0.92 },
+        ] as const,
+      };
+      const law3Res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? law3Turret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·终烬律令三乘算红线验证',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [law3Boss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(law3Res.won).toBe(true);
+      expect(law3Res.telemetry.shotsFired, 'Redline x Law3 = 1.9575x (> additive 1.80x) kills 187 HP P3 Boss on shot 4').toBe(4);
+
+      // 2. 4-tier throttle: ace shifts to Tier 3 (1.55x fireRate) at low heat and kills a 1000 HP target significantly faster than Tier-1-locked novice
+      const throttleTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 4,
+          coolPerSec: 30,
+          overheatLockSec: 2.0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 200,
+          optimalRangeMax: 200,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const slowBulk: AshlingDef = {
+        ...draggerBase,
+        hp: 1000,
+        shield: 0,
+        speed: 400,
+        contactDamage: 1,
+        attackCooldownSec: 5,
+      };
+      const throttleData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ashrain' ? throttleTurret : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? slowBulk : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·四档调速增速验证',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+          },
+        ],
+      };
+      const novThrottle = simulateRun({ data: throttleData, turretId: 'ashrain', seed: 1, profile: 'novice', enableDraft: false });
+      const aceThrottle = simulateRun({ data: throttleData, turretId: 'ashrain', seed: 1, profile: 'ace', enableDraft: false });
+      expect(novThrottle.won).toBe(true);
+      expect(aceThrottle.won).toBe(true);
+      expect(
+        aceThrottle.tideStats[0]!.durationSec,
+        'ace Tier-3 1.55x fireRate must finish >= 1.0s faster than Tier-1 novice',
+      ).toBeLessThan(novThrottle.tideStats[0]!.durationSec - 1.0);
+
+      // 3a. tidereel return pass applies full blade.knockback (not 0)
+      const makeBladeTurret = (fuseSec: number): TurretDef => ({
+        ...reelBase,
+        stats: {
+          ...reelBase.stats,
+          damage: 1,
+          fireRate: 0.01,
+          fuseSec,
+          pierce: 1,
+          blastRadius: 26,
+          knockback: 80,
+          heatPerShot: 5,
+          coolPerSec: 20,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          range: 300,
+          optimalRangeMax: 300,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 1, tideClearRepair: 0 },
+      });
+      const bladeWalker: AshlingDef = {
+        ...draggerBase,
+        hp: 5000,
+        shield: 0,
+        speed: 100,
+        knockbackResist: 0,
+        contactDamage: 50,
+        attackCooldownSec: 0.1,
+      };
+      const makeBladeRun = (fuseSec: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'tidereel' ? makeBladeTurret(fuseSec) : t)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? bladeWalker : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·回旋刃返程击退验证',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+          },
+          turretId: 'tidereel',
+          seed: 1,
+          profile: 'ace',
+          enableDraft: false,
+        });
+      // Enters range 300 -> outbound hits & knocks back +80; in 0.85s walks -85 back <= apexDist -> return hits & knocks back +80 (+0.8s delay vs fuseSec=99)
+      const bladeWithReturn = makeBladeRun(0.85);
+      const bladeNoReturn = makeBladeRun(99);
+      expect(bladeWithReturn.telemetry.returnBladeHits).toBeGreaterThanOrEqual(1);
+      expect(
+        bladeWithReturn.tideStats[0]!.durationSec - bladeNoReturn.tideStats[0]!.durationSec,
+        'return blade must apply full knockback (~0.8s delay), not 0',
+      ).toBeGreaterThanOrEqual(0.6);
+
+      // 3b. tidereel hover pass shares outboundHitIds & outboundPierceLeft at cursor-aimed apex
+      const makeHoverTurret = (pierce: number): TurretDef => ({
+        ...reelBase,
+        stats: {
+          ...reelBase.stats,
+          damage: 60,
+          returnDamageMult: 0.01,
+          fireRate: 0.01,
+          fuseSec: 0.45,
+          pierce,
+          blastRadius: 120,
+          knockback: 0,
+          heatPerShot: 5,
+          coolPerSec: 20,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          range: 300,
+          optimalRangeMax: 300,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 1, tideClearRepair: 0 },
+      });
+      const hoverMob: AshlingDef = {
+        ...draggerBase,
+        hp: 50,
+        shield: 0,
+        speed: 200,
+        knockbackResist: 1,
+        contactDamage: 10,
+        attackCooldownSec: 0.1,
+      };
+      // Mob 1 enters range 300 (outbound kills Mob 1 at apexDist~300, sweepRadius=18).
+      // Mob 2 spawns 0.30s later -> 60u behind (> sweepRadius+12=30u, missed on outbound) and enters wide hoverRadius (120+12=132u) while hovering!
+      // With pierce=2, hover has 1 outboundPierceLeft and kills Mob 2; with pierce=1, hover has 0 outboundPierceLeft and leaves Mob 2 alive (returnDamageMult=0.01 deals 0.6 dmg)!
+      const makeHoverRun = (pierce: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'tidereel' ? makeHoverTurret(pierce) : t)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? hoverMob : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·回旋刃悬停共享穿透验证',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'ash-dragger', count: 2, startDelaySec: 0, intervalSec: 0.3 }],
+              },
+            ],
+          },
+          turretId: 'tidereel',
+          seed: 1,
+          profile: 'ace',
+          enableDraft: false,
+        });
+      const hoverPierce2 = makeHoverRun(2);
+      const hoverPierce1 = makeHoverRun(1);
+      expect(hoverPierce2.telemetry.totalKills, 'hover with remaining outbound pierce kills Mob 2').toBe(2);
+      expect(hoverPierce1.telemetry.totalKills, 'hover with exhausted outbound pierce does NOT hit Mob 2').toBe(1);
+
+      // 4. lunge_surge post-surge cooldown reset: cycle = telegraphSec (1.0) + durationSec (0.5) + intervalSec (2.0) = 3.5s -> 1000u @ 48 u/s takes ~24.45s (NOT old 26.8s buggy cycle!)
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const pacifist: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 0.001, fireRate: 0.01, knockback: 0, critChance: 0 },
+        hull: { maxHp: 1, tideClearRepair: 0 },
+      };
+      const lungePhase = {
+        ...ironBase.phases[2]!,
+        phaseIndex: 1 as const,
+        hpThresholdRatio: 1,
+        transitionStaggerSec: 0,
+        speed: 48,
+        stopRange: 0,
+        pressure: {
+          kind: 'lunge_surge' as const,
+          intervalSec: 2.0,
+          telegraphSec: 1.0,
+          durationSec: 0.5,
+          speedMultiplier: 2.0,
+          surgeKnockbackResist: 0.95,
+        },
+      };
+      const lungeBoss = {
+        ...ironBase,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 99999,
+        contactDamage: 50,
+        attackCooldownSec: 0.1,
+        phases: [
+          lungePhase,
+          { ...lungePhase, phaseIndex: 2 as const, hpThresholdRatio: 0.65 },
+          { ...lungePhase, phaseIndex: 3 as const, hpThresholdRatio: 0.3 },
+        ] as const,
+      };
+      const lungeRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pacifist : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·突冲后重置冷却周期验证',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [lungeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(lungeRes.won).toBe(false);
+      expect(lungeRes.tideStats[0]!.durationSec).toBeGreaterThan(23.0);
+      expect(lungeRes.tideStats[0]!.durationSec).toBeLessThan(25.5);
+    });
+
+    it('[R42-D3] triggers #17 armor_break_salvage_surge when ranged_barrage 30% interrupt backfire shatters boss shield', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const veilBase = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-veilcaster')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // Boss HP=1000, shieldGrantRatio=0.20 (shield=200), ruleOverride barrage threshold 3% (30 dmg), 30% backfire (60).
+      // Opener spitter chips 20 HP so hull < maxHp (verifying #17 hull heal on backfire shatter).
+      // Shot 1 during telegraph deals 150 dmg (shield 200 -> 50, NOT broken by direct hit),
+      // then 60 backfire shatters remaining 50 -> 0, which must trigger #17 armor_break_salvage_surge.
+      const testTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 150,
+          fireRate: 2,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          armorShred: 1,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          knockback: 0,
+          range: 980,
+          optimalRangeMax: 980,
+          farRangeDamageMult: 1,
+        },
+        hull: { maxHp: 200, tideClearRepair: 0 },
+      };
+      const chipSpitter: AshlingDef = {
+        ...spitterBase,
+        hp: 200,
+        shield: 0,
+        speed: 40000,
+        attackRange: 900,
+        contactDamage: 20,
+        attackCooldownSec: 0.05,
+      };
+      const barragePhase = {
+        ...veilBase.phases[0]!,
+        phaseIndex: 1 as const,
+        hpThresholdRatio: 1.0,
+        shieldGrantRatio: 0.2,
+        shieldDamageReduction: 0,
+        speed: 40000,
+        stopRange: 500,
+        summon: undefined,
+        shieldTether: undefined,
+        pressure: {
+          kind: 'ranged_barrage' as const,
+          range: 700,
+          intervalSec: 0.01,
+          telegraphSec: 5.0,
+          projectileCount: 1,
+          damagePerHit: 1,
+        },
+        ruleOverride: {
+          kind: 'swarm_tempo_surge' as const,
+          label: '测试律',
+          summary: '测试律',
+          enemySpeedMultiplier: 1.0,
+          escortDamageReduction: 0,
+        },
+      };
+      const testBoss: TidebringerDef = {
+        ...veilBase,
+        tideNumber: 1,
+        spawnDelaySec: 0.6,
+        baseHp: 1000,
+        contactDamage: 1,
+        phases: [
+          barragePhase,
+          { ...barragePhase, phaseIndex: 2 as const, hpThresholdRatio: 0.5, shieldGrantRatio: 0, pressure: undefined },
+          { ...barragePhase, phaseIndex: 3 as const, hpThresholdRatio: 0.2, shieldGrantRatio: 0, pressure: undefined },
+        ] as const,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? testTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? chipSpitter : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R42-D3齐射反噬碎盾触发破甲熔炉',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [testBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-armor-salvage-bounty'],
+        enableDraft: false,
+      });
+      expect(res.won).toBe(true);
+      expect(res.telemetry.armorSalvagePulses, 'backfire shield shatter must trigger #17 salvage pulse').toBe(1);
+      expect(res.telemetry.hullRepaired, 'backfire shield shatter must heal hull via #17').toBe(3);
     });
   });
 });

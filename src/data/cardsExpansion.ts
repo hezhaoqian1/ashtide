@@ -235,6 +235,16 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
       return `${formatOneLinerNumber(eff.linkTimeoutSec)} 秒内连击两怪拴 ${formatOneLinerNumber(eff.linkDurationSec)} 秒痛链（每怪限 1 条，全屏上限 ${formatOneLinerNumber(eff.maxActiveLinks)} 条）：传导 ${formatOneLinerPct(eff.transferRatio)} 直伤（执潮者 ${formatOneLinerPct(eff.bossTransferRatio)}，${formatOneLinerPct(eff.armorShred ?? 0.5)} 破甲，0.15 秒冷却）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier ?? 0.94)} · 挂链期间产热 ${formatOneLinerPct(eff.activeHeatMultiplier)}`;
     case 'kinetic_bulwark_slam':
       return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 护罩并跨潮保留（单持限 24，搭泄压罩限 36）· 近防非反震击杀补 2 盾（单潮上限 12）· 吸伤满 ${formatOneLinerNumber(eff.absorbTriggerThreshold)} 或碎裂（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）放半圆反震（伤为基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤，吸伤封顶 ${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，未满额碎裂按吸伤比例折算、${formatOneLinerPct(eff.armorShred)} 破甲）与强震退 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 普攻击退 ${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
+    case 'furnace_overpressure_chamber':
+      return `3 档开火每产 ${formatOneLinerNumber(eff.heatPerStack)} 热叠 1 层熔压（上限 ${formatOneLinerNumber(eff.maxStacks)} 层，过热保留）· 解锁首弹零产热免 3 档散射并清空全层：直伤 +${formatOneLinerPct(eff.directDamageBonusPerStack)}/层且落点炸破甲熔渣（${formatOneLinerNumber(eff.blastDamagePerStack)}/层、上限 ${formatOneLinerNumber(eff.blastDamageCap)}、${formatOneLinerPct(eff.blastArmorShred)} 破甲）· 3 档失红线增伤且散射 +${formatOneLinerNumber(eff.tier3SpreadAddDeg)}° · 与熔芯泄爆/紧急泄压罩互斥`;
+    case 'vacuum_slipstream_lane':
+      return `单发命中 ≥ ${formatOneLinerNumber(eff.minDistinctHits)} 名不同灰者或执潮者撕开 ${formatOneLinerNumber(eff.laneDurationSec)} 秒宽幅真空槽（上限 ${formatOneLinerNumber(eff.maxActiveLanes)} 条）：横向吸拢推进中非执潮者（跳过停驻远吐，受击退抗性折减）· 执潮者槽内所受直伤 +${formatOneLinerPct(eff.bossInLaneDamageBonus)} · 全局正向击退归零 · 单发产热 +${formatOneLinerPct(eff.heatPerShotMultiplier - 1)}`;
+    case 'resonance_crater_anchor':
+      return `${formatOneLinerNumber(eff.anchorDurationSec)} 秒内于落点附近连中 ${formatOneLinerNumber(eff.requiredStacks)} 发（单轮限 +${formatOneLinerNumber(eff.maxStacksPerVolley)} 层，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）炸震荡坑：${formatOneLinerNumber(eff.requiredStacks)} × 基伤 × ${formatOneLinerPct(eff.damageScalePerStack)}（上限 ${formatOneLinerNumber(eff.maxDamageCap)}）、${formatOneLinerPct(eff.armorShred)} 破甲并击退 · 偏离锚点直伤 ${formatOneLinerPct(eff.offAnchorDamageMultiplier)} 并重置`;
+    case 'capacitor_five_hit_strike':
+      return `每累计 ${formatOneLinerNumber(eff.hitsRequired)} 次命中（单轮限 +${formatOneLinerNumber(eff.maxHitsPerVolley)}，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不计层）降 1 道落雷并链跳 ${formatOneLinerNumber(eff.maxHops - 1)} 名近邻（共 ${formatOneLinerNumber(eff.maxHops)} 击）：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤随整备增伤并按原暴率与暴伤倍率转化（上限 ${formatOneLinerNumber(eff.damageCap)}、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，单目标 ${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
+    case 'slag_mine_stake_deploy':
+      return `持续开火每 ${formatOneLinerNumber(eff.spawnIntervalSec)} 秒在侧翼公路埋 1 枚地桩（预热 ${formatOneLinerNumber(eff.armingDelaySec)} 秒，上限 ${formatOneLinerNumber(eff.maxActiveStakes)} 枚）：靠近炸 ${formatOneLinerNumber(eff.proximityDamage)} 伤（${formatOneLinerPct(eff.proximityArmorShred)} 破甲，无火）；手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 ${formatOneLinerNumber(eff.empoweredDamage)} 伤（${formatOneLinerPct(eff.empoweredArmorShred)} 破甲、击退，均随整备增伤缩放）并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} DPS 焦区 · 主炮直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)}（迫炮引信 +${formatOneLinerNumber(eff.mortarFuseAddSec)} 秒）`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -600,6 +610,46 @@ export type ExpansionCardEffect =
       readonly normalKnockbackMultiplier: number;
       /** 主炮常规直击伤害倍率（全炮通用代价，焦区不受影响），默认 0.92 */
       readonly directDamageMultiplier: number;
+    }
+  | {
+      readonly kind: 'furnace_overpressure_chamber';
+      readonly heatPerStack: number; readonly maxStacks: number; readonly idleResetSec: number;
+      readonly directDamageBonusPerStack: number; readonly blastRadiusRoadUnits: number;
+      readonly blastDamagePerStack: number; readonly blastDamageCap: number;
+      readonly blastArmorShred: number; readonly tier3SpreadAddDeg: number;
+    }
+  | {
+      readonly kind: 'vacuum_slipstream_lane';
+      readonly minDistinctHits: number; readonly laneDurationSec: number; readonly laneWidthRoadUnits: number;
+      readonly maxActiveLanes: number; readonly pullSpeedRoadUnitsPerSec: number;
+      readonly bossInLaneDamageBonus: number;
+      readonly knockbackMultiplier: number; readonly heatPerShotMultiplier: number;
+    }
+  | {
+      readonly kind: 'resonance_crater_anchor';
+      readonly anchorRadiusRoadUnits: number; readonly anchorDurationSec: number;
+      readonly requiredStacks: number; readonly maxStacksPerVolley: number; readonly cooldownSec: number;
+      readonly craterRadiusRoadUnits: number; readonly damageScalePerStack: number; readonly maxDamageCap: number;
+      readonly armorShred: number; readonly knockbackRoadUnits: number; readonly offAnchorDamageMultiplier: number;
+    }
+  | {
+      readonly kind: 'capacitor_five_hit_strike';
+      readonly hitsRequired: number; readonly maxHitsPerVolley: number; readonly cooldownSec: number;
+      readonly chainRadiusRoadUnits: number; readonly maxHops: number; readonly baseDamage: number;
+      readonly baseDamageScale: number; readonly critConversionScale: number;
+      readonly damageCap: number; readonly armorShred: number; readonly stunDurationSec: number; readonly stunImmunitySec: number;
+    }
+  | {
+      readonly kind: 'slag_mine_stake_deploy';
+      readonly spawnIntervalSec: number; readonly activeFireSpanSec: number; readonly armingDelaySec: number;
+      readonly stakeLifetimeSec: number; readonly maxActiveStakes: number;
+      readonly proximityTriggerRoadUnits: number; readonly proximityDamage: number;
+      readonly proximityBlastRoadUnits: number; readonly proximityArmorShred: number;
+      readonly empoweredDamage: number; readonly empoweredBlastRoadUnits: number;
+      readonly empoweredArmorShred: number; readonly empoweredKnockbackRoadUnits: number;
+      readonly burnRadiusRoadUnits: number; readonly burnDurationSec: number; readonly burnDps: number;
+      readonly directDamageMultiplier: number;
+      readonly projectileSpeedMultiplier: number; readonly mortarFuseAddSec: number;
     };
 
 export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
@@ -607,7 +657,7 @@ export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
 }
 
 export interface ExpansionDraftPolicy extends DraftPolicy {
-  /** 为 true 时，仅在炮台固有焦区（burnDurationSec > 0）或已持有焦区生成卡（#36）时允许入池 */
+  /** 为 true 时，仅在炮台固有焦区（burnDurationSec > 0）或已持有焦区生成卡（#36/#57）时允许入池 */
   readonly requiresBurnSource?: boolean;
   /** 与指定卡牌 ID 双向互斥（任一方已持有时另一方不可抽取或应用，不修改基线 cards.ts） */
   readonly conflictsWithCardIds?: readonly string[];
@@ -1135,7 +1185,7 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '仅在拥有焦区来源（燃雷迫炮或已持埋信引燃栓）时入池。主炮非跳弹直击/回旋命中已预热 ≥ 0.25 秒焦区内灰者，或迫炮起爆覆盖已预热焦区时，立即引爆并吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出高额油气爆伤（剩余灼烧 ×1.65 + 34，伤上限 45–110，50% 破甲，同帧限 2 爆、同目标 0.25 秒受爆间隔）；主炮产热 +8%、迫炮常态爆径 95%。',
+      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮非跳弹直击/回旋命中预热 ≥ 0.25 秒焦区内灰者，或迫炮起爆覆盖已预热焦区时，立即引爆吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出油气爆伤（剩余灼烧 ×1.65 + 34，伤上限 45–110，50% 破甲，同帧限 2 爆、同目标 0.25 秒受爆间隔）；主炮产热 +8%、迫炮常态爆径 95%。',
     playstyleShift:
       '把「留地焦区慢烤」升级为「先铺火、等 0.25 秒立刻点爆清屏」的瞬时高爆二段连招，迫炮引爆焦区后需重新铺火形成节拍循环。',
     tradeoffSummary:
@@ -1251,6 +1301,99 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
   },
 };
 
+// Batch 2B: 5 Expansion Cards (#24, #30, #38, #44, #57)
+const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
+  id: 'chassis-furnace-overpressure', name: '窑压蓄爆膛', category: 'chassis', archetype: 'thermal', rarity: 'rare',
+  oneLiner: '超频连射蓄熔压，过热首弹零热免散炸落点破甲熔渣',
+  tags: ['overheat_payoff', 'overclock_stack', 'slag_blast'],
+  ruleHook: {
+    targetRule: 'heat_cycle', trigger: 'on_overheat',
+    ruleChangeSummary: '3 超频档开火每耗 13 热叠 1 层熔压（上限 5 层，离 3 档或停火 1.20 秒清零；过热保留）。解锁首弹零产热免 3 档散射并清空全层：每层直伤 +7% 且落点炸破甲熔渣（每层 58 伤、上限 290、55% 破甲）。3 档失红线增伤且散射 +3.5°；与熔芯泄爆/紧急泄压罩互斥（排除余烬/裂口/骤雨/折潮）。',
+    playstyleShift: '将过热重写为蓄能巅峰——主动挂 3 档连射耗热叠满 5 层熔压强行过热，扛过锁死后用零热满载精准首弹重创重甲或执潮者核心，并无缝循环下一轮 5 层蓄压。',
+    tradeoffSummary: '3 超频档失去固有红线 +45% 增伤并额外增加 3.5° 散射，每次兑现爆发前须硬扛完整过热锁死，且与熔芯泄爆/紧急泄压罩互斥。',
+    effects: [{
+      kind: 'furnace_overpressure_chamber', heatPerStack: 13, maxStacks: 5, idleResetSec: 1.2,
+      directDamageBonusPerStack: 0.07, blastRadiusRoadUnits: 115, blastDamagePerStack: 58,
+      blastDamageCap: 290, blastArmorShred: 0.55, tier3SpreadAddDeg: 3.5,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel'], exclusiveGroup: 'overheat_stance' },
+};
+
+const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
+  id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
+  oneLiner: '3穿或击执潮开槽聚怪，执潮+16%伤；零击退产热+12%',
+  tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
+  ruleHook: {
+    targetRule: 'impact_trigger', trigger: 'on_hit',
+    ruleChangeSummary: '单发弹体命中 ≥ 3 名不同灰者或命中执潮者时，沿弹道撕开持续 1.40 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中的非执潮者横向吸拢向中轴（跳过停驻远吐，受击退抗性折减）；执潮者处于真空槽内时所受主炮直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
+    playstyleShift: '打造自循环纵列串烧阵——先用 3 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿清扫并重创槽内执潮者。',
+    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
+    effects: [{
+      kind: 'vacuum_slipstream_lane', minDistinctHits: 3, laneDurationSec: 1.4, laneWidthRoadUnits: 84,
+      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 96, bossInLaneDamageBonus: 0.16,
+      knockbackMultiplier: 0, heatPerShotMultiplier: 1.12,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] },
+};
+
+const RESONANCE_CRATER: ExpansionUpgradeCardDef = {
+  id: 'ballistics-resonance-crater', name: '同点共振坑', category: 'ballistics', archetype: 'blast', rarity: 'common',
+  oneLiner: '连击同落点3发引爆震荡弹坑，偏离锚点直伤82%并重置',
+  tags: ['spot_focus', 'resonance_blast', 'knockback'],
+  ruleHook: {
+    targetRule: 'impact_trigger', trigger: 'on_hit',
+    ruleChangeSummary: '记录首击共振锚点，2.20 秒内有效主炮命中锚点附近累计 3 发（单轮齐射限 +1 层，引爆后冷却 1.35 秒）即在锚点炸出震荡坑：造成 3 × 有效基伤 × 45% 伤害（上限 110、45% 破甲并击退）并清空层数；偏离锚点的独立齐射直伤降至 82% 并重置锚点（排除裂口/骤雨）。',
+    playstyleShift: '从随意全屏扫射转为死守咽喉交汇点「三拍定点打桩」，借稳定震荡坑控场并压制重甲推进。',
+    tradeoffSummary: '频繁转火救场时会反复偏离锚点并吃 82% 直伤折损，且受单轮至多叠 1 层与 1.35 秒冷却约束。',
+    effects: [{
+      kind: 'resonance_crater_anchor', anchorRadiusRoadUnits: 80, anchorDurationSec: 2.2, requiredStacks: 3,
+      maxStacksPerVolley: 1, cooldownSec: 1.35, craterRadiusRoadUnits: 105, damageScalePerStack: 0.45,
+      maxDamageCap: 110, armorShred: 0.45, knockbackRoadUnits: 20, offAnchorDamageMultiplier: 0.82,
+    }],
+  },
+  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5, excludedTurrets: ['mawbore', 'ashrain'] },
+};
+
+const CAPACITOR_STRIKE: ExpansionUpgradeCardDef = {
+  id: 'ballistics-capacitor-strike', name: '蓄荷五击雷', category: 'ballistics', archetype: 'chain', rarity: 'common',
+  oneLiner: '每累计命中5次降落雷并链跳2名近邻，暴击归零转雷伤',
+  tags: ['hit_counter', 'chain_stun', 'crit_convert'],
+  ruleHook: {
+    targetRule: 'impact_trigger', trigger: 'on_hit',
+    ruleChangeSummary: '主炮有效命中每累计 5 次（单轮限 +2 次，0.85 秒冷却内不计层）在命中处降 1 道落雷并链跳至多 2 名近邻（共 3 击）：每击造成随整备增伤及原暴率与暴伤倍率转化的破甲雷伤（9+36% 基伤×暴击转化，上限 150、35% 破甲）并麻痹非执潮者 0.35 秒（抗性折减，单目标 1.80 秒免疫）；主炮常规暴击归零（排除余烬/裂口）。',
+    playstyleShift: '舍弃随机暴击波动，将炮台与卡牌暴击率及暴伤倍率稳定转化为「五击一雷」破甲三击链雷与短控麻痹节奏。',
+    tradeoffSummary: '常规射击暴击率永久归零且 0.85 秒冷却内不累计层数，单体慢速集火时失去随机暴击爆发。',
+    effects: [{
+      kind: 'capacitor_five_hit_strike', hitsRequired: 5, maxHitsPerVolley: 2, cooldownSec: 0.85,
+      chainRadiusRoadUnits: 135, maxHops: 3, baseDamage: 9, baseDamageScale: 0.36,
+      critConversionScale: 2.4, damageCap: 150, armorShred: 0.35, stunDurationSec: 0.35, stunImmunitySec: 1.8,
+    }],
+  },
+  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5, excludedTurrets: ['cinderlob', 'mawbore'] },
+};
+
+const SLAG_MINE_STAKE: ExpansionUpgradeCardDef = {
+  id: 'ballistics-slag-mine-stake', name: '震雷地桩', category: 'ballistics', archetype: 'summon', rarity: 'common',
+  oneLiner: '连射侧埋熔渣地桩，手打扩爆留火；直伤94%且弹速80%',
+  tags: ['deployable_mine', 'shootable_detonate', 'burn_zone'],
+  ruleHook: {
+    targetRule: 'fire_cadence', trigger: 'on_fire',
+    ruleChangeSummary: '持续开火每 4.50 秒于前方侧翼公路埋 1 枚地桩（预热 0.30 秒、限 3 枚、不顶替他物）：灰者靠近炸 28 伤（35% 破甲、无火）；主炮手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 82 伤（45% 破甲、重击退，均随整备增伤）并留 1.50 秒 12 DPS 焦区（迫炮引爆油气时不留火）；主炮直伤降至 94%、弹速降至 80%（迫炮引信 +0.10 秒）。',
+    playstyleShift: '持续压制火力同步在侧翼公路铺设地桩，看准重甲群靠近瞬间主动甩枪点爆，打出大范围扩爆与焦区联动。',
+    tradeoffSummary: '主炮直伤降至 94%、弹速降至 80%（迫炮引信 +0.10 秒），且手打地桩消耗 1 层贯穿并须主动甩枪引爆。',
+    effects: [{
+      kind: 'slag_mine_stake_deploy', spawnIntervalSec: 4.5, activeFireSpanSec: 2.0, armingDelaySec: 0.3,
+      stakeLifetimeSec: 18.0, maxActiveStakes: 3, proximityTriggerRoadUnits: 42, proximityDamage: 28,
+      proximityBlastRoadUnits: 75, proximityArmorShred: 0.35, empoweredDamage: 82, empoweredBlastRoadUnits: 115,
+      empoweredArmorShred: 0.45, empoweredKnockbackRoadUnits: 40, burnRadiusRoadUnits: 70, burnDurationSec: 1.5,
+      burnDps: 12, directDamageMultiplier: 0.94, projectileSpeedMultiplier: 0.8, mortarFuseAddSec: 0.1,
+    }],
+  },
+  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+};
+
 export const EXPANSION_UPGRADE_CARDS: readonly ExpansionUpgradeCardDef[] = [
   GEARSHIFT_SURGE,
   REDLINE_GOVERNOR,
@@ -1267,6 +1410,11 @@ export const EXPANSION_UPGRADE_CARDS: readonly ExpansionUpgradeCardDef[] = [
   SCORCH_FUEL_AIR,
   PAIN_SHACKLE,
   KINETIC_BULWARK_SLAM,
+  FURNACE_OVERPRESSURE,
+  VACUUM_SLIPSTREAM,
+  RESONANCE_CRATER,
+  CAPACITOR_STRIKE,
+  SLAG_MINE_STAKE,
 ];
 
 export const EXPANSION_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef>> = {
@@ -1285,6 +1433,11 @@ export const EXPANSION_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardD
   [SCORCH_FUEL_AIR.id]: SCORCH_FUEL_AIR,
   [PAIN_SHACKLE.id]: PAIN_SHACKLE,
   [KINETIC_BULWARK_SLAM.id]: KINETIC_BULWARK_SLAM,
+  [FURNACE_OVERPRESSURE.id]: FURNACE_OVERPRESSURE,
+  [VACUUM_SLIPSTREAM.id]: VACUUM_SLIPSTREAM,
+  [RESONANCE_CRATER.id]: RESONANCE_CRATER,
+  [CAPACITOR_STRIKE.id]: CAPACITOR_STRIKE,
+  [SLAG_MINE_STAKE.id]: SLAG_MINE_STAKE,
 };
 
 export const ALL_UPGRADE_CARDS: readonly AnyUpgradeCardDef[] = [
@@ -1320,7 +1473,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('chassis-kill-vent'),
     cardSummary: '击杀排热并在过热时缩锁，但常态自然散热变慢。',
     detailSummary: getDynamicBaseDetailSummary('chassis-kill-vent'),
-    synergyPartnerIds: ['chassis-gearshift-surge'],
+    synergyPartnerIds: ['chassis-gearshift-surge', 'chassis-furnace-overpressure'],
   },
   'survival-redline-adrenaline': {
     archetype: 'thermal',
@@ -1360,7 +1513,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('chassis-cold-bore-chamber'),
     cardSummary: '低温点射高伤带破甲，但高热扫射变软且散热略降。',
     detailSummary: getDynamicBaseDetailSummary('chassis-cold-bore-chamber'),
-    synergyPartnerIds: ['survival-emergency-purge-shield', 'survival-recoil-bulwark'],
+    synergyPartnerIds: ['survival-emergency-purge-shield', 'survival-recoil-bulwark', 'chassis-furnace-overpressure'],
   },
   'chassis-charge-capacitor': {
     archetype: 'pierce',
@@ -1392,7 +1545,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('ballistics-gravity-tether'),
     cardSummary: '命中重度拖慢灰者推进，但失去击退且直伤略降。',
     detailSummary: getDynamicBaseDetailSummary('ballistics-gravity-tether'),
-    synergyPartnerIds: ['ballistics-ember-detonator', 'ballistics-arc-pylon-beacon'],
+    synergyPartnerIds: ['ballistics-ember-detonator', 'ballistics-arc-pylon-beacon', 'ballistics-resonance-crater'],
   },
   'ballistics-sniper-horizon': {
     archetype: 'pierce',
@@ -1457,7 +1610,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('tide-narrow-choke'),
     cardSummary: '收束灰潮进窄道便于集中贯穿，但灰者血盾变厚。',
     detailSummary: getDynamicBaseDetailSummary('tide-narrow-choke'),
-    synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion'],
+    synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion', 'ballistics-vacuum-slipstream', 'ballistics-slag-mine-stake'],
   },
   'tide-split-harvest': {
     archetype: 'blast',
@@ -1465,7 +1618,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('tide-split-harvest'),
     cardSummary: '分裂怪变多且多裂幼体，收割幼体本潮持续叠暴。',
     detailSummary: getDynamicBaseDetailSummary('tide-split-harvest'),
-    synergyPartnerIds: ['ballistics-overkill-concussion', 'chassis-gearshift-surge'],
+    synergyPartnerIds: ['ballistics-overkill-concussion', 'chassis-gearshift-surge', 'ballistics-capacitor-strike'],
   },
   'tide-glass-bounty': {
     archetype: 'pierce',
@@ -1489,6 +1642,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
       'ballistics-skewer-rupture',
       'tide-split-harvest',
       'chassis-quench-discharge',
+      'ballistics-capacitor-strike',
     ],
   },
   [REDLINE_GOVERNOR.id]: {
@@ -1511,6 +1665,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
       'ballistics-overkill-concussion',
       'tide-narrow-choke',
       'ballistics-casing-bypass',
+      'ballistics-vacuum-slipstream',
     ],
   },
   [GUARDRAIL_BANKSHOT.id]: {
@@ -1548,6 +1703,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
       'survival-aegis-discharge',
       'survival-recoil-bulwark',
       'ballistics-scorch-fuel-air',
+      'ballistics-resonance-crater',
     ],
   },
   [ARC_CONDUCTOR.id]: {
@@ -1619,7 +1775,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     oneLiner: SCORCH_FUEL_AIR.oneLiner,
     cardSummary: '命中焦区引爆油气火海，迫炮引爆不留新火；主炮增热。',
     detailSummary: buildExpansionCardDetailSummary(SCORCH_FUEL_AIR),
-    synergyPartnerIds: ['ballistics-ember-detonator'],
+    synergyPartnerIds: ['ballistics-ember-detonator', 'ballistics-slag-mine-stake'],
   },
   [PAIN_SHACKLE.id]: {
     archetype: PAIN_SHACKLE.archetype,
@@ -1636,6 +1792,36 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     cardSummary: '近杀补盾跨潮留，吸满碎裂炸震退；直伤击退降。',
     detailSummary: buildExpansionCardDetailSummary(KINETIC_BULWARK_SLAM),
     synergyPartnerIds: ['survival-aegis-discharge', 'survival-emergency-purge-shield'],
+  },
+  [FURNACE_OVERPRESSURE.id]: {
+    archetype: FURNACE_OVERPRESSURE.archetype, rarity: FURNACE_OVERPRESSURE.rarity, oneLiner: FURNACE_OVERPRESSURE.oneLiner,
+    cardSummary: '超频连射蓄熔压，过热首弹重爆；失红线且变散。',
+    detailSummary: buildExpansionCardDetailSummary(FURNACE_OVERPRESSURE),
+    synergyPartnerIds: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
+  },
+  [VACUUM_SLIPSTREAM.id]: {
+    archetype: VACUUM_SLIPSTREAM.archetype, rarity: VACUUM_SLIPSTREAM.rarity, oneLiner: VACUUM_SLIPSTREAM.oneLiner,
+    cardSummary: '连穿灰者或击执潮者开真空槽，聚怪增伤无击退更热。',
+    detailSummary: buildExpansionCardDetailSummary(VACUUM_SLIPSTREAM),
+    synergyPartnerIds: ['ballistics-skewer-rupture', 'tide-narrow-choke'],
+  },
+  [RESONANCE_CRATER.id]: {
+    archetype: RESONANCE_CRATER.archetype, rarity: RESONANCE_CRATER.rarity, oneLiner: RESONANCE_CRATER.oneLiner,
+    cardSummary: '连击同落点炸震荡弹坑，偏离落点伤降并重置锚点。',
+    detailSummary: buildExpansionCardDetailSummary(RESONANCE_CRATER),
+    synergyPartnerIds: ['ballistics-gravity-tether', 'ballistics-ember-detonator'],
+  },
+  [CAPACITOR_STRIKE.id]: {
+    archetype: CAPACITOR_STRIKE.archetype, rarity: CAPACITOR_STRIKE.rarity, oneLiner: CAPACITOR_STRIKE.oneLiner,
+    cardSummary: '累计命中蓄电降麻痹链雷，普攻零暴击转为雷伤。',
+    detailSummary: buildExpansionCardDetailSummary(CAPACITOR_STRIKE),
+    synergyPartnerIds: ['tide-split-harvest', 'chassis-gearshift-surge'],
+  },
+  [SLAG_MINE_STAKE.id]: {
+    archetype: SLAG_MINE_STAKE.archetype, rarity: SLAG_MINE_STAKE.rarity, oneLiner: SLAG_MINE_STAKE.oneLiner,
+    cardSummary: '开火侧埋地桩，手打扩爆留火；直伤略降且弹速变慢。',
+    detailSummary: buildExpansionCardDetailSummary(SLAG_MINE_STAKE),
+    synergyPartnerIds: ['ballistics-scorch-fuel-air', 'tide-narrow-choke'],
   },
 };
 
