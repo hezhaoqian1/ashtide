@@ -4113,7 +4113,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('minMaxBarrier: 48');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore']");
     expect(doc).toContain('hitsPerShieldRefill: 2');
     expect(doc).toContain('shieldRefillAmount: 4');
     expect(doc).toContain('forgeCooldownSec: 0.45');

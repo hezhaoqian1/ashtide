@@ -286,6 +286,7 @@ class CaptureAudioContext implements AudioContextLike {
 
   startThrowPredicate: ((startCallIndex: number) => boolean) | null = null;
   stopThrowPredicate: ((stopCallIndex: number) => boolean) | null = null;
+  onStartAttemptCallback: ((node: TriggerableCaptureSource) => void) | null = null;
   onStopAttemptCallback:
     | ((node: TriggerableCaptureSource, when: number | undefined) => void)
     | null = null;
@@ -333,11 +334,14 @@ class CaptureAudioContext implements AudioContextLike {
     this.assignedOnEndedHandlers.push(handler);
   };
 
-  private readonly checkStartThrow = (): void => {
+  private readonly checkStartThrow = (node: TriggerableCaptureSource): void => {
     const idx = this.startCallCounter;
     this.startCallCounter += 1;
     if (this.startThrowPredicate !== null && this.startThrowPredicate(idx)) {
       throw new Error(`simulated WebAudio start() fault at source #${idx}`);
+    }
+    if (this.onStartAttemptCallback !== null) {
+      this.onStartAttemptCallback(node);
     }
   };
 
@@ -420,11 +424,62 @@ interface InspectedVoiceRecord {
   readonly inUse: boolean;
   readonly released: boolean;
   readonly generation: number;
+  readonly tag: string;
+  readonly priority: number;
+  readonly startedAtSec: number;
   readonly scheduledCount: number;
   readonly remainingSources: number;
   readonly nodes: readonly unknown[];
   readonly startedSources: readonly unknown[];
   readonly scheduledSources: readonly InspectedSourceEntry[];
+}
+
+function readInspectedVoiceRecord(item: unknown, label: string): InspectedVoiceRecord {
+  if (typeof item !== 'object' || item === null) {
+    throw new Error(`${label} is not an object`);
+  }
+  const poolIndex = Reflect.get(item, 'poolIndex');
+  const inUse = Reflect.get(item, 'inUse');
+  const released = Reflect.get(item, 'released');
+  const generation = Reflect.get(item, 'generation');
+  const tag = Reflect.get(item, 'tag');
+  const priority = Reflect.get(item, 'priority');
+  const startedAtSec = Reflect.get(item, 'startedAtSec');
+  const scheduledCount = Reflect.get(item, 'scheduledCount');
+  const remainingSources = Reflect.get(item, 'remainingSources');
+  const nodes = Reflect.get(item, 'nodes');
+  const startedSources = Reflect.get(item, 'startedSources');
+  const scheduledSources = Reflect.get(item, 'scheduledSources');
+  if (
+    typeof poolIndex !== 'number' ||
+    typeof inUse !== 'boolean' ||
+    typeof released !== 'boolean' ||
+    typeof generation !== 'number' ||
+    typeof tag !== 'string' ||
+    typeof priority !== 'number' ||
+    typeof startedAtSec !== 'number' ||
+    typeof scheduledCount !== 'number' ||
+    typeof remainingSources !== 'number' ||
+    !Array.isArray(nodes) ||
+    !Array.isArray(startedSources) ||
+    !Array.isArray(scheduledSources)
+  ) {
+    throw new Error(`${label} is missing expected pooled voice record fields`);
+  }
+  return {
+    poolIndex,
+    inUse,
+    released,
+    generation,
+    tag,
+    priority,
+    startedAtSec,
+    scheduledCount,
+    remainingSources,
+    nodes,
+    startedSources,
+    scheduledSources: scheduledSources as readonly InspectedSourceEntry[],
+  };
 }
 
 function inspectVoiceRecordPool(engine: ProceduralSoundEngine): readonly InspectedVoiceRecord[] {
@@ -434,45 +489,29 @@ function inspectVoiceRecordPool(engine: ProceduralSoundEngine): readonly Inspect
   }
   const records: InspectedVoiceRecord[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const item: unknown = raw[i];
-    if (typeof item !== 'object' || item === null) {
-      throw new Error(`voiceRecordPool[${i}] is not an object`);
-    }
-    const poolIndex = Reflect.get(item, 'poolIndex');
-    const inUse = Reflect.get(item, 'inUse');
-    const released = Reflect.get(item, 'released');
-    const generation = Reflect.get(item, 'generation');
-    const scheduledCount = Reflect.get(item, 'scheduledCount');
-    const remainingSources = Reflect.get(item, 'remainingSources');
-    const nodes = Reflect.get(item, 'nodes');
-    const startedSources = Reflect.get(item, 'startedSources');
-    const scheduledSources = Reflect.get(item, 'scheduledSources');
-    if (
-      typeof poolIndex !== 'number' ||
-      typeof inUse !== 'boolean' ||
-      typeof released !== 'boolean' ||
-      typeof generation !== 'number' ||
-      typeof scheduledCount !== 'number' ||
-      typeof remainingSources !== 'number' ||
-      !Array.isArray(nodes) ||
-      !Array.isArray(startedSources) ||
-      !Array.isArray(scheduledSources)
-    ) {
-      throw new Error(`voiceRecordPool[${i}] is missing expected pooled voice record fields`);
-    }
-    records.push({
-      poolIndex,
-      inUse,
-      released,
-      generation,
-      scheduledCount,
-      remainingSources,
-      nodes,
-      startedSources,
-      scheduledSources: scheduledSources as readonly InspectedSourceEntry[],
-    });
+    records.push(readInspectedVoiceRecord(raw[i], `voiceRecordPool[${i}]`));
   }
   return records;
+}
+
+function inspectActiveVoiceRecords(engine: ProceduralSoundEngine): readonly InspectedVoiceRecord[] {
+  const raw: unknown = Reflect.get(engine, 'activeVoiceHandles');
+  if (!Array.isArray(raw)) {
+    throw new Error('Expected ProceduralSoundEngine to own an activeVoiceHandles array');
+  }
+  const records: InspectedVoiceRecord[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    records.push(readInspectedVoiceRecord(raw[i], `activeVoiceHandles[${i}]`));
+  }
+  return records;
+}
+
+function inspectLastPlayedMs(engine: ProceduralSoundEngine): ReadonlyMap<string, number> {
+  const raw: unknown = Reflect.get(engine, 'lastPlayedMs');
+  if (!(raw instanceof Map)) {
+    throw new Error('Expected ProceduralSoundEngine to own a lastPlayedMs Map');
+  }
+  return raw as ReadonlyMap<string, number>;
 }
 
 function assertPoolCompletelyClean(engine: ProceduralSoundEngine): void {
@@ -1708,5 +1747,355 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(Reflect.get(engineExhaust, 'freeVoiceCount')).toBe(3);
     assertPoolCompletelyClean(engineExhaust);
     engineExhaust.dispose();
+  });
+
+  it('[R49-D4] preserves outer voice tag, priority, startedAtSec, and lastPlayedMs when preemptCandidate stop() synchronously re-enters play*() during releaseVoiceRecord (singleVoice and priority preemption)', () => {
+    // Part A: singleVoice preemption with maxVoices = 2 where preemptCandidate.stop() invokes playBossPhaseChange(2)
+    // playAsherEnrage() has throttle = 220ms and duration = 280ms (expires at +305ms), so +250ms preempts live Voice 1.
+    const ctxSingle = new CaptureAudioContext(44100);
+    const engineSingle = new ProceduralSoundEngine({
+      contextFactory: () => ctxSingle,
+      maxVoices: 2,
+      seed: 0x49001,
+    });
+    engineSingle.unlock();
+    ctxSingle.markGraphInitialized();
+
+    ctxSingle.currentTime = 1.0;
+    expect(engineSingle.playAsherEnrage()).toBe(true);
+    expect(engineSingle.getTelemetry().activeVoices).toBe(1);
+
+    let singleReentrantFired = false;
+    let singleInnerPlayed = false;
+    ctxSingle.onStopAttemptCallback = (_node, when) => {
+      if (when === undefined && !singleReentrantFired) {
+        singleReentrantFired = true;
+        ctxSingle.currentTime = 1.65;
+        singleInnerPlayed = engineSingle.playBossPhaseChange(2);
+      }
+    };
+
+    ctxSingle.currentTime = 1.25;
+    const singleOuterPlayed = engineSingle.playAsherEnrage();
+    expect(singleReentrantFired).toBe(true);
+    expect(singleInnerPlayed).toBe(true);
+    expect(singleOuterPlayed).toBe(true);
+
+    const activeSingle = inspectActiveVoiceRecords(engineSingle);
+    expect(activeSingle.length).toBe(2);
+    const singleBossRecords = activeSingle.filter((r) => r.tag === 'boss_phase_change');
+    const singleAsherRecords = activeSingle.filter((r) => r.tag === 'asher_enrage');
+    expect(singleBossRecords.length).toBe(1);
+    expect(singleAsherRecords.length).toBe(1);
+    expect(singleBossRecords[0]!.priority).toBe(4);
+    expect(singleBossRecords[0]!.startedAtSec).toBe(1.65);
+    expect(singleAsherRecords[0]!.priority).toBe(2);
+    expect(singleAsherRecords[0]!.startedAtSec).toBe(1.25);
+
+    const singleLastPlayed = inspectLastPlayedMs(engineSingle);
+    expect(singleLastPlayed.get('boss_phase_change')).toBe(1650);
+    expect(singleLastPlayed.get('asher_enrage')).toBe(1250);
+
+    // Follow-up asher_enrage within ASHER_ENRAGE_THROTTLE_MS (220ms) of 1.25s must be throttled
+    ctxSingle.onStopAttemptCallback = null;
+    ctxSingle.currentTime = 1.35;
+    expect(engineSingle.playAsherEnrage()).toBe(false);
+
+    ctxSingle.triggerAllEnded();
+    expect(engineSingle.getTelemetry().activeVoices).toBe(0);
+    assertPoolCompletelyClean(engineSingle);
+    engineSingle.dispose();
+
+    // Part B: priority preemption with maxVoices = 2 where preemptCandidate.stop() invokes singleVoice playBossPhaseChange(3)
+    const ctxPrio = new CaptureAudioContext(44100);
+    const enginePrio = new ProceduralSoundEngine({
+      contextFactory: () => ctxPrio,
+      maxVoices: 2,
+      seed: 0x49002,
+    });
+    enginePrio.unlock();
+    ctxPrio.markGraphInitialized();
+
+    ctxPrio.currentTime = 1.0;
+    expect(
+      enginePrio.playHit({ isCrit: false, armorMitigated: false, hardness: 0.4, piercedCount: 0 }),
+    ).toBe(true);
+    expect(enginePrio.playBossPhaseChange(2)).toBe(true);
+    expect(enginePrio.getTelemetry().activeVoices).toBe(2);
+
+    let prioReentrantFired = false;
+    let prioInnerPlayed = false;
+    ctxPrio.onStopAttemptCallback = (_node, when) => {
+      if (when === undefined && !prioReentrantFired) {
+        prioReentrantFired = true;
+        ctxPrio.currentTime = 1.25;
+        prioInnerPlayed = enginePrio.playBossPhaseChange(3);
+      }
+    };
+
+    ctxPrio.currentTime = 1.03;
+    const prioOuterPlayed = enginePrio.playKill(false);
+    expect(prioReentrantFired).toBe(true);
+    expect(prioInnerPlayed).toBe(true);
+    expect(prioOuterPlayed).toBe(true);
+
+    const activePrio = inspectActiveVoiceRecords(enginePrio);
+    expect(activePrio.length).toBe(2);
+    const prioBossRecords = activePrio.filter((r) => r.tag === 'boss_phase_change');
+    const prioKillRecords = activePrio.filter((r) => r.tag === 'kill:normal');
+    expect(prioBossRecords.length).toBe(1);
+    expect(prioKillRecords.length).toBe(1);
+    expect(prioBossRecords[0]!.priority).toBe(4);
+    expect(prioBossRecords[0]!.startedAtSec).toBe(1.25);
+    expect(prioKillRecords[0]!.priority).toBe(2);
+    expect(prioKillRecords[0]!.startedAtSec).toBe(1.03);
+
+    const prioLastPlayed = inspectLastPlayedMs(enginePrio);
+    expect(prioLastPlayed.get('boss_phase_change')).toBe(1250);
+    expect(prioLastPlayed.get('kill:normal')).toBe(1030);
+
+    ctxPrio.onStopAttemptCallback = null;
+    ctxPrio.triggerAllEnded();
+    expect(enginePrio.getTelemetry().activeVoices).toBe(0);
+    assertPoolCompletelyClean(enginePrio);
+    enginePrio.dispose();
+  });
+
+  it('[R49-D4] preserves outer voice tag, priority, startedAtSec, and lastPlayedMs when source.start() or source.stop() synchronously re-enters play*() inside commitVoice', () => {
+    // Part A: Re-entrant playBossPhaseChange(2) inside src.start()
+    const ctxStart = new CaptureAudioContext(44100);
+    const engineStart = new ProceduralSoundEngine({
+      contextFactory: () => ctxStart,
+      maxVoices: 4,
+      seed: 0x49003,
+    });
+    engineStart.unlock();
+    ctxStart.markGraphInitialized();
+
+    let startReentrantFired = false;
+    let startInnerPlayed = false;
+    ctxStart.onStartAttemptCallback = () => {
+      if (!startReentrantFired) {
+        startReentrantFired = true;
+        ctxStart.currentTime = 2.35;
+        startInnerPlayed = engineStart.playBossPhaseChange(2);
+      }
+    };
+
+    ctxStart.currentTime = 2.0;
+    const startOuterPlayed = engineStart.playKill(false);
+    expect(startReentrantFired).toBe(true);
+    expect(startInnerPlayed).toBe(true);
+    expect(startOuterPlayed).toBe(true);
+
+    const activeStart = inspectActiveVoiceRecords(engineStart);
+    expect(activeStart.length).toBe(2);
+    const startBossRecords = activeStart.filter((r) => r.tag === 'boss_phase_change');
+    const startKillRecords = activeStart.filter((r) => r.tag === 'kill:normal');
+    expect(startBossRecords.length).toBe(1);
+    expect(startKillRecords.length).toBe(1);
+    expect(startBossRecords[0]!.priority).toBe(4);
+    expect(startBossRecords[0]!.startedAtSec).toBe(2.35);
+    expect(startKillRecords[0]!.priority).toBe(2);
+    expect(startKillRecords[0]!.startedAtSec).toBe(2.0);
+
+    const startLastPlayed = inspectLastPlayedMs(engineStart);
+    expect(startLastPlayed.get('boss_phase_change')).toBe(2350);
+    expect(startLastPlayed.get('kill:normal')).toBe(2000);
+
+    ctxStart.onStartAttemptCallback = null;
+    ctxStart.triggerAllEnded();
+    expect(engineStart.getTelemetry().activeVoices).toBe(0);
+    assertPoolCompletelyClean(engineStart);
+    engineStart.dispose();
+
+    // Part B: Re-entrant playBossPhaseChange(3) inside scheduled src.stop(stopTime)
+    const ctxStop = new CaptureAudioContext(44100);
+    const engineStop = new ProceduralSoundEngine({
+      contextFactory: () => ctxStop,
+      maxVoices: 4,
+      seed: 0x49004,
+    });
+    engineStop.unlock();
+    ctxStop.markGraphInitialized();
+
+    let stopReentrantFired = false;
+    let stopInnerPlayed = false;
+    ctxStop.onStopAttemptCallback = (_node, when) => {
+      if (when !== undefined && !stopReentrantFired) {
+        stopReentrantFired = true;
+        ctxStop.currentTime = 3.45;
+        stopInnerPlayed = engineStop.playBossPhaseChange(3);
+      }
+    };
+
+    ctxStop.currentTime = 3.0;
+    const stopOuterPlayed = engineStop.playHit({
+      isCrit: true,
+      armorMitigated: false,
+      hardness: 0.5,
+      piercedCount: 0,
+    });
+    expect(stopReentrantFired).toBe(true);
+    expect(stopInnerPlayed).toBe(true);
+    expect(stopOuterPlayed).toBe(true);
+
+    const activeStop = inspectActiveVoiceRecords(engineStop);
+    expect(activeStop.length).toBe(2);
+    const stopBossRecords = activeStop.filter((r) => r.tag === 'boss_phase_change');
+    const stopCritRecords = activeStop.filter((r) => r.tag === 'hit:crit');
+    expect(stopBossRecords.length).toBe(1);
+    expect(stopCritRecords.length).toBe(1);
+    expect(stopBossRecords[0]!.priority).toBe(4);
+    expect(stopBossRecords[0]!.startedAtSec).toBe(3.45);
+    expect(stopCritRecords[0]!.priority).toBe(2);
+    expect(stopCritRecords[0]!.startedAtSec).toBe(3.0);
+
+    const stopLastPlayed = inspectLastPlayedMs(engineStop);
+    expect(stopLastPlayed.get('boss_phase_change')).toBe(3450);
+    expect(stopLastPlayed.get('hit:crit')).toBe(3000);
+
+    ctxStop.onStopAttemptCallback = null;
+    ctxStop.triggerAllEnded();
+    expect(engineStop.getTelemetry().activeVoices).toBe(0);
+    assertPoolCompletelyClean(engineStop);
+    engineStop.dispose();
+  });
+
+  it('[R49-D4] preserves outer preparedSlotScratch fields and preemptCandidate when createOscillator() synchronously re-enters play*() across renderVoice, playBossWarningHorn, and playBossSpawn', () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 4,
+      seed: 0x49005,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    // Case 1: renderVoice (singleVoice asher_enrage, dur=280ms, throttle=220ms) re-entered mid-createOscillator by playBossPhaseChange(2)
+    ctx.currentTime = 4.0;
+    const case1Voice1SrcStart = ctx.allSources.length;
+    expect(engine.playAsherEnrage()).toBe(true);
+    const case1Voice1Srcs = ctx.allSources.slice(case1Voice1SrcStart);
+
+    let case1Fired = false;
+    let case1InnerPlayed = false;
+    ctx.onCreateOscillatorCallback = () => {
+      if (!case1Fired) {
+        case1Fired = true;
+        ctx.currentTime = 4.28;
+        case1InnerPlayed = engine.playBossPhaseChange(2);
+      }
+    };
+
+    ctx.currentTime = 4.25;
+    expect(engine.playAsherEnrage()).toBe(true);
+    expect(case1Fired).toBe(true);
+    expect(case1InnerPlayed).toBe(true);
+    ctx.onCreateOscillatorCallback = null;
+
+    // Voice 1 must have been preempted (stopped + disconnected), leaving exactly 2 active voices
+    for (const s of case1Voice1Srcs) {
+      expect(s.stopCalls).toBeGreaterThanOrEqual(2);
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    const activeCase1 = inspectActiveVoiceRecords(engine);
+    expect(activeCase1.length).toBe(2);
+    const case1Boss = activeCase1.filter((r) => r.tag === 'boss_phase_change');
+    const case1Asher = activeCase1.filter((r) => r.tag === 'asher_enrage');
+    expect(case1Boss.length).toBe(1);
+    expect(case1Asher.length).toBe(1);
+    expect(case1Asher[0]!.priority).toBe(2);
+    expect(case1Asher[0]!.startedAtSec).toBe(4.25);
+    expect(inspectLastPlayedMs(engine).get('asher_enrage')).toBe(4250);
+    expect(inspectLastPlayedMs(engine).get('boss_phase_change')).toBe(4280);
+
+    ctx.triggerAllEnded();
+    assertPoolCompletelyClean(engine);
+
+    // Case 2: playBossWarningHorn (singleVoice boss_warning, dur=1.05s, throttle=1000ms) re-entered mid-createOscillator by playKill(false)
+    ctx.currentTime = 10.0;
+    const case2Voice1SrcStart = ctx.allSources.length;
+    expect(engine.playBossWarningHorn()).toBe(true);
+    const case2Voice1Srcs = ctx.allSources.slice(case2Voice1SrcStart);
+
+    let case2Fired = false;
+    let case2InnerPlayed = false;
+    ctx.onCreateOscillatorCallback = () => {
+      if (!case2Fired) {
+        case2Fired = true;
+        ctx.currentTime = 11.05;
+        case2InnerPlayed = engine.playKill(false);
+      }
+    };
+
+    ctx.currentTime = 11.02;
+    expect(engine.playBossWarningHorn()).toBe(true);
+    expect(case2Fired).toBe(true);
+    expect(case2InnerPlayed).toBe(true);
+    ctx.onCreateOscillatorCallback = null;
+
+    for (const s of case2Voice1Srcs) {
+      expect(s.stopCalls).toBeGreaterThanOrEqual(2);
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    const activeCase2 = inspectActiveVoiceRecords(engine);
+    expect(activeCase2.length).toBe(2);
+    const case2Warn = activeCase2.filter((r) => r.tag === 'boss_warning');
+    const case2Kill = activeCase2.filter((r) => r.tag === 'kill:normal');
+    expect(case2Warn.length).toBe(1);
+    expect(case2Kill.length).toBe(1);
+    expect(case2Warn[0]!.priority).toBe(4);
+    expect(case2Warn[0]!.startedAtSec).toBe(11.02);
+    expect(case2Kill[0]!.priority).toBe(2);
+    expect(case2Kill[0]!.startedAtSec).toBe(11.05);
+    expect(inspectLastPlayedMs(engine).get('boss_warning')).toBe(11020);
+    expect(inspectLastPlayedMs(engine).get('kill:normal')).toBe(11050);
+
+    ctx.triggerAllEnded();
+    assertPoolCompletelyClean(engine);
+
+    // Case 3: playBossSpawn (singleVoice boss_spawn, dur=1.67s, throttle=0ms) re-entered mid-createOscillator by playKill(false)
+    ctx.currentTime = 20.0;
+    const case3Voice1SrcStart = ctx.allSources.length;
+    expect(engine.playBossSpawn()).toBe(true);
+    const case3Voice1Srcs = ctx.allSources.slice(case3Voice1SrcStart);
+
+    let case3Fired = false;
+    let case3InnerPlayed = false;
+    ctx.onCreateOscillatorCallback = () => {
+      if (!case3Fired) {
+        case3Fired = true;
+        ctx.currentTime = 21.55;
+        case3InnerPlayed = engine.playKill(false);
+      }
+    };
+
+    ctx.currentTime = 21.2;
+    expect(engine.playBossSpawn()).toBe(true);
+    expect(case3Fired).toBe(true);
+    expect(case3InnerPlayed).toBe(true);
+    ctx.onCreateOscillatorCallback = null;
+
+    for (const s of case3Voice1Srcs) {
+      expect(s.stopCalls).toBeGreaterThanOrEqual(2);
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    const activeCase3 = inspectActiveVoiceRecords(engine);
+    expect(activeCase3.length).toBe(2);
+    const case3Spawn = activeCase3.filter((r) => r.tag === 'boss_spawn');
+    const case3Kill = activeCase3.filter((r) => r.tag === 'kill:normal');
+    expect(case3Spawn.length).toBe(1);
+    expect(case3Kill.length).toBe(1);
+    expect(case3Spawn[0]!.priority).toBe(4);
+    expect(case3Spawn[0]!.startedAtSec).toBe(21.2);
+    expect(case3Kill[0]!.priority).toBe(2);
+    expect(case3Kill[0]!.startedAtSec).toBe(21.55);
+    expect(inspectLastPlayedMs(engine).get('kill:normal')).toBe(21550);
+
+    ctx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    assertPoolCompletelyClean(engine);
+    engine.dispose();
   });
 });

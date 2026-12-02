@@ -1672,21 +1672,21 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
         build: () => buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80),
         ticks: 200,
         // Synced after merging dev-ashlings@93f2866 (Commit 21 pocketTopFloorY/0.665 + Commit 25 Part-B R2)
-        expectedHash: '7f8e6d21',
+        expectedHash: '6359557d',
         checkPerf: true,
       },
       {
         label: '0 Boss + 30 spitters + 170 movers',
         build: () => buildR44DenseSpitterScenario(43, 0, 30, 170, 'full', 80),
         ticks: 200,
-        expectedHash: '37f6e2cd',
+        expectedHash: '1e82a488',
         checkPerf: true,
       },
       {
         label: '2 Bosses + 30 spitters + 168 movers',
         build: () => buildR44DenseSpitterScenario(44, 2, 30, 168, 'full', 80),
         ticks: 200,
-        expectedHash: '81daede3',
+        expectedHash: '7c798c17',
         checkPerf: true,
       },
       {
@@ -1826,11 +1826,11 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     const crossEqRes = runAndFoldTickHashes(crossEqState, 240);
     const departedBoss = crossEqState.ashers.find((a) => a.isBoss && a.y > spStopY + 50);
     expect(departedBoss, 'cross-equator Boss must depart well past spitter equator (dy < 0)').toBeDefined();
-    expect(crossEqRes.rollingHash, '240-tick cross-equator rolling hash must match deeb7b7').toBe(
-      '1bdd8ea7',
+    expect(crossEqRes.rollingHash, '240-tick cross-equator rolling hash must match Commit 27 P1-2 underside floor').toBe(
+      '0c59e3e7',
     );
-    expect(crossEqRes.finalHash, '240-tick cross-equator final hash must match deeb7b7').toBe(
-      'd522f8be',
+    expect(crossEqRes.finalHash, '240-tick cross-equator final hash must match Commit 27 P1-2 underside floor').toBe(
+      'a86234ce',
     );
 
     // 2. Dynamic >512 entities crossing ensureGridCapacity(512 -> 1024) mid-run (synced to dev-ashlings@93f2866 Part-B R2)
@@ -1838,8 +1838,8 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     expect(over512State.ashers.length, 'must start below 512 so growth triggers mid-run').toBeLessThan(512);
     const over512Res = runAndFoldTickHashes(over512State, 80);
     expect(over512State.ashers.length, 'must exceed 512 entities to exercise ensureGridCapacity growth').toBeGreaterThan(512);
-    expect(over512Res.rollingHash, '80-tick >512 rolling hash must match Part-B R2 baseline').toBe('73865374');
-    expect(over512Res.finalHash, '80-tick >512 final hash must match Part-B R2 baseline').toBe('b2f53d1f');
+    expect(over512Res.rollingHash, '80-tick >512 rolling hash must match Commit 27 P1-2 baseline').toBe('2976da7d');
+    expect(over512Res.finalHash, '80-tick >512 final hash must match Commit 27 P1-2 baseline').toBe('6a9be101');
 
     // 3. Dual SimState alternating tick-by-tick (zero cross-state cache pollution)
     const altA = buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80);
@@ -1854,8 +1854,8 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     }
     expect(
       accA.toString(16).padStart(8, '0'),
-      'alternating SimState A (120 ticks) must match isolated Part-B R2 rolling hash',
-    ).toBe('c2a9a0f4');
+      'alternating SimState A (120 ticks) must match isolated Commit 27 P1-2 rolling hash',
+    ).toBe('a5efc706');
     expect(
       accB.toString(16).padStart(8, '0'),
       'alternating SimState B (120 ticks) must match isolated Part-B R2 rolling hash',

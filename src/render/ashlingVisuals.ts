@@ -142,6 +142,15 @@ export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
 export const SHIELD_SHATTER_LIFE_MS = 300;
 export const SHIELD_SHATTER_RING_LIFE_MS = 240;
+/**
+ * Minimum spacing (ms) between full-bright shield-shatter bursts (`1000 / 340 = 2.94 Hz < 3 Hz`
+ * WCAG 2.3.1 safety ceiling, aligned with `AshlingAuraCollapsePool` & `HordeSpecialFxController`).
+ */
+export const ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS = 340;
+export const SHIELD_SHATTER_THROTTLED_AEGIS_STEADY_HEX = 0x5ea3cc;
+export const SHIELD_SHATTER_THROTTLED_AEGIS_FLASH_HEX = 0x67e8f9;
+export const SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX = 0xa892cc;
+export const SHIELD_SHATTER_THROTTLED_BROOD_FLASH_HEX = 0xc4b5fd;
 
 export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
@@ -2552,7 +2561,7 @@ export function drawScorchHexerDetailOverlay(
   g.fillStyle(coreColor, 0.92 + 0.06 * effFlash);
   fillDiskFast(g, cx, cy - r * 0.18, sacR * (0.48 + 0.12 * charge), HEX_UNIT_6, clipBounds);
 
-  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris)
+  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris; >= 3.05:1 float & 8-bit over 2xBulwark & 2xWarder)
   if (charge > 0.01) {
     const chargeRingColor =
       effFlash > 0
@@ -2566,7 +2575,7 @@ export function drawScorchHexerDetailOverlay(
       HEX_UNIT_6,
       1.6 + 1.0 * charge,
       chargeRingColor,
-      0.86 + 0.14 * effFlash,
+      0.92 + 0.08 * effFlash,
       clipBounds,
     );
   }
@@ -2603,6 +2612,7 @@ interface MutableShieldShard {
 
 interface MutableShieldShatterSlot {
   active: boolean;
+  bright: boolean;
   variant: AshlingShieldShatterVariant;
   x: number;
   y: number;
@@ -2634,6 +2644,7 @@ function createEmptyShard(): MutableShieldShard {
 function createEmptyShatterSlot(): MutableShieldShatterSlot {
   return {
     active: false,
+    bright: true,
     variant: 'aegis',
     x: 0,
     y: 0,
@@ -2646,13 +2657,15 @@ function createEmptyShatterSlot(): MutableShieldShatterSlot {
 }
 
 /**
- * Fixed-capacity (8 slots x 4 flying arc-shield shards) zero-allocation shield-shatter FX pool.
+ * Fixed-capacity (8 slots x 4 flying arc-shield shards) zero-allocation shield-shatter FX pool
+ * with 340ms (`<= 2.94 Hz < 3 Hz`) WCAG 2.3.1 anti-strobe bright cooldown gating.
  * Pure kinematics in update(); accessibility/flash tone resolved cleanly in draw().
  */
 export class AshlingShieldShatterPool {
   private readonly slots: MutableShieldShatterSlot[];
   private activeCount = 0;
   private spawnCounter = 0;
+  private brightCooldownMs = 0;
 
   public constructor() {
     this.slots = [];
@@ -2690,12 +2703,18 @@ export class AshlingShieldShatterPool {
       }
     }
 
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
+
     const slot = this.slots[chosenIdx]!;
     if (!slot.active) {
       this.activeCount += 1;
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.bright = isBright;
     slot.variant = variant === 'brood' ? 'brood' : 'aegis';
     slot.x = safeX;
     slot.y = safeY;
@@ -2715,6 +2734,12 @@ export class AshlingShieldShatterPool {
 
   public update(effDtMs: number): void {
     const dt = sanitizeDtMs(effDtMs);
+    if (this.brightCooldownMs > 0) {
+      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    }
+    if (this.activeCount <= 0) {
+      return;
+    }
     let live = 0;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
@@ -2754,8 +2779,32 @@ export class AshlingShieldShatterPool {
       effFlash > 0
         ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const broodThrottledColor =
+      effFlash > 0
+        ? lerpColorHex(
+            SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX,
+            SHIELD_SHATTER_THROTTLED_BROOD_FLASH_HEX,
+            effFlash,
+          )
+        : SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX;
     const ringPeakAlpha = 0.88 + 0.1 * effFlash;
     const edgePeakAlpha = 0.88 + 0.08 * effFlash;
+
+    // Count active throttled slots so overlapping rapid shatters share the <= 0.085 |ΔL| WCAG 2.3.1 budget.
+    let activeThrottledCount = 0;
+    for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
+      const slot = this.slots[i]!;
+      if (!slot.active || slot.bright) {
+        continue;
+      }
+      const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
+      if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS || Math.pow(1 - lifeT, 1.15) > 0.02) {
+        activeThrottledCount += 1;
+      }
+    }
+    const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
+    const throttledRingPeakAlpha = (0.1 + 0.03 * effFlash) * throttledInvCount;
+    const throttledEdgePeakAlpha = (0.07 + 0.02 * effFlash) * throttledInvCount;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -2763,6 +2812,69 @@ export class AshlingShieldShatterPool {
         continue;
       }
       const isBrood = slot.variant === 'brood';
+      const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
+      const shardFade = Math.pow(1 - lifeT, 1.15);
+
+      if (!slot.bright) {
+        // Throttled anti-strobe cue (< 340ms cooldown): skip dark/mid steel plates (avoids dark flash on #bc8025)
+        // and emit only a soft low-opacity ring + single-layer bevel strip cue capped <= 0.085 |ΔL| even when stacked.
+        const softColor = isBrood ? broodThrottledColor : aegisEdgeColor;
+        if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
+          const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
+          const ringFade = Math.pow(1 - ringT, 1.15);
+          const ringAlpha = throttledRingPeakAlpha * ringFade;
+          if (ringAlpha > 0.004) {
+            drawRingFast(
+              g,
+              slot.x,
+              slot.y + slot.radius * 0.1,
+              slot.ringRadius,
+              SHATTER_RING_UNIT_16,
+              2.2 - 0.6 * ringT,
+              softColor,
+              ringAlpha,
+              clipBounds,
+            );
+          }
+        }
+        if (shardFade <= 0.02) {
+          continue;
+        }
+        const softEdgeAlpha = throttledEdgePeakAlpha * shardFade;
+        if (softEdgeAlpha <= 0.004) {
+          continue;
+        }
+        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+          const shard = slot.shards[s]!;
+          SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
+          SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+        }
+        g.fillStyle(softColor, softEdgeAlpha);
+        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+          const shard = slot.shards[s]!;
+          const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+          const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+          const tx = -sin;
+          const ty = cos;
+          const hl = shard.halfLen;
+          const rimInner = shard.halfThick * 0.55;
+          const rimOuter = shard.halfThick + 1.9;
+          fillQuadFast(
+            g,
+            shard.x - tx * hl + cos * rimInner,
+            shard.y - ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimInner,
+            shard.y + ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimOuter,
+            shard.y + ty * hl + sin * rimOuter,
+            shard.x - tx * hl + cos * rimOuter,
+            shard.y - ty * hl + sin * rimOuter,
+            clipBounds,
+          );
+        }
+        continue;
+      }
+
       const edgeColor = isBrood ? broodEdgeColor : aegisEdgeColor;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
@@ -2791,8 +2903,6 @@ export class AshlingShieldShatterPool {
 
       // 2. Four flying carapace/barricade plate fragments, batched by color pass
       //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
-      const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
-      const shardFade = Math.pow(1 - lifeT, 1.15);
       if (shardFade <= 0.02) {
         continue;
       }
@@ -2884,14 +2994,35 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.bright = true;
       slot.variant = 'aegis';
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
+    this.brightCooldownMs = 0;
   }
 
   public getActiveCount(): number {
     return this.activeCount;
+  }
+
+  public getBrightActiveCount(): number {
+    let count = 0;
+    for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
+      const slot = this.slots[i]!;
+      if (slot.active && slot.bright) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return this.brightCooldownMs > 0;
+  }
+
+  public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
   }
 
   public isActive(): boolean {
@@ -2975,16 +3106,16 @@ export function drawAshWarderBulwarkField(
   g.fillStyle(discColor, discAlpha);
   fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
 
-  // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.88 => CR >= 3.01:1 even over double-aura #333845 road lines, 32 tris)
+  // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.05:1 float & 8-bit over 2xBulwark & 2xWarder, 32 tris)
   const ringColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const ringAlpha = clamp(0.88 + (0.04 + 0.04 * pulse01) * effFlash, 0, 0.96);
+  const ringAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0, 1);
   drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 1.5, ringColor, ringAlpha, clipBounds);
 
-  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.90 => CR >= 3.08:1 even over double-aura #333845 road lines)
-  const hexAlpha = clamp(0.9 + (0.04 + 0.04 * pulse01) * effFlash, 0, 0.98);
+  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.95 => CR >= 3.10:1 float & 8-bit over 2xBulwark & 2xWarder)
+  const hexAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0, 1);
   drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
 
   // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.75:1 even over double-aura #333845)
@@ -3066,7 +3197,7 @@ export function drawAshWarderDetailOverlay(
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const wingTealAlpha = clamp(0.88 + 0.12 * effFlash, 0, 1);
+  const wingTealAlpha = clamp(0.94 + 0.06 * effFlash, 0, 1);
   const crystalColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
@@ -3437,8 +3568,22 @@ export class AshlingAuraCollapsePool {
             effFlash,
           )
         : AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX;
-    const throttledRingPeakAlpha = 0.11 + 0.03 * effFlash;
-    const throttledShardPeakAlpha = 0.08 + 0.02 * effFlash;
+    // Count active throttled bursts so 2..6 overlapping rapid #9 collapses share the <= 0.085 |ΔL| WCAG 2.3.1 budget
+    // while keeping a single throttled burst (activeThrottledCount === 1) 100% bit-identical.
+    let activeThrottledCount = 0;
+    for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
+      const slot = this.slots[i]!;
+      if (!slot.active || slot.bright) {
+        continue;
+      }
+      const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
+      if (Math.pow(1 - lifeT, 1.1) > 0.02) {
+        activeThrottledCount += 1;
+      }
+    }
+    const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
+    const throttledRingPeakAlpha = (0.11 + 0.03 * effFlash) * throttledInvCount;
+    const throttledShardPeakAlpha = (0.08 + 0.02 * effFlash) * throttledInvCount;
 
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
