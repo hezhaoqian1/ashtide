@@ -38,6 +38,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const trifurcate = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')?.ruleHook.effects.find(
     (e) => e.kind === 'split_projectile',
   );
+  const slagMine = EXPANSION_CARD_BY_ID['ballistics-slag-mine-stake']?.ruleHook.effects.find(
+    (e) => e.kind === 'slag_mine_stake_deploy',
+  );
+  const vacuumSlip = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
+    (e) => e.kind === 'vacuum_slipstream_lane',
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -75,6 +81,10 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
     trifurcateDamageMult:
       trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
+    slagMineMortarFuseAddSec:
+      slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
+    vacuumSlipstreamHeatMult:
+      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
   };
 }
 

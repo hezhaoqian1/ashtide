@@ -58,6 +58,8 @@ export interface BotCardConstants {
   readonly killVentPassiveCoolMult?: number;
   readonly coolingFinsCoolRateBonus?: number;
   readonly trifurcateDamageMult?: number;
+  readonly slagMineMortarFuseAddSec?: number;
+  readonly vacuumSlipstreamHeatMult?: number;
 }
 
 export interface BotAimDecision {
@@ -276,6 +278,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.trifurcateDamageMult)
       ? cardConstants.trifurcateDamageMult
       : 0.42;
+  const SLAG_MINE_MORTAR_FUSE_ADD_SEC =
+    typeof cardConstants?.slagMineMortarFuseAddSec === 'number' &&
+    Number.isFinite(cardConstants.slagMineMortarFuseAddSec)
+      ? Math.max(0, cardConstants.slagMineMortarFuseAddSec)
+      : 0;
+  const VACUUM_SLIPSTREAM_HEAT_MULT =
+    typeof cardConstants?.vacuumSlipstreamHeatMult === 'number' &&
+    Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
+      ? cardConstants.vacuumSlipstreamHeatMult
+      : 1.12;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -650,9 +662,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
       heatPerShot *= FUEL_AIR_HEAT_MULT;
     }
-    // [R40-4] Batch 2B #30 ballistics-vacuum-slipstream applies permanent 1.12x shot heat multiplier
+    // [R40-4 / R43-2] Batch 2B #30 ballistics-vacuum-slipstream applies live SSOT shot heat multiplier (1.12x)
     if (hasCard(appliedCardIds, 'ballistics-vacuum-slipstream')) {
-      heatPerShot *= 1.12;
+      heatPerShot *= VACUUM_SLIPSTREAM_HEAT_MULT;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -990,6 +1002,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return clampAimResult(best.simX, best.simY, true, false);
   }
 
+  function resolveCinderlobFuseSec(appliedCardIds: readonly string[]): number {
+    return hasCard(appliedCardIds, 'ballistics-slag-mine-stake')
+      ? 0.5 + SLAG_MINE_MORTAR_FUSE_ADD_SEC
+      : 0.5;
+  }
+
   function decideCinderlobAim(
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
@@ -999,7 +1017,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
       ? 70 * FUEL_AIR_BLAST_MULT
       : 70;
-    const FUSE_SEC = 0.5;
+    const FUSE_SEC = resolveCinderlobFuseSec(appliedCardIds);
     const activeAshencrownForm =
       ashencrownForm > 0 ? ashencrownForm : detectActiveAshencrownForm(engageable);
     const predX: number[] = [];
@@ -1528,7 +1546,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const anchorDist = Math.hypot(anchor.simX - TURRET_X, anchor.simY - TURRET_Y);
         if (turretId === 'cinderlob') {
           const leadY = clamp(
-            anchor.simY + estimateAsherWorldSpeed(anchor, appliedCardIds) * 0.5,
+            anchor.simY +
+              estimateAsherWorldSpeed(anchor, appliedCardIds) *
+                resolveCinderlobFuseSec(appliedCardIds),
             TOP_ENGAGE_Y,
             815,
           );
@@ -1553,7 +1573,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
       if (turretId === 'cinderlob') {
         const leadY = clamp(
-          interruptBoss.simY + estimateAsherWorldSpeed(interruptBoss, appliedCardIds) * 0.5,
+          interruptBoss.simY +
+            estimateAsherWorldSpeed(interruptBoss, appliedCardIds) *
+              resolveCinderlobFuseSec(appliedCardIds),
           TOP_ENGAGE_Y,
           815,
         );
@@ -2534,6 +2556,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (
       !inSafeMidReload &&
       (heatRatio >= safeCeiling ||
+        imminentOverheatAtT0 ||
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer))
     ) {
       if (currentTier > 0) {
@@ -2671,7 +2694,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           controller.pendingTargetTier = nextTier;
           return finish('up', shouldHoldFireOnUpshift(nextTier));
         }
-        return finish('none', false);
+        return finish('none', holdFireAtT0);
       }
       if (currentTier > desiredTier && !inSafeMidReload) {
         if (currentTier === 1 && desiredTier === 0 && avoidBlindQuenchDump) {
@@ -2693,7 +2716,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
       }
-      return finish('none', false);
+      return finish('none', holdFireAtT0);
     }
 
     // Cruise inside Redline sweet spot [0.68, safeCeiling) without Tier-0 lock-in (C1-1)
@@ -2883,6 +2906,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       cardId === 'ballistics-pain-shackle' ||
       cardId === 'survival-aegis-discharge' ||
       cardId === 'survival-kinetic-bulwark-slam' ||
+      cardId === 'ballistics-resonance-crater' ||
       cardId === 'ballistics-slag-mine-stake';
     let directTaxCount = 0;
     for (let i = 0; i < owned.length; i += 1) {
@@ -3050,25 +3074,44 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
-      // Batch 2B expansion cards (pre-registered per @tide-cards)
+      // Batch 2B expansion cards ([R43-3] aligned with live SSOT excludedTurrets, #38 directTax & #30 heat-stack guard)
       case 'chassis-furnace-overpressure':
-        if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ashrain') {
+        if (
+          turretId === 'cinderlob' ||
+          turretId === 'mawbore' ||
+          turretId === 'ashrain' ||
+          turretId === 'tidereel'
+        ) {
           return 5;
         }
-        return 26;
-      case 'ballistics-vacuum-slipstream':
-        if (turretId === 'ashlance' || turretId === 'ridgebreaker' || turretId === 'tidereel') {
-          return 72;
+        // Zero-overheat tactical bot never triggers overheat stacks; align with #04 chassis-overheat-blast (10)
+        return 10;
+      case 'ballistics-vacuum-slipstream': {
+        if (turretId !== 'ashlance' && turretId !== 'tidereel') {
+          return 5;
         }
-        return turretId === 'mawbore' ? 58 : 64;
+        let heatStackCount = 0;
+        if (hasCard(owned, 'survival-redline-adrenaline')) heatStackCount += 1;
+        if (ownsRedlineGov) heatStackCount += 1;
+        if (ownsKillVent) heatStackCount += 1;
+        if (hasCard(owned, 'chassis-shoulder-autocannon')) heatStackCount += 1;
+        if (turretId === 'ashlance' && heatStackCount >= 1) {
+          return 34;
+        }
+        if (turretId === 'tidereel' && heatStackCount >= 2) {
+          return 36;
+        }
+        return 72;
+      }
       case 'ballistics-resonance-crater':
-        if (turretId === 'mawbore') return 5;
-        return turretId === 'cinderlob' ? 74 : 70;
+        if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
+        return 50 - directTaxPenalty;
       case 'ballistics-capacitor-strike':
         if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
-        return (turretId === 'cinderlob' ? 58 : 68) - directTaxPenalty;
+        if (turretId === 'cinderlob') return 5;
+        return 68 - directTaxPenalty;
       default:
         return 50;
     }
@@ -3131,6 +3174,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       killVentPassiveCoolMult: KILL_VENT_COOL_MULT,
       coolingFinsCoolRateBonus: COOLING_FINS_COOL_BONUS,
       trifurcateDamageMult: TRIFURCATE_DMG_MULT,
+      slagMineMortarFuseAddSec: SLAG_MINE_MORTAR_FUSE_ADD_SEC,
+      vacuumSlipstreamHeatMult: VACUUM_SLIPSTREAM_HEAT_MULT,
     },
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,

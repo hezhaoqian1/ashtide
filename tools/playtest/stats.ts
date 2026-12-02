@@ -146,9 +146,53 @@ export function evaluateMultiRunSpread(
 }
 
 /**
- * [R42-4] Enforces strict cross-run comparability before summarizing multi-run benchmark spread.
- * Rejects mixed screenshotsEnabled/mode/noHitstop/seed/turret/tree-hash/viewport/warmup/measured
- * settings, dirty working trees, console errors, or corrupted zero-frame / non-positive timings.
+ * Normalizes Chrome launch flags for cross-run comparability checks:
+ * - Preserves all rendering, VSync, window, and pacing flags verbatim (via JSON array serialization to avoid whitespace ambiguity)
+ * - Normalizes per-session ephemeral profile/debug-port args (`--user-data-dir`, `--remote-debugging-port`, single- or two-token forms)
+ * - Returns an explicit `<missing>` sentinel when `flags` is not an array (so `undefined`/`null` never silently equals `[]`)
+ */
+function normalizeComparableChromeFlags(flags: readonly string[] | null | undefined): string {
+  if (!Array.isArray(flags)) {
+    return '<missing>';
+  }
+  const normalized: string[] = [];
+  for (let i = 0; i < flags.length; i += 1) {
+    const raw = flags[i];
+    if (typeof raw !== 'string') {
+      normalized.push(`<non-string:${typeof raw}>`);
+      continue;
+    }
+    if (raw.startsWith('--user-data-dir=')) {
+      normalized.push('--user-data-dir=<ephemeral>');
+      continue;
+    }
+    if (raw === '--user-data-dir') {
+      normalized.push('--user-data-dir=<ephemeral>');
+      if (i + 1 < flags.length && typeof flags[i + 1] === 'string' && !flags[i + 1]!.startsWith('--')) {
+        i += 1;
+      }
+      continue;
+    }
+    if (raw.startsWith('--remote-debugging-port=')) {
+      normalized.push('--remote-debugging-port=<ephemeral>');
+      continue;
+    }
+    if (raw === '--remote-debugging-port') {
+      normalized.push('--remote-debugging-port=<ephemeral>');
+      if (i + 1 < flags.length && typeof flags[i + 1] === 'string' && !flags[i + 1]!.startsWith('--')) {
+        i += 1;
+      }
+      continue;
+    }
+    normalized.push(raw);
+  }
+  return JSON.stringify(normalized);
+}
+
+/**
+ * [R42-4 / R43-4] Enforces strict cross-run comparability before summarizing multi-run benchmark spread.
+ * Rejects mixed screenshotsEnabled/mode/noHitstop/seed/outcome/turret/tree-hash/viewport/chrome/platform/flags/warmup/measured
+ * settings, timeout/non-ok meta loads, seed drift, dirty working trees, console errors, or corrupted zero-frame / non-positive timings.
  */
 export function evaluateComparableMultiRunSpread(
   reports: readonly PlaytestRunReport[],
@@ -167,6 +211,23 @@ export function evaluateComparableMultiRunSpread(
     if (r.gameplay.consoleErrorCount !== 0) {
       issues.push(
         `run[${i}]: gameplay.consoleErrorCount=${String(r.gameplay.consoleErrorCount)} (must be 0)`,
+      );
+    }
+    if (
+      typeof r.gameplay.seed !== 'number' ||
+      !Number.isFinite(r.gameplay.seed) ||
+      r.gameplay.seed !== r.gameplay.requestedSeed
+    ) {
+      issues.push(
+        `run[${i}]: gameplay.seed=${String(r.gameplay.seed)} (must equal requestedSeed=${String(r.gameplay.requestedSeed)})`,
+      );
+    }
+    if (r.gameplay.outcome === 'timeout') {
+      issues.push(`run[${i}]: gameplay.outcome=timeout (must not be timeout)`);
+    }
+    if (r.gameplay.metaLoadStatus !== 'ok') {
+      issues.push(
+        `run[${i}]: gameplay.metaLoadStatus=${String(r.gameplay.metaLoadStatus)} (must be ok)`,
       );
     }
     if (
@@ -220,6 +281,7 @@ export function evaluateComparableMultiRunSpread(
       checkField('policy', base.policy, cur.policy);
       checkField('noHitstop', base.noHitstop, cur.noHitstop);
       checkField('ticksPerFrame', base.ticksPerFrame, cur.ticksPerFrame);
+      checkField('gameplay.outcome', base.gameplay.outcome, cur.gameplay.outcome);
       checkField('gameplay.turretId', base.gameplay.turretId, cur.gameplay.turretId);
       checkField('gameplay.seed', base.gameplay.seed, cur.gameplay.seed);
       checkField('environment.gameTreeHash', base.environment.gameTreeHash, cur.environment.gameTreeHash);
@@ -241,6 +303,13 @@ export function evaluateComparableMultiRunSpread(
         'environment.crossOriginIsolated',
         base.environment.crossOriginIsolated,
         cur.environment.crossOriginIsolated,
+      );
+      checkField('environment.chromeVersion', base.environment.chromeVersion, cur.environment.chromeVersion);
+      checkField('environment.platform', base.environment.platform, cur.environment.platform);
+      checkField(
+        'environment.chromeFlags',
+        normalizeComparableChromeFlags(base.environment.chromeFlags),
+        normalizeComparableChromeFlags(cur.environment.chromeFlags),
       );
       checkField('environment.rendererType', base.environment.rendererType, cur.environment.rendererType);
       checkField('environment.webglRenderer', base.environment.webglRenderer, cur.environment.webglRenderer);
