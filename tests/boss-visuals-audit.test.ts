@@ -24,6 +24,7 @@ import {
   MAX_SCRAP_PIECES,
   MAX_SMOKE_PUFFS,
   computeBossVisualRadius,
+  computeBossWalkInRenderY,
   computePartingVisualOffsetX,
   formatBossDisplayName,
   formatBossWarningSubtitle,
@@ -11247,6 +11248,117 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
       expect(internals.bossLawSweepBright).toBe(false);
       expect(internals.bossLawSweepLawKind).toBe(1);
+    });
+  });
+
+  describe('R39 Bug #2: Stress-mode warden HUD Top-Clearance Clipping (WebGL & Canvas2D)', () => {
+    it('clips Stress-mode warden hull, dorsal crown spikes, elite brackets, shield arc & hit-flash strictly below active Top Boss HP Bar (>= 108px) and Live Law Badge (>= 130px) with 0 visual-vs-hitbox offset', () => {
+      for (const enableFastTri of [true, false] as const) {
+        const modeLabel = enableFastTri ? 'WebGL' : 'Canvas2D';
+        const s = attachSceneMocks(new AshtideScene(), enableFastTri);
+        const internals = s as unknown as {
+          bossBarBoundsApplied: boolean;
+          bossLawBadgeVisible: boolean;
+          hitFlashController: { trigger(id: string, hardness: number, armored: boolean): number };
+        };
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        internals.bossBarBoundsApplied = true;
+        internals.bossLawBadgeVisible = false;
+
+        // Test both at engage floor y=152 (topEdge=108, crown reaches 99.2, elite chevron reaches 95.7!)
+        // and aggressive overlap stress y=94.4 (exact R39 Seg 6 minBossY)
+        for (const testY of [152, 94.4] as const) {
+          const stressWarden = makeIronspineAsher({
+            id: 5001,
+            kind: 'warden',
+            name: '重甲执潮者',
+            tidebringerId: undefined,
+            formIndex: 1,
+            x: 270,
+            y: testY,
+            radius: 44,
+            hp: 900,
+            maxHp: 900,
+            shield: 240,
+            maxShield: 240,
+            escortAuraRadius: 0,
+            entranceComplete: true,
+          });
+          s.sim.ashers = [stressWarden];
+          internals.hitFlashController.trigger(String(stressWarden.id), 0.72, true);
+
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, stressWarden, stressWarden.x, stressWarden.y, 150, 'elite');
+
+          expect(s.worldGfx.ops.length, `${modeLabel} y=${testY} must draw warden`).toBeGreaterThan(0);
+          for (const op of s.worldGfx.ops) {
+            if (op.op === 'tri') {
+              const minTriY = Math.min(op.y ?? 999, op.y1 ?? 999, op.y2 ?? 999);
+              expect(
+                minTriY,
+                `${modeLabel} y=${testY} triangle minY=${minTriY.toFixed(2)} intruded above Top Boss HP Bar (108px)`,
+              ).toBeGreaterThanOrEqual(108 - 1e-4);
+            } else if (op.op === 'rect' && op.y !== undefined) {
+              expect(
+                op.y,
+                `${modeLabel} y=${testY} rect y=${op.y.toFixed(2)} intruded above Top Boss HP Bar (108px)`,
+              ).toBeGreaterThanOrEqual(108 - 1e-4);
+            }
+          }
+          for (const py of s.worldGfx.pathYs) {
+            expect(
+              py,
+              `${modeLabel} y=${testY} pathY=${py.toFixed(2)} intruded above Top Boss HP Bar (108px)`,
+            ).toBeGreaterThanOrEqual(108 - 1e-4);
+          }
+        }
+
+        // Verify 1:1 visual-to-hitbox fidelity & immediate fullyInFrame at engage floor y=152 (0px mismatch, no spurious warning)
+        const floorWalk = computeBossWalkInRenderY(152, computeBossVisualRadius(44));
+        expect(floorWalk.renderY).toBe(152);
+        expect(floorWalk.fullyInFrame).toBe(true);
+
+        // Also verify Law Badge active clips strictly >= 130px
+        internals.bossLawBadgeVisible = true;
+        const lawWarden = makeIronspineAsher({
+          id: 5002,
+          kind: 'warden',
+          name: '重甲执潮者',
+          tidebringerId: undefined,
+          formIndex: 1,
+          x: 270,
+          y: 174,
+          radius: 44,
+          hp: 900,
+          maxHp: 900,
+          shield: 240,
+          maxShield: 240,
+          entranceComplete: true,
+        });
+        s.sim.ashers = [lawWarden];
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, lawWarden, lawWarden.x, lawWarden.y, 150, 'elite');
+        for (const op of s.worldGfx.ops) {
+          if (op.op === 'tri') {
+            const minTriY = Math.min(op.y ?? 999, op.y1 ?? 999, op.y2 ?? 999);
+            expect(
+              minTriY,
+              `${modeLabel} Law Badge tri minY=${minTriY.toFixed(2)} intruded above 130px`,
+            ).toBeGreaterThanOrEqual(130 - 1e-4);
+          } else if (op.op === 'rect' && op.y !== undefined) {
+            expect(
+              op.y,
+              `${modeLabel} Law Badge rect y=${op.y.toFixed(2)} intruded above 130px`,
+            ).toBeGreaterThanOrEqual(130 - 1e-4);
+          }
+        }
+        for (const py of s.worldGfx.pathYs) {
+          expect(
+            py,
+            `${modeLabel} Law Badge pathY=${py.toFixed(2)} intruded above 130px`,
+          ).toBeGreaterThanOrEqual(130 - 1e-4);
+        }
+      }
     });
   });
 });
