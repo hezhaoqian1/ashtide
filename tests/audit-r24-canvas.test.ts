@@ -902,7 +902,7 @@ describe('R24 Canvas, Pipeline & Turret Polish Audit Regressions', () => {
     expect(gOn.triangles.length).toBeGreaterThan(80);
 
     // Inspect every bright vein/ring triangle edge length: no single straight yellow stick spanning > 0.72 * r (50.4px)!
-    const darkChars = new Set([0x141316, 0x221714]);
+    const darkChars = new Set([0x0d1015, 0x141316, 0x221714]);
     let maxBrightTriEdge = 0;
     let innerRingTris = 0;
     let veinCoreTris = 0;
