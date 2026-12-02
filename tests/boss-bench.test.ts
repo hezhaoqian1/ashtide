@@ -13,6 +13,7 @@ import {
   TOP_ENGAGE_Y,
   TURRET_X,
   createSimState,
+  getThrottleTierSpec,
   turretDefToSimSpec,
   type Asher,
   type SimState,
@@ -757,5 +758,79 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     state.ashers = [boss, closeSkitter];
     state.turret.heat = state.turret.spec.maxHeat * 0.83;
     expect(chooseBotThrottleTier(state)).toBe(0);
+  });
+
+  it('[R23-1] accounts for T20 Law 3 redline_brinkmanship heatPerShotMultiplier, missing-HP adrenaline heat scaling, and active Boss heat_flare turretHeatAdd so single shots never slam into overheat', () => {
+    // 1. T20 P3 Ashencrown Law 3 (1.18x heatPerShotMultiplier): ridgebreaker (heatPerShot=18) at heat=75
+    //    Tier 2 adds 18 * 1.15 * 1.18 = 24.426 -> 99.43 (>= 97 ceiling / overheat risk); bot must step down so nextHeat < 97
+    const rbState = makeManualState('ridgebreaker');
+    const ashenP3 = makeAsher({
+      id: 2301,
+      kind: 'tidebringer-ashencrown',
+      tidebringerId: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 51,
+      hp: 2000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+    });
+    rbState.ashers = [ashenP3];
+    rbState.turret.heat = 75;
+    const rbTier = chooseBotThrottleTier(rbState);
+    const rbActualNextHeat =
+      75 + rbState.turret.spec.heatPerShot * getThrottleTierSpec(rbTier).heatPerShotMult * 1.18;
+    expect(rbActualNextHeat, '[R23-1] ridgebreaker Law 3 shot must stay below 97 heat ceiling').toBeLessThan(97);
+
+    // 2. Missing-HP adrenaline heat scaling (missingHpHeatPer10Pct): ashlance at 50% HP (+50% heatPerShot) & heat=74
+    const alState = makeManualState('ashlance');
+    alState.hp = alState.maxHp * 0.5;
+    alState.cardMods.missingHpHeatPer10Pct = 0.06; // 5 * 0.06 = +30% heatPerShot
+    alState.ashers = [ashenP3];
+    alState.turret.heat = 74;
+    const alTier = chooseBotThrottleTier(alState);
+    const alActualNextHeat =
+      74 +
+      alState.turret.spec.heatPerShot *
+        getThrottleTierSpec(alTier).heatPerShotMult *
+        1.18 *
+        (1 + 5 * 0.06);
+    expect(alActualNextHeat, '[R23-1] ashlance Law 3 + missing-HP shot must not overheat').toBeLessThan(
+      alState.turret.spec.maxHeat,
+    );
+
+    // 3. T15 Breachfang P2 heat_flare (+16 turretHeatAdd) at heat=64 (below old 0.65 cutoff):
+    //    ridgebreaker firing tier 2/3 (+20.7..24.3) + 16 flare = 100+ OH! Must reserve flare heat & stay < 100.
+    const flareState = makeManualState('ridgebreaker');
+    const breachP2 = makeAsher({
+      id: 2302,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 1,
+    });
+    flareState.ashers = [breachP2];
+    flareState.turret.heat = 64;
+    const flareTier = chooseBotThrottleTier(flareState);
+    const heatAfterShotAndFlare =
+      64 + flareState.turret.spec.heatPerShot * getThrottleTierSpec(flareTier).heatPerShotMult + 16;
+    expect(
+      heatAfterShotAndFlare,
+      '[R23-1] shot + active Breachfang P2 heat_flare (+16) must stay strictly below maxHeat',
+    ).toBeLessThan(flareState.turret.spec.maxHeat);
   });
 });

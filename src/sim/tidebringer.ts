@@ -335,7 +335,35 @@ export function spawnTidebringerSummons(
         summonOffsetsScratch.push(0);
       }
     } else if (count === 2) {
-      summonOffsetsScratch.push(-flank, flank);
+      // [R23-2] When Boss hugs a guardrail so one flank would clamp inside Boss radius + escort radius
+      // (dropping the escort forward onto Boss molten fangs / Interrupt Arc), redirect both escorts
+      // cleanly to staggered open-side flanks while leaving centered Bosses strictly symmetric (-flank, +flank).
+      if (flank > 0) {
+        const leftX = clampRoadX(
+          boss.x - flank,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const rightX = clampRoadX(
+          boss.x + flank,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const minFlankClear = boss.radius + escortSpec.radius;
+        const leftClear = Math.abs(leftX - boss.x) >= minFlankClear;
+        const rightClear = Math.abs(rightX - boss.x) >= minFlankClear;
+        if (!leftClear && rightClear) {
+          summonOffsetsScratch.push(flank, flank + escortSpec.radius * 2 + 8);
+        } else if (!rightClear && leftClear) {
+          summonOffsetsScratch.push(-flank, -(flank + escortSpec.radius * 2 + 8));
+        } else {
+          summonOffsetsScratch.push(-flank, flank);
+        }
+      } else {
+        summonOffsetsScratch.push(-flank, flank);
+      }
     } else {
       for (let i = 0; i < count; i += 1) {
         summonOffsetsScratch.push(-flank + (2 * flank * i) / (count - 1));
@@ -1165,7 +1193,7 @@ export function stepTidebringerAbilities(
           asher.telegraphDamageTaken = 0;
           asher.telegraphShieldDamageTaken = 0;
           if (
-            asher.y < state.world.defenseLineY - 2 &&
+            ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
             state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
           ) {
             asher.pressureCooldownTicks = Math.max(
@@ -1205,7 +1233,7 @@ export function stepTidebringerAbilities(
         asher.pressureCooldownTicks = nextCd;
         if (
           nextCd <= 0 &&
-          asher.y < state.world.defenseLineY - 2 &&
+          ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
           state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
         ) {
           const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));

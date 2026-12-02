@@ -483,7 +483,7 @@ export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
       periodicCount: 1,
       intervalSec: 7.5,
       maxTotalSummons: 5,
-      flankOffset: 84,
+      flankOffset: 98,
     },
   },
   'tidebringer-ashencrown': {
@@ -493,7 +493,7 @@ export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
       periodicCount: 1,
       intervalSec: 11.5,
       maxTotalSummons: 4,
-      flankOffset: 82,
+      flankOffset: 104,
     },
     3: {
       ashlingId: 'flare-skitter',
@@ -501,7 +501,7 @@ export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
       periodicCount: 1,
       intervalSec: 8.5,
       maxTotalSummons: 5,
-      flankOffset: 80,
+      flankOffset: 94,
     },
   },
 };
