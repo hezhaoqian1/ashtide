@@ -3957,14 +3957,16 @@ describe('Ashtide game data validation', () => {
         })),
       },
       {
-        label: 'requiresBurnSource:true unreachable when no native-burn turret & no ember-detonator card exist',
+        label: 'requiresBurnSource:true unreachable when no native-burn turret & no burn-source card exist',
         bundle: {
           ...cloneBundle(),
           turrets: TURRETS.map((t) => ({
             ...t,
             stats: { ...t.stats, burnDps: 0, burnDurationSec: 0 },
           })),
-          expansionCards: EXPANSION_UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-ember-detonator'),
+          expansionCards: EXPANSION_UPGRADE_CARDS.filter(
+            (c) => c.id !== 'ballistics-ember-detonator' && c.id !== 'ballistics-slag-mine-stake',
+          ),
         },
       },
       {
@@ -4265,7 +4267,7 @@ describe('Ashtide game data validation', () => {
         })),
       },
       {
-        label: 'requiresBurnSource exclusiveGroup conflict with sole ember_detonator provider',
+        label: 'requiresBurnSource exclusiveGroup conflict with all burn-source providers',
         bundle: {
           ...cloneBundle(),
           expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
@@ -4278,7 +4280,7 @@ describe('Ashtide game data validation', () => {
                     exclusiveGroup: 'burn_conflict_test',
                   },
                 }
-              : c.id === 'ballistics-ember-detonator'
+              : c.id === 'ballistics-ember-detonator' || c.id === 'ballistics-slag-mine-stake'
                 ? {
                     ...c,
                     draftPolicy: {
@@ -5529,12 +5531,28 @@ describe('Ashtide game data validation', () => {
       ),
     ];
 
-    const batch2bIds = new Set(batch2bCards.map((c) => c.id));
-    const existingWithoutBatch2b = EXPANSION_UPGRADE_CARDS.filter((c) => !batch2bIds.has(c.id));
+    // Batch 2B cards are now officially registered in EXPANSION_UPGRADE_CARDS (20 total);
+    // verify both the live 20-card official bundle and the Commit 4I synthetic Batch 2B fixtures
+    // (filtering out live Batch 2B kinds when injecting synthetic positive/negative probes).
+    expect(
+      validateGameData(cloneBundle()).errors,
+      '[Cards-Batch2B-Unblock] live official 20-card EXPANSION_UPGRADE_CARDS bundle must pass validateGameData with 0 errors',
+    ).toEqual([]);
+
+    const batch2bEffectKinds = new Set([
+      'furnace_overpressure_chamber',
+      'vacuum_slipstream_lane',
+      'resonance_crater_anchor',
+      'capacitor_five_hit_strike',
+      'slag_mine_stake_deploy',
+    ]);
+    const nonBatch2bExpansionCards = EXPANSION_UPGRADE_CARDS.filter(
+      (c) => !c.ruleHook.effects.some((e) => batch2bEffectKinds.has(e.kind)),
+    );
 
     const batch2bBundle: GameDataBundle = {
       ...cloneBundle(),
-      expansionCards: [...existingWithoutBatch2b, ...batch2bCards],
+      expansionCards: [...nonBatch2bExpansionCards, ...batch2bCards],
     };
     expect(
       validateGameData(batch2bBundle).errors,
@@ -5545,7 +5563,7 @@ describe('Ashtide game data validation', () => {
     const badBatch2bBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...existingWithoutBatch2b,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('ballistics-vacuum-slipstream', '穿幕真空槽', 'projectile_trajectory', 'on_hit', {
           kind: 'vacuum_slipstream_lane',
           minDistinctHits: 3,
@@ -5569,7 +5587,7 @@ describe('Ashtide game data validation', () => {
     const unknownExpKindBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('chassis-unknown-probe', '未知探测卡', 'heat_cycle', 'on_fire', {
           kind: 'totally_unknown_effect',
         }),
@@ -5583,7 +5601,7 @@ describe('Ashtide game data validation', () => {
     const nullExpEffectBundle: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard(
           'chassis-null-effect-probe',
           '空效果探测卡',
@@ -5601,7 +5619,7 @@ describe('Ashtide game data validation', () => {
     const badFurnaceAndCrossFields: GameDataBundle = {
       ...cloneBundle(),
       expansionCards: [
-        ...existingWithoutBatch2b,
+        ...nonBatch2bExpansionCards,
         makeBatch2BCard('chassis-furnace-overpressure', '窑压蓄爆膛', 'heat_cycle', 'on_overheat', {
           kind: 'furnace_overpressure_chamber',
           heatPerStack: 20,
@@ -6014,8 +6032,8 @@ describe('Ashtide game data validation', () => {
     const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!.ruleHook.effects[0]!;
     if (sniper.kind === 'long_range_acceleration') {
       expect(sniper.farThreshold).toBe(650);
-      expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.22);
-      expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.16);
+      expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.23);
+      expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.14);
       expect(sniper.nearThreshold).toBeLessThanOrEqual(350);
       expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.7);
     }
