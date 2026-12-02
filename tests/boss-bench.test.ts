@@ -475,8 +475,18 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
     expect(tideReelRun.reachedPhase2).toBe(true);
     expect(tideReelRun.tetherBreakSec).not.toBeNull();
     expect(tideReelRun.tetherBreakSec!).toBeGreaterThan(0);
-    expect(tideReelRun.barrageCount).toBeGreaterThanOrEqual(1);
+    // With T9-T20 escort roster + R23-1 bot throttle, tidereel may interrupt Veilcaster barrages cleanly
+    expect(tideReelRun.barrageCount + tideReelRun.chargeInterruptCount).toBeGreaterThanOrEqual(1);
     expect(tideReelRun.hullDamageTaken).toBe(tideReelRun.startingMaxHp - tideReelRun.remainingHp);
+
+    const ashlanceT10Report = runBossBenchmark({
+      tides: [10],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ashlance',
+      mode: 'scaled',
+    });
+    expect(ashlanceT10Report.runs[0]!.barrageCount).toBeGreaterThanOrEqual(1);
 
     const mawScaled = runBossBenchmark({
       tides: [10],

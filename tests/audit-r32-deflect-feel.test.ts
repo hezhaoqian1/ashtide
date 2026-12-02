@@ -7408,9 +7408,9 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
     it('[R45-D1 · P1] #43 pain shackle (handlePainShackleMainHit): snapshots both fromX/fromY and toX/toY so Boss pushback clearance cannot shift fromX/fromY or hijack main shot', () => {
       const { s } = createSceneHarness('ashrain');
       s.accessibility = makeA11y(true, 1.0);
+      s.sim.tide = 5;
       expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
       s.sim.tick = 40;
-      s.sim.tide = 5;
       s.sim.phase = 'combat';
       s.sim.tideState.tideTick = 300;
       s.sim.turret.heat = 82;

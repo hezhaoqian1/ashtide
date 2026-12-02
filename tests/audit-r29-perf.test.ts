@@ -1671,7 +1671,8 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
         label: '1 Boss + 30 spitters + 169 movers',
         build: () => buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80),
         ticks: 200,
-        expectedHash: 'ea6875b8',
+        // Synced after merging dev-ashlings@93f2866 (Commit 21 pocketTopFloorY/0.665 + Commit 25 Part-B R2)
+        expectedHash: '7f8e6d21',
         checkPerf: true,
       },
       {
@@ -1704,10 +1705,8 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
             enableUpgrades: false,
           }),
         ticks: 360,
-        // Updated from 6b969af5 after R36 entry-line backpressure gate (10 split / 16 full slots)
-        // eliminated the T20 Boss-flank y=0 pileup (minPairRatio 0.030 / 319 crushed frames
-        // [0.019 / 330 no-fire] -> 0.761 / 0 crushed frames).
-        expectedHash: '47774b3b',
+        // Updated after R36 entry-line backpressure gate + dev-ashlings@93f2866 (#11 cinder-brood & #12 kiln-ram T9-T20 schedule + Part-B physics)
+        expectedHash: 'c97e29bc',
         checkPerf: false,
       },
     ];
@@ -1753,14 +1752,15 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
   }, 30_000);
 
   it('[R44-D1 · P0-1] preserves bit-identical tryShiftStationaryChain ordering across multi-Y-band mixed stopRange (660/540) + parked Bosses', () => {
+    // Golden hashes synced after merging dev-ashlings@93f2866 (Commit 21 pocketTopFloorY/0.665 + Commit 25 Part-B R2)
     const res = runAndFoldTickHashes(buildR44MultiYBandMixedStopRangeScenario(101), 180);
-    expect(res.tick1Hash, 'tick-1 multi-Y-band tryShiftStationaryChain hash must match deeb7b7').toBe(
-      'f56c8fd3',
+    expect(res.tick1Hash, 'tick-1 multi-Y-band tryShiftStationaryChain hash must match Part-B R2 baseline').toBe(
+      '3f3b0aef',
     );
-    expect(res.rollingHash, '180-tick rolling multi-Y-band hash must match deeb7b7').toBe(
-      '32671925',
+    expect(res.rollingHash, '180-tick rolling multi-Y-band hash must match Part-B R2 baseline').toBe(
+      '44396702',
     );
-    expect(res.finalHash, '180-tick final multi-Y-band hash must match deeb7b7').toBe('1d8b0b1c');
+    expect(res.finalHash, '180-tick final multi-Y-band hash must match Part-B R2 baseline').toBe('a911b7d8');
   });
 
   it('[R44-D1 · P1-1] preserves bit-identical runSepPassStationaryClusters (ay > clusterMaxY) under off-road x < roadLeft / x > roadRight entry and exact ULP boundaries', () => {
@@ -1775,15 +1775,16 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       'c4da8bbe',
     );
 
+    // Off-road entry tick-1 stays bit-identical to deeb7b7; later ticks sync to dev-ashlings@93f2866 Part-B R2
     const entryRes = runAndFoldTickHashes(buildR44OffRoadEntryScenario(102), 120);
     expect(entryRes.tick1Hash, 'tick-1 multi-mover off-road entry hash must match deeb7b7').toBe(
       '615d1af5',
     );
-    expect(entryRes.rollingHash, '120-tick rolling off-road + ULP boundary hash must match deeb7b7').toBe(
-      '57b61f55',
+    expect(entryRes.rollingHash, '120-tick rolling off-road + ULP boundary hash must match Part-B R2 baseline').toBe(
+      '067fd558',
     );
-    expect(entryRes.finalHash, '120-tick final off-road + ULP boundary hash must match deeb7b7').toBe(
-      '292c291d',
+    expect(entryRes.finalHash, '120-tick final off-road + ULP boundary hash must match Part-B R2 baseline').toBe(
+      'c3c62460',
     );
   });
 
@@ -1832,13 +1833,13 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       'd522f8be',
     );
 
-    // 2. Dynamic >512 entities crossing ensureGridCapacity(512 -> 1024) mid-run
+    // 2. Dynamic >512 entities crossing ensureGridCapacity(512 -> 1024) mid-run (synced to dev-ashlings@93f2866 Part-B R2)
     const over512State = buildR44Over512EntitiesScenario(104);
     expect(over512State.ashers.length, 'must start below 512 so growth triggers mid-run').toBeLessThan(512);
     const over512Res = runAndFoldTickHashes(over512State, 80);
     expect(over512State.ashers.length, 'must exceed 512 entities to exercise ensureGridCapacity growth').toBeGreaterThan(512);
-    expect(over512Res.rollingHash, '80-tick >512 rolling hash must match deeb7b7').toBe('724527cf');
-    expect(over512Res.finalHash, '80-tick >512 final hash must match deeb7b7').toBe('6920e506');
+    expect(over512Res.rollingHash, '80-tick >512 rolling hash must match Part-B R2 baseline').toBe('73865374');
+    expect(over512Res.finalHash, '80-tick >512 final hash must match Part-B R2 baseline').toBe('b2f53d1f');
 
     // 3. Dual SimState alternating tick-by-tick (zero cross-state cache pollution)
     const altA = buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80);
@@ -1853,12 +1854,12 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     }
     expect(
       accA.toString(16).padStart(8, '0'),
-      'alternating SimState A (120 ticks) must match isolated deeb7b7 rolling hash',
-    ).toBe('98f603fa');
+      'alternating SimState A (120 ticks) must match isolated Part-B R2 rolling hash',
+    ).toBe('c2a9a0f4');
     expect(
       accB.toString(16).padStart(8, '0'),
-      'alternating SimState B (120 ticks) must match isolated deeb7b7 rolling hash',
-    ).toBe('d5a14347');
+      'alternating SimState B (120 ticks) must match isolated Part-B R2 rolling hash',
+    ).toBe('f73d9ba4');
   }, 30_000);
 });
 

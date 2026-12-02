@@ -2953,8 +2953,16 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       3,
     );
 
-    // Neutral band (heat = coldPct and heat = Math.min(69, hotPct) to avoid overlapping 70..90% redline bonus)
-    const neutralLow = fireSingleHitAtHeat(coldPct);
+    // Cold bore boundary inclusive (heat === coldPct, e.g. #02 kill-vent unlock at exact 25.0)
+    const coldBoundary = fireSingleHitAtHeat(coldPct);
+    expect(coldBoundary.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
+    expect(coldBoundary.hit.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+
+    // Neutral band (heat = coldPct + 0.5 and heat = Math.min(69, hotPct) to avoid overlapping 70..90% redline bonus)
+    const neutralLow = fireSingleHitAtHeat(coldPct + 0.5);
     expect(neutralLow.armorShredBonus).toBe(0);
     expect(neutralLow.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
 

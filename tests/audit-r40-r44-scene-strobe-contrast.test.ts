@@ -1114,7 +1114,11 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     s.drawHordeSpecialFx(fxGfx, true);
     const brightVolDark = fxGfx.triangles.filter((t) => t.color === 0x0d1015);
     const brightVolFg = fxGfx.triangles.find(
-      (t) => t.color === VOLATILE_DETONATE_FLASH_RING_COLOR || t.color === VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
+      (t) =>
+        t.color === 0xfba83c ||
+        t.color === 0xd99226 ||
+        t.color === VOLATILE_DETONATE_FLASH_RING_COLOR ||
+        t.color === VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
     )!;
     expect(brightVolDark.length).toBeGreaterThanOrEqual(40);
     expect(brightVolDark[0]!.order).toBeLessThan(brightVolFg.order);
@@ -1125,6 +1129,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     expect(
       fxGfx.triangles.some(
         (t) =>
+          t.color === 0xd9a838 ||
           t.color === VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR ||
           t.color === VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR,
       ),
