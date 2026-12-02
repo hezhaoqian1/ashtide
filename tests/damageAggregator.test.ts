@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DAMAGE_AGGREGATOR_CONFIG,
   DenseDamageAggregator,
@@ -564,5 +564,461 @@ describe('DenseDamageAggregator', () => {
     expect(a.config.clusterRadiusPx).toBe(0);
     expect(a.config.maxEmitPerFlush).toBe(MAX_BUCKETS);
     expect(a.config.windowMs).toBe(DEFAULT_DAMAGE_AGGREGATOR_CONFIG.windowMs);
+  });
+
+  it('[R48-J3c] keeps Boss (r=54) and adjacent escort (r=17) strictly isolated in aggregateBatch with targetId & entityRadius intact', () => {
+    const aggregator = new DenseDamageAggregator();
+
+    const mixedBatch: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 96,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'boss-titan',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 54,
+      }),
+      makeHit({
+        x: 278,
+        y: 224,
+        damage: 24,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'escort-flank',
+        entityX: 278,
+        entityY: 224,
+        entityRadius: 17,
+      }),
+    ];
+
+    // Dense activePopupCount forces clustering path even for 2 adjacent hits (distance ~9px << 72px)
+    const emitted = aggregator.aggregateBatch(mixedBatch, 14);
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]?.targetId).toBe('boss-titan');
+    expect(emitted[0]?.entityRadius).toBe(54);
+    expect(emitted[0]?.damage).toBe(96);
+    expect(emitted[0]?.hitCount).toBe(1);
+    expect(emitted[1]?.targetId).toBe('escort-flank');
+    expect(emitted[1]?.entityRadius).toBe(17);
+    expect(emitted[1]?.damage).toBe(24);
+    expect(emitted[1]?.hitCount).toBe(1);
+
+    // entityRadius === undefined is treated as non-Boss and merges with escort (never with Boss),
+    // and exact r=30 threshold separates r=30 Boss from r=29 non-Boss.
+    const boundaryBatch = aggregator.aggregateBatch(
+      [
+        makeHit({
+          x: 270,
+          y: 220,
+          damage: 70,
+          targetId: 'boss-edge',
+          entityX: 270,
+          entityY: 220,
+          entityRadius: 30,
+        }),
+        makeHit({
+          x: 274,
+          y: 222,
+          damage: 20,
+          targetId: 'escort-29',
+          entityX: 274,
+          entityY: 222,
+          entityRadius: 29,
+        }),
+        makeHit({
+          x: 276,
+          y: 224,
+          damage: 15,
+          targetId: 'escort-undef',
+        }),
+      ],
+      14,
+    );
+    expect(boundaryBatch).toHaveLength(2);
+    expect(boundaryBatch[0]?.targetId).toBe('boss-edge');
+    expect(boundaryBatch[0]?.entityRadius).toBe(30);
+    expect(boundaryBatch[0]?.damage).toBe(70);
+    expect(boundaryBatch[1]?.targetId).toBeUndefined();
+    expect(boundaryBatch[1]?.damage).toBe(35);
+    expect(boundaryBatch[1]?.hitCount).toBe(2);
+    expect(boundaryBatch[1]?.entityRadius).toBeLessThan(30);
+
+    // Reusing cleared bucket slots resets isBossScale = false so subsequent non-Boss hits merge cleanly
+    const postBossEscorts = aggregator.aggregateBatch(
+      [
+        makeHit({
+          x: 270,
+          y: 220,
+          damage: 18,
+          targetId: 'escort-reuse-a',
+          entityX: 270,
+          entityY: 220,
+          entityRadius: 15,
+        }),
+        makeHit({
+          x: 276,
+          y: 224,
+          damage: 22,
+          targetId: 'escort-reuse-b',
+          entityX: 276,
+          entityY: 224,
+          entityRadius: 17,
+        }),
+      ],
+      14,
+    );
+    expect(postBossEscorts).toHaveLength(1);
+    expect(postBossEscorts[0]?.damage).toBe(40);
+    expect(postBossEscorts[0]?.hitCount).toBe(2);
+    expect(postBossEscorts[0]?.entityRadius).toBe(17);
+  });
+
+  it('[R48-J3c] keeps mixed Boss + escort crits isolated across windowed enqueue and flush', () => {
+    const aggregator = new DenseDamageAggregator();
+    const activePopupCount = 14;
+
+    // Enqueue overlapping Boss crits (r=54), escort crits (r=17), and normals across 3 frames
+    const frames: readonly (readonly DamageNumberSpawnParams[])[] = [
+      [
+        makeHit({
+          x: 270,
+          y: 220,
+          damage: 120,
+          isCrit: true,
+          targetId: 'boss-crown',
+          entityX: 270,
+          entityY: 220,
+          entityRadius: 54,
+        }),
+        makeHit({
+          x: 276,
+          y: 224,
+          damage: 58,
+          isCrit: true,
+          targetId: 'escort-crit-a',
+          entityX: 276,
+          entityY: 224,
+          entityRadius: 17,
+        }),
+      ],
+      [
+        makeHit({
+          x: 272,
+          y: 222,
+          damage: 110,
+          isCrit: true,
+          targetId: 'boss-crown',
+          entityX: 272,
+          entityY: 222,
+          entityRadius: 54,
+        }),
+        makeHit({
+          x: 280,
+          y: 228,
+          damage: 42,
+          isCrit: true,
+          targetId: 'escort-crit-b',
+          entityX: 280,
+          entityY: 228,
+          entityRadius: 16,
+        }),
+      ],
+      [
+        makeHit({
+          x: 268,
+          y: 218,
+          damage: 45,
+          isCrit: false,
+          targetId: 'boss-crown',
+          entityX: 268,
+          entityY: 218,
+          entityRadius: 54,
+        }),
+        makeHit({
+          x: 275,
+          y: 225,
+          damage: 19,
+          isCrit: false,
+          targetId: 'escort-norm-a',
+          entityX: 275,
+          entityY: 225,
+          entityRadius: 17,
+        }),
+      ],
+    ];
+
+    for (let f = 0; f < frames.length; f += 1) {
+      const batch = frames[f];
+      if (!batch) {
+        continue;
+      }
+      for (const hit of batch) {
+        expect(aggregator.enqueue(hit)).toBe(true);
+      }
+      expect(aggregator.flush(16, activePopupCount)).toHaveLength(0);
+    }
+
+    const emitted = aggregator.flush(20, activePopupCount);
+    expect(emitted).toHaveLength(4);
+
+    let bossCritDamage = 0;
+    let escortCritDamage = 0;
+    let bossNormalDamage = 0;
+    let escortNormalDamage = 0;
+    for (const item of emitted) {
+      const isBoss = item.entityRadius !== undefined && item.entityRadius >= 30;
+      if (isBoss && item.isCrit) {
+        bossCritDamage += item.damage;
+        expect(item.targetId).toBe('boss-crown');
+        expect(item.entityRadius).toBe(54);
+        expect(item.hitCount).toBe(2);
+      } else if (!isBoss && item.isCrit) {
+        escortCritDamage += item.damage;
+        expect(item.targetId).toBeUndefined();
+        expect(item.entityRadius).toBeLessThan(30);
+        expect(item.hitCount).toBe(2);
+      } else if (isBoss && !item.isCrit) {
+        bossNormalDamage += item.damage;
+        expect(item.targetId).toBe('boss-crown');
+        expect(item.entityRadius).toBe(54);
+        expect(item.hitCount).toBe(1);
+      } else {
+        escortNormalDamage += item.damage;
+        expect(item.targetId).toBe('escort-norm-a');
+        expect(item.entityRadius).toBe(17);
+        expect(item.hitCount).toBe(1);
+      }
+    }
+
+    expect(bossCritDamage).toBe(230);
+    expect(escortCritDamage).toBe(100);
+    expect(bossNormalDamage).toBe(45);
+    expect(escortNormalDamage).toBe(19);
+  });
+
+  it('[R48-J3c] respects maxEmitPerFlush (2 and 3) under saturated backpressure while isolating Boss vs escort buckets', () => {
+    const hits: DamageNumberSpawnParams[] = [];
+    let expectedBossDamage = 0;
+    let expectedEscortDamage = 0;
+
+    // 34 widely separated escort hits (> MAX_BUCKETS) across normal, armored, and crit tiers
+    for (let i = 0; i < MAX_BUCKETS + 2; i += 1) {
+      const isCrit = i % 11 === 0;
+      const armorMitigated = !isCrit && i % 4 === 0;
+      const damage = isCrit ? 65 + i : armorMitigated ? 12 + (i % 5) : 20 + (i % 9);
+      expectedEscortDamage += damage;
+      hits.push(
+        makeHit({
+          x: 90 + (i % 6) * 140,
+          y: 100 + Math.floor(i / 6) * 140,
+          damage,
+          isCrit,
+          armorMitigated,
+          targetId: `sat-escort-${i}`,
+          entityX: 90 + (i % 6) * 140,
+          entityY: 100 + Math.floor(i / 6) * 140,
+          entityRadius: 14 + (i % 4),
+        }),
+      );
+    }
+
+    // Late-arriving Boss hits (crit + normal) after all MAX_BUCKETS slots are saturated by escorts
+    hits.push(
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 145,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: 'boss-sat',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 54,
+      }),
+      makeHit({
+        x: 272,
+        y: 222,
+        damage: 75,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'boss-sat',
+        entityX: 272,
+        entityY: 222,
+        entityRadius: 54,
+      }),
+    );
+    expectedBossDamage = 220;
+
+    for (const maxEmitPerFlush of [2, 3] as const) {
+      const aggregator = new DenseDamageAggregator({ maxEmitPerFlush });
+      const emitted = aggregator.aggregateBatch(hits, 24);
+
+      expect(emitted.length).toBeGreaterThanOrEqual(2);
+      expect(emitted.length).toBeLessThanOrEqual(maxEmitPerFlush);
+
+      let actualBossDamage = 0;
+      let actualEscortDamage = 0;
+      let actualHitCount = 0;
+      let bossCount = 0;
+      let escortCount = 0;
+
+      for (const item of emitted) {
+        actualHitCount += item.hitCount;
+        if (item.entityRadius !== undefined && item.entityRadius >= 30) {
+          bossCount += 1;
+          actualBossDamage += item.damage;
+          expect(item.targetId).toBe('boss-sat');
+          expect(item.entityRadius).toBe(54);
+        } else {
+          escortCount += 1;
+          actualEscortDamage += item.damage;
+          expect(item.entityRadius).toBeDefined();
+          expect(item.entityRadius!).toBeLessThan(30);
+        }
+      }
+
+      expect(bossCount).toBeGreaterThanOrEqual(1);
+      expect(escortCount).toBeGreaterThanOrEqual(1);
+      expect(actualBossDamage).toBe(expectedBossDamage);
+      expect(actualEscortDamage).toBe(expectedEscortDamage);
+      expect(actualHitCount).toBe(hits.length);
+    }
+  });
+
+  it('[R48-J3c] incurs 0 Array.prototype.{filter,map,slice,sort} calls and produces bit-identical output across runs', () => {
+    const mixedHits: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 130,
+        isCrit: true,
+        targetId: 'boss-det',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 54,
+      }),
+      makeHit({
+        x: 274,
+        y: 223,
+        damage: 52,
+        isCrit: false,
+        targetId: 'boss-det',
+        entityX: 274,
+        entityY: 223,
+        entityRadius: 54,
+      }),
+      makeHit({
+        x: 280,
+        y: 226,
+        damage: 64,
+        isCrit: true,
+        targetId: 'escort-det-1',
+        entityX: 280,
+        entityY: 226,
+        entityRadius: 17,
+      }),
+      makeHit({
+        x: 284,
+        y: 228,
+        damage: 26,
+        isCrit: false,
+        targetId: 'escort-det-2',
+        entityX: 284,
+        entityY: 228,
+        entityRadius: 15,
+      }),
+      makeHit({
+        x: 420,
+        y: 360,
+        damage: 18,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'escort-det-3',
+        entityX: 420,
+        entityY: 360,
+        entityRadius: 16,
+      }),
+      makeHit({
+        x: 120,
+        y: 360,
+        damage: 21,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'escort-det-4',
+        entityX: 120,
+        entityY: 360,
+        entityRadius: 14,
+      }),
+    ];
+
+    const runSequence = (spyArrays: boolean): string => {
+      const agg = new DenseDamageAggregator({ maxEmitPerFlush: 3 });
+
+      // Warm up pre-allocated views before spying
+      const baseView = agg.aggregateBatch(mixedHits, 14);
+      agg.clear();
+
+      const filterSpy = spyArrays ? vi.spyOn(Array.prototype, 'filter') : null;
+      const mapSpy = spyArrays ? vi.spyOn(Array.prototype, 'map') : null;
+      const sliceSpy = spyArrays ? vi.spyOn(Array.prototype, 'slice') : null;
+      const sortSpy = spyArrays ? vi.spyOn(Array.prototype, 'sort') : null;
+
+      try {
+        const parts: string[] = [];
+
+        const batchView = agg.aggregateBatch(mixedHits, 24);
+        expect(batchView).toBe(baseView);
+        expect(batchView.length).toBeLessThanOrEqual(3);
+        for (let i = 0; i < batchView.length; i += 1) {
+          const item = batchView[i];
+          if (item) {
+            parts.push(
+              `B:${i}:${item.targetId ?? 'none'}:${item.entityRadius ?? -1}:${item.isCrit ? 1 : 0}:${item.damage}:${item.hitCount}:${item.x.toFixed(4)}:${item.y.toFixed(4)}`,
+            );
+          }
+        }
+
+        for (let i = 0; i < mixedHits.length; i += 1) {
+          const hit = mixedHits[i];
+          if (hit) {
+            agg.enqueue(hit);
+          }
+        }
+        expect(agg.flush(20, 14)).toHaveLength(0);
+        const flushedView = agg.flush(60, 14);
+        expect(flushedView).toBe(baseView);
+        expect(flushedView.length).toBeLessThanOrEqual(3);
+        for (let i = 0; i < flushedView.length; i += 1) {
+          const item = flushedView[i];
+          if (item) {
+            parts.push(
+              `F:${i}:${item.targetId ?? 'none'}:${item.entityRadius ?? -1}:${item.isCrit ? 1 : 0}:${item.damage}:${item.hitCount}:${item.x.toFixed(4)}:${item.y.toFixed(4)}`,
+            );
+          }
+        }
+
+        if (spyArrays) {
+          expect(filterSpy).not.toHaveBeenCalled();
+          expect(mapSpy).not.toHaveBeenCalled();
+          expect(sliceSpy).not.toHaveBeenCalled();
+          expect(sortSpy).not.toHaveBeenCalled();
+        }
+
+        return parts.join('|');
+      } finally {
+        filterSpy?.mockRestore();
+        mapSpy?.mockRestore();
+        sliceSpy?.mockRestore();
+        sortSpy?.mockRestore();
+      }
+    };
+
+    const traceA = runSequence(true);
+    const traceB = runSequence(false);
+    expect(traceA.length).toBeGreaterThan(0);
+    expect(traceA).toBe(traceB);
   });
 });

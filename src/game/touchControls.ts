@@ -1000,6 +1000,47 @@ export class TouchInputTracker {
     this.activeTouchPointerIds.clear();
   }
 
+  /**
+   * Clears ONLY touch-originated pointers (aim, secondary aim, cool pad, UI capture,
+   * and touch-originated modal-suppressed pointers) while strictly preserving any live
+   * desktop mouse pointers and `isTouchModeActive()`.
+   */
+  resetTouchPointers(nowMs?: number): void {
+    let clearedAnyTouch = this.activeTouchPointerIds.size > 0;
+    for (const id of this.activeTouchPointerIds) {
+      this.coolPointerIds.delete(id);
+      this.uiCapturedPointerIds.delete(id);
+    }
+    for (let i = this.secondaryAimPointers.length - 1; i >= 0; i -= 1) {
+      const entry = this.secondaryAimPointers[i]!;
+      if (entry.wasTouch || this.activeTouchPointerIds.has(entry.pointerId)) {
+        this.secondaryAimPointers.splice(i, 1);
+        clearedAnyTouch = true;
+      }
+    }
+    for (const [id, wasTouch] of this.suppressedPointerIds) {
+      if (wasTouch) {
+        this.suppressedPointerIds.delete(id);
+        clearedAnyTouch = true;
+      }
+    }
+    if (
+      this.activeAimPointerId !== null &&
+      (this.aimPointerWasTouch || this.activeTouchPointerIds.has(this.activeAimPointerId))
+    ) {
+      this.promoteSecondaryAimOrClear();
+      clearedAnyTouch = true;
+    }
+    this.activeTouchPointerIds.clear();
+    if (clearedAnyTouch) {
+      if (isValidTimestampMs(nowMs)) {
+        this.recordTouchActivity(nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
+    }
+  }
+
   private suppressPointer(pointerId: number, wasTouch: boolean): void {
     this.activeTouchPointerIds.delete(pointerId);
     if (this.suppressedPointerIds.has(pointerId)) {

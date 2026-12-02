@@ -4202,8 +4202,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       for (const kind of ['furnace_blast', 'resonance_crater', 'slag_mine_detonate'] as const) {
         const { scene, acc } = setupCombat(false);
         const front = makeTestAsher({ id: 8101, x: 270, y: 450, vx: 0, vy: 0, hp: 300, maxHp: 300, kbResist: 0 });
-        const rayAegis = makeTestAsher({ id: 8102, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 390, vx: 0, vy: 0, radius: 20, hp: 200, maxHp: 200, shield: 200, maxShield: 200, shieldDamageReduction: 0.78, shieldBlocksPierce: true, hardness: 0.95, kbResist: 0 });
-        const bystander = makeTestAsher({ id: 8103, x: 325, y: 445, vx: 0, vy: 0, hp: 300, maxHp: 300, kbResist: 0 });
+        const rayAegis = makeTestAsher({ id: 8102, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 390, vx: 0, vy: 0, radius: 20, hp: 200, maxHp: 200, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true, hardness: 0.95, kbResist: 0 });
+        const bystander = makeTestAsher({ id: 8103, x: 325, y: 445, vx: 0, vy: 0, hp: 400, maxHp: 400, kbResist: 0 });
         acc.sim.ashers = kind === 'slag_mine_detonate' ? [rayAegis, bystander] : [front, rayAegis, bystander];
         const slug1 = makeSlug(8201, 270, 470, 1);
         const slug2 = makeSlug(8202, 270, 420, 2);

@@ -660,8 +660,10 @@ describe('R41-C / R45 DamageNumbers Boss Crown Past-120ms & Non-Boss Full-Hull A
       expect(spawn.entityRadius!).toBeLessThan(30);
     }
 
-    // 4. Same-target Boss burst keeps targetId + full Boss radius (46), whereas Boss + escort multi-target merge
-    //    clears targetId and keeps cluster entityRadius < 30 so setBossSilhouetteExclusion remains active.
+    // 4. [R48-J3c] Same-target Boss burst keeps targetId + full Boss radius (46), and Boss (r>=30) + adjacent
+    //    escort (r<30) stay isolated into 2 separate spawns with targetId & entityRadius intact; meanwhile two
+    //    adjacent non-Boss escorts still merge, clear targetId, and cap cluster entityRadius < 30 so
+    //    setBossSilhouetteExclusion remains active.
     const sameBossBatch = aggregator.aggregateBatch(
       [
         {
@@ -720,12 +722,53 @@ describe('R41-C / R45 DamageNumbers Boss Crown Past-120ms & Non-Boss Full-Hull A
       ],
       12,
     );
-    expect(bossPlusEscortBatch).toHaveLength(1);
-    expect(bossPlusEscortBatch[0]!.targetId).toBeUndefined();
+    expect(bossPlusEscortBatch).toHaveLength(2);
+    expect(bossPlusEscortBatch[0]!.targetId).toBe('boss-mix');
+    expect(bossPlusEscortBatch[0]!.entityRadius).toBe(46);
+    expect(bossPlusEscortBatch[0]!.damage).toBe(40);
     expect(Number.isFinite(bossPlusEscortBatch[0]!.entityX)).toBe(true);
     expect(Number.isFinite(bossPlusEscortBatch[0]!.entityY)).toBe(true);
-    expect(bossPlusEscortBatch[0]!.entityRadius!).toBeGreaterThanOrEqual(14);
-    expect(bossPlusEscortBatch[0]!.entityRadius!).toBeLessThan(30);
+    expect(bossPlusEscortBatch[1]!.targetId).toBe('escort-mix');
+    expect(bossPlusEscortBatch[1]!.entityRadius).toBe(14);
+    expect(bossPlusEscortBatch[1]!.damage).toBe(18);
+    expect(Number.isFinite(bossPlusEscortBatch[1]!.entityX)).toBe(true);
+    expect(Number.isFinite(bossPlusEscortBatch[1]!.entityY)).toBe(true);
+
+    const twoEscortMergeBatch = aggregator.aggregateBatch(
+      [
+        {
+          x: 240,
+          y: 226,
+          damage: 18,
+          isCrit: false,
+          armorMitigated: false,
+          targetId: 'escort-merge-a',
+          entityX: 240,
+          entityY: 226,
+          entityRadius: 14,
+        },
+        {
+          x: 252,
+          y: 232,
+          damage: 22,
+          isCrit: false,
+          armorMitigated: false,
+          targetId: 'escort-merge-b',
+          entityX: 252,
+          entityY: 232,
+          entityRadius: 29,
+        },
+      ],
+      12,
+    );
+    expect(twoEscortMergeBatch).toHaveLength(1);
+    expect(twoEscortMergeBatch[0]!.targetId).toBeUndefined();
+    expect(twoEscortMergeBatch[0]!.damage).toBe(40);
+    expect(twoEscortMergeBatch[0]!.hitCount).toBe(2);
+    expect(Number.isFinite(twoEscortMergeBatch[0]!.entityX)).toBe(true);
+    expect(Number.isFinite(twoEscortMergeBatch[0]!.entityY)).toBe(true);
+    expect(twoEscortMergeBatch[0]!.entityRadius!).toBeGreaterThanOrEqual(14);
+    expect(twoEscortMergeBatch[0]!.entityRadius!).toBeLessThan(30);
   });
 
   it('[R45-ZeroGC & Determinism] advancing Boss past 120ms + advancing ember-spitters + DenseDamageAggregator multi-target merges incur 0 hot-path Array allocations and produce bit-identical traces', () => {

@@ -168,7 +168,7 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
     id: 'slag-mine-fuel-air',
     name: '地桩油气爆 (#57+#37)',
     cardIds: ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air'],
-    turrets: ['ashrain', 'cinderlob', 'mawbore'],
+    turrets: ['ashrain', 'ashlance', 'mawbore'],
   },
   {
     id: 'vacuum-skewer',
@@ -1249,7 +1249,13 @@ function selectPrimaryTarget(
   let closestThreat: Asher | null = null;
 
   const isProtected = (a: Asher | null): boolean =>
-    a !== null && (a.shield > 0 || a.armor > 0 || a.isBoss || a.archetype === 'armored');
+    a !== null &&
+    (a.shield > 0 ||
+      a.maxShield > 0 ||
+      a.armor > 0 ||
+      a.isBoss ||
+      a.archetype === 'armored' ||
+      (a.baseHardness ?? a.hardness) >= 0.7);
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -1415,7 +1421,12 @@ function selectPrimaryTarget(
   }
 
   const skewerTarget = findSkewerAlignedTarget(state);
-  if (skewerTarget !== null && bestSprinter === null && bestSpitter === null) {
+  if (
+    skewerTarget !== null &&
+    bestSprinter === null &&
+    bestSpitter === null &&
+    (closestThreat === null || closestThreat.y < 560)
+  ) {
     return {
       target: skewerTarget,
       hasUrgent: false,
@@ -2261,13 +2272,13 @@ function scoreRuleCardTurretAffinity(
       break;
     }
     case 'ballistics-slag-mine-stake': {
-      // Differentiated by turret fit & burn synergy (#37); higher on cinderlob, modest on mawbore/ridgebreaker
+      // Differentiated by turret fit & burn synergy (#37); cinderlob excluded (2477f4bf #5)
       let slagAff =
-        turretDef.delivery === 'delayed_mortar'
-          ? 0.55
-          : turretDef.id === 'mawbore' || turretDef.id === 'ridgebreaker'
-            ? 0.1
-            : 0.35;
+        turretDef.id === 'ashrain' || turretDef.id === 'tidereel'
+          ? 0.45
+          : turretDef.id === 'ashlance'
+            ? 0.3
+            : 0.15;
       if (state.expansionMods?.hasScorchFuelAir === true) {
         slagAff += 0.35;
       }

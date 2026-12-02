@@ -11355,6 +11355,297 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(synthStore.getState().selectedTurretId).toBe('ridgebreaker');
     expect(loadMetaSave(backingSynthOnb, { readOnly: true }).data.ash).toBe(500);
   });
+
+  it('R54-D3 [P1]: salvageCorruptedMetaSavePair prevents Ash duplication and turret rollback when corrupted primary is pre-purchase older save and corrupted .bak is post-purchase newer save (boot + recoverFromReadError)', () => {
+    const prePurchaseCorruptPrimary = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pre_purchase_primary',
+      payload: {
+        schemaVersion: 2,
+        ash: 250,
+        totalAshEarned: 250,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+      },
+    });
+    const postPurchaseCorruptBackup = JSON.stringify({
+      v: 2,
+      checksum: 'bad_post_purchase_backup',
+      payload: {
+        schemaVersion: 2,
+        ash: 150, // 250 - 80 (ridgebreaker) - 20 (hull_reinforce Lv.1)
+        totalAshEarned: 250,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        bonusLevels: { hull_reinforce: 1 },
+        stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+      },
+    });
+
+    // 1. Boot loadMetaSave: must adopt post-purchase .bak ash (150, NOT 250) and selectedTurretId ('ridgebreaker', NOT 'ashrain')
+    const bootStorage = createMemoryStorage({
+      [META_SAVE_KEY]: prePurchaseCorruptPrimary,
+      [META_SAVE_BACKUP_KEY]: postPurchaseCorruptBackup,
+    });
+    const loaded = loadMetaSave(bootStorage);
+    expect(loaded.status).toBe('repaired_corrupt');
+    expect(loaded.data.ash).toBe(150);
+    expect(loaded.data.totalAshEarned).toBe(250);
+    expect(loaded.data.selectedTurretId).toBe('ridgebreaker');
+    expect(loaded.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(loaded.data.bonusLevels.hull_reinforce).toBe(1);
+    const healedBoot = loadMetaSave(bootStorage, { readOnly: true });
+    expect(healedBoot.status).toBe('ok');
+    expect(healedBoot.data.ash).toBe(150);
+    expect(healedBoot.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 2. MetaProgressionStore.recoverFromReadError (full boot readError cleared on syncFromStorage)
+    const backingFullErr = createMemoryStorage({
+      [META_SAVE_KEY]: prePurchaseCorruptPrimary,
+      [META_SAVE_BACKUP_KEY]: postPurchaseCorruptBackup,
+    });
+    let blockFullErr = true;
+    const fullErrStorage: StorageLike = {
+      getItem: (key) => {
+        if (blockFullErr) {
+          throw new DOMException('Transient boot read error', 'SecurityError');
+        }
+        return backingFullErr.getItem(key);
+      },
+      setItem: (key, value) => backingFullErr.setItem(key, value),
+      removeItem: (key) => backingFullErr.removeItem(key),
+    };
+    const fullErrStore = new MetaProgressionStore(fullErrStorage);
+    expect(fullErrStore.getLastSaveResult().ok).toBe(false);
+    expect(fullErrStore.getState().ash).toBe(0);
+
+    blockFullErr = false;
+    expect(fullErrStore.syncFromStorage()).toBe(true);
+    expect(fullErrStore.getState().ash).toBe(150);
+    expect(fullErrStore.getState().totalAshEarned).toBe(250);
+    expect(fullErrStore.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(fullErrStore.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(fullErrStore.getState().bonusLevels.hull_reinforce).toBe(1);
+    const healedFullErr = loadMetaSave(backingFullErr, { readOnly: true });
+    expect(healedFullErr.status).toBe('ok');
+    expect(healedFullErr.data.ash).toBe(150);
+    expect(healedFullErr.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 3. MetaProgressionStore.recoverFromReadError (partial .bak-only boot readError cleared on syncFromStorage)
+    const backingPartialErr = createMemoryStorage({
+      [META_SAVE_KEY]: prePurchaseCorruptPrimary,
+      [META_SAVE_BACKUP_KEY]: postPurchaseCorruptBackup,
+    });
+    let blockPartialBak = true;
+    const partialErrStorage: StorageLike = {
+      getItem: (key) => {
+        if (blockPartialBak && key === META_SAVE_BACKUP_KEY) {
+          throw new DOMException('Transient .bak read error', 'SecurityError');
+        }
+        return backingPartialErr.getItem(key);
+      },
+      setItem: (key, value) => backingPartialErr.setItem(key, value),
+      removeItem: (key) => backingPartialErr.removeItem(key),
+    };
+    const partialErrStore = new MetaProgressionStore(partialErrStorage);
+    expect(partialErrStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(partialErrStore.getState().ash).toBe(250);
+    expect(partialErrStore.getState().selectedTurretId).toBe('ashrain');
+
+    blockPartialBak = false;
+    expect(partialErrStore.syncFromStorage()).toBe(true);
+    expect(partialErrStore.getState().ash).toBe(150);
+    expect(partialErrStore.getState().totalAshEarned).toBe(250);
+    expect(partialErrStore.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(partialErrStore.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(partialErrStore.getState().bonusLevels.hull_reinforce).toBe(1);
+    const healedPartialErr = loadMetaSave(backingPartialErr, { readOnly: true });
+    expect(healedPartialErr.status).toBe('ok');
+    expect(healedPartialErr.data.ash).toBe(150);
+    expect(healedPartialErr.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 4. Positive R1 coverage: pure meta-gated card spend (no turret/bonus change) and pure bonus spend (no turret change)
+    const cardSpendBackup = JSON.stringify({
+      v: 2,
+      checksum: 'bad_card_spend_bak',
+      payload: {
+        schemaVersion: 2,
+        ash: 185, // 250 - 65 (chassis-cold-bore-chamber)
+        totalAshEarned: 250,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        unlockedCardIds: ['chassis-cold-bore-chamber'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+      },
+    });
+    const cardSpendLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: prePurchaseCorruptPrimary,
+        [META_SAVE_BACKUP_KEY]: cardSpendBackup,
+      }),
+    );
+    expect(cardSpendLoaded.data.ash).toBe(185);
+    expect(cardSpendLoaded.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+    const bonusOnlySpendBackup = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bonus_spend_bak',
+      payload: {
+        schemaVersion: 2,
+        ash: 230, // 250 - 20 (hull_reinforce Lv.1)
+        totalAshEarned: 250,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        bonusLevels: { hull_reinforce: 1 },
+        stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+      },
+    });
+    const bonusOnlyLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: prePurchaseCorruptPrimary,
+        [META_SAVE_BACKUP_KEY]: bonusOnlySpendBackup,
+      }),
+    );
+    expect(bonusOnlyLoaded.data.ash).toBe(230);
+    expect(bonusOnlyLoaded.data.bonusLevels.hull_reinforce).toBe(1);
+
+    // 5. Negative R1 P1-1 guards: zero new purchases in .bak MUST NEVER wipe higher primary.ash or revert selectedTurretId
+    const basePrimary500 = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_500',
+      payload: {
+        schemaVersion: 2,
+        ash: 500,
+        totalAshEarned: 500,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 5, victories: 0, bestTide: 8, totalKills: 120 },
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: true },
+      },
+    });
+
+    // 5a: Explicit onboarding.completed=true advance only + corrupted .bak ash=0
+    const onbOnlyBak = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_onb0',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 500,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 5, victories: 0, bestTide: 8, totalKills: 120 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      },
+    });
+    const rOnbOnly = loadMetaSave(
+      createMemoryStorage({ [META_SAVE_KEY]: basePrimary500, [META_SAVE_BACKUP_KEY]: onbOnlyBak }),
+    );
+    expect(rOnbOnly.data.ash).toBe(500);
+    expect(rOnbOnly.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 5b: Stats/totalAshEarned advance only + corrupted .bak ash=0
+    const statsOnlyBak = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_stats0',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 520,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 6, victories: 0, bestTide: 9, totalKills: 140 },
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: true },
+      },
+    });
+    const rStatsOnly = loadMetaSave(
+      createMemoryStorage({ [META_SAVE_KEY]: basePrimary500, [META_SAVE_BACKUP_KEY]: statsOnlyBak }),
+    );
+    expect(rStatsOnly.data.ash).toBe(500);
+    expect(rStatsOnly.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 5c: Garbage/unknown card ID only + corrupted .bak ash=0
+    const garbageCardBak = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_garbage_card',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 500,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: ['corrupt-card-id'],
+        stats: { runsCompleted: 5, victories: 0, bestTide: 8, totalKills: 120 },
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: true },
+      },
+    });
+    const rGarbageCard = loadMetaSave(
+      createMemoryStorage({ [META_SAVE_KEY]: basePrimary500, [META_SAVE_BACKUP_KEY]: garbageCardBak }),
+    );
+    expect(rGarbageCard.data.ash).toBe(500);
+    expect(rGarbageCard.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 5d: Newer primary keeps identical unlocks+bonuses while losing totalAshEarned/stats vs older .bak
+    const richBackupWithMawbore = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_rich_maw',
+      payload: {
+        schemaVersion: 2,
+        ash: 420,
+        totalAshEarned: 1500,
+        selectedTurretId: 'ashlance',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance', 'mawbore'],
+        bonusLevels: { hull_reinforce: 4, barrel_calibration: 3, cooling_manifold: 2, ash_salvage: 2 },
+        stats: { runsCompleted: 18, victories: 6, bestTide: 20, totalKills: 2450 },
+      },
+    });
+    const newerPrimaryLostStats = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_lost_stats',
+      payload: {
+        schemaVersion: 2,
+        ash: 500,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'ashlance', 'mawbore'],
+        bonusLevels: { hull_reinforce: 4, barrel_calibration: 3, cooling_manifold: 2, ash_salvage: 2 },
+      },
+    });
+    const rLostStats = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: newerPrimaryLostStats,
+        [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+      }),
+    );
+    expect(rLostStats.data.ash).toBe(500);
+    expect(rLostStats.data.selectedTurretId).toBe('mawbore');
+
+    // 6. Negative R1 P1-2 guards: truncated newer primary with contradictory selectedTurretId ('mawbore' not in primary unlocks, but in .bak)
+    //    MUST preserve ash: 500 & selectedTurretId: 'mawbore' even when a single default monotonic field survives
+    for (const extraField of [
+      { unlockedTurretIds: ['ashrain'] },
+      { bonusLevels: { hull_reinforce: 0 } },
+    ] as const) {
+      const truncatedPrimary = JSON.stringify({
+        v: 2,
+        checksum: 'bad_pri_trunc_maw',
+        payload: {
+          schemaVersion: 2,
+          ash: 500,
+          selectedTurretId: 'mawbore',
+          ...extraField,
+        },
+      });
+      const rTrunc = loadMetaSave(
+        createMemoryStorage({
+          [META_SAVE_KEY]: truncatedPrimary,
+          [META_SAVE_BACKUP_KEY]: richBackupWithMawbore,
+        }),
+      );
+      expect(rTrunc.data.ash).toBe(500);
+      expect(rTrunc.data.selectedTurretId).toBe('mawbore');
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
