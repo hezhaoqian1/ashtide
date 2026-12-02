@@ -37,7 +37,7 @@ const INV_BOSS_PAIR_WEIGHT = 1 / 0.45;
 const SILENT_EVENTS_SCRATCH: SimEvent[] = [];
 
 const gridHead = new Int32Array(STRESS_GRID_CELLS);
-let bufCap = 512;
+let bufCap = 256;
 let unitX = new Float64Array(bufCap);
 let unitY = new Float64Array(bufCap);
 let unitR = new Float64Array(bufCap);
@@ -88,8 +88,8 @@ function ensureStressBufCapacity(needed: number, copyLen: number): void {
 }
 
 function resetStressSpatialGrid(originX: number, originY: number): void {
-  gridOriginX = originX;
-  gridOriginY = originY;
+  gridOriginX = Number.isFinite(originX) ? originX : ROAD_LEFT;
+  gridOriginY = Number.isFinite(originY) ? originY : TOP_ENGAGE_Y;
   gridHead.fill(-1);
   bossCount = 0;
   maxNonBossRadius = 0;
@@ -97,10 +97,10 @@ function resetStressSpatialGrid(originX: number, originY: number): void {
 
 function computeStressGridCell(x: number, y: number): number {
   let gx = Math.floor((x - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (gx < 0) gx = 0;
+  if (!(gx >= 0)) gx = 0;
   else if (gx >= STRESS_GRID_COLS) gx = STRESS_GRID_COLS - 1;
   let gy = Math.floor((y - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (gy < 0) gy = 0;
+  if (!(gy >= 0)) gy = 0;
   else if (gy >= STRESS_GRID_ROWS) gy = STRESS_GRID_ROWS - 1;
   return gy * STRESS_GRID_COLS + gx;
 }
@@ -110,7 +110,7 @@ function insertIntoNonBossCell(idx: number, cell: number): void {
   unitCell[idx] = cell;
   unitPrev[idx] = -1;
   unitNext[idx] = head;
-  if (head !== -1) {
+  if (head >= 0) {
     unitPrev[head] = idx;
   }
   gridHead[cell] = idx;
@@ -127,6 +127,12 @@ function insertAsherIntoGrid(
   unitX[idx] = x;
   unitY[idx] = y;
   unitR[idx] = radius;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    unitCell[idx] = -1;
+    unitPrev[idx] = -1;
+    unitNext[idx] = -1;
+    return;
+  }
   if (isBoss) {
     unitCell[idx] = -1;
     unitPrev[idx] = -1;
@@ -145,19 +151,39 @@ function moveNonBossUnitInGrid(idx: number, newX: number, newY: number): void {
   unitX[idx] = newX;
   unitY[idx] = newY;
   const oldCell = unitCell[idx]!;
+  if (!Number.isFinite(newX) || !Number.isFinite(newY)) {
+    if (oldCell >= 0) {
+      const prev = unitPrev[idx]!;
+      const next = unitNext[idx]!;
+      if (prev >= 0) {
+        unitNext[prev] = next;
+      } else {
+        gridHead[oldCell] = next;
+      }
+      if (next >= 0) {
+        unitPrev[next] = prev;
+      }
+    }
+    unitCell[idx] = -1;
+    unitPrev[idx] = -1;
+    unitNext[idx] = -1;
+    return;
+  }
   const newCell = computeStressGridCell(newX, newY);
   if (newCell === oldCell) {
     return;
   }
-  const prev = unitPrev[idx]!;
-  const next = unitNext[idx]!;
-  if (prev !== -1) {
-    unitNext[prev] = next;
-  } else if (oldCell !== -1) {
-    gridHead[oldCell] = next;
-  }
-  if (next !== -1) {
-    unitPrev[next] = prev;
+  if (oldCell >= 0) {
+    const prev = unitPrev[idx]!;
+    const next = unitNext[idx]!;
+    if (prev >= 0) {
+      unitNext[prev] = next;
+    } else {
+      gridHead[oldCell] = next;
+    }
+    if (next >= 0) {
+      unitPrev[next] = prev;
+    }
   }
   insertIntoNonBossCell(idx, newCell);
 }
@@ -170,13 +196,16 @@ function evalCreatePlacementScore(
   bestScore: number,
   stopThreshold: number,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return stopThreshold;
+  }
   let minEff = stopThreshold;
 
   // 1. Evaluate all Bosses first (tiny list, tightest clearance penalty -> immediate bound/reject)
   for (let bi = 0; bi < bossCount; bi += 1) {
     const k = bossSlots[bi]!;
     const sumR = specRadius + unitR[k]!;
-    if (sumR <= 0) continue;
+    if (!(sumR > 0)) continue;
     const dx = cx - unitX[k]!;
     const dy = cy - unitY[k]!;
     if (specIsBoss) {
@@ -207,7 +236,7 @@ function evalCreatePlacementScore(
     return minEff;
   }
   const maxPossibleSumR = specRadius + maxNonBossRadius;
-  if (maxPossibleSumR <= 0) {
+  if (!(maxPossibleSumR > 0)) {
     return minEff;
   }
 
@@ -215,16 +244,16 @@ function evalCreatePlacementScore(
 
   // 2. Check the candidate's own cell first for immediate rejection or tighter minEff bound
   let centerGX = Math.floor((cx - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (centerGX < 0) centerGX = 0;
+  if (!(centerGX >= 0)) centerGX = 0;
   else if (centerGX >= STRESS_GRID_COLS) centerGX = STRESS_GRID_COLS - 1;
   let centerGY = Math.floor((cy - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (centerGY < 0) centerGY = 0;
+  if (!(centerGY >= 0)) centerGY = 0;
   else if (centerGY >= STRESS_GRID_ROWS) centerGY = STRESS_GRID_ROWS - 1;
   const centerCell = centerGY * STRESS_GRID_COLS + centerGX;
 
-  for (let k = gridHead[centerCell]!; k !== -1; k = unitNext[k]!) {
+  for (let k = gridHead[centerCell]!; k >= 0; k = unitNext[k]!) {
     const sumR = specRadius + unitR[k]!;
-    if (sumR <= 0) continue;
+    if (!(sumR > 0)) continue;
     const maxDist = minEff * invWeight * sumR * DIST_PRUNE_EPS;
     const dx = cx - unitX[k]!;
     if (dx > maxDist || dx < -maxDist) continue;
@@ -239,19 +268,23 @@ function evalCreatePlacementScore(
     }
   }
 
+  if (minEff <= 0) {
+    return minEff;
+  }
+
   // 3. Scan only grid cells intersecting the shrunken [cx +/- range, cy +/- range] AABB
   const range = minEff * invWeight * maxPossibleSumR * DIST_PRUNE_EPS + GRID_RANGE_PAD_PX;
   let cellMinX = Math.floor((cx - range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMinX < 0) cellMinX = 0;
+  if (!(cellMinX >= 0)) cellMinX = 0;
   else if (cellMinX >= STRESS_GRID_COLS) cellMinX = STRESS_GRID_COLS - 1;
   let cellMaxX = Math.floor((cx + range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMaxX < 0) cellMaxX = 0;
+  if (!(cellMaxX >= 0)) cellMaxX = 0;
   else if (cellMaxX >= STRESS_GRID_COLS) cellMaxX = STRESS_GRID_COLS - 1;
   let cellMinY = Math.floor((cy - range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMinY < 0) cellMinY = 0;
+  if (!(cellMinY >= 0)) cellMinY = 0;
   else if (cellMinY >= STRESS_GRID_ROWS) cellMinY = STRESS_GRID_ROWS - 1;
   let cellMaxY = Math.floor((cy + range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMaxY < 0) cellMaxY = 0;
+  if (!(cellMaxY >= 0)) cellMaxY = 0;
   else if (cellMaxY >= STRESS_GRID_ROWS) cellMaxY = STRESS_GRID_ROWS - 1;
 
   for (let gy = cellMinY; gy <= cellMaxY; gy += 1) {
@@ -259,9 +292,9 @@ function evalCreatePlacementScore(
     for (let gx = cellMinX; gx <= cellMaxX; gx += 1) {
       const cell = rowOffset + gx;
       if (cell === centerCell) continue;
-      for (let k = gridHead[cell]!; k !== -1; k = unitNext[k]!) {
+      for (let k = gridHead[cell]!; k >= 0; k = unitNext[k]!) {
         const sumR = specRadius + unitR[k]!;
-        if (sumR <= 0) continue;
+        if (!(sumR > 0)) continue;
         const maxDist = minEff * invWeight * sumR * DIST_PRUNE_EPS;
         const dx = cx - unitX[k]!;
         if (dx > maxDist || dx < -maxDist) continue;
@@ -289,13 +322,16 @@ function evalReplenishCandidateClearance(
   bestClearance: number,
   stopThreshold: number,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return stopThreshold;
+  }
   let minRatio = stopThreshold;
 
   // 1. Evaluate all live Bosses first (preserving exact bossPad AABB semantics)
   for (let bi = 0; bi < bossCount; bi += 1) {
     const k = bossSlots[bi]!;
     const sumR = specRadius + unitR[k]!;
-    if (sumR <= 0) continue;
+    if (!(sumR > 0)) continue;
     const dx = cx - unitX[k]!;
     const bossPad = specIsBoss ? 1.8 : 1.55;
     const padLimit = sumR * bossPad;
@@ -328,7 +364,7 @@ function evalReplenishCandidateClearance(
     return minRatio;
   }
   const maxPossibleSumR = specRadius + maxNonBossRadius;
-  if (maxPossibleSumR <= 0) {
+  if (!(maxPossibleSumR > 0)) {
     return minRatio;
   }
 
@@ -337,16 +373,16 @@ function evalReplenishCandidateClearance(
 
   // 2. Check the candidate's own cell first for fast reject / bound tightening
   let centerGX = Math.floor((cx - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (centerGX < 0) centerGX = 0;
+  if (!(centerGX >= 0)) centerGX = 0;
   else if (centerGX >= STRESS_GRID_COLS) centerGX = STRESS_GRID_COLS - 1;
   let centerGY = Math.floor((cy - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (centerGY < 0) centerGY = 0;
+  if (!(centerGY >= 0)) centerGY = 0;
   else if (centerGY >= STRESS_GRID_ROWS) centerGY = STRESS_GRID_ROWS - 1;
   const centerCell = centerGY * STRESS_GRID_COLS + centerGX;
 
-  for (let k = gridHead[centerCell]!; k !== -1; k = unitNext[k]!) {
+  for (let k = gridHead[centerCell]!; k >= 0; k = unitNext[k]!) {
     const sumR = specRadius + unitR[k]!;
-    if (sumR <= 0) continue;
+    if (!(sumR > 0)) continue;
     const padLimit = sumR * nonBossPad;
     const tightLimit = minRatio * invWeight * sumR * DIST_PRUNE_EPS;
     const maxAxis = tightLimit < padLimit ? tightLimit : padLimit;
@@ -363,21 +399,25 @@ function evalReplenishCandidateClearance(
     }
   }
 
+  if (minRatio <= 0) {
+    return minRatio;
+  }
+
   // 3. Scan only grid cells intersecting the shrunken search range
   const rawRange = minRatio * invWeight * maxPossibleSumR * DIST_PRUNE_EPS;
   const padRange = nonBossPad * maxPossibleSumR;
   const range = (rawRange < padRange ? rawRange : padRange) + GRID_RANGE_PAD_PX;
   let cellMinX = Math.floor((cx - range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMinX < 0) cellMinX = 0;
+  if (!(cellMinX >= 0)) cellMinX = 0;
   else if (cellMinX >= STRESS_GRID_COLS) cellMinX = STRESS_GRID_COLS - 1;
   let cellMaxX = Math.floor((cx + range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMaxX < 0) cellMaxX = 0;
+  if (!(cellMaxX >= 0)) cellMaxX = 0;
   else if (cellMaxX >= STRESS_GRID_COLS) cellMaxX = STRESS_GRID_COLS - 1;
   let cellMinY = Math.floor((cy - range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMinY < 0) cellMinY = 0;
+  if (!(cellMinY >= 0)) cellMinY = 0;
   else if (cellMinY >= STRESS_GRID_ROWS) cellMinY = STRESS_GRID_ROWS - 1;
   let cellMaxY = Math.floor((cy + range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMaxY < 0) cellMaxY = 0;
+  if (!(cellMaxY >= 0)) cellMaxY = 0;
   else if (cellMaxY >= STRESS_GRID_ROWS) cellMaxY = STRESS_GRID_ROWS - 1;
 
   for (let gy = cellMinY; gy <= cellMaxY; gy += 1) {
@@ -385,9 +425,9 @@ function evalReplenishCandidateClearance(
     for (let gx = cellMinX; gx <= cellMaxX; gx += 1) {
       const cell = rowOffset + gx;
       if (cell === centerCell) continue;
-      for (let k = gridHead[cell]!; k !== -1; k = unitNext[k]!) {
+      for (let k = gridHead[cell]!; k >= 0; k = unitNext[k]!) {
         const sumR = specRadius + unitR[k]!;
-        if (sumR <= 0) continue;
+        if (!(sumR > 0)) continue;
         const padLimit = sumR * nonBossPad;
         const tightLimit = minRatio * invWeight * sumR * DIST_PRUNE_EPS;
         const maxAxis = tightLimit < padLimit ? tightLimit : padLimit;
@@ -417,6 +457,9 @@ function evalMoverRelocationClearance(
   bestClear: number,
   stopThreshold: number,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return stopThreshold;
+  }
   let minEff = stopThreshold;
 
   // 1. Check all live Bosses first (typically 1-2 units; 0.62 penalty factor -> fast reject)
@@ -424,7 +467,7 @@ function evalMoverRelocationClearance(
     const k = bossSlots[bi]!;
     if (k === skipIdx) continue;
     const oSumR = uRadius + unitR[k]!;
-    if (oSumR <= 0) continue;
+    if (!(oSumR > 0)) continue;
     const maxDist = minEff * INV_CREATE_BOSS_WEIGHT * oSumR * DIST_PRUNE_EPS;
     const dx = cx - unitX[k]!;
     if (dx > maxDist || dx < -maxDist) continue;
@@ -438,24 +481,27 @@ function evalMoverRelocationClearance(
     }
   }
 
+  if (minEff <= 0) {
+    return minEff;
+  }
   const maxPossibleSumR = uRadius + maxNonBossRadius;
-  if (maxPossibleSumR <= 0) {
+  if (!(maxPossibleSumR > 0)) {
     return minEff;
   }
 
   // 2. Check the candidate's own cell first for immediate rejection or tighter minEff bound
   let centerGX = Math.floor((cx - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (centerGX < 0) centerGX = 0;
+  if (!(centerGX >= 0)) centerGX = 0;
   else if (centerGX >= STRESS_GRID_COLS) centerGX = STRESS_GRID_COLS - 1;
   let centerGY = Math.floor((cy - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (centerGY < 0) centerGY = 0;
+  if (!(centerGY >= 0)) centerGY = 0;
   else if (centerGY >= STRESS_GRID_ROWS) centerGY = STRESS_GRID_ROWS - 1;
   const centerCell = centerGY * STRESS_GRID_COLS + centerGX;
 
-  for (let k = gridHead[centerCell]!; k !== -1; k = unitNext[k]!) {
+  for (let k = gridHead[centerCell]!; k >= 0; k = unitNext[k]!) {
     if (k === skipIdx) continue;
     const oSumR = uRadius + unitR[k]!;
-    if (oSumR <= 0) continue;
+    if (!(oSumR > 0)) continue;
     const maxDist = minEff * oSumR * DIST_PRUNE_EPS;
     const dx = cx - unitX[k]!;
     if (dx > maxDist || dx < -maxDist) continue;
@@ -469,19 +515,23 @@ function evalMoverRelocationClearance(
     }
   }
 
+  if (minEff <= 0) {
+    return minEff;
+  }
+
   // 3. Scan only grid cells intersecting [cx +/- range, cy +/- range]
   const range = minEff * maxPossibleSumR * DIST_PRUNE_EPS + GRID_RANGE_PAD_PX;
   let cellMinX = Math.floor((cx - range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMinX < 0) cellMinX = 0;
+  if (!(cellMinX >= 0)) cellMinX = 0;
   else if (cellMinX >= STRESS_GRID_COLS) cellMinX = STRESS_GRID_COLS - 1;
   let cellMaxX = Math.floor((cx + range - gridOriginX) * STRESS_GRID_INV_CELL);
-  if (cellMaxX < 0) cellMaxX = 0;
+  if (!(cellMaxX >= 0)) cellMaxX = 0;
   else if (cellMaxX >= STRESS_GRID_COLS) cellMaxX = STRESS_GRID_COLS - 1;
   let cellMinY = Math.floor((cy - range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMinY < 0) cellMinY = 0;
+  if (!(cellMinY >= 0)) cellMinY = 0;
   else if (cellMinY >= STRESS_GRID_ROWS) cellMinY = STRESS_GRID_ROWS - 1;
   let cellMaxY = Math.floor((cy + range - gridOriginY) * STRESS_GRID_INV_CELL);
-  if (cellMaxY < 0) cellMaxY = 0;
+  if (!(cellMaxY >= 0)) cellMaxY = 0;
   else if (cellMaxY >= STRESS_GRID_ROWS) cellMaxY = STRESS_GRID_ROWS - 1;
 
   for (let gy = cellMinY; gy <= cellMaxY; gy += 1) {
@@ -489,10 +539,10 @@ function evalMoverRelocationClearance(
     for (let gx = cellMinX; gx <= cellMaxX; gx += 1) {
       const cell = rowOffset + gx;
       if (cell === centerCell) continue;
-      for (let k = gridHead[cell]!; k !== -1; k = unitNext[k]!) {
+      for (let k = gridHead[cell]!; k >= 0; k = unitNext[k]!) {
         if (k === skipIdx) continue;
         const oSumR = uRadius + unitR[k]!;
-        if (oSumR <= 0) continue;
+        if (!(oSumR > 0)) continue;
         const maxDist = minEff * oSumR * DIST_PRUNE_EPS;
         const dx = cx - unitX[k]!;
         if (dx > maxDist || dx < -maxDist) continue;
@@ -646,159 +696,163 @@ export function createStressSimState(
 
   let liveWardens = 0;
   SILENT_EVENTS_SCRATCH.length = 0;
-  const placed = state.ashers;
-  resetStressSpatialGrid(state.world.roadLeft, TOP_ENGAGE_Y);
-  ensureStressBufCapacity(placed.length + safeCount, 0);
-  for (let k = 0; k < placed.length; k += 1) {
-    const existing = placed[k]!;
-    if (existing.hp > 0) {
-      insertAsherIntoGrid(k, existing.x, existing.y, existing.radius, existing.isBoss);
-    } else {
-      unitCell[k] = -1;
-      unitPrev[k] = -1;
-      unitNext[k] = -1;
-    }
-  }
-
-  for (let i = 0; i < safeCount; i += 1) {
-    const spec = pickStressAsherSpec(i, liveWardens);
-    const specIsBoss = Boolean(spec.isBoss);
-    if (specIsBoss) {
-      liveWardens += 1;
-    }
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const staggerX = (row % 2) * (colSpan * 0.35);
-    const maxJitterX = spec.radius > 14 ? 3 : 6;
-    const jitterX = nextRange(state, -maxJitterX, maxJitterX);
-    const jitterY = nextRange(state, -4, 4);
-    const bossWallMargin = specIsBoss ? 52 : 0;
-    const minX = state.world.roadLeft + spec.radius + bossWallMargin;
-    const maxX = state.world.roadRight - spec.radius - bossWallMargin;
-    const rawX = roadInnerLeft + col * colSpan + staggerX + jitterX;
-    let laneX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
-    const rawY = minY + row * rowSpan + jitterY;
-    let laneY = rawY < minY ? minY : rawY > maxY ? maxY : rawY;
-
-    // Ensure initial grid slots respect strict clearance against already-placed units
-    // (especially around colossal r=44 Boss wardens where rowSpan=34 < 0.55*(44+20)=35.2).
-    if (placed.length > 0) {
-      const initialScore = evalCreatePlacementScore(
-        laneX,
-        laneY,
-        spec.radius,
-        specIsBoss,
-        Number.NEGATIVE_INFINITY,
-        0.8,
-      );
-      if (initialScore < 0.8) {
-        const spanX = Math.max(0, maxX - minX);
-        const spanY = Math.max(1, maxY - minY);
-        const baseFracX = (laneX - minX) / Math.max(1, spanX);
-        const baseFracY = (laneY - minY) / spanY;
-        let bestX = laneX;
-        let bestY = laneY;
-        let bestScore = initialScore;
-        const maxTries = 128;
-        for (let c = 1; c <= maxTries; c += 1) {
-          const fx = (baseFracX + c * 0.61803398875) % 1;
-          const fy = (baseFracY + c * 0.38196601125) % 1;
-          const cx = minX + fx * spanX;
-          const cy = minY + fy * spanY;
-          const sc = evalCreatePlacementScore(
-            cx,
-            cy,
-            spec.radius,
-            specIsBoss,
-            bestScore,
-            0.92,
-          );
-          if (sc > bestScore) {
-            bestScore = sc;
-            bestX = cx;
-            bestY = cy;
-            if (bestScore >= 0.92) {
-              break;
-            }
-          }
-        }
-        laneX = bestX;
-        laneY = bestY;
+  try {
+    const placed = state.ashers;
+    resetStressSpatialGrid(state.world.roadLeft, TOP_ENGAGE_Y);
+    ensureStressBufCapacity(placed.length + safeCount, 0);
+    for (let k = 0; k < placed.length; k += 1) {
+      const existing = placed[k]!;
+      if (existing.hp > 0) {
+        insertAsherIntoGrid(k, existing.x, existing.y, existing.radius, existing.isBoss);
+      } else {
+        unitCell[k] = -1;
+        unitPrev[k] = -1;
+        unitNext[k] = -1;
       }
     }
 
-    const asher = spawnAsherFromSpec(state, spec, laneX, SILENT_EVENTS_SCRATCH, laneY);
-    const asherIdx = placed.length - 1;
-    if (asher.hp > 0) {
-      insertAsherIntoGrid(asherIdx, asher.x, asher.y, asher.radius, asher.isBoss);
-    } else {
-      unitCell[asherIdx] = -1;
-      unitPrev[asherIdx] = -1;
-      unitNext[asherIdx] = -1;
-    }
-    if (asher.isBoss) {
-      asher.entranceComplete = true;
-      asher.vy = asher.speed;
-      // Relocate any earlier-placed non-boss neighbor within 1.12 * sumR of the colossal Boss
-      // into a verified open pocket against ALL placed units (never pushing onto another mover).
-      const bossSpanX = Math.max(0, state.world.roadRight - state.world.roadLeft);
-      const bossSpanY = Math.max(1, maxY - minY);
-      for (let j = 0; j < placed.length; j += 1) {
-        const u = placed[j]!;
-        if (u === asher || u.isBoss) {
-          continue;
-        }
-        const sumR = asher.radius + u.radius;
-        const clearDist = sumR * 1.12;
-        const bdx = u.x - asher.x;
-        if (bdx >= clearDist || bdx <= -clearDist) {
-          continue;
-        }
-        const bdy = u.y - asher.y;
-        if (bdy >= clearDist || bdy <= -clearDist) {
-          continue;
-        }
-        if (Math.hypot(bdx, bdy) < clearDist) {
-          const uMinX = state.world.roadLeft + u.radius;
-          const uMaxX = state.world.roadRight - u.radius;
-          const uSpanX = Math.max(1, uMaxX - uMinX);
-          const uBaseFracX = (u.x - uMinX) / uSpanX;
-          const uBaseFracY = (u.y - minY) / bossSpanY;
-          const uMoveSpanX = Math.max(0, bossSpanX - u.radius * 2);
-          let bestX = u.x;
-          let bestY = u.y;
-          let bestClear = -1;
-          for (let c = 1; c <= 40; c += 1) {
-            const fx = (uBaseFracX + c * 0.61803398875 + j * 0.13) % 1;
-            const fy = (uBaseFracY + c * 0.38196601125 + j * 0.07) % 1;
-            const cx = uMinX + fx * uMoveSpanX;
-            const cy = minY + fy * bossSpanY;
-            const minEff = evalMoverRelocationClearance(
+    for (let i = 0; i < safeCount; i += 1) {
+      const spec = pickStressAsherSpec(i, liveWardens);
+      const specIsBoss = Boolean(spec.isBoss);
+      if (specIsBoss) {
+        liveWardens += 1;
+      }
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const staggerX = (row % 2) * (colSpan * 0.35);
+      const maxJitterX = spec.radius > 14 ? 3 : 6;
+      const jitterX = nextRange(state, -maxJitterX, maxJitterX);
+      const jitterY = nextRange(state, -4, 4);
+      const bossWallMargin = specIsBoss ? 52 : 0;
+      const minX = state.world.roadLeft + spec.radius + bossWallMargin;
+      const maxX = state.world.roadRight - spec.radius - bossWallMargin;
+      const rawX = roadInnerLeft + col * colSpan + staggerX + jitterX;
+      let laneX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
+      const rawY = minY + row * rowSpan + jitterY;
+      let laneY = rawY < minY ? minY : rawY > maxY ? maxY : rawY;
+
+      // Ensure initial grid slots respect strict clearance against already-placed units
+      // (especially around colossal r=44 Boss wardens where rowSpan=34 < 0.55*(44+20)=35.2).
+      if (placed.length > 0) {
+        const initialScore = evalCreatePlacementScore(
+          laneX,
+          laneY,
+          spec.radius,
+          specIsBoss,
+          Number.NEGATIVE_INFINITY,
+          0.8,
+        );
+        if (initialScore < 0.8) {
+          const spanX = Math.max(0, maxX - minX);
+          const spanY = Math.max(1, maxY - minY);
+          const baseFracX = (laneX - minX) / Math.max(1, spanX);
+          const baseFracY = (laneY - minY) / spanY;
+          let bestX = laneX;
+          let bestY = laneY;
+          let bestScore = initialScore;
+          const maxTries = 128;
+          for (let c = 1; c <= maxTries; c += 1) {
+            const fx = (baseFracX + c * 0.61803398875) % 1;
+            const fy = (baseFracY + c * 0.38196601125) % 1;
+            const cx = minX + fx * spanX;
+            const cy = minY + fy * spanY;
+            const sc = evalCreatePlacementScore(
               cx,
               cy,
-              u.radius,
-              j,
-              bestClear,
-              0.85,
+              spec.radius,
+              specIsBoss,
+              bestScore,
+              0.92,
             );
-            if (minEff > bestClear) {
-              bestClear = minEff;
+            if (sc > bestScore) {
+              bestScore = sc;
               bestX = cx;
               bestY = cy;
-              if (bestClear >= 0.85) {
+              if (bestScore >= 0.92) {
                 break;
               }
             }
           }
-          u.x = bestX;
-          u.y = bestY;
-          moveNonBossUnitInGrid(j, bestX, bestY);
+          laneX = bestX;
+          laneY = bestY;
+        }
+      }
+
+      const asher = spawnAsherFromSpec(state, spec, laneX, SILENT_EVENTS_SCRATCH, laneY);
+      const asherIdx = placed.length - 1;
+      if (asher.hp > 0) {
+        insertAsherIntoGrid(asherIdx, asher.x, asher.y, asher.radius, asher.isBoss);
+      } else {
+        ensureStressBufCapacity(asherIdx + 1, asherIdx);
+        unitCell[asherIdx] = -1;
+        unitPrev[asherIdx] = -1;
+        unitNext[asherIdx] = -1;
+      }
+      if (asher.isBoss) {
+        asher.entranceComplete = true;
+        asher.vy = asher.speed;
+        // Relocate any earlier-placed non-boss neighbor within 1.12 * sumR of the colossal Boss
+        // into a verified open pocket against ALL placed units (never pushing onto another mover).
+        const bossSpanX = Math.max(0, state.world.roadRight - state.world.roadLeft);
+        const bossSpanY = Math.max(1, maxY - minY);
+        for (let j = 0; j < placed.length; j += 1) {
+          const u = placed[j]!;
+          if (u === asher || u.isBoss || u.hp <= 0) {
+            continue;
+          }
+          const sumR = asher.radius + u.radius;
+          const clearDist = sumR * 1.12;
+          const bdx = u.x - asher.x;
+          if (bdx >= clearDist || bdx <= -clearDist) {
+            continue;
+          }
+          const bdy = u.y - asher.y;
+          if (bdy >= clearDist || bdy <= -clearDist) {
+            continue;
+          }
+          if (Math.hypot(bdx, bdy) < clearDist) {
+            const uMinX = state.world.roadLeft + u.radius;
+            const uMaxX = state.world.roadRight - u.radius;
+            const uSpanX = Math.max(1, uMaxX - uMinX);
+            const uBaseFracX = (u.x - uMinX) / uSpanX;
+            const uBaseFracY = (u.y - minY) / bossSpanY;
+            const uMoveSpanX = Math.max(0, bossSpanX - u.radius * 2);
+            let bestX = u.x;
+            let bestY = u.y;
+            let bestClear = -1;
+            for (let c = 1; c <= 40; c += 1) {
+              const fx = (uBaseFracX + c * 0.61803398875 + j * 0.13) % 1;
+              const fy = (uBaseFracY + c * 0.38196601125 + j * 0.07) % 1;
+              const cx = uMinX + fx * uMoveSpanX;
+              const cy = minY + fy * bossSpanY;
+              const minEff = evalMoverRelocationClearance(
+                cx,
+                cy,
+                u.radius,
+                j,
+                bestClear,
+                0.85,
+              );
+              if (minEff > bestClear) {
+                bestClear = minEff;
+                bestX = cx;
+                bestY = cy;
+                if (bestClear >= 0.85) {
+                  break;
+                }
+              }
+            }
+            u.x = bestX;
+            u.y = bestY;
+            moveNonBossUnitInGrid(j, bestX, bestY);
+          }
         }
       }
     }
+  } finally {
+    SILENT_EVENTS_SCRATCH.length = 0;
   }
 
-  SILENT_EVENTS_SCRATCH.length = 0;
   state.tideState.totalToSpawn = safeCount;
   state.tideState.spawnedCount = safeCount;
   return state;
@@ -824,107 +878,79 @@ export function replenishStressAshers(
 
   let liveWardens = countLiveWardens(state);
   SILENT_EVENTS_SCRATCH.length = 0;
-  const spawnTopY = TOP_ENGAGE_Y + 18;
-  const maxBandSpanY = 64;
-  const maxFieldY = Math.max(spawnTopY + maxBandSpanY, state.world.defenseLineY - 140);
-  const fullFieldSpanY = Math.max(1, maxFieldY - spawnTopY);
+  try {
+    const spawnTopY = TOP_ENGAGE_Y + 18;
+    const maxBandSpanY = 64;
+    const maxFieldY = Math.max(spawnTopY + maxBandSpanY, state.world.defenseLineY - 140);
+    const fullFieldSpanY = Math.max(1, maxFieldY - spawnTopY);
 
-  const liveAshers = state.ashers;
-  resetStressSpatialGrid(state.world.roadLeft, TOP_ENGAGE_Y);
-  ensureStressBufCapacity(liveAshers.length + deficit, 0);
-  for (let k = 0; k < liveAshers.length; k += 1) {
-    const existing = liveAshers[k]!;
-    if (existing.hp > 0) {
-      insertAsherIntoGrid(k, existing.x, existing.y, existing.radius, existing.isBoss);
-    } else {
-      unitCell[k] = -1;
-      unitPrev[k] = -1;
-      unitNext[k] = -1;
-    }
-  }
-
-  for (let i = 0; i < deficit; i += 1) {
-    const slotIndex = state.nextEntityId + i;
-    const spec = pickStressAsherSpec(slotIndex, liveWardens);
-    const specIsBoss = Boolean(spec.isBoss);
-    if (specIsBoss) {
-      liveWardens += 1;
-    }
-    // For immovable r=44 Boss wardens, enforce >= 52px flank clearance from both road walls
-    // so armored movers (d=40px) can never get pinned between a wall and a weight=0 Boss.
-    const bossWallMargin = specIsBoss ? 52 : 0;
-    const minX = state.world.roadLeft + spec.radius + bossWallMargin;
-    const maxX = Math.max(minX, state.world.roadRight - spec.radius - bossWallMargin);
-    const spanX = Math.max(0, maxX - minX);
-    const baseX = nextRange(state, minX, maxX);
-    const baseY = spawnTopY + nextRange(state, 0, maxBandSpanY);
-    const bossMaxY = specIsBoss
-      ? Math.min(maxFieldY, spawnTopY + 200)
-      : maxFieldY;
-    const effectiveFieldSpanY = Math.max(1, bossMaxY - spawnTopY);
-
-    // Evaluate deterministic clearance candidates derived from (baseX, baseY):
-    // prefer the top entry band first, then widen into open highway lanes across [spawnTopY, bossMaxY]
-    // so 200-unit stress replenishment never overpacks the top strip past geometric packing density.
-    let bestX = baseX;
-    let bestY = baseY;
-    let bestClearance = -1;
-    const primaryCandidates = 16;
-    const fieldCols = 8;
-    const fieldRows = 5;
-    const totalCandidates = primaryCandidates + fieldCols * fieldRows;
-    const seedFracX = (baseX - minX) / Math.max(1, spanX);
-    const seedFracY = (baseY - spawnTopY) / maxBandSpanY;
-
-    for (let c = 0; c < totalCandidates; c += 1) {
-      let cx: number;
-      let cy: number;
-      if (c === 0) {
-        cx = baseX;
-        cy = baseY;
-      } else if (c < primaryCandidates) {
-        const fracX = (seedFracX + c * 0.61803398875) % 1;
-        const fracY = (seedFracY + c * 0.38196601125) % 1;
-        cx = minX + fracX * spanX;
-        cy = spawnTopY + fracY * (maxBandSpanY + 32);
+    const liveAshers = state.ashers;
+    resetStressSpatialGrid(state.world.roadLeft, TOP_ENGAGE_Y);
+    ensureStressBufCapacity(liveAshers.length + deficit, 0);
+    for (let k = 0; k < liveAshers.length; k += 1) {
+      const existing = liveAshers[k]!;
+      if (existing.hp > 0) {
+        insertAsherIntoGrid(k, existing.x, existing.y, existing.radius, existing.isBoss);
       } else {
-        const fi = c - primaryCandidates;
-        const col = fi % fieldCols;
-        const row = Math.floor(fi / fieldCols);
-        const fracX = ((col + 0.5) / fieldCols + seedFracX * 0.125) % 1;
-        const fracY = ((row + 0.5) / fieldRows + seedFracY * 0.1) % 1;
-        cx = minX + fracX * spanX;
-        cy = spawnTopY + fracY * effectiveFieldSpanY;
-      }
-
-      const minRatio = evalReplenishCandidateClearance(
-        cx,
-        cy,
-        spec.radius,
-        specIsBoss,
-        bestClearance,
-        0.95,
-      );
-
-      if (minRatio > bestClearance) {
-        bestClearance = minRatio;
-        bestX = cx;
-        bestY = cy;
-        if (bestClearance >= 0.95) {
-          break;
-        }
-      }
-      if (c === primaryCandidates - 1 && bestClearance >= 0.85) {
-        break;
+        unitCell[k] = -1;
+        unitPrev[k] = -1;
+        unitNext[k] = -1;
       }
     }
 
-    if (bestClearance < 0.72) {
-      for (let c = 1; c <= 128; c += 1) {
-        const fracX = (((seedFracX + c * 0.7548776662466927 + i * 0.13) % 1) + 1) % 1;
-        const fracY = (((seedFracY + c * 0.5698402909980532 + i * 0.07) % 1) + 1) % 1;
-        const cx = minX + fracX * spanX;
-        const cy = spawnTopY + fracY * effectiveFieldSpanY;
+    for (let i = 0; i < deficit; i += 1) {
+      const slotIndex = state.nextEntityId + i;
+      const spec = pickStressAsherSpec(slotIndex, liveWardens);
+      const specIsBoss = Boolean(spec.isBoss);
+      if (specIsBoss) {
+        liveWardens += 1;
+      }
+      // For immovable r=44 Boss wardens, enforce >= 52px flank clearance from both road walls
+      // so armored movers (d=40px) can never get pinned between a wall and a weight=0 Boss.
+      const bossWallMargin = specIsBoss ? 52 : 0;
+      const minX = state.world.roadLeft + spec.radius + bossWallMargin;
+      const maxX = Math.max(minX, state.world.roadRight - spec.radius - bossWallMargin);
+      const spanX = Math.max(0, maxX - minX);
+      const baseX = nextRange(state, minX, maxX);
+      const baseY = spawnTopY + nextRange(state, 0, maxBandSpanY);
+      const bossMaxY = specIsBoss
+        ? Math.min(maxFieldY, spawnTopY + 200)
+        : maxFieldY;
+      const effectiveFieldSpanY = Math.max(1, bossMaxY - spawnTopY);
+
+      // Evaluate deterministic clearance candidates derived from (baseX, baseY):
+      // prefer the top entry band first, then widen into open highway lanes across [spawnTopY, bossMaxY]
+      // so 200-unit stress replenishment never overpacks the top strip past geometric packing density.
+      let bestX = baseX;
+      let bestY = baseY;
+      let bestClearance = -1;
+      const primaryCandidates = 16;
+      const fieldCols = 8;
+      const fieldRows = 5;
+      const totalCandidates = primaryCandidates + fieldCols * fieldRows;
+      const seedFracX = (baseX - minX) / Math.max(1, spanX);
+      const seedFracY = (baseY - spawnTopY) / maxBandSpanY;
+
+      for (let c = 0; c < totalCandidates; c += 1) {
+        let cx: number;
+        let cy: number;
+        if (c === 0) {
+          cx = baseX;
+          cy = baseY;
+        } else if (c < primaryCandidates) {
+          const fracX = (seedFracX + c * 0.61803398875) % 1;
+          const fracY = (seedFracY + c * 0.38196601125) % 1;
+          cx = minX + fracX * spanX;
+          cy = spawnTopY + fracY * (maxBandSpanY + 32);
+        } else {
+          const fi = c - primaryCandidates;
+          const col = fi % fieldCols;
+          const row = Math.floor(fi / fieldCols);
+          const fracX = ((col + 0.5) / fieldCols + seedFracX * 0.125) % 1;
+          const fracY = ((row + 0.5) / fieldRows + seedFracY * 0.1) % 1;
+          cx = minX + fracX * spanX;
+          cy = spawnTopY + fracY * effectiveFieldSpanY;
+        }
 
         const minRatio = evalReplenishCandidateClearance(
           cx,
@@ -932,91 +958,123 @@ export function replenishStressAshers(
           spec.radius,
           specIsBoss,
           bestClearance,
-          0.85,
+          0.95,
         );
 
         if (minRatio > bestClearance) {
           bestClearance = minRatio;
           bestX = cx;
           bestY = cy;
-          if (bestClearance >= 0.85) {
+          if (bestClearance >= 0.95) {
             break;
           }
         }
+        if (c === primaryCandidates - 1 && bestClearance >= 0.85) {
+          break;
+        }
       }
-    }
 
-    const asher = spawnAsherFromSpec(state, spec, bestX, SILENT_EVENTS_SCRATCH, bestY);
-    const asherIdx = liveAshers.length - 1;
-    if (asher.hp > 0) {
-      insertAsherIntoGrid(asherIdx, asher.x, asher.y, asher.radius, asher.isBoss);
-    } else {
-      unitCell[asherIdx] = -1;
-      unitPrev[asherIdx] = -1;
-      unitNext[asherIdx] = -1;
-    }
-    if (asher.isBoss) {
-      asher.entranceComplete = true;
-      asher.vy = asher.speed;
-      // Clear any tightly adjacent non-boss movers around the newly replenished Boss
-      // into verified open pockets so weight=0 Boss replenishment never induces 3-way crushing.
-      const roadSpanX = Math.max(0, state.world.roadRight - state.world.roadLeft);
-      for (let j = 0; j < liveAshers.length; j += 1) {
-        const u = liveAshers[j]!;
-        if (u === asher || u.isBoss || u.hp <= 0) {
-          continue;
-        }
-        const sumR = asher.radius + u.radius;
-        const clearDist = sumR * 1.12;
-        const bdx = u.x - asher.x;
-        if (bdx >= clearDist || bdx <= -clearDist) {
-          continue;
-        }
-        const bdy = u.y - asher.y;
-        if (bdy >= clearDist || bdy <= -clearDist) {
-          continue;
-        }
-        if (Math.hypot(bdx, bdy) < clearDist) {
-          const uMinX = state.world.roadLeft + u.radius;
-          const uMaxX = state.world.roadRight - u.radius;
-          const uSpanX = Math.max(1, uMaxX - uMinX);
-          const uBaseFracX = (u.x - uMinX) / uSpanX;
-          const uBaseFracY = (u.y - spawnTopY) / fullFieldSpanY;
-          const uMoveSpanX = Math.max(0, roadSpanX - u.radius * 2);
-          let uBestX = u.x;
-          let uBestY = u.y;
-          let uBestClear = -1;
-          for (let c = 1; c <= 128; c += 1) {
-            const fx = ((uBaseFracX + c * 0.7548776662466927 + j * 0.13) % 1 + 1) % 1;
-            const fy = ((uBaseFracY + c * 0.5698402909980532 + j * 0.07) % 1 + 1) % 1;
-            const ucx = uMinX + fx * uMoveSpanX;
-            const ucy = spawnTopY + fy * fullFieldSpanY;
-            const minEff = evalMoverRelocationClearance(
-              ucx,
-              ucy,
-              u.radius,
-              j,
-              uBestClear,
-              0.85,
-            );
-            if (minEff > uBestClear) {
-              uBestClear = minEff;
-              uBestX = ucx;
-              uBestY = ucy;
-              if (uBestClear >= 0.85) {
-                break;
-              }
+      if (bestClearance < 0.72) {
+        for (let c = 1; c <= 128; c += 1) {
+          const fracX = (((seedFracX + c * 0.7548776662466927 + i * 0.13) % 1) + 1) % 1;
+          const fracY = (((seedFracY + c * 0.5698402909980532 + i * 0.07) % 1) + 1) % 1;
+          const cx = minX + fracX * spanX;
+          const cy = spawnTopY + fracY * effectiveFieldSpanY;
+
+          const minRatio = evalReplenishCandidateClearance(
+            cx,
+            cy,
+            spec.radius,
+            specIsBoss,
+            bestClearance,
+            0.85,
+          );
+
+          if (minRatio > bestClearance) {
+            bestClearance = minRatio;
+            bestX = cx;
+            bestY = cy;
+            if (bestClearance >= 0.85) {
+              break;
             }
           }
-          u.x = uBestX;
-          u.y = uBestY;
-          moveNonBossUnitInGrid(j, uBestX, uBestY);
+        }
+      }
+
+      const asher = spawnAsherFromSpec(state, spec, bestX, SILENT_EVENTS_SCRATCH, bestY);
+      const asherIdx = liveAshers.length - 1;
+      if (asher.hp > 0) {
+        insertAsherIntoGrid(asherIdx, asher.x, asher.y, asher.radius, asher.isBoss);
+      } else {
+        ensureStressBufCapacity(asherIdx + 1, asherIdx);
+        unitCell[asherIdx] = -1;
+        unitPrev[asherIdx] = -1;
+        unitNext[asherIdx] = -1;
+      }
+      if (asher.isBoss) {
+        asher.entranceComplete = true;
+        asher.vy = asher.speed;
+        // Clear any tightly adjacent non-boss movers around the newly replenished Boss
+        // into verified open pockets so weight=0 Boss replenishment never induces 3-way crushing.
+        const roadSpanX = Math.max(0, state.world.roadRight - state.world.roadLeft);
+        for (let j = 0; j < liveAshers.length; j += 1) {
+          const u = liveAshers[j]!;
+          if (u === asher || u.isBoss || u.hp <= 0) {
+            continue;
+          }
+          const sumR = asher.radius + u.radius;
+          const clearDist = sumR * 1.12;
+          const bdx = u.x - asher.x;
+          if (bdx >= clearDist || bdx <= -clearDist) {
+            continue;
+          }
+          const bdy = u.y - asher.y;
+          if (bdy >= clearDist || bdy <= -clearDist) {
+            continue;
+          }
+          if (Math.hypot(bdx, bdy) < clearDist) {
+            const uMinX = state.world.roadLeft + u.radius;
+            const uMaxX = state.world.roadRight - u.radius;
+            const uSpanX = Math.max(1, uMaxX - uMinX);
+            const uBaseFracX = (u.x - uMinX) / uSpanX;
+            const uBaseFracY = (u.y - spawnTopY) / fullFieldSpanY;
+            const uMoveSpanX = Math.max(0, roadSpanX - u.radius * 2);
+            let uBestX = u.x;
+            let uBestY = u.y;
+            let uBestClear = -1;
+            for (let c = 1; c <= 128; c += 1) {
+              const fx = ((uBaseFracX + c * 0.7548776662466927 + j * 0.13) % 1 + 1) % 1;
+              const fy = ((uBaseFracY + c * 0.5698402909980532 + j * 0.07) % 1 + 1) % 1;
+              const ucx = uMinX + fx * uMoveSpanX;
+              const ucy = spawnTopY + fy * fullFieldSpanY;
+              const minEff = evalMoverRelocationClearance(
+                ucx,
+                ucy,
+                u.radius,
+                j,
+                uBestClear,
+                0.85,
+              );
+              if (minEff > uBestClear) {
+                uBestClear = minEff;
+                uBestX = ucx;
+                uBestY = ucy;
+                if (uBestClear >= 0.85) {
+                  break;
+                }
+              }
+            }
+            u.x = uBestX;
+            u.y = uBestY;
+            moveNonBossUnitInGrid(j, uBestX, uBestY);
+          }
         }
       }
     }
+  } finally {
+    SILENT_EVENTS_SCRATCH.length = 0;
   }
 
-  SILENT_EVENTS_SCRATCH.length = 0;
   return deficit;
 }
 
