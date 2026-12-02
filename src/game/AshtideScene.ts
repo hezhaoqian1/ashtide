@@ -10559,6 +10559,20 @@ export class AshtideScene extends Phaser.Scene {
         ? 110
         : TOP_ENGAGE_Y;
 
+    let activeThrottledCues = 0;
+    for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
+      const e = this.bossFlankCuePool[i]!;
+      if (!e.active || e.bright) {
+        continue;
+      }
+      const p = clamp(e.elapsedMs / Math.max(1, e.lifeMs), 0, 1);
+      const fade = p < 0.65 ? 1 : clamp(1 - (p - 0.65) / 0.35, 0, 1);
+      if (fade > 0.01) {
+        activeThrottledCues += 1;
+      }
+    }
+    const throttledAlphaBudget = activeThrottledCues > 1 ? 0.16 / activeThrottledCues : 0.16;
+
     for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
       const e = this.bossFlankCuePool[i]!;
       if (!e.active) {
@@ -10587,7 +10601,8 @@ export class AshtideScene extends Phaser.Scene {
             : cueKind === 2
               ? 0x5ea3cc
               : 0xd99a24;
-      const alpha = e.bright ? brightBaseAlpha * fade : 0.16 * fade;
+      // [R53-D4] Divide throttled alpha across concurrent !bright cues (1..8x overlap stays |dL| <= 0.0365 < 0.09)
+      const alpha = e.bright ? brightBaseAlpha * fade : throttledAlphaBudget * fade;
       const arcW = 2.6;
       const ringW = e.bright ? 2.4 : 1.6;
       const ringR = e.targetRadius + 4 + 14 * (1 - easeP);
@@ -15799,6 +15814,8 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightBurstState = false;
       this.arcChainBrightBurstTick = -1;
       this.arcChainBrightBurstState = false;
+      this.bossFlankCueBrightBurstTick = -1;
+      this.bossFlankCueBrightBurstState = false;
     }
 
     if (this.muzzleFlash.remainingMs > 0) {
