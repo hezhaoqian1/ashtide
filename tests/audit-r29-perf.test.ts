@@ -1700,7 +1700,10 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
             enableUpgrades: false,
           }),
         ticks: 360,
-        expectedHash: '6b969af5',
+        // Updated from 6b969af5 after R36 entry-line backpressure gate (10 split / 16 full slots)
+        // eliminated the T20 Boss-flank y=0 pileup (minPairRatio 0.030 / 319 crushed frames
+        // [0.019 / 330 no-fire] -> 0.761 / 0 crushed frames).
+        expectedHash: '47774b3b',
         checkPerf: false,
       },
     ];
