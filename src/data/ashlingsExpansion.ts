@@ -201,8 +201,8 @@ const KILN_RAM: ExpansionAshlingDef = {
   debutTide: 13,
   debutTitle: '新灰者登场 · 焦炉撞角',
   debutCue: '高抗击退重锤 · 半血狂暴2.2×冲线，集火收尾勿留残',
-  debutAccentHex: 0xfb923c,
-  debutSteadyAccentHex: 0xd97706,
+  debutAccentHex: 0xfba83c,
+  debutSteadyAccentHex: 0xe5a432,
 };
 
 export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [
@@ -309,7 +309,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
   },
   8: {
     tideNumber: 8,
-    introducedIds: ['ash-warder'],
+    introducedIds: ['ash-warder', 'slag-aegis', 'scorch-hexer'],
     reduceCounts: { 'slag-carapace': 2, 'ember-spitter': 2, 'ash-dragger': 6 },
     addGroups: [
       {
