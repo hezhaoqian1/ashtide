@@ -28,6 +28,8 @@ import type {
   CardEffect,
   FieldTuningDef,
   TidebringerDef,
+  TidebringerId,
+  TidebringerSummonDef,
   TideDef,
   TurretDef,
   UpgradeCardDef,
@@ -56,6 +58,9 @@ export interface GameDataBundle {
   readonly expansionAshlings?: readonly ExpansionAshlingDef[];
   readonly ashlingDebutByTide?: Readonly<Record<number, AshlingDebutMeta>>;
   readonly expansionTideReplacements?: Readonly<Record<number, AshlingTideReplacementRule>>;
+  readonly tidebringerExpansionSummonOverrides?: Readonly<
+    Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>
+  >;
 }
 
 export interface ValidationResult {
@@ -4258,301 +4263,387 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         return { hasDownside: validNormalKb && validDirectDmg };
       }
 
-      default: {
-        // Pre-registered Batch 2B expansion effect kinds (coordinated with @tide-cards [03:18])
-        // Validated structurally here so Batch 2B merges cleanly without tsc/validate lockstep friction.
-        const raw = effect as unknown as Readonly<Record<string, unknown>>;
-        const rawKind = typeof raw === 'object' && raw !== null ? raw['kind'] : undefined;
-        const num = (key: string): number => (typeof raw[key] === 'number' ? raw[key] : Number.NaN);
-        const optNum = (key: string): number | undefined =>
-          raw[key] === undefined ? undefined : typeof raw[key] === 'number' ? raw[key] : Number.NaN;
-
-        if (rawKind === 'furnace_overpressure_chamber') {
-          const heatPerStack = num('heatPerStack');
-          const maxStacks = num('maxStacks');
-          const idleResetSec = num('idleResetSec');
-          const directDmgPerStack = num('directDamageBonusPerStack');
-          const blastRadius = num('blastRadiusRoadUnits');
-          const blastDmgPerStack = num('blastDamagePerStack');
-          const blastCap = num('blastDamageCap');
-          const blastShred = num('blastArmorShred');
-          const tier3Spread = num('tier3SpreadAddDeg');
-          if (!isFiniteNum(heatPerStack) || heatPerStack < 10 - 1e-9 || heatPerStack > 60) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: heatPerStack must be in [10, 60]`);
-          }
-          if (!isFiniteNum(maxStacks) || !Number.isInteger(maxStacks) || maxStacks < 1 || maxStacks > 10) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks must be an integer in [1, 10]`);
-          }
-          if (!isFiniteNum(idleResetSec) || idleResetSec <= 0 || idleResetSec > 10) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: idleResetSec must be in (0, 10]`);
-          }
-          if (!isFiniteNum(directDmgPerStack) || directDmgPerStack <= 0 || directDmgPerStack > 0.08 + 1e-9) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: directDamageBonusPerStack must be in (0, 0.08]`);
-          }
-          if (isFiniteNum(maxStacks) && isFiniteNum(directDmgPerStack) && maxStacks * directDmgPerStack > 0.35 + 1e-9) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks * directDamageBonusPerStack must be <= 0.35`);
-          }
-          if (!isFiniteNum(blastRadius) || blastRadius <= 0 || blastRadius > 360) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastRadiusRoadUnits must be in (0, 360]`);
-          }
-          if (!isFiniteNum(blastDmgPerStack) || blastDmgPerStack <= 0 || blastDmgPerStack > 120) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamagePerStack must be in (0, 120]`);
-          }
-          if (!isFiniteNum(blastCap) || blastCap <= 0 || blastCap > 300 + 1e-9) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamageCap must be in (0, 300]`);
-          }
-          if (!isFiniteNum(blastShred) || blastShred < 0 || blastShred > 0.85) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastArmorShred must be in [0, 0.85]`);
-          }
-          const hasSpreadDownside = isFiniteNum(tier3Spread) && tier3Spread >= 3 - 1e-9 && tier3Spread <= 25;
-          if (!hasSpreadDownside) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: tier3SpreadAddDeg must be in [3, 25]`);
-          }
-          if (cardPolicy.exclusiveGroup !== 'overheat_stance') {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: draftPolicy.exclusiveGroup must be "overheat_stance"`);
-          }
-          return { hasDownside: hasSpreadDownside };
+      case 'furnace_overpressure_chamber': {
+        const heatPerStack = effect.heatPerStack;
+        const maxStacks = effect.maxStacks;
+        const idleResetSec = effect.idleResetSec;
+        const directDmgPerStack = effect.directDamageBonusPerStack;
+        const blastRadius = effect.blastRadiusRoadUnits;
+        const blastDmgPerStack = effect.blastDamagePerStack;
+        const blastCap = effect.blastDamageCap;
+        const blastShred = effect.blastArmorShred;
+        const tier3Spread = effect.tier3SpreadAddDeg;
+        if (!isFiniteNum(heatPerStack) || heatPerStack < 10 - 1e-9 || heatPerStack > 60) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: heatPerStack must be in [10, 60]`);
         }
-
-        if (rawKind === 'vacuum_slipstream_lane') {
-          const minDistinctHits = num('minDistinctHits');
-          const laneDurationSec = num('laneDurationSec');
-          const laneWidthRoadUnits = num('laneWidthRoadUnits');
-          const maxActiveLanes = num('maxActiveLanes');
-          const pullSpeedRoadUnitsPerSec = num('pullSpeedRoadUnitsPerSec');
-          const knockbackMultiplier = num('knockbackMultiplier');
-          const heatPerShotMultiplier = num('heatPerShotMultiplier');
-          if (!isFiniteNum(minDistinctHits) || !Number.isInteger(minDistinctHits) || minDistinctHits < 2 || minDistinctHits > 5) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: minDistinctHits must be an integer in [2, 5]`);
-          }
-          if (!isFiniteNum(laneDurationSec) || laneDurationSec <= 0 || laneDurationSec > 8) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: laneDurationSec must be in (0, 8]`);
-          }
-          if (!isFiniteNum(laneWidthRoadUnits) || laneWidthRoadUnits < 40 - 1e-9 || laneWidthRoadUnits > 120 + 1e-9) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: laneWidthRoadUnits must be in [40, 120]`);
-          }
-          if (!isFiniteNum(maxActiveLanes) || !Number.isInteger(maxActiveLanes) || maxActiveLanes < 1 || maxActiveLanes > 4) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: maxActiveLanes must be an integer in [1, 4]`);
-          }
-          if (!isFiniteNum(pullSpeedRoadUnitsPerSec) || pullSpeedRoadUnitsPerSec < 20 - 1e-9 || pullSpeedRoadUnitsPerSec > 140 + 1e-9) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: pullSpeedRoadUnitsPerSec must be in [20, 140]`);
-          }
-          const hasKbDownside = isFiniteNum(knockbackMultiplier) && knockbackMultiplier === 0;
-          if (!hasKbDownside) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: knockbackMultiplier must equal 0`);
-          }
-          const hasHeatDownside = isFiniteNum(heatPerShotMultiplier) && heatPerShotMultiplier > 1 + 1e-9 && heatPerShotMultiplier <= 1.5;
-          if (!hasHeatDownside) {
-            errors.push(`${cardContext}[vacuum_slipstream_lane]: heatPerShotMultiplier must be in (1, 1.5]`);
-          }
-          return { hasDownside: hasKbDownside && hasHeatDownside };
+        if (!isFiniteNum(maxStacks) || !Number.isInteger(maxStacks) || maxStacks < 1 || maxStacks > 10) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks must be an integer in [1, 10]`);
         }
-
-        if (rawKind === 'resonance_crater_anchor') {
-          const anchorRadius = num('anchorRadiusRoadUnits');
-          const anchorDur = num('anchorDurationSec');
-          const reqStacks = num('requiredStacks');
-          const maxStacksPerVolley = num('maxStacksPerVolley');
-          const cd = num('cooldownSec');
-          const craterRadius = num('craterRadiusRoadUnits');
-          const dmgScale = num('damageScalePerStack');
-          const maxDmgCap = num('maxDamageCap');
-          const shred = num('armorShred');
-          const kb = num('knockbackRoadUnits');
-          const offAnchorMult = num('offAnchorDamageMultiplier');
-          if (!isFiniteNum(anchorRadius) || anchorRadius < 40 - 1e-9 || anchorRadius > 100 + 1e-9) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: anchorRadiusRoadUnits must be in [40, 100]`);
-          }
-          if (!isFiniteNum(anchorDur) || anchorDur <= 0 || anchorDur > 10) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: anchorDurationSec must be in (0, 10]`);
-          }
-          if (!isFiniteNum(reqStacks) || !Number.isInteger(reqStacks) || reqStacks < 2 || reqStacks > 6) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: requiredStacks must be an integer in [2, 6]`);
-          }
-          if (
-            !isFiniteNum(maxStacksPerVolley) ||
-            !Number.isInteger(maxStacksPerVolley) ||
-            maxStacksPerVolley < 1 ||
-            maxStacksPerVolley > 3 ||
-            (isFiniteNum(reqStacks) && maxStacksPerVolley >= reqStacks)
-          ) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: maxStacksPerVolley must be an integer in [1, min(3, requiredStacks - 1)]`);
-          }
-          if (!isFiniteNum(cd) || cd < 0.25 - 1e-9 || cd > 10) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: cooldownSec must be in [0.25, 10]`);
-          }
-          if (!isFiniteNum(craterRadius) || craterRadius <= 0 || craterRadius > 300) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: craterRadiusRoadUnits must be in (0, 300]`);
-          }
-          if (!isFiniteNum(dmgScale) || dmgScale <= 0 || dmgScale > 1.5) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: damageScalePerStack must be in (0, 1.5]`);
-          }
-          if (!isFiniteNum(maxDmgCap) || maxDmgCap <= 0 || maxDmgCap > 400) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: maxDamageCap must be in (0, 400]`);
-          }
-          if (!isFiniteNum(shred) || shred < 0 || shred > 0.85) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: armorShred must be in [0, 0.85]`);
-          }
-          if (!isFiniteNum(kb) || kb < 0 || kb > 250) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: knockbackRoadUnits must be in [0, 250]`);
-          }
-          const hasOffAnchorDownside = isFiniteNum(offAnchorMult) && offAnchorMult > 0 && offAnchorMult <= 0.96 + 1e-9;
-          if (!hasOffAnchorDownside) {
-            errors.push(`${cardContext}[resonance_crater_anchor]: offAnchorDamageMultiplier must be in (0, 0.96]`);
-          }
-          return { hasDownside: hasOffAnchorDownside };
+        if (isFiniteNum(heatPerStack) && isFiniteNum(maxStacks) && heatPerStack * maxStacks > HEAT_MAX * 0.75 + 1e-9) {
+          errors.push(
+            `${cardContext}[furnace_overpressure_chamber]: heatPerStack * maxStacks (${(heatPerStack * maxStacks).toFixed(1)}) must be <= 75 (reachable in 1 overheat cycle from 25% unlock)`,
+          );
         }
-
-        if (rawKind === 'capacitor_five_hit_strike') {
-          const hitsReq = num('hitsRequired');
-          const maxHitsPerVolley = num('maxHitsPerVolley');
-          const cd = num('cooldownSec');
-          const chainRad = num('chainRadiusRoadUnits');
-          const maxHops = num('maxHops');
-          const baseDmg = num('baseDamage');
-          const baseScale = num('baseDamageScale');
-          const critConv = num('critConversionScale');
-          const dmgCap = num('damageCap');
-          const shred = num('armorShred');
-          const stunDur = num('stunDurationSec');
-          const stunImm = num('stunImmunitySec');
-          if (!isFiniteNum(hitsReq) || !Number.isInteger(hitsReq) || hitsReq < 4 || hitsReq > 10) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: hitsRequired must be an integer in [4, 10]`);
-          }
-          if (
-            !isFiniteNum(maxHitsPerVolley) ||
-            !Number.isInteger(maxHitsPerVolley) ||
-            maxHitsPerVolley < 1 ||
-            maxHitsPerVolley > 4 ||
-            (isFiniteNum(hitsReq) && maxHitsPerVolley >= hitsReq)
-          ) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHitsPerVolley must be an integer in [1, min(4, hitsRequired - 1)]`);
-          }
-          if (!isFiniteNum(cd) || cd < 0.5 - 1e-9 || cd > 5) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: cooldownSec must be in [0.50, 5]`);
-          }
-          if (!isFiniteNum(chainRad) || chainRad <= 0 || chainRad > 320) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: chainRadiusRoadUnits must be in (0, 320]`);
-          }
-          if (!isFiniteNum(maxHops) || !Number.isInteger(maxHops) || maxHops < 1 || maxHops > 4) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHops must be an integer in [1, 4]`);
-          }
-          if (!isFiniteNum(baseDmg) || baseDmg <= 0 || baseDmg > 150) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: baseDamage must be in (0, 150]`);
-          }
-          if (!isFiniteNum(baseScale) || baseScale <= 0 || baseScale > 2.5) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: baseDamageScale must be in (0, 2.5]`);
-          }
-          if (!isFiniteNum(critConv) || critConv <= 0 || critConv > 3) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: critConversionScale must be in (0, 3.0]`);
-          }
-          if (!isFiniteNum(dmgCap) || dmgCap <= 0 || dmgCap > 260 + 1e-9) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: damageCap must be in (0, 260]`);
-          }
-          if (!isFiniteNum(shred) || shred < 0 || shred > 0.85) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: armorShred must be in [0, 0.85]`);
-          }
-          if (!isFiniteNum(stunDur) || stunDur <= 0 || stunDur > 0.8 + 1e-9) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunDurationSec must be in (0, 0.8]`);
-          }
-          const minStunImm = isFiniteNum(stunDur) ? Math.max(1.5, stunDur * 4) : 1.5;
-          if (!isFiniteNum(stunImm) || stunImm < minStunImm - 1e-9 || stunImm > 10) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunImmunitySec must be in [max(1.5, 4*stunDurationSec), 10]`);
-          }
-          // Built-in rule downside: standard critical strikes are converted to 0% regular crits.
-          return { hasDownside: true };
+        if (!isFiniteNum(idleResetSec) || idleResetSec <= 0 || idleResetSec > 10) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: idleResetSec must be in (0, 10]`);
         }
-
-        if (rawKind === 'slag_mine_stake_deploy') {
-          const spawnInt = num('spawnIntervalSec');
-          const activeSpan = num('activeFireSpanSec');
-          const armDelay = num('armingDelaySec');
-          const lifetime = num('stakeLifetimeSec');
-          const maxStakes = num('maxActiveStakes');
-          const proxRad = num('proximityTriggerRoadUnits');
-          const proxDmg = num('proximityDamage');
-          const proxBlast = num('proximityBlastRoadUnits');
-          const proxShred = num('proximityArmorShred');
-          const empDmg = num('empoweredDamage');
-          const empBlast = num('empoweredBlastRoadUnits');
-          const empShred = num('empoweredArmorShred');
-          const empKb = num('empoweredKnockbackRoadUnits');
-          const burnDur = num('burnDurationSec');
-          const burnDps = num('burnDps');
-          const projSpeed = num('projectileSpeedMultiplier');
-          const mortarFuseAdd = num('mortarFuseAddSec');
-          const optDirect = optNum('directDamageMultiplier');
-          const optHeat = optNum('heatPerShotMultiplier');
-          if (!isFiniteNum(spawnInt) || spawnInt < 2.5 - 1e-9 || spawnInt > 12) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: spawnIntervalSec must be in [2.5, 12]`);
-          }
-          if (!isFiniteNum(activeSpan) || activeSpan <= 0 || activeSpan > 10) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: activeFireSpanSec must be in (0, 10]`);
-          }
-          if (!isFiniteNum(armDelay) || armDelay < 0 || armDelay > 3) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: armingDelaySec must be in [0, 3]`);
-          }
-          if (!isFiniteNum(lifetime) || lifetime <= 0 || lifetime > 30 || (isFiniteNum(armDelay) && armDelay >= lifetime)) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: stakeLifetimeSec must be in (max(0, armingDelaySec), 30]`);
-          }
-          if (!isFiniteNum(maxStakes) || !Number.isInteger(maxStakes) || maxStakes < 1 || maxStakes > 6) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: maxActiveStakes must be an integer in [1, 6]`);
-          }
-          if (!isFiniteNum(proxRad) || proxRad <= 0 || proxRad > 180) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityTriggerRoadUnits must be in (0, 180]`);
-          }
-          if (!isFiniteNum(proxDmg) || proxDmg <= 0 || proxDmg > 180) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityDamage must be in (0, 180]`);
-          }
-          if (!isFiniteNum(proxBlast) || proxBlast <= 0 || proxBlast > 240) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityBlastRoadUnits must be in (0, 240]`);
-          }
-          if (!isFiniteNum(proxShred) || proxShred < 0 || proxShred > 0.85) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityArmorShred must be in [0, 0.85]`);
-          }
-          if (!isFiniteNum(empDmg) || empDmg <= 0 || empDmg > 220 + 1e-9) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredDamage must be in (0, 220]`);
-          }
-          if (!isFiniteNum(empBlast) || empBlast <= 0 || empBlast > 300) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredBlastRoadUnits must be in (0, 300]`);
-          }
-          if (!isFiniteNum(empShred) || empShred < 0 || empShred > 0.85) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredArmorShred must be in [0, 0.85]`);
-          }
-          if (!isFiniteNum(empKb) || empKb < 0 || empKb > 250) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredKnockbackRoadUnits must be in [0, 250]`);
-          }
-          if (!isFiniteNum(burnDur) || burnDur < 0 || burnDur > 6) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDurationSec must be in [0, 6]`);
-          }
-          if (!isFiniteNum(burnDps) || burnDps < 0 || burnDps > 25 + 1e-9) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDps must be in [0, 25]`);
-          }
-          const validProjSpeed = isFiniteNum(projSpeed) && projSpeed >= 0.5 - 1e-9 && projSpeed <= 0.92 + 1e-9;
-          if (!validProjSpeed) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier must be in [0.50, 0.92]`);
-          }
-          const hasRealTax =
-            (validProjSpeed && projSpeed <= 0.9 + 1e-9) ||
-            (optDirect !== undefined && isFiniteNum(optDirect) && optDirect <= 0.96 + 1e-9) ||
-            (optHeat !== undefined && isFiniteNum(optHeat) && optHeat >= 1.04 - 1e-9);
-          if (validProjSpeed && !hasRealTax) {
+        if (!isFiniteNum(directDmgPerStack) || directDmgPerStack <= 0 || directDmgPerStack > 0.08 + 1e-9) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: directDamageBonusPerStack must be in (0, 0.08]`);
+        }
+        if (isFiniteNum(maxStacks) && isFiniteNum(directDmgPerStack) && maxStacks * directDmgPerStack > 0.35 + 1e-9) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks * directDamageBonusPerStack must be <= 0.35`);
+        }
+        if (!isFiniteNum(blastRadius) || blastRadius <= 0 || blastRadius > 360) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: blastRadiusRoadUnits must be in (0, 360]`);
+        }
+        if (!isFiniteNum(blastDmgPerStack) || blastDmgPerStack <= 0 || blastDmgPerStack > 120) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamagePerStack must be in (0, 120]`);
+        }
+        if (!isFiniteNum(blastCap) || blastCap <= 0 || blastCap > 300 + 1e-9) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamageCap must be in (0, 300]`);
+        }
+        if (!isFiniteNum(blastShred) || blastShred < 0 || blastShred > 0.85) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: blastArmorShred must be in [0, 0.85]`);
+        }
+        const hasSpreadDownside = isFiniteNum(tier3Spread) && tier3Spread >= 3 - 1e-9 && tier3Spread <= 25;
+        if (!hasSpreadDownside) {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: tier3SpreadAddDeg must be in [3, 25]`);
+        }
+        if (cardPolicy.exclusiveGroup !== 'overheat_stance') {
+          errors.push(`${cardContext}[furnace_overpressure_chamber]: draftPolicy.exclusiveGroup must be "overheat_stance"`);
+        }
+        // Per-turret silence (< sprinter full-highway traversal) & discrete 60Hz Tier-3 overheat-cycle AoE DPS (<= 72)
+        const maxFurnaceBlast =
+          isFiniteNum(maxStacks) && isFiniteNum(blastDmgPerStack) && isFiniteNum(blastCap)
+            ? Math.min(blastCap, maxStacks * blastDmgPerStack)
+            : 0;
+        const furnaceEligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        for (const t of furnaceEligibleTurrets) {
+          if (Number.isFinite(sprinterTraverseSec) && t.stats.overheatLockSec >= sprinterTraverseSec) {
             errors.push(
-              `${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier > 0.90 requires directDamageMultiplier <= 0.96 or heatPerShotMultiplier >= 1.04`,
+              `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] overheatLockSec (${t.stats.overheatLockSec.toFixed(2)}s) must be < sprinter full-highway traversal (${sprinterTraverseSec.toFixed(2)}s)`,
             );
           }
-          if (!isFiniteNum(mortarFuseAdd) || mortarFuseAdd < 0 || mortarFuseAdd > 0.4) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: mortarFuseAddSec must be in [0, 0.40]`);
+          if (
+            maxFurnaceBlast > 0 &&
+            isFiniteNum(t.stats.fireRate) &&
+            t.stats.fireRate > 0 &&
+            isFiniteNum(t.stats.heatPerShot) &&
+            t.stats.heatPerShot > 0 &&
+            isFiniteNum(t.stats.coolPerSec) &&
+            t.stats.coolPerSec >= 0
+          ) {
+            const dt = 1 / 60;
+            const t3ShotHeat = t.stats.heatPerShot * 1.9;
+            const t3Interval = 1 / (t.stats.fireRate * 1.55);
+            const coolPerTick = t.stats.coolPerSec * dt;
+            let simHeat = HEAT_MAX * 0.25;
+            let cdSec = 0;
+            let reheatTicks = 0;
+            while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
+              if (cdSec > 0) cdSec -= dt;
+              let shotsInTick = 0;
+              while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9 && shotsInTick < 8) {
+                simHeat += t3ShotHeat;
+                cdSec += t3Interval;
+                shotsInTick += 1;
+              }
+              if (simHeat < HEAT_MAX - 1e-9) {
+                simHeat = Math.max(0, simHeat - coolPerTick);
+              }
+              reheatTicks += 1;
+            }
+            const cycleSec = (reheatTicks + 1) / 60 + t.stats.overheatLockSec;
+            const cycleAoeDps = maxFurnaceBlast / cycleSec;
+            if (cycleAoeDps > 72 + 1e-9) {
+              errors.push(
+                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}) exceeds 72; exclude fast-unlock turrets`,
+              );
+            }
           }
-          if (optDirect !== undefined && (!isFiniteNum(optDirect) || optDirect < 0.8 - 1e-9 || optDirect > 1 + 1e-9)) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: optional directDamageMultiplier must be in [0.80, 1.0]`);
-          }
-          if (optHeat !== undefined && (!isFiniteNum(optHeat) || optHeat < 1 - 1e-9 || optHeat > 1.25 + 1e-9)) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: optional heatPerShotMultiplier must be in [1.0, 1.25]`);
-          }
-          return { hasDownside: validProjSpeed && hasRealTax };
         }
+        return { hasDownside: hasSpreadDownside };
+      }
 
+      case 'vacuum_slipstream_lane': {
+        const minDistinctHits = effect.minDistinctHits;
+        const laneDurationSec = effect.laneDurationSec;
+        const laneWidthRoadUnits = effect.laneWidthRoadUnits;
+        const maxActiveLanes = effect.maxActiveLanes;
+        const pullSpeedRoadUnitsPerSec = effect.pullSpeedRoadUnitsPerSec;
+        const bossBonus = effect.bossInLaneDamageBonus;
+        const knockbackMultiplier = effect.knockbackMultiplier;
+        const heatPerShotMultiplier = effect.heatPerShotMultiplier;
+        if (!isFiniteNum(minDistinctHits) || !Number.isInteger(minDistinctHits) || minDistinctHits < 2 || minDistinctHits > 5) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: minDistinctHits must be an integer in [2, 5]`);
+        }
+        if (!isFiniteNum(laneDurationSec) || laneDurationSec <= 0 || laneDurationSec > 8) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: laneDurationSec must be in (0, 8]`);
+        }
+        if (!isFiniteNum(laneWidthRoadUnits) || laneWidthRoadUnits < 40 - 1e-9 || laneWidthRoadUnits > 120 + 1e-9) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: laneWidthRoadUnits must be in [40, 120]`);
+        }
+        if (!isFiniteNum(maxActiveLanes) || !Number.isInteger(maxActiveLanes) || maxActiveLanes < 1 || maxActiveLanes > 4) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: maxActiveLanes must be an integer in [1, 4]`);
+        }
+        if (!isFiniteNum(pullSpeedRoadUnitsPerSec) || pullSpeedRoadUnitsPerSec < 20 - 1e-9 || pullSpeedRoadUnitsPerSec > 140 + 1e-9) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: pullSpeedRoadUnitsPerSec must be in [20, 140]`);
+        }
+        if (!isFiniteNum(bossBonus) || bossBonus <= 0 || bossBonus > 0.5 + 1e-9) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: bossInLaneDamageBonus must be in (0, 0.50]`);
+        }
+        const hasKbDownside = isFiniteNum(knockbackMultiplier) && knockbackMultiplier === 0;
+        if (!hasKbDownside) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: knockbackMultiplier must equal 0`);
+        }
+        const hasHeatDownside = isFiniteNum(heatPerShotMultiplier) && heatPerShotMultiplier > 1 + 1e-9 && heatPerShotMultiplier <= 1.5;
+        if (!hasHeatDownside) {
+          errors.push(`${cardContext}[vacuum_slipstream_lane]: heatPerShotMultiplier must be in (1, 1.5]`);
+        }
+        const vacuumEligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        for (const t of vacuumEligibleTurrets) {
+          if (t.delivery === 'delayed_mortar') {
+            errors.push(`${cardContext}[vacuum_slipstream_lane]: delayed_mortar turret[${t.id}] must be excluded`);
+          } else if (isFiniteNum(minDistinctHits) && isFiniteNum(t.stats.pierce) && t.stats.pierce < minDistinctHits) {
+            errors.push(
+              `${cardContext}[vacuum_slipstream_lane]: turret[${t.id}] pierce (${t.stats.pierce}) < minDistinctHits (${minDistinctHits}); exclude low-pierce turrets`,
+            );
+          }
+        }
+        return { hasDownside: hasKbDownside && hasHeatDownside };
+      }
+
+      case 'resonance_crater_anchor': {
+        const anchorRadius = effect.anchorRadiusRoadUnits;
+        const anchorDur = effect.anchorDurationSec;
+        const reqStacks = effect.requiredStacks;
+        const maxStacksPerVolley = effect.maxStacksPerVolley;
+        const cd = effect.cooldownSec;
+        const craterRadius = effect.craterRadiusRoadUnits;
+        const dmgScale = effect.damageScalePerStack;
+        const maxDmgCap = effect.maxDamageCap;
+        const shred = effect.armorShred;
+        const kb = effect.knockbackRoadUnits;
+        const offAnchorMult = effect.offAnchorDamageMultiplier;
+        if (!isFiniteNum(anchorRadius) || anchorRadius < 40 - 1e-9 || anchorRadius > 100 + 1e-9) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: anchorRadiusRoadUnits must be in [40, 100]`);
+        }
+        if (!isFiniteNum(anchorDur) || anchorDur <= 0 || anchorDur > 10) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: anchorDurationSec must be in (0, 10]`);
+        }
+        if (!isFiniteNum(reqStacks) || !Number.isInteger(reqStacks) || reqStacks < 2 || reqStacks > 6) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: requiredStacks must be an integer in [2, 6]`);
+        }
+        if (
+          !isFiniteNum(maxStacksPerVolley) ||
+          !Number.isInteger(maxStacksPerVolley) ||
+          maxStacksPerVolley < 1 ||
+          maxStacksPerVolley > 3 ||
+          (isFiniteNum(reqStacks) && maxStacksPerVolley >= reqStacks)
+        ) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: maxStacksPerVolley must be an integer in [1, min(3, requiredStacks - 1)]`);
+        }
+        if (!isFiniteNum(cd) || cd < 0.25 - 1e-9 || cd > 10) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: cooldownSec must be in [0.25, 10]`);
+        }
+        if (!isFiniteNum(craterRadius) || craterRadius <= 0 || craterRadius > 300) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: craterRadiusRoadUnits must be in (0, 300]`);
+        }
+        if (!isFiniteNum(dmgScale) || dmgScale <= 0 || dmgScale > 1.5) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: damageScalePerStack must be in (0, 1.5]`);
+        }
+        if (!isFiniteNum(maxDmgCap) || maxDmgCap <= 0 || maxDmgCap > 400) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: maxDamageCap must be in (0, 400]`);
+        }
+        if (!isFiniteNum(shred) || shred < 0 || shred > 0.85) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: armorShred must be in [0, 0.85]`);
+        }
+        if (!isFiniteNum(kb) || kb < 0 || kb > 250) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: knockbackRoadUnits must be in [0, 250]`);
+        }
+        const hasOffAnchorDownside = isFiniteNum(offAnchorMult) && offAnchorMult > 0 && offAnchorMult <= 0.96 + 1e-9;
+        if (!hasOffAnchorDownside) {
+          errors.push(`${cardContext}[resonance_crater_anchor]: offAnchorDamageMultiplier must be in (0, 0.96]`);
+        }
+        return { hasDownside: hasOffAnchorDownside };
+      }
+
+      case 'capacitor_five_hit_strike': {
+        const hitsReq = effect.hitsRequired;
+        const maxHitsPerVolley = effect.maxHitsPerVolley;
+        const cd = effect.cooldownSec;
+        const chainRad = effect.chainRadiusRoadUnits;
+        const maxHops = effect.maxHops;
+        const baseDmg = effect.baseDamage;
+        const baseScale = effect.baseDamageScale;
+        const critConv = effect.critConversionScale;
+        const dmgCap = effect.damageCap;
+        const shred = effect.armorShred;
+        const stunDur = effect.stunDurationSec;
+        const stunImm = effect.stunImmunitySec;
+        if (!isFiniteNum(hitsReq) || !Number.isInteger(hitsReq) || hitsReq < 4 || hitsReq > 10) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: hitsRequired must be an integer in [4, 10]`);
+        }
+        if (
+          !isFiniteNum(maxHitsPerVolley) ||
+          !Number.isInteger(maxHitsPerVolley) ||
+          maxHitsPerVolley < 1 ||
+          maxHitsPerVolley > 4 ||
+          (isFiniteNum(hitsReq) && maxHitsPerVolley >= hitsReq)
+        ) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHitsPerVolley must be an integer in [1, min(4, hitsRequired - 1)]`);
+        }
+        if (!isFiniteNum(cd) || cd < 0.5 - 1e-9 || cd > 5) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: cooldownSec must be in [0.50, 5]`);
+        }
+        if (!isFiniteNum(chainRad) || chainRad <= 0 || chainRad > 320) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: chainRadiusRoadUnits must be in (0, 320]`);
+        }
+        if (!isFiniteNum(maxHops) || !Number.isInteger(maxHops) || maxHops < 1 || maxHops > 4) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHops must be an integer in [1, 4]`);
+        }
+        if (!isFiniteNum(baseDmg) || baseDmg <= 0 || baseDmg > 150) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: baseDamage must be in (0, 150]`);
+        }
+        if (!isFiniteNum(baseScale) || baseScale <= 0 || baseScale > 2.5) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: baseDamageScale must be in (0, 2.5]`);
+        }
+        if (!isFiniteNum(critConv) || critConv <= 0 || critConv > 3) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: critConversionScale must be in (0, 3.0]`);
+        }
+        if (!isFiniteNum(dmgCap) || dmgCap <= 0 || dmgCap > 260 + 1e-9) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: damageCap must be in (0, 260]`);
+        }
+        if (isFiniteNum(dmgCap) && isFiniteNum(maxHops) && dmgCap * maxHops > 600 + 1e-9) {
+          errors.push(
+            `${cardContext}[capacitor_five_hit_strike]: damageCap * maxHops (${(dmgCap * maxHops).toFixed(0)}) must be <= 600`,
+          );
+        }
+        if (!isFiniteNum(shred) || shred < 0 || shred > 0.85) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: armorShred must be in [0, 0.85]`);
+        }
+        if (!isFiniteNum(stunDur) || stunDur <= 0 || stunDur > 0.8 + 1e-9) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: stunDurationSec must be in (0, 0.8]`);
+        }
+        const minStunImm = isFiniteNum(stunDur) ? Math.max(1.5, stunDur * 4) : 1.5;
+        if (!isFiniteNum(stunImm) || stunImm < minStunImm - 1e-9 || stunImm > 10) {
+          errors.push(`${cardContext}[capacitor_five_hit_strike]: stunImmunitySec must be in [max(1.5, 4*stunDurationSec), 10]`);
+        }
+        const capEligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        for (const t of capEligibleTurrets) {
+          if (t.delivery === 'delayed_mortar' || t.delivery === 'breach_scatter') {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: ${t.delivery} turret[${t.id}] must be excluded`);
+          }
+        }
+        // Built-in rule downside: standard critical strikes are converted to 0% regular crits.
+        return { hasDownside: true };
+      }
+
+      case 'slag_mine_stake_deploy': {
+        const raw = effect as unknown as Readonly<Record<string, unknown>>;
+        const optNum = (key: string): number | undefined =>
+          raw[key] === undefined ? undefined : typeof raw[key] === 'number' ? raw[key] : Number.NaN;
+        const spawnInt = effect.spawnIntervalSec;
+        const activeSpan = effect.activeFireSpanSec;
+        const armDelay = effect.armingDelaySec;
+        const lifetime = effect.stakeLifetimeSec;
+        const maxStakes = effect.maxActiveStakes;
+        const proxRad = effect.proximityTriggerRoadUnits;
+        const proxDmg = effect.proximityDamage;
+        const proxBlast = effect.proximityBlastRoadUnits;
+        const proxShred = effect.proximityArmorShred;
+        const empDmg = effect.empoweredDamage;
+        const empBlast = effect.empoweredBlastRoadUnits;
+        const empShred = effect.empoweredArmorShred;
+        const empKb = effect.empoweredKnockbackRoadUnits;
+        const burnRad = optNum('burnRadiusRoadUnits');
+        const burnDur = effect.burnDurationSec;
+        const burnDps = effect.burnDps;
+        const projSpeed = effect.projectileSpeedMultiplier;
+        const mortarFuseAdd = effect.mortarFuseAddSec;
+        const optDirect = optNum('directDamageMultiplier');
+        const optHeat = optNum('heatPerShotMultiplier');
+        if (!isFiniteNum(spawnInt) || spawnInt < 2.5 - 1e-9 || spawnInt > 12) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: spawnIntervalSec must be in [2.5, 12]`);
+        }
+        if (!isFiniteNum(activeSpan) || activeSpan <= 0 || activeSpan > 10) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: activeFireSpanSec must be in (0, 10]`);
+        }
+        if (!isFiniteNum(armDelay) || armDelay < 0 || armDelay > 3) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: armingDelaySec must be in [0, 3]`);
+        }
+        if (!isFiniteNum(lifetime) || lifetime <= 0 || lifetime > 30 || (isFiniteNum(armDelay) && armDelay >= lifetime)) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: stakeLifetimeSec must be in (max(0, armingDelaySec), 30]`);
+        }
+        if (!isFiniteNum(maxStakes) || !Number.isInteger(maxStakes) || maxStakes < 1 || maxStakes > 6) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: maxActiveStakes must be an integer in [1, 6]`);
+        }
+        if (!isFiniteNum(proxRad) || proxRad <= 0 || proxRad > 180) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityTriggerRoadUnits must be in (0, 180]`);
+        }
+        if (!isFiniteNum(proxDmg) || proxDmg <= 0 || proxDmg > 180) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityDamage must be in (0, 180]`);
+        }
+        if (!isFiniteNum(proxBlast) || proxBlast <= 0 || proxBlast > 240) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityBlastRoadUnits must be in (0, 240]`);
+        }
+        if (!isFiniteNum(proxShred) || proxShred < 0 || proxShred > 0.85) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityArmorShred must be in [0, 0.85]`);
+        }
+        if (!isFiniteNum(empDmg) || empDmg <= 0 || empDmg > 220 + 1e-9) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredDamage must be in (0, 220]`);
+        }
+        if (!isFiniteNum(empBlast) || empBlast <= 0 || empBlast > 300) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredBlastRoadUnits must be in (0, 300]`);
+        }
+        if (!isFiniteNum(empShred) || empShred < 0 || empShred > 0.85) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredArmorShred must be in [0, 0.85]`);
+        }
+        if (!isFiniteNum(empKb) || empKb < 0 || empKb > 250) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredKnockbackRoadUnits must be in [0, 250]`);
+        }
+        const burnActive = isFiniteNum(burnDur) && burnDur > 0 && isFiniteNum(burnDps) && burnDps > 0;
+        if (burnActive) {
+          if (burnRad === undefined || !isFiniteNum(burnRad) || burnRad <= 0 || burnRad > 180) {
+            errors.push(`${cardContext}[slag_mine_stake_deploy]: burnRadiusRoadUnits must be in (0, 180] when burn is active`);
+          }
+        } else if (burnRad !== undefined && (!isFiniteNum(burnRad) || burnRad < 0 || burnRad > 180)) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: burnRadiusRoadUnits must be in [0, 180]`);
+        }
+        if (!isFiniteNum(burnDur) || burnDur < 0 || burnDur > 6) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDurationSec must be in [0, 6]`);
+        }
+        if (!isFiniteNum(burnDps) || burnDps < 0 || burnDps > 25 + 1e-9) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDps must be in [0, 25]`);
+        }
+        const validProjSpeed = isFiniteNum(projSpeed) && projSpeed >= 0.5 - 1e-9 && projSpeed <= 0.92 + 1e-9;
+        if (!validProjSpeed) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier must be in [0.50, 0.92]`);
+        }
+        const hasRealTax =
+          (validProjSpeed && projSpeed <= 0.9 + 1e-9) ||
+          (optDirect !== undefined && isFiniteNum(optDirect) && optDirect <= 0.96 + 1e-9) ||
+          (optHeat !== undefined && isFiniteNum(optHeat) && optHeat >= 1.04 - 1e-9);
+        if (validProjSpeed && !hasRealTax) {
+          errors.push(
+            `${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier > 0.90 requires directDamageMultiplier <= 0.96 or heatPerShotMultiplier >= 1.04`,
+          );
+        }
+        if (!isFiniteNum(mortarFuseAdd) || mortarFuseAdd < 0 || mortarFuseAdd > 0.4) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: mortarFuseAddSec must be in [0, 0.40]`);
+        }
+        if (optDirect !== undefined && (!isFiniteNum(optDirect) || optDirect < 0.8 - 1e-9 || optDirect > 1 + 1e-9)) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: optional directDamageMultiplier must be in [0.80, 1.0]`);
+        }
+        if (optHeat !== undefined && (!isFiniteNum(optHeat) || optHeat < 1 - 1e-9 || optHeat > 1.25 + 1e-9)) {
+          errors.push(`${cardContext}[slag_mine_stake_deploy]: optional heatPerShotMultiplier must be in [1.0, 1.25]`);
+        }
+        return { hasDownside: validProjSpeed && hasRealTax };
+      }
+
+      default: {
+        const raw = effect as unknown as Readonly<Record<string, unknown>>;
+        const rawKind = typeof raw === 'object' && raw !== null ? raw['kind'] : undefined;
         errors.push(`${cardContext}: unrecognized expansion effect kind "${String(rawKind)}"`);
         return { hasDownside: false };
       }
@@ -4759,14 +4850,109 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  const allCardById = new Map<string, { readonly draftPolicy: UpgradeCardDef['draftPolicy']; readonly rarity: string }>();
+  for (const c of bundle.cards) {
+    allCardById.set(c.id, c);
+  }
+  for (const [id, c] of expansionCardMap.entries()) {
+    allCardById.set(id, c);
+  }
+
+  // Validate conflictsWithCardIds on expansion cards (known IDs, no self-ref, no duplicates)
+  const conflictPairsByCard = new Map<string, Set<string>>();
+  for (const [id, expCard] of expansionCardMap.entries()) {
+    const conflicts = expCard.draftPolicy.conflictsWithCardIds;
+    if (conflicts === undefined) continue;
+    if (!Array.isArray(conflicts)) {
+      errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds must be an array`);
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const cid of conflicts) {
+      if (cid === id) {
+        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds cannot reference itself`);
+        continue;
+      }
+      if (seen.has(cid)) {
+        errors.push(`expansionCard[${id}]: duplicate entry "${cid}" in draftPolicy.conflictsWithCardIds`);
+        continue;
+      }
+      seen.add(cid);
+      if (!allCardById.has(cid)) {
+        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds references unknown card "${String(cid)}"`);
+        continue;
+      }
+      if (!conflictPairsByCard.has(id)) conflictPairsByCard.set(id, new Set());
+      if (!conflictPairsByCard.has(cid)) conflictPairsByCard.set(cid, new Set());
+      conflictPairsByCard.get(id)!.add(cid);
+      conflictPairsByCard.get(cid)!.add(id);
+    }
+  }
+
+  // Non-blocking cross-system monitor: Tier-1 cooling-fins 5-stack overheat time (>38s) & ungrouped barrier stacking (>36)
+  const coolingTuning = (bundle.tunings ?? []).find((t) => t.effect.kind === 'cooling_capacity');
+  if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
+    const stacks = coolingTuning.maxStacks ?? 5;
+    const coolMult = 1 + coolingTuning.effect.coolRateBonusRatio * stacks;
+    const maxHeat = HEAT_MAX + coolingTuning.effect.heatCapacityBonus * stacks;
+    for (const t of bundle.turrets) {
+      if (!isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
+      const grossT1 = t.stats.fireRate * t.stats.heatPerShot;
+      const netT1 = grossT1 - t.stats.coolPerSec * coolMult;
+      const t1OverheatSec = netT1 <= 1e-6 ? Number.POSITIVE_INFINITY : maxHeat / netT1;
+      if (t1OverheatSec > 38 + 1e-9) {
+        warnings.push(
+          `tuning[${coolingTuning.id}]: at ${stacks} stacks, turret[${t.id}] Tier-1 continuous fire takes ${Number.isFinite(t1OverheatSec) ? t1OverheatSec.toFixed(1) + 's' : 'Inf'} to overheat (> 38s, risks trivial Tier-1 LMB-hold sustain)`,
+        );
+      }
+    }
+  }
+  const purgeBaseCard = bundle.cards.find((c) => c.id === 'survival-emergency-purge-shield');
+  const aegisExpCard = expansionCardMap.get('survival-aegis-discharge');
+  const bulwarkExpCard = expansionCardMap.get('survival-kinetic-bulwark-slam');
+  if (purgeBaseCard !== undefined && aegisExpCard !== undefined) {
+    const canCoDraft = (
+      a: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
+      b: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
+    ): boolean => {
+      if (a.draftPolicy.exclusiveGroup !== undefined && a.draftPolicy.exclusiveGroup === b.draftPolicy.exclusiveGroup) {
+        return false;
+      }
+      return !(conflictPairsByCard.get(a.id)?.has(b.id) ?? false);
+    };
+    if (canCoDraft(purgeBaseCard, aegisExpCard)) {
+      const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
+      const aegisEff = aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge');
+      const bulwarkCoDraftable =
+        bulwarkExpCard !== undefined &&
+        canCoDraft(purgeBaseCard, bulwarkExpCard) &&
+        canCoDraft(aegisExpCard, bulwarkExpCard);
+      const bulwarkEff = bulwarkCoDraftable
+        ? bulwarkExpCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam')
+        : undefined;
+      if (purgeEff !== undefined && purgeEff.kind === 'manual_vent_barrier' && aegisEff !== undefined && aegisEff.kind === 'aegis_shield_discharge') {
+        const combinedCap = Math.max(
+          purgeEff.maxBarrier,
+          aegisEff.minMaxBarrier,
+          bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.minMaxBarrier : 0,
+        );
+        const passiveStart =
+          aegisEff.tideStartShield +
+          (bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 0);
+        const startPlusPurge = passiveStart + purgeEff.barrierGrant;
+        const reasons: string[] = [];
+        if (combinedCap > 36 + 1e-9) reasons.push(`combined cap=${combinedCap} > 36`);
+        if (startPlusPurge > 36 + 1e-9) reasons.push(`tide-start+purge=${startPlusPurge} > 36`);
+        if (reasons.length > 0) {
+          warnings.push(
+            `cross-card barrier stacking: ${purgeBaseCard.id} + ${aegisExpCard.id}${bulwarkCoDraftable ? ' + ' + bulwarkExpCard.id : ''} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
+          );
+        }
+      }
+    }
+  }
+
   if (bundle.cardVisualMeta !== undefined) {
-    const allCardById = new Map<string, { readonly draftPolicy: UpgradeCardDef['draftPolicy']; readonly rarity: string }>();
-    for (const c of bundle.cards) {
-      allCardById.set(c.id, c);
-    }
-    for (const [id, c] of expansionCardMap.entries()) {
-      allCardById.set(id, c);
-    }
     for (const id of allCardById.keys()) {
       if (bundle.cardVisualMeta[id] === undefined) {
         errors.push(`cardVisualMeta: missing visual meta entry for card "${id}"`);
@@ -4830,6 +5016,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           warnings.push(
             `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" shares exclusiveGroup "${cardRef.draftPolicy.exclusiveGroup}" and can never be drafted together`,
+          );
+        }
+        if (conflictPairsByCard.get(cardId)?.has(partnerId)) {
+          warnings.push(
+            `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" collides with conflictsWithCardIds and can never be drafted together`,
           );
         }
         const partnerExcl = new Set<string>(partnerRef.draftPolicy.excludedTurrets ?? []);
@@ -5196,6 +5387,59 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  if (bundle.tidebringerExpansionSummonOverrides !== undefined) {
+    const knownTbIds = new Set<string>((bundle.tidebringers ?? []).map((tb) => tb.id));
+    const maxOverrideFlank = WORLD_ROAD_HALF_WIDTH_PX - 40;
+    for (const [tbId, phaseMap] of Object.entries(bundle.tidebringerExpansionSummonOverrides)) {
+      if (knownTbIds.size > 0 && !knownTbIds.has(tbId)) {
+        errors.push(`tidebringerExpansionSummonOverrides[${tbId}]: unknown tidebringer id`);
+        continue;
+      }
+      if (phaseMap === undefined || phaseMap === null) continue;
+      for (const [phaseKey, summon] of Object.entries(phaseMap)) {
+        const ctx = `tidebringerExpansionSummonOverrides[${tbId}][phase=${phaseKey}]`;
+        if (phaseKey !== '1' && phaseKey !== '2' && phaseKey !== '3') {
+          errors.push(`${ctx}: phase key must be 1, 2, or 3`);
+          continue;
+        }
+        if (summon === undefined || summon === null) continue;
+        if (!ashlingMap.has(summon.ashlingId) && !expansionAshlingMap.has(summon.ashlingId)) {
+          errors.push(`${ctx}: unknown ashlingId "${String(summon.ashlingId)}"`);
+        }
+        if (!isFiniteNum(summon.onEnterCount) || !Number.isInteger(summon.onEnterCount) || summon.onEnterCount < 0) {
+          errors.push(`${ctx}: onEnterCount must be an integer >= 0`);
+        }
+        if (!isFiniteNum(summon.periodicCount) || !Number.isInteger(summon.periodicCount) || summon.periodicCount < 0) {
+          errors.push(`${ctx}: periodicCount must be an integer >= 0`);
+        }
+        if (
+          isFiniteNum(summon.onEnterCount) &&
+          isFiniteNum(summon.periodicCount) &&
+          summon.onEnterCount + summon.periodicCount <= 0
+        ) {
+          errors.push(`${ctx}: onEnterCount + periodicCount must be > 0`);
+        }
+        if (
+          !isFiniteNum(summon.intervalSec) ||
+          (summon.periodicCount > 0 ? summon.intervalSec <= 0 : summon.intervalSec < 0)
+        ) {
+          errors.push(`${ctx}: intervalSec must be > 0 when periodicCount > 0 (or >= 0 when periodicCount === 0)`);
+        }
+        if (
+          !isFiniteNum(summon.maxTotalSummons) ||
+          !Number.isInteger(summon.maxTotalSummons) ||
+          summon.maxTotalSummons < 1 ||
+          (isFiniteNum(summon.onEnterCount) && summon.maxTotalSummons < summon.onEnterCount)
+        ) {
+          errors.push(`${ctx}: maxTotalSummons must be an integer >= max(1, onEnterCount)`);
+        }
+        if (!isFiniteNum(summon.flankOffset) || summon.flankOffset < 0 || summon.flankOffset > maxOverrideFlank) {
+          errors.push(`${ctx}: flankOffset (${String(summon.flankOffset)}) must be in [0, ${maxOverrideFlank}]`);
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -5204,8 +5448,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 }
 
 async function runCli(): Promise<void> {
-  const [data, cardsExp, ashlingsExp] = await Promise.all([
+  const [data, tidebringersData, cardsExp, ashlingsExp] = await Promise.all([
     import('../../src/data/index.ts'),
+    import('../../src/data/tidebringers.ts'),
     import('../../src/data/cardsExpansion.ts'),
     import('../../src/data/ashlingsExpansion.ts'),
   ]);
@@ -5221,6 +5466,7 @@ async function runCli(): Promise<void> {
     expansionAshlings: ashlingsExp.EXPANSION_ASHLINGS,
     ashlingDebutByTide: ashlingsExp.ASHLING_DEBUT_BY_TIDE,
     expansionTideReplacements: ashlingsExp.EXPANSION_TIDE_REPLACEMENTS,
+    tidebringerExpansionSummonOverrides: tidebringersData.TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
   });
 
   console.log(
