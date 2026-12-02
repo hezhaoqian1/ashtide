@@ -1008,7 +1008,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const playtestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
       const screensDir = join(projectRoot, 'tools', 'playtest', 'screens');
 
-      const realResult = validatePlaytestDocHonesty(playtestDoc, screensDir);
+      const realResult = validatePlaytestDocHonesty(playtestDoc, screensDir, {
+        requireFullExpansionRoster: true,
+      });
       expect(realResult.errors).toEqual([]);
       expect(realResult.ok).toBe(true);
       expect(realResult.cardPoolRatio).not.toBeNull();
