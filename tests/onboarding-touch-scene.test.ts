@@ -8096,4 +8096,659 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
     sC.events.emit('shutdown');
   });
+
+  it('46. [Wave-15C BUG-C1 Test A] TouchEvent.touches (length === 1) recovers from dropped pointerup with incrementing pointerId across Upgrade, Armory/Showcase, Settlement/Climax Outro, and bottom-bar Throttle/[M]', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEventPointer = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: {
+        pointerId: id,
+        pointerType: 'touch',
+        touches,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    advanceMs(scene, 1600, 50);
+
+    // 1) Upgrade phase: Finger #1 (pointerId=1, identifier=101) presses Card 0 & drops pointerup;
+    //    Finger #2 (pointerId=2, touches=[{ identifier: 102 }]) cleanly purges 1 and picks Card 1 on pointerup!
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 270, 280, true, 101, [{ identifier: 101 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    expect(s.activePointerIds.has(1)).toBe(true);
+    expect(s.touchIdentifierToPointerId.get(101)).toBe(1);
+
+    // Dropped pointerup on Finger #1 -> Finger #2 taps Card 1 with touches.length === 1
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 270, 460, true, 102, [{ identifier: 102 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(2);
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    expect(s.activePointerIds.has(1)).toBe(false);
+    expect(s.touchIdentifierToPointerId.has(101)).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(1)).toBe(false);
+
+    s.input.emit('pointerup', makeTouchEventPointer(2, 270, 460, false, 102, []));
+    expect(s.pendingCardIndex).toBe(1);
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+    expect(s.activePointerIds.size).toBe(0);
+
+    // Mouse fallback works cleanly once Finger #2 releases (no leaked hasPendingTouchTap)
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 900));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+    // 2) Armory tile, Showcase lane aim, & Armory [H] pill recovery
+    // 2a) Armory [H] pill dropped pointerup on pointerId=1 -> pointerId=2 opens Armory cleanly
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 55, 866, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryPillDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 55, 866, true, 102, [{ identifier: 102 }]));
+    expect(s.touchArmoryPillDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 55, 866, false, 102, []));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.armoryInputLockMs = 0;
+
+    // 2b) Armory bonus:0 tile dropped pointerup on pointerId=1 -> pointerId=2 buys upgrade cleanly
+    const ashBeforeArmory = scene.getMetaStore().getState().ash;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 147, 634, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryDownTargetId).toBe('bonus:0');
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 147, 634, true, 102, [{ identifier: 102 }]));
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.input.emit('pointerup', makeTouchEventPointer(2, 147, 634, false, 102, []));
+    expect(scene.getMetaStore().getState().ash).toBeLessThan(ashBeforeArmory);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+
+    // 2c) Showcase lane aim dropped pointerup on pointerId=1 -> pointerId=2 taps Close button cleanly
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    s.armoryInputLockMs = 0;
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    const laneX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5;
+    const laneY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.5;
+    const closeX = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeY = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, laneX, laneY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchShowcaseAimPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, closeX, closeY, true, 102, [{ identifier: 102 }]));
+    expect(s.touchShowcaseAimPointerId).toBeNull();
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, closeX, closeY, false, 102, []));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // 3) Bottom-bar Throttle [-]/[+] & [M] accessibility pill recovery
+    // 3a) Throttle [+] dropped pointerup on pointerId=1 -> pointerId=2 shifts throttle cleanly
+    s.pendingThrottleDelta = 0;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 353, 950, true, 101, [{ identifier: 101 }]));
+    expect(s.touchThrottleDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 353, 950, true, 102, [{ identifier: 102 }]));
+    expect(s.touchThrottleDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 353, 950, false, 102, []));
+    expect(s.pendingThrottleDelta).toBe(1);
+    expect(s.touchThrottleDownPointerId).toBeNull();
+
+    // 3b) [M] accessibility pill dropped pointerup on pointerId=1 -> pointerId=2 toggles mute cleanly
+    const mutedBefore = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 412, 933, true, 101, [{ identifier: 101 }]));
+    expect(s.touchA11yPillDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 412, 933, true, 102, [{ identifier: 102 }]));
+    expect(s.touchA11yPillDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 412, 933, false, 102, []));
+    expect(s.audioMuted).toBe(!mutedBefore);
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+
+    // 4) Settlement CTA & Climax Victory Outro recovery
+    // 4a) Normal Settlement CTA dropped pointerup on pointerId=1 -> pointerId=2 opens Armory cleanly
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, ctaX, ctaY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, ctaX, ctaY, true, 102, [{ identifier: 102 }]));
+    expect(s.touchSettlementDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, ctaX, ctaY, false, 102, []));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchSettlementDownPointerId).toBeNull();
+    s.events.emit('shutdown');
+
+    // 4b) Climax Victory Outro dropped pointerup on pointerId=1 -> pointerId=2 skips Climax Outro cleanly
+    const sceneClimax = new AshtideScene();
+    sceneClimax.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneClimax.create();
+    const sC = sceneClimax as unknown as SceneTestAccess;
+    sC.sim.phase = 'victory';
+    sC.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    advanceMs(sceneClimax, 700, 50);
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makeTouchEventPointer(1, 270, 500, true, 101, [{ identifier: 101 }]));
+    expect(sC.touchSettlementDownPointerId).toBe(1);
+    expect(sC.touchSettlementDownTargetId).toBe('climax_skip');
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makeTouchEventPointer(2, 270, 500, true, 102, [{ identifier: 102 }]));
+    expect(sC.touchSettlementDownPointerId).toBe(2);
+    sC.input.emit('pointerup', makeTouchEventPointer(2, 270, 500, false, 102, []));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+    sC.events.emit('shutdown');
+  });
+
+  it('47. [Wave-15C BUG-C1 Test B] Phaser PointerEvent input.manager.pointers path (no .touches) purges orphaned non-down pointerId and recovers cleanly', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const inputWithManager = s.input as unknown as {
+      manager?: {
+        pointers: Array<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+          readonly event?: { readonly pointerId?: number; readonly pointerType?: string };
+        }>;
+      };
+    };
+    advanceMs(scene, 1600, 50);
+
+    // 1) Upgrade phase via PointerEvent (no touches property) + manager.pointers
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 1, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Dropped pointerup on pointerId=1; manager.pointers now reports only pointerId=2 as isDown:true
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        { id: 1, isDown: false, wasTouch: true, pointerType: 'touch' },
+        { id: 2, isDown: true, wasTouch: true, pointerType: 'touch' },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+    expect(s.touchUpgradeDownPointerId).toBe(2);
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    expect(s.activePointerIds.has(1)).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(1)).toBe(false);
+    inputWithManager.manager = { pointers: [] };
+    s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+    expect(s.pendingCardIndex).toBe(1);
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+
+    // 2) Armory & Showcase via PointerEvent + manager.pointers
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+    s.openArmory(0);
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    s.armoryInputLockMs = 0;
+    const laneX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5;
+    const laneY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.5;
+    const closeX = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeY = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 11, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(11, laneX, laneY, true, true, 11));
+    expect(s.touchShowcaseAimPointerId).toBe(11);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 12, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(12, closeX, closeY, true, true, 12));
+    expect(s.touchShowcaseAimPointerId).toBeNull();
+    expect(s.touchArmoryDownPointerId).toBe(12);
+    s.input.emit('pointerup', makePointer(12, closeX, closeY, true, false, 12));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+
+    // 3) Settlement CTA via PointerEvent + manager.pointers (including Phaser slot recycling where slot id=1 now carries event.pointerId=22)
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        {
+          id: 1,
+          isDown: true,
+          wasTouch: true,
+          pointerType: 'touch',
+          event: { pointerId: 21, pointerType: 'touch' },
+        },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(1, ctaX, ctaY, true, true, 21));
+    expect(s.touchSettlementDownPointerId).toBe(21);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        {
+          id: 1,
+          isDown: true,
+          wasTouch: true,
+          pointerType: 'touch',
+          event: { pointerId: 22, pointerType: 'touch' },
+        },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(1, ctaX, ctaY, true, true, 22));
+    expect(s.touchSettlementDownPointerId).toBe(22);
+    s.input.emit('pointerup', makePointer(1, ctaX, ctaY, true, false, 22));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchSettlementDownPointerId).toBeNull();
+
+    // Mouse exit after quiet interval confirms zero leaked touch pointers
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 901));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.events.emit('shutdown');
+  });
+
+  it('48. [Wave-15C BUG-C1 Test C] True concurrent 2-finger guard MUST STILL HOLD under TouchEvent (touches.length === 2), PointerEvent (both isDown === true), and legacy unit-test mocks (no touches / no manager.pointers)', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEventPointer = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: {
+        pointerId: id,
+        pointerType: 'touch',
+        touches,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const inputWithManager = s.input as unknown as {
+      manager?: {
+        pointers: Array<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+          readonly event?: { readonly pointerId?: number; readonly pointerType?: string };
+        }>;
+      };
+    };
+    advanceMs(scene, 1600, 50);
+
+    // --- 1) TouchEvent with touches.length === 2: Finger #2 MUST STILL BE BLOCKED! ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 270, 280, true, 101, [{ identifier: 101 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, 270, 460, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, 270, 460, false, 102, [{ identifier: 101 }]));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, 270, 280, false, 101, []));
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+
+    // Armory target under touches.length === 2 -> Finger #2 MUST STILL BE BLOCKED!
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    const ashBefore = scene.getMetaStore().getState().ash;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 147, 634, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, 147, 634, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, 147, 634, false, 102, [{ identifier: 101 }]));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, 147, 634, false, 101, []));
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+
+    // Settlement CTA under touches.length === 2 -> Finger #2 MUST STILL BE BLOCKED!
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, ctaX, ctaY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, ctaX, ctaY, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, ctaX, ctaY, false, 102, [{ identifier: 101 }]));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, ctaX, ctaY, false, 101, []));
+
+    // --- 2) PointerEvent with input.manager.pointers having BOTH 1 & 2 isDown === true -> Finger #2 BLOCKED! ---
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 1, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    inputWithManager.manager = {
+      pointers: [
+        { id: 1, isDown: true, wasTouch: true, pointerType: 'touch' },
+        { id: 2, isDown: true, wasTouch: true, pointerType: 'touch' },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+    s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makePointer(1, 270, 280, true, false, 1));
+
+    // --- 3) Legacy mock (no event.touches AND manager.pointers absent/empty/all-up) -> NEVER purge Finger #1! ---
+    for (const mockMgr of [
+      undefined,
+      { pointers: [] },
+      { pointers: [{ id: 1, isDown: false, wasTouch: true, pointerType: 'touch' }] },
+    ]) {
+      inputWithManager.manager = mockMgr;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+      expect(s.touchUpgradeDownPointerId).toBe(1);
+      s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+      s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDownPointerId).toBe(1);
+      s.input.emit('pointercancel', makePointer(1, 270, 280, true, false, 1));
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('49. [Wave-15C R1 P1-1 / P1-2 / P2-3] Hybrid mouse+touch preserves live RMB/LMB, Case 1b multi-touch handoff syncs aimX/aimY & clears pointerDownLeft/coolPad, and Case 2 mouse-only manager.pointers never purges live touch', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEv = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: { pointerId: id, pointerType: 'touch', touches },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      activePointerIds: Set<number>;
+      suppressLeftFireUntilRelease: boolean;
+      aimX: number;
+      aimY: number;
+    };
+
+    // --- 1) P1-1a: Hybrid RMB held + touch tap (touches.length === 1) -> releasing RMB MUST NOT jam pointerDownRight=true! ---
+    const rmbDown: PointerStub = {
+      id: 0,
+      x: 270,
+      y: 480,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: true,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    };
+    const rmbUp: PointerStub = {
+      ...rmbDown,
+      isDown: false,
+      rightButtonDown: () => false,
+    };
+    s.input.emit('pointerdown', rmbDown);
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.activePointerIds.has(0)).toBe(true);
+
+    // Concurrent single touch tap on [M] pill (405, 933) with touches.length === 1
+    s.input.emit('pointerdown', makeTouchEv(1, 405, 933, true, 101, [{ identifier: 101 }]));
+    expect(s.activePointerIds.has(0)).toBe(true); // Live mouse MUST NOT be deleted!
+    s.input.emit('pointerup', makeTouchEv(1, 405, 933, false, 101, []));
+
+    // Release RMB -> pointerDownRight MUST clear back to false (never jammed!)
+    s.input.emit('pointerup', rmbUp);
+    expect(s.pointerDownRight).toBe(false);
+
+    // --- 1b) P1-1b: Hybrid LMB aim held + touch tap on [M] (touches.length === 1) -> preserves live mouse aim & pointerDownLeft! ---
+    nowClockMs += 600;
+    s.input.emit('pointermove', makePointer(0, 220, 420, false, false)); // exit touch mode after quiet window
+    s.input.emit('pointerdown', makePointer(0, 220, 420, false, true));
+    expect(s.pointerDownLeft).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(0);
+    s.input.emit('pointerdown', makeTouchEv(2, 405, 933, true, 102, [{ identifier: 102 }]));
+    expect(s.touchTracker.getAimPointerId()).toBe(0);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(2, 405, 933, false, 102, []));
+    s.input.emit('pointerup', makePointer(0, 220, 420, false, false));
+    expect(s.pointerDownLeft).toBe(false);
+
+    // --- 2A) P1-2b: Case 1b (touches.length === 2) secondary aim promotion immediately syncs aimX/aimY ---
+    s.input.emit('pointerdown', makeTouchEv(10, 140, 500, true, 201, [{ identifier: 201 }]));
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(11, 400, 400, true, 202, [{ identifier: 201 }, { identifier: 202 }]),
+    );
+    expect(s.touchTracker.getAimPointerId()).toBe(10);
+    expect(s.aimX).toBe(140);
+    // Finger #1 (201) drops pointerup; Finger #3 (203) taps [M] pill with touches=[202, 203]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(12, 405, 933, true, 203, [{ identifier: 202 }, { identifier: 203 }]),
+    );
+    expect(s.touchTracker.getAimPointerId()).toBe(11);
+    expect(s.aimX).toBe(400);
+    expect(s.aimY).toBe(400 + TOUCH_AIM_OFFSET_Y);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(12, 405, 933, false, 203, [{ identifier: 202 }]));
+    s.input.emit('pointerup', makeTouchEv(11, 400, 400, false, 202, []));
+
+    // --- 2B) P1-2a: Orphaned primary aim purged while Finger #2 holds Top HUD -> pointerDownLeft clears to false! ---
+    s.input.emit('pointerdown', makeTouchEv(20, 270, 500, true, 301, [{ identifier: 301 }]));
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(21, 120, 20, true, 302, [{ identifier: 301 }, { identifier: 302 }]),
+    );
+    expect(s.pointerDownLeft).toBe(true);
+    // Finger #1 (301) drops pointerup; Finger #3 (303) touches off-canvas letterbox (y=-40) with touches=[302, 303]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(22, 270, -40, true, 303, [{ identifier: 302 }, { identifier: 303 }]),
+    );
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', makeTouchEv(22, 270, -40, false, 303, [{ identifier: 302 }]));
+    s.input.emit('pointerup', makeTouchEv(21, 120, 20, false, 302, []));
+
+    // --- 2C) Case 1b orphaned Cool Pad finger purged while Finger #1 keeps aiming ---
+    s.input.emit('pointerdown', makeTouchEv(30, 220, 500, true, 401, [{ identifier: 401 }]));
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(31, coolX, coolY, true, 402, [{ identifier: 401 }, { identifier: 402 }]),
+    );
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    // Cool Pad finger (402) drops pointerup; Finger #3 (403) taps [M] with touches=[401, 403]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(32, 405, 933, true, 403, [{ identifier: 401 }, { identifier: 403 }]),
+    );
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    expect(s.touchTracker.getAimPointerId()).toBe(30);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(32, 405, 933, false, 403, [{ identifier: 401 }]));
+    s.input.emit('pointerup', makeTouchEv(30, 220, 500, false, 401, []));
+
+    // --- 3) P2-3: Case 2 mouse-only manager.pointers MUST NOT trigger touch purge & break 2-finger Upgrade guard! ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    const inputWithManager = s.input as typeof s.input & {
+      manager?: {
+        pointers: ReadonlyArray<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+        }>;
+      };
+    };
+    inputWithManager.manager = {
+      pointers: [{ id: 0, isDown: true, wasTouch: false, pointerType: 'mouse' }],
+    };
+    s.input.emit('pointerdown', makePointer(41, 270, 280, true, true, 41));
+    expect(s.touchUpgradeDownPointerId).toBe(41);
+    s.input.emit('pointerdown', makePointer(42, 270, 460, true, true, 42));
+    s.input.emit('pointerup', makePointer(42, 270, 460, true, false, 42));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(41);
+
+    s.events.emit('shutdown');
+  });
 });

@@ -3383,6 +3383,9 @@ export class AshtideScene extends Phaser.Scene {
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
   private readonly touchIdentifierToPointerId = new Map<number, number>();
+  private readonly orphanLiveTouchIdsScratch = new Set<number>();
+  private readonly orphanLiveMappedPidsScratch = new Set<number>();
+  private readonly orphanLiveDownIdsScratch = new Set<number>();
   private pendingWindowCancelDedupeCount = 0;
   private lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
   private coolPadLabel!: Phaser.GameObjects.Text;
@@ -7511,6 +7514,234 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
 
+    const isTouchReconcilableId = (pid: number): boolean => {
+      if (isTouchOwnedPointerId(pid)) {
+        return true;
+      }
+      for (const [, mappedId] of this.touchIdentifierToPointerId) {
+        if (mappedId === pid) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const syncCombatFlagsAfterOrphanPurge = (): void => {
+      if (this.touchTracker.isAimPointerActive()) {
+        const pt = this.touchTracker.getLastAimPoint();
+        this.aimX = pt.x;
+        this.aimY = pt.y;
+        this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+      } else {
+        this.pointerDownLeft = false;
+        this.leftClickBuffered = false;
+        if (!this.touchTracker.hasActiveTouchPointer()) {
+          this.pillPointerCaptured = false;
+          this.suppressLeftFireUntilRelease = false;
+        }
+      }
+    };
+
+    const releaseOrphanedPointerId = (staleId: number, nowMs: number): void => {
+      if (this.touchUpgradeDownPointerId === staleId) {
+        this.touchUpgradeDownPointerId = null;
+        this.touchUpgradeDownCardIdx = null;
+        this.touchUpgradePressedCardIdx = -1;
+        this.touchUpgradeDownMs = 0;
+        this.touchUpgradeLongPressTriggered = false;
+      }
+      if (this.touchArmoryDownPointerId === staleId) {
+        this.touchArmoryDownPointerId = null;
+        this.touchArmoryDownTargetId = null;
+        this.touchArmoryPressedTargetId = null;
+      }
+      if (this.touchShowcaseAimPointerId === staleId) {
+        this.touchShowcaseAimPointerId = null;
+      }
+      if (this.touchArmoryPillDownPointerId === staleId) {
+        this.clearPendingTouchArmoryPillTap();
+      }
+      if (this.touchA11yPillDownPointerId === staleId) {
+        this.clearPendingTouchA11yPillTap();
+      }
+      if (this.touchThrottleDownPointerId === staleId) {
+        this.clearPendingTouchThrottleTap();
+      }
+      if (this.touchSettlementDownPointerId === staleId) {
+        this.clearPendingTouchSettlementTap();
+      }
+      this.activePointerIds.delete(staleId);
+      this.removeTouchIdentifierMapping(staleId, null);
+      this.touchTracker.onPointerCancel(staleId, nowMs);
+      syncCombatFlagsAfterOrphanPurge();
+    };
+
+    const releaseOrphanedTrackedPointers = (
+      keepPointerId: number,
+      liveIds: ReadonlySet<number> | null,
+      nowMs: number,
+    ): void => {
+      const isStaleTouchModalField = (id: number | null): id is number =>
+        id !== null && id !== keepPointerId && (liveIds === null || !liveIds.has(id));
+      const isStaleTouchId = (id: number | null): id is number =>
+        isStaleTouchModalField(id) && isTouchReconcilableId(id);
+      if (isStaleTouchModalField(this.touchUpgradeDownPointerId)) {
+        releaseOrphanedPointerId(this.touchUpgradeDownPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchArmoryDownPointerId)) {
+        releaseOrphanedPointerId(this.touchArmoryDownPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchShowcaseAimPointerId)) {
+        releaseOrphanedPointerId(this.touchShowcaseAimPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchArmoryPillDownPointerId)) {
+        releaseOrphanedPointerId(this.touchArmoryPillDownPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchA11yPillDownPointerId)) {
+        releaseOrphanedPointerId(this.touchA11yPillDownPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchThrottleDownPointerId)) {
+        releaseOrphanedPointerId(this.touchThrottleDownPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchSettlementDownPointerId)) {
+        releaseOrphanedPointerId(this.touchSettlementDownPointerId, nowMs);
+      }
+      for (const activeId of this.activePointerIds) {
+        if (isStaleTouchId(activeId)) {
+          releaseOrphanedPointerId(activeId, nowMs);
+        }
+      }
+      for (const [, mappedId] of this.touchIdentifierToPointerId) {
+        if (isStaleTouchId(mappedId)) {
+          releaseOrphanedPointerId(mappedId, nowMs);
+        }
+      }
+      let aimId = this.touchTracker.getAimPointerId();
+      while (isStaleTouchId(aimId)) {
+        releaseOrphanedPointerId(aimId, nowMs);
+        const nextAimId = this.touchTracker.getAimPointerId();
+        if (nextAimId === aimId) {
+          break;
+        }
+        aimId = nextAimId;
+      }
+      let coolId = this.touchTracker.getCoolPointerId();
+      while (isStaleTouchId(coolId)) {
+        releaseOrphanedPointerId(coolId, nowMs);
+        const nextCoolId = this.touchTracker.getCoolPointerId();
+        if (nextCoolId === coolId) {
+          break;
+        }
+        coolId = nextCoolId;
+      }
+    };
+
+    const reconcileOrphanedTouchPointers = (
+      pointer: Phaser.Input.Pointer,
+      pointerId: number,
+      nowMs: number,
+    ): void => {
+      const rawEvent = (
+        pointer as Phaser.Input.Pointer & {
+          readonly event?: {
+            readonly touches?: ArrayLike<{ readonly identifier?: number } | null | undefined>;
+          };
+        }
+      ).event;
+      const touches = rawEvent?.touches;
+      if (
+        touches !== undefined &&
+        touches !== null &&
+        typeof touches.length === 'number' &&
+        Number.isFinite(touches.length) &&
+        touches.length >= 0
+      ) {
+        if (touches.length <= 1) {
+          const hadTrackedTouchPointer =
+            this.touchTracker.isAimTouchActive() ||
+            this.touchTracker.hasActiveTouchPointer() ||
+            this.touchTracker.isCoolPadHeld();
+          releaseOrphanedTrackedPointers(pointerId, null, nowMs);
+          if (isTouchReconcilableId(pointerId)) {
+            releaseOrphanedPointerId(pointerId, nowMs);
+          }
+          this.touchTracker.resetTouchPointers(nowMs);
+          this.touchIdentifierToPointerId.clear();
+          if (hadTrackedTouchPointer) {
+            syncCombatFlagsAfterOrphanPurge();
+          }
+          return;
+        }
+        let allIdentifiersFinite = true;
+        for (let i = 0; i < touches.length; i += 1) {
+          const tid = touches[i]?.identifier;
+          if (typeof tid !== 'number' || !Number.isFinite(tid)) {
+            allIdentifiersFinite = false;
+            break;
+          }
+        }
+        if (allIdentifiersFinite && this.touchIdentifierToPointerId.size > 0) {
+          this.orphanLiveTouchIdsScratch.clear();
+          for (let i = 0; i < touches.length; i += 1) {
+            this.orphanLiveTouchIdsScratch.add(touches[i]!.identifier!);
+          }
+          this.orphanLiveMappedPidsScratch.clear();
+          this.orphanLiveMappedPidsScratch.add(pointerId);
+          for (const [tid, pid] of this.touchIdentifierToPointerId) {
+            if (this.orphanLiveTouchIdsScratch.has(tid)) {
+              this.orphanLiveMappedPidsScratch.add(pid);
+            }
+          }
+          for (const [tid, pid] of this.touchIdentifierToPointerId) {
+            if (!this.orphanLiveTouchIdsScratch.has(tid)) {
+              this.touchIdentifierToPointerId.delete(tid);
+              if (!this.orphanLiveMappedPidsScratch.has(pid)) {
+                releaseOrphanedPointerId(pid, nowMs);
+              }
+            }
+          }
+          this.orphanLiveTouchIdsScratch.clear();
+          this.orphanLiveMappedPidsScratch.clear();
+        }
+        return;
+      }
+
+      const managerPointers = (
+        this.input as
+          | {
+              readonly manager?: {
+                readonly pointers?: readonly (Phaser.Input.Pointer | null | undefined)[];
+              };
+            }
+          | undefined
+      )?.manager?.pointers;
+      if (!Array.isArray(managerPointers) || managerPointers.length === 0) {
+        return;
+      }
+      let hasCurrentTouchDown = false;
+      for (let i = 0; i < managerPointers.length; i += 1) {
+        const p = managerPointers[i];
+        if (p && p.isDown && this.isTouchPointer(p) && this.getPointerId(p) === pointerId) {
+          hasCurrentTouchDown = true;
+          break;
+        }
+      }
+      if (!hasCurrentTouchDown) {
+        return;
+      }
+
+      this.orphanLiveDownIdsScratch.clear();
+      this.orphanLiveDownIdsScratch.add(pointerId);
+      for (let i = 0; i < managerPointers.length; i += 1) {
+        const p = managerPointers[i];
+        if (p && p.isDown && this.isTouchPointer(p)) {
+          this.orphanLiveDownIdsScratch.add(this.getPointerId(p));
+        }
+      }
+      releaseOrphanedTrackedPointers(pointerId, this.orphanLiveDownIdsScratch, nowMs);
+      this.orphanLiveDownIdsScratch.clear();
+    };
+
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
@@ -7873,6 +8104,9 @@ export class AshtideScene extends Phaser.Scene {
       const wasTouch = this.isTouchPointer(pointer);
       const pointerId = this.getPointerId(pointer);
       const touchId = wasTouch ? this.getTouchIdentifier(pointer) : null;
+      if (wasTouch) {
+        reconcileOrphanedTouchPointers(pointer, pointerId, nowMs);
+      }
       if (!wasTouch) {
         if (hasPendingTouchTap()) {
           return;
@@ -8702,6 +8936,9 @@ export class AshtideScene extends Phaser.Scene {
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
+      this.orphanLiveTouchIdsScratch.clear();
+      this.orphanLiveMappedPidsScratch.clear();
+      this.orphanLiveDownIdsScratch.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
@@ -9226,6 +9463,9 @@ export class AshtideScene extends Phaser.Scene {
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
+      this.orphanLiveTouchIdsScratch.clear();
+      this.orphanLiveMappedPidsScratch.clear();
+      this.orphanLiveDownIdsScratch.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
@@ -9873,6 +10113,9 @@ export class AshtideScene extends Phaser.Scene {
     if (!preserveSuppressedPointers) {
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
+      this.orphanLiveTouchIdsScratch.clear();
+      this.orphanLiveMappedPidsScratch.clear();
+      this.orphanLiveDownIdsScratch.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
