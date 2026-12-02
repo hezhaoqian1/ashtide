@@ -15869,7 +15869,10 @@ export class AshtideScene extends Phaser.Scene {
         this.hordeSpecialFx.syncAccessibility(this.accessibility);
       }
     }
-    if (this.ashlingShatterPool.isActive() && effDtMs > 0) {
+    if (
+      (this.ashlingShatterPool.isActive() || this.ashlingShatterPool.hasActiveBrightCooldown()) &&
+      effDtMs > 0
+    ) {
       this.ashlingShatterPool.update(effDtMs);
     }
     if (
@@ -20394,7 +20397,7 @@ export class AshtideScene extends Phaser.Scene {
             asherFlashIntensity > 0
               ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
               : 0x38a89d;
-          const emitAlpha = 0.88 + 0.1 * asherFlashIntensity;
+          const emitAlpha = 0.94 + 0.04 * asherFlashIntensity;
           const emitR = Math.max(2.6, r * 0.24);
           const emitCy = cy - r * 0.16;
           g.fillStyle(emitColor, emitAlpha);
@@ -25614,7 +25617,7 @@ export class AshtideScene extends Phaser.Scene {
           drawTrailAlpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
-        if (boltBright && flashVisible && bolt.coreAlpha > 0.01) {
+        if (boltBright && effFlash > 0 && bolt.coreAlpha > 0.01) {
           fillThickLineFast(
             fx,
             bolt.tailX + (bolt.headX - bolt.tailX) * 0.35,
@@ -25638,7 +25641,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           fx.fillStyle(drawBoltColor, drawTrailAlpha);
           fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, headClip);
-          if (flashVisible && bolt.coreAlpha > 0.01) {
+          if (effFlash > 0 && bolt.coreAlpha > 0.01) {
             fx.fillStyle(bolt.coreColor, bolt.coreAlpha);
             fillPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, headClip);
           }
@@ -25839,7 +25842,7 @@ export class AshtideScene extends Phaser.Scene {
             splitAlpha,
             splitClip,
           );
-          if (flashVisible && burst.coreAlpha > 0.01) {
+          if (effFlash > 0 && burst.coreAlpha > 0.01) {
             fx.fillStyle(filamentColor, Math.min(0.54, burst.coreAlpha));
             fillPolyDisk(fx, burst.x, burst.y, Math.max(4, burst.radius * 0.48), 8, splitClip);
           }
@@ -25859,8 +25862,8 @@ export class AshtideScene extends Phaser.Scene {
       const detBright = det.bright !== false;
       const backingAlpha = detBright ? clamp(det.alpha * 1.32, 0, 0.95) : 0;
       const detRingAlpha = detBright ? boostHeatBoltAlpha(det.alpha) : det.alpha;
-      const detRingColor = effFlash > 0 ? lerpColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
-      const detHeatColor = effFlash > 0 ? lerpColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
+      const detRingColor = det.ringColor;
+      const detHeatColor = det.heatRingColor;
       const detHeatAlpha =
         det.hasHeatSpike && det.heatAlpha > 0.01
           ? detBright
@@ -25949,7 +25952,7 @@ export class AshtideScene extends Phaser.Scene {
             detClip,
           );
         }
-        if (flashVisible && det.coreAlpha > 0.01) {
+        if (effFlash > 0 && det.coreAlpha > 0.01) {
           fx.fillStyle(detHeatColor, det.coreAlpha);
           fillPolyDisk(fx, det.x, det.y, Math.max(4, det.radius * 0.56), 8, detClip);
         }
