@@ -2507,4 +2507,331 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(minSnareRatio, 'snared guardrail crowd minPairRatio').toBeGreaterThanOrEqual(0.55);
     expect(maxSnareFwdMult, 'snared guardrail crowd forward catapult mult').toBeLessThanOrEqual(1.75);
   }, 20_000);
+
+  it.each([
+    {
+      label: 'T19 base (seed=30, no-fire)',
+      tide: 19,
+      seed: 30,
+      turretKey: null as null | 'ashlance' | 'mawbore' | 'ridgebreaker',
+      cards: [] as readonly string[],
+      fire: false,
+    },
+    {
+      label: 'T19 + gravity-tether (ashlance, seed=7, fire)',
+      tide: 19,
+      seed: 7,
+      turretKey: 'ashlance' as const,
+      cards: ['ballistics-gravity-tether'] as readonly string[],
+      fire: true,
+    },
+    {
+      label: 'T19 + gravity-tether + narrow-choke (default, seed=42, fire)',
+      tide: 19,
+      seed: 42,
+      turretKey: null,
+      cards: ['ballistics-gravity-tether', 'tide-narrow-choke'] as readonly string[],
+      fire: true,
+    },
+    {
+      label: 'T18 + gravity-tether (mawbore, seed=7, fire)',
+      tide: 18,
+      seed: 7,
+      turretKey: 'mawbore' as const,
+      cards: ['ballistics-gravity-tether'] as readonly string[],
+      fire: true,
+    },
+    {
+      label: 'T18 + gravity-tether + narrow-choke (ridgebreaker, seed=7, fire)',
+      tide: 18,
+      seed: 7,
+      turretKey: 'ridgebreaker' as const,
+      cards: ['ballistics-gravity-tether', 'tide-narrow-choke'] as readonly string[],
+      fire: true,
+    },
+    {
+      label: 'T13 + gravity-tether + narrow-choke (ashlance, seed=42, fire)',
+      tide: 13,
+      seed: 42,
+      turretKey: 'ashlance' as const,
+      cards: ['ballistics-gravity-tether', 'tide-narrow-choke'] as readonly string[],
+      fire: true,
+    },
+  ])(
+    '[R50-D1 Non-Boss Entry-Line Stacking] prevents entry-line collapse & starvation in $label',
+    (sc) => {
+      const runScenario = (): {
+        readonly minAllRatio: number;
+        readonly minVisibleRatio: number;
+        readonly framesBelow055: number;
+        readonly visibleCrushPairTicks: number;
+        readonly maxPairsBelow055: number;
+        readonly worstPair: string;
+        readonly worstDy: number;
+        readonly maxLatDx: number;
+        readonly remainingPending: number;
+        readonly spawnedCount: number;
+        readonly totalToSpawn: number;
+        readonly hash: string;
+      } => {
+        const turretOpts = sc.turretKey
+          ? turretDefToCreateSimOptions(TURRET_BY_ID[sc.turretKey])
+          : {};
+        const state = createSimState(sc.seed, {
+          ...turretOpts,
+          startTide: sc.tide,
+          totalTides: sc.tide,
+          maxHp: 1_000_000,
+          enableUpgrades: false,
+        });
+        for (const cardId of sc.cards) {
+          expect(applyUpgradeCard(state, cardId), `${sc.label} apply ${cardId}`).toBe(true);
+        }
+
+        const prevPos = new Map<number, { x: number; y: number }>();
+        let minAllRatio = Number.POSITIVE_INFINITY;
+        let minVisibleRatio = Number.POSITIVE_INFINITY;
+        let framesBelow055 = 0;
+        let visibleCrushPairTicks = 0;
+        let maxPairsBelow055 = 0;
+        let worstPair = '';
+        let worstDy = 0;
+        let maxLatDx = 0;
+
+        const maxTicks = 1800;
+        for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
+          prevPos.clear();
+          for (const a of state.ashers) {
+            if (a.hp > 0) {
+              prevPos.set(a.id, { x: a.x, y: a.y });
+            }
+          }
+
+          let input: SimInput;
+          if (sc.fire) {
+            const engageable = state.ashers.filter(
+              (a) => a.hp > 0 && !a.isBoss && a.y + a.radius > TOP_ENGAGE_Y,
+            );
+            const target =
+              engageable.length > 0
+                ? engageable.reduce((best, cur) => (cur.y > best.y ? cur : best), engageable[0]!)
+                : null;
+            input = {
+              aimX: target ? target.x : TURRET_X,
+              aimY: target ? target.y : 200,
+              holdFire: target !== null,
+            };
+          } else {
+            input = { aimX: TURRET_X, aimY: 200, holdFire: false };
+          }
+
+          stepSim(state, input);
+
+          for (const a of state.ashers) {
+            if (a.hp <= 0) continue;
+            expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+            expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+            expect(Number.isFinite(a.x)).toBe(true);
+            expect(Number.isFinite(a.y)).toBe(true);
+            const prev = prevPos.get(a.id);
+            if (prev !== undefined) {
+              const dy = a.y - prev.y;
+              if (dy < worstDy) worstDy = dy;
+              if (!a.isBoss) {
+                const dx = Math.abs(a.x - prev.x);
+                if (dx > maxLatDx) maxLatDx = dx;
+              }
+            }
+          }
+
+          let frameMin = Number.POSITIVE_INFINITY;
+          let framePairs = 0;
+          for (let i = 0; i < state.ashers.length; i += 1) {
+            const a = state.ashers[i]!;
+            if (a.hp <= 0) continue;
+            for (let j = i + 1; j < state.ashers.length; j += 1) {
+              const b = state.ashers[j]!;
+              if (b.hp <= 0) continue;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < frameMin) frameMin = ratio;
+              if (ratio < 0.55) {
+                framePairs += 1;
+                if (a.y >= 0 && b.y >= 0) {
+                  visibleCrushPairTicks += 1;
+                }
+              }
+              if (a.y >= 0 && b.y >= 0 && ratio < minVisibleRatio) {
+                minVisibleRatio = ratio;
+              }
+              if (ratio < minAllRatio) {
+                minAllRatio = ratio;
+                worstPair = `${sc.label} t=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(4)}`;
+              }
+            }
+          }
+          if (frameMin < 0.55) framesBelow055 += 1;
+          if (framePairs > maxPairsBelow055) maxPairsBelow055 = framePairs;
+        }
+
+        return {
+          minAllRatio,
+          minVisibleRatio,
+          framesBelow055,
+          visibleCrushPairTicks,
+          maxPairsBelow055,
+          worstPair,
+          worstDy,
+          maxLatDx,
+          remainingPending: state.tideState.pendingSpawns.length,
+          spawnedCount: state.tideState.spawnedCount,
+          totalToSpawn: state.tideState.totalToSpawn,
+          hash: hashSimState(state),
+        };
+      };
+
+      const runA = runScenario();
+      const runB = runScenario();
+
+      expect(runA.hash, `${sc.label} twin-run determinism`).toBe(runB.hash);
+      expect(
+        runA.remainingPending,
+        `${sc.label} spawn starvation: ${runA.remainingPending} pending remaining (${runA.spawnedCount}/${runA.totalToSpawn})`,
+      ).toBe(0);
+      expect(runA.spawnedCount, `${sc.label} all scheduled spawns completed`).toBe(
+        runA.totalToSpawn,
+      );
+      expect(
+        runA.minAllRatio,
+        `${sc.label} entry-line stacking (${runA.framesBelow055} frames < 0.55, peak ${runA.maxPairsBelow055} pairs, minVisible=${runA.minVisibleRatio.toFixed(4)}, visCrushPairs=${runA.visibleCrushPairTicks}): ${runA.worstPair}`,
+      ).toBeGreaterThanOrEqual(0.55);
+      expect(runA.framesBelow055, `${sc.label} zero <0.55 crush frames`).toBe(0);
+      expect(runA.worstDy, `${sc.label} backward motion`).toBeGreaterThanOrEqual(-1e-6);
+      expect(runA.maxLatDx, `${sc.label} lateral teleport`).toBeLessThanOrEqual(4.5);
+    },
+    30_000,
+  );
+
+  it('[R50-D1 Edge Guards] handles NaN/Infinity coordinates & radii, extreme narrow choke (0.05x) anti-starvation, and speed=0 dummy bypass cleanly', () => {
+    // 1. Corrupted non-finite neighbor coordinates/radii must not block entry-line clearance or produce NaN spawns
+    const nanState = createSimState(5011, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'clean_mover', speed: 45, radius: 16, maxHp: 500 },
+          count: 4,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+        },
+      ]),
+    });
+    nanState.ashers.push(
+      {
+        id: nanState.nextEntityId++,
+        kind: 'corrupt_nan',
+        name: 'corrupt_nan',
+        archetype: DEFAULT_ASHER_SPEC.archetype,
+        x: Number.NaN,
+        y: Number.NaN,
+        vx: 0,
+        vy: 0,
+        radius: Number.NaN,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 45,
+        contactDamage: 1,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: nanState.nextEntityId++,
+        kind: 'corrupt_inf',
+        name: 'corrupt_inf',
+        archetype: DEFAULT_ASHER_SPEC.archetype,
+        x: TURRET_X,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        radius: Number.POSITIVE_INFINITY,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 45,
+        contactDamage: 1,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+    for (let t = 0; t < 10; t += 1) {
+      stepSim(nanState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    const spawnedClean = nanState.ashers.filter((a) => a.kind === 'clean_mover');
+    expect(spawnedClean.length).toBe(4);
+    expect(nanState.tideState.pendingSpawns.length).toBe(0);
+    for (const a of spawnedClean) {
+      expect(Number.isFinite(a.x)).toBe(true);
+      expect(Number.isFinite(a.y)).toBe(true);
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+    }
+
+    // 2. Extreme narrow choke (spawnWidthMultiplier = 0.05) never deadlocks or starves permanently
+    const chokeState = createSimState(5012, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'choke_unit', speed: 40, radius: 16, maxHp: 500 },
+          count: 16,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+        },
+      ]),
+    });
+    chokeState.cardMods.spawnWidthMultiplier = 0.05;
+    for (let t = 0; t < 900 && chokeState.phase === 'combat'; t += 1) {
+      stepSim(chokeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(chokeState.tideState.pendingSpawns.length).toBe(0);
+    expect(chokeState.tideState.spawnedCount).toBe(16);
+    for (const a of chokeState.ashers) {
+      expect(Number.isFinite(a.x)).toBe(true);
+      expect(Number.isFinite(a.y)).toBe(true);
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+    }
+
+    // 3. Stationary speed=0 free-lane dummies bypass the entry gate without deferral
+    const dummyState = createSimState(5013, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'stat_dummy', speed: 0, radius: 20, maxHp: 500 },
+          count: 20,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+        },
+      ]),
+    });
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(dummyState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(dummyState.tideState.pendingSpawns.length).toBe(0);
+    expect(dummyState.tideState.spawnedCount).toBe(20);
+  });
 });

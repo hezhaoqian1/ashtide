@@ -707,9 +707,11 @@ export function spawnAsherFromSpec(
 
   const isBoss = Boolean(spec.isBoss);
   const avoidCorridor = !isBoss && isBossCorridorActive(state);
-  const rawMinX = state.world.roadLeft + radius;
-  const rawMaxX = state.world.roadRight - radius;
-  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const roadLeft = sanitizeFinite(state.world.roadLeft, 0, -100_000, 100_000);
+  const roadRight = sanitizeFinite(state.world.roadRight, roadLeft + 2, roadLeft, 100_000);
+  const centerX = (roadLeft + roadRight) * 0.5;
+  const rawMinX = Math.min(roadLeft + radius, centerX);
+  const rawMaxX = Math.max(roadRight - radius, centerX);
   const spawnWidthMult = clamp(
     sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
     0.05,
@@ -776,7 +778,14 @@ export function spawnAsherFromSpec(
       let minClearance = Number.POSITIVE_INFINITY;
       for (let ai = 0; ai < state.ashers.length; ai += 1) {
         const other = state.ashers[ai]!;
-        if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
+        if (
+          other.hp <= 0 ||
+          !Number.isFinite(other.x) ||
+          !Number.isFinite(other.y) ||
+          !Number.isFinite(other.radius) ||
+          other.radius <= 0 ||
+          other.y > y + radius + other.radius + 48
+        ) {
           continue;
         }
         const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
@@ -792,11 +801,12 @@ export function spawnAsherFromSpec(
         }
       }
     }
+    const fallbackClearanceThreshold =
+      avoidCorridor || useEntryGridFallback ? -radius * 0.25 : -radius * 0.55;
     if (
       !isBoss &&
       overrideY === undefined &&
-      (avoidCorridor || useEntryGridFallback) &&
-      bestClearance < -radius * 0.25
+      bestClearance < fallbackClearanceThreshold
     ) {
       const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
       const preferLeft = baseX < centerX;
@@ -820,7 +830,14 @@ export function spawnAsherFromSpec(
         let minClearance = Number.POSITIVE_INFINITY;
         for (let ai = 0; ai < state.ashers.length; ai += 1) {
           const other = state.ashers[ai]!;
-          if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
+          if (
+            other.hp <= 0 ||
+            !Number.isFinite(other.x) ||
+            !Number.isFinite(other.y) ||
+            !Number.isFinite(other.radius) ||
+            other.radius <= 0 ||
+            other.y > y + radius + other.radius + 48
+          ) {
             continue;
           }
           const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
@@ -1420,9 +1437,12 @@ function hasEntryLineSpawnClearance(
   radius: number,
   avoidCorridor: boolean,
 ): boolean {
-  const rawMinX = state.world.roadLeft + radius;
-  const rawMaxX = state.world.roadRight - radius;
-  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const safeRadius = sanitizeFinite(radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
+  const roadLeft = sanitizeFinite(state.world.roadLeft, 0, -100_000, 100_000);
+  const roadRight = sanitizeFinite(state.world.roadRight, roadLeft + 2, roadLeft, 100_000);
+  const centerX = (roadLeft + roadRight) * 0.5;
+  const rawMinX = Math.min(roadLeft + safeRadius, centerX);
+  const rawMaxX = Math.max(roadRight - safeRadius, centerX);
   const spawnWidthMult = clamp(
     sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
     0.05,
@@ -1435,10 +1455,10 @@ function hasEntryLineSpawnClearance(
   const maxX = compressSpawn
     ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMaxX;
-  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
-  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - safeRadius);
+  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + safeRadius);
   const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
-  const y = -radius;
+  const y = -safeRadius;
   const ashers = state.ashers;
   const asherLen = ashers.length;
 
@@ -1457,10 +1477,18 @@ function hasEntryLineSpawnClearance(
     let blocked = false;
     for (let ai = 0; ai < asherLen; ai += 1) {
       const other = ashers[ai]!;
-      if (other.hp <= 0 || other.speed <= 0 || other.y > y + radius + other.radius + 48) {
+      if (
+        other.hp <= 0 ||
+        other.speed <= 0 ||
+        !Number.isFinite(other.x) ||
+        !Number.isFinite(other.y) ||
+        !Number.isFinite(other.radius) ||
+        other.radius <= 0 ||
+        other.y > y + safeRadius + other.radius + 48
+      ) {
         continue;
       }
-      const minDist = (radius + other.radius) * 0.85;
+      const minDist = (safeRadius + other.radius) * 0.85;
       const dx = candX - other.x;
       const dy = y - other.y;
       if (dx * dx + dy * dy < minDist * minDist) {
@@ -1531,7 +1559,7 @@ export function stepTideSpawner(
   let bossSpawnedThisTick = false;
 
   // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
-  // units directly on top of a saturated entry row (e.g. T15/T20 Boss-corridor twin swarms).
+  // units directly on top of a saturated entry row (Boss-corridor flanks, narrow-choke, or dense late tides).
   // Keep strict FIFO order among deferred free-lane spawns while never delaying Boss or explicit-lane spawns.
   let writeIdx = 0;
   let queueBlocked = false;
@@ -1553,8 +1581,7 @@ export function stepTideSpawner(
     const entryGateActive =
       !entry.spec.isBoss &&
       entry.laneX === null &&
-      entry.spec.speed !== 0 &&
-      (corridorActive || queueBlocked || entry.spawnAtTick < currentTideTick);
+      entry.spec.speed !== 0;
     if (entryGateActive) {
       const entryRadius = sanitizeFinite(entry.spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
       const canSpawn =
@@ -1579,7 +1606,12 @@ export function stepTideSpawner(
       effectiveLaneX =
         ts.spawnedCount % 2 === 0 ? HIGHWAY_LANES[0]! : HIGHWAY_LANES[4]!;
     }
-    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events, undefined, entryGateActive);
+    const useEntryGridFallback =
+      entryGateActive &&
+      (corridorActive ||
+        entry.spawnAtTick < currentTideTick ||
+        state.cardMods.spawnWidthMultiplier < 1);
+    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events, undefined, useEntryGridFallback);
     ts.spawnedCount += 1;
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
