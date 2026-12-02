@@ -7036,8 +7036,8 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           this.clearPendingTouchA11yPillTap();
         }
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
-          this.pillPointerCaptured = false;
+        if (!isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7073,8 +7073,8 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           this.clearPendingTouchThrottleTap();
         }
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
-          this.pillPointerCaptured = false;
+        if (!isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7299,13 +7299,17 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
         }
         return;
       }
 
-      if (!this.touchTracker.isAimPointerActive() && !isDown) {
+      if (wasTouch && !isDown) {
+        releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+      } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
         this.pillPointerCaptured = false;
       }
 
