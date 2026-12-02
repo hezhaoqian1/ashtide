@@ -20557,18 +20557,18 @@ export class AshtideScene extends Phaser.Scene {
               ? 0xf59e0b
               : 0xf97316;
 
-        // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3)
+        // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3; WebGL & Canvas2D highway-clipped parity)
         const crownLift = isIronspine && wardenForm === 3 ? 1.28 : 1.2;
         for (let s = -1; s <= 1; s += 1) {
           const sx = cx + s * r * 0.42;
+          const x0 = sx - r * 0.15;
+          const y0 = cy - r * 0.86;
+          const x1 = sx;
+          const y1 = cy - r * crownLift;
+          const x2 = sx + r * 0.15;
+          const y2 = cy - r * 0.86;
+          g.fillStyle(crownFill, 1);
           if (hasFastTri) {
-            const x0 = sx - r * 0.15;
-            const y0 = cy - r * 0.86;
-            const x1 = sx;
-            const y1 = cy - r * crownLift;
-            const x2 = sx + r * 0.15;
-            const y2 = cy - r * 0.86;
-            g.fillStyle(crownFill, 1);
             fillClippedTriangle(
               g,
               x0,
@@ -20582,33 +20582,29 @@ export class AshtideScene extends Phaser.Scene {
               WORLD_HIGHWAY_CLIP_BOUNDS.minY,
               WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
             );
-            if (isIronspine) {
-              CARAPACE_VERTS_SCRATCH[0] = x0;
-              CARAPACE_VERTS_SCRATCH[1] = y0;
-              CARAPACE_VERTS_SCRATCH[2] = x1;
-              CARAPACE_VERTS_SCRATCH[3] = y1;
-              CARAPACE_VERTS_SCRATCH[4] = x2;
-              CARAPACE_VERTS_SCRATCH[5] = y2;
-              strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.5, crownStroke, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
-            }
           } else {
-            const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-            const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-            const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-            const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-            const spBaseY = cy - r * 0.86;
-            const spTipY = cy - r * crownLift;
-            if (spBaseY > clipMinY && spTipY < clipMaxY && sx + r * 0.15 > clipMinX && sx - r * 0.15 < clipMaxX) {
-              g.fillStyle(crownFill, 1);
-              g.lineStyle(1.5, crownStroke, 0.85);
-              g.beginPath();
-              g.moveTo(clamp(sx - r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
-              g.lineTo(clamp(sx, clipMinX, clipMaxX), clamp(spTipY, clipMinY, clipMaxY));
-              g.lineTo(clamp(sx + r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
-              g.closePath();
-              g.fillPath();
-              g.strokePath();
-            }
+            fillClippedTriangleCanvas2D(
+              g,
+              x0,
+              y0,
+              x1,
+              y1,
+              x2,
+              y2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
+          }
+          if (isIronspine) {
+            CARAPACE_VERTS_SCRATCH[0] = x0;
+            CARAPACE_VERTS_SCRATCH[1] = y0;
+            CARAPACE_VERTS_SCRATCH[2] = x1;
+            CARAPACE_VERTS_SCRATCH[3] = y1;
+            CARAPACE_VERTS_SCRATCH[4] = x2;
+            CARAPACE_VERTS_SCRATCH[5] = y2;
+            strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.5, crownStroke, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
 
@@ -20691,19 +20687,27 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(g, cx + r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
-      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue; zero strokePath on WebGL, highway-clipped)
+      // [R23-4c] Zero-GC HUD-safe clip bounds for Boss barrier & telegraph rings so opaque Top Boss HP Bar / Live Law Badge never swallow top progress
+      const bossHudClip = this.bossStaggerClipScratch;
+      bossHudClip.minY = this.bossLawBadgeVisible
+        ? 131
+        : this.bossBarBoundsApplied
+          ? 110
+          : TOP_ENGAGE_Y;
+
+      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue; zero strokePath on WebGL, HUD-clipped)
       if ((asher.phaseTransitionTicks ?? 0) > 0) {
-        drawPrecomputedRingFast(g, cx, cy, r + 9, 8, 3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
-        drawPrecomputedRingFast(g, cx, cy, r + 14, 8, 1.6, 0x94a3b8, 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedRingFast(g, cx, cy, r + 9, 8, 3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85, bossHudClip);
+        drawPrecomputedRingFast(g, cx, cy, r + 14, 8, 1.6, 0x94a3b8, 0.72, bossHudClip);
       } else if (isBossEntering(asher)) {
         // Boss march-in invulnerability barrier cue until crossing getBossEngageY(asher)
         // Outer amber ring alpha >= 0.74 guarantees WCAG 1.4.11 >= 3.1:1 over #333845 center lane dashes in Flash-OFF ([R11-5])
-        drawPrecomputedRingFast(g, cx, cy, r + 8, 8, 2.6, flashVisible ? 0x7dd3fc : 0x5ea9cf, 0.78, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedRingFast(g, cx, cy, r + 8, 8, 2.6, flashVisible ? 0x7dd3fc : 0x5ea9cf, 0.78, bossHudClip);
         const marchOuterColor = flashVisible
           ? lerpColor(0xd99226, 0xfbbf24, asherFlashIntensity)
           : 0xd99226;
         const marchOuterAlpha = 0.74 + 0.08 * asherFlashIntensity;
-        drawPrecomputedRingFast(g, cx, cy, r + 13, 8, 1.4, marchOuterColor, marchOuterAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedRingFast(g, cx, cy, r + 13, 8, 1.4, marchOuterColor, marchOuterAlpha, bossHudClip);
       }
 
       // Vulnerable interrupt stagger visual (cyan-gold fracture halo + 6-o'clock molten-fang-clearing countdown arc + recoil skids; WebGL zero-strokePath, WCAG >= 3.1:1, monotonic, clipped cleanly below Top Boss HP Bar / Live Law Badge)
@@ -20855,7 +20859,12 @@ export class AshtideScene extends Phaser.Scene {
             0.84,
             0.98,
           );
-          drawPrecomputedRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          bossHudClip.minY = this.bossLawBadgeVisible
+            ? 131
+            : this.bossBarBoundsApplied
+              ? 110
+              : TOP_ENGAGE_Y;
+          drawPrecomputedRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, bossHudClip);
           drawPolyArcFast(
             g,
             cx,
@@ -20867,7 +20876,7 @@ export class AshtideScene extends Phaser.Scene {
             3.5,
             warnColor,
             arcAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
           // Boss-side imminent-overheat escalation (T5 P2 / T15 P2 / T20 P1): warns right where the player aims
           // when this heat_flare would push the turret past its overheat/governor lockout cap (WCAG >= 3.5:1, 6-level monotonic, 0 strokePath)
@@ -20912,7 +20921,7 @@ export class AshtideScene extends Phaser.Scene {
                 5.6,
                 0x0d1015,
                 0.88,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                bossHudClip,
               );
               drawPrecomputedRingFast(
                 g,
@@ -20923,7 +20932,7 @@ export class AshtideScene extends Phaser.Scene {
                 3.0,
                 dangerColor,
                 dangerAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                bossHudClip,
               );
               const chevSpan = 10;
               const chevDrop = 6.5;
@@ -20977,13 +20986,18 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (teleKind === 'lunge_surge') {
+          bossHudClip.minY = this.bossLawBadgeVisible
+            ? 131
+            : this.bossBarBoundsApplied
+              ? 110
+              : TOP_ENGAGE_Y;
           // Bright ember-coral palette & >= 0.68 alpha keeps all 3 chevrons >= 3.79:1 vs #25282f from onset;
           // Flash-OFF settles to steady muted copper-orange 0xe87a3e with monotonic 0% <= 50% <= 100% luminance.
           const chargeColor = flashVisible
             ? lerpColor(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65)
             : 0xe87a3e;
           const ringAlpha = flashVisible ? 0.84 + 0.12 * teleFlashIntensity : 0.78;
-          // Telegraph ring around bracing boss (clipped strictly to highway bounds)
+          // Telegraph ring around bracing boss (clipped cleanly below Top Boss HP Bar / Live Law Badge)
           drawPolyArcFast(
             g,
             cx,
@@ -20995,11 +21009,10 @@ export class AshtideScene extends Phaser.Scene {
             3,
             chargeColor,
             ringAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
-          // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway / defenseLineY)
-          // Breachfang shifts chevrons cleanly outside the semicircular interrupt arc and uses WebGL zero-strokePath thick lines;
-          // Shift lunge_surge chevrons cleanly below the universal Charge-Interrupt Progress Arc for ALL Bosses ([R9-1])
+          // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway / defenseLineY on both WebGL & Canvas2D via Liang-Barsky fillThickLineFast)
+          // Shift lunge_surge chevrons cleanly below the universal Charge-Interrupt Progress Arc for ALL Bosses ([R9-1], [R23-4b])
           const lungeDefY = this.sim.world.defenseLineY;
           for (let c = 0; c < 3; c += 1) {
             const cyChev = cy + interruptArcR + 18 + c * 18;
@@ -21009,51 +21022,35 @@ export class AshtideScene extends Phaser.Scene {
             const chevAlpha = flashVisible
               ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
               : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
-            if (hasFastTri) {
-              fillThickLineFast(
-                g,
-                cx - r * 0.58,
-                cyChev - 8,
-                cx,
-                cyChev + 4,
-                2.8,
-                chargeColor,
-                chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-              fillThickLineFast(
-                g,
-                cx,
-                cyChev + 4,
-                cx + r * 0.58,
-                cyChev - 8,
-                2.8,
-                chargeColor,
-                chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-            } else {
-              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
-              if (cyChev + 4 > clipMaxY || cyChev - 8 < clipMinY) {
-                continue;
-              }
-              const lx = clamp(cx - r * 0.58, clipMinX, clipMaxX);
-              const mx = clamp(cx, clipMinX, clipMaxX);
-              const rx = clamp(cx + r * 0.58, clipMinX, clipMaxX);
-              const topY = clamp(cyChev - 8, clipMinY, clipMaxY);
-              const tipY = clamp(cyChev + 4, clipMinY, clipMaxY);
-              g.lineStyle(2.8, chargeColor, chevAlpha);
-              g.beginPath();
-              g.moveTo(lx, topY);
-              g.lineTo(mx, tipY);
-              g.lineTo(rx, topY);
-              g.strokePath();
-            }
+            fillThickLineFast(
+              g,
+              cx - r * 0.58,
+              cyChev - 8,
+              cx,
+              cyChev + 4,
+              2.8,
+              chargeColor,
+              chevAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              g,
+              cx,
+              cyChev + 4,
+              cx + r * 0.58,
+              cyChev - 8,
+              2.8,
+              chargeColor,
+              chevAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
           }
         } else if (teleKind === 'ranged_barrage') {
+          bossHudClip.minY = this.bossLawBadgeVisible
+            ? 131
+            : this.bossBarBoundsApplied
+              ? 110
+              : TOP_ENGAGE_Y;
           // Dynamic N-bolt sightline telegraph (clamped 1..6 from bossDef pressure.projectileCount) to defenseLineY (WCAG >= 3.0:1, monotonic 0% <= 50% <= 100%, zero strokePath)
           const barrageColor = flashVisible
             ? lerpColor(0xfbbf24, 0xfef08a, clamp(teleProgress * 0.35 + telePulse * 0.55, 0, 1))
@@ -21072,7 +21069,7 @@ export class AshtideScene extends Phaser.Scene {
             3.2,
             barrageColor,
             arcAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
           const defY = this.sim.world.defenseLineY;
           const roadMinX = this.sim.world.roadLeft + 18;

@@ -9,6 +9,7 @@ import {
   FIELD_TUNING_BY_ID,
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TURRETS,
   TURRET_BY_ID,
@@ -22,6 +23,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createSimState,
+  getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
   getThrottleTierSpec,
   isBossEntering,
@@ -421,8 +423,8 @@ function compareBulwarkWarders(a: Asher, b: Asher): number {
  * Selects the deterministic tactical target for the current tick:
  *  (1) Boss telegraphing `lunge_surge` or `ranged_barrage` (interrupt focus)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
- *  (3) Urgent near-wall enemies (`y > 680`) & imminent self-destruct `#10 flare-skitter` (`y >= 460`),
- *      then `#9 ash-warder` Bulwark aura emitters, then ranged spitters (`#8 scorch-hexer` first)
+ *  (3) Urgent near-wall enemies (`y > 680`) & imminent self-destruct `#10 flare-skitter` (`y >= 520`),
+ *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
@@ -543,6 +545,7 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
 
   let bossTelegraphingHeatFlare = false;
+  let bossFlareHeatAdd = 0;
   let bossTelegraphingChargeInterrupt = false;
   let imminentHeatReserve = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
@@ -553,6 +556,17 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
     if (a.isBoss) {
       if (a.telegraphKind === 'heat_flare') {
         bossTelegraphingHeatFlare = true;
+        let flareAdd = 16;
+        if (a.tidebringerId !== undefined) {
+          const def = TIDEBRINGER_BY_ID[a.tidebringerId];
+          const phase = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
+          if (phase?.pressure?.kind === 'heat_flare' && Number.isFinite(phase.pressure.turretHeatAdd)) {
+            flareAdd = Math.max(0, phase.pressure.turretHeatAdd);
+          }
+        }
+        if (flareAdd > bossFlareHeatAdd) {
+          bossFlareHeatAdd = flareAdd;
+        }
       } else if (
         a.telegraphKind === 'lunge_surge' ||
         a.telegraphKind === 'ranged_barrage'
@@ -571,7 +585,10 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
     }
   }
 
-  if (bossTelegraphingHeatFlare && heatRatio > 0.65) {
+  if (
+    bossTelegraphingHeatFlare &&
+    (heatRatio > 0.65 || (maxHeat > 0 && heat + bossFlareHeatAdd >= maxHeat * 0.92))
+  ) {
     return 0;
   }
   if (
@@ -600,12 +617,29 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
 
   const baseHeatPerShot = state.turret.spec.heatPerShot;
   if (maxHeat > 0 && baseHeatPerShot > 0) {
-    const safeHeatCeiling = Math.max(
-      maxHeat * 0.65,
-      maxHeat * 0.97 - (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve),
-    );
+    // [R23-1] Mirror engine.ts heatPerShot multipliers (Law 3 redline_brinkmanship + missing-HP adrenaline)
+    // and reserve active Boss heat_flare turretHeatAdd so single shots never slam into overheat lockout.
+    const activeLaw = getActiveTidebringerRuleOverride(state);
+    const lawHeatPerShotMult =
+      activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+        ? Math.max(1, Math.min(2.5, activeLaw.heatPerShotMultiplier))
+        : 1;
+    const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+    const safeHp = Number.isFinite(state.hp) ? Math.max(0, Math.min(safeMaxHp, state.hp)) : safeMaxHp;
+    const missingTenPct = safeMaxHp > 0 ? Math.max(0, Math.min(10, ((safeMaxHp - safeHp) / safeMaxHp) * 10)) : 0;
+    const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+      ? Math.max(0, Math.min(100, state.cardMods.missingHpHeatPer10Pct))
+      : 0;
+    const effectiveBaseHeatPerShot =
+      baseHeatPerShot * lawHeatPerShotMult * (1 + missingTenPct * missingHpHeatRate);
+    const externalHeatReserve =
+      bossFlareHeatAdd + (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve);
+    const safeHeatCeiling =
+      bossFlareHeatAdd > 0
+        ? Math.max(0, maxHeat * 0.97 - externalHeatReserve)
+        : Math.max(maxHeat * 0.65, maxHeat * 0.97 - externalHeatReserve);
     while (tier > 0) {
-      const nextHeat = heat + baseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+      const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
       if (nextHeat < safeHeatCeiling) {
         break;
       }
