@@ -20450,12 +20450,34 @@ export class AshtideScene extends Phaser.Scene {
         : TOP_ENGAGE_Y;
     groundClip.maxY = DEFENSE_LINE_Y;
 
-    // 1. Escort bulwark ground aura (rendered UNDER all grunts & escorts; gated on !isBossEntering matching sim/engine.ts:842, 910; clipped strictly below active Top Boss HP Bar / Live Law Badge)
+    // 1. Escort bulwark ground aura (rendered UNDER all grunts & escorts; gated on !isBossEntering matching sim/engine.ts:842, 910; clipped strictly below Top Boss HP Bar / Live Law Badge via bossHudClip [R26-R3])
     const auraRadius = asher.escortAuraRadius ?? 0;
     if (auraRadius > 0 && !isBossEntering(asher)) {
+      const auraClip = this.bossStaggerClipScratch;
+      auraClip.minX = ROAD_LEFT;
+      auraClip.maxX = ROAD_RIGHT;
+      auraClip.minY = this.bossLawBadgeVisible
+        ? 131
+        : this.bossBarBoundsApplied
+          ? 110
+          : TOP_ENGAGE_Y;
+      auraClip.maxY = DEFENSE_LINE_Y;
+
       const auraFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
-      fillPolyDisk(g, cx, cy, auraRadius, 24, groundClip);
+      fillPolyDisk(g, cx, cy, auraRadius, 24, auraClip);
+      // [R49-X3] Dark 0x0d1015 backing ring lifts Flash-OFF 0x5cc2e2 @ 0.86 to >= 3.05:1 over 2x Warder ON & #bc8025 burn zone (zero strokePath, zero GC)
+      drawPrecomputedRingFast(
+        g,
+        cx,
+        cy,
+        auraRadius,
+        24,
+        3.8,
+        0x0d1015,
+        0.84,
+        auraClip,
+      );
       // WCAG 1.4.11 >= 3.30:1 over #181c23..#333845 + self glow disc + 1x/2x Bulwark aura across all [B] Flash levels & strict 0%..100% monotonicity:
       // Flash-OFF #5cc2e2 @ 0.86/0.90 < Flash-ON #7dd3fc @ 0.84..0.98 (ring, preserves audit-r10:562) & #a5f3fc @ 0.78..0.95 (ticks)
       const auraRingColor = flashVisible ? 0x7dd3fc : 0x5cc2e2;
@@ -20469,7 +20491,7 @@ export class AshtideScene extends Phaser.Scene {
         1.8,
         auraRingColor,
         auraRingAlpha,
-        groundClip,
+        auraClip,
       );
       const auraTickColor = flashVisible ? 0xa5f3fc : 0x5cc2e2;
       const auraTickAlpha = flashVisible ? 0.78 + 0.17 * auraFlashIntensity : 0.9;
@@ -20482,7 +20504,7 @@ export class AshtideScene extends Phaser.Scene {
           cy - tick,
           2.2,
           tick * 2,
-          groundClip,
+          auraClip,
         );
         fillClippedRectFast(
           g,
@@ -20490,7 +20512,7 @@ export class AshtideScene extends Phaser.Scene {
           cy - tick,
           2.2,
           tick * 2,
-          groundClip,
+          auraClip,
         );
         fillClippedRectFast(
           g,
@@ -20498,7 +20520,7 @@ export class AshtideScene extends Phaser.Scene {
           cy - auraRadius - 1.1,
           tick * 2,
           2.2,
-          groundClip,
+          auraClip,
         );
         fillClippedRectFast(
           g,
@@ -20506,13 +20528,13 @@ export class AshtideScene extends Phaser.Scene {
           cy + auraRadius - 1.1,
           tick * 2,
           2.2,
-          groundClip,
+          auraClip,
         );
       } else {
-        const clipMinX = groundClip.minX;
-        const clipMaxX = groundClip.maxX;
-        const clipMinY = groundClip.minY;
-        const clipMaxY = groundClip.maxY;
+        const clipMinX = auraClip.minX;
+        const clipMaxX = auraClip.maxX;
+        const clipMinY = auraClip.minY;
+        const clipMaxY = auraClip.maxY;
         let hasTick = false;
         const lx = cx - auraRadius;
         const rx = cx + auraRadius;
@@ -22971,16 +22993,16 @@ export class AshtideScene extends Phaser.Scene {
             const startX = cx + b * r * 0.58;
             const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            // Glowing lock-on crossbar sitting flush above defenseLineY (strictly highway-clipped, zero bleed past y=820)
+            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, bossHudClip);
+            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, bossHudClip);
+            // Glowing lock-on crossbar sitting flush above defenseLineY (strictly HUD/highway-clipped, zero bleed past y=820 or into Boss HUD)
             const crossHalf = 8 + teleProgress * 5;
-            fillThickLineFast(g, targetX - crossHalf, defY - 1.3, targetX + crossHalf, defY - 1.3, 2.6, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineFast(g, targetX - crossHalf, defY - 1.3, targetX + crossHalf, defY - 1.3, 2.6, barrageColor, arcAlpha, bossHudClip);
+            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, bossHudClip);
           }
         }
 
-        // Semicircular Charge-Interrupt Progress Arc (§6.2): forward-facing prow gauge during all interruptible telegraphs (WebGL zero-strokePath)
+        // Semicircular Charge-Interrupt Progress Arc (§6.2): forward-facing prow gauge during all interruptible telegraphs (WebGL zero-strokePath, clipped below Top Boss HP Bar / Live Law Badge [R26-R3])
         const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
         const effectiveInterruptThreshold =
           rawInterruptThreshold > 0
@@ -22994,6 +23016,14 @@ export class AshtideScene extends Phaser.Scene {
           (teleKind === 'lunge_surge' || teleKind === 'ranged_barrage') &&
           effectiveInterruptThreshold > 0
         ) {
+          bossHudClip.minX = ROAD_LEFT;
+          bossHudClip.maxX = ROAD_RIGHT;
+          bossHudClip.minY = this.bossLawBadgeVisible
+            ? 131
+            : this.bossBarBoundsApplied
+              ? 110
+              : TOP_ENGAGE_Y;
+          bossHudClip.maxY = DEFENSE_LINE_Y;
           const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
           const damageRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
           let shieldBreakRatio = 0;
@@ -23033,7 +23063,7 @@ export class AshtideScene extends Phaser.Scene {
             troughW,
             0x0b0e14,
             0.9,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
           drawPolyArcFast(
             g,
@@ -23046,7 +23076,7 @@ export class AshtideScene extends Phaser.Scene {
             1.6,
             arcRimColor,
             0.88,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
           drawPolyArcFast(
             g,
@@ -23059,7 +23089,7 @@ export class AshtideScene extends Phaser.Scene {
             1.2,
             arcRimColor,
             0.76,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossHudClip,
           );
 
           // Real-time progress fill (0xfde047 Flash-ON / 0xd99226 steady: WCAG >= 4.5:1 & strictly monotonic 0%<=5%<=...<=100%)
@@ -23078,7 +23108,7 @@ export class AshtideScene extends Phaser.Scene {
               fillW,
               fillColor,
               fillAlpha,
-              WORLD_HIGHWAY_CLIP_BOUNDS,
+              bossHudClip,
             );
             // >=75% near-break perpendicular leading tip ("one more shot breaks it!"): distinct color from 0xfde047 fill & zero-GC
             if (interruptRatio >= 0.75 && interruptRatio < 1) {
@@ -23104,7 +23134,7 @@ export class AshtideScene extends Phaser.Scene {
                 3.0,
                 tipColor,
                 tipAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                bossHudClip,
               );
             }
           }
@@ -27831,7 +27861,21 @@ export class AshtideScene extends Phaser.Scene {
       : maxCompositeFlashAlpha;
     this.bossDeathCompositeFlashAlpha = 0;
 
-    // 1. Expanding multi-stage molten-ash detonation cores (strictly highway-clipped to WORLD_HIGHWAY_CLIP_BOUNDS)
+    // [R26-R3] Clip Boss death explosions strictly below active/draining Top Boss HP Bar (y>=110) or Live Law Badge (y>=131)
+    const bossBarState = this.bossPresentation.getState().bar;
+    const bossBarHudActive =
+      this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
+    const bossDeathClip = this.bossStaggerClipScratch;
+    bossDeathClip.minX = ROAD_LEFT;
+    bossDeathClip.maxX = ROAD_RIGHT;
+    bossDeathClip.minY = this.bossLawBadgeVisible
+      ? 131
+      : bossBarHudActive
+        ? 110
+        : TOP_ENGAGE_Y;
+    bossDeathClip.maxY = DEFENSE_LINE_Y;
+
+    // 1. Expanding multi-stage molten-ash detonation cores (clipped cleanly below Top Boss HUD via bossDeathClip)
     const blasts = this.bossDeathFx.getActiveExplosionsView();
     for (let i = 0; i < blasts.length; i += 1) {
       const b = blasts[i];
@@ -27839,7 +27883,7 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       fx.fillStyle(b.outerColor, b.alpha * 0.42);
-      fillPolyDisk(fx, b.x, b.y, b.radius, 16, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillPolyDisk(fx, b.x, b.y, b.radius, 16, bossDeathClip);
       if (flashVisible) {
         const desiredCoreFlash = Math.min(b.flashAlpha * normFlashRatio, stageCompositeCap);
         const coreFlashAlpha = this.consumeBossDeathFlashBudget(
@@ -27848,7 +27892,7 @@ export class AshtideScene extends Phaser.Scene {
         );
         if (coreFlashAlpha > 0.01) {
           fx.fillStyle(b.coreColor, coreFlashAlpha);
-          fillPolyDisk(fx, b.x, b.y, b.radius * 0.56, 14, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillPolyDisk(fx, b.x, b.y, b.radius * 0.56, 14, bossDeathClip);
         }
         // Molten gold core silhouette rim (width 2.4 distinct from 2.2 spark rays, strictly >= 0% ring across lifetime; R43-J3 CR >= 3.98:1 vs #333845)
         drawPrecomputedRingFast(
@@ -27860,13 +27904,13 @@ export class AshtideScene extends Phaser.Scene {
           2.4,
           0xfbbf24,
           clamp(b.alpha * (0.66 + 0.24 * flashIntensity), 0, 0.9),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          bossDeathClip,
         );
       } else {
         // Non-flash charred core + dark-backed amber silhouette ring (0xd4a56a @ <=0.62 over 0x0d1015 @ 0.80 ->
         // CR 3.81:1 over #333845 lane dash [R43-J3] while preserving R13-8a 0% <= 50% <= 100% monotonicity at t=0/16ms)
         fx.fillStyle(0x3b2f26, b.alpha * 0.52);
-        fillPolyDisk(fx, b.x, b.y, b.radius * 0.48, 12, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillPolyDisk(fx, b.x, b.y, b.radius * 0.48, 12, bossDeathClip);
         drawPrecomputedRingFast(
           fx,
           b.x,
@@ -27876,7 +27920,7 @@ export class AshtideScene extends Phaser.Scene {
           4.2,
           0x0d1015,
           clamp(b.alpha * 0.8, 0, 0.8),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          bossDeathClip,
         );
         drawPrecomputedRingFast(
           fx,
@@ -27887,7 +27931,7 @@ export class AshtideScene extends Phaser.Scene {
           2.2,
           0xd4a56a,
           clamp(b.alpha * 0.62, 0, 0.62),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          bossDeathClip,
         );
       }
       // Radial shrapnel spark rays scaled cleanly by flashIntensity (R43-J3: >= 3.48:1 vs #333845 & half < full - 0.15)
@@ -27911,14 +27955,14 @@ export class AshtideScene extends Phaser.Scene {
             2.2,
             rayColor,
             rayAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
+            bossDeathClip,
           );
         }
       } else {
-        const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-        const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-        const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-        const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+        const clipMinX = bossDeathClip.minX;
+        const clipMaxX = bossDeathClip.maxX;
+        const clipMinY = bossDeathClip.minY;
+        const clipMaxY = bossDeathClip.maxY;
         let styledRay = false;
         for (let s = 0; s < sparkRays; s += 1) {
           const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
@@ -27980,7 +28024,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 2. Dual colossal shockwave rings (clipped cleanly to WORLD_HIGHWAY_CLIP_BOUNDS)
+    // 2. Dual colossal shock rings (clipped cleanly below Top Boss HUD via bossDeathClip)
     const rings = this.bossDeathFx.getActiveRingsView();
     for (let i = 0; i < rings.length; i += 1) {
       const r = rings[i];
@@ -27996,7 +28040,7 @@ export class AshtideScene extends Phaser.Scene {
         r.lineWidth,
         r.color,
         r.alpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
+        bossDeathClip,
       );
       if (!r.isNonFlashSilhouette && r.radius > 14) {
         drawPrecomputedRingFast(
@@ -28008,46 +28052,56 @@ export class AshtideScene extends Phaser.Scene {
           Math.max(1.4, r.lineWidth * 0.55),
           r.innerColor,
           r.alpha * 0.75,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          bossDeathClip,
         );
       }
     }
 
-    // 3. WCAG-capped central molten core glow (composite <= 0.62) or crisp single-envelope non-flash cue
+    // 3. [R26-R1] Dark-backed origin silhouette ring active across ALL Flash tiers (0%..100%) + WCAG-capped central molten core glow (composite <= 0.62) layered on top
     if (fb !== null) {
+      const originAlpha = fb.originCueAlpha ?? fb.nonFlashCueAlpha;
+      const originRadius = fb.originCueRadius ?? fb.nonFlashCueRadius;
+      const originColor = fb.originCueColor ?? fb.nonFlashCueColor;
+      const originX = fb.originCueX ?? fb.nonFlashCueX;
+      const originY = fb.originCueY ?? fb.nonFlashCueY;
+      if (originAlpha > 0.01 && originRadius > 2) {
+        // Dark backing ring lifts 0xd4a56a..0xfde678 over #25282f/#333845/#685434 (>= 3.10:1) while preserving steady 0%..100% monotonicity & timeline parity
+        drawPrecomputedRingFast(
+          fx,
+          originX,
+          originY,
+          originRadius * 0.85,
+          18,
+          5.0,
+          0x0d1015,
+          clamp(originAlpha * (0.8 / 0.72), 0, 0.8),
+          bossDeathClip,
+        );
+        drawPrecomputedRingFast(
+          fx,
+          originX,
+          originY,
+          originRadius * 0.85,
+          18,
+          3.2,
+          originColor,
+          clamp(
+            originAlpha * ((0.62 + (flashVisible ? 0.14 * flashIntensity : 0)) / 0.72),
+            0,
+            flashVisible ? 0.76 : 0.62,
+          ),
+          bossDeathClip,
+        );
+      }
       if (flashVisible && fb.coreGlowRadius > 2) {
         const desiredGlow = Math.min(fb.coreGlowAlpha * normFlashRatio, maxCompositeFlashAlpha);
         if (desiredGlow > 0.004) {
           const glowAlpha = this.consumeBossDeathFlashBudget(desiredGlow, maxCompositeFlashAlpha);
           if (glowAlpha > 0.004) {
             fx.fillStyle(0xfef08a, glowAlpha);
-            fillPolyDisk(fx, fb.coreGlowX, fb.coreGlowY, fb.coreGlowRadius, 16, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillPolyDisk(fx, fb.coreGlowX, fb.coreGlowY, fb.coreGlowRadius, 16, bossDeathClip);
           }
         }
-      } else if (!flashVisible && fb.nonFlashCueAlpha > 0.01 && fb.nonFlashCueRadius > 2) {
-        // Dark backing ring lifts 0xd4a56a @ 0.62 over #333845 lane dash & #685434 centerline (>= 3.81:1) while preserving <= 0.62 alpha & locked 0xd4a56a hue (R43-J3)
-        drawPrecomputedRingFast(
-          fx,
-          fb.nonFlashCueX,
-          fb.nonFlashCueY,
-          fb.nonFlashCueRadius * 0.85,
-          18,
-          5.0,
-          0x0d1015,
-          clamp(fb.nonFlashCueAlpha * (0.8 / 0.72), 0, 0.8),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
-        drawPrecomputedRingFast(
-          fx,
-          fb.nonFlashCueX,
-          fb.nonFlashCueY,
-          fb.nonFlashCueRadius * 0.85,
-          18,
-          3.2,
-          fb.nonFlashCueColor,
-          clamp(fb.nonFlashCueAlpha * (0.62 / 0.72), 0, 0.62),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
       }
     }
   }
@@ -28291,11 +28345,11 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Phase-switch edge flash burst (monotonic 0% <= 50% <= 100% luminance across entire 0..420ms lifetime, WCAG >= 3.0:1)
-      if (bar.phaseFlashAlpha > 0.001) {
+      // Phase-switch edge flash burst (monotonic 0% <= 5% <= ... <= 100% luminance across entire 0..420ms lifetime, WCAG >= 3.0:1, scaled by bar.alpha [R26-R2, R26-R4])
+      if (bar.phaseFlashAlpha > 0) {
         const pfa = bar.phaseFlashAlpha;
         if (bar.phaseFlashIsSteady || !flashVisible) {
-          const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72);
+          const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72) * a;
           if (hudFastPath) {
             drawRectTrimFast(g, panelX - 2, panelY - 2, panelW + 4, panelH + 4, 3, 0xd97706, steadyPhaseAlpha);
             drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 3, 0xd97706, steadyPhaseAlpha);
@@ -28305,10 +28359,23 @@ export class AshtideScene extends Phaser.Scene {
             g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
           }
         } else {
-          // Floor 0.50 with 0xfbbf24 yields lum 0.1945 > 0% steady lum 0.1563 even at the 415ms tail, scaling monotonically to 0.90
-          const flashPhaseStroke = clamp(0.5 + pfa * 0.47, 0.5, 0.9);
-          g.fillStyle(0xfbbf24, pfa * 0.24);
+          // Floor 0.52 with 0xfbbf24 yields strictly brighter screen border than 0% steady across 0..415ms,
+          // and matching 3px HP panel outer border (0xd97706 -> 0xfbbf24 @ 0.72..0.90 * a) keeps panel frame strictly monotonic across all 8 tiers
+          const flashPhaseStroke = clamp(0.52 + 0.04 * flashIntensity + pfa * 0.4, 0.52, 0.9) * a;
+          const flashPhasePanelColor = lerpColor(0xd97706, 0xfbbf24, flashIntensity);
+          const flashPhasePanelStroke = clamp(0.72 + 0.04 * flashIntensity + pfa * 0.18, 0.72, 0.9) * a;
+          g.fillStyle(0xfbbf24, pfa * 0.24 * a);
           g.fillRect(panelX, panelY, panelW, panelH);
+          drawRectTrimFast(
+            g,
+            panelX - 2,
+            panelY - 2,
+            panelW + 4,
+            panelH + 4,
+            3,
+            flashPhasePanelColor,
+            flashPhasePanelStroke,
+          );
           if (hudFastPath) {
             drawRectTrimFast(g, 3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72, 5, 0xfbbf24, flashPhaseStroke);
           } else {
