@@ -1240,4 +1240,88 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(trailing.y).toBe(trailingYBefore);
     expect(lethalEvs.filter((e) => e.type === 'turret_hit').length).toBe(1);
   });
+
+  it('9. [R23-3] standoff ranged_barrage Boss (stopRange > 0) at DEFENSE_LINE_Y still fires ranged_barrage instead of deadlocking at 0 melee + 0 barrage, while stopRange===0 melee Boss suppresses barrage', () => {
+    const state = createSimState(10023, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 450;
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    // Push into Phase 2 (standoff stopRange > 0, ranged_barrage)
+    for (let t = 0; t < 20 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    expect(boss.stopRange).toBeGreaterThan(0);
+
+    // Park Phase 2 standoff Veilcaster directly at DEFENSE_LINE_Y (820)
+    state.ashers = [boss];
+    boss.phaseTransitionTicks = 0;
+    boss.y = DEFENSE_LINE_Y;
+    boss.vy = 0;
+    boss.summonCooldownTicks = 9999;
+    boss.pressureCooldownTicks = 1;
+
+    let barrageTriggers = 0;
+    let meleeHits = 0;
+    for (let t = 0; t < 90; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger'
+        ) {
+          barrageTriggers += 1;
+        }
+        if (ev.type === 'turret_hit' && ev.targetId === boss.id && ev.damage === boss.contactDamage) {
+          meleeHits += 1;
+        }
+      }
+    }
+    expect(meleeHits, '[R23-3] standoff stopRange>0 Boss keeps melee suppressed at wall').toBe(0);
+    expect(
+      barrageTriggers,
+      '[R23-3] standoff stopRange>0 Boss at DEFENSE_LINE_Y must still fire ranged_barrage (no total attack deadlock)',
+    ).toBeGreaterThanOrEqual(1);
+
+    // Now push into Phase 3 (stopRange === 0, melee + ranged_barrage) at DEFENSE_LINE_Y:
+    // melee takes over and ranged_barrage stays suppressed to avoid double-dipping!
+    boss.hp = Math.ceil(boss.maxHp * 0.35);
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 20 && boss.formIndex === 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(3);
+    expect(boss.stopRange).toBe(0);
+    state.ashers = [boss];
+    boss.phaseTransitionTicks = 0;
+    boss.y = DEFENSE_LINE_Y;
+    boss.vy = 0;
+    boss.summonCooldownTicks = 9999;
+    boss.pressureCooldownTicks = 1;
+    let p3BarrageTriggers = 0;
+    for (let t = 0; t < 100; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger'
+        ) {
+          p3BarrageTriggers += 1;
+        }
+      }
+    }
+    expect(p3BarrageTriggers, '[R23-3] stopRange===0 melee Boss at wall must NOT double-dip ranged_barrage').toBe(0);
+  });
 });

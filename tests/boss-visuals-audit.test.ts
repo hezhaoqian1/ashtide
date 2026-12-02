@@ -5799,8 +5799,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const barRects = s.worldGfx.ops.filter(
           (o) =>
             o.op === 'rect' &&
-            o.color === 0x94a3b8 &&
-            Math.abs(o.alpha - 0.85) < 0.02 &&
+            (o.color === 0x94a3b8 || o.color === 0xcbd5e1) &&
+            o.alpha >= 0.83 &&
             o.y !== undefined,
         );
         expect(barRects.length, `escort HP bar drawn in ${lod}`).toBeGreaterThan(0);
@@ -10248,6 +10248,179 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       for (const px of s.worldGfx.pathXs) {
         expect(px, '[R21-2] Canvas2D Ashencrown spire X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
         expect(px, '[R21-2] Canvas2D Ashencrown spire X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #48: R23 Canvas2D Ironspine spikes / lunge_surge chevrons parity & Boss HUD/Law-Badge telegraph top clip', () => {
+    it('1. [R23-4a] Canvas2D Ironspine dorsal crown spikes use Sutherland-Hodgman fillClippedTriangleCanvas2D (exact y=66 intersection width, not vertex-clamped apex) and generic warden omits extra spike strokePath', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      // Generic non-Ironspine warden near top edge (y=112, r=44): WebGL emits NO spike stroke; Canvas2D must match
+      const genericWarden = makeIronspineAsher({
+        id: 4801,
+        kind: 'warden',
+        tidebringerId: undefined,
+        formIndex: 1,
+        x: 270,
+        y: 112,
+        radius: 44,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, genericWarden, 270, 112, 1, 'elite');
+      // Generic warden uses crownStroke=0xf97316; WebGL omits spike strokes when !isIronspine -> Canvas2D must match (0 spike strokes of 0xf97316)
+      const genericSpikeStrokes = s.worldGfx.ops.filter(
+        (op) => op.op === 'strokePath' && op.color === 0xf97316,
+      );
+      expect(
+        genericSpikeStrokes.length,
+        '[R23-4a] generic warden Canvas2D crown spikes must match WebGL (zero 0xf97316 spike strokePath)',
+      ).toBe(0);
+
+      // Ironspine Form 3 near TOP_ENGAGE_Y=74 (y=123, r=44, crownLift=1.28 -> tipY=66.68 < 74, baseY=85.16 > 74):
+      // True clipped spike at y=74 has TWO distinct intersection X coords (sx ± ~2.61), NOT a single vertex-clamped apex sx!
+      const ironP3 = makeIronspineAsher({
+        id: 4802,
+        kind: 'tidebringer-ironspine',
+        tidebringerId: 'tidebringer-ironspine',
+        formIndex: 3,
+        x: 270,
+        y: 123,
+        radius: 44,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironP3, 270, 123, 1, 'elite');
+      // Center spike sx=270: check path points sitting on clip edge y≈TOP_ENGAGE_Y near x=270
+      const topClipXsNearCenter: number[] = [];
+      for (let i = 0; i < s.worldGfx.pathXs.length; i += 1) {
+        const px = s.worldGfx.pathXs[i]!;
+        const py = s.worldGfx.pathYs[i]!;
+        if (Math.abs(py - TOP_ENGAGE_Y) < 0.05 && Math.abs(px - 270) < 6) {
+          topClipXsNearCenter.push(px);
+        }
+      }
+      // True Sutherland-Hodgman clip produces sx - dx and sx + dx (both != 270), NEVER the raw clamped apex x=270
+      expect(
+        topClipXsNearCenter.some((x) => Math.abs(x - 270) > 1.5),
+        '[R23-4a] clipped Ironspine center crown spike must intersect TOP_ENGAGE_Y at true sloped edges, not clamped apex x=270',
+      ).toBe(true);
+    });
+
+    it('2. [R23-4b] Canvas2D lunge_surge chevrons route through Liang-Barsky fillThickLineFast (zero bent guardrail vertices and clips partially-visible bottom chevron instead of dropping)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      // Breachfang at y=686 (molten fangs end at 686+67.6=753.6, interrupt arc ends at 686+80=766):
+      // Chevron 2 sits at cyChev = 686 + 80 + 18 + 36 = 820 -> topY=812 (<820), tipY=824 (>820):
+      // Old Canvas2D dropped chevron 2 completely (no pathYs in 811..820); fillThickLineFast clips it cleanly!
+      const breachLunge = makeBreachfangAsher({
+        id: 4803,
+        formIndex: 3,
+        x: 76,
+        y: 686,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachLunge, 76, 686, 1, 'elite');
+      for (const px of s.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      const hasChevronNearWall = s.worldGfx.pathYs.some((py) => py >= 811 && py <= DEFENSE_LINE_Y + 1e-4);
+      expect(
+        hasChevronNearWall,
+        '[R23-4b] Canvas2D lunge_surge chevron straddling y=820 must clip cleanly via fillThickLineFast instead of dropping',
+      ).toBe(true);
+    });
+
+    it('3. [R23-4c] clips Boss heat_flare / ranged_barrage / lunge_surge telegraph rings strictly below active Top Boss HP Bar (y>=110) and Live Law Badge (y>=131)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      (s as unknown as { bossBarBoundsApplied: boolean }).bossBarBoundsApplied = true;
+      (s as unknown as { bossLawBadgeVisible: boolean }).bossLawBadgeVisible = true;
+      // Place T20 Ashencrown at engage floor y=181 with heat_flare overheat danger ring (dangerRingR = 51+36 = 87 -> top y = 94 < 131!)
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat - 4;
+      const ashenFlare = makeAshencrownAsher({
+        id: 4804,
+        formIndex: 1,
+        x: 270,
+        y: 181,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 54,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ashenFlare, 270, 181, 1, 'elite');
+      // Filter triangles drawn by the heat_flare danger ring (0xff9494..0xffb4be) and shrinking amber ring (0xf59e0b..0xfef08a)
+      const flareRingTris = s.worldGfx.ops.filter(
+        (op) => op.op === 'tri' && (op.color === 0xffb4be || op.color === 0xff9494),
+      );
+      expect(flareRingTris.length).toBeGreaterThan(0);
+      for (const tri of flareRingTris) {
+        const minTriY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        expect(
+          minTriY,
+          '[R23-4c] Ashencrown heat_flare overheat ring must clip cleanly below Live Law Badge (y>=131)',
+        ).toBeGreaterThanOrEqual(131 - 1e-4);
+      }
+
+      // Also verify ranged_barrage ring with Boss HP bar active (no Law Badge -> y>=110) by diffing ops vs non-telegraphing baseline
+      (s as unknown as { bossLawBadgeVisible: boolean }).bossLawBadgeVisible = false;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const veilBase = makeVeilcasterAsher({
+        id: 4805,
+        formIndex: 2,
+        x: 270,
+        y: 154,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veilBase, 270, 154, 1, 'elite');
+      const baseOpCount = s.worldGfx.ops.length;
+
+      const veilBarrage = makeVeilcasterAsher({
+        id: 4805,
+        formIndex: 2,
+        x: 270,
+        y: 154, // r~50, barrage ring R~60 -> top y~94 < 110!
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 57,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veilBarrage, 270, 154, 1, 'elite');
+      // Inspect exclusively the telegraph ops emitted AFTER the Boss hull/body baseline
+      const barrageTeleOps = s.worldGfx.ops.slice(baseOpCount).filter((op) => op.op === 'tri');
+      expect(barrageTeleOps.length).toBeGreaterThan(0);
+      for (const tri of barrageTeleOps) {
+        const minTriY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        expect(
+          minTriY,
+          '[R23-4c] Veilcaster ranged_barrage telegraph ring must clip cleanly below Top Boss HP Bar (y>=110)',
+        ).toBeGreaterThanOrEqual(110 - 1e-4);
       }
     });
   });

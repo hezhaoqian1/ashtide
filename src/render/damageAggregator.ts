@@ -16,6 +16,7 @@ const COLD_START_CRIT_THROTTLE_ACTIVE = 6;
 const CRIT_SURGE_WINDOW_MS = 155;
 const CRIT_LOAD_DECAY_MS = 180;
 const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
+const MAX_CLUSTER_ANCHOR_RADIUS_PX = 28;
 const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
 const TIER_CRIT = 0;
@@ -94,6 +95,9 @@ interface ClusterBucket {
   entityX: number | undefined;
   entityY: number | undefined;
   entityRadius: number | undefined;
+  entityWeightSum: number;
+  entityWeightedX: number;
+  entityWeightedY: number;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
   hasRevealDelay: boolean;
@@ -245,6 +249,9 @@ function createEmptyBucket(): ClusterBucket {
     entityX: undefined,
     entityY: undefined,
     entityRadius: undefined,
+    entityWeightSum: 0,
+    entityWeightedX: 0,
+    entityWeightedY: 0,
     bounds: undefined,
     revealDelayMs: undefined,
     hasRevealDelay: false,
@@ -269,6 +276,9 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.entityX = undefined;
   bucket.entityY = undefined;
   bucket.entityRadius = undefined;
+  bucket.entityWeightSum = 0;
+  bucket.entityWeightedX = 0;
+  bucket.entityWeightedY = 0;
   bucket.bounds = undefined;
   bucket.revealDelayMs = undefined;
   bucket.hasRevealDelay = false;
@@ -322,6 +332,15 @@ function initBucketFromHit(
   bucket.entityX = entityX;
   bucket.entityY = entityY;
   bucket.entityRadius = entityRadius;
+  if (entityX !== undefined && entityY !== undefined) {
+    bucket.entityWeightSum = damage;
+    bucket.entityWeightedX = entityX * damage;
+    bucket.entityWeightedY = entityY * damage;
+  } else {
+    bucket.entityWeightSum = 0;
+    bucket.entityWeightedX = 0;
+    bucket.entityWeightedY = 0;
+  }
   bucket.bounds = bounds;
   bucket.revealDelayMs = revealDelayMs;
   bucket.hasRevealDelay = revealDelayMs !== undefined;
@@ -374,13 +393,50 @@ function addHitToBucket(
     if (entityX !== undefined && entityY !== undefined) {
       bucket.entityX = entityX;
       bucket.entityY = entityY;
-      bucket.entityRadius = entityRadius;
+      bucket.entityWeightSum = nextDamage;
+      bucket.entityWeightedX = entityX * nextDamage;
+      bucket.entityWeightedY = entityY * nextDamage;
+    }
+    if (entityRadius !== undefined) {
+      bucket.entityRadius =
+        bucket.entityRadius !== undefined
+          ? Math.max(bucket.entityRadius, entityRadius)
+          : entityRadius;
     }
   } else {
     bucket.targetId = undefined;
-    bucket.entityX = undefined;
-    bucket.entityY = undefined;
-    bucket.entityRadius = undefined;
+    if (entityX !== undefined && entityY !== undefined) {
+      const nextEntityWeight = bucket.entityWeightSum + damage;
+      const nextEntityWeightedX = bucket.entityWeightedX + entityX * damage;
+      const nextEntityWeightedY = bucket.entityWeightedY + entityY * damage;
+      bucket.entityWeightSum = nextEntityWeight;
+      bucket.entityWeightedX = nextEntityWeightedX;
+      bucket.entityWeightedY = nextEntityWeightedY;
+      const ex = nextEntityWeightedX / nextEntityWeight;
+      const ey = nextEntityWeightedY / nextEntityWeight;
+      if (Number.isFinite(ex) && Number.isFinite(ey)) {
+        bucket.entityX = ex;
+        bucket.entityY = ey;
+      } else {
+        const ratio = damage / nextEntityWeight;
+        bucket.entityX =
+          bucket.entityX !== undefined
+            ? bucket.entityX + (entityX - bucket.entityX) * ratio
+            : entityX;
+        bucket.entityY =
+          bucket.entityY !== undefined
+            ? bucket.entityY + (entityY - bucket.entityY) * ratio
+            : entityY;
+      }
+    }
+    const rawMaxR =
+      entityRadius !== undefined
+        ? bucket.entityRadius !== undefined
+          ? Math.max(bucket.entityRadius, entityRadius)
+          : entityRadius
+        : bucket.entityRadius;
+    bucket.entityRadius =
+      rawMaxR !== undefined ? Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR) : undefined;
   }
 
   if (bucket.bounds === undefined && bounds !== undefined) {
@@ -423,11 +479,54 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   target.redlineDamageSum += source.redlineDamageSum;
   target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
 
-  if (target.targetId === undefined || target.targetId !== source.targetId) {
+  if (target.targetId !== undefined && target.targetId === source.targetId) {
+    if (source.entityX !== undefined && source.entityY !== undefined) {
+      target.entityX = source.entityX;
+      target.entityY = source.entityY;
+      target.entityWeightSum = nextDamage;
+      target.entityWeightedX = source.entityX * nextDamage;
+      target.entityWeightedY = source.entityY * nextDamage;
+    }
+    if (source.entityRadius !== undefined) {
+      target.entityRadius =
+        target.entityRadius !== undefined
+          ? Math.max(target.entityRadius, source.entityRadius)
+          : source.entityRadius;
+    }
+  } else {
     target.targetId = undefined;
-    target.entityX = undefined;
-    target.entityY = undefined;
-    target.entityRadius = undefined;
+    if (source.entityWeightSum > 0) {
+      const nextEntityWeight = target.entityWeightSum + source.entityWeightSum;
+      const nextEntityWeightedX = target.entityWeightedX + source.entityWeightedX;
+      const nextEntityWeightedY = target.entityWeightedY + source.entityWeightedY;
+      target.entityWeightSum = nextEntityWeight;
+      target.entityWeightedX = nextEntityWeightedX;
+      target.entityWeightedY = nextEntityWeightedY;
+      const ex = nextEntityWeightedX / nextEntityWeight;
+      const ey = nextEntityWeightedY / nextEntityWeight;
+      if (Number.isFinite(ex) && Number.isFinite(ey)) {
+        target.entityX = ex;
+        target.entityY = ey;
+      } else if (source.entityX !== undefined && source.entityY !== undefined) {
+        const ratio = source.entityWeightSum / nextEntityWeight;
+        target.entityX =
+          target.entityX !== undefined
+            ? target.entityX + (source.entityX - target.entityX) * ratio
+            : source.entityX;
+        target.entityY =
+          target.entityY !== undefined
+            ? target.entityY + (source.entityY - target.entityY) * ratio
+            : source.entityY;
+      }
+    }
+    const rawMaxR =
+      source.entityRadius !== undefined
+        ? target.entityRadius !== undefined
+          ? Math.max(target.entityRadius, source.entityRadius)
+          : source.entityRadius
+        : target.entityRadius;
+    target.entityRadius =
+      rawMaxR !== undefined ? Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR) : undefined;
   }
 
   if (target.bounds === undefined && source.bounds !== undefined) {

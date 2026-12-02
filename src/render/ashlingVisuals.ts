@@ -43,13 +43,14 @@ export interface AshlingVisualSnapshot {
   readonly maxShield: number;
   readonly hp?: number;
   readonly maxHp?: number;
+  readonly enraged?: boolean;
 }
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
 export const SLAG_AEGIS_CORE_PULSE_HZ = 1.5;
 export const SCORCH_HEXER_IDLE_PULSE_HZ = 1.4;
 export const SCORCH_HEXER_STEADY_HEX = 0xd99226;
-export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfb923c;
+export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfba83c;
 export const SCORCH_HEXER_FLASH_CORE_HEX = 0xfef08a;
 
 export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
@@ -60,12 +61,82 @@ export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
 export const AURA_COLLAPSE_LIFE_MS = 280;
+/**
+ * WCAG 2.1 SC 2.3.1 anti-strobe refractory spacing (`>= 340ms` => `<= 2.94 Hz < 3.0 Hz`) between
+ * full-bright `#9 ash-warder` aura-collapse rings during dense T12–T20 multi-kill cascades.
+ */
+export const ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS = 340;
+export const AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX = 0x2ea89a;
+export const AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX = 0x5eead4;
+export const AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX = 0x46bfb1;
+export const AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX = 0x6ee7d8;
 
 export const FLARE_SKITTER_CORE_PULSE_HZ = VOLATILE_CORE_PULSE_HZ;
 export const FLARE_SKITTER_STEADY_HEX = 0xd99226;
 export const FLARE_SKITTER_FLASH_OUTER_HEX = 0xfba83c;
 export const FLARE_SKITTER_STEADY_EYE_HEX = 0xd99226;
 export const FLARE_SKITTER_FLASH_EYE_HEX = 0xfdba74;
+
+export const CINDER_BROOD_PULSE_HZ = 1.6;
+export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
+export const CINDER_BROOD_SPINE_HEX = 0x1b1222;
+export const CINDER_BROOD_RIM_STEADY_HEX = 0xcf7ce6;
+export const CINDER_BROOD_RIM_FLASH_HEX = 0xf0abfc;
+export const CINDER_BROOD_SHIELD_BACK_HEX = 0x1e1629;
+export const CINDER_BROOD_SHIELD_STEADY_HEX = 0xd482ec;
+export const CINDER_BROOD_SHIELD_FLASH_HEX = 0xf5c2ff;
+export const CINDER_BROOD_POD_STEADY_HEX = 0xd99226;
+export const CINDER_BROOD_POD_SHIELDED_FLASH_HEX = 0xfbbf24;
+export const CINDER_BROOD_POD_BROKEN_STEADY_HEX = 0xe5a432;
+export const CINDER_BROOD_POD_BROKEN_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
+export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
+export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
+export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+
+export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
+export const KILN_RAM_HULL_CALM_HEX = 0x261d1b;
+export const KILN_RAM_HULL_ENRAGED_HEX = 0x381c18;
+export const KILN_RAM_PROW_BACK_HEX = 0x181312;
+export const KILN_RAM_RIM_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_RIM_CALM_FLASH_HEX = 0xfb923c;
+export const KILN_RAM_RIM_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_RIM_ENRAGED_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX = 0x94a3b8;
+export const KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX = 0xcbd5e1;
+export const KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_GRATE_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_GRATE_CALM_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX = 0xead87a;
+export const KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_VENT_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_VENT_CALM_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_VENT_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_VENT_ENRAGED_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_EYE_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_EYE_CALM_FLASH_HEX = 0xfb923c;
+export const KILN_RAM_EYE_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_EYE_ENRAGED_FLASH_HEX = 0xfde047;
+
+/**
+ * 8-vert strictly convex CW blunt square-nosed anvil / battering-ram hull for `#12 kiln-ram`
+ * in radius-normalized coordinates (`width = 2.36r`, `height = 2.02r`, flat front ram face = `1.56r`
+ * at `maxY = +1.14r`, tapered rear furnace block at `minY = -0.88r > -1.00r` so hull stroke clears
+ * both the `-1.05r` enraged wake zone and C2-2 Bulwark crown arc).
+ */
+export const KILN_RAM_HULL_UNIT_8 = new Float32Array([
+  -0.76, -0.88,
+  0.76, -0.88,
+  1.12, -0.44,
+  1.18, 0.54,
+  0.78, 1.14,
+  -0.78, 1.14,
+  -1.18, 0.54,
+  -1.12, -0.44,
+]);
 
 export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
@@ -162,6 +233,23 @@ const BARRICADE_PROW_POS_7 = new Float32Array([
   1.36, 0.58,
 ]);
 const BARRICADE_PROW_NORM_7 = buildPolylineOutwardMiterNormals(BARRICADE_PROW_POS_7);
+// 4-segment front metallic-violet carapace shield prow for #11 cinder-brood (5 precomputed verts, span = 2.16r)
+const CINDER_BROOD_PROW_POS_5 = new Float32Array([
+  -1.08, 0.44,
+  -0.66, 0.92,
+  0.0, 1.04,
+  0.66, 0.92,
+  1.08, 0.44,
+]);
+const CINDER_BROOD_PROW_NORM_5 = buildPolylineOutwardMiterNormals(CINDER_BROOD_PROW_POS_5);
+// 3-segment heavy flat-faced battering-ram prow plate for #12 kiln-ram (4 precomputed verts, span = 2.16r)
+const KILN_RAM_PROW_POS_4 = new Float32Array([
+  -1.08, 0.62,
+  -0.76, 1.06,
+  0.76, 1.06,
+  1.08, 0.62,
+]);
+const KILN_RAM_PROW_NORM_4 = buildPolylineOutwardMiterNormals(KILN_RAM_PROW_POS_4);
 const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const BULWARK_CIRCLE_UNIT_24 = buildUnitCircleTable(24);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
@@ -1369,6 +1457,26 @@ function drawBarricadeStripFast(
           cx + reachX > maxX ||
           cy + minLocalY < minY ||
           cy + maxLocalY > maxY;
+      } else if (posTable === CINDER_BROOD_PROW_POS_5) {
+        // Tight AABB bounds verified over all 5 vertices & normals of CINDER_BROOD_PROW_POS_5:
+        // |x| <= 1.08r, y in [0.44r, 1.04r], |nx| <= 0.753, ny in [0.658, 1.017].
+        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+        const reachX = r * 1.12 + maxOff * 1.5;
+        const minLocalY = r * 0.42 - maxOff * 1.5;
+        const maxLocalY = r * 1.08 + maxOff * 1.5;
+        if (
+          cx + reachX <= minX ||
+          cx - reachX >= maxX ||
+          cy + maxLocalY <= minY ||
+          cy + minLocalY >= maxY
+        ) {
+          return;
+        }
+        useClip =
+          cx - reachX < minX ||
+          cx + reachX > maxX ||
+          cy + minLocalY < minY ||
+          cy + maxLocalY > maxY;
       } else {
         useClip = true;
       }
@@ -1429,6 +1537,19 @@ function drawBarricadeStripFast(
       const reachX = r * 1.4 + maxOff * 1.5;
       const minLocalY = r * 0.55 - maxOff * 1.5;
       const maxLocalY = r * 1.15 + maxOff * 1.5;
+      if (
+        cx + reachX <= minX ||
+        cx - reachX >= maxX ||
+        cy + maxLocalY <= minY ||
+        cy + minLocalY >= maxY
+      ) {
+        return;
+      }
+    } else if (posTable === CINDER_BROOD_PROW_POS_5) {
+      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+      const reachX = r * 1.12 + maxOff * 1.5;
+      const minLocalY = r * 0.42 - maxOff * 1.5;
+      const maxLocalY = r * 1.08 + maxOff * 1.5;
       if (
         cx + reachX <= minX ||
         cx - reachX >= maxX ||
@@ -1786,6 +1907,11 @@ function fillDiskFast(
  * - `ash-warder` returns an 8-vert strictly convex clockwise diamond beacon-altar monolith for fillConvexPolyFan.
  * - `flare-skitter` returns an 8-vert strictly convex clockwise bulbous powder-sac beetle hull (2.36r wide)
  *   for fillTriangleFan / fillConvexPolyFan, unmistakably distinct from `cinder-dart`'s slender dart wedge.
+ * - `cinder-brood` returns an 8-vert strictly convex clockwise twin-incubator heavy brood hull (2.48r x 1.84r)
+ *   for fillConvexPolyFan, clearly distinct from slender `fissure-husk` and armored `slag-aegis` / `ash-warder`.
+ * - `kiln-ram` returns an 8-vert strictly convex clockwise blunt square-nosed anvil / battering-ram hull
+ *   (`KILN_RAM_HULL_UNIT_8`, 2.36r x 2.02r, flat 1.56r front face at `+1.14r`, rear `-0.88r > -1.00r`)
+ *   for fillConvexPolyFan.
  * - `scorch-hexer` returns a strictly star-shaped clockwise 11-vert tuning-fork hull around (cx, cy)
  *   for fillStarPolyFast.
  */
@@ -1798,6 +1924,69 @@ export function writeExpansionAshlingHullVerts(
   out: Float64Array,
 ): number {
   const safeStride = Number.isFinite(stride) ? stride : 0;
+
+  if (asher.kind === 'kiln-ram') {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      out.length < 16
+    ) {
+      return 0;
+    }
+    // Kiln-Ram (#12): 8-vert strictly convex CW blunt anvil battering-ram hull (KILN_RAM_HULL_UNIT_8)
+    // Apply subtle piston sway ONLY to side shoulders (verts 2,3,6,7) so flat rear (-0.88r) & blunt prow (+1.14r) stay rock-solid
+    const sway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08);
+    out[0] = cx + KILN_RAM_HULL_UNIT_8[0]! * r;
+    out[1] = cy + KILN_RAM_HULL_UNIT_8[1]! * r;
+    out[2] = cx + KILN_RAM_HULL_UNIT_8[2]! * r;
+    out[3] = cy + KILN_RAM_HULL_UNIT_8[3]! * r;
+    out[4] = cx + KILN_RAM_HULL_UNIT_8[4]! * r;
+    out[5] = cy + KILN_RAM_HULL_UNIT_8[5]! * r + sway;
+    out[6] = cx + KILN_RAM_HULL_UNIT_8[6]! * r;
+    out[7] = cy + KILN_RAM_HULL_UNIT_8[7]! * r + sway;
+    out[8] = cx + KILN_RAM_HULL_UNIT_8[8]! * r;
+    out[9] = cy + KILN_RAM_HULL_UNIT_8[9]! * r;
+    out[10] = cx + KILN_RAM_HULL_UNIT_8[10]! * r;
+    out[11] = cy + KILN_RAM_HULL_UNIT_8[11]! * r;
+    out[12] = cx + KILN_RAM_HULL_UNIT_8[12]! * r;
+    out[13] = cy + KILN_RAM_HULL_UNIT_8[13]! * r - sway;
+    out[14] = cx + KILN_RAM_HULL_UNIT_8[14]! * r;
+    out[15] = cy + KILN_RAM_HULL_UNIT_8[15]! * r - sway;
+    return 8;
+  }
+
+  if (asher.kind === 'cinder-brood') {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      out.length < 16
+    ) {
+      return 0;
+    }
+    // Cinder-Brood (#11): broad 8-vert strictly convex CW twin-incubator heavy brood hull (2.48r x 1.84r)
+    const sway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08);
+    out[0] = cx - r * 0.68;
+    out[1] = cy - r * 0.94;
+    out[2] = cx + r * 0.68;
+    out[3] = cy - r * 0.94;
+    out[4] = cx + r * 1.24;
+    out[5] = cy - r * 0.3 + sway;
+    out[6] = cx + r * 1.18;
+    out[7] = cy + r * 0.34 + sway;
+    out[8] = cx + r * 0.62;
+    out[9] = cy + r * 0.9;
+    out[10] = cx - r * 0.62;
+    out[11] = cy + r * 0.9;
+    out[12] = cx - r * 1.18;
+    out[13] = cy + r * 0.34 - sway;
+    out[14] = cx - r * 1.24;
+    out[15] = cy - r * 0.3 - sway;
+    return 8;
+  }
 
   if (asher.kind === 'flare-skitter') {
     if (
@@ -1946,10 +2135,22 @@ export function drawSlagAegisDetailOverlay(
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
-  }
   const safeStride = Number.isFinite(stride) ? stride : 0;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.5 + 10;
+    const reachY = r * 1.3 + Math.abs(safeStride) * 0.2 + 10;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
 
   if (asher.shield > 0) {
     const shieldFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
@@ -1985,8 +2186,8 @@ export function drawSlagAegisDetailOverlay(
     fillClippedRectFast(g, cx - r * 0.56, cy - r * 0.66, stripeW, stripeH, clipBounds);
     fillClippedRectFast(g, cx + r * 0.56 - stripeW, cy - r * 0.66, stripeW, stripeH, clipBounds);
 
-    // 3. Bold twin warm-gold ocular visors (WCAG > 11:1 vs #262c36 obsidian-iron hull)
-    g.fillStyle(0xfde68a, 1);
+    // 3. Bold twin Flash-modulated warm-gold ocular visors (0xd99226 -> 0xfde68a, matching swarm_lod)
+    g.fillStyle(shieldStudColor, 1);
     fillClippedRectFast(g, cx - r * 0.48, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
     fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
 
@@ -2111,11 +2312,11 @@ export function drawSlagAegisDetailOverlay(
   fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
   fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
 
-  // Slender exposed warm-gold twin ocular slits
-  g.fillStyle(0xfde68a, 1);
+  // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
+  g.fillStyle(crackColor, 1);
   fillClippedRectFast(g, cx - r * 0.34, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
   fillClippedRectFast(g, cx + r * 0.1, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
-  g.fillStyle(0xfffbeb, 0.95);
+  g.fillStyle(coreInnerColor, 0.95);
   fillClippedRectFast(g, cx - r * 0.26, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
   fillClippedRectFast(g, cx + r * 0.16, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
 }
@@ -2241,11 +2442,22 @@ export function drawScorchHexerDetailOverlay(
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
-  }
-
   const safeStride = Number.isFinite(stride) ? stride : 0;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.1 + 8;
+    const reachY = r * 1.5 + Math.abs(safeStride) * 0.15 + 8;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
   const charge = clamp01(Number.isFinite(chargeRatio) ? chargeRatio : 0);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const outerColor =
@@ -2286,7 +2498,7 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, rightStackX, rightStackY, stackW, stackH, clipBounds);
   const ventLift = 2.0 * charge;
   const ventLipH = 2.4 + ventLift;
-  g.fillStyle(outerColor, 0.86 + 0.12 * effFlash);
+  g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
 
@@ -2342,6 +2554,10 @@ export function drawScorchHexerDetailOverlay(
 
   // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris)
   if (charge > 0.01) {
+    const chargeRingColor =
+      effFlash > 0
+        ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
+        : SCORCH_HEXER_STEADY_HEX;
     drawRingFast(
       g,
       cx,
@@ -2349,22 +2565,30 @@ export function drawScorchHexerDetailOverlay(
       r * (0.52 - 0.2 * charge),
       HEX_UNIT_6,
       1.6 + 1.0 * charge,
-      outerColor,
-      0.78 + 0.18 * effFlash,
+      chargeRingColor,
+      0.86 + 0.14 * effFlash,
       clipBounds,
     );
   }
 
-  // 6. Forward glowing twin eyes (pure clipped rects, 0 tris)
+  // 6. Forward Flash-modulated twin eyes (0xd99226 -> 0xfb923c matching swarm_lod; 0xeab34c -> 0xffedd5 highlight; pure clipped rects, 0 tris)
+  const eyeColor =
+    effFlash > 0 ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, 0xfb923c, effFlash) : SCORCH_HEXER_STEADY_HEX;
+  const eyeHighlightColor =
+    effFlash > 0
+      ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_INNER, 0xffedd5, effFlash)
+      : SLAG_AEGIS_CORE_STEADY_INNER;
   const eyeR = Math.max(2.2, r * 0.15);
   const eyeD = eyeR * 2;
-  g.fillStyle(0xfb923c, 1);
+  g.fillStyle(eyeColor, 1);
   fillClippedRectFast(g, cx - r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
   fillClippedRectFast(g, cx + r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
-  g.fillStyle(0xffedd5, 1);
+  g.fillStyle(eyeHighlightColor, 1);
   fillClippedRectFast(g, cx - r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
   fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
+
+export type AshlingShieldShatterVariant = 'aegis' | 'brood';
 
 interface MutableShieldShard {
   x: number;
@@ -2379,6 +2603,7 @@ interface MutableShieldShard {
 
 interface MutableShieldShatterSlot {
   active: boolean;
+  variant: AshlingShieldShatterVariant;
   x: number;
   y: number;
   radius: number;
@@ -2409,6 +2634,7 @@ function createEmptyShard(): MutableShieldShard {
 function createEmptyShatterSlot(): MutableShieldShatterSlot {
   return {
     active: false,
+    variant: 'aegis',
     x: 0,
     y: 0,
     radius: 20,
@@ -2435,7 +2661,12 @@ export class AshlingShieldShatterPool {
     }
   }
 
-  public triggerShieldShatter(x: number, y: number, radius: number): void {
+  public triggerShieldShatter(
+    x: number,
+    y: number,
+    radius: number,
+    variant: AshlingShieldShatterVariant = 'aegis',
+  ): void {
     const safeX = Number.isFinite(x) ? x : 0;
     const safeY = Number.isFinite(y) ? y : 0;
     const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
@@ -2465,6 +2696,7 @@ export class AshlingShieldShatterPool {
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.variant = variant === 'brood' ? 'brood' : 'aegis';
     slot.x = safeX;
     slot.y = safeY;
     slot.radius = safeR;
@@ -2514,18 +2746,28 @@ export class AshlingShieldShatterPool {
       return;
     }
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const edgeColor =
+    const aegisEdgeColor =
       effFlash > 0
         ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
         : SHIELD_SHATTER_STEADY_EDGE_COLOR;
-    const ringPeakAlpha = 0.78 + 0.18 * effFlash;
-    const edgePeakAlpha = 0.84 + 0.12 * effFlash;
+    const broodEdgeColor =
+      effFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+        : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const ringPeakAlpha = 0.88 + 0.1 * effFlash;
+    const edgePeakAlpha = 0.88 + 0.08 * effFlash;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
         continue;
       }
+      const isBrood = slot.variant === 'brood';
+      const edgeColor = isBrood ? broodEdgeColor : aegisEdgeColor;
+      const darkPlateColor = isBrood
+        ? CINDER_BROOD_SHIELD_BACK_HEX
+        : SHIELD_SHATTER_DARK_STEEL_COLOR;
+      const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
 
       // 1. Crisp shield-shatter impact ring (<= 240ms)
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
@@ -2547,7 +2789,7 @@ export class AshlingShieldShatterPool {
         }
       }
 
-      // 2. Four flying dark-steel + cyan-rimmed barricade plate fragments, batched by color pass
+      // 2. Four flying carapace/barricade plate fragments, batched by color pass
       //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
       const shardFade = Math.pow(1 - lifeT, 1.15);
@@ -2563,8 +2805,8 @@ export class AshlingShieldShatterPool {
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
       }
 
-      // Pass 1: all 4 dark-steel outer backing plates
-      g.fillStyle(SHIELD_SHATTER_DARK_STEEL_COLOR, steelAlpha);
+      // Pass 1: all 4 dark outer backing plates
+      g.fillStyle(darkPlateColor, steelAlpha);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2587,8 +2829,8 @@ export class AshlingShieldShatterPool {
         );
       }
 
-      // Pass 2: all 4 mid-steel inner bevel plates
-      g.fillStyle(SHIELD_SHATTER_MID_STEEL_COLOR, steelAlpha * 0.94);
+      // Pass 2: all 4 mid inner bevel plates
+      g.fillStyle(midPlateColor, steelAlpha * 0.94);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2611,7 +2853,7 @@ export class AshlingShieldShatterPool {
         );
       }
 
-      // Pass 3: all 4 high-contrast cyan / steady-cyan outer bevel strips
+      // Pass 3: all 4 high-contrast cyan (#7 slag-aegis) or metallic-violet (#11 cinder-brood) outer bevel strips
       g.fillStyle(edgeColor, edgeAlpha);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -2642,6 +2884,7 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.variant = 'aegis';
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
@@ -2796,8 +3039,20 @@ export function drawAshWarderDetailOverlay(
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.55 + 6;
+    const reachY = r * 1.1 + 6;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
   }
 
   const safeStride = Number.isFinite(stride) ? stride : 0;
@@ -2811,7 +3066,7 @@ export function drawAshWarderDetailOverlay(
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const wingTealAlpha = clamp(0.86 + 0.12 * effFlash, 0, 0.98);
+  const wingTealAlpha = clamp(0.88 + 0.12 * effFlash, 0, 1);
   const crystalColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
@@ -3019,6 +3274,7 @@ export function drawAshWarderDetailOverlay(
 
 interface MutableAuraCollapseSlot {
   active: boolean;
+  bright: boolean;
   x: number;
   y: number;
   auraRadius: number;
@@ -3032,6 +3288,7 @@ interface MutableAuraCollapseSlot {
 function createEmptyAuraCollapseSlot(): MutableAuraCollapseSlot {
   return {
     active: false,
+    bright: true,
     x: 0,
     y: 0,
     auraRadius: 101.25,
@@ -3046,12 +3303,16 @@ function createEmptyAuraCollapseSlot(): MutableAuraCollapseSlot {
 /**
  * Fixed-capacity (6 slots) zero-allocation Bulwark Aura collapse burst pool triggered on `#9 ash-warder`
  * death. Renders an inward-collapsing 6-sided hex ring (`1.0 -> 0.25`) + 6 inward-collapsing radial
- * vertex shards over `280ms`, clipped to highway bounds, zero WebGL strokePath, Flash-OFF..ON monotonic.
+ * vertex shards over `280ms`, clipped to highway bounds, zero WebGL strokePath, Flash-OFF..ON monotonic,
+ * with a `340ms` WCAG 2.1 SC 2.3.1 bright-ring refractory gate (`<= 2.94 Hz`) that downgrades rapid
+ * repeat spawns to a soft non-strobe teal-slate cue (`|ΔL| <= 0.0782 < 0.085` including ring+shard
+ * vertex overlap across asphalt, lane stripe, centerline, hazard stripe, and `2x #9` peak teal aura).
  */
 export class AshlingAuraCollapsePool {
   private readonly slots: MutableAuraCollapseSlot[];
   private activeCount = 0;
   private spawnCounter = 0;
+  private brightCooldownMs = 0;
 
   public constructor() {
     this.slots = [];
@@ -3090,12 +3351,18 @@ export class AshlingAuraCollapsePool {
       }
     }
 
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
+
     const slot = this.slots[chosenIdx]!;
     if (!slot.active) {
       this.activeCount += 1;
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.bright = isBright;
     slot.x = x;
     slot.y = y;
     slot.auraRadius = safeR;
@@ -3106,6 +3373,12 @@ export class AshlingAuraCollapsePool {
 
   public update(effDtMs: number): void {
     const dt = sanitizeDtMs(effDtMs);
+    if (this.brightCooldownMs > 0) {
+      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    }
+    if (this.activeCount <= 0) {
+      return;
+    }
     let live = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3137,16 +3410,35 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const ringColor =
+    const brightRingColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
-    const shardColor =
+    const brightShardColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
-    const ringPeakAlpha = 0.88 + 0.08 * effFlash;
-    const shardPeakAlpha = 0.8 + 0.16 * effFlash;
+    const brightRingPeakAlpha = 0.88 + 0.08 * effFlash;
+    const brightShardPeakAlpha = 0.8 + 0.16 * effFlash;
+
+    const throttledRingColor =
+      effFlash > 0
+        ? lerpColorHex(
+            AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
+            AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
+            effFlash,
+          )
+        : AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX;
+    const throttledShardColor =
+      effFlash > 0
+        ? lerpColorHex(
+            AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX,
+            AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
+            effFlash,
+          )
+        : AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX;
+    const throttledRingPeakAlpha = 0.11 + 0.03 * effFlash;
+    const throttledShardPeakAlpha = 0.08 + 0.02 * effFlash;
 
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3158,6 +3450,11 @@ export class AshlingAuraCollapsePool {
       if (fade <= 0.02) {
         continue;
       }
+
+      const ringColor = slot.bright ? brightRingColor : throttledRingColor;
+      const shardColor = slot.bright ? brightShardColor : throttledShardColor;
+      const ringPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
+      const shardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
 
       // 1. Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
       drawRingFast(
@@ -3203,13 +3500,34 @@ export class AshlingAuraCollapsePool {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.bright = true;
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
+    this.brightCooldownMs = 0;
   }
 
   public getActiveCount(): number {
     return this.activeCount;
+  }
+
+  public getBrightActiveCount(): number {
+    let count = 0;
+    for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
+      const slot = this.slots[i]!;
+      if (slot.active && slot.bright) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return this.brightCooldownMs > 0;
+  }
+
+  public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
   }
 
   public isActive(): boolean {
@@ -3446,6 +3764,737 @@ export function drawFlareSkitterDetailOverlay(
     sacCy + innerR,
     cx - innerR,
     sacCy,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws full-detail `#11 cinder-brood` twin-incubator heavy brood overlay:
+ * 1. Recessed dark dorsal incubator cradle (`0x1b1222`, 4 tris) + dark dorsal spine ridge (`fillClippedRectFast`, 0 tris)
+ * 2. 2 (or 3 when `podCount >= 3` for `tide-split-harvest` parity) amber-gold diamond brood pods
+ *    (outer diamond + bright inner core diamond: 8 tris for 2 pods / 12 tris for 3 pods),
+ *    pulsing gently (`1.6 Hz < 2.0 Hz`) while shielded and flaring brightly & swelling when shield breaks (`shield <= 0`)
+ * 3. Shielded (`shield > 0`): protruding 4-segment front metallic-violet carapace shield plate
+ *    (`0x1e1629` backing 8 tris + `0xd482ec -> 0xf5c2ff` high-contrast bevel 8 tris = 16 tris);
+ *    vanishes completely when `shield <= 0`, replaced by twin glowing exposed prow fracture cracks (4 tris)
+ * 4. Fierce Flash-modulated amber-gold twin eyes (`0xd99226 -> 0xfde047`, `fillClippedRectFast`, 0 tris)
+ * Total: 28 tris (shielded, 2 pods) / 32 tris (shielded, 3 pods) / 16 tris (broken, 2 pods) / 20 tris (broken, 3 pods) — all `<= 34` tris.
+ * Zero WebGL strokePath, zero per-frame allocations, 100% WebGL & Canvas2D highway clipping parity,
+ * WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9 ash-warder` peak teal aura at matching flash levels,
+ * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
+ */
+export function drawCinderBroodDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  asher: AshlingVisualSnapshot,
+  cx: number,
+  cy: number,
+  r: number,
+  stride: number,
+  podCount: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    // Conservative entry AABB cull dominating every primitive in drawCinderBroodDetailOverlay for all r > 0:
+    // max |dx| <= max(1.08r + 0.753*4.2, 0.54r + max(4.824, 0.335r)) <= 1.08r + 4.83,
+    // max -dy <= max(0.72r, 0.332r + max(4.288, 0.2948r)) <= 0.72r + 4.29,
+    // max +dy <= 1.04r + 1.017*4.2 <= 1.04r + 4.28.
+    const maxReach = r * 1.35 + 6;
+    if (
+      cx + maxReach <= clipBounds.minX ||
+      cx - maxReach >= clipBounds.maxX ||
+      cy + maxReach <= clipBounds.minY ||
+      cy - maxReach >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+  const podSway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08) * 0.4;
+  const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
+  const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const pulse01 =
+    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ) : 0;
+
+  // 1. Recessed dark dorsal incubator cradle (6-vert convex CW poly => 4 tris) + dark spine ridge (0 tris)
+  POLY_SCRATCH[0] = cx - r * 0.52;
+  POLY_SCRATCH[1] = cy - r * 0.68;
+  POLY_SCRATCH[2] = cx + r * 0.52;
+  POLY_SCRATCH[3] = cy - r * 0.68;
+  POLY_SCRATCH[4] = cx + r * 0.88;
+  POLY_SCRATCH[5] = cy - r * 0.06;
+  POLY_SCRATCH[6] = cx + r * 0.54;
+  POLY_SCRATCH[7] = cy + r * 0.52;
+  POLY_SCRATCH[8] = cx - r * 0.54;
+  POLY_SCRATCH[9] = cy + r * 0.52;
+  POLY_SCRATCH[10] = cx - r * 0.88;
+  POLY_SCRATCH[11] = cy - r * 0.06;
+  g.fillStyle(CINDER_BROOD_SPINE_HEX, 0.96);
+  fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
+
+  const ridgeW = Math.max(2.6, r * 0.2);
+  g.fillStyle(CINDER_BROOD_SPINE_HEX, 1);
+  fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
+
+  // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
+  const podOuterColor = hasShield
+    ? effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_BROKEN_STEADY_HEX;
+  const podOuterAlpha = hasShield
+    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * effFlash, 0.88, 0.98)
+    : clamp(0.9 + (0.06 + 0.03 * pulse01) * effFlash, 0.9, 0.99);
+  const podCoreColor =
+    effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_CORE_STEADY_HEX;
+  const podCoreAlpha = hasShield
+    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * effFlash, 0.9, 0.98)
+    : clamp(0.92 + (0.05 + 0.03 * pulse01) * effFlash, 0.92, 1);
+  const podScale = hasShield
+    ? 1 + (0.03 + 0.06 * pulse01) * effFlash
+    : 1.14 + (0.06 + 0.14 * pulse01) * effFlash;
+
+  const basePodR = resolvedPodCount === 3 ? Math.max(3.2, r * 0.22) : Math.max(3.6, r * 0.25);
+  const podR = basePodR * podScale;
+  const coreR = podR * (hasShield ? 0.52 : 0.6);
+
+  const leftPodX = cx - r * 0.54;
+  const rightPodX = cx + r * 0.54;
+  const twinPodBaseY = resolvedPodCount === 3 ? cy - r * 0.3 : cy - r * 0.14;
+  const leftPodY = twinPodBaseY - podSway;
+  const rightPodY = twinPodBaseY + podSway;
+  const centerPodY = cy + r * 0.04;
+
+  // Batched outer amber-gold pod diamonds (4 tris for 2 pods / 6 tris for 3 pods)
+  g.fillStyle(podOuterColor, podOuterAlpha);
+  fillQuadFast(
+    g,
+    leftPodX,
+    leftPodY - podR,
+    leftPodX + podR,
+    leftPodY,
+    leftPodX,
+    leftPodY + podR,
+    leftPodX - podR,
+    leftPodY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    rightPodX,
+    rightPodY - podR,
+    rightPodX + podR,
+    rightPodY,
+    rightPodX,
+    rightPodY + podR,
+    rightPodX - podR,
+    rightPodY,
+    clipBounds,
+  );
+  if (resolvedPodCount === 3) {
+    fillQuadFast(
+      g,
+      cx,
+      centerPodY - podR,
+      cx + podR,
+      centerPodY,
+      cx,
+      centerPodY + podR,
+      cx - podR,
+      centerPodY,
+      clipBounds,
+    );
+  }
+
+  // Batched bright inner core diamonds (4 tris for 2 pods / 6 tris for 3 pods)
+  g.fillStyle(podCoreColor, podCoreAlpha);
+  fillQuadFast(
+    g,
+    leftPodX,
+    leftPodY - coreR,
+    leftPodX + coreR,
+    leftPodY,
+    leftPodX,
+    leftPodY + coreR,
+    leftPodX - coreR,
+    leftPodY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    rightPodX,
+    rightPodY - coreR,
+    rightPodX + coreR,
+    rightPodY,
+    rightPodX,
+    rightPodY + coreR,
+    rightPodX - coreR,
+    rightPodY,
+    clipBounds,
+  );
+  if (resolvedPodCount === 3) {
+    fillQuadFast(
+      g,
+      cx,
+      centerPodY - coreR,
+      cx + coreR,
+      centerPodY,
+      cx,
+      centerPodY + coreR,
+      cx - coreR,
+      centerPodY,
+      clipBounds,
+    );
+  }
+
+  // 3. Shielded: protruding 4-segment front metallic-violet carapace shield plate (16 tris);
+  //    Broken (shield <= 0): vanishes completely, replaced by exposed front prow fissure cracks (4 tris)
+  if (hasShield) {
+    const shieldRimColor =
+      effFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+        : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const shieldRimAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      -3.2,
+      2.6,
+      CINDER_BROOD_SHIELD_BACK_HEX,
+      0.96,
+      clipBounds,
+    );
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      1.8,
+      4.2,
+      shieldRimColor,
+      shieldRimAlpha,
+      clipBounds,
+    );
+  } else {
+    const crackAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    fillThickLineFast(
+      g,
+      cx - r * 0.78,
+      cy + r * 0.38,
+      cx - r * 0.22,
+      cy + r * 0.8,
+      1.9,
+      podOuterColor,
+      crackAlpha,
+      clipBounds,
+    );
+    fillThickLineFast(
+      g,
+      cx + r * 0.78,
+      cy + r * 0.38,
+      cx + r * 0.22,
+      cy + r * 0.8,
+      1.9,
+      podOuterColor,
+      crackAlpha,
+      clipBounds,
+    );
+  }
+
+  // 4. Fierce amber-gold twin eyes (clipped rects, 0 tris)
+  const eyeColor =
+    effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, effFlash)
+      : CINDER_BROOD_EYE_STEADY_HEX;
+  const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
+  const eyeW = Math.max(3.2, r * 0.22);
+  const eyeH = Math.max(2.6, r * 0.17);
+  g.fillStyle(eyeColor, eyeAlpha);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.34 - eyeW * 0.5,
+    cy + r * 0.46 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + r * 0.34 - eyeW * 0.5,
+    cy + r * 0.46 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws a zero-GC clipped white hit-flash overlay (0xfffdf7) across `#11 cinder-brood`'s
+ * protruding 4-segment front metallic-violet carapace shield plate (`CINDER_BROOD_PROW_POS_5`)
+ * so shield impacts illuminate the protruding prow in unison with the twin-incubator hull.
+ */
+export function drawCinderBroodShieldHitFlash(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    -3.2,
+    4.2,
+    0xfffdf7,
+    clamp01(alpha),
+    clipBounds,
+  );
+}
+
+/**
+ * Draws a zero-GC clipped dark-backed (0x0d1015) + steady warm amber-ivory (0xd9b36c,
+ * WCAG >= 3.01:1 vs #25282f) non-flashing hit contour along `#11 cinder-brood`'s protruding
+ * 4-segment front carapace shield plate when Flash-OFF non-flash cues are active.
+ */
+export function drawCinderBroodShieldNonFlashCue(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  const safeAlpha = clamp01(alpha);
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    2.2,
+    6.4,
+    0x0d1015,
+    safeAlpha * 0.72,
+    clipBounds,
+  );
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    3.2,
+    5.4,
+    SLAG_AEGIS_NON_FLASH_CUE_HEX,
+    safeAlpha,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws full-detail `#12 kiln-ram` cast-iron blast-furnace battering-ram overlay:
+ * 1. Armored dark cast-iron prow battering plate (`0x181312`, 6 tris) + high-contrast prow bevel highlight edge
+ *    (calm forged steel `0x94a3b8 -> 0xcbd5e1`, enraged incandescent orange-gold `0xe5a432 -> 0xfde68a`, 6 tris)
+ * 2. Twin dark cast-iron anvil shoulder cheek gussets (`0x181312`, 4 tris) + recessed dorsal furnace chamber (`fillClippedRectFast`, 0 tris)
+ * 3. 3 horizontal furnace slag grate bars across the torso:
+ *    - Calm (`!enraged`): 3 smoldering amber bars (`0xd99226 -> 0xfba83c`, 6 tris)
+ *    - Enraged (`enraged === true`): 3 swollen incandescent orange-gold outer bars (`0xe5a432 -> 0xfba83c`, 6 tris) +
+ *      3 white-hot inner furnace core bars (`0xead87a -> 0xfde68a`, 6 tris), pulsing at `1.8 Hz < 2.0 Hz` when Flash-ON
+ *      and strictly steady when Flash-OFF
+ * 4. Twin rear furnace vent slits strictly terminating at `y >= cy - 0.82 * r` (0-tri housings + 4-tri glowing slits,
+ *    leaving the `y < cy - 1.05 * r` enraged wake-chevron zone 100% isolated)
+ * 5. Forward furnace ocular visors (`fillClippedRectFast`, 0 tris; calm `0xd99226 -> 0xfb923c`, enraged `0xe5a432 -> 0xfde047`)
+ * Total: 26 tris calm / 32 tris enraged (`<= 34` tris), zero WebGL strokePath, zero per-frame allocations,
+ * 100% WebGL & Canvas2D highway clipping parity, WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9` aura,
+ * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
+ */
+export function drawKilnRamDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  asher: AshlingVisualSnapshot,
+  cx: number,
+  cy: number,
+  r: number,
+  stride: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const maxReach = r * 1.25 + 6;
+    if (
+      cx + maxReach <= clipBounds.minX ||
+      cx - maxReach >= clipBounds.maxX ||
+      cy + maxReach <= clipBounds.minY ||
+      cy - maxReach >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+  const cheekSway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08) * 0.5;
+  const isEnraged =
+    asher.enraged === true ||
+    (asher.enraged === undefined &&
+      asher.hp !== undefined &&
+      asher.maxHp !== undefined &&
+      Number.isFinite(asher.hp) &&
+      Number.isFinite(asher.maxHp) &&
+      asher.maxHp > 0 &&
+      asher.hp <= asher.maxHp * 0.5);
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const pulse01 =
+    isEnraged && effFlash > 0
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * KILN_RAM_ENRAGE_PULSE_HZ)
+      : 0;
+
+  // 1. Armored dark cast-iron prow battering plate (6 tris) + high-contrast bevel highlight edge (6 tris)
+  const prowBevelColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX,
+          KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX,
+          KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX;
+  const prowBevelAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    KILN_RAM_PROW_POS_4,
+    KILN_RAM_PROW_NORM_4,
+    -3.4,
+    2.2,
+    KILN_RAM_PROW_BACK_HEX,
+    0.98,
+    clipBounds,
+  );
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    KILN_RAM_PROW_POS_4,
+    KILN_RAM_PROW_NORM_4,
+    1.6,
+    3.8,
+    prowBevelColor,
+    prowBevelAlpha,
+    clipBounds,
+  );
+
+  // 2. Twin dark cast-iron anvil shoulder cheek gussets (4 tris) + recessed blast-furnace chamber (0 tris)
+  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+  fillQuadFast(
+    g,
+    cx - r * 1.06,
+    cy - r * 0.36 - cheekSway,
+    cx - r * 0.78,
+    cy - r * 0.44,
+    cx - r * 0.8,
+    cy + r * 0.48,
+    cx - r * 1.12,
+    cy + r * 0.42 - cheekSway,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + r * 0.78,
+    cy - r * 0.44,
+    cx + r * 1.06,
+    cy - r * 0.36 + cheekSway,
+    cx + r * 1.12,
+    cy + r * 0.42 + cheekSway,
+    cx + r * 0.8,
+    cy + r * 0.48,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx - r * 0.68,
+    cy - r * 0.54,
+    r * 1.36,
+    r * 0.92,
+    clipBounds,
+  );
+
+  // 3. Three horizontal furnace slag grate bars across the torso (y = -0.40r, -0.10r, +0.20r)
+  //    Calm: 3 smoldering amber bars (6 tris); Enraged: 3 swollen orange-gold outer bars + 3 white-hot inner core bars (12 tris)
+  const grateScale = isEnraged ? 1 + (0.04 + 0.12 * pulse01) * effFlash : 1;
+  const grateHalfW = r * (isEnraged ? 0.6 : 0.56);
+  const grateHalfH = Math.max(1.3, r * (isEnraged ? 0.092 : 0.074) * grateScale);
+  const grateOuterColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX,
+          KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_GRATE_CALM_STEADY_HEX, KILN_RAM_GRATE_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_GRATE_CALM_STEADY_HEX;
+  const grateOuterAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+
+  const gY0 = cy - r * 0.4;
+  const gY1 = cy - r * 0.1;
+  const gY2 = cy + r * 0.2;
+
+  g.fillStyle(grateOuterColor, grateOuterAlpha);
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY0 - grateHalfH,
+    cx + grateHalfW,
+    gY0 - grateHalfH,
+    cx + grateHalfW,
+    gY0 + grateHalfH,
+    cx - grateHalfW,
+    gY0 + grateHalfH,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY1 - grateHalfH,
+    cx + grateHalfW,
+    gY1 - grateHalfH,
+    cx + grateHalfW,
+    gY1 + grateHalfH,
+    cx - grateHalfW,
+    gY1 + grateHalfH,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY2 - grateHalfH,
+    cx + grateHalfW,
+    gY2 - grateHalfH,
+    cx + grateHalfW,
+    gY2 + grateHalfH,
+    cx - grateHalfW,
+    gY2 + grateHalfH,
+    clipBounds,
+  );
+
+  if (isEnraged) {
+    const coreColor =
+      effFlash > 0
+        ? lerpColorHex(
+            KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+            KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+            effFlash,
+          )
+        : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+    const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
+    const coreHalfW = grateHalfW * 0.72;
+    const coreHalfH = grateHalfH * 0.48;
+    g.fillStyle(coreColor, coreAlpha);
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY0 - coreHalfH,
+      cx + coreHalfW,
+      gY0 - coreHalfH,
+      cx + coreHalfW,
+      gY0 + coreHalfH,
+      cx - coreHalfW,
+      gY0 + coreHalfH,
+      clipBounds,
+    );
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY1 - coreHalfH,
+      cx + coreHalfW,
+      gY1 - coreHalfH,
+      cx + coreHalfW,
+      gY1 + coreHalfH,
+      cx - coreHalfW,
+      gY1 + coreHalfH,
+      clipBounds,
+    );
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY2 - coreHalfH,
+      cx + coreHalfW,
+      gY2 - coreHalfH,
+      cx + coreHalfW,
+      gY2 + coreHalfH,
+      cx - coreHalfW,
+      gY2 + coreHalfH,
+      clipBounds,
+    );
+  }
+
+  // 4. Twin rear furnace vent slits strictly terminating at y >= cy - 0.82 * r
+  //    (strictly outside the y < cy - 1.05 * r enraged wake-chevron zone; 0-tri housings + 4-tri glowing slits)
+  const ventOffX = r * 0.42;
+  const ventHousingHalfW = Math.max(2.6, r * 0.17);
+  const ventTopY = cy - r * 0.82;
+  const ventBotY = cy - r * 0.6;
+  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+  fillClippedRectFast(
+    g,
+    cx - ventOffX - ventHousingHalfW,
+    ventTopY,
+    ventHousingHalfW * 2,
+    ventBotY - ventTopY,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + ventOffX - ventHousingHalfW,
+    ventTopY,
+    ventHousingHalfW * 2,
+    ventBotY - ventTopY,
+    clipBounds,
+  );
+
+  const ventColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(KILN_RAM_VENT_ENRAGED_STEADY_HEX, KILN_RAM_VENT_ENRAGED_FLASH_HEX, effFlash)
+      : KILN_RAM_VENT_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_VENT_CALM_STEADY_HEX, KILN_RAM_VENT_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_VENT_CALM_STEADY_HEX;
+  const ventAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.88 + 0.08 * effFlash, 0.88, 0.96);
+  const slitHalfW = Math.max(1.5, r * (isEnraged ? 0.115 : 0.085));
+  const slitTopY = isEnraged ? cy - r * 0.82 : cy - r * 0.79;
+  const slitBotY = isEnraged ? cy - r * 0.62 : cy - r * 0.64;
+
+  g.fillStyle(ventColor, ventAlpha);
+  fillQuadFast(
+    g,
+    cx - ventOffX - slitHalfW,
+    slitTopY,
+    cx - ventOffX + slitHalfW,
+    slitTopY,
+    cx - ventOffX + slitHalfW,
+    slitBotY,
+    cx - ventOffX - slitHalfW,
+    slitBotY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + ventOffX - slitHalfW,
+    slitTopY,
+    cx + ventOffX + slitHalfW,
+    slitTopY,
+    cx + ventOffX + slitHalfW,
+    slitBotY,
+    cx + ventOffX - slitHalfW,
+    slitBotY,
+    clipBounds,
+  );
+
+  // 5. Forward furnace ocular visors above the blunt prow plate (clipped rects, 0 tris)
+  const eyeColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(KILN_RAM_EYE_ENRAGED_STEADY_HEX, KILN_RAM_EYE_ENRAGED_FLASH_HEX, effFlash)
+      : KILN_RAM_EYE_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_EYE_CALM_STEADY_HEX, KILN_RAM_EYE_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_EYE_CALM_STEADY_HEX;
+  const eyeAlpha = clamp(0.92 + 0.08 * effFlash, 0.92, 1);
+  const eyeW = Math.max(3.6, r * 0.25);
+  const eyeH = Math.max(2.6, r * 0.16);
+  g.fillStyle(eyeColor, eyeAlpha);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.38 - eyeW * 0.5,
+    cy + r * 0.56 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + r * 0.38 - eyeW * 0.5,
+    cy + r * 0.56 - eyeH * 0.5,
+    eyeW,
+    eyeH,
     clipBounds,
   );
 }

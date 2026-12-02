@@ -9,6 +9,7 @@ import {
   FIELD_TUNING_BY_ID,
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TURRETS,
   TURRET_BY_ID,
@@ -22,6 +23,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createSimState,
+  getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
   getThrottleTierSpec,
   isBossEntering,
@@ -375,7 +377,37 @@ function compareTetherEscorts(a: Asher, b: Asher): number {
   return a.id - b.id;
 }
 
+const URGENT_SKITTER_INTERCEPT_Y = 520;
+const SKITTER_HEAT_RESERVE_Y = 560;
+const SKITTER_URGENCY_LEAD_PX = 120;
+
+function compareUrgentThreats(a: Asher, b: Asher): number {
+  const urgA = a.y + (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
+  const urgB = b.y + (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
+  if (urgA !== urgB) {
+    return urgB - urgA;
+  }
+  return a.id - b.id;
+}
+
 function compareSpitters(a: Asher, b: Asher): number {
+  const heatA = (a.turretHeatOnHit ?? 0) > 0 ? 1 : 0;
+  const heatB = (b.turretHeatOnHit ?? 0) > 0 ? 1 : 0;
+  if (heatA !== heatB) {
+    return heatB - heatA;
+  }
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
+  }
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  return a.id - b.id;
+}
+
+function compareBulwarkWarders(a: Asher, b: Asher): number {
   const durA = a.hp + a.shield;
   const durB = b.hp + b.shield;
   if (durA !== durB) {
@@ -389,9 +421,10 @@ function compareSpitters(a: Asher, b: Asher): number {
 
 /**
  * Selects the deterministic tactical target for the current tick:
- *  (1) Boss telegraphing `lunge_surge` (charge interrupt focus)
+ *  (1) Boss telegraphing `lunge_surge` or `ranged_barrage` (interrupt focus)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
- *  (3) Urgent near-wall enemies (`y > 680`), then ranged spitters
+ *  (3) Urgent near-wall enemies (`y > 680`) & imminent self-destruct `#10 flare-skitter` (`y >= 520`),
+ *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
@@ -442,8 +475,9 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall enemies (y > 680), then ranged spitters
+  // Priority (3): urgent near-wall enemies & imminent #10 flare-skitters, then ranged spitters (#8 first), then #9 ash-warder Bulwark emitters
   let bestUrgent: Asher | null = null;
+  let bestBulwarkWarder: Asher | null = null;
   let bestSpitter: Asher | null = null;
   let closestThreat: Asher | null = null;
 
@@ -455,9 +489,20 @@ export function selectBotTarget(state: SimState): Asher | null {
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
       closestThreat = a;
     }
-    if (a.y > URGENT_NEAR_WALL_Y) {
-      if (bestUrgent === null || compareByClosestToWall(a, bestUrgent) < 0) {
+    const isImminentSkitter =
+      !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
+    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter) {
+      if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
         bestUrgent = a;
+      }
+    }
+    if (
+      !a.isBoss &&
+      a.bulwarkAura !== undefined &&
+      a.bulwarkAura.damageReduction > 0
+    ) {
+      if (bestBulwarkWarder === null || compareBulwarkWarders(a, bestBulwarkWarder) < 0) {
+        bestBulwarkWarder = a;
       }
     }
     if (!a.isBoss && a.archetype === 'spitter') {
@@ -473,6 +518,9 @@ export function selectBotTarget(state: SimState): Asher | null {
   if (bestSpitter !== null) {
     return bestSpitter;
   }
+  if (bestBulwarkWarder !== null) {
+    return bestBulwarkWarder;
+  }
 
   // Priority (4): focus engageable boss, or closest threat if boss is entering/staggered/absent
   if (engageableBoss !== null) {
@@ -484,6 +532,7 @@ export function selectBotTarget(state: SimState): Asher | null {
 /**
  * Computes the deterministic throttle tier to surf the 70%–90% Redline zone:
  * - Preemptively drop to tier 0 if any alive boss is telegraphing `heat_flare` and `heatRatio > 0.65`.
+ * - Reserves thermal headroom against approaching `#10 flare-skitter` (`+10` heat self-destruct).
  * - `heatRatio >= 0.85` -> tier 0
  * - `heatRatio >= 0.72` -> tier 2 (< 0.78) or tier 1 (>= 0.78)
  * - `heatRatio < 0.72`  -> tier 3
@@ -496,22 +545,58 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
 
   let bossTelegraphingHeatFlare = false;
+  let bossFlareHeatAdd = 0;
   let bossTelegraphingChargeInterrupt = false;
+  let imminentHeatReserve = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.isBoss && a.hp > 0) {
+    if (a.hp <= 0) {
+      continue;
+    }
+    if (a.isBoss) {
       if (a.telegraphKind === 'heat_flare') {
         bossTelegraphingHeatFlare = true;
+        let flareAdd = 16;
+        if (a.tidebringerId !== undefined) {
+          const def = TIDEBRINGER_BY_ID[a.tidebringerId];
+          const phase = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
+          if (phase?.pressure?.kind === 'heat_flare' && Number.isFinite(phase.pressure.turretHeatAdd)) {
+            flareAdd = Math.max(0, phase.pressure.turretHeatAdd);
+          }
+        }
+        if (flareAdd > bossFlareHeatAdd) {
+          bossFlareHeatAdd = flareAdd;
+        }
       } else if (
         a.telegraphKind === 'lunge_surge' ||
         a.telegraphKind === 'ranged_barrage'
       ) {
         bossTelegraphingChargeInterrupt = true;
       }
+    } else if (
+      a.selfDestructOnAttack === true &&
+      (a.turretHeatOnHit ?? 0) > 0 &&
+      a.y >= SKITTER_HEAT_RESERVE_Y
+    ) {
+      const spike = a.turretHeatOnHit!;
+      if (spike > imminentHeatReserve) {
+        imminentHeatReserve = spike;
+      }
     }
   }
 
-  if (bossTelegraphingHeatFlare && heatRatio > 0.65) {
+  if (
+    bossTelegraphingHeatFlare &&
+    (heatRatio > 0.65 || (maxHeat > 0 && heat + bossFlareHeatAdd >= maxHeat * 0.92))
+  ) {
+    return 0;
+  }
+  if (
+    !bossTelegraphingChargeInterrupt &&
+    imminentHeatReserve > 0 &&
+    maxHeat > 0 &&
+    heat + imminentHeatReserve >= maxHeat * 0.92
+  ) {
     return 0;
   }
   const coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
@@ -532,9 +617,30 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
 
   const baseHeatPerShot = state.turret.spec.heatPerShot;
   if (maxHeat > 0 && baseHeatPerShot > 0) {
+    // [R23-1] Mirror engine.ts heatPerShot multipliers (Law 3 redline_brinkmanship + missing-HP adrenaline)
+    // and reserve active Boss heat_flare turretHeatAdd so single shots never slam into overheat lockout.
+    const activeLaw = getActiveTidebringerRuleOverride(state);
+    const lawHeatPerShotMult =
+      activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+        ? Math.max(1, Math.min(2.5, activeLaw.heatPerShotMultiplier))
+        : 1;
+    const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+    const safeHp = Number.isFinite(state.hp) ? Math.max(0, Math.min(safeMaxHp, state.hp)) : safeMaxHp;
+    const missingTenPct = safeMaxHp > 0 ? Math.max(0, Math.min(10, ((safeMaxHp - safeHp) / safeMaxHp) * 10)) : 0;
+    const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+      ? Math.max(0, Math.min(100, state.cardMods.missingHpHeatPer10Pct))
+      : 0;
+    const effectiveBaseHeatPerShot =
+      baseHeatPerShot * lawHeatPerShotMult * (1 + missingTenPct * missingHpHeatRate);
+    const externalHeatReserve =
+      bossFlareHeatAdd + (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve);
+    const safeHeatCeiling =
+      bossFlareHeatAdd > 0
+        ? Math.max(0, maxHeat * 0.97 - externalHeatReserve)
+        : Math.max(maxHeat * 0.65, maxHeat * 0.97 - externalHeatReserve);
     while (tier > 0) {
-      const nextHeat = heat + baseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
-      if (nextHeat < maxHeat * 0.97) {
+      const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+      if (nextHeat < safeHeatCeiling) {
         break;
       }
       tier = (tier - 1) as ThrottleTier;

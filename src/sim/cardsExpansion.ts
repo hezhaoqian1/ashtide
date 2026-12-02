@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BOSS_ENGAGE_Y,
   clampThrottleTier,
+  DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
   getThrottleTierSpec,
   REDLINE_MIN_RATIO,
@@ -204,6 +205,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     shackleDirectDamageMult: 1,
     lastShackleTargetId: 0,
     lastShackleHitTick: -1,
+    lastShackleVolleyId: -1,
     hasBulwarkSlam: false,
     bulwarkTideStartShield: 0,
     bulwarkMinMaxBarrier: 0,
@@ -413,6 +415,7 @@ const emberMassQueueScratch: Asher[] = [];
 const emberMassXScratch: number[] = [];
 const emberMassYScratch: number[] = [];
 const emberMassChargesScratch: number[] = [];
+const emberMassCarrierIdsScratch: number[] = [];
 const arcVisitedAsherIdsScratch: number[] = [];
 const arcVisitedPylonIdsScratch: number[] = [];
 const pylonPulseCandidatesScratch: Asher[] = [];
@@ -691,6 +694,67 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
   }
   const chargeDmgMult = getChargeReleaseDamageMult(state);
   return chargeDmgMult > 1 ? specDmg / chargeDmgMult : specDmg;
+}
+
+/**
+ * Exact discrete cooldown-saturation normalization for #08 `charge_release_cadence`
+ * (`damageMultiplier: 1.61`, `fireRateMultiplier: 0.62`) on fixed-cooldown proc triggers
+ * (`#43` 9t, `#42` 12t, `#56` 24t).
+ *
+ * Returns `1` (strictly bit-identical, zero-GC) whenever #08 is inactive OR when the
+ * current turret/tier is not cooldown-saturated (e.g. `mawbore` 1.6/s -> 0.992/s).
+ * Only normalizes out free cooldown-saturation DPS inflation when `rawDpsRatio > 1`.
+ */
+export function getChargeReleaseCooldownProcNorm(
+  state: SimState,
+  procCooldownTicks: number,
+): number {
+  const chargeDmgMult = getChargeReleaseDamageMult(state);
+  const chargeFrMult = getChargeReleaseFireRateMult(state);
+  if (!(chargeDmgMult > 1) || !(chargeFrMult > 0 && chargeFrMult < 1)) {
+    return 1;
+  }
+  const cdTicks = Math.max(1, sanitizeFinite(procCooldownTicks, 1, 1, 60_000));
+  const baseFireRate = sanitizeFinite(
+    state.turret.spec.fireRate,
+    DEFAULT_TURRET_SPEC.fireRate,
+    0.01,
+    1_000,
+  );
+  const tier = clampThrottleTier(state.turret.throttleTier);
+  const tierSpec = getThrottleTierSpec(tier);
+  const tierFireRateMult = computeExpansionThrottleFireRateMult(
+    state,
+    tier,
+    tierSpec.fireRateMult,
+  );
+  const cm = state.cardMods;
+  const tuningFireRateMult = 1 + sanitizeFinite(cm.tuningFireRateBonus, 0, 0, 100);
+  const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+  const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
+  const missingTenPct =
+    safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHpMult =
+    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+  const post08FireRate = sanitizeFinite(
+    baseFireRate * tierFireRateMult * tuningFireRateMult * missingHpMult,
+    baseFireRate,
+    0.01,
+    1_000,
+  );
+  const pre08FireRate = post08FireRate / chargeFrMult;
+  const preIntervalTicks = Math.max(1, TICK_RATE / pre08FireRate);
+  const postIntervalTicks = Math.max(1, TICK_RATE / post08FireRate);
+  const preProcInterval = Math.max(
+    preIntervalTicks,
+    Math.ceil(cdTicks / preIntervalTicks) * preIntervalTicks,
+  );
+  const postProcInterval = Math.max(
+    postIntervalTicks,
+    Math.ceil(cdTicks / postIntervalTicks) * postIntervalTicks,
+  );
+  const rawDpsRatio = (preProcInterval / postProcInterval) * chargeDmgMult;
+  return rawDpsRatio > 1 ? Math.min(1, 1 / rawDpsRatio) : 1;
 }
 
 export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
@@ -1466,6 +1530,7 @@ export function applyExpansionCardEffect(
       );
       em.lastShackleTargetId = 0;
       em.lastShackleHitTick = -1;
+      em.lastShackleVolleyId = -1;
       break;
     }
 
@@ -1620,6 +1685,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   if (em.hasPainShackle === true) {
     em.lastShackleTargetId = 0;
     em.lastShackleHitTick = -1;
+    em.lastShackleVolleyId = -1;
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkCooldownTicks = 0;
@@ -1698,6 +1764,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   if (em.hasPainShackle === true) {
     em.lastShackleTargetId = 0;
     em.lastShackleHitTick = -1;
+    em.lastShackleVolleyId = -1;
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
@@ -1749,6 +1816,29 @@ export function pruneDeadPainShackles(state: SimState): void {
     write += 1;
   }
   shackles.length = write;
+}
+
+function hasActivePainShackle(state: SimState): boolean {
+  const shackles = state.painShackles;
+  if (!Array.isArray(shackles) || shackles.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < shackles.length; i += 1) {
+    const link = shackles[i]!;
+    if (link.remainingTicks <= 0) {
+      continue;
+    }
+    const a = findLiveAsherById(state, link.aId);
+    if (a === null || !isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const b = findLiveAsherById(state, link.bId);
+    if (b === null || !isAsherEngageable(b, state.tick)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -2281,12 +2371,8 @@ export function computeExpansionShotMods(
     out.mortarBlastMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
 
-  // #43 痛觉铁链: while at least 1 active shackle exists on field, heatPerShot × 1.12
-  if (
-    em.hasPainShackle === true &&
-    Array.isArray(state.painShackles) &&
-    state.painShackles.length > 0
-  ) {
+  // #43 痛觉铁链: while at least 1 active shackle with engageable endpoints exists on field, heatPerShot × 1.12
+  if (em.hasPainShackle === true && hasActivePainShackle(state)) {
     out.heatMult *= sanitizeFinite(em.shackleActiveHeatMult ?? 1.12, 1.12, 1, 10);
   }
 
@@ -2502,6 +2588,7 @@ function detonateEmberAtPosition(
   isAutoOverload = false,
   overlapCounts?: Map<number, number>,
   allowBurnZone = true,
+  carrierId?: number,
 ): boolean {
   const em = state.expansionMods;
   if (charges <= 0 || em === undefined) {
@@ -2522,6 +2609,7 @@ function detonateEmberAtPosition(
   emberBlastTargetsScratch.length = 0;
   let anyKilled = false;
   let hitCount = 0;
+  const eventsStart = events.length;
   try {
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -2532,7 +2620,7 @@ function detonateEmberAtPosition(
       const dx = other.x - detX;
       const dy = other.y - detY;
       const reach = radiusPx + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      if (other.id === carrierId || dx * dx + dy * dy <= reach * reach) {
         emberBlastTargetsScratch.push(other);
       }
     }
@@ -2622,6 +2710,7 @@ function detonateEmberAtPosition(
     charges,
     damage: blastDamage,
     hitCount,
+    eventSpan: events.length - eventsStart,
   });
 
   return anyKilled;
@@ -2632,6 +2721,8 @@ function detonateEmberTarget(
   carrier: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  originX?: number,
+  originY?: number,
 ): boolean {
   const em = state.expansionMods;
   const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
@@ -2646,7 +2737,20 @@ function detonateEmberTarget(
     Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
   );
 
-  return detonateEmberAtPosition(state, carrier.x, carrier.y, charges, events, callbacks, true);
+  const detX = originX ?? carrier.x;
+  const detY = originY ?? carrier.y;
+  return detonateEmberAtPosition(
+    state,
+    detX,
+    detY,
+    charges,
+    events,
+    callbacks,
+    true,
+    undefined,
+    true,
+    carrier.id,
+  );
 }
 
 export function stepTurretPostFireExpansion(
@@ -2719,6 +2823,7 @@ export function stepTurretPostFireExpansion(
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
+        emberMassCarrierIdsScratch.length = 0;
         emberTargetBlastCountScratch.clear();
         let anyKilled = false;
         try {
@@ -2747,6 +2852,7 @@ export function stepTurretPostFireExpansion(
             emberMassXScratch.push(carrier.x);
             emberMassYScratch.push(carrier.y);
             emberMassChargesScratch.push(charges);
+            emberMassCarrierIdsScratch.push(carrier.id);
           }
           if (totalDetonatedCharges > 0) {
             em.globalEmberChargeCount = Math.max(
@@ -2768,6 +2874,7 @@ export function stepTurretPostFireExpansion(
                 isOverheatOverload,
                 emberTargetBlastCountScratch,
                 burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
+                emberMassCarrierIdsScratch[i]!,
               )
             ) {
               anyKilled = true;
@@ -2781,6 +2888,7 @@ export function stepTurretPostFireExpansion(
           emberMassXScratch.length = 0;
           emberMassYScratch.length = 0;
           emberMassChargesScratch.length = 0;
+          emberMassCarrierIdsScratch.length = 0;
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
@@ -3080,9 +3188,14 @@ function triggerArcConductorChain(
   const searchRadiusPx =
     sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
+  const arcCooldownTicks = Math.max(1, Math.trunc(em.arcDischargeCooldownDurationTicks ?? 12));
+  const arcProcNorm = getChargeReleaseCooldownProcNorm(state, arcCooldownTicks);
+  const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
   const specDmg = getUninflatedTurretBaseDamage(state);
   const cappedTriggerDmg =
-    specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
+    specDmg > 0
+      ? Math.min(normalizedTriggerDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+      : normalizedTriggerDmg;
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
 
@@ -3332,6 +3445,8 @@ function attachEmberChargeToTarget(
   target: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  detonateOriginX?: number,
+  detonateOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3390,7 +3505,7 @@ function attachEmberChargeToTarget(
   target.emberLastAttachTick = state.tick;
   em.globalEmberChargeCount = globalCount + 1;
   if (nextCharges >= maxPerTarget) {
-    detonateEmberTarget(state, target, events, callbacks);
+    detonateEmberTarget(state, target, events, callbacks, detonateOriginX, detonateOriginY);
   }
   return true;
 }
@@ -3398,6 +3513,8 @@ function attachEmberChargeToTarget(
 function findEmberTransferTarget(
   state: SimState,
   deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
 ): Asher | null {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -3418,8 +3535,8 @@ function findEmberTransferTarget(
     ) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - originX;
+    const dy = a.y - originY;
     const distSq = dx * dx + dy * dy;
     const reach = EMBER_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3440,7 +3557,7 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   if (
     em === undefined ||
     em.hasArcConductor !== true ||
-    target.hp <= 0 ||
+    !isAsherEngageable(target, state.tick) ||
     em.lastArcDischargeTick === state.tick
   ) {
     return;
@@ -3478,7 +3595,12 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   }
 }
 
-function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null {
+function findArcTransferTarget(
+  state: SimState,
+  deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
+): Asher | null {
   let bestUnanchored: Asher | null = null;
   let bestUnanchoredDistSq = Number.POSITIVE_INFINITY;
   let bestAny: Asher | null = null;
@@ -3489,8 +3611,8 @@ function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null 
     if (a.id === deadAsher.id || !isAsherEngageable(a, state.tick)) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - originX;
+    const dy = a.y - originY;
     const distSq = dx * dx + dy * dy;
     const reach = ARC_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3520,6 +3642,9 @@ function detonateFuelAirBurnZone(
   zoneIndex: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasScorchFuelAir !== true) {
@@ -3553,6 +3678,11 @@ function detonateFuelAirBurnZone(
   const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
+
   let hitCount = 0;
   const eventsStart = events.length;
   fuelAirTargetsScratch.length = 0;
@@ -3570,7 +3700,14 @@ function detonateFuelAirBurnZone(
       const dx = other.x - zone.x;
       const dy = other.y - zone.y;
       const reach = blastRadius + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      const reachSq = reach * reach;
+      let inRange = dx * dx + dy * dy <= reachSq;
+      if (!inRange && hasTriggerOrigin && other.id === triggerAsherId) {
+        const tdx = triggerOriginX - zone.x;
+        const tdy = triggerOriginY - zone.y;
+        inRange = tdx * tdx + tdy * tdy <= reachSq;
+      }
+      if (inRange) {
         fuelAirTargetsScratch.push(other);
       }
     }
@@ -3639,6 +3776,9 @@ function triggerFuelAirForCircleOverlap(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   requireEngageableTarget = false,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3674,12 +3814,38 @@ function triggerFuelAirForCircleOverlap(
     if (dx * dx + dy * dy <= reach * reach) {
       const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
       if (requireEngageableTarget) {
-        if (!hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)) {
+        if (
+          !hasFuelAirEligibleAsherInRadius(
+            state,
+            z.x,
+            z.y,
+            blastRadius,
+            triggerAsherId,
+            triggerOriginX,
+            triggerOriginY,
+          )
+        ) {
           continue;
         }
       } else if (
-        hasEngageableAsherInRadius(state, z.x, z.y, blastRadius) &&
-        !hasFuelAirEligibleAsherInRadius(state, z.x, z.y, blastRadius)
+        hasEngageableAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        ) &&
+        !hasFuelAirEligibleAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          blastRadius,
+          triggerAsherId,
+          triggerOriginX,
+          triggerOriginY,
+        )
       ) {
         continue;
       }
@@ -3692,7 +3858,15 @@ function triggerFuelAirForCircleOverlap(
   if (bestIdx < 0) {
     return false;
   }
-  return detonateFuelAirBurnZone(state, bestIdx, events, callbacks);
+  return detonateFuelAirBurnZone(
+    state,
+    bestIdx,
+    events,
+    callbacks,
+    triggerAsherId,
+    triggerOriginX,
+    triggerOriginY,
+  );
 }
 
 export function checkMortarFuelAirDetonationExpansion(
@@ -3713,6 +3887,10 @@ function handlePainShackleMainHit(
   isCrit: boolean,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  originX = target.x,
+  originY = target.y,
+  sourceProjectile?: Projectile,
+  clampedAppliedDamage?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -3724,11 +3902,14 @@ function handlePainShackleMainHit(
     sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 210, 210, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const durationTicks = Math.max(1, Math.trunc(em.shackleDurationTicks ?? 300));
   const maxActiveLinks = Math.max(1, Math.trunc(em.shackleMaxActiveLinks ?? 3));
+  const sourceVolleyId =
+    sourceProjectile !== undefined ? Math.max(0, Math.trunc(sourceProjectile.volleyId ?? 0)) : 0;
 
-  // Create or refresh link between previous target and current living target
-  if (target.hp > 0) {
+  // Create or refresh link between previous target and current engageable target
+  if (isAsherEngageable(target, state.tick)) {
     const prevId = Math.trunc(em.lastShackleTargetId ?? 0);
     const prevTick = Math.trunc(em.lastShackleHitTick ?? -1);
+    const prevVolleyId = Math.trunc(em.lastShackleVolleyId ?? -1);
     if (
       prevId > 0 &&
       prevId !== target.id &&
@@ -3737,8 +3918,8 @@ function handlePainShackleMainHit(
     ) {
       const prevAsher = findLiveAsherById(state, prevId);
       if (prevAsher !== null && isAsherEngageable(prevAsher, state.tick)) {
-        const dx = target.x - prevAsher.x;
-        const dy = target.y - prevAsher.y;
+        const dx = originX - prevAsher.x;
+        const dy = originY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
@@ -3823,10 +4004,11 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
-            const initialCooldownTicks =
-              prevTick === state.tick
-                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
-                : inheritedCooldownTicks;
+            const sameVolley =
+              prevTick === state.tick || (sourceVolleyId > 0 && prevVolleyId === sourceVolleyId);
+            const initialCooldownTicks = sameVolley
+              ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+              : inheritedCooldownTicks;
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
@@ -3841,6 +4023,7 @@ function handlePainShackleMainHit(
     }
     em.lastShackleTargetId = target.id;
     em.lastShackleHitTick = state.tick;
+    em.lastShackleVolleyId = sourceVolleyId > 0 ? sourceVolleyId : -1;
   }
 
   // Damage propagation across all active shackles involving target.id (even if this hit killed target)
@@ -3866,14 +4049,25 @@ function handlePainShackleMainHit(
       }
     }
 
-    if (shacklePartnerIdsScratch.length > 0 && rawHitDamage > 0) {
+    if (
+      shacklePartnerIdsScratch.length > 0 &&
+      rawHitDamage > 0 &&
+      (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
+    ) {
       const rawPreCrit = isCrit
         ? rawHitDamage / getEffectiveCritMultiplier(state)
         : rawHitDamage;
+      const effectivePreCrit =
+        clampedAppliedDamage !== undefined
+          ? Math.min(rawPreCrit, Math.max(0, clampedAppliedDamage))
+          : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
-      const chargeFireRateMult = Math.min(1, getChargeReleaseFireRateMult(state));
+      const shackleProcNorm = getChargeReleaseCooldownProcNorm(
+        state,
+        PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+      );
       const normalizedPreCrit =
-        chargeFireRateMult < 1 ? rawPreCrit * chargeFireRateMult : rawPreCrit;
+        shackleProcNorm < 1 ? effectivePreCrit * shackleProcNorm : effectivePreCrit;
       const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
       const cappedPreCrit =
         specDmg > 0 ? Math.min(normalizedPreCrit, specDmg * capMult) : normalizedPreCrit;
@@ -3889,8 +4083,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-      const sourceX = target.x;
-      const sourceY = target.y;
+      const sourceX = originX;
+      const sourceY = originY;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -4162,11 +4356,16 @@ export function onMainHitAsherExpansion(
   isRicochetShot = false,
   hadPriorHit = false,
   sourceProjectile?: Projectile,
+  preHitX?: number,
+  preHitY?: number,
+  clampedAppliedDamage?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
     return;
   }
+  const hitOriginX = preHitX ?? asher.x;
+  const hitOriginY = preHitY ?? asher.y;
 
   // #55 路肩自律哨炮: track priority target hit by main turret
   if (em.hasShoulderAutocannon === true) {
@@ -4212,7 +4411,7 @@ export function onMainHitAsherExpansion(
     isLinearOrBlade &&
     !isRicochetShot &&
     (piercedBeforeHit >= 1 || hadPriorHit) &&
-    asher.hp > 0
+    isAsherEngageable(asher, state.tick)
   ) {
     asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
     asher.ruptureBonusRatio = Math.max(
@@ -4239,9 +4438,16 @@ export function onMainHitAsherExpansion(
     ) {
       let planted = false;
       if (asher.hp > 0) {
-        planted = attachEmberChargeToTarget(state, asher, events, callbacks);
+        planted = attachEmberChargeToTarget(
+          state,
+          asher,
+          events,
+          callbacks,
+          hitOriginX,
+          hitOriginY,
+        );
       } else if (emberChargesBeforeHit <= 0) {
-        const transferTarget = findEmberTransferTarget(state, asher);
+        const transferTarget = findEmberTransferTarget(state, asher, hitOriginX, hitOriginY);
         if (transferTarget !== null) {
           planted = attachEmberChargeToTarget(state, transferTarget, events, callbacks);
         }
@@ -4269,8 +4475,8 @@ export function onMainHitAsherExpansion(
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
-          asher.x,
-          asher.y,
+          hitOriginX,
+          hitOriginY,
           asher,
           preCritTriggerDmg,
           events,
@@ -4278,9 +4484,11 @@ export function onMainHitAsherExpansion(
         );
       }
     } else if (asher.hp > 0) {
-      plantArcAnchorOnAsher(state, asher);
+      if (isAsherEngageable(asher, state.tick)) {
+        plantArcAnchorOnAsher(state, asher);
+      }
     } else {
-      const transferTarget = findArcTransferTarget(state, asher);
+      const transferTarget = findArcTransferTarget(state, asher, hitOriginX, hitOriginY);
       if (transferTarget !== null) {
         plantArcAnchorOnAsher(state, transferTarget);
       }
@@ -4289,12 +4497,34 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, asher.x, asher.y, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(
+      state,
+      hitOriginX,
+      hitOriginY,
+      asher.radius,
+      events,
+      callbacks,
+      false,
+      asher.id,
+      hitOriginX,
+      hitOriginY,
+    );
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 40% (25% vs boss) pre-crit direct damage
   if (em.hasPainShackle === true && isLinearOrBlade && !isRicochetShot) {
-    handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks);
+    handlePainShackleMainHit(
+      state,
+      asher,
+      rawHitDamage,
+      isCrit,
+      events,
+      callbacks,
+      hitOriginX,
+      hitOriginY,
+      sourceProjectile,
+      clampedAppliedDamage,
+    );
   }
 }
 
@@ -4922,10 +5152,17 @@ function hasEngageableAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -4935,8 +5172,16 @@ function hasEngageableAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
@@ -4947,10 +5192,17 @@ function hasFuelAirEligibleAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  triggerAsherId?: number,
+  triggerOriginX?: number,
+  triggerOriginY?: number,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
   }
+  const hasTriggerOrigin =
+    triggerAsherId !== undefined &&
+    triggerOriginX !== undefined &&
+    triggerOriginY !== undefined;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -4968,8 +5220,16 @@ function hasFuelAirEligibleAsherInRadius(
     const dx = a.x - cx;
     const dy = a.y - cy;
     const reach = radiusPx + a.radius;
-    if (dx * dx + dy * dy <= reach * reach) {
+    const reachSq = reach * reach;
+    if (dx * dx + dy * dy <= reachSq) {
       return true;
+    }
+    if (hasTriggerOrigin && a.id === triggerAsherId) {
+      const tdx = triggerOriginX - cx;
+      const tdy = triggerOriginY - cy;
+      if (tdx * tdx + tdy * tdy <= reachSq) {
+        return true;
+      }
     }
   }
   return false;
@@ -4986,10 +5246,16 @@ function triggerArcPylonRelay(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 3));
+  const relayCooldown = Math.max(1, Math.trunc(em?.pylonRelayCooldownDurationTicks ?? 24));
+  const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
   const specDmg = getUninflatedTurretBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
+  const normalizedPreRelayDmg =
+    relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
   const safePreRelayDmg =
-    specDmg > 0 ? Math.min(rawPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : rawPreRelayDmg;
+    specDmg > 0
+      ? Math.min(normalizedPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+      : normalizedPreRelayDmg;
   const relayDmg =
     safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.5, 0.5, 0, 10);
   const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
@@ -5017,7 +5283,6 @@ function triggerArcPylonRelay(
     if (pylonRelayCandidatesScratch.length === 0) {
       return false;
     }
-    const relayCooldown = Math.max(1, Math.trunc(em?.pylonRelayCooldownDurationTicks ?? 24));
     pylon.relayCooldownTicks = relayCooldown;
     if (em !== undefined) {
       em.pylonGlobalRelayCooldownTicks = relayCooldown;
@@ -5071,7 +5336,8 @@ function triggerArcPylonRelay(
       }
     }
 
-    // Linkage with #42 导弧磁锚: pass pre-crit capped safePreRelayDmg (no 0.35*0.40 double discount!),
+    // Linkage with #42 导弧磁锚: pass un-normalized pre-crit rawPreRelayDmg (triggerArcConductorChain
+    // applies #42's own #08 cooldown proc norm + 2.0x cap once — zero double-normalization!),
     // enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay + #42 chain,
     // and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);
@@ -5092,7 +5358,7 @@ function triggerArcPylonRelay(
           pylonRelayAnchoredXScratch[k]!,
           pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
-          safePreRelayDmg,
+          rawPreRelayDmg,
           events,
           callbacks,
           pylon.id,

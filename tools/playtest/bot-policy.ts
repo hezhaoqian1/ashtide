@@ -542,7 +542,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = 84; // 112 * 0.75
           break;
         case 'cinder-brood':
-          speed = 27; // 36 * 0.75
+          speed = 33; // 44 * 0.75
           break;
         case 'kiln-ram':
           speed = isKilnRamEnraged(a) ? 42.9 : 19.5; // 26 * 0.75 (2.2x enraged = 57.2 * 0.75 = 42.9)
@@ -1721,16 +1721,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisEmpoweredShotsLeft = 0;
     }
 
-    // [R33-2 / R34-1B / R36-5] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 0.70s (42t) 0.55x fire-rate recovery;
-    // cardsExpansion.ts:1771 skips quench when state.turret.overheated, and clears ventBarrierArmed on real quench.
+    // [R33-2 / R34-1B / R36-5 / R41-1] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 0.70s (42t) 0.55x fire-rate recovery;
+    // cardsExpansion.ts:1771 skips quench when state.turret.overheated, clears ventBarrierArmed on real quench, and never fires on cross-tide reset.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
+      const isCrossTideQuench =
+        currentTide !== null && controller.quenchTide >= 0 && controller.quenchTide !== currentTide;
       if (currentTide !== null && controller.quenchTide !== currentTide) {
         controller.quenchTide = currentTide;
         controller.quenchCooldownUntilTick = -1000;
         controller.quenchRecoveryEndTick = -1000;
       }
       if (
+        !isCrossTideQuench &&
         !turret.overheated &&
         prevHeatRatio >= 0.6 &&
         prevObservedTier >= 1 &&
@@ -1744,6 +1747,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.ventBarrierCycleActive = false;
       }
     } else {
+      if (currentTide !== null) {
+        controller.quenchTide = currentTide;
+      }
       controller.quenchCooldownUntilTick = -1000;
       controller.quenchRecoveryEndTick = -1000;
     }
@@ -1753,10 +1759,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ? QUENCH_COOL_FR_MULT
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
-    // [R31-2 / R33-6 / R39-1] Mirror src/sim/cardsExpansion.ts:2598-2607 #21 chassis-gearshift-surge timers
+    // [R31-2 / R33-6 / R39-1 / R41-1] Mirror src/sim/cardsExpansion.ts:2598-2607 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
-    // WITHOUT gating on snapshot.hasEngageable so auto-fire during Boss entry never underestimates 1.30x stale tax.
+    // WITHOUT gating on snapshot.hasEngageable so auto-fire during Boss entry never underestimates 1.30x stale tax,
+    // and ignoring cross-tide automatic tier resets (!isCrossTideGearshift) so Tide N->N+1 never starts a phantom cooldown.
     if (hasGearshiftSurge) {
+      const isCrossTideGearshift =
+        currentTide !== null &&
+        controller.gearshiftTide >= 0 &&
+        controller.gearshiftTide !== currentTide;
       const isNewGearshiftTide = currentTide !== null && controller.gearshiftTide !== currentTide;
       if (isNewGearshiftTide) {
         controller.gearshiftTide = currentTide;
@@ -1774,6 +1785,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (
+        !isCrossTideGearshift &&
         prevHeatRatio >= 0 &&
         currentTier !== prevObservedTier &&
         tick >= controller.gearshiftCooldownUntilTick
@@ -1810,6 +1822,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
     } else {
+      if (currentTide !== null) {
+        controller.gearshiftTide = currentTide;
+      }
       controller.gearshiftCooldownUntilTick = -1000;
       controller.gearshiftSurgeEndTick = -1000;
       controller.gearshiftSurgeShotsUsed = 0;
@@ -2689,7 +2704,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const tier1ResumeThreshold = Math.min(
       hasBossInterruptTelegraph ? 0.84 : 0.79,
-      safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.025),
+      safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.016),
     );
     // [R40-2] #49 forges +4 shield on projectile HIT (~30t after T0 fire); when the latest T0 forge is what
     // crossed >= 6 shield (budget 6..9), hold Tier 0 a few extra ticks while comfortably inside Redline (>0.73)

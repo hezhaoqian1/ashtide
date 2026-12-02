@@ -213,7 +213,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       'chassis-quench-discharge': 1,
       'ballistics-casing-bypass': 5,
       'ballistics-scorch-fuel-air': 3,
-      'ballistics-pain-shackle': 1,
+      'ballistics-pain-shackle': 3,
       'survival-kinetic-bulwark-slam': 3,
     };
 
@@ -1161,6 +1161,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(sim);
+    sim.tide = 3;
     expect(applyUpgradeCard(sim, 'ballistics-pain-shackle')).toBe(true);
 
     const a = makeTestAsher({ id: 431, x: TURRET_X - 40, y: 500, hp: 5000, maxHp: 5000, armor: 200 });
@@ -1201,6 +1202,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(bossSim);
+    bossSim.tide = 3;
     applyUpgradeCard(bossSim, 'ballistics-pain-shackle');
     applyUpgradeCard(bossSim, 'ballistics-arc-conductor'); // #42 (0.88x direct tax)
     applyUpgradeCard(bossSim, 'ballistics-ember-detonator'); // #36 (0.80x direct tax)
@@ -1234,6 +1236,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(snapSim);
+    snapSim.tide = 3;
     applyUpgradeCard(snapSim, 'ballistics-pain-shackle');
     const nodes = [
       makeTestAsher({ id: 451, x: 220, y: 200, hp: 5000, maxHp: 5000 }),
@@ -1281,6 +1284,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(reachSim);
+    reachSim.tide = 3;
     applyUpgradeCard(reachSim, 'ballistics-pain-shackle');
     // Two large radius-30 enemies separated by 170px center-to-center (> 157.5px, even though edge-to-edge is 110px!) -> MUST NOT link!
     const bigA = makeTestAsher({ id: 461, x: TURRET_X - 85, y: 480, radius: 30, hp: 5000, maxHp: 5000 });
@@ -1305,6 +1309,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(pruneSim);
+    pruneSim.tide = 3;
     applyUpgradeCard(pruneSim, 'ballistics-pain-shackle');
     const dyingA = makeTestAsher({ id: 471, x: TURRET_X - 30, y: 480, hp: 1, maxHp: 500 });
     const liveB = makeTestAsher({ id: 472, x: TURRET_X + 30, y: 480, hp: 5000, maxHp: 5000 });
@@ -2059,6 +2064,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(sim);
+    sim.tide = 3;
     applyUpgradeCard(sim, 'ballistics-pain-shackle');
     const a = makeTestAsher({ id: 95161, x: TURRET_X - 60, y: 500, hp: 5000, maxHp: 5000 });
     const b = makeTestAsher({ id: 95162, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000 });
@@ -2084,6 +2090,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(cdSim);
+    cdSim.tide = 3;
     applyUpgradeCard(cdSim, 'ballistics-pain-shackle');
     const t1 = makeTestAsher({ id: 95164, x: TURRET_X, y: 740, radius: 28, hp: 5000, maxHp: 5000 });
     const t2 = makeTestAsher({ id: 95165, x: TURRET_X + 70, y: 740, radius: 14, hp: 5000, maxHp: 5000 });
