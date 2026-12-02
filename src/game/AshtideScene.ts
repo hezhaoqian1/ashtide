@@ -3948,6 +3948,8 @@ export class AshtideScene extends Phaser.Scene {
   private lastHudTide = -1;
   private lastHudTotalTides = -1;
   private lastHudRemain = -1;
+  private lastIntermissionTide = -1;
+  private lastIntermissionTenths = -1;
   private lastHudKills = -1;
   private lastHudScrap = -1;
   private lastHudHpCeil = -1;
@@ -4156,6 +4158,9 @@ export class AshtideScene extends Phaser.Scene {
   private fuelAirFxCursor = 0;
   private bulwarkSlamFxPool: BulwarkSlamFxEntry[] = [];
   private bulwarkSlamFxCursor = 0;
+  private batch2bBrightCooldownMs = 0;
+  private batch2bBrightBurstTick = -1;
+  private batch2bBrightBurstState = false;
   private furnaceBlastFxPool: FurnaceBlastFxEntry[] = [];
   private furnaceBlastFxCursor = 0;
   private furnaceBlastBrightCooldownMs = 0;
@@ -5454,6 +5459,13 @@ export class AshtideScene extends Phaser.Scene {
     this.sparkBrightBurstState = false;
     this.aegisDischargeBrightCooldownMs = 0;
     this.aegisDischargeFlashBright = false;
+    this.batch2bBrightCooldownMs = 0;
+    this.batch2bBrightBurstTick = -1;
+    this.batch2bBrightBurstState = false;
+    this.furnaceBlastBrightCooldownMs = 0;
+    this.resonanceCraterBrightCooldownMs = 0;
+    this.capacitorStrikeBrightCooldownMs = 0;
+    this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
     this.overheatMisfireCooldownMs = 0;
@@ -5575,6 +5587,13 @@ export class AshtideScene extends Phaser.Scene {
     this.sparkBrightBurstState = false;
     this.aegisDischargeBrightCooldownMs = 0;
     this.aegisDischargeFlashBright = false;
+    this.batch2bBrightCooldownMs = 0;
+    this.batch2bBrightBurstTick = -1;
+    this.batch2bBrightBurstState = false;
+    this.furnaceBlastBrightCooldownMs = 0;
+    this.resonanceCraterBrightCooldownMs = 0;
+    this.capacitorStrikeBrightCooldownMs = 0;
+    this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
     this.resetUpgradeOverlayCache();
@@ -6908,6 +6927,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastReticleLocked = null;
     this.lastReticleLockSec = '';
     this.lastReticlePct = -1;
+    this.lastIntermissionTide = -1;
+    this.lastIntermissionTenths = -1;
   }
 
   private formatAccessibilityLevel(enabled: boolean, intensity: number): string {
@@ -9277,6 +9298,9 @@ export class AshtideScene extends Phaser.Scene {
       this.fuelAirFxCursor = 0;
       this.bulwarkSlamFxPool.length = 0;
       this.bulwarkSlamFxCursor = 0;
+      this.batch2bBrightCooldownMs = 0;
+      this.batch2bBrightBurstTick = -1;
+      this.batch2bBrightBurstState = false;
       this.furnaceBlastFxPool.length = 0;
       this.furnaceBlastFxCursor = 0;
       this.furnaceBlastBrightCooldownMs = 0;
@@ -9756,6 +9780,13 @@ export class AshtideScene extends Phaser.Scene {
     this.sparkBrightBurstState = false;
     this.aegisDischargeBrightCooldownMs = 0;
     this.aegisDischargeFlashBright = false;
+    this.batch2bBrightCooldownMs = 0;
+    this.batch2bBrightBurstTick = -1;
+    this.batch2bBrightBurstState = false;
+    this.furnaceBlastBrightCooldownMs = 0;
+    this.resonanceCraterBrightCooldownMs = 0;
+    this.capacitorStrikeBrightCooldownMs = 0;
+    this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
     this.prevHeatRatioForRedline = 0;
@@ -10088,6 +10119,13 @@ export class AshtideScene extends Phaser.Scene {
       });
     }
 
+    this.batch2bBrightCooldownMs = 0;
+    this.batch2bBrightBurstTick = -1;
+    this.batch2bBrightBurstState = false;
+    this.furnaceBlastBrightCooldownMs = 0;
+    this.resonanceCraterBrightCooldownMs = 0;
+    this.capacitorStrikeBrightCooldownMs = 0;
+    this.slagMineBlastBrightCooldownMs = 0;
     this.furnaceBlastFxPool = [];
     this.furnaceBlastFxCursor = 0;
     for (let i = 0; i < MAX_FURNACE_BLAST_FX; i += 1) {
@@ -10238,6 +10276,9 @@ export class AshtideScene extends Phaser.Scene {
       entry.active = false;
       entry.remainingMs = 0;
     }
+    this.batch2bBrightCooldownMs = 0;
+    this.batch2bBrightBurstTick = -1;
+    this.batch2bBrightBurstState = false;
     this.furnaceBlastFxCursor = 0;
     this.furnaceBlastBrightCooldownMs = 0;
     for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
@@ -14063,36 +14104,44 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'furnace_blast': {
-          let furnaceBright = false;
-          if (this.furnaceBlastBrightCooldownMs <= 0) {
-            furnaceBright = true;
+          const furnaceBright = this.acquireBatch2bBurstBright(
+            this.furnaceBlastBrightCooldownMs,
+            ev.tick,
+          );
+          if (furnaceBright) {
             this.furnaceBlastBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
           }
           this.spawnFurnaceBlastFx(ev.x, ev.y, ev.radiusPx, ev.stacks, ev.tick, furnaceBright);
           break;
         }
         case 'resonance_crater': {
-          let craterBright = false;
-          if (this.resonanceCraterBrightCooldownMs <= 0) {
-            craterBright = true;
+          const craterBright = this.acquireBatch2bBurstBright(
+            this.resonanceCraterBrightCooldownMs,
+            ev.tick,
+          );
+          if (craterBright) {
             this.resonanceCraterBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
           }
           this.spawnResonanceCraterFx(ev.x, ev.y, ev.radiusPx, ev.tick, craterBright);
           break;
         }
         case 'capacitor_strike': {
-          let capBright = false;
-          if (this.capacitorStrikeBrightCooldownMs <= 0) {
-            capBright = true;
+          const capBright = this.acquireBatch2bBurstBright(
+            this.capacitorStrikeBrightCooldownMs,
+            ev.tick,
+          );
+          if (capBright) {
             this.capacitorStrikeBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
           }
           this.spawnCapacitorStrikeFx(ev.x, ev.y, ev.radiusPx, ev.tick, capBright);
           break;
         }
         case 'slag_mine_detonate': {
-          let slagBright = false;
-          if (this.slagMineBlastBrightCooldownMs <= 0) {
-            slagBright = true;
+          const slagBright = this.acquireBatch2bBurstBright(
+            this.slagMineBlastBrightCooldownMs,
+            ev.tick,
+          );
+          if (slagBright) {
             this.slagMineBlastBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
           }
           this.spawnSlagMineBlastFx(ev.x, ev.y, ev.radiusPx, ev.empowered, ev.tick, slagBright);
@@ -14218,6 +14267,25 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.arcChainBrightBurstTick = safeTick;
     this.arcChainBrightBurstState = false;
+    return false;
+  }
+
+  private acquireBatch2bBurstBright(poolCooldownMs: number, tick: number): boolean {
+    if (poolCooldownMs > 0) {
+      return false;
+    }
+    const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+    if (safeTick >= 0 && safeTick === this.batch2bBrightBurstTick) {
+      return this.batch2bBrightBurstState;
+    }
+    if (this.batch2bBrightCooldownMs <= 0) {
+      this.batch2bBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+      this.batch2bBrightBurstTick = safeTick;
+      this.batch2bBrightBurstState = true;
+      return true;
+    }
+    this.batch2bBrightBurstTick = safeTick;
+    this.batch2bBrightBurstState = false;
     return false;
   }
 
@@ -15681,6 +15749,8 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightBurstState = false;
       this.arcChainBrightBurstTick = -1;
       this.arcChainBrightBurstState = false;
+      this.batch2bBrightBurstTick = -1;
+      this.batch2bBrightBurstState = false;
     }
 
     if (this.muzzleFlash.remainingMs > 0) {
@@ -15844,6 +15914,12 @@ export class AshtideScene extends Phaser.Scene {
       this.aegisDeflectedBoltBrightCooldownMs = Math.max(
         0,
         this.aegisDeflectedBoltBrightCooldownMs - safeStrobeDtMs,
+      );
+    }
+    if (this.batch2bBrightCooldownMs > 0) {
+      this.batch2bBrightCooldownMs = Math.max(
+        0,
+        this.batch2bBrightCooldownMs - safeStrobeDtMs,
       );
     }
     if (this.furnaceBlastBrightCooldownMs > 0) {
@@ -19504,12 +19580,34 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
       const entry = this.furnaceBlastFxPool[i]!;
       if (!entry.active) continue;
-      const allowBright = entry.bright && flashVisible;
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      if (!entry.bright) {
+        const fade = 1 - progress;
+        if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+        const easeOut = 1 - fade * fade;
+        const outerR = Math.min(
+          entry.radiusPx,
+          Math.max(Math.min(6, entry.radiusPx), entry.radiusPx * (0.28 + 0.72 * easeOut)),
+        );
+        drawPrecomputedRingFast(
+          fx,
+          entry.x,
+          entry.y,
+          outerR,
+          12,
+          2.0 * (0.55 + 0.45 * fade),
+          0xf2863a,
+          0.14 * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        continue;
+      }
+      const allowBright = flashVisible;
       this.furnaceOptScratch.x = entry.x;
       this.furnaceOptScratch.y = entry.y;
       this.furnaceOptScratch.radiusPx = entry.radiusPx;
       this.furnaceOptScratch.stacks = entry.stacks;
-      this.furnaceOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.furnaceOptScratch.progress = progress;
       this.furnaceOptScratch.flashEnabled = allowBright;
       this.furnaceOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
       this.furnaceOptScratch.seed = entry.seed;
@@ -19522,11 +19620,33 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
       const entry = this.resonanceCraterFxPool[i]!;
       if (!entry.active) continue;
-      const allowBright = entry.bright && flashVisible;
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      if (!entry.bright) {
+        const fade = 1 - progress;
+        if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+        const easeOut = 1 - fade * fade;
+        const outerR = Math.min(
+          entry.radiusPx,
+          Math.max(Math.min(8, entry.radiusPx), entry.radiusPx * (0.30 + 0.70 * easeOut)),
+        );
+        drawPrecomputedRingFast(
+          fx,
+          entry.x,
+          entry.y,
+          outerR,
+          12,
+          2.0 * (0.55 + 0.45 * fade),
+          0xf89094,
+          0.14 * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        continue;
+      }
+      const allowBright = flashVisible;
       this.resonanceOptScratch.x = entry.x;
       this.resonanceOptScratch.y = entry.y;
       this.resonanceOptScratch.radiusPx = entry.radiusPx;
-      this.resonanceOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.resonanceOptScratch.progress = progress;
       this.resonanceOptScratch.flashEnabled = allowBright;
       this.resonanceOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
       this.resonanceOptScratch.seed = entry.seed;
@@ -19538,11 +19658,35 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
       const entry = this.capacitorStrikeFxPool[i]!;
       if (!entry.active) continue;
-      const allowBright = entry.bright && flashVisible;
+      const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      if (!entry.bright) {
+        const fade = 1 - progress;
+        if (fade <= 0.001 || !Number.isFinite(entry.groundRadiusPx) || entry.groundRadiusPx <= 0) {
+          continue;
+        }
+        const easeOut = 1 - fade * fade;
+        const curGroundR = Math.min(
+          entry.groundRadiusPx,
+          Math.max(Math.min(6, entry.groundRadiusPx), entry.groundRadiusPx * (0.38 + 0.62 * easeOut)),
+        );
+        drawPrecomputedRingFast(
+          fx,
+          entry.x,
+          entry.y,
+          curGroundR,
+          12,
+          1.8 * (0.55 + 0.45 * fade),
+          0x76c2e6,
+          0.14 * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        continue;
+      }
+      const allowBright = flashVisible;
       this.capacitorOptScratch.x = entry.x;
       this.capacitorOptScratch.y = entry.y;
       this.capacitorOptScratch.groundRadiusPx = entry.groundRadiusPx;
-      this.capacitorOptScratch.progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+      this.capacitorOptScratch.progress = progress;
       this.capacitorOptScratch.flashEnabled = allowBright;
       this.capacitorOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
       this.capacitorOptScratch.seed = entry.seed;
@@ -19554,29 +19698,50 @@ export class AshtideScene extends Phaser.Scene {
       if (!entry.active) continue;
       const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       const fade = 1 - t;
-      if (fade <= 0.001) continue;
-      const effF = entry.bright && flashVisible ? flashIntensity : 0;
+      if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
       const easeOut = 1 - fade * fade;
       const ringR = Math.max(8, entry.radiusPx * (0.28 + 0.72 * easeOut));
+      if (!entry.bright) {
+        drawPrecomputedRingFast(
+          fx,
+          entry.x,
+          entry.y,
+          ringR,
+          12,
+          (entry.empowered ? 2.0 : 1.6) * (0.55 + 0.45 * fade),
+          0xe89c44,
+          0.14 * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        continue;
+      }
+      const effF = flashVisible ? flashIntensity : 0;
       const ringColor = lerpColor(0xe89c44, 0xffd47a, effF);
+      const innerColor = lerpColor(0xed943c, 0xffbe5c, effF);
       const sparkColor = lerpColor(0xf0a848, 0xffe8a0, effF);
       const ringAlpha = (1 - t * t) * (0.82 + 0.16 * effF);
-      drawPrecomputedRingFast(
-        fx, entry.x, entry.y, ringR, 12,
-        (entry.empowered ? 3.2 : 2.2) * (0.55 + 0.45 * fade),
-        ringColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      if (entry.empowered) {
-        drawPrecomputedRingFast(
-          fx, entry.x, entry.y, ringR * 0.64, 10,
-          1.8 * (0.55 + 0.45 * fade),
-          lerpColor(0xd97324, 0xffb454, effF), ringAlpha * 0.88, WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
-      }
+      const backingAlpha = 0.78 * fade;
+      const outerW = (entry.empowered ? 3.2 : 2.2) * (0.55 + 0.45 * fade);
+      const innerW = 1.8 * (0.55 + 0.45 * fade);
+      const sparkW = (entry.empowered ? 2.0 : 1.5) * (0.5 + 0.5 * fade);
       const sparkCount = entry.empowered ? 6 : 4;
       const baseAngle = ((entry.seed & 0xff) / 255) * Math.PI * 2;
       const sparkIn = ringR * 0.48;
       const sparkOut = Math.min(entry.radiusPx, ringR * 1.06);
+
+      // Paint 0x0d1015 dark backing (+2.0px) strictly beneath outer ring, empowered inner ring & sparks
+      drawPrecomputedRingFast(
+        fx, entry.x, entry.y, ringR, 12,
+        outerW + 2.0,
+        0x0d1015, backingAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
+      if (entry.empowered) {
+        drawPrecomputedRingFast(
+          fx, entry.x, entry.y, ringR * 0.64, 10,
+          innerW + 2.0,
+          0x0d1015, backingAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
       for (let s = 0; s < sparkCount; s += 1) {
         const ang = baseAngle + (s / sparkCount) * Math.PI * 2;
         const ca = Math.cos(ang);
@@ -19584,7 +19749,31 @@ export class AshtideScene extends Phaser.Scene {
         fillThickLineFast(
           fx, entry.x + ca * sparkIn, entry.y + sa * sparkIn,
           entry.x + ca * sparkOut, entry.y + sa * sparkOut,
-          (entry.empowered ? 2.0 : 1.5) * (0.5 + 0.5 * fade),
+          sparkW + 2.0,
+          0x0d1015, backingAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
+
+      drawPrecomputedRingFast(
+        fx, entry.x, entry.y, ringR, 12,
+        outerW,
+        ringColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
+      if (entry.empowered) {
+        drawPrecomputedRingFast(
+          fx, entry.x, entry.y, ringR * 0.64, 10,
+          innerW,
+          innerColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
+      for (let s = 0; s < sparkCount; s += 1) {
+        const ang = baseAngle + (s / sparkCount) * Math.PI * 2;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        fillThickLineFast(
+          fx, entry.x + ca * sparkIn, entry.y + sa * sparkIn,
+          entry.x + ca * sparkOut, entry.y + sa * sparkOut,
+          sparkW,
           sparkColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
@@ -25150,6 +25339,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHudTide = -1;
       this.lastHudTotalTides = -1;
       this.lastHudRemain = -1;
+      this.lastIntermissionTide = -1;
+      this.lastIntermissionTenths = -1;
       const isFieldTuning =
         this.sim.activeDraftKind === 'field_tuning' ||
         this.sim.upgradeChoices[0]?.kind === 'field_tuning';
@@ -25166,17 +25357,34 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHudTotalTides = -1;
       this.lastHudRemain = -1;
       if (this.sim.tideState.pendingUpgradeAfterClear) {
-        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！${devJumpTag}`);
-        this.setTextIfChanged(this.remainLabel, '正在准备战利品强化...');
+        if (this.sim.tide !== this.lastIntermissionTide || this.lastIntermissionTenths !== -2) {
+          this.lastIntermissionTide = this.sim.tide;
+          this.lastIntermissionTenths = -2;
+          this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！${devJumpTag}`);
+          this.setTextIfChanged(this.remainLabel, '正在准备战利品强化...');
+        }
       } else {
-        const secLeft = (this.sim.tideState.intermissionTicksLeft / TICK_RATE).toFixed(1);
-        this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s${devJumpTag}`);
-        this.setTextIfChanged(
-          this.remainLabel,
-          `下一潮：第 ${this.sim.tide + 1} / ${this.sim.totalTides} 潮`,
+        const intermissionTenths = Math.max(
+          0,
+          Math.round((this.sim.tideState.intermissionTicksLeft / TICK_RATE) * 10),
         );
+        if (
+          this.sim.tide !== this.lastIntermissionTide ||
+          intermissionTenths !== this.lastIntermissionTenths
+        ) {
+          this.lastIntermissionTide = this.sim.tide;
+          this.lastIntermissionTenths = intermissionTenths;
+          const secLeft = (intermissionTenths / 10).toFixed(1);
+          this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s${devJumpTag}`);
+          this.setTextIfChanged(
+            this.remainLabel,
+            `下一潮：第 ${this.sim.tide + 1} / ${this.sim.totalTides} 潮`,
+          );
+        }
       }
     } else {
+      this.lastIntermissionTide = -1;
+      this.lastIntermissionTenths = -1;
       if (this.sim.tide !== this.lastHudTide || this.sim.totalTides !== this.lastHudTotalTides) {
         this.lastHudTide = this.sim.tide;
         this.lastHudTotalTides = this.sim.totalTides;
