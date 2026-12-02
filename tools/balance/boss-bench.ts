@@ -380,12 +380,41 @@ function compareTetherEscorts(a: Asher, b: Asher): number {
 const URGENT_SKITTER_INTERCEPT_Y = 520;
 const SKITTER_HEAT_RESERVE_Y = 560;
 const SKITTER_URGENCY_LEAD_PX = 120;
+const URGENT_ENRAGED_INTERCEPT_Y = 540;
+const ENRAGED_URGENCY_LEAD_PX = 100;
+const URGENT_BROOD_INTERCEPT_Y = 560;
+const BROOD_URGENCY_LEAD_PX = 80;
+const MID_BROOD_INTERCEPT_Y = 460;
+
+function isBroodSplitter(a: Asher): boolean {
+  return !a.isBoss && (a.kind === 'cinder-brood' || a.splitIntoId === 'cinder-dart');
+}
 
 function compareUrgentThreats(a: Asher, b: Asher): number {
-  const urgA = a.y + (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
-  const urgB = b.y + (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0);
+  const leadA =
+    (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!a.isBoss && a.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(a) ? BROOD_URGENCY_LEAD_PX : 0);
+  const leadB =
+    (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!b.isBoss && b.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(b) ? BROOD_URGENCY_LEAD_PX : 0);
+  const urgA = a.y + leadA;
+  const urgB = b.y + leadB;
   if (urgA !== urgB) {
     return urgB - urgA;
+  }
+  return a.id - b.id;
+}
+
+function compareMidBroods(a: Asher, b: Asher): number {
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
   }
   return a.id - b.id;
 }
@@ -423,8 +452,10 @@ function compareBulwarkWarders(a: Asher, b: Asher): number {
  * Selects the deterministic tactical target for the current tick:
  *  (1) Boss telegraphing `lunge_surge` or `ranged_barrage` (interrupt focus)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
- *  (3) Urgent near-wall enemies (`y > 680`) & imminent self-destruct `#10 flare-skitter` (`y >= 520`),
- *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters
+ *  (3) Urgent near-wall enemies (`y > 680`), imminent `#10 flare-skitter` (`y >= 520`),
+ *      enraged `#12 kiln-ram` (`y >= 540`), and close `#11 cinder-brood` (`y >= 560`),
+ *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters,
+ *      then mid-road `#11 cinder-brood` (`y >= 460`) before its `2x` darts split near the wall
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
@@ -475,10 +506,11 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall enemies & imminent #10 flare-skitters, then ranged spitters (#8 first), then #9 ash-warder Bulwark emitters
+  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
   let bestUrgent: Asher | null = null;
   let bestBulwarkWarder: Asher | null = null;
   let bestSpitter: Asher | null = null;
+  let bestMidBrood: Asher | null = null;
   let closestThreat: Asher | null = null;
 
   for (let i = 0; i < ashers.length; i += 1) {
@@ -491,7 +523,11 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
     const isImminentSkitter =
       !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
-    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter) {
+    const isImminentEnragedRam =
+      !a.isBoss && a.enraged === true && a.y >= URGENT_ENRAGED_INTERCEPT_Y;
+    const isBrood = isBroodSplitter(a);
+    const isCloseBrood = isBrood && a.y >= URGENT_BROOD_INTERCEPT_Y;
+    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter || isImminentEnragedRam || isCloseBrood) {
       if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
         bestUrgent = a;
       }
@@ -510,6 +546,11 @@ export function selectBotTarget(state: SimState): Asher | null {
         bestSpitter = a;
       }
     }
+    if (isBrood && a.y >= MID_BROOD_INTERCEPT_Y) {
+      if (bestMidBrood === null || compareMidBroods(a, bestMidBrood) < 0) {
+        bestMidBrood = a;
+      }
+    }
   }
 
   if (bestUrgent !== null) {
@@ -521,6 +562,9 @@ export function selectBotTarget(state: SimState): Asher | null {
   if (bestBulwarkWarder !== null) {
     return bestBulwarkWarder;
   }
+  if (bestMidBrood !== null) {
+    return bestMidBrood;
+  }
 
   // Priority (4): focus engageable boss, or closest threat if boss is entering/staggered/absent
   if (engageableBoss !== null) {
@@ -529,25 +573,52 @@ export function selectBotTarget(state: SimState): Asher | null {
   return closestThreat;
 }
 
-/**
- * Computes the deterministic throttle tier to surf the 70%–90% Redline zone:
- * - Preemptively drop to tier 0 if any alive boss is telegraphing `heat_flare` and `heatRatio > 0.65`.
- * - Reserves thermal headroom against approaching `#10 flare-skitter` (`+10` heat self-destruct).
- * - `heatRatio >= 0.85` -> tier 0
- * - `heatRatio >= 0.72` -> tier 2 (< 0.78) or tier 1 (>= 0.78)
- * - `heatRatio < 0.72`  -> tier 3
- * Applies a single-shot overheat guard so high heat-per-shot weapons land inside Redline
- * instead of jumping over 100% on a single trigger pull.
- */
-export function chooseBotThrottleTier(state: SimState): ThrottleTier {
-  const maxHeat = state.turret.spec.maxHeat;
-  const heat = state.turret.heat;
+interface BotThermalEval {
+  maxHeat: number;
+  heat: number;
+  heatRatio: number;
+  bossTelegraphingHeatFlare: boolean;
+  bossFlareHeatAdd: number;
+  bossTelegraphingChargeInterrupt: boolean;
+  imminentHeatReserve: number;
+  hasUrgentWallThreat: boolean;
+  coolDownThreshold: number;
+  effectiveBaseHeatPerShot: number;
+  safeHeatCeiling: number;
+  effectiveCoolRate: number;
+  tier0GrossHeatPerSec: number;
+}
+
+const botThermalEvalScratch: BotThermalEval = {
+  maxHeat: 0,
+  heat: 0,
+  heatRatio: 0,
+  bossTelegraphingHeatFlare: false,
+  bossFlareHeatAdd: 0,
+  bossTelegraphingChargeInterrupt: false,
+  imminentHeatReserve: 0,
+  hasUrgentWallThreat: false,
+  coolDownThreshold: 0.85,
+  effectiveBaseHeatPerShot: 0,
+  safeHeatCeiling: 0,
+  effectiveCoolRate: 0,
+  tier0GrossHeatPerSec: 0,
+};
+
+const MANUAL_VENT_LOW_BARRIER_HP = 10;
+
+function evaluateBotThermalState(state: SimState): BotThermalEval {
+  const out = botThermalEvalScratch;
+  const maxHeat = Number.isFinite(state.turret.spec.maxHeat) ? Math.max(0, state.turret.spec.maxHeat) : 0;
+  const heat = Number.isFinite(state.turret.heat) ? Math.max(0, state.turret.heat) : 0;
   const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
 
   let bossTelegraphingHeatFlare = false;
   let bossFlareHeatAdd = 0;
   let bossTelegraphingChargeInterrupt = false;
   let imminentHeatReserve = 0;
+  let hasUrgentWallThreat = false;
+
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
     if (a.hp <= 0) {
@@ -583,7 +654,119 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
         imminentHeatReserve = spike;
       }
     }
+
+    if (
+      !hasUrgentWallThreat &&
+      isAsherEngageable(state, a) &&
+      (a.y > URGENT_NEAR_WALL_Y ||
+        (!a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y) ||
+        (!a.isBoss && a.enraged === true && a.y >= URGENT_ENRAGED_INTERCEPT_Y))
+    ) {
+      hasUrgentWallThreat = true;
+    }
   }
+
+  // [R23-1] Mirror engine.ts heatPerShot & coolRate multipliers (Law 1 thermal_suppression,
+  // Law 3 redline_brinkmanship, field tunings, and missing-HP adrenaline) and reserve active Boss
+  // heat_flare turretHeatAdd so single shots never slam into overheat lockout.
+  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const lawHeatPerShotMult =
+    activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+      ? clamp(activeLaw.heatPerShotMultiplier, 1, 2.5)
+      : 1;
+  const lawCoolMult =
+    activeLaw?.kind === 'thermal_suppression' && Number.isFinite(activeLaw.coolRateMultiplier)
+      ? clamp(activeLaw.coolRateMultiplier, 0.05, 1)
+      : 1;
+  const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+  const safeHp = Number.isFinite(state.hp) ? clamp(state.hp, 0, safeMaxHp) : safeMaxHp;
+  const missingTenPct = safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+    ? clamp(state.cardMods.missingHpHeatPer10Pct, 0, 100)
+    : 0;
+  const missingHpFireRate = Number.isFinite(state.cardMods.missingHpFireRatePer10Pct)
+    ? clamp(state.cardMods.missingHpFireRatePer10Pct, 0, 100)
+    : 0;
+  const tuningFireRateMult =
+    1 +
+    (Number.isFinite(state.cardMods.tuningFireRateBonus)
+      ? clamp(state.cardMods.tuningFireRateBonus, 0, 100)
+      : 0);
+  const tuningCoolMult =
+    1 +
+    (Number.isFinite(state.cardMods.tuningCoolRateBonus)
+      ? clamp(state.cardMods.tuningCoolRateBonus, 0, 100)
+      : 0);
+
+  const baseHeatPerShot = Number.isFinite(state.turret.spec.heatPerShot)
+    ? Math.max(0, state.turret.spec.heatPerShot)
+    : 0;
+  const effectiveBaseHeatPerShot =
+    baseHeatPerShot * lawHeatPerShotMult * (1 + missingTenPct * missingHpHeatRate);
+  const externalHeatReserve =
+    bossFlareHeatAdd + (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve);
+  const safeHeatCeiling =
+    maxHeat > 0
+      ? bossFlareHeatAdd > 0
+        ? Math.max(0, maxHeat * 0.97 - externalHeatReserve)
+        : Math.max(maxHeat * 0.65, maxHeat * 0.97 - externalHeatReserve)
+      : 0;
+
+  const tier0Spec = getThrottleTierSpec(0);
+  const baseFireRate = Number.isFinite(state.turret.spec.fireRate)
+    ? Math.max(0, state.turret.spec.fireRate)
+    : 0;
+  const baseCoolRate = Number.isFinite(state.turret.spec.coolRate)
+    ? Math.max(0, state.turret.spec.coolRate)
+    : 0;
+  const tier0FireRate =
+    baseFireRate *
+    tier0Spec.fireRateMult *
+    tuningFireRateMult *
+    (1 + missingTenPct * missingHpFireRate);
+  const tier0GrossHeatPerSec = tier0FireRate * effectiveBaseHeatPerShot * tier0Spec.heatPerShotMult;
+  const effectiveCoolRate = baseCoolRate * tuningCoolMult * lawCoolMult;
+
+  out.maxHeat = maxHeat;
+  out.heat = heat;
+  out.heatRatio = heatRatio;
+  out.bossTelegraphingHeatFlare = bossTelegraphingHeatFlare;
+  out.bossFlareHeatAdd = bossFlareHeatAdd;
+  out.bossTelegraphingChargeInterrupt = bossTelegraphingChargeInterrupt;
+  out.imminentHeatReserve = imminentHeatReserve;
+  out.hasUrgentWallThreat = hasUrgentWallThreat;
+  out.coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
+  out.effectiveBaseHeatPerShot = effectiveBaseHeatPerShot;
+  out.safeHeatCeiling = safeHeatCeiling;
+  out.effectiveCoolRate = effectiveCoolRate;
+  out.tier0GrossHeatPerSec = tier0GrossHeatPerSec;
+  return out;
+}
+
+/**
+ * Computes the deterministic throttle tier to surf the 70%–90% Redline zone:
+ * - Preemptively drop to tier 0 if any alive boss is telegraphing `heat_flare` and `heatRatio > 0.65`.
+ * - Reserves thermal headroom against approaching `#10 flare-skitter` (`+10` heat self-destruct).
+ * - `heatRatio >= 0.85` -> tier 0
+ * - `heatRatio >= 0.72` -> tier 2 (< 0.78) or tier 1 (>= 0.78)
+ * - `heatRatio < 0.72`  -> tier 3
+ * Applies a single-shot overheat guard so high heat-per-shot weapons land inside Redline
+ * instead of jumping over 100% on a single trigger pull.
+ */
+export function chooseBotThrottleTier(state: SimState): ThrottleTier {
+  const thermal = evaluateBotThermalState(state);
+  const {
+    maxHeat,
+    heat,
+    heatRatio,
+    bossTelegraphingHeatFlare,
+    bossFlareHeatAdd,
+    bossTelegraphingChargeInterrupt,
+    imminentHeatReserve,
+    coolDownThreshold,
+    effectiveBaseHeatPerShot,
+    safeHeatCeiling,
+  } = thermal;
 
   if (
     bossTelegraphingHeatFlare &&
@@ -599,7 +782,6 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   ) {
     return 0;
   }
-  const coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
   if (heatRatio >= coolDownThreshold) {
     return 0;
   }
@@ -615,29 +797,7 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
     tier = 1;
   }
 
-  const baseHeatPerShot = state.turret.spec.heatPerShot;
-  if (maxHeat > 0 && baseHeatPerShot > 0) {
-    // [R23-1] Mirror engine.ts heatPerShot multipliers (Law 3 redline_brinkmanship + missing-HP adrenaline)
-    // and reserve active Boss heat_flare turretHeatAdd so single shots never slam into overheat lockout.
-    const activeLaw = getActiveTidebringerRuleOverride(state);
-    const lawHeatPerShotMult =
-      activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
-        ? Math.max(1, Math.min(2.5, activeLaw.heatPerShotMultiplier))
-        : 1;
-    const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
-    const safeHp = Number.isFinite(state.hp) ? Math.max(0, Math.min(safeMaxHp, state.hp)) : safeMaxHp;
-    const missingTenPct = safeMaxHp > 0 ? Math.max(0, Math.min(10, ((safeMaxHp - safeHp) / safeMaxHp) * 10)) : 0;
-    const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
-      ? Math.max(0, Math.min(100, state.cardMods.missingHpHeatPer10Pct))
-      : 0;
-    const effectiveBaseHeatPerShot =
-      baseHeatPerShot * lawHeatPerShotMult * (1 + missingTenPct * missingHpHeatRate);
-    const externalHeatReserve =
-      bossFlareHeatAdd + (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve);
-    const safeHeatCeiling =
-      bossFlareHeatAdd > 0
-        ? Math.max(0, maxHeat * 0.97 - externalHeatReserve)
-        : Math.max(maxHeat * 0.65, maxHeat * 0.97 - externalHeatReserve);
+  if (maxHeat > 0 && effectiveBaseHeatPerShot > 0) {
     while (tier > 0) {
       const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
       if (nextHeat < safeHeatCeiling) {
@@ -648,6 +808,82 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   }
 
   return tier;
+}
+
+/**
+ * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
+ * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
+ * shields from `survival-emergency-purge-shield` (R26-S3).
+ */
+export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+  if (state.turret.overheated) {
+    return false;
+  }
+
+  const thermal = evaluateBotThermalState(state);
+  const {
+    maxHeat,
+    heat,
+    heatRatio,
+    bossTelegraphingHeatFlare,
+    bossFlareHeatAdd,
+    bossTelegraphingChargeInterrupt,
+    hasUrgentWallThreat,
+    coolDownThreshold,
+    effectiveBaseHeatPerShot,
+    safeHeatCeiling,
+    effectiveCoolRate,
+    tier0GrossHeatPerSec,
+  } = thermal;
+
+  // [R26-S2] Hard single-shot overheat guard: release fire when even the selected tier
+  // (including Tier 0) would push heat onto/past safeHeatCeiling or maxHeat.
+  if (maxHeat > 0 && effectiveBaseHeatPerShot > 0) {
+    const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+    if (nextHeat >= safeHeatCeiling || nextHeat >= maxHeat) {
+      return false;
+    }
+  }
+
+  // [R26-S2] Preemptive Boss heat_flare cooling: stop firing to cool at full passive rate.
+  if (
+    bossTelegraphingHeatFlare &&
+    (heatRatio > 0.65 || (maxHeat > 0 && heat + bossFlareHeatAdd >= maxHeat * 0.92))
+  ) {
+    return false;
+  }
+
+  // [R26-S2] High-heat cooldown guard: when cooling down from >= 85% (90% on interrupt)
+  // and Tier 0 firing would match or exceed passive cooling (e.g. T20 Law 1 0.82x cooling,
+  // Law 3 1.18x heat, or missing-HP adrenaline), release fire so heat actually drops.
+  if (
+    tier === 0 &&
+    heatRatio >= coolDownThreshold &&
+    tier0GrossHeatPerSec > 0 &&
+    tier0GrossHeatPerSec >= effectiveCoolRate - 1e-6
+  ) {
+    return false;
+  }
+
+  // [R26-S3] Manual Vent Barrier (`survival-emergency-purge-shield`) cash-in:
+  // when armed with low barrier HP (< 10) and no Boss interrupt or urgent wall threat,
+  // hold fire off until heat reaches ventBarrierCoolTargetHeat and grants +20 barrier.
+  const cm = state.cardMods;
+  const canGrantVentBarrier =
+    cm.hasManualVentBarrier &&
+    cm.ventBarrierArmed &&
+    maxHeat > 0 &&
+    effectiveCoolRate > 0 &&
+    cm.ventBarrierGrant > 0 &&
+    cm.ventBarrierMax > 0 &&
+    cm.ventBarrierHp < Math.min(MANUAL_VENT_LOW_BARRIER_HP, cm.ventBarrierMax) &&
+    (cm.ventBarrierMaxGrantsPerTide <= 0 ||
+      cm.ventBarrierGrantsInTide < cm.ventBarrierMaxGrantsPerTide);
+  if (canGrantVentBarrier && !bossTelegraphingChargeInterrupt && !hasUrgentWallThreat) {
+    return false;
+  }
+
+  return true;
 }
 
 export function chooseBotInput(state: SimState): SimInput {
@@ -663,6 +899,7 @@ export function chooseBotInput(state: SimState): SimInput {
   }
 
   const throttleTier = chooseBotThrottleTier(state);
+  const holdFire = shouldBotHoldFire(state, throttleTier);
 
   let aimX = target.x;
   let aimY = target.y;
@@ -676,7 +913,7 @@ export function chooseBotInput(state: SimState): SimInput {
   return {
     aimX,
     aimY,
-    holdFire: true,
+    holdFire,
     throttleTier,
   };
 }

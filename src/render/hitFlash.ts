@@ -37,7 +37,8 @@ interface HitFlashEntry {
 }
 
 // WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes & high-contrast non-flash cues on a single target
-// to <= 2.94 Hz (>= 340ms spacing) in BOTH Flash-ON and Flash-OFF, and cap concurrent horde-wide bright flashes.
+// AND across staggered horde-wide distinct targets to <= 2.94 Hz (>= 340ms spacing) in BOTH Flash-ON and
+// Flash-OFF, while preserving same-frame AoE concurrency (<= 8 targets triggered on the same tick).
 // Paired peakScale (0.09 -> <= 0.0846) and suppressed non-flash cue cap (0.11 <= 0.16) guarantee ΔL < 0.09 even
 // when white fill and cue overlap on the same pixel over #333845/#4e5460 + 2x Bulwark aura.
 const RAPID_HIT_WINDOW_MS = 340;
@@ -63,9 +64,10 @@ export class HitFlashController {
   private readonly entryPool: HitFlashEntry[] = [];
   private readonly lastTriggerMs = new Map<string, number>();
   private readonly lastBrightFlashMs = new Map<string, number>();
-  // Fixed 8-slot circular timestamp window capping horde-wide bright flash starts to <= 8 per 340ms
-  private readonly globalBrightTimes = new Float64Array(MAX_CONCURRENT_BRIGHT_FLASHES).fill(-1e9);
-  private globalBrightCursor = 0;
+  // Separate same-frame AoE bright concurrency (<= 8 distinct targets sharing lastGlobalBrightBurstMs)
+  // from staggered temporal bright onset rate (>= RAPID_HIT_WINDOW_MS = 340ms => <= 2.94 Hz).
+  private lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private currentBurstBrightCount = 0;
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
   private clockMs = 0;
@@ -136,6 +138,7 @@ export class HitFlashController {
       prevBright !== undefined &&
       this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
     let hordeBrightSaturated = false;
+    let opensNewGlobalBurst = false;
     if (!isSameFrame && !isRapidRepeat) {
       const otherBrightCount =
         existing !== undefined && existing.peakScale > 0.5
@@ -143,17 +146,17 @@ export class HitFlashController {
           : this.brightActiveCount;
       if (otherBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
         hordeBrightSaturated = true;
-      }
-      if (!hordeBrightSaturated) {
-        let recentGlobalBright = 0;
-        for (let i = 0; i < MAX_CONCURRENT_BRIGHT_FLASHES; i += 1) {
-          if (this.clockMs - this.globalBrightTimes[i]! < RAPID_HIT_WINDOW_MS) {
-            recentGlobalBright += 1;
-          }
-        }
-        if (recentGlobalBright >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+      } else if (this.clockMs === this.lastGlobalBrightBurstMs) {
+        if (this.currentBurstBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
           hordeBrightSaturated = true;
         }
+      } else if (
+        this.clockMs > this.lastGlobalBrightBurstMs &&
+        this.clockMs - this.lastGlobalBrightBurstMs < RAPID_HIT_WINDOW_MS
+      ) {
+        hordeBrightSaturated = true;
+      } else {
+        opensNewGlobalBurst = true;
       }
     }
     const suppressBright = isRapidRepeat || hordeBrightSaturated;
@@ -166,8 +169,12 @@ export class HitFlashController {
     this.lastTriggerMs.set(targetId, this.clockMs);
     if (!isSameFrame && !suppressBright) {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
-      this.globalBrightTimes[this.globalBrightCursor] = this.clockMs;
-      this.globalBrightCursor = (this.globalBrightCursor + 1) % MAX_CONCURRENT_BRIGHT_FLASHES;
+      if (opensNewGlobalBurst) {
+        this.lastGlobalBrightBurstMs = this.clockMs;
+        this.currentBurstBrightCount = 1;
+      } else {
+        this.currentBurstBrightCount += 1;
+      }
     }
     if (existing !== undefined) {
       const wasBright = existing.peakScale > 0.5;
@@ -309,8 +316,8 @@ export class HitFlashController {
     this.brightActiveCount = 0;
     this.lastTriggerMs.clear();
     this.lastBrightFlashMs.clear();
-    this.globalBrightTimes.fill(-1e9);
-    this.globalBrightCursor = 0;
+    this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this.currentBurstBrightCount = 0;
     this.clockMs = 0;
   }
 

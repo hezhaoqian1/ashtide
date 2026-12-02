@@ -87,9 +87,16 @@ export interface MultiRunSpreadEvaluation {
   readonly highVarianceWarning: boolean;
 }
 
+export interface ComparableMultiRunSpreadResult {
+  readonly comparable: boolean;
+  readonly issues: readonly string[];
+  readonly spread: MultiRunSpreadEvaluation;
+}
+
 /**
- * [R40-9] Evaluates intra-build multi-run dispersion (`(max - min) / median`) so high-variance
- * benchmark series (>15% by default) are flagged instead of attributed via single-series medians.
+ * [R40-9 / R42-4] Evaluates intra-build multi-run dispersion (`(max - min) / median`) so
+ * high-variance benchmark series (>15% by default) and corrupted non-positive / zero-median
+ * samples are flagged instead of silently reported as 0% variance.
  */
 export function evaluateMultiRunSpread(
   samples: readonly number[],
@@ -116,7 +123,15 @@ export function evaluateMultiRunSpread(
   const minRaw = finite[0] ?? 0;
   const maxRaw = finite[finite.length - 1] ?? 0;
   const medianRaw = pickPercentile(finite, 50);
-  const rawSpreadRatio = medianRaw > 0 ? (maxRaw - minRaw) / medianRaw : 0;
+  const hasNonPositive = minRaw <= 0;
+  let spreadRatio: number;
+  if (medianRaw > 0) {
+    spreadRatio = roundMetric((maxRaw - minRaw) / medianRaw, 4);
+  } else if (finite.length >= 2 && maxRaw > minRaw) {
+    spreadRatio = Number.POSITIVE_INFINITY;
+  } else {
+    spreadRatio = 0;
+  }
   const safeThreshold =
     Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
   return {
@@ -124,8 +139,127 @@ export function evaluateMultiRunSpread(
     min: roundMetric(minRaw, 3),
     median: roundMetric(medianRaw, 3),
     max: roundMetric(maxRaw, 3),
-    spreadRatio: roundMetric(rawSpreadRatio, 4),
-    highVarianceWarning: finite.length >= 2 && rawSpreadRatio > safeThreshold,
+    spreadRatio,
+    highVarianceWarning:
+      finite.length >= 2 && (hasNonPositive || !Number.isFinite(spreadRatio) || spreadRatio > safeThreshold),
+  };
+}
+
+/**
+ * [R42-4] Enforces strict cross-run comparability before summarizing multi-run benchmark spread.
+ * Rejects mixed screenshotsEnabled/mode/noHitstop/seed/turret/tree-hash/viewport/warmup/measured
+ * settings, dirty working trees, console errors, or corrupted zero-frame / non-positive timings.
+ */
+export function evaluateComparableMultiRunSpread(
+  reports: readonly PlaytestRunReport[],
+  warnThresholdRatio = 0.15,
+): ComparableMultiRunSpreadResult {
+  const issues: string[] = [];
+  if (reports.length < 2) {
+    issues.push(`at least 2 reports are required to evaluate multi-run spread (got ${reports.length})`);
+  }
+
+  for (let i = 0; i < reports.length; i += 1) {
+    const r = reports[i]!;
+    if (r.consoleErrors.length > 0) {
+      issues.push(`run[${i}]: consoleErrors.length=${r.consoleErrors.length} (must be 0)`);
+    }
+    if (r.gameplay.consoleErrorCount !== 0) {
+      issues.push(
+        `run[${i}]: gameplay.consoleErrorCount=${String(r.gameplay.consoleErrorCount)} (must be 0)`,
+      );
+    }
+    if (
+      !Number.isFinite(r.performance.combatFrameWorkMs.count) ||
+      r.performance.combatFrameWorkMs.count <= 0
+    ) {
+      issues.push(
+        `run[${i}]: performance.combatFrameWorkMs.count=${String(r.performance.combatFrameWorkMs.count)} (must be finite > 0)`,
+      );
+    }
+    if (
+      !Number.isFinite(r.performance.combatFrameWorkMs.p50) ||
+      r.performance.combatFrameWorkMs.p50 <= 0
+    ) {
+      issues.push(
+        `run[${i}]: performance.combatFrameWorkMs.p50=${String(r.performance.combatFrameWorkMs.p50)} (must be finite > 0)`,
+      );
+    }
+    if (r.environment.gameDirty !== false) {
+      issues.push(`run[${i}]: environment.gameDirty=${String(r.environment.gameDirty)} (must be false)`);
+    }
+    if (r.environment.qaHarnessDirty !== false) {
+      issues.push(
+        `run[${i}]: environment.qaHarnessDirty=${String(r.environment.qaHarnessDirty)} (must be false)`,
+      );
+    }
+    if (
+      typeof r.environment.gameTreeHash !== 'string' ||
+      r.environment.gameTreeHash.trim().length === 0
+    ) {
+      issues.push(`run[${i}]: environment.gameTreeHash is missing`);
+    }
+    if (
+      typeof r.environment.qaHarnessTreeHash !== 'string' ||
+      r.environment.qaHarnessTreeHash.trim().length === 0
+    ) {
+      issues.push(`run[${i}]: environment.qaHarnessTreeHash is missing`);
+    }
+  }
+
+  const base = reports[0];
+  if (base !== undefined) {
+    for (let i = 1; i < reports.length; i += 1) {
+      const cur = reports[i]!;
+      const checkField = (label: string, a: unknown, b: unknown): void => {
+        if (a !== b) {
+          issues.push(`run[${i}] ${label} mismatch: ${String(a)} vs ${String(b)}`);
+        }
+      };
+      checkField('mode', base.mode, cur.mode);
+      checkField('policy', base.policy, cur.policy);
+      checkField('noHitstop', base.noHitstop, cur.noHitstop);
+      checkField('ticksPerFrame', base.ticksPerFrame, cur.ticksPerFrame);
+      checkField('gameplay.turretId', base.gameplay.turretId, cur.gameplay.turretId);
+      checkField('gameplay.seed', base.gameplay.seed, cur.gameplay.seed);
+      checkField('environment.gameTreeHash', base.environment.gameTreeHash, cur.environment.gameTreeHash);
+      checkField(
+        'environment.qaHarnessTreeHash',
+        base.environment.qaHarnessTreeHash,
+        cur.environment.qaHarnessTreeHash,
+      );
+      checkField(
+        'environment.screenshotsEnabled',
+        base.environment.screenshotsEnabled,
+        cur.environment.screenshotsEnabled,
+      );
+      checkField('environment.pace', base.environment.pace, cur.environment.pace);
+      checkField('environment.policyVersion', base.environment.policyVersion, cur.environment.policyVersion);
+      checkField('environment.unlockAllCards', base.environment.unlockAllCards, cur.environment.unlockAllCards);
+      checkField('environment.startTide', base.environment.startTide, cur.environment.startTide);
+      checkField(
+        'environment.crossOriginIsolated',
+        base.environment.crossOriginIsolated,
+        cur.environment.crossOriginIsolated,
+      );
+      checkField('environment.rendererType', base.environment.rendererType, cur.environment.rendererType);
+      checkField('environment.webglRenderer', base.environment.webglRenderer, cur.environment.webglRenderer);
+      checkField(
+        'environment.viewport',
+        `${base.environment.viewport.width}x${base.environment.viewport.height}@${base.environment.viewport.dpr}x`,
+        `${cur.environment.viewport.width}x${cur.environment.viewport.height}@${cur.environment.viewport.dpr}x`,
+      );
+      checkField('performance.warmupFrames', base.performance.warmupFrames, cur.performance.warmupFrames);
+      checkField('performance.measuredFrames', base.performance.measuredFrames, cur.performance.measuredFrames);
+    }
+  }
+
+  const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
+  const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
+  return {
+    comparable: issues.length === 0,
+    issues,
+    spread,
   };
 }
 
@@ -977,11 +1111,21 @@ export function evaluatePolicyPairGate(
     });
   }
 
-  if (combatFrames > 0 && tacticalTier0Ratio > 0.65) {
+  if (
+    combatFrames > 0 &&
+    tacticalTier0Ratio > 0.65 &&
+    (!Number.isFinite(t.redlineFrameRatio) ||
+      t.redlineFrameRatio < 0.65 ||
+      tacticalTier0Ratio > 0.8 ||
+      t.outcome !== 'victory')
+  ) {
+    const redlineLabel = Number.isFinite(t.redlineFrameRatio)
+      ? `${(t.redlineFrameRatio * 100).toFixed(1)}%`
+      : 'n/a';
     alarms.push({
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
     });
   }
 

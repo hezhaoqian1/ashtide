@@ -22,6 +22,11 @@ export {
   type WaitForPageTargetOptions,
 } from './cdp.ts';
 export {
+  formatCliUsage,
+  formatComparableMultiRunSpreadSummary,
+  formatMultiRunSpreadSummary,
+  formatPolicyPairSummary,
+  formatRunSummary,
   parseCliArgs,
   validateRunReport,
   type ParsedCliArgs,
@@ -55,6 +60,7 @@ export {
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
   buildPlaytestUrl,
+  computeCombatEffectiveFps,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
@@ -66,9 +72,13 @@ export {
   compareDeterminism,
   computeHeapSummary,
   computePercentiles,
+  evaluateComparableMultiRunSpread,
   evaluateDifficultyGate,
+  evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   roundMetric,
+  type ComparableMultiRunSpreadResult,
+  type MultiRunSpreadEvaluation,
 } from './stats.ts';
 export { createViteQaConfig, type ViteQaConfig, type ViteQaServerOptions } from './vite-qa.config.ts';
 export type {

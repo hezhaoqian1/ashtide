@@ -1068,7 +1068,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       s.sim.ashers = [skitter];
 
       const barrierSpy = vi.spyOn(s.soundEngine, 'playBarrierDeflect');
-      const volatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+      const volatileSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
       const turretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
 
       s.capturePreStepAsherSnapshots();
@@ -4189,7 +4189,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
 
       // Sub-case B (Zero false-positive guard — primary linear kill aligned with burn zone radial ray):
       // Primary piercing shot kills shielded slag-aegis (10 shield, 5 hp) directly above burn zone center (same radial angle -PI/2),
-      // triggering fuel_air_blast (0 remaining targets) -> primary shot MUST NOT be marked secondary and MUST keep its 1 true clang
+      // triggering fuel_air_blast onto an off-axis unshielded bystander (hitCount: 1) -> primary shot MUST NOT be marked secondary and MUST keep its 1 true clang
       {
         const { s } = createSceneHarness('ridgebreaker');
         s.accessibility = makeA11y(true, 1.0);
@@ -4202,7 +4202,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.pointerDownLeft = false;
 
         const targetAegis = { ...makeSlagAegis(1515, 270, 390, 10, 5), armor: 0, kbResist: 1 };
-        s.sim.ashers = [targetAegis];
+        const unshieldedBystander = { ...makeSlagAegis(1516, 220, 420, 0, 200), armor: 0, kbResist: 1 };
+        s.sim.ashers = [targetAegis, unshieldedBystander];
         s.sim.burnZones = [
           {
             id: 9002,
@@ -7735,6 +7736,65 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.impactRings.some((r) => r.active && r.color === 0xff6b2b && r.startRadius === 4),
         'Pass 2: 0 false Redline hit rings from #56 relay -> #42 linkage',
       ).toBe(false);
+    });
+
+    it('[R45-D1 R2 · P1] #44 capacitor strike (handleCapacitorStrikeHit): snapshots pre-interrupt Boss coords under 78.75px charge_interrupt pushback so arc_chain.toY, hop-2 curX/curY search, and Pass 1/2 Redline isolation stay intact', () => {
+      const { s } = createSceneHarness('ridgebreaker');
+      s.accessibility = makeA11y(true, 1.0);
+      expect(applyUpgradeCard(s.sim, 'ballistics-capacitor-strike', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.tick = 40; s.sim.tide = 5; s.sim.phase = 'combat'; s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 75; s.sim.turret.fireCooldown = 0; s.sim.turret.overheated = false;
+      s.sim.projectiles = []; s.sim.expansionMods!.capacitorChargeCount = 4;
+      s.aimX = 200; s.aimY = 790; s.pointerDownLeft = true;
+
+      // Hop-0 sky strike hits triggerHost (2701) at (222, 798); Hop-1 chains to Boss (2700) at (300, 730) -> 78.75px pushback;
+      // Hop-2 searches from pre-interrupt (300, 730) reaching hop2Target (2702) at (380, 770) (89.4px <= 122.25px vs 143.2px drifted!)
+      const triggerHost = { ...makeSlagAegis(2701, 222, 798, 0, 500), armor: 0, kbResist: 1 };
+      const bossStartX = 300; const bossStartY = 730;
+      const boss = makeIronspineLungeBoss(2700, bossStartX, bossStartY, { chargeInterruptPushbackPx: 78.75 });
+      const hop2Target = { ...makeSlagAegis(2702, 380, 770, 0, 400), armor: 0, kbResist: 1 };
+      s.sim.ashers = [triggerHost, boss, hop2Target];
+
+      const internals = s as unknown as {
+        hitSecondaryFlagsScratch: Uint8Array;
+        damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+      };
+      const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+      const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+      vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+        enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+        origEnqueue(hit);
+      });
+
+      s.update(100, 17);
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find((e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+        e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger' && e.targetId === boss.id);
+      expect(ciEv, 'precondition: #44 hop-1 triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y).toBeCloseTo(bossStartY - 78.75, 4);
+
+      const arcs = evs.filter((e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+        e.type === 'arc_chain' && e.arcSource === 'capacitor');
+      expect(arcs.length, '#44 hop-2 must search from pre-interrupt Boss curX/curY').toBe(3);
+
+      const mainHitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === triggerHost.id);
+      const skyHitIdx = evs.findIndex((e, idx) => idx > mainHitIdx && e.type === 'hit' && e.targetId === triggerHost.id);
+      const bossHitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === boss.id);
+      const hop2HitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === hop2Target.id);
+      expect(skyHitIdx > mainHitIdx && bossHitIdx > skyHitIdx && hop2HitIdx > bossHitIdx).toBe(true);
+
+      const bossHit = evs[bossHitIdx] as Extract<SimEvent, { type: 'hit' }>;
+      const hop2Hit = evs[hop2HitIdx] as Extract<SimEvent, { type: 'hit' }>;
+      expect(Math.abs(arcs[1]!.toX - bossHit.x)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(arcs[1]!.toY - bossHit.y)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(arcs[2]!.fromX - bossHit.x)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(arcs[2]!.fromY - bossHit.y)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(arcs[2]!.toX - hop2Hit.x)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(arcs[2]!.toY - hop2Hit.y)).toBeLessThanOrEqual(1e-6);
+
+      expect([internals.hitSecondaryFlagsScratch[mainHitIdx], internals.hitSecondaryFlagsScratch[skyHitIdx], internals.hitSecondaryFlagsScratch[bossHitIdx], internals.hitSecondaryFlagsScratch[hop2HitIdx]]).toEqual([0, 1, 1, 1]);
+      expect(enqueuedHits.find((h) => h.targetId === String(boss.id))?.isRedline).toBe(false);
+      expect(enqueuedHits.find((h) => h.targetId === String(hop2Target.id))?.isRedline).toBe(false);
     });
   });
 

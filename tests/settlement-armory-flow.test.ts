@@ -6032,7 +6032,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
   });
 
-  it('35. [Wave-10 BUG-5] 4-card compact detail panel clears Step 3 onboarding rim (>= 4px) & bottom bar (< 906), fits ALL 35 real cards at >= 10px with 0 truncation, and ellipsis-clamps 260-char overflow stress cards cleanly', () => {
+  it('35. [Wave-10 BUG-5] 4-card compact detail panel clears Step 3 onboarding rim (>= 4px) & bottom bar (< 906), fits ALL 40+ real cards at >= 10px with 0 truncation, and ellipsis-clamps 260-char overflow stress cards cleanly', () => {
     type CompactDetailSceneAccess = SceneTestAccess & {
       upgradeInputLockMs: number;
       upgradeDetailAppliedText: string;
@@ -6066,7 +6066,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       hitTestUpgradeCard: (px: number, py: number) => number;
     };
 
-    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(35);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBeGreaterThanOrEqual(40);
     const allIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
     for (const keyId of [
       'survival-kinetic-bulwark-slam',

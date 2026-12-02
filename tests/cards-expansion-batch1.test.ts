@@ -181,12 +181,12 @@ function stepAndCollect(
 
 describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, #56)', () => {
   it('passes static compliance audit: 10/10 registered, zero forbidden terms, oneLiner <= 28 chars, non-empty tradeoffSummary, and opt-in pool isolation', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(15);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(35);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(20);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(40);
 
     const forbiddenTerm = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸|波次/i;
     const seenIds = new Set<string>();
@@ -2033,7 +2033,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     keepCombatOpen(state);
     state.tide = 4;
 
-    for (const card of EXPANSION_UPGRADE_CARDS) {
+    // Batch 1 + 2A stress set (Batch 2B 20-card stress guardrail lives in cards-expansion-batch2b.test.ts)
+    for (const card of EXPANSION_UPGRADE_CARDS.slice(0, 15)) {
       expect(applyUpgradeCard(state, card.id)).toBe(true);
     }
 
@@ -4113,7 +4114,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('minMaxBarrier: 48');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore']");
     expect(doc).toContain('hitsPerShieldRefill: 2');
     expect(doc).toContain('shieldRefillAmount: 4');
     expect(doc).toContain('forgeCooldownSec: 0.45');

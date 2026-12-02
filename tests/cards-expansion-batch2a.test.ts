@@ -184,12 +184,12 @@ function stepAndCollect(
 
 describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
   it('registers 15 expansion / 35 total cards cleanly with exact metadata, bidirectional synergies, 92-key CardModifiers, and zero forbidden terms', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(15);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(35);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(20);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(40);
 
     const baseState = createSimState(2026001);
     expect(Object.keys(baseState.cardMods).length).toBe(96);
@@ -2033,17 +2033,20 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(crHit.damage).toBeCloseTo(94, 2);
   });
 
-  it('[bbbbfd95 · Fix 6] #43 pain-shackle: excludes ridgebreaker+cinderlob, enforces max 1 active link per enemy (no hub), enforces 9-tick (0.15s) per-link transfer cooldown, and hashes cooldownTicksLeft', () => {
+  it('[bbbbfd95 · Fix 6] #43 pain-shackle: excludes ridgebreaker+cinderlob+mawbore, enforces max 1 active link per enemy (no hub), enforces 9-tick (0.15s) per-link transfer cooldown, and hashes cooldownTicksLeft', () => {
     const card43 = EXPANSION_CARD_BY_ID['ballistics-pain-shackle']!;
     expect(card43.draftPolicy.excludedTurrets).toContain('cinderlob');
     expect(card43.draftPolicy.excludedTurrets).toContain('ridgebreaker');
-    const rbSim = createSimState(95160, {
-      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
-      includeExpansionCards: true,
-    });
-    rbSim.tide = 3;
-    expect(rollUpgradeChoices(rbSim, 40).some((c) => c.id === 'ballistics-pain-shackle')).toBe(false);
-    expect(applyUpgradeCard(rbSim, 'ballistics-pain-shackle')).toBe(false);
+    expect(card43.draftPolicy.excludedTurrets).toContain('mawbore');
+    for (const exclId of ['ridgebreaker', 'mawbore'] as const) {
+      const exclSim = createSimState(95160, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[exclId]),
+        includeExpansionCards: true,
+      });
+      exclSim.tide = 3;
+      expect(rollUpgradeChoices(exclSim, 40).some((c) => c.id === 'ballistics-pain-shackle')).toBe(false);
+      expect(applyUpgradeCard(exclSim, 'ballistics-pain-shackle')).toBe(false);
+    }
 
     // 1. Max 1 active link per enemy: A-B linked, then hitting C prunes A-B and forms B-C (no hub on B!)
     const sim = createSimState(95161, {
@@ -2081,17 +2084,17 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(sim.painShackles![0]!.bId).toBe(c.id);
 
     // 2. 9-tick (0.15s) per-link transfer cooldown stops multi-pellet / rapid spam
-    const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
     const cdSim = createSimState(95162, {
-      ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, damage: 40, critChance: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 40, projectileCount: 5, spreadRad: 0.14, critChance: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,
     });
     keepCombatOpen(cdSim);
     cdSim.tide = 3;
-    applyUpgradeCard(cdSim, 'ballistics-pain-shackle');
+    expect(applyUpgradeCard(cdSim, 'ballistics-pain-shackle')).toBe(true);
     const t1 = makeTestAsher({ id: 95164, x: TURRET_X, y: 740, radius: 28, hp: 5000, maxHp: 5000 });
     const t2 = makeTestAsher({ id: 95165, x: TURRET_X + 70, y: 740, radius: 14, hp: 5000, maxHp: 5000 });
     cdSim.ashers.push(t1, t2);

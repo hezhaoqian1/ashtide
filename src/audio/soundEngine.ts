@@ -2423,25 +2423,30 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       return false;
     }
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.throttledCount += 1;
       return false;
     }
 
     const acquiredGeneration = record.generation;
-    const now = slot.nowSec;
     const base = dbToGain(-4.5);
     const recipe = BOSS_WARNING_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = recipe.durationSec;
@@ -2507,10 +2512,18 @@ export class ProceduralSoundEngine {
       airGain.connect(voiceBus);
       airEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
-      return this.commitVoice(record, acquiredGeneration, slot);
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
+        now,
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
@@ -2526,25 +2539,30 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       return false;
     }
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.throttledCount += 1;
       return false;
     }
 
     const acquiredGeneration = record.generation;
-    const now = slot.nowSec;
     const base = dbToGain(-4);
     const recipe = BOSS_SPAWN_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = 1.67;
@@ -2611,10 +2629,18 @@ export class ProceduralSoundEngine {
       noiseGain.connect(voiceBus);
       noiseEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
-      return this.commitVoice(record, acquiredGeneration, slot);
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
+        now,
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
@@ -5509,24 +5535,29 @@ export class ProceduralSoundEngine {
     noises: readonly NoiseLayerSpec[],
     slot: PreparedVoiceSlot,
   ): boolean {
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const baseTime = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     if (!ctx || !voiceBus) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       return false;
     }
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.throttledCount += 1;
       return false;
     }
 
     const acquiredGeneration = record.generation;
-    const baseTime = slot.nowSec;
     const nodes = record.nodes;
 
     try {
@@ -5617,10 +5648,18 @@ export class ProceduralSoundEngine {
         entry.bufferOffset = this.nextBufferOffset(buffer);
       }
 
-      return this.commitVoice(record, acquiredGeneration, slot);
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
+        baseTime,
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.preparedSlotScratch.preemptCandidateGeneration = 0;
       this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
@@ -5629,13 +5668,14 @@ export class ProceduralSoundEngine {
   private commitVoice(
     record: PooledVoiceRecord,
     acquiredGeneration: number,
-    slot: PreparedVoiceSlot,
+    throttleKey: string,
+    throttleMs: number,
+    priority: VoicePriority,
+    nowSec: number,
+    nowMs: number,
+    preemptCandidate: PooledVoiceRecord | null,
+    preemptCandidateGeneration: number,
   ): boolean {
-    const preemptCandidate = slot.preemptCandidate;
-    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
-    this.preparedSlotScratch.preemptCandidate = null;
-    this.preparedSlotScratch.preemptCandidateGeneration = 0;
-
     if (this.disposed) {
       this.resetVoiceRecordPool(false);
       return false;
@@ -5742,17 +5782,17 @@ export class ProceduralSoundEngine {
       }
     }
 
-    record.tag = slot.throttleKey;
-    record.priority = slot.priority;
-    record.startedAtSec = slot.nowSec;
+    record.tag = throttleKey;
+    record.priority = priority;
+    record.startedAtSec = nowSec;
     record.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
     record.remainingSources = sourceCount;
     record.released = false;
 
     this.activeVoiceHandles.push(record);
     this.playedCount += 1;
-    if (slot.throttleMs > 0) {
-      this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
+    if (throttleMs > 0) {
+      this.lastPlayedMs.set(throttleKey, nowMs);
     }
 
     const activeEpoch = record.epoch;
