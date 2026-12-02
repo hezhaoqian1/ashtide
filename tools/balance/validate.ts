@@ -1820,7 +1820,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
   let maxSprinterSpeed = 0;
-  for (const ash of bundle.ashlings) {
+  for (const ash of [...bundle.ashlings, ...(bundle.expansionAshlings ?? [])]) {
     if (ash.archetype === 'sprinter' && isFiniteNum(ash.speed) && ash.speed > maxSprinterSpeed) {
       maxSprinterSpeed = ash.speed;
     }
@@ -2528,6 +2528,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     let pooledHeatCap = 0;
     let pooledHullPlatingHp = 0;
     let pooledArmorPen = 0;
+    let minBarrelDmgPerStack = Number.POSITIVE_INFINITY;
+    let maxCadenceWithHeatDiscount = 0;
     const earliestArmoredTide = earliestTideByArchetype.get('armored') ?? Number.POSITIVE_INFINITY;
     for (const tuning of bundle.tunings) {
       const stacks = resolveTuningStacks(tuning);
@@ -2536,6 +2538,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         case 'barrel_damage':
           if (isFiniteNum(eff.damageBonusRatio) && eff.damageBonusRatio > 0) {
             pooledBarrelDmg += eff.damageBonusRatio * stacks;
+            minBarrelDmgPerStack = Math.min(minBarrelDmgPerStack, eff.damageBonusRatio);
           }
           break;
         case 'fire_cadence':
@@ -2549,6 +2552,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             eff.heatPerShotMultiplier < 1
           ) {
             pooledFeedHeatMult *= Math.pow(eff.heatPerShotMultiplier, stacks);
+            if (isFiniteNum(eff.fireRateBonusRatio) && eff.fireRateBonusRatio > maxCadenceWithHeatDiscount) {
+              maxCadenceWithHeatDiscount = eff.fireRateBonusRatio;
+            }
           }
           break;
         case 'cooling_capacity':
@@ -2586,6 +2592,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (pooledBarrelDmg > 0.08 + 1e-9) {
       errors.push(
         `tunings[barrel_damage]: pooled max stacked damageBonusRatio (${pooledBarrelDmg.toFixed(4)}) must be <= 0.08`,
+      );
+    }
+    if (
+      Number.isFinite(minBarrelDmgPerStack) &&
+      maxCadenceWithHeatDiscount > 0 &&
+      minBarrelDmgPerStack <= maxCadenceWithHeatDiscount + 1e-9
+    ) {
+      errors.push(
+        `tunings[barrel_damage]: damageBonusRatio (${minBarrelDmgPerStack.toFixed(4)}) must strictly exceed fire_cadence (${maxCadenceWithHeatDiscount.toFixed(4)}) when fire_cadence also discounts heatPerShotMultiplier < 1`,
       );
     }
     if (pooledFeedRate > 0.08 + 1e-9) {
@@ -3220,6 +3235,71 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               warnings.push(
                 `${cardContext}[redline_governor_valve]: turret[${t.id}] Tier-2 redline shot heat (${tier2RedlineShot.toFixed(2)}) >= redline band width (${bandWidth.toFixed(2)}); consider excluding or widening band`,
               );
+            }
+          }
+          // Cross-card overheat_blast x redline_governor_valve discrete 60Hz cycle AoE DPS warning
+          if (effect.forcedOverheatRatio < 1 - 1e-9) {
+            const forcedHeatLimit = HEAT_MAX * effect.forcedOverheatRatio;
+            for (const baseCard of bundle.cards) {
+              if (
+                cardPolicy.exclusiveGroup !== undefined &&
+                baseCard.draftPolicy.exclusiveGroup === cardPolicy.exclusiveGroup
+              ) {
+                continue;
+              }
+              const baseExcl = new Set(baseCard.draftPolicy.excludedTurrets ?? []);
+              for (const baseEff of baseCard.ruleHook.effects) {
+                if (
+                  baseEff.kind !== 'overheat_blast' ||
+                  !isFiniteNum(baseEff.damage) ||
+                  !isFiniteNum(baseEff.extraLockSec) ||
+                  !isFiniteNum(baseEff.heatPerShotMultiplier)
+                ) {
+                  continue;
+                }
+                for (const t of bundle.turrets) {
+                  if (
+                    excludedSet.has(t.id) ||
+                    baseExcl.has(t.id) ||
+                    !isFiniteNum(t.stats.fireRate) ||
+                    t.stats.fireRate <= 0 ||
+                    !isFiniteNum(t.stats.heatPerShot) ||
+                    t.stats.heatPerShot <= 0 ||
+                    !isFiniteNum(t.stats.coolPerSec) ||
+                    !isFiniteNum(t.stats.overheatLockSec)
+                  ) {
+                    continue;
+                  }
+                  const dt = 1 / 60;
+                  const t3BaseShot = t.stats.heatPerShot * 1.9 * baseEff.heatPerShotMultiplier;
+                  const t3Interval = 1 / (t.stats.fireRate * 1.55);
+                  const coolPerTick = t.stats.coolPerSec * dt;
+                  let simHeat = HEAT_MAX * 0.25;
+                  let cdSec = 0;
+                  let reheatTicks = 0;
+                  while (simHeat < forcedHeatLimit - 1e-9 && reheatTicks < 60 * 60) {
+                    if (cdSec > 0) cdSec -= dt;
+                    let shotsInTick = 0;
+                    while (cdSec <= 1e-9 && simHeat < forcedHeatLimit - 1e-9 && shotsInTick < 8) {
+                      const inRedline = simHeat >= HEAT_MAX * 0.7 - 1e-9;
+                      simHeat += t3BaseShot * (inRedline ? effect.redlineHeatMultiplier : 1);
+                      cdSec += t3Interval;
+                      shotsInTick += 1;
+                    }
+                    if (simHeat < forcedHeatLimit - 1e-9) {
+                      simHeat = Math.max(0, simHeat - coolPerTick);
+                    }
+                    reheatTicks += 1;
+                  }
+                  const discreteCycleSec = (reheatTicks + 1) / 60 + t.stats.overheatLockSec + baseEff.extraLockSec;
+                  const cycleAoeDps = baseEff.damage / discreteCycleSec;
+                  if (cycleAoeDps > 72 + 1e-9) {
+                    warnings.push(
+                      `${cardContext}[redline_governor_valve]: co-draft with card[${baseCard.id}][overheat_blast] on turret[${t.id}] pushes discrete 60Hz cycle AoE DPS to ${cycleAoeDps.toFixed(2)} (> 72, forcedOverheatRatio=${effect.forcedOverheatRatio}); consider sharing exclusiveGroup "overheat_stance"`,
+                    );
+                  }
+                }
+              }
             }
           }
         }
@@ -3936,15 +4016,30 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         for (const other of bundle.expansionCards ?? []) {
           if (other === undefined || other.id === cardId) continue;
+          if (
+            cardPolicy.exclusiveGroup !== undefined &&
+            other.draftPolicy.exclusiveGroup === cardPolicy.exclusiveGroup
+          ) {
+            continue;
+          }
           const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
           const sharesTurret = eligibleTurrets.some((t) => !otherExcl.has(t.id));
           if (!sharesTurret) continue;
           for (const oe of other.ruleHook.effects) {
             if (oe === null || typeof oe !== 'object') continue;
-            if (oe.kind === 'ember_detonator_charges' && isFiniteNum(oe.burnDurationSec) && oe.burnDurationSec > 0) {
-              if (validArm && effect.armingGraceSec >= oe.burnDurationSec - 1e-9) {
+            const oeRec = oe as unknown as Readonly<Record<string, unknown>>;
+            const oeKind = oeRec['kind'];
+            const oeBurnDur = oeRec['burnDurationSec'];
+            const oeBurnDps = oeRec['burnDps'];
+            if (
+              (oeKind === 'ember_detonator_charges' ||
+                (oeKind === 'slag_mine_stake_deploy' && isFiniteNum(oeBurnDps) && oeBurnDps > 0)) &&
+              isFiniteNum(oeBurnDur) &&
+              oeBurnDur > 0
+            ) {
+              if (validArm && effect.armingGraceSec >= oeBurnDur - 1e-9) {
                 errors.push(
-                  `${cardContext}[scorch_fuel_air_blast]: armingGraceSec (${effect.armingGraceSec}s) >= card[${other.id}] burnDurationSec (${oe.burnDurationSec}s)`,
+                  `${cardContext}[scorch_fuel_air_blast]: armingGraceSec (${effect.armingGraceSec}s) >= card[${other.id}] burnDurationSec (${oeBurnDur}s)`,
                 );
               }
             }
@@ -4018,6 +4113,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           effect.activeHeatMultiplier <= 1.8 + 1e-9;
         if (!hasDownside) {
           errors.push(`${cardContext}[pain_shackle_link]: activeHeatMultiplier must be in [1.05, 1.8]`);
+        }
+        if (
+          effect.directDamageMultiplier !== undefined &&
+          (!isFiniteNum(effect.directDamageMultiplier) ||
+            effect.directDamageMultiplier <= 0 ||
+            effect.directDamageMultiplier > 1 + 1e-9)
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: optional directDamageMultiplier must be in (0, 1.0]`);
+        }
+        if (
+          effect.armorShred !== undefined &&
+          (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 0.75 + 1e-9)
+        ) {
+          errors.push(`${cardContext}[pain_shackle_link]: optional armorShred must be in [0, 0.75]`);
         }
         for (const t of bundle.turrets) {
           if (t.delivery === 'delayed_mortar' && !excludedSet.has(t.id)) {
@@ -4168,8 +4277,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const blastCap = num('blastDamageCap');
           const blastShred = num('blastArmorShred');
           const tier3Spread = num('tier3SpreadAddDeg');
-          if (!isFiniteNum(heatPerStack) || heatPerStack <= 0 || heatPerStack > 60) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: heatPerStack must be in (0, 60]`);
+          if (!isFiniteNum(heatPerStack) || heatPerStack < 10 - 1e-9 || heatPerStack > 60) {
+            errors.push(`${cardContext}[furnace_overpressure_chamber]: heatPerStack must be in [10, 60]`);
           }
           if (!isFiniteNum(maxStacks) || !Number.isInteger(maxStacks) || maxStacks < 1 || maxStacks > 10) {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks must be an integer in [1, 10]`);
@@ -4177,8 +4286,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!isFiniteNum(idleResetSec) || idleResetSec <= 0 || idleResetSec > 10) {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: idleResetSec must be in (0, 10]`);
           }
-          if (!isFiniteNum(directDmgPerStack) || directDmgPerStack <= 0 || directDmgPerStack > 0.15) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: directDamageBonusPerStack must be in (0, 0.15]`);
+          if (!isFiniteNum(directDmgPerStack) || directDmgPerStack <= 0 || directDmgPerStack > 0.08 + 1e-9) {
+            errors.push(`${cardContext}[furnace_overpressure_chamber]: directDamageBonusPerStack must be in (0, 0.08]`);
           }
           if (isFiniteNum(maxStacks) && isFiniteNum(directDmgPerStack) && maxStacks * directDmgPerStack > 0.35 + 1e-9) {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: maxStacks * directDamageBonusPerStack must be <= 0.35`);
@@ -4189,15 +4298,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!isFiniteNum(blastDmgPerStack) || blastDmgPerStack <= 0 || blastDmgPerStack > 120) {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamagePerStack must be in (0, 120]`);
           }
-          if (!isFiniteNum(blastCap) || blastCap <= 0 || blastCap > 420) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamageCap must be in (0, 420]`);
+          if (!isFiniteNum(blastCap) || blastCap <= 0 || blastCap > 300 + 1e-9) {
+            errors.push(`${cardContext}[furnace_overpressure_chamber]: blastDamageCap must be in (0, 300]`);
           }
           if (!isFiniteNum(blastShred) || blastShred < 0 || blastShred > 0.85) {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: blastArmorShred must be in [0, 0.85]`);
           }
-          const hasSpreadDownside = isFiniteNum(tier3Spread) && tier3Spread >= 2 - 1e-9 && tier3Spread <= 25;
+          const hasSpreadDownside = isFiniteNum(tier3Spread) && tier3Spread >= 3 - 1e-9 && tier3Spread <= 25;
           if (!hasSpreadDownside) {
-            errors.push(`${cardContext}[furnace_overpressure_chamber]: tier3SpreadAddDeg must be in [2, 25]`);
+            errors.push(`${cardContext}[furnace_overpressure_chamber]: tier3SpreadAddDeg must be in [3, 25]`);
           }
           if (cardPolicy.exclusiveGroup !== 'overheat_stance') {
             errors.push(`${cardContext}[furnace_overpressure_chamber]: draftPolicy.exclusiveGroup must be "overheat_stance"`);
@@ -4307,8 +4416,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const shred = num('armorShred');
           const stunDur = num('stunDurationSec');
           const stunImm = num('stunImmunitySec');
-          if (!isFiniteNum(hitsReq) || !Number.isInteger(hitsReq) || hitsReq < 3 || hitsReq > 10) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: hitsRequired must be an integer in [3, 10]`);
+          if (!isFiniteNum(hitsReq) || !Number.isInteger(hitsReq) || hitsReq < 4 || hitsReq > 10) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: hitsRequired must be an integer in [4, 10]`);
           }
           if (
             !isFiniteNum(maxHitsPerVolley) ||
@@ -4319,14 +4428,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           ) {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHitsPerVolley must be an integer in [1, min(4, hitsRequired - 1)]`);
           }
-          if (!isFiniteNum(cd) || cd < 0.15 - 1e-9 || cd > 5) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: cooldownSec must be in [0.15, 5]`);
+          if (!isFiniteNum(cd) || cd < 0.5 - 1e-9 || cd > 5) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: cooldownSec must be in [0.50, 5]`);
           }
           if (!isFiniteNum(chainRad) || chainRad <= 0 || chainRad > 320) {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: chainRadiusRoadUnits must be in (0, 320]`);
           }
-          if (!isFiniteNum(maxHops) || !Number.isInteger(maxHops) || maxHops < 1 || maxHops > 6) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHops must be an integer in [1, 6]`);
+          if (!isFiniteNum(maxHops) || !Number.isInteger(maxHops) || maxHops < 1 || maxHops > 4) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: maxHops must be an integer in [1, 4]`);
           }
           if (!isFiniteNum(baseDmg) || baseDmg <= 0 || baseDmg > 150) {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: baseDamage must be in (0, 150]`);
@@ -4337,17 +4446,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!isFiniteNum(critConv) || critConv <= 0 || critConv > 3) {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: critConversionScale must be in (0, 3.0]`);
           }
-          if (!isFiniteNum(dmgCap) || dmgCap <= 0 || dmgCap > 420) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: damageCap must be in (0, 420]`);
+          if (!isFiniteNum(dmgCap) || dmgCap <= 0 || dmgCap > 260 + 1e-9) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: damageCap must be in (0, 260]`);
           }
           if (!isFiniteNum(shred) || shred < 0 || shred > 0.85) {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: armorShred must be in [0, 0.85]`);
           }
-          if (!isFiniteNum(stunDur) || stunDur <= 0 || stunDur > 1.2) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunDurationSec must be in (0, 1.2]`);
+          if (!isFiniteNum(stunDur) || stunDur <= 0 || stunDur > 0.8 + 1e-9) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunDurationSec must be in (0, 0.8]`);
           }
-          if (!isFiniteNum(stunImm) || stunImm < 1 - 1e-9 || stunImm > 10 || (isFiniteNum(stunDur) && stunImm <= stunDur)) {
-            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunImmunitySec must be in [max(1.0, >stunDurationSec), 10]`);
+          const minStunImm = isFiniteNum(stunDur) ? Math.max(1.5, stunDur * 4) : 1.5;
+          if (!isFiniteNum(stunImm) || stunImm < minStunImm - 1e-9 || stunImm > 10) {
+            errors.push(`${cardContext}[capacitor_five_hit_strike]: stunImmunitySec must be in [max(1.5, 4*stunDurationSec), 10]`);
           }
           // Built-in rule downside: standard critical strikes are converted to 0% regular crits.
           return { hasDownside: true };
@@ -4373,8 +4483,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const mortarFuseAdd = num('mortarFuseAddSec');
           const optDirect = optNum('directDamageMultiplier');
           const optHeat = optNum('heatPerShotMultiplier');
-          if (!isFiniteNum(spawnInt) || spawnInt < 1 - 1e-9 || spawnInt > 12) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: spawnIntervalSec must be in [1, 12]`);
+          if (!isFiniteNum(spawnInt) || spawnInt < 2.5 - 1e-9 || spawnInt > 12) {
+            errors.push(`${cardContext}[slag_mine_stake_deploy]: spawnIntervalSec must be in [2.5, 12]`);
           }
           if (!isFiniteNum(activeSpan) || activeSpan <= 0 || activeSpan > 10) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: activeFireSpanSec must be in (0, 10]`);
@@ -4400,8 +4510,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!isFiniteNum(proxShred) || proxShred < 0 || proxShred > 0.85) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: proximityArmorShred must be in [0, 0.85]`);
           }
-          if (!isFiniteNum(empDmg) || empDmg <= 0 || empDmg > 320) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredDamage must be in (0, 320]`);
+          if (!isFiniteNum(empDmg) || empDmg <= 0 || empDmg > 220 + 1e-9) {
+            errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredDamage must be in (0, 220]`);
           }
           if (!isFiniteNum(empBlast) || empBlast <= 0 || empBlast > 300) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: empoweredBlastRoadUnits must be in (0, 300]`);
@@ -4415,12 +4525,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!isFiniteNum(burnDur) || burnDur < 0 || burnDur > 6) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDurationSec must be in [0, 6]`);
           }
-          if (!isFiniteNum(burnDps) || burnDps < 0 || burnDps > 40) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDps must be in [0, 40]`);
+          if (!isFiniteNum(burnDps) || burnDps < 0 || burnDps > 25 + 1e-9) {
+            errors.push(`${cardContext}[slag_mine_stake_deploy]: burnDps must be in [0, 25]`);
           }
-          const hasSpeedDownside = isFiniteNum(projSpeed) && projSpeed >= 0.5 - 1e-9 && projSpeed <= 0.98 + 1e-9;
-          if (!hasSpeedDownside) {
-            errors.push(`${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier must be in [0.50, 0.98]`);
+          const validProjSpeed = isFiniteNum(projSpeed) && projSpeed >= 0.5 - 1e-9 && projSpeed <= 0.92 + 1e-9;
+          if (!validProjSpeed) {
+            errors.push(`${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier must be in [0.50, 0.92]`);
+          }
+          const hasRealTax =
+            (validProjSpeed && projSpeed <= 0.9 + 1e-9) ||
+            (optDirect !== undefined && isFiniteNum(optDirect) && optDirect <= 0.96 + 1e-9) ||
+            (optHeat !== undefined && isFiniteNum(optHeat) && optHeat >= 1.04 - 1e-9);
+          if (validProjSpeed && !hasRealTax) {
+            errors.push(
+              `${cardContext}[slag_mine_stake_deploy]: projectileSpeedMultiplier > 0.90 requires directDamageMultiplier <= 0.96 or heatPerShotMultiplier >= 1.04`,
+            );
           }
           if (!isFiniteNum(mortarFuseAdd) || mortarFuseAdd < 0 || mortarFuseAdd > 0.4) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: mortarFuseAddSec must be in [0, 0.40]`);
@@ -4431,7 +4550,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (optHeat !== undefined && (!isFiniteNum(optHeat) || optHeat < 1 - 1e-9 || optHeat > 1.25 + 1e-9)) {
             errors.push(`${cardContext}[slag_mine_stake_deploy]: optional heatPerShotMultiplier must be in [1.0, 1.25]`);
           }
-          return { hasDownside: hasSpeedDownside };
+          return { hasDownside: validProjSpeed && hasRealTax };
         }
 
         errors.push(`${cardContext}: unrecognized expansion effect kind "${String(rawKind)}"`);
@@ -4551,16 +4670,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               policy.exclusiveGroup !== undefined &&
               other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
             ) &&
-            other.ruleHook.effects.some(
-              (oe) =>
-                oe !== null &&
-                typeof oe === 'object' &&
-                oe.kind === 'ember_detonator_charges' &&
-                isFiniteNum(oe.burnDurationSec) &&
-                oe.burnDurationSec > 0 &&
-                isFiniteNum(oe.burnDps) &&
-                oe.burnDps > 0,
-            ) &&
+            other.ruleHook.effects.some((oe) => {
+              if (oe === null || typeof oe !== 'object') return false;
+              const oeRec = oe as unknown as Readonly<Record<string, unknown>>;
+              const oeKind = oeRec['kind'];
+              return (
+                (oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy') &&
+                isFiniteNum(oeRec['burnDurationSec']) &&
+                (oeRec['burnDurationSec'] as number) > 0 &&
+                isFiniteNum(oeRec['burnDps']) &&
+                (oeRec['burnDps'] as number) > 0
+              );
+            }) &&
             eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
         );
         if (!hasNativeBurn && !hasCardBurn) {
@@ -4830,6 +4951,40 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       if (ash.visualRadius !== undefined && (!isFiniteNum(ash.visualRadius) || ash.visualRadius < 6 || ash.visualRadius > 48)) {
         errors.push(`${ctx}: visualRadius must be in [6, 48]`);
       }
+      // Archetype & selfDestructOnAttack structural parity with base ashlings
+      if (ash.archetype === 'armored') {
+        if (!isFiniteNum(ash.shield) || ash.shield <= 0 || !isFiniteNum(ash.shieldDamageReduction) || ash.shieldDamageReduction <= 0) {
+          errors.push(`${ctx}: armored archetype must have shield > 0 and shieldDamageReduction > 0`);
+        }
+      }
+      if (ash.archetype === 'spitter') {
+        if (!isFiniteNum(ash.attackRange) || ash.attackRange <= 0) {
+          errors.push(`${ctx}: spitter archetype must have attackRange > 0`);
+        }
+      }
+      if (ash.archetype === 'splitter') {
+        if (!isNonEmptyString(ash.splitIntoId)) {
+          errors.push(`${ctx}: splitter archetype must define a non-empty splitIntoId`);
+        }
+        if (!isFiniteNum(ash.splitCount) || !Number.isInteger(ash.splitCount) || ash.splitCount < 2) {
+          errors.push(`${ctx}: splitter archetype must define integer splitCount >= 2`);
+        }
+      }
+      if (ash.selfDestructOnAttack !== undefined) {
+        if (typeof ash.selfDestructOnAttack !== 'boolean') {
+          errors.push(`${ctx}: selfDestructOnAttack must be a boolean when set`);
+        } else if (ash.selfDestructOnAttack === true) {
+          if (!isFiniteNum(ash.attackRange) || ash.attackRange !== 0) {
+            errors.push(`${ctx}: selfDestructOnAttack=true requires melee attackRange === 0`);
+          }
+          if (isFiniteNum(ash.contactDamage) && ash.contactDamage > 25 + 1e-9) {
+            errors.push(`${ctx}: selfDestructOnAttack=true contactDamage (${ash.contactDamage}) must be <= 25`);
+          }
+          if (ash.turretHeatOnHit !== undefined && isFiniteNum(ash.turretHeatOnHit) && ash.turretHeatOnHit > 25 + 1e-9) {
+            errors.push(`${ctx}: selfDestructOnAttack=true turretHeatOnHit (${ash.turretHeatOnHit}) must be <= 25`);
+          }
+        }
+      }
 
       // Cross-entity 2D worst-case turret reachability & Aegis anti-invincibility on expansion ashlings
       if (isFiniteNum(ash.attackRange) && ash.attackRange > 0) {
@@ -4851,6 +5006,28 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 `card[${card.id}][regenerating_aegis_plate]: rechargeSec (${eff.rechargeSec}s) must exceed expansionAshling[${ash.id}].attackCooldownSec (${ash.attackCooldownSec}s)`,
               );
             }
+          }
+        }
+      }
+    }
+    // Cross-validate expansion splitter references & cycles (against base + expansion ashling pool)
+    const combinedSplitMap = new Map<string, string | undefined>();
+    for (const [id, a] of ashlingMap) combinedSplitMap.set(id, a.splitIntoId);
+    for (const [id, a] of expansionAshlingMap) combinedSplitMap.set(id, a.splitIntoId);
+    for (const ash of expansionAshlingMap.values()) {
+      if (ash.splitIntoId !== undefined) {
+        if (!combinedSplitMap.has(ash.splitIntoId)) {
+          errors.push(`expansionAshling[${ash.id}]: splitIntoId "${ash.splitIntoId}" does not reference any known ashling`);
+        } else {
+          const visited = new Set<string>([ash.id]);
+          let curr: string | undefined = ash.splitIntoId;
+          while (curr !== undefined) {
+            if (visited.has(curr)) {
+              errors.push(`expansionAshling[${ash.id}]: splitIntoId forms a cycle through "${curr}"`);
+              break;
+            }
+            visited.add(curr);
+            curr = combinedSplitMap.get(curr);
           }
         }
       }
@@ -4911,9 +5088,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         continue;
       }
       const nativeCounts = new Map<string, number>();
+      const postCounts = new Map<string, number>();
       let totalRemaining = 0;
       for (const g of baseTide.groups) {
         nativeCounts.set(g.ashlingId, (nativeCounts.get(g.ashlingId) ?? 0) + g.count);
+        postCounts.set(g.ashlingId, (postCounts.get(g.ashlingId) ?? 0) + g.count);
         totalRemaining += g.count;
       }
       if (rule.reduceCounts !== undefined) {
@@ -4926,6 +5105,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(`${ctx}.reduceCounts[${aid}]: reduction (${delta}) exceeds base tide count (${nativeCounts.get(aid) ?? 0})`);
           } else {
             totalRemaining -= delta;
+            postCounts.set(aid, (postCounts.get(aid) ?? 0) - delta);
           }
         }
       }
@@ -4937,11 +5117,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${ctx}.addGroups[${gIdx}]: unknown ashlingId "${g.ashlingId}"`);
         } else {
           addedIds.add(g.ashlingId);
+          const expAsh = expansionAshlingMap.get(g.ashlingId);
+          if (expAsh !== undefined && isFiniteNum(expAsh.debutTide) && rule.tideNumber < expAsh.debutTide) {
+            errors.push(
+              `${ctx}.addGroups[${gIdx}]: "${g.ashlingId}" spawns at tide ${rule.tideNumber} before its debutTide (${expAsh.debutTide})`,
+            );
+          }
         }
         if (!isFiniteNum(g.count) || !Number.isInteger(g.count) || g.count < 1) {
           errors.push(`${ctx}.addGroups[${gIdx}]: count must be an integer >= 1`);
         } else {
           totalRemaining += g.count;
+          postCounts.set(g.ashlingId, (postCounts.get(g.ashlingId) ?? 0) + g.count);
         }
         if (!isFiniteNum(g.startDelaySec) || g.startDelaySec < 0) {
           errors.push(`${ctx}.addGroups[${gIdx}]: startDelaySec must be >= 0`);
@@ -4960,6 +5147,42 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
       if (totalRemaining < 1) {
         errors.push(`${ctx}: post-replacement tide has < 1 total enemies`);
+      }
+      // Enforce Tide 10 zero-armored redline on post-replacement composition
+      if (rule.tideNumber === 10) {
+        for (const [aid, cnt] of postCounts) {
+          if (cnt <= 0) continue;
+          const def = expansionAshlingMap.get(aid) ?? ashlingMap.get(aid);
+          if (def !== undefined && (def.archetype === 'armored' || (isFiniteNum(def.shield) && def.shield > 0))) {
+            errors.push(
+              `${ctx}: Tide 10 zero-armored redline violated by "${aid}" (count=${cnt}, archetype=${def.archetype}, shield=${def.shield})`,
+            );
+          }
+        }
+      }
+      // Non-blocking warning when expansion replacements inflate non-boss EHP on a Tidebringer tide >20% over base and >1.5x Boss scaled HP
+      const tbOnTide = (bundle.tidebringers ?? []).find((tb) => tb.tideNumber === rule.tideNumber);
+      if (tbOnTide !== undefined && isFiniteNum(baseTide.hpScale) && isFiniteNum(tbOnTide.baseHp) && tbOnTide.baseHp > 0) {
+        const calcMapEhp = (counts: ReadonlyMap<string, number>): number => {
+          let sum = 0;
+          for (const [aid, cnt] of counts) {
+            if (cnt <= 0) continue;
+            const def = expansionAshlingMap.get(aid) ?? ashlingMap.get(aid);
+            if (def === undefined || !isFiniteNum(def.hp)) continue;
+            const dr = isFiniteNum(def.shieldDamageReduction) ? Math.min(0.95, Math.max(0, def.shieldDamageReduction)) : 0;
+            const sh = isFiniteNum(def.shield) ? Math.max(0, def.shield) : 0;
+            sum += (def.hp + sh / (1 - dr)) * baseTide.hpScale * cnt;
+          }
+          return sum;
+        };
+        const baseNonBossEhp = calcMapEhp(nativeCounts);
+        const nonBossEhp = calcMapEhp(postCounts);
+        const bossScaledHp = tbOnTide.baseHp * baseTide.hpScale;
+        if (nonBossEhp > bossScaledHp * 1.5 + 1e-9 && nonBossEhp > baseNonBossEhp * 1.2 + 1e-9) {
+          warnings.push(
+            `${ctx}: post-replacement non-boss EHP (${Math.round(nonBossEhp)}, +${Math.round(((nonBossEhp / Math.max(1, baseNonBossEhp)) - 1) * 100)}% vs base ${Math.round(baseNonBossEhp)}) exceeds 1.5x Tidebringer[${tbOnTide.id}] scaled HP (${Math.round(bossScaledHp)})`,
+          );
+        }
       }
     }
     for (const ash of expansionAshlingMap.values()) {

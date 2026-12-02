@@ -4550,7 +4550,7 @@ describe('Ashtide game data validation', () => {
     expect(liveAlt.draftPolicy.excludedTurrets ?? []).toContain('ridgebreaker');
     const liveSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
     const liveSalvageEff = liveSalvage.ruleHook.effects[0] as Extract<CardEffect, { kind: 'armor_break_salvage_surge' }>;
-    expect(liveSalvageEff.pulseRadius).toBeGreaterThanOrEqual(210);
+    expect(liveSalvageEff.pulseRadius).toBeGreaterThanOrEqual(180);
     expect(liveSalvageEff.nearbyShieldStripRatio).toBeGreaterThanOrEqual(0.42 - 1e-9);
     const liveTri = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
     const liveTriEff = liveTri.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
@@ -4920,8 +4920,8 @@ describe('Ashtide game data validation', () => {
     const glassEff = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
     expect(glassEff.kind).toBe('mutual_fragility_pact');
     if (glassEff.kind === 'mutual_fragility_pact') {
-      expect(glassEff.enemyHpMultiplier).toBeLessThanOrEqual(0.79);
-      expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.3);
+      expect(glassEff.enemyHpMultiplier).toBeLessThanOrEqual(0.82);
+      expect(glassEff.incomingDamageMultiplier).toBeGreaterThanOrEqual(1.25);
       expect(glassEff.enemyHpMultiplier * glassEff.enemySpeedMultiplier).toBeGreaterThanOrEqual(0.85 - 1e-9);
     }
     const bulwarkEff = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!.ruleHook.effects[0]!;
@@ -5688,5 +5688,471 @@ describe('Ashtide game data validation', () => {
     expect(crossRes.errors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('maxHitsPerVolley'))).toBe(true);
     expect(crossRes.errors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('stunImmunitySec'))).toBe(true);
     expect(crossRes.errors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('stakeLifetimeSec'))).toBe(true);
+  });
+
+  it('[R18-Audit] enforces pain_shackle/Batch2B bounds, slag_mine burn-source whitelist, expansion ashling/T10/debut/EHP guards, tuning non-dominance, Commit 4J rebalances, and CODEX 60Hz parity', () => {
+    // 1. [R18-1 / P0] pain_shackle_link optional directDamageMultiplier & armorShred bypass rejection
+    const badPainShackleBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        if (c.id !== 'ballistics-pain-shackle') return c;
+        const e0 = c.ruleHook.effects[0]!;
+        if (e0.kind !== 'pain_shackle_link') return c;
+        return {
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...e0,
+                directDamageMultiplier: 10.0,
+                armorShred: 1.0,
+              },
+            ],
+          },
+        };
+      }),
+    };
+    const badPainErrors = validateGameData(badPainShackleBundle).errors;
+    expect(
+      badPainErrors.some((e) => e.includes('pain_shackle_link') && e.includes('directDamageMultiplier')),
+      '[R18-1] must reject pain_shackle_link directDamageMultiplier > 1.0 stat-stick smuggling',
+    ).toBe(true);
+    expect(
+      badPainErrors.some((e) => e.includes('pain_shackle_link') && e.includes('armorShred')),
+      '[R18-1] must reject pain_shackle_link armorShred > 0.75',
+    ).toBe(true);
+
+    // 2. [R18-2 / P0] Tightened Batch 2B stat-stick caps + slag_mine_stake_deploy burn-source whitelist
+    const makeExpProbe = (
+      id: string,
+      name: string,
+      targetRule: UpgradeCardDef['ruleHook']['targetRule'],
+      trigger: UpgradeCardDef['ruleHook']['trigger'],
+      effect: Readonly<Record<string, unknown>>,
+      policyExtra?: Partial<ExpansionUpgradeCardDef['draftPolicy']>,
+    ): ExpansionUpgradeCardDef => ({
+      id,
+      name,
+      category: 'chassis',
+      archetype: 'thermal',
+      rarity: 'rare',
+      oneLiner: '高热触发独立机制并承担硬代价',
+      tags: ['probe_r18'],
+      ruleHook: {
+        targetRule,
+        trigger,
+        ruleChangeSummary: '触发规则改写机制，同时承担明确硬代价。',
+        playstyleShift: '从常规连续倾泻转为围绕触发窗口与硬代价节奏打法。',
+        tradeoffSummary: '未按机制节奏操作将承受明显硬代价惩罚。',
+        effects: [effect as unknown as ExpansionUpgradeCardDef['ruleHook']['effects'][number]],
+      },
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        powerBudget: 6,
+        ...policyExtra,
+      },
+    });
+
+    const b2bProbeKinds = new Set([
+      'furnace_overpressure_chamber',
+      'capacitor_five_hit_strike',
+      'slag_mine_stake_deploy',
+    ]);
+    const expNoB2b = EXPANSION_UPGRADE_CARDS.filter(
+      (c) => !c.ruleHook.effects.some((e) => b2bProbeKinds.has(e.kind)),
+    );
+    const looseBatch2bBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...expNoB2b,
+        makeExpProbe(
+          'chassis-furnace-overpressure',
+          '窑压蓄爆膛',
+          'heat_cycle',
+          'on_overheat',
+          {
+            kind: 'furnace_overpressure_chamber',
+            heatPerStack: 0.001,
+            maxStacks: 2,
+            idleResetSec: 3.0,
+            directDamageBonusPerStack: 0.12,
+            blastRadiusRoadUnits: 240,
+            blastDamagePerStack: 55,
+            blastDamageCap: 400,
+            blastArmorShred: 0.5,
+            tier3SpreadAddDeg: 2,
+          },
+          { exclusiveGroup: 'overheat_stance' },
+        ),
+        makeExpProbe('ballistics-capacitor-strike', '蓄荷五击雷', 'damage_scaling_condition', 'on_hit', {
+          kind: 'capacitor_five_hit_strike',
+          hitsRequired: 3,
+          maxHitsPerVolley: 2,
+          cooldownSec: 0.2,
+          chainRadiusRoadUnits: 180,
+          maxHops: 6,
+          baseDamage: 45,
+          baseDamageScale: 0.8,
+          critConversionScale: 1.2,
+          damageCap: 350,
+          armorShred: 0.5,
+          stunDurationSec: 1.0,
+          stunImmunitySec: 1.5,
+        }),
+        makeExpProbe('survival-slag-mine-stake', '震雷地桩', 'defense_response', 'on_fire', {
+          kind: 'slag_mine_stake_deploy',
+          spawnIntervalSec: 1.5,
+          activeFireSpanSec: 1.5,
+          armingDelaySec: 0.5,
+          stakeLifetimeSec: 8.0,
+          maxActiveStakes: 3,
+          proximityTriggerRoadUnits: 65,
+          proximityDamage: 75,
+          proximityBlastRoadUnits: 110,
+          proximityArmorShred: 0.35,
+          empoweredDamage: 280,
+          empoweredBlastRoadUnits: 170,
+          empoweredArmorShred: 0.55,
+          empoweredKnockbackRoadUnits: 120,
+          burnDurationSec: 2.0,
+          burnDps: 35,
+          projectileSpeedMultiplier: 0.96,
+          mortarFuseAddSec: 0.08,
+        }),
+      ],
+    };
+    const looseB2bErrors = validateGameData(looseBatch2bBundle).errors;
+    expect(looseB2bErrors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('heatPerStack'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('directDamageBonusPerStack'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('blastDamageCap'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('tier3SpreadAddDeg'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('hitsRequired'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('cooldownSec'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('maxHops'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('damageCap'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('stunDurationSec'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('capacitor_five_hit_strike') && e.includes('stunImmunitySec'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('spawnIntervalSec'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('empoweredDamage'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('burnDps'))).toBe(true);
+    expect(looseB2bErrors.some((e) => e.includes('slag_mine_stake_deploy') && e.includes('projectileSpeedMultiplier'))).toBe(true);
+
+    // slag_mine_stake_deploy counts as valid burn source for requiresBurnSource=true & armingGraceSec cross-check
+    const validStake = makeExpProbe('survival-slag-mine-stake', '震雷地桩', 'defense_response', 'on_fire', {
+      kind: 'slag_mine_stake_deploy',
+      spawnIntervalSec: 3.2,
+      activeFireSpanSec: 1.5,
+      armingDelaySec: 0.45,
+      stakeLifetimeSec: 8.0,
+      maxActiveStakes: 3,
+      proximityTriggerRoadUnits: 65,
+      proximityDamage: 75,
+      proximityBlastRoadUnits: 110,
+      proximityArmorShred: 0.35,
+      empoweredDamage: 165,
+      empoweredBlastRoadUnits: 170,
+      empoweredArmorShred: 0.55,
+      empoweredKnockbackRoadUnits: 120,
+      burnDurationSec: 2.0,
+      burnDps: 14,
+      projectileSpeedMultiplier: 0.88,
+      mortarFuseAddSec: 0.08,
+      directDamageMultiplier: 0.94,
+    });
+    const fuelAirBase = EXPANSION_UPGRADE_CARDS.find((c) => c.id === 'ballistics-scorch-fuel-air')!;
+    const fuelAirBaseEff = fuelAirBase.ruleHook.effects[0]!;
+    const fuelAirOnlyStakeBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        validStake,
+        {
+          ...fuelAirBase,
+          id: 'ballistics-scorch-fuel-air-probe',
+          ruleHook: {
+            ...fuelAirBase.ruleHook,
+            effects: [
+              fuelAirBaseEff.kind === 'scorch_fuel_air_blast'
+                ? { ...fuelAirBaseEff, armingGraceSec: 0.3 }
+                : fuelAirBaseEff,
+            ],
+          },
+          draftPolicy: { ...fuelAirBase.draftPolicy, requiresBurnSource: true, excludedTurrets: ['cinderlob'] },
+        },
+      ],
+    };
+    expect(
+      validateGameData(fuelAirOnlyStakeBundle).errors,
+      '[R18-2] requiresBurnSource=true must recognize slag_mine_stake_deploy as a valid burn source',
+    ).toEqual([]);
+
+    const badStakeArmBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        validStake,
+        {
+          ...fuelAirBase,
+          id: 'ballistics-scorch-fuel-air-bad-arm',
+          ruleHook: {
+            ...fuelAirBase.ruleHook,
+            effects: [
+              fuelAirBaseEff.kind === 'scorch_fuel_air_blast'
+                ? { ...fuelAirBaseEff, armingGraceSec: 2.0 }
+                : fuelAirBaseEff,
+            ],
+          },
+          draftPolicy: { ...fuelAirBase.draftPolicy, requiresBurnSource: true, excludedTurrets: ['cinderlob'] },
+        },
+      ],
+    };
+    expect(
+      validateGameData(badStakeArmBundle).errors.some(
+        (e) => e.includes('scorch_fuel_air_blast') && e.includes('armingGraceSec') && e.includes('survival-slag-mine-stake'),
+      ),
+      '[R18-2] scorch_fuel_air_blast must cross-check armingGraceSec against slag_mine_stake_deploy burnDurationSec',
+    ).toBe(true);
+
+    // 3. [R18-3 / P1] Expansion ashling archetype/selfDestruct/T10 zero-armored/early-debut/T20 EHP warning
+    const badExpAshlingsBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionAshlings: [
+        { ...EXPANSION_ASHLINGS[0]!, id: 'bad-armored', shield: 0, shieldBlocksPierce: false, unshieldedHardness: undefined },
+        { ...EXPANSION_ASHLINGS[1]!, id: 'bad-spitter', attackRange: 0 },
+        { ...EXPANSION_ASHLINGS[3]!, id: 'bad-selfdestruct', attackRange: 200, contactDamage: 40, turretHeatOnHit: 35 },
+        {
+          ...EXPANSION_ASHLINGS[0]!,
+          id: 'bad-splitter',
+          archetype: 'splitter',
+          shield: 0,
+          shieldDamageReduction: 0,
+          shieldBlocksPierce: false,
+          unshieldedHardness: undefined,
+          splitIntoId: 'bad-splitter',
+          splitCount: 1,
+        },
+      ],
+      ashlingDebutByTide: undefined,
+      expansionTideReplacements: undefined,
+    };
+    const badAshErrors = validateGameData(badExpAshlingsBundle).errors;
+    expect(badAshErrors.some((e) => e.includes('bad-armored') && e.includes('armored'))).toBe(true);
+    expect(badAshErrors.some((e) => e.includes('bad-spitter') && e.includes('spitter'))).toBe(true);
+    expect(badAshErrors.some((e) => e.includes('bad-selfdestruct') && e.includes('selfDestructOnAttack'))).toBe(true);
+    expect(badAshErrors.some((e) => e.includes('bad-splitter') && e.includes('split'))).toBe(true);
+
+    const t10ArmoredLeakBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: {
+        ...EXPANSION_TIDE_REPLACEMENTS,
+        10: {
+          tideNumber: 10,
+          introducedIds: ['slag-aegis'],
+          reduceCounts: { 'ember-spitter': 1 },
+          addGroups: [{ ashlingId: 'slag-aegis', count: 2, startDelaySec: 1, intervalSec: 3 }],
+        },
+        6: {
+          tideNumber: 6,
+          introducedIds: ['slag-aegis', 'flare-skitter'],
+          reduceCounts: { 'slag-carapace': 1 },
+          addGroups: [
+            { ashlingId: 'slag-aegis', count: 1, startDelaySec: 0.4, intervalSec: 4 },
+            { ashlingId: 'flare-skitter', count: 2, startDelaySec: 1, intervalSec: 2 },
+          ],
+        },
+      },
+    };
+    const leakErrors = validateGameData(t10ArmoredLeakBundle).errors;
+    expect(
+      leakErrors.some((e) => e.includes('expansionTideReplacements[10]') && e.includes('Tide 10')),
+      '[R18-3] must reject armored/shielded unit added to Tide 10',
+    ).toBe(true);
+    expect(
+      leakErrors.some((e) => e.includes('expansionTideReplacements[6]') && e.includes('debutTide')),
+      '[R18-3] must reject spawning expansion ashling before its debutTide',
+    ).toBe(true);
+
+    const liveFullRes = validateGameData({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+    });
+    expect(liveFullRes.errors).toEqual([]);
+    expect(
+      liveFullRes.warnings.some((w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP')),
+      '[R18-3 / R24-3] must emit non-boss EHP warning on Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
+    ).toBe(true);
+
+    // 4. [R18-4 / P1] Cross-card overheat_blast x redline_governor_valve warning & FIELD_TUNINGS non-dominance
+    expect(
+      liveFullRes.warnings.some(
+        (w) => w.includes('chassis-redline-governor') && w.includes('overheat_blast'),
+      ),
+      '[R18-4] must warn when redline_governor_valve can co-draft with overheat_blast and exceed 72 cycle AoE DPS',
+    ).toBe(true);
+
+    const dominatedTuningBundle: GameDataBundle = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-barrel-rifling'
+          ? { ...t, effect: { kind: 'barrel_damage' as const, damageBonusRatio: 0.011 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(dominatedTuningBundle).errors.some(
+        (e) => e.includes('barrel_damage') && e.includes('fire_cadence'),
+      ),
+      '[R18-4] must reject barrel_damage dominated by fire_cadence with heatPerShotMultiplier < 1',
+    ).toBe(true);
+    const barrelTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-barrel-rifling')!;
+    expect(barrelTuning.effect.kind === 'barrel_damage' ? barrelTuning.effect.damageBonusRatio : 0).toBeGreaterThanOrEqual(0.014);
+
+    // 5. [R18-5 / P1] Commit 4J rebalanced cards & copy parity
+    const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
+    expect(glass.kind === 'mutual_fragility_pact' ? glass.enemyHpMultiplier : 0).toBeGreaterThanOrEqual(0.8);
+    expect(glass.kind === 'mutual_fragility_pact' ? glass.incomingDamageMultiplier : 0).toBeGreaterThanOrEqual(1.34);
+
+    const salvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!.ruleHook.effects[0]!;
+    if (salvage.kind === 'armor_break_salvage_surge') {
+      expect(salvage.pulseRadius).toBeLessThanOrEqual(190);
+      expect(salvage.nearbyShieldStripRatio).toBeGreaterThanOrEqual(0.4523);
+    }
+
+    const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    expect(counterCard.ruleHook.tradeoffSummary).toContain('红线');
+    expect(counterCard.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(160);
+
+    const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!.ruleHook.effects[0]!;
+    if (sniper.kind === 'long_range_acceleration') {
+      expect(sniper.farThreshold).toBe(650);
+      expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.22);
+      expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.16);
+      expect(sniper.nearThreshold).toBeLessThanOrEqual(350);
+      expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.7);
+    }
+
+    const blast = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!.ruleHook.effects[0]!;
+    if (blast.kind === 'overheat_blast') {
+      expect(blast.knockback).toBeGreaterThanOrEqual(250);
+    }
+
+    const bulwark = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!.ruleHook.effects[0]!;
+    expect(bulwark.kind === 'hold_fire_field_repair' ? bulwark.tideRepairMultiplier : 0).toBeGreaterThanOrEqual(0.7);
+
+    const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    expect(coldCard.ruleHook.ruleChangeSummary).toContain('热量不超过 25%');
+    expect(coldCard.ruleHook.ruleChangeSummary).not.toContain('热量低于 25%');
+
+    const ablativeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    expect(ablativeCard.ruleHook.playstyleShift).toContain('执潮者连锤');
+    expect(ablativeCard.ruleHook.playstyleShift).not.toContain('首领连锤');
+
+    const chokeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+    expect(chokeCard.ruleHook.ruleChangeSummary).toContain('不含执潮者');
+
+    const splitHarvestCard = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+    expect(splitHarvestCard.ruleHook.ruleChangeSummary).toContain('灰巢重母');
+    expect(splitHarvestCard.ruleHook.ruleChangeSummary).toContain('掠灰疾足');
+    expect(splitHarvestCard.ruleHook.ruleChangeSummary).not.toContain('燃冲虫');
+    expect(splitHarvestCard.ruleHook.tradeoffSummary).not.toContain('燃冲虫');
+
+    // [R18-P2] Extra validator branch coverage: slag_mine 0.91 tax, expansion maxSprinterSpeed, expansionAshlings splitIntoId cycle/dangling
+    const slagMineSoftTaxBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: [
+        ...expNoB2b,
+        makeExpProbe('survival-slag-mine-stake', '震雷地桩', 'defense_response', 'on_fire', {
+          kind: 'slag_mine_stake_deploy',
+          spawnIntervalSec: 3.5,
+          activeFireSpanSec: 1.5,
+          armingDelaySec: 0.4,
+          stakeLifetimeSec: 12,
+          maxActiveStakes: 3,
+          proximityTriggerRoadUnits: 45,
+          proximityDamage: 40,
+          proximityBlastRoadUnits: 80,
+          proximityArmorShred: 0.35,
+          empoweredDamage: 120,
+          empoweredBlastRoadUnits: 120,
+          empoweredArmorShred: 0.45,
+          empoweredKnockbackRoadUnits: 60,
+          burnDurationSec: 1.5,
+          burnDps: 12,
+          projectileSpeedMultiplier: 0.91,
+          mortarFuseAddSec: 0.1,
+        }),
+      ],
+    };
+    expect(
+      validateGameData(slagMineSoftTaxBundle).errors.some(
+        (e) => e.includes('slag_mine_stake_deploy') && e.includes('projectileSpeedMultiplier > 0.90'),
+      ),
+      '[R18-P2] slag_mine_stake_deploy projSpeed 0.91 without direct/heat tax must fail',
+    ).toBe(true);
+
+    // Ensure expansion sprinter speed=180 (traverse 5.56s < ashrain overheat_blast silence 5.75s) triggers maxSprinterSpeed check
+    const fastExpSprinterBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'flare-skitter' ? { ...a, speed: 180 } : a,
+      ),
+    };
+    expect(
+      validateGameData(fastExpSprinterBundle).errors.some(
+        (e) => e.includes('overheat_blast') && e.includes('sprinter full-highway traversal'),
+      ),
+      '[R18-P2] expansion sprinter speed must be included in maxSprinterSpeed check',
+    ).toBe(true);
+
+    const badExpSplitBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'cinder-brood'
+          ? { ...a, splitIntoId: 'nonexistent-offspring' as typeof a.splitIntoId }
+          : a,
+      ),
+    };
+    expect(
+      validateGameData(badExpSplitBundle).errors.some(
+        (e) => e.includes('cinder-brood') && e.includes('splitIntoId'),
+      ),
+      '[R18-P2] dangling expansionAshlings splitIntoId must fail',
+    ).toBe(true);
+
+    const cyclicExpSplitBundle: GameDataBundle = {
+      ...cloneBundle(),
+      ashlings: ASHLINGS.map((a) =>
+        a.id === 'fissure-husk'
+          ? { ...a, splitIntoId: 'cinder-brood' as typeof a.splitIntoId }
+          : a,
+      ),
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'cinder-brood'
+          ? { ...a, splitIntoId: 'fissure-husk' as typeof a.splitIntoId }
+          : a,
+      ),
+    };
+    expect(
+      validateGameData(cyclicExpSplitBundle).errors.some(
+        (e) => e.includes('cinder-brood') && e.includes('forms a cycle'),
+      ),
+      '[R18-P2] multi-hop cyclic expansionAshlings splitIntoId must fail',
+    ).toBe(true);
+
+    // 6. [R18-6 / P1] CODEX.md 60Hz burnZones fix, Redline/Law 3 matrix column, and #7-#12 expansion ashlings table
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[R18-6] CODEX must not falsely claim burnZones inherits 碎壳殉爆 >72% 0.84x').not.toContain('与 `碎壳殉爆 >72% 0.84x` 词条');
+    expect(codex, '[R18-6] CODEX §3.6 must disclose burnZones does not inherit corpse_shrapnel >72%').toContain('不继承（实机 `engine.ts` 焦区不走健康目标衰减）');
+    expect(codex, '[R18-6] CODEX §3.6 must document Redline/Law 3 inheritance').toContain('红线 `+45%` / 三律 `+50%`');
+    expect(codex, '[R18-6] CODEX must not contain stale 焦区诚实继承减速/殉爆减伤词条').not.toContain('焦区诚实继承减速/殉爆减伤词条');
+    expect(codex, '[R18-6] CODEX must not contain non-existent 燃冲虫').not.toContain('燃冲虫');
+    for (const id of ['slag-aegis', 'scorch-hexer', 'ash-warder', 'flare-skitter', 'cinder-brood', 'kiln-ram']) {
+      expect(codex, `[R18-6] CODEX §5.1 must document expansion ashling ${id}`).toContain(id);
+    }
   });
 });

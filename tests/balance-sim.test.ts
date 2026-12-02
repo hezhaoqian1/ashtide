@@ -5914,9 +5914,11 @@ describe('Headless balance simulator', () => {
         startingCardIds: ['tide-armor-salvage-bounty'],
         enableDraft: false,
       });
+      const salvageEff = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!.ruleHook.effects[0]!;
+      const expectedSalvageHeal = salvageEff.kind === 'armor_break_salvage_surge' ? salvageEff.hullHealOnBreak : 0;
       expect(res.won).toBe(true);
       expect(res.telemetry.armorSalvagePulses, 'backfire shield shatter must trigger #17 salvage pulse').toBe(1);
-      expect(res.telemetry.hullRepaired, 'backfire shield shatter must heal hull via #17').toBe(3);
+      expect(res.telemetry.hullRepaired, 'backfire shield shatter must heal hull via #17').toBe(expectedSalvageHeal);
     });
   });
 });
