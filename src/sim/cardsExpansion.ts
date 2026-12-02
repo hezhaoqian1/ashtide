@@ -842,7 +842,7 @@ function estimateDiscrete60HzTicksPerProc(fireRate: number, cdTicks: number): nu
 /**
  * Exact discrete 60Hz cooldown-saturation normalization for #08 `charge_release_cadence`
  * (`damageMultiplier: 1.61`, `fireRateMultiplier: 0.62`) on fixed-cooldown proc triggers
- * (`#43` 9t, `#42` 12t, `#56` 24t).
+ * (`#43` 4t, `#42` 12t, `#56` 24t).
  *
  * Mirrors `engine.ts` 60Hz `fireCooldown` accumulation with zero GC allocations, avoiding
  * continuous `Math.ceil` cliff aliasing while returning `1` in O(1) whenever #08 is inactive
@@ -1766,7 +1766,7 @@ export function applyExpansionCardEffect(
       resetBatch2BCombatState(em, true);
       const spec = state.turret.spec;
       const nextSpeed = Math.max(1, round2(sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000) * sanitizeFinite(effect.projectileSpeedMultiplier, 0.8, 0.1, 10)));
-      const fuseAddSec = sanitizeFinite(effect.mortarFuseAddSec, 0.1, 0, 10);
+      const fuseAddSec = sanitizeFinite(effect.mortarFuseAddSec, 0, 0, 10);
       state.turret.spec = spec.delivery === 'delayed_mortar'
         ? { ...spec, projectileSpeed: nextSpeed, fuseSec: round4(sanitizeFinite(spec.fuseSec ?? 0.5, 0.5, 0.05, 30) + fuseAddSec) }
         : { ...spec, projectileSpeed: nextSpeed };
@@ -2499,7 +2499,7 @@ export function computeExpansionShotMods(
   }
   const cm = state.cardMods;
 
-  // #24 窑压蓄爆膛: Tier 3 loses native redline +45% dmg & adds +3.5deg total spread (half-angle, armed shot exempt); armed shot consumes stacks (ridgebreaker/ashlance)
+  // #24 窑压蓄爆膛: Tier 3 loses native redline +45% dmg & adds +3deg total spread (half-angle, armed shot exempt); armed shot consumes stacks (ridgebreaker/ashlance)
   if (em.hasFurnaceOverpressure === true) {
     const isFurnaceArmedShot = em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0;
     if (state.turret.throttleTier === 3) {
@@ -2770,13 +2770,13 @@ export function onMainTurretPostFireExpansion(
     em.pylonHeatAccumulator = round4(acc);
   }
 
-  // #24 窑压蓄爆膛: Tier-3 firing builds +1 stack per 13 heat spent (max 5 = 65 heat), retained across overheat
+  // #24 窑压蓄爆膛: Tier-3 firing builds +1 stack per 10 heat spent (max 5 = 50 heat), retained across overheat
   if (em.hasFurnaceOverpressure === true && state.phase === 'combat' && state.turret.throttleTier === 3 && em.furnaceOverpressureArmed !== true && expansionShotModsScratch.furnaceBlastStacks <= 0) {
     const maxS = Math.max(1, Math.trunc(FURNACE_CFG.maxStacks));
     let stacks = Math.max(0, Math.trunc(em.furnaceStacks ?? 0));
     if (stacks >= maxS) em.furnaceHeatAccum = 0;
     else {
-      const step = sanitizeFinite(FURNACE_CFG.heatPerStack, 13, 1, 1000);
+      const step = sanitizeFinite(FURNACE_CFG.heatPerStack, 10, 1, 1000);
       let acc = sanitizeFinite(em.furnaceHeatAccum ?? 0, 0, 0, 1_000_000) + Math.max(0, actualHeatAdded);
       while (acc >= step - 1e-9 && stacks < maxS) { acc = Math.max(0, round4(acc - step)); stacks += 1; }
       em.furnaceStacks = stacks; em.furnaceHeatAccum = stacks >= maxS ? 0 : round4(acc);
@@ -3192,7 +3192,7 @@ export function stepTurretPostFireExpansion(
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.84x / banked 1.28x).
+ * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.12x).
  */
 export function computePierceAndBankshotMult(
   state: SimState,
@@ -6125,9 +6125,9 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
     if (a.isBoss || a.hp <= 0 || isAsherInvulnerable(a) || !(a.y > TOP_ENGAGE_Y)) continue;
-    // R42-B2B-1: skip ALL halted/stunned/wall-stopped ashers (vy <= 0), not just stopRange > 0 spitters,
+    // R42-B2B-1 / R53-D2: skip ALL halted/stunned/wall-stopped ashers (!(vy > 0) || stunTicksLeft > 0),
     // so #44-stunned and melee-stopped units cannot be funneled laterally into same-X overlap.
-    if (a.vy <= 0) continue;
+    if (!(a.vy > 0) || (a.stunTicksLeft ?? 0) > 0) continue;
     let bestDx = 0; let bestDistSq = Number.POSITIVE_INFINITY; let bestLaneId = Number.POSITIVE_INFINITY; let matched = false;
     for (let l = 0; l < lanes.length; l += 1) {
       const lane = lanes[l]!;
@@ -6265,12 +6265,27 @@ function handleResonanceCraterHit(
   em.resonanceAnchorStacks = nextStacks;
   if (nextStacks >= reqStacks && (em.resonanceCooldownTicks ?? 0) <= 0) {
     const anchorX = em.resonanceAnchorX; const anchorY = em.resonanceAnchorY;
+    const radiusPx = RESONANCE_CFG.craterRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
+    // R53-D3: pre-check for at least 1 live engageable target inside crater radius (exact parity with applyCircularExpansionBlast)
+    // so a 3rd-hit lethal finisher on a lone enemy holds (reqStacks - 1) stacks without burning 1.35s CD or emitting a phantom hitCount:0 crater.
+    let hasLiveCraterTarget = false;
+    const ashers = state.ashers;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (!isAsherEngageable(a, state.tick)) continue;
+      const cdx = a.x - anchorX; const cdy = a.y - anchorY;
+      const reach = radiusPx + a.radius;
+      if (cdx * cdx + cdy * cdy <= reach * reach) { hasLiveCraterTarget = true; break; }
+    }
+    if (!hasLiveCraterTarget) {
+      em.resonanceAnchorStacks = Math.max(0, reqStacks - 1);
+      return;
+    }
     em.resonanceAnchorStacks = 0; em.resonanceAnchorExpireTick = -1;
     em.resonanceCooldownTicks = Math.max(1, Math.round(RESONANCE_CFG.cooldownSec * TICK_RATE));
     const specDmg = getUninflatedVolleyBaseDamage(state);
     const falloffMult = proj !== undefined ? computeProjectileRangeFalloffMult(proj, proj.originX ?? state.turret.x, proj.originY ?? state.turret.y, asher.x, asher.y) : 1;
     const craterDmg = Math.min(RESONANCE_CFG.maxDamageCap, reqStacks * specDmg * falloffMult * RESONANCE_CFG.damageScalePerStack);
-    const radiusPx = RESONANCE_CFG.craterRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
     const kbPx = RESONANCE_CFG.knockbackRoadUnits * ROAD_TO_WORLD_SCALE * sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
     const eventsStart = events.length;
     const res = applyCircularExpansionBlast(state, anchorX, anchorY, radiusPx, craterDmg, RESONANCE_CFG.armorShred, kbPx, 'resonance_crater', events, callbacks);

@@ -11,6 +11,7 @@ import {
   type GainNodeLike,
   type OscillatorNodeLike,
 } from '../src/audio/index.ts';
+import { EXPANSION_CARD_BY_ID } from '../src/data/cardsExpansion.ts';
 import {
   ASHLINGS,
   FIELD_TUNINGS,
@@ -1435,7 +1436,12 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     finalEscort.y = DEFENSE_LINE_Y - 0.1;
     finalEscort.vy = 60;
     finalEscort.contactDamage = 7;
-    const expectedSlamDamage = 65 + 14 * 1.2; // 81.80 (vs phantom -45% DR = 44.99)
+    const bulwarkEff = EXPANSION_CARD_BY_ID['survival-kinetic-bulwark-slam']!.ruleHook.effects[0]!;
+    expect(bulwarkEff.kind).toBe('kinetic_bulwark_slam');
+    const expectedSlamDamage =
+      bulwarkEff.kind === 'kinetic_bulwark_slam'
+        ? bulwarkEff.baseDamage + 14 * bulwarkEff.damagePerAbsorbed
+        : 50 + 14 * 1.2; // 66.80 (vs phantom -45% DR = 36.74)
     const bossHpBefore = boss.hp;
 
     const breachEvents = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });

@@ -1308,13 +1308,13 @@ const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
   tags: ['overheat_payoff', 'overclock_stack', 'slag_blast'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'on_overheat',
-    ruleChangeSummary: '3 超频档开火每耗 10 热叠 1 层熔压（上限 5 层，离 3 档或停火 1.20 秒清零；过热保留）。解锁首弹零产热免 3 档散射并清空全层：每层直伤 +7% 且落点炸破甲熔渣（每层 70 伤、上限 350、55% 破甲）。3 档失红线增伤且散射 +2°；与熔芯泄爆/紧急泄压罩互斥（排除余烬/裂口/骤雨/折潮）。',
+    ruleChangeSummary: '3 超频档开火每耗 10 热叠 1 层熔压（上限 5 层，离 3 档或停火 1.20 秒清零；过热保留）。解锁首弹零产热免 3 档散射并清空全层：每层直伤 +7% 且落点炸破甲熔渣（每层 60 伤、上限 300、55% 破甲）。3 档失红线增伤且散射 +3°；与熔芯泄爆/紧急泄压罩互斥（排除余烬/裂口/骤雨/折潮）。',
     playstyleShift: '将过热重写为蓄能巅峰——主动挂 3 档连射耗热叠满 5 层熔压强行过热，扛过锁死后用零热满载精准首弹重创重甲或执潮者核心，并无缝循环下一轮 5 层蓄压。',
-    tradeoffSummary: '3 超频档失去固有红线 +45% 增伤并额外增加 2° 散射，每次兑现爆发前须硬扛完整过热锁死，且与熔芯泄爆/紧急泄压罩互斥。',
+    tradeoffSummary: '3 超频档失去固有红线 +45% 增伤并额外增加 3° 散射，每次兑现爆发前须硬扛完整过热锁死，且与熔芯泄爆/紧急泄压罩互斥。',
     effects: [{
       kind: 'furnace_overpressure_chamber', heatPerStack: 10, maxStacks: 5, idleResetSec: 1.2,
-      directDamageBonusPerStack: 0.07, blastRadiusRoadUnits: 130, blastDamagePerStack: 70,
-      blastDamageCap: 350, blastArmorShred: 0.55, tier3SpreadAddDeg: 2,
+      directDamageBonusPerStack: 0.07, blastRadiusRoadUnits: 130, blastDamagePerStack: 60,
+      blastDamageCap: 300, blastArmorShred: 0.55, tier3SpreadAddDeg: 3,
     }],
   },
   draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel'], exclusiveGroup: 'overheat_stance' },
@@ -1326,7 +1326,7 @@ const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
   tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '单发弹体命中 ≥ 3 名不同灰者或命中执潮者时，沿弹道撕开持续 1.80 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中的非执潮者横向吸拢向中轴（跳过停驻远吐，受击退抗性折减）；执潮者处于真空槽内时所受主炮直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
+    ruleChangeSummary: '单发弹体命中 ≥ 3 名不同灰者或命中执潮者时，沿弹道撕开持续 1.80 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中的非执潮者横向吸拢向中轴（跳过停驻与麻痹目标，受击退抗性折减）；执潮者处于真空槽内时所受主炮直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
     playstyleShift: '打造自循环纵列串烧阵——先用 3 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿清扫并重创槽内执潮者。',
     tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
     effects: [{
@@ -1344,7 +1344,7 @@ const RESONANCE_CRATER: ExpansionUpgradeCardDef = {
   tags: ['spot_focus', 'resonance_blast', 'knockback'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '记录首击共振锚点，2.20 秒内有效主炮命中锚点附近累计 3 发（单轮齐射限 +1 层，引爆后冷却 1.35 秒）即在锚点炸出震荡坑：造成 3 × 有效基伤 × 45% 伤害（上限 110、45% 破甲并击退）并清空层数；偏离锚点的独立齐射直伤降至 82% 并重置锚点（排除余烬/裂口/骤雨）。',
+    ruleChangeSummary: '记录首击共振锚点，2.20 秒内有效主炮命中锚点附近累计 3 发（单轮齐射限 +1 层，引爆后冷却 1.35 秒，空炸保 2 层不烧冷却）即在锚点炸出震荡坑：造成 3 × 有效基伤 × 45% 伤害（上限 110、45% 破甲并击退）并清空层数；偏离锚点的独立齐射直伤降至 82% 并重置锚点（排除余烬/裂口/骤雨）。',
     playstyleShift: '从随意全屏扫射转为死守咽喉交汇点「三拍定点打桩」，借稳定震荡坑控场并压制重甲推进。',
     tradeoffSummary: '频繁转火救场时会反复偏离锚点并吃 82% 直伤折损，且受单轮至多叠 1 层与 1.35 秒冷却约束。',
     effects: [{
