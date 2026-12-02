@@ -452,8 +452,7 @@ describe('WCAG 2.1 contrast & visual style lookup', () => {
 
   it('keeps common blended brushed-steel outer frames >= 4.6:1 against #14171D across all 6 archetypes', () => {
     for (const archetype of VISUAL_CARD_ARCHETYPES) {
-      const g = new RecordingMockGraphics(true);
-      drawUpgradeCardChrome(g, {
+      const params: UpgradeCardChromeParams = {
         x: 48,
         y: 216,
         w: 444,
@@ -467,10 +466,28 @@ describe('WCAG 2.1 contrast & visual style lookup', () => {
         flashEnabled: false,
         flashIntensity: 0,
         visualTimeMs: 0,
-      });
-      const outerFrame = g.ops.find((op) => op.kind === 'strokePath' && op.lineWidth === 1.5);
-      expect(outerFrame).toBeDefined();
-      expect(computeContrastRatio(outerFrame!.color, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(4.6);
+      };
+      const gFallback = new RecordingMockGraphics(false);
+      drawUpgradeCardChrome(gFallback, params);
+      const outerFrameFallback = gFallback.ops.find((op) => op.kind === 'strokePath' && op.lineWidth === 1.5);
+      expect(outerFrameFallback).toBeDefined();
+      expect(
+        computeContrastRatio(outerFrameFallback!.color, CARD_SURFACE_COLORS.base),
+      ).toBeGreaterThanOrEqual(4.6);
+
+      const gFast = new RecordingMockGraphics(true);
+      drawUpgradeCardChrome(gFast, params);
+      expect(gFast.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+      const outerFrameFast = gFast.ops.find(
+        (op) =>
+          op.kind === 'fillTriangle' &&
+          op.color === outerFrameFallback!.color &&
+          Math.abs(op.alpha - 0.96) < 1e-6,
+      );
+      expect(outerFrameFast).toBeDefined();
+      expect(
+        computeContrastRatio(outerFrameFast!.color, CARD_SURFACE_COLORS.base),
+      ).toBeGreaterThanOrEqual(4.6);
     }
   });
 });
@@ -597,10 +614,26 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
     // Flash-OFF must be 100% deterministic steady-state independent of visualTimeMs
     expect(gOffA.ops).toEqual(gOffB.ops);
 
-    // Forged gold frame & archetype inlay must both be drawn
-    expect(gOffA.ops.some((op) => op.kind === 'strokePath' && op.color === RELIC_FRAME_GOLD_HEX)).toBe(true);
+    // Forged gold frame & archetype inlay must both be drawn (0 strokePath in WebGL fast mode, strokePath in fallback)
+    expect(gOffA.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
     expect(
       gOffA.ops.some(
+        (op) => op.kind === 'fillTriangle' && op.color === RELIC_FRAME_GOLD_HEX && op.alpha >= 0.9,
+      ),
+    ).toBe(true);
+    expect(
+      gOffA.ops.some(
+        (op) =>
+          op.kind === 'fillTriangle' &&
+          op.color === ARCHETYPE_VISUAL_STYLES.thermal.borderHex &&
+          op.alpha >= 0.9,
+      ),
+    ).toBe(true);
+    const gOffFallback = new RecordingMockGraphics(false);
+    drawUpgradeCardChrome(gOffFallback, { ...relicBase, visualTimeMs: 0 });
+    expect(gOffFallback.ops.some((op) => op.kind === 'strokePath' && op.color === RELIC_FRAME_GOLD_HEX)).toBe(true);
+    expect(
+      gOffFallback.ops.some(
         (op) => op.kind === 'strokePath' && op.color === ARCHETYPE_VISUAL_STYLES.thermal.borderHex,
       ),
     ).toBe(true);
@@ -671,6 +704,10 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
             };
             const g = new RecordingMockGraphics(true);
             drawUpgradeCardChrome(g, params);
+            expect(g.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+
+            const gFallback = new RecordingMockGraphics(false);
+            drawUpgradeCardChrome(gFallback, params);
 
             const headerLimitY = params.y + 40;
             const topRightRivets = g.ops.filter((op) => {
@@ -694,7 +731,8 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
                 : params.x + params.w;
             expect(rivetBox.maxX).toBeLessThan(chamferLimitAtRivetTop);
 
-            const headerPillStrokes = g.ops
+            // Verify fallback strokePath pill outlines & exact WebGL triangle pill outlines stay clear of top-right rivet
+            const headerPillStrokes = gFallback.ops
               .filter((op) => {
                 if (op.kind !== 'strokePath' || Math.abs(op.lineWidth - 1.2) > 1e-6 || op.alpha < 0.5) {
                   return false;
@@ -718,15 +756,27 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
             expect(rarityPillFills.length).toBeGreaterThan(0);
             const rarityFillBox = mergeBounds(rarityPillFills);
 
-            // Strict positive gap between rarity pill right edge (fill, centerline, and stroked outer edge) and top-right rivet left edge
+            const pillBorderColor = rarityStyle.frameHex ?? ARCHETYPE_VISUAL_STYLES.thermal.borderHex;
+            const fastRarityOutlineOps = g.ops.filter((op) => {
+              if (op.kind !== 'fillTriangle' || op.color !== pillBorderColor || Math.abs(op.alpha - 0.94) > 1e-6) {
+                return false;
+              }
+              const b = getOpBounds(op);
+              return b.minX > params.x + params.w * 0.5 && b.maxY < headerLimitY;
+            });
+            expect(fastRarityOutlineOps.length).toBeGreaterThan(0);
+            const fastRarityOutlineBox = mergeBounds(fastRarityOutlineOps);
+
+            // Strict positive gap between rarity pill right edge (fill, centerline, stroked outer edge, and WebGL triangle rim) and top-right rivet left edge
             const pillStrokeRight = rarityPillBox.maxX + rarityPillStroke.lineWidth * 0.5;
             expect(rivetBox.minX - rarityPillBox.maxX).toBeGreaterThan(0);
             expect(rivetBox.minX - pillStrokeRight).toBeGreaterThan(0);
             expect(rivetBox.minX - rarityFillBox.maxX).toBeGreaterThan(0);
+            expect(rivetBox.minX - fastRarityOutlineBox.maxX).toBeGreaterThan(0);
 
-            // Relic top-right inner corner iron must also stay strictly clear of rarity pill outer stroked box
+            // Relic top-right inner corner iron must also stay strictly clear of rarity pill outer edge (both fallback & WebGL)
             if (rarity === 'relic') {
-              const innerIronOp = g.ops.find(
+              const innerIronOp = gFallback.ops.find(
                 (op) => op.kind === 'strokePath' && Math.abs(op.lineWidth - 1.3) < 1e-6,
               );
               expect(innerIronOp).toBeDefined();
@@ -737,6 +787,20 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
               const innerIronMinX = Math.min(...topRightInnerIronVerts.map((v) => v.x));
               const innerIronLeftStroke = innerIronMinX - innerIronOp!.lineWidth * 0.5;
               expect(innerIronLeftStroke - pillStrokeRight).toBeGreaterThan(0);
+
+              const fastInnerIronOps = g.ops.filter((op) => {
+                if (
+                  op.kind !== 'fillTriangle' ||
+                  op.color !== ARCHETYPE_VISUAL_STYLES.thermal.borderHex ||
+                  Math.abs(op.alpha - 0.92) > 1e-6
+                ) {
+                  return false;
+                }
+                const b = getOpBounds(op);
+                return b.minX > params.x + params.w * 0.75 && b.maxY < headerLimitY;
+              });
+              expect(fastInnerIronOps.length).toBeGreaterThan(0);
+              expect(mergeBounds(fastInnerIronOps).minX - fastRarityOutlineBox.maxX).toBeGreaterThan(0);
             }
 
             if (hasSynergy) {
@@ -771,6 +835,9 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
         };
         const g = new RecordingMockGraphics(true);
         drawUpgradeCardChrome(g, params);
+        expect(g.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+        const gFallback = new RecordingMockGraphics(false);
+        drawUpgradeCardChrome(gFallback, params);
         const topRightRivets = g.ops.filter((op) => {
           if (op.kind !== 'fillRect') {
             return false;
@@ -780,7 +847,7 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
         });
         expect(topRightRivets).toHaveLength(1);
         const rivetBox = getOpBounds(topRightRivets[0]!);
-        const pillStrokes = g.ops.filter((op) => {
+        const pillStrokes = gFallback.ops.filter((op) => {
           if (op.kind !== 'strokePath' || Math.abs(op.lineWidth - 1.2) > 1e-6 || op.alpha < 0.5) {
             return false;
           }
@@ -790,6 +857,18 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
         for (const p of pillStrokes) {
           const pb = getOpBounds(p);
           expect(rivetBox.minX - (pb.maxX + p.lineWidth * 0.5)).toBeGreaterThan(0);
+        }
+        const rarityStyle = getRarityVisualStyle(rarity);
+        const pillBorderColor = rarityStyle.frameHex ?? ARCHETYPE_VISUAL_STYLES.thermal.borderHex;
+        const fastPillOutlines = g.ops.filter((op) => {
+          if (op.kind !== 'fillTriangle' || op.color !== pillBorderColor || Math.abs(op.alpha - 0.94) > 1e-6) {
+            return false;
+          }
+          const b = getOpBounds(op);
+          return b.minX > params.x + params.w * 0.3 && b.maxY < params.y + 40;
+        });
+        for (const p of fastPillOutlines) {
+          expect(rivetBox.minX - getOpBounds(p).maxX).toBeGreaterThan(0);
         }
       }
     }
@@ -1905,7 +1984,14 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
     const pierceR = pierceSize * 0.46;
     drawArchetypeVectorIcon(gPierce, 'pierce', 100, 100, pierceSize, 0x569bc2);
     expect(gPierce.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
-    const pierceTris = gPierce.ops.filter((op) => op.kind === 'fillTriangle');
+    expect(gPierce.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+    const tipX = 100 + 0.90 * pierceR;
+    const tipY = 100 - 0.90 * pierceR;
+    const pierceTris = gPierce.ops.filter(
+      (op) =>
+        op.kind === 'fillTriangle' &&
+        op.vertices.some((v) => Math.hypot(v.x - tipX, v.y - tipY) < 1e-5),
+    );
     expect(pierceTris).toHaveLength(2);
     const pierceArea = pierceTris.reduce((sum, op) => {
       const [v0, v1, v2] = op.vertices;
@@ -1988,7 +2074,22 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
       }
     }
     expect(gFastEq.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
-    expect(computeTotalFillArea(gFastEq.ops)).toBeCloseTo(computeTotalFillArea(gSlowEq.ops), 3);
+    expect(gFastEq.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+    const chromeBodyColors = new Set([
+      CARD_SURFACE_COLORS.base,
+      CARD_SURFACE_COLORS.elevated,
+      RARITY_VISUAL_STYLES.common.badgeBgHex,
+      RARITY_VISUAL_STYLES.rare.badgeBgHex,
+      RARITY_VISUAL_STYLES.relic.badgeBgHex,
+      ARCHETYPE_VISUAL_STYLES.summon.badgeBgHex,
+    ]);
+    expect(
+      computeTotalFillArea(gFastEq.ops.filter((op) => chromeBodyColors.has(op.color))),
+    ).toBeCloseTo(
+      computeTotalFillArea(gSlowEq.ops.filter((op) => chromeBodyColors.has(op.color))),
+      3,
+    );
+    expect(computeTotalFillArea(gFastEq.ops)).toBeGreaterThan(computeTotalFillArea(gSlowEq.ops));
 
     const gDepFast = new RecordingMockGraphics(true);
     const gDepSlow = new RecordingMockGraphics(false);
@@ -3933,5 +4034,66 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
     const avgY42 = g42.allVertices.reduce((s, v) => s + v.y, 0) / Math.max(1, g42.allVertices.length);
     expect(avgX42).toBeCloseTo(cx - r - 6.0, 1);
     expect(avgY42).toBeCloseTo(cy, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. [R47-D3 · P2] Card-Face WebGL Zero-strokePath Gate
+// ---------------------------------------------------------------------------
+
+describe('[R47-D3 · P2] Card-face icons & upgrade chrome zero-strokePath WebGL fast path', () => {
+  it('[R47-D3 · P2] drawArchetypeVectorIcon (all 6 archetypes) and drawUpgradeCardChrome (all 6 archetypes × 3 rarities × hovered/synergy/tuning/flash states) emit 0 strokePath(), 0 fillPath(), 0 arc(), 0 roundedRect(), and 0 NaN when fillTriangle is present', () => {
+    const assertFastZeroStroke = (g: RecordingMockGraphics, tag: string): void => {
+      assertAllVerticesFinite(g);
+      expect(g.ops.length, `${tag} ops`).toBeGreaterThan(0);
+      expect(g.ops.filter((op) => op.kind === 'strokePath'), `${tag} strokePath`).toHaveLength(0);
+      expect(g.ops.filter((op) => op.kind === 'fillPath'), `${tag} fillPath`).toHaveLength(0);
+      expect(g.arcCalls, `${tag} arc`).toBe(0);
+      expect(g.roundedRectCalls, `${tag} roundedRect`).toBe(0);
+    };
+
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      const style = getArchetypeVisualStyle(archetype);
+      for (const size of [16, 24, 36]) {
+        const gFast = new RecordingMockGraphics(true);
+        drawArchetypeVectorIcon(gFast, archetype, 120, 120, size, style.borderHex);
+        assertFastZeroStroke(gFast, `icon ${archetype}@${size}`);
+        assertVerticesInsideBounds(gFast, 120 - size / 2 - 1, 120 + size / 2 + 1, 120 - size / 2 - 1, 120 + size / 2 + 1);
+
+        const gFallback = new RecordingMockGraphics(false);
+        drawArchetypeVectorIcon(gFallback, archetype, 120, 120, size, style.borderHex);
+        assertAllVerticesFinite(gFallback);
+        expect(gFallback.ops.filter((op) => op.kind === 'strokePath').length).toBeGreaterThan(0);
+      }
+    }
+
+    const stateMatrix = [
+      { label: 'idle', isHovered: false, isFieldTuning: false, hasSynergy: false, flashEnabled: false, flashIntensity: 0, chamfer: 10, h: 164 },
+      { label: 'hovered+synergy+flash', isHovered: true, isFieldTuning: false, hasSynergy: true, flashEnabled: true, flashIntensity: 1.0, chamfer: 10, h: 164 },
+      { label: 'tuning+compact+chamfer0', isHovered: false, isFieldTuning: true, hasSynergy: true, flashEnabled: true, flashIntensity: 0.5, chamfer: 0, h: 144 },
+    ] as const;
+
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      for (const rarity of VISUAL_CARD_RARITIES) {
+        for (const st of stateMatrix) {
+          const params: UpgradeCardChromeParams = {
+            x: 48, y: 216, w: 444, h: st.h, chamfer: st.chamfer, archetype, rarity,
+            isHovered: st.isHovered, isFieldTuning: st.isFieldTuning, hasSynergy: st.hasSynergy,
+            flashEnabled: st.flashEnabled, flashIntensity: st.flashIntensity, visualTimeMs: 294,
+          };
+          const gFast = new RecordingMockGraphics(true);
+          drawUpgradeCardChrome(gFast, params);
+          assertFastZeroStroke(gFast, `${archetype}/${rarity}/${st.label}`);
+          assertVerticesInsideBounds(gFast, params.x - 0.5, params.x + params.w + 0.5, params.y - 0.5, params.y + params.h + 0.5);
+
+          const gFallback = new RecordingMockGraphics(false);
+          drawUpgradeCardChrome(gFallback, params);
+          assertAllVerticesFinite(gFallback);
+          expect(gFallback.ops.filter((op) => op.kind === 'strokePath').length).toBeGreaterThan(0);
+          expect(gFallback.arcCalls).toBe(0);
+          expect(gFallback.roundedRectCalls).toBe(0);
+        }
+      }
+    }
   });
 });
