@@ -12244,4 +12244,106 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(leftWallClipYs.some((pt) => pt.py > 801 && pt.py < 811)).toBe(true);
     });
   });
+
+  describe('Commit #58: [R28-1] bossFlankCueBrightBurstTick cross-frame strobe latch clear (R50-Strobe parity)', () => {
+    it('[R28-1] updateVisualEffects(rawDtMs > 0) clears bossFlankCueBrightBurstTick & bossFlankCueBrightBurstState so sub-tick/hitstop frames cannot bypass 340ms cooldown or spuriously suppress re-arming', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCueBrightCooldownMs: number;
+        bossFlankCueBrightBurstTick: number;
+        bossFlankCueBrightBurstState: boolean;
+        acquireBossFlankCueBright: (tick: number) => boolean;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number, strobeDtMs?: number) => void;
+      };
+
+      // Case A: Frame 1 on sim.tick=42 arms bright=true + 340ms cooldown; same-tick second escort shares bright=true
+      expect(internals.acquireBossFlankCueBright(42)).toBe(true);
+      expect(internals.acquireBossFlankCueBright(42), 'same-tick dual summon shares bright=true').toBe(true);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(340);
+      expect(internals.bossFlankCueBrightBurstTick).toBe(42);
+      expect(internals.bossFlankCueBrightBurstState).toBe(true);
+
+      // Next render frame advances rawDtMs=16 before sim.tick increments -> MUST clear burst latch so tick=42 cannot bypass active cooldown!
+      internals.updateVisualEffects(16, 16, 0, 16);
+      expect(internals.bossFlankCueBrightBurstTick, '[R28-1] cleared on rawDtMs > 0').toBe(-1);
+      expect(internals.bossFlankCueBrightBurstState, '[R28-1] state cleared on rawDtMs > 0').toBe(false);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(324);
+      expect(
+        internals.acquireBossFlankCueBright(42),
+        '[R28-1] cross-frame same tick must respect active cooldown (no strobe bypass)',
+      ).toBe(false);
+
+      // Case B: While false was latched on tick=42, remaining cooldown expires across frames before sim.tick increments -> MUST re-arm bright=true!
+      internals.updateVisualEffects(340, 340, 0, 340);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(0);
+      expect(internals.bossFlankCueBrightBurstTick).toBe(-1);
+      expect(
+        internals.acquireBossFlankCueBright(42),
+        '[R28-1] after cooldown expires across frames, same tick re-arms bright=true instead of staying spuriously suppressed',
+      ).toBe(true);
+    });
+
+    it('[R53-D4] drawBossFlankCues divides throttled (!bright) alpha by activeThrottledCues so 1..8 overlapping throttled rings keep stacked |dL| < 0.09 across all 4 cueKinds & 7 surfaces', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: Array<{
+          active: boolean;
+          sx: number;
+          sy: number;
+          cx: number;
+          cy: number;
+          tx: number;
+          ty: number;
+          targetRadius: number;
+          isWarder: boolean;
+          cueKind: 0 | 1 | 2 | 3;
+          bright: boolean;
+          elapsedMs: number;
+          lifeMs: number;
+        }>;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+
+      for (const cueKind of [0, 1, 2, 3] as const) {
+        for (const overlapCount of [3, 4, 8]) {
+          for (let i = 0; i < internals.bossFlankCuePool.length; i += 1) {
+            const slot = internals.bossFlankCuePool[i]!;
+            slot.active = i < overlapCount;
+            slot.sx = 220;
+            slot.sy = 340;
+            slot.cx = 180;
+            slot.cy = 318;
+            slot.tx = 166;
+            slot.ty = 346;
+            slot.targetRadius = 12;
+            slot.isWarder = cueKind === 0;
+            slot.cueKind = cueKind;
+            slot.bright = false;
+            slot.elapsedMs = 120; // fade = 1.0
+            slot.lifeMs = 360;
+          }
+          s.fxGfx.clear();
+          internals.drawBossFlankCues(s.fxGfx, true, 1);
+          const tris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+          expect(tris.length).toBe(overlapCount * 28);
+          const perRingAlpha = tris[0]!.alpha;
+          const ringColor = tris[0]!.color;
+          expect(perRingAlpha).toBeLessThanOrEqual(0.16 / overlapCount + 1e-4);
+
+          for (const bg of surfaces) {
+            let composited = bg;
+            for (let k = 0; k < overlapCount; k += 1) {
+              composited = blendOverBg(ringColor, perRingAlpha, composited);
+            }
+            const dL = Math.abs(relativeLuminance(composited) - relativeLuminance(bg));
+            expect(
+              dL,
+              `[R53-D4] cueKind=${cueKind} overlap=${overlapCount} bg=0x${bg.toString(16)} stacked |dL| < 0.09`,
+            ).toBeLessThan(0.09);
+          }
+        }
+      }
+    });
+  });
 });
