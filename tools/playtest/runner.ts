@@ -29,6 +29,7 @@ import type {
   ChromeFramePace,
   DeterminismVerificationReport,
   HarnessResultPayload,
+  PercentileStats,
   PlaytestConsoleError,
   PlaytestMode,
   PlaytestRunOptions,
@@ -140,6 +141,35 @@ export function computeHitstopFrozenFrameRatio(
     return 0;
   }
   return roundMetric(Math.max(0, hitstopFrozenFrames) / combatFrames, 4);
+}
+
+/**
+ * [R40-7] Computes combat effective FPS from matched inter-frame combat rAF intervals
+ * (`1000 / combatRafStats.avg`) so segment-start / post-screenshot resume frames never
+ * inflate 60Hz vsync FPS; falls back to `combatFrames * 1000 / combatWallDurationMs`
+ * only when `combatRafStats.count === 0`.
+ */
+export function computeCombatEffectiveFps(
+  combatRafStats: Pick<PercentileStats, 'count' | 'avg'>,
+  combatFrames: number,
+  measuredFrames: number,
+  combatWallDurationMs: number,
+): number {
+  if (
+    Number.isFinite(combatRafStats.count) &&
+    combatRafStats.count > 0 &&
+    Number.isFinite(combatRafStats.avg) &&
+    combatRafStats.avg > 0
+  ) {
+    return roundMetric(1000 / combatRafStats.avg, 2);
+  }
+  if (Number.isFinite(combatWallDurationMs) && combatWallDurationMs > 0) {
+    return roundMetric(
+      ((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs,
+      2,
+    );
+  }
+  return 0;
 }
 
 export function getProjectRoot(): string {
@@ -1302,10 +1332,12 @@ async function executeIsolatedChromeRun(
     );
     const effectiveFps =
       wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
-    const combatEffectiveFps =
-      combatWallDurationMs > 0
-        ? roundMetric(((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs, 2)
-        : 0;
+    const combatEffectiveFps = computeCombatEffectiveFps(
+      combatRafStats,
+      combatFrames,
+      measuredFrames,
+      combatWallDurationMs,
+    );
 
     let heapPeakMb: number | null = null;
     for (let i = 0; i < rawResult.heapSamplesMb.length; i += 1) {

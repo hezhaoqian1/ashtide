@@ -1317,6 +1317,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         capturedScreenshots.final = true;
         requestScreenshotPause('final', t);
       } else {
+        // [R40-6] Freeze rAF immediately before notifying 'done' so Phaser executes 0 callbacks
+        // while runner captures pre-GC & post-GC end heap in screenshot-free runs.
+        pausedForScreenshot = 'done';
+        cancelScheduledNativeRaf();
         notifyHost({
           type: 'done',
           outcome,
@@ -1460,8 +1464,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rafScheduled = false;
   let nativeRafHandle = 0;
 
+  function cancelScheduledNativeRaf() {
+    if (rafScheduled && nativeRafHandle !== 0) {
+      realCaf(nativeRafHandle);
+      nativeRafHandle = 0;
+      rafScheduled = false;
+    }
+  }
+
   function scheduleNativeRafIfNeeded() {
-    if (!rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
+    if (!finished && !rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
       rafScheduled = true;
       nativeRafHandle = realRaf(onRealRaf);
     }
@@ -1470,7 +1482,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function onRealRaf() {
     rafScheduled = false;
     nativeRafHandle = 0;
-    if (pausedForScreenshot !== null) {
+    if (pausedForScreenshot !== null || finished) {
       return;
     }
 
@@ -1490,11 +1502,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (finished) {
-      const batch = Array.from(pendingCallbacks.values());
-      pendingCallbacks.clear();
-      for (let i = 0; i < batch.length; i += 1) {
-        batch[i](virtualNowMs);
-      }
       return;
     }
 
@@ -1785,10 +1792,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
-    pausedForScreenshot = null;
     prevRealRafMs = null;
     prevCombatEndWallMs = null;
     if (wasFinished) {
+      pausedForScreenshot = 'done';
+      cancelScheduledNativeRaf();
       notifyHost({
         type: 'done',
         outcome,
@@ -1799,6 +1807,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       });
       return;
     }
+    pausedForScreenshot = null;
     scheduleNativeRafIfNeeded();
   };
 

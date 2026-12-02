@@ -20,6 +20,7 @@ import {
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
+  ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_TOUCH_COLORS,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
@@ -512,6 +513,7 @@ interface StubTextView {
 }
 
 interface StubGfxView {
+  clear(): unknown;
   clearCalls: number;
   totalFillRectCalls: number;
   fillTriangleCalls: number;
@@ -647,6 +649,7 @@ interface SceneTestAccess {
   onboardingStepTagLabel: StubTextView;
   onboardingPromptLabel: StubTextView;
   onboardingConfirmLabel: StubTextView;
+  onboardingRoadHintLabel?: StubTextView;
   onboardingHintLabel: StubTextView;
   a11yToastLabel: StubTextView;
   sweepCalloutLabel: StubTextView;
@@ -693,6 +696,8 @@ interface SceneTestAccess {
   getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryBonusSlotRect(index: number): { x: number; y: number; w: number; h: number };
   startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
+  hideOnboardingCueLabels(): void;
+  renderOnboardingHud(g: StubGfxView, hudFastPath: boolean): void;
   isBossOnboardingBannerActive(): boolean;
   getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
   syncDamageNumberTopBound(
@@ -7664,6 +7669,239 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       sDev.events.emit('shutdown');
     } finally {
       winLoc.search = prevSearch;
+    }
+  });
+
+  it('43. [Cold-Boot Road Hint Pill] Frame-0 mobile/desktop deferred Step 1 shows onboardingRoadHintLabel with zero duplicate banner, hides immediately on banner expiry / Step 1 completion / modals / veteran / dev query modes', () => {
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const winLoc = win.location as { search: string };
+    const savedMatchMedia = win.matchMedia;
+    const savedInnerWidth = win.innerWidth;
+    const savedNavigator = win.navigator;
+    const savedSearch = winLoc.search;
+
+    const pillRectsOf = (gfx: StubGfxView) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.x >= ONBOARDING_ROAD_HINT_RECT.x - 1e-6 &&
+          r.y >= ONBOARDING_ROAD_HINT_RECT.y - 1e-6 &&
+          r.x + r.w <= ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w + 1e-6 &&
+          r.y + r.h <= ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h + 1e-6,
+      );
+
+    try {
+      // 1. Frame-0 mobile coarse-pointer boot (390x844) with opening bannerTimerMs > 0
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+      winLoc.search = '';
+
+      const mobileScene = new AshtideScene();
+      mobileScene.create();
+      const ms = mobileScene as unknown as SceneTestAccess;
+
+      expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+      expect(ms.bannerTimerMs).toBeGreaterThan(0);
+      expect(ms.onboardingFlow.getStep()).toBe('aim');
+      expect(ms.onboardingRoadHintLabel).toBeDefined();
+      expect(ms.onboardingRoadHintLabel!.x).toBe(270);
+      expect(ms.onboardingRoadHintLabel!.y).toBe(510);
+      expect(ms.onboardingRoadHintLabel!.y).toBe(
+        ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5,
+      );
+      expect(ms.onboardingRoadHintLabel!.depth).toBe(49);
+      expect(ms.onboardingRoadHintLabel!.fontSizePx).toBe(12);
+      expect(ms.onboardingRoadHintLabel!.style.color).toBe('#f8fafc');
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+
+      ms.renderHud();
+      expect(ms.onboardingPromptLabel.visible).toBe(false);
+      expect(ms.onboardingStepTagLabel.visible).toBe(false);
+      expect(ms.onboardingConfirmLabel.visible).toBe(false);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(ms.onboardingRoadHintLabel!.text).toBe('按住拖动瞄准开火');
+      expect(measure12px(ms.onboardingRoadHintLabel!.text)).toBeLessThanOrEqual(
+        ONBOARDING_ROAD_HINT_RECT.w - 14,
+      );
+      const mobileHintRects = pillRectsOf(ms.hudGfx);
+      expect(mobileHintRects).toHaveLength(5);
+      expect(mobileHintRects[0]).toMatchObject({
+        ...ONBOARDING_ROAD_HINT_RECT,
+        color: ONBOARDING_TOUCH_COLORS.bannerFill,
+        alpha: 0.92,
+      });
+      expect(ms.hudGfx.fillPathCalls).toBe(0);
+      expect(ms.hudGfx.strokePathCalls).toBe(0);
+      expect(ms.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(ms.hudGfx.strokeRoundedRectCalls).toBe(0);
+
+      // Zero text churn on steady re-render
+      const callsAfterFrame0 = ms.onboardingRoadHintLabel!.setTextCalls;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.setTextCalls).toBe(callsAfterFrame0);
+
+      // hideOnboardingCueLabels() hides onboardingRoadHintLabel immediately
+      ms.hideOnboardingCueLabels();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+
+      // Opening Armory hides onboardingRoadHintLabel immediately and keeps it hidden
+      ms.openArmory(0);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      ms.armoryOpen = false;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+
+      // Non-combat live phases (intermission / boss_intro) with bannerTimerMs > 0 + Step 1 active hide BOTH label and pill (zero empty textless box!)
+      for (const nonCombatPhase of ['intermission', 'boss_intro'] as const) {
+        ms.sim.phase = nonCombatPhase;
+        expect(ms.bannerTimerMs).toBeGreaterThan(0);
+        expect(ms.onboardingFlow.getStep()).toBe('aim');
+        ms.renderHud();
+        expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+        expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      }
+      ms.sim.phase = 'combat';
+      // !hudFastPath must also keep onboardingRoadHintLabel hidden (zero bare text without pill!)
+      ms.hudGfx.clear();
+      ms.renderOnboardingHud(ms.hudGfx, false);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(5);
+
+      // When bannerTimerMs expires (deferBanner = false), road hint hides & top Step 1 banner takes over (zero duplicates!)
+      ms.bannerTimerMs = 0;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      expect(ms.onboardingStepTagLabel.visible).toBe(true);
+      expect(ms.onboardingPromptLabel.visible).toBe(true);
+
+      // Entering Upgrade & Settlement keeps onboardingRoadHintLabel hidden
+      ms.sim.phase = 'upgrade';
+      ms.sim.upgradeChoices = [
+        { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+      ];
+      ms.enterUpgradePhase();
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+
+      ms.sim.phase = 'defeat';
+      ms.bannerTimerMs = 1000;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.events.emit('shutdown');
+      expect(ms.onboardingRoadHintLabel).toBeUndefined();
+
+      // 2. Completing Step 1 (drag aim + hit) WHILE bannerTimerMs > 0 hides road hint immediately!
+      const aimScene = new AshtideScene();
+      aimScene.create();
+      const as = aimScene as unknown as SceneTestAccess;
+      expect(as.bannerTimerMs).toBeGreaterThan(0);
+      as.renderHud();
+      expect(as.onboardingRoadHintLabel!.visible).toBe(true);
+
+      as.input.emit('pointerdown', makePointer(1, 200, 480, true, true, 41));
+      as.input.emit('pointermove', makePointer(1, 290, 480, true, true, 41));
+      as.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 12,
+          targetId: 1,
+          x: 270,
+          y: 300,
+          damage: 15,
+          hpDamage: 15,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+        },
+      ]);
+      expect(as.onboardingFlow.getStep()).toBe('throttle_redline');
+      expect(as.bannerTimerMs).toBeGreaterThan(0);
+      as.renderHud();
+      expect(as.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(as.hudGfx)).toHaveLength(0);
+      as.events.emit('shutdown');
+
+      // 3. Desktop mode boot (bannerTimerMs > 0) shows crisp desktop hint inside 170px pill
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: fine)' });
+      win.innerWidth = 1280;
+      win.navigator = { maxTouchPoints: 0 };
+
+      const desktopScene = new AshtideScene();
+      desktopScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      desktopScene.create();
+      const ds = desktopScene as unknown as SceneTestAccess;
+      expect(ds.touchTracker.isTouchModeActive()).toBe(false);
+      expect(ds.onboardingFlow.getStep()).toBe('aim');
+      expect(ds.bannerTimerMs).toBeGreaterThan(0);
+      ds.renderHud();
+      expect(ds.onboardingPromptLabel.visible).toBe(false);
+      expect(ds.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(ds.onboardingRoadHintLabel!.y).toBe(510);
+      expect(ds.onboardingRoadHintLabel!.text).toBe('移动瞄准 · 自动开火');
+      expect(measure12px(ds.onboardingRoadHintLabel!.text)).toBeLessThanOrEqual(
+        ONBOARDING_ROAD_HINT_RECT.w - 14,
+      );
+      expect(pillRectsOf(ds.hudGfx)).toHaveLength(5);
+      ds.events.emit('shutdown');
+
+      // 4. Veteran save (onboarding.completed = true) keeps road hint hidden during bannerTimerMs > 0
+      const vetScene = new AshtideScene();
+      vetScene.getMetaStore().resetForTesting({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      vetScene.create();
+      const vs = vetScene as unknown as SceneTestAccess;
+      expect(vs.bannerTimerMs).toBeGreaterThan(0);
+      vs.renderHud();
+      expect(vs.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(vs.hudGfx)).toHaveLength(0);
+      vs.events.emit('shutdown');
+
+      // 5. Dev query modes (?tide=3 and ?cards=all) keep road hint hidden even on a fresh save during bannerTimerMs > 0
+      for (const query of ['?tide=3', '?cards=all'] as const) {
+        winLoc.search = query;
+        const devScene = new AshtideScene();
+        devScene.getMetaStore().resetForTesting({
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        });
+        devScene.create();
+        const q = devScene as unknown as SceneTestAccess;
+        expect(q.bannerTimerMs).toBeGreaterThan(0);
+        q.renderHud();
+        expect(q.onboardingRoadHintLabel!.visible).toBe(false);
+        expect(pillRectsOf(q.hudGfx)).toHaveLength(0);
+        q.events.emit('shutdown');
+      }
+    } finally {
+      winLoc.search = savedSearch;
+      if (savedMatchMedia === undefined) {
+        delete win.matchMedia;
+      } else {
+        win.matchMedia = savedMatchMedia;
+      }
+      if (savedInnerWidth === undefined) {
+        delete win.innerWidth;
+      } else {
+        win.innerWidth = savedInnerWidth;
+      }
+      if (savedNavigator === undefined) {
+        delete win.navigator;
+      } else {
+        win.navigator = savedNavigator;
+      }
     }
   });
 });
