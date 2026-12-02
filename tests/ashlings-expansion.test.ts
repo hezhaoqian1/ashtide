@@ -21768,6 +21768,210 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
       });
       expect(hashSimState(multiA.sim)).toBe(hashSimState(multiB.sim));
     });
+
+    it('31.7 [4ec0ef03 Class 1 P1] Boss ranged_barrage + #8 scorch-hexer (or Boss heat_flare) on SAME tick preserves full cold-turret #15 + chassis-kill-vent refund parity without zero-heat budget debit or cross-tick leak', () => {
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']!);
+      const runBossBarrageCase = (
+        seed: number,
+        initHeat: number,
+        opts: { withHexer?: boolean; withSecondBossHeatFlare?: boolean; withLiveAnchor?: boolean } = {},
+      ) => {
+        const s = createSimState(seed, { ...ridgeOpts, totalTides: 15, maxHp: 1000, enableUpgrades: false });
+        s.phase = 'combat';
+        s.ashers.length = 0;
+        s.tideState.pendingSpawns.length = 0;
+        s.tideState.totalToSpawn = 10;
+        s.tideState.spawnedCount = 10;
+        applyUpgradeCard(s, 'chassis-kill-vent');
+        applyUpgradeCard(s, 'survival-reactive-counterbarrage');
+        s.turret.heat = initHeat;
+        s.cardMods.killHeatRefundBudget = 10.9;
+        if (opts.withLiveAnchor === true) {
+          // Keeps tide in 'combat' after the Boss dies on tick 1 so tick 2 can step a fresh #8 scorch-hexer.
+          s.ashers.push({
+            id: 99,
+            kind: 'ash-dragger',
+            name: '灰行者',
+            archetype: 'crawler',
+            x: 110,
+            y: 120,
+            vx: 0,
+            vy: 10,
+            radius: 12,
+            hp: 500,
+            maxHp: 500,
+            shield: 0,
+            maxShield: 0,
+            armor: 0,
+            speed: 10,
+            stopRange: 0,
+            contactDamage: 5,
+            reward: 1,
+            hardness: 0.1,
+            hitFlashMs: 0,
+            isBoss: false,
+            formIndex: 1,
+          });
+        }
+        s.ashers.push({
+          id: 10,
+          kind: 'tidebringer-veilcaster',
+          name: '织幕督战者',
+          tidebringerId: 'tidebringer-veilcaster',
+          archetype: 'warden',
+          x: 270,
+          y: 535,
+          vx: 0,
+          vy: 0,
+          radius: 40,
+          hp: 5,
+          maxHp: 420,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          speed: 28,
+          stopRange: 0,
+          contactDamage: 26,
+          reward: 95,
+          hardness: 0.5,
+          hitFlashMs: 0,
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 3,
+          telegraphKind: 'ranged_barrage',
+          telegraphTicksLeft: 1,
+          telegraphTotalTicks: 51,
+          pressureCooldownTicks: 0,
+        });
+        if (opts.withSecondBossHeatFlare === true) {
+          s.ashers.push({
+            id: 11,
+            kind: 'tidebringer-breachfang',
+            name: '裂锋执潮者',
+            tidebringerId: 'tidebringer-breachfang',
+            archetype: 'warden',
+            x: 200,
+            y: 520,
+            vx: 0,
+            vy: 0,
+            radius: 40,
+            hp: 420,
+            maxHp: 420,
+            shield: 0,
+            maxShield: 0,
+            armor: 0,
+            speed: 28,
+            stopRange: 0,
+            contactDamage: 26,
+            reward: 95,
+            hardness: 0.5,
+            hitFlashMs: 0,
+            isBoss: true,
+            entranceComplete: true,
+            formIndex: 2,
+            telegraphKind: 'heat_flare',
+            telegraphTicksLeft: 1,
+            telegraphTotalTicks: 45,
+            pressureCooldownTicks: 0,
+          });
+        }
+        if (opts.withHexer === true) {
+          s.ashers.push({
+            id: 12,
+            kind: 'scorch-hexer',
+            name: '炙咒灰者',
+            archetype: 'spitter',
+            x: 220,
+            y: 415,
+            vx: 0,
+            vy: 0,
+            radius: 14,
+            hp: 42,
+            maxHp: 42,
+            shield: 0,
+            maxShield: 0,
+            armor: 0,
+            speed: 115,
+            stopRange: DEFENSE_LINE_Y - 415,
+            contactDamage: 3,
+            turretHeatOnHit: 9,
+            reward: 5,
+            hardness: 0.18,
+            hitFlashMs: 0,
+            isBoss: false,
+            formIndex: 1,
+            rangedAttackIntervalTicks: 159,
+            rangedCooldownTicks: 1,
+          });
+        }
+        const events = stepSim(s, { aimX: 270, aimY: 400, holdFire: false });
+        const passiveCool = initHeat > 0 ? Math.min(initHeat, s.turret.spec.coolRate / 60) : 0;
+        const actualNetDelta = s.turret.heat - (initHeat - passiveCool);
+        return { sim: s, events, actualNetDelta };
+      };
+
+      // A. Cold (heat=0) vs Warm (heat=10) + Boss ranged_barrage + #8 scorch-hexer (+9 heat) on SAME tick
+      const coldHexer = runBossBarrageCase(31071, 0, { withHexer: true });
+      const warmHexer = runBossBarrageCase(31071, 10, { withHexer: true });
+      expect(coldHexer.sim.kills).toBe(1);
+      expect(warmHexer.sim.kills).toBe(1);
+      expect(warmHexer.actualNetDelta).toBeCloseTo(4.0, 5);
+      expect(coldHexer.sim.turret.heat).toBeCloseTo(4.0, 5);
+      expect(coldHexer.actualNetDelta).toBeCloseTo(warmHexer.actualNetDelta, 5);
+      expect(coldHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+      expect(warmHexer.sim.cardMods.killHeatRefundBudget).toBeCloseTo(7.9, 5);
+
+      // B. Boss ranged_barrage ONLY on cold turret (no heat hit) -> 0 budget debit & zero leak to next tick
+      const coldBarrageOnly = runBossBarrageCase(31072, 0, { withHexer: false, withLiveAnchor: true });
+      expect(coldBarrageOnly.sim.phase).toBe('combat');
+      expect(coldBarrageOnly.sim.kills).toBe(1);
+      expect(coldBarrageOnly.sim.turret.heat).toBeCloseTo(0, 5);
+      expect(coldBarrageOnly.sim.cardMods.killHeatRefundBudget).toBeCloseTo(10.9, 5);
+      // Next tick: fresh #8 hexer fires (+9 heat, #15 on cooldown) -> must receive FULL +9 (no leaked credit from prev tick)
+      coldBarrageOnly.sim.ashers.push({
+        id: 22,
+        kind: 'scorch-hexer',
+        name: '炙咒灰者',
+        archetype: 'spitter',
+        x: 220,
+        y: 415,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 42,
+        maxHp: 42,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 115,
+        stopRange: DEFENSE_LINE_Y - 415,
+        contactDamage: 3,
+        turretHeatOnHit: 9,
+        reward: 5,
+        hardness: 0.18,
+        hitFlashMs: 0,
+        isBoss: false,
+        formIndex: 1,
+        rangedAttackIntervalTicks: 159,
+        rangedCooldownTicks: 1,
+      });
+      stepSim(coldBarrageOnly.sim, { aimX: 270, aimY: 400, holdFire: false });
+      expect(coldBarrageOnly.sim.turret.heat).toBeCloseTo(9.0, 5);
+
+      // C. Boss ranged_barrage + second Boss heat_flare on SAME tick -> cold matches warm delta parity
+      const coldFlare = runBossBarrageCase(31073, 0, { withSecondBossHeatFlare: true });
+      const warmFlare = runBossBarrageCase(31073, 10, { withSecondBossHeatFlare: true });
+      expect(coldFlare.actualNetDelta).toBeCloseTo(warmFlare.actualNetDelta, 5);
+      expect(coldFlare.sim.cardMods.killHeatRefundBudget).toBeCloseTo(
+        warmFlare.sim.cardMods.killHeatRefundBudget,
+        5,
+      );
+
+      // D. Twin deterministic hashSimState parity
+      const twinA = runBossBarrageCase(31074, 0, { withHexer: true });
+      const twinB = runBossBarrageCase(31074, 0, { withHexer: true });
+      expect(hashSimState(twinA.sim)).toBe(hashSimState(twinB.sim));
+    });
   });
 
   describe('33. Commit 28: AshlingAuraCollapsePool 340ms WCAG 2.3.1 Anti-Strobe Gating', () => {

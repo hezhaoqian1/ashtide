@@ -362,6 +362,7 @@ const counterSalvoKbScratch: MutableKnockbackCandidate[] = [];
 let counterSalvoKbCount = 0;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
+let pendingHeatRefundRemainderScratch = 0;
 const counterSalvoCtxScratch = {
   activeArmorShred: 0,
   ricochetBounces: 0,
@@ -9202,6 +9203,57 @@ function separateMovingAshers(
   stationaryScratch.length = 0;
 }
 
+function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: number): number {
+  let netHeat = rawHeatAdd;
+  if (netHeat <= 0) {
+    return 0;
+  }
+  if (pendingHeatRefundRemainderScratch > 0) {
+    const used = Math.min(netHeat, pendingHeatRefundRemainderScratch);
+    netHeat = Math.max(0, netHeat - used);
+    pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
+  }
+  if (netHeat > 0 && !state.turret.overheated && pendingKillVentRemainderScratch > 0) {
+    const maxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    if (maxHeat > 0) {
+      const maxPerSec = sanitizeFinite(
+        state.cardMods.killHeatRefundMaxPerSec,
+        0,
+        0,
+        1_000_000,
+      );
+      const availableBudget =
+        maxPerSec > 0
+          ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
+          : Number.POSITIVE_INFINITY;
+      const deferredKillVent = Math.min(
+        netHeat,
+        pendingKillVentRemainderScratch,
+        availableBudget,
+      );
+      if (deferredKillVent > 0) {
+        netHeat = Math.max(0, netHeat - deferredKillVent);
+        pendingKillVentRemainderScratch = Math.max(
+          0,
+          pendingKillVentRemainderScratch - deferredKillVent,
+        );
+        if (maxPerSec > 0) {
+          state.cardMods.killHeatRefundBudget = Math.max(
+            0,
+            availableBudget - deferredKillVent,
+          );
+        }
+      }
+    }
+  }
+  return netHeat;
+}
+
 function applyTurretHeatFlare(
   state: SimState,
   heatAdd: number,
@@ -9210,13 +9262,19 @@ function applyTurretHeatFlare(
   if (state.hp <= 0 || state.phase === 'defeat') {
     return;
   }
-  const safeHeatAdd = sanitizeFinite(heatAdd, 0, 0, 1_000_000);
+  let safeHeatAdd = sanitizeFinite(heatAdd, 0, 0, 1_000_000);
   if (safeHeatAdd <= 0) {
     return;
   }
   const turret = state.turret;
   if (turret.overheated) {
     return;
+  }
+  if (deferKillVentInAsherStep) {
+    safeHeatAdd = consumeDeferredHeatRefundsInAsherStep(state, safeHeatAdd);
+    if (safeHeatAdd <= 0) {
+      return;
+    }
   }
   const maxHeat = sanitizeFinite(
     turret.spec.maxHeat,
@@ -9253,7 +9311,10 @@ function applyRangedBarrageDamage(
   if (damage <= 0) {
     return;
   }
-  resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
+  const attackResult = resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
+  if (deferKillVentInAsherStep && attackResult.unspentHeatRefund > 0) {
+    pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
+  }
 }
 
 const TIDEBRINGER_SUMMON_HELPERS: TidebringerSummonHelpers = {
@@ -9851,8 +9912,9 @@ function stepAshersAndBreaches(
 
   resetCounterSalvoKbScratch();
   removedSummonedEscortsScratch.length = 0;
-  deferKillVentInAsherStep = false;
+  deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
+  pendingHeatRefundRemainderScratch = 0;
   try {
     stepTidebringerAbilities(state, events, TIDEBRINGER_ABILITY_CALLBACKS);
 
@@ -9864,9 +9926,6 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
-      let pendingHeatRefundRemainder = 0;
-      deferKillVentInAsherStep = true;
-      pendingKillVentRemainderScratch = 0;
       const moveLaw = getActiveTidebringerRuleOverride(state);
       const lawNonBossSpeedMult =
         moveLaw?.kind === 'swarm_tempo_surge'
@@ -9978,7 +10037,7 @@ function stepAshersAndBreaches(
                   pendingHeatOnHit += heatOnHit;
                 }
                 if (attackResult.unspentHeatRefund > 0) {
-                  pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
+                  pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
                 }
                 if (state.hp <= 0) {
                   break;
@@ -10098,7 +10157,7 @@ function stepAshersAndBreaches(
               pendingHeatOnHit += heatOnHit;
             }
             if (attackResult.unspentHeatRefund > 0) {
-              pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
+              pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
             }
             if (state.hp <= 0) {
               break;
@@ -10158,44 +10217,10 @@ function stepAshersAndBreaches(
           applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
           resetCounterSalvoKbScratch();
         }
+        const netHeatOnHit = consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit);
         deferKillVentInAsherStep = false;
-        const pendingKillVentRemainder = pendingKillVentRemainderScratch;
         pendingKillVentRemainderScratch = 0;
-        let netHeatOnHit = Math.max(0, pendingHeatOnHit - pendingHeatRefundRemainder);
-        if (netHeatOnHit > 0 && !state.turret.overheated && pendingKillVentRemainder > 0) {
-          const maxHeat = sanitizeFinite(
-            state.turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          );
-          if (maxHeat > 0) {
-            const maxPerSec = sanitizeFinite(
-              state.cardMods.killHeatRefundMaxPerSec,
-              0,
-              0,
-              1_000_000,
-            );
-            const availableBudget =
-              maxPerSec > 0
-                ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
-                : Number.POSITIVE_INFINITY;
-            const deferredKillVent = Math.min(
-              netHeatOnHit,
-              pendingKillVentRemainder,
-              availableBudget,
-            );
-            if (deferredKillVent > 0) {
-              netHeatOnHit = Math.max(0, netHeatOnHit - deferredKillVent);
-              if (maxPerSec > 0) {
-                state.cardMods.killHeatRefundBudget = Math.max(
-                  0,
-                  availableBudget - deferredKillVent,
-                );
-              }
-            }
-          }
-        }
+        pendingHeatRefundRemainderScratch = 0;
         if (netHeatOnHit > 0 && state.hp > 0) {
           applyTurretHeatFlare(state, netHeatOnHit, events);
           let aliveWrite = 0;
@@ -10216,6 +10241,7 @@ function stepAshersAndBreaches(
   } finally {
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
+    pendingHeatRefundRemainderScratch = 0;
     resetCounterSalvoKbScratch();
     removedSummonedEscortsScratch.length = 0;
   }
