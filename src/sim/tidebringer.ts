@@ -298,9 +298,42 @@ export function spawnTidebringerSummons(
   summonOccupiedScratch.length = 0;
   summonCandidateRowsScratch.length = 0;
 
+  const maxTetherLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
+
   try {
     if (count === 1) {
-      summonOffsetsScratch.push(0);
+      // [R22-1] Honor flankOffset for Phase 2/3 & tethered single-escort summons (alternating left/right flanks,
+      // flipping to the open road side when Boss hugs a guardrail) so #9 ash-warder / #10 flare-skitter clear
+      // Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving Phase 1 non-tethered
+      // single summons (T20 P1 ember-spitter) bit-identical for golden-hash & anti-stall parity.
+      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0)) {
+        const preferredDx = (alreadySummoned & 1) === 0 ? -flank : flank;
+        const preferredX = clampRoadX(
+          boss.x + preferredDx,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const oppositeX = clampRoadX(
+          boss.x - preferredDx,
+          escortSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        const minFlankClear = boss.radius + escortSpec.radius;
+        const chosenDx =
+          Math.abs(preferredX - boss.x) < minFlankClear &&
+          Math.abs(oppositeX - boss.x) > Math.abs(preferredX - boss.x)
+            ? -preferredDx
+            : preferredDx;
+        summonOffsetsScratch.push(chosenDx);
+      } else {
+        summonOffsetsScratch.push(0);
+      }
     } else if (count === 2) {
       summonOffsetsScratch.push(-flank, flank);
     } else {
@@ -318,13 +351,8 @@ export function spawnTidebringerSummons(
 
     helpers.beginPlacementBatch?.(summonOccupiedScratch, count);
 
-    const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
     const minX = state.world.roadLeft + escortSpec.radius;
     const maxX = state.world.roadRight - escortSpec.radius;
-    const maxTetherLinks = Math.max(
-      0,
-      Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
-    );
     let liveTetherLinks = maxTetherLinks > 0 ? countLiveShieldTethers(state, boss) : 0;
 
     for (let i = 0; i < summonOffsetsScratch.length; i += 1) {

@@ -669,4 +669,93 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     const t20RawMd = formatBossBenchmarkMarkdown(t20Raw);
     expect(t20RawMd).not.toContain('Rule Card Loadouts');
   });
+
+  it('[R22-2] boss-bench bot prioritizes imminent #10 flare-skitter & #9 ash-warder Bulwark emitters and reserves thermal headroom against breaching heat threats', () => {
+    const state = makeManualState('ashrain');
+    const boss = makeAsher({
+      id: 10,
+      kind: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 520,
+      radius: 51,
+      hp: 4000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+    });
+    const warder = makeAsher({
+      id: 11,
+      kind: 'ash-warder',
+      name: '灰幕护卫',
+      archetype: 'armored',
+      x: TURRET_X - 82,
+      y: 540,
+      radius: 20,
+      hp: 115,
+      maxHp: 115,
+      shield: 77,
+      maxShield: 77,
+      bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+    });
+    const skitter = makeAsher({
+      id: 12,
+      kind: 'flare-skitter',
+      name: '燃爆疾虫',
+      archetype: 'sprinter',
+      x: TURRET_X + 80,
+      y: 540, // < URGENT_NEAR_WALL_Y (680), but >= 520 imminent self-destruct bomber!
+      radius: 11,
+      hp: 42,
+      maxHp: 42,
+      turretHeatOnHit: 10,
+      selfDestructOnAttack: true,
+    });
+    const regularSpitter = makeAsher({
+      id: 13,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: TURRET_X - 120,
+      y: 325,
+      stopRange: 495,
+    });
+    const scorchHexer = makeAsher({
+      id: 14,
+      kind: 'scorch-hexer',
+      archetype: 'spitter',
+      x: TURRET_X + 120,
+      y: 325,
+      stopRange: 405,
+      turretHeatOnHit: 9,
+    });
+
+    // 1. Imminent #10 flare-skitter at y=540 beats warder, spitters & non-telegraphing Boss
+    state.ashers = [boss, warder, skitter, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(skitter.id);
+
+    // 2. Without imminent skitter, active spitters beat warder (#8 scorch-hexer first), and #9 ash-warder beats non-telegraphing Boss
+    state.ashers = [boss, warder, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(scorchHexer.id);
+    state.ashers = [boss, warder];
+    expect(selectBotTarget(state)?.id).toBe(warder.id);
+
+    // 3. Active Boss interrupt telegraph still overrides both warder & mid-road skitter
+    boss.telegraphKind = 'ranged_barrage';
+    state.ashers = [boss, warder, skitter];
+    expect(selectBotTarget(state)?.id).toBe(boss.id);
+    boss.telegraphKind = null;
+
+    // 4. Thermal spitter (#8 scorch-hexer) beats regular ember-spitter at equal Y
+    state.ashers = [boss, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(scorchHexer.id);
+
+    // 5. Throttle thermal reserve: when an imminent flare-skitter (+10 heat) is at y=600 and heat is 83/100,
+    //    drop preemptively to tier 0 instead of firing into overheat lockout
+    const closeSkitter = { ...skitter, y: 600 };
+    state.ashers = [boss, closeSkitter];
+    state.turret.heat = state.turret.spec.maxHeat * 0.83;
+    expect(chooseBotThrottleTier(state)).toBe(0);
+  });
 });
