@@ -10233,43 +10233,40 @@ export class AshtideScene extends Phaser.Scene {
             : cueKind === 2
               ? 0x5ea3cc
               : 0xd99a24;
-      const alpha = e.bright
-        ? brightBaseAlpha * fade
-        : (cueKind === 1 ? 0.32 : 0.3) * fade;
-      const arcW = e.bright ? 2.6 : 1.8;
+      const alpha = e.bright ? brightBaseAlpha * fade : 0.16 * fade;
+      const arcW = 2.6;
       const ringW = e.bright ? 2.4 : 1.6;
       const ringR = e.targetRadius + 4 + 14 * (1 - easeP);
 
-      // 3-segment zero-GC quadratic Bezier deployment arc from Boss wing to flank escort
-      let px0 = e.sx;
-      let py0 = e.sy;
-      let hx = e.sx;
-      let hy = e.sy;
-      for (let seg = 1; seg <= 3; seg += 1) {
-        const t = (headT * seg) / 3;
-        const inv = 1 - t;
-        const px1 = inv * inv * e.sx + 2 * inv * t * e.cx + t * t * e.tx;
-        const py1 = inv * inv * e.sy + 2 * inv * t * e.cy + t * t * e.ty;
-        if (e.bright) {
-          fillThickLineFast(fx, px0, py0, px1, py1, 4.6, 0x0d1015, 0.78 * fade, cueClip);
-        }
-        fillThickLineFast(fx, px0, py0, px1, py1, arcW, color, alpha, cueClip);
-        px0 = px1;
-        py0 = py1;
-        hx = px1;
-        hy = py1;
-      }
-
-      if (e.bright && headT < 0.99) {
-        fx.fillStyle(0x0d1015, 0.78 * fade);
-        fillPolyDisk(fx, hx, hy, 4.6, 6, cueClip);
-        fx.fillStyle(color, alpha);
-        fillPolyDisk(fx, hx, hy, 3.2, 6, cueClip);
-      }
-
       if (e.bright) {
+        // 3-segment zero-GC quadratic Bezier deployment arc from Boss wing to flank escort
+        let px0 = e.sx;
+        let py0 = e.sy;
+        let hx = e.sx;
+        let hy = e.sy;
+        for (let seg = 1; seg <= 3; seg += 1) {
+          const t = (headT * seg) / 3;
+          const inv = 1 - t;
+          const px1 = inv * inv * e.sx + 2 * inv * t * e.cx + t * t * e.tx;
+          const py1 = inv * inv * e.sy + 2 * inv * t * e.cy + t * t * e.ty;
+          fillThickLineFast(fx, px0, py0, px1, py1, 4.6, 0x0d1015, 0.78 * fade, cueClip);
+          fillThickLineFast(fx, px0, py0, px1, py1, arcW, color, alpha, cueClip);
+          px0 = px1;
+          py0 = py1;
+          hx = px1;
+          hy = py1;
+        }
+
+        if (headT < 0.99) {
+          fx.fillStyle(0x0d1015, 0.78 * fade);
+          fillPolyDisk(fx, hx, hy, 4.6, 6, cueClip);
+          fx.fillStyle(color, alpha);
+          fillPolyDisk(fx, hx, hy, 3.2, 6, cueClip);
+        }
+
         drawPrecomputedRingFast(fx, e.tx, e.ty, ringR, 14, 4.4, 0x0d1015, 0.78 * fade, cueClip);
       }
+      // [R50-D2] Throttled (!bright) cues emit strictly 1 non-overlapping arrival ring at <=0.16 alpha (maxLayers=1, 1x/2x |dL| < 0.09)
       drawPrecomputedRingFast(fx, e.tx, e.ty, ringR, 14, ringW, color, alpha, cueClip);
     }
   }

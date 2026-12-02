@@ -265,6 +265,27 @@ export function notifySummonedEscortKilled(
   }
 }
 
+export function notifyTidebringerKilled(state: SimState, deadBoss: Asher): void {
+  if (!deadBoss.isBoss) {
+    return;
+  }
+  deadBoss.telegraphKind = null;
+  deadBoss.telegraphTicksLeft = 0;
+  deadBoss.telegraphTotalTicks = 0;
+  deadBoss.telegraphDamageTaken = 0;
+  deadBoss.telegraphShieldDamageTaken = 0;
+  deadBoss.chargeInterruptStaggerTicks = 0;
+  deadBoss.surgeTicksLeft = 0;
+  deadBoss.activeTetherCount = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i]!;
+    if (!other.isBoss && other.summonerBossId === deadBoss.id) {
+      other.summonerBossId = undefined;
+    }
+  }
+}
+
 export function spawnTidebringerSummons(
   state: SimState,
   boss: Asher,

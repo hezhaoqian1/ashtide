@@ -11008,8 +11008,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       internals.drawBossFlankCues(s.fxGfx, true, 1);
       expect(s.fxGfx.ops.filter((op) => op.color === 0x0d1015).length, 'zero dark backing when !bright').toBe(0);
       expect(s.fxGfx.ops.some((op) => op.color === 0xd99a24), 'uses calm amber 0xd99a24 when !bright').toBe(true);
-      // 3 bezier segments (6 tris) + 14-seg ring (28 tris) = 34 tris; zero extra 6-tri bright tip dot
-      expect(s.fxGfx.ops.filter((op) => op.op === 'tri').length).toBe(34);
+      // [R50-D2] Single non-overlapping 14-seg arrival ring = 28 tris (0 Bezier arc tris, 0 bright tip dot)
+      expect(s.fxGfx.ops.filter((op) => op.op === 'tri').length).toBe(28);
     });
 
     it('3. arms T20 Ashencrown Live Law Badge decree sweep on rule_override (Law 1/2/3), sweeps left-to-right inside [lawX+4, lawX+lawW-4], passes 8-tier monotonicity and >= 7:1 text contrast', () => {
@@ -11247,6 +11247,121 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
       expect(internals.bossLawSweepBright).toBe(false);
       expect(internals.bossLawSweepLawKind).toBe(1);
+    });
+  });
+
+  describe('Commit #53: [R50-D2] Throttled (!bright) bossFlankCuePool single-primitive anti-strobe closure', () => {
+    interface FlankCuePoolEntryR50 {
+      active: boolean;
+      sx: number;
+      sy: number;
+      cx: number;
+      cy: number;
+      tx: number;
+      ty: number;
+      targetRadius: number;
+      isWarder: boolean;
+      cueKind: 0 | 1 | 2 | 3;
+      bright: boolean;
+      elapsedMs: number;
+      lifeMs: number;
+    }
+
+    it('[R50-D2] throttled (!bright) flank cues skip the 3-seg Bezier arc, draw strictly 1 non-overlapping arrival ring (maxLayers=1), and keep 1x/2x composite |dL| < 0.09 across all 4 cueKinds & 7 surfaces', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntryR50[];
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      // Strict interior test (top-left/interior rule: shared edges between adjacent ring quad triangles are not double-rasterized)
+      const pointInTriInterior = (
+        px: number,
+        py: number,
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): boolean => {
+        const d1 = (px - x1) * (y0 - y1) - (x0 - x1) * (py - y1);
+        const d2 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2);
+        const d3 = (px - x0) * (y2 - y0) - (x2 - x0) * (py - y0);
+        return (d1 > 1e-6 && d2 > 1e-6 && d3 > 1e-6) || (d1 < -1e-6 && d2 < -1e-6 && d3 < -1e-6);
+      };
+
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+      for (const cueKind of [0, 1, 2, 3] as const) {
+        for (const e of internals.bossFlankCuePool) e.active = false;
+        const slot = internals.bossFlankCuePool[0]!;
+        slot.active = true;
+        slot.sx = 220;
+        slot.sy = 340;
+        slot.cx = 180;
+        slot.cy = 318;
+        slot.tx = 166;
+        slot.ty = 346;
+        slot.targetRadius = 12;
+        slot.isWarder = cueKind === 0;
+        slot.cueKind = cueKind;
+        slot.bright = false;
+        // Exact R50-D2 worst window: t=210ms -> p=0.5833 -> fade=1.0 AND headT=1.0
+        slot.elapsedMs = 210;
+        slot.lifeMs = 360;
+
+        s.fxGfx.clear();
+        internals.drawBossFlankCues(s.fxGfx, true, 1);
+        const tris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+        // Single 14-segment arrival ring = strictly 28 triangles (0 Bezier arc tris, 0 dark backing tris)
+        expect(tris.length, `[R50-D2] cueKind=${cueKind} !bright draws only 28-tri single ring`).toBe(28);
+        expect(tris.some((op) => op.color === 0x0d1015), `[R50-D2] cueKind=${cueKind} !bright has 0 dark backing`).toBe(false);
+
+        // Rasterize cue bounding box on 0.5px grid: verify maxLayers <= 1 and exact stacked |dL| < 0.09
+        let maxLayers = 0;
+        let maxSingleAlpha = 0;
+        for (const tri of tris) {
+          maxSingleAlpha = Math.max(maxSingleAlpha, tri.alpha);
+        }
+        for (let py = 315; py <= 375; py += 0.5) {
+          for (let px = 140; px <= 225; px += 0.5) {
+            let layers = 0;
+            for (const tri of tris) {
+              if (
+                pointInTriInterior(
+                  px,
+                  py,
+                  tri.x ?? 0,
+                  tri.y ?? 0,
+                  tri.x1 ?? 0,
+                  tri.y1 ?? 0,
+                  tri.x2 ?? 0,
+                  tri.y2 ?? 0,
+                )
+              ) {
+                layers += 1;
+              }
+            }
+            if (layers > maxLayers) maxLayers = layers;
+          }
+        }
+        expect(maxLayers, `[R50-D2] cueKind=${cueKind} !bright single cue maxLayers <= 1`).toBeLessThanOrEqual(1);
+        expect(maxSingleAlpha, `[R50-D2] cueKind=${cueKind} !bright alpha <= 0.16`).toBeLessThanOrEqual(0.16 + 1e-4);
+
+        const calmColor = tris[0]!.color;
+        for (const bg of surfaces) {
+          const bgLum = relativeLuminance(bg);
+          const oneLayer = blendOverBg(calmColor, maxSingleAlpha, bg);
+          const twoLayer = blendOverBg(calmColor, maxSingleAlpha, oneLayer);
+          expect(
+            Math.abs(relativeLuminance(oneLayer) - bgLum),
+            `[R50-D2] cueKind=${cueKind} 1-layer |dL| < 0.09`,
+          ).toBeLessThan(0.09);
+          expect(
+            Math.abs(relativeLuminance(twoLayer) - bgLum),
+            `[R50-D2] cueKind=${cueKind} 2-overlapping-cues |dL| < 0.09`,
+          ).toBeLessThan(0.09);
+        }
+      }
     });
   });
 });
