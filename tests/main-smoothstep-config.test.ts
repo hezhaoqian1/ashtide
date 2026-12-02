@@ -158,11 +158,11 @@ describe('src/main.ts Phaser GameConfig smoothStep & viewport invariants', () =>
     });
     expect(config.scene).toEqual([MockAshtideScene]);
 
-    // Verify destroy lifecycle cleans up listeners and ResizeObserver cleanly
+    // Verify destroy lifecycle cleans up viewport, lifecycle teardown listeners, and ResizeObserver cleanly
     expect(observeSpy).toHaveBeenCalledWith(appContainer);
     expect(destroyListeners).toHaveLength(1);
     destroyListeners[0]!();
-    expect(windowRemoveListener).toHaveBeenCalledTimes(2);
+    expect(windowRemoveListener).toHaveBeenCalledTimes(4);
     expect(visualViewportRemoveListener).toHaveBeenCalledTimes(1);
     expect(dprRemoveListener).toHaveBeenCalledTimes(1);
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
