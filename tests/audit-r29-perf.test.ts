@@ -1929,14 +1929,16 @@ describe('R48-D4 Stress-200 Replenish & Create Performance Regressions', () => {
       bossReplenishCount,
       'seed=42 over 600 ticks must exercise Boss replenishment spikes',
     ).toBeGreaterThanOrEqual(2);
+    // Rolling/final 600-tick replenish hashes synced after R39 Bug #2 Boss HUD clearance floor
+    // (replenished wardens now spawn >= max(BOSS_ENGAGE_Y, 108 + radius) = 152 instead of 93..107 behind Top Boss HP Bar).
     expect(
       rollingHash,
-      'Stress-200(seed=42, 600 ticks) rolling hash must stay 100% bit-identical to c7507ac',
-    ).toBe('9477f76b');
+      'Stress-200(seed=42, 600 ticks) rolling hash must match R39 Boss HUD clearance baseline',
+    ).toBe('ce1c047d');
     expect(
       finalHash,
-      'Stress-200(seed=42, 600 ticks) final hash must stay 100% bit-identical to c7507ac',
-    ).toBe('dadf9474');
+      'Stress-200(seed=42, 600 ticks) final hash must match R39 Boss HUD clearance baseline',
+    ).toBe('a9ca1f41');
     expect(
       minPairRatio,
       `Stress-200(seed=42) min pairwise clearance ratio=${minPairRatio.toFixed(4)} must remain >= 0.55`,
@@ -2006,17 +2008,18 @@ describe('R48-D4 Stress-200 Replenish & Create Performance Regressions', () => {
       `warm replenishStressAshers 3-round median max=${medianMaxReplenishMs.toFixed(3)}ms (rounds=[${roundMaxMs.map((v) => v.toFixed(3)).join(', ')}]) must stay < 0.8ms`,
     ).toBeLessThan(0.8);
 
-    // 3. Multi-seed createStressSimState + 600-tick replenishStressAshers bit-identical verification
+    // 3. Multi-seed createStressSimState (tick-0 bit-identical to c7507ac) + 600-tick replenishStressAshers
+    //    (rolling/final synced after R39 Bug #2 Boss HUD top-clearance floor >= 152)
     const multiSeeds: ReadonlyArray<{
       readonly seed: number;
       readonly tick0: string;
       readonly rolling: string;
       readonly final: string;
     }> = [
-      { seed: 1, tick0: '6937758f', rolling: 'cc0108e5', final: 'bf26edcf' },
-      { seed: 7, tick0: 'd2189c7e', rolling: '67d8e11b', final: 'f9fedcb0' },
-      { seed: 17, tick0: '6856e9d5', rolling: 'ebb1284a', final: 'f92b92d7' },
-      { seed: 99999, tick0: 'f97bc0f0', rolling: 'f45cd338', final: '727414d3' },
+      { seed: 1, tick0: '6937758f', rolling: 'e6234b96', final: 'f4a37045' },
+      { seed: 7, tick0: 'd2189c7e', rolling: '3db4b915', final: '8f42b4b0' },
+      { seed: 17, tick0: '6856e9d5', rolling: '31e2d93f', final: 'e537a309' },
+      { seed: 99999, tick0: 'f97bc0f0', rolling: '82e7e938', final: '611d569e' },
     ];
     for (const entry of multiSeeds) {
       const s = createStressSimState(entry.seed, 200);
@@ -2032,11 +2035,11 @@ describe('R48-D4 Stress-200 Replenish & Create Performance Regressions', () => {
       }
       expect(
         acc.toString(16).padStart(8, '0'),
-        `Stress-200(seed=${entry.seed}, 600 ticks) rolling hash must stay bit-identical to c7507ac`,
+        `Stress-200(seed=${entry.seed}, 600 ticks) rolling hash must match R39 Boss HUD clearance baseline`,
       ).toBe(entry.rolling);
       expect(
         hashSimState(s),
-        `Stress-200(seed=${entry.seed}, 600 ticks) final hash must stay bit-identical to c7507ac`,
+        `Stress-200(seed=${entry.seed}, 600 ticks) final hash must match R39 Boss HUD clearance baseline`,
       ).toBe(entry.final);
     }
 
@@ -2399,8 +2402,9 @@ describe('R48-D4 Stress-200 Replenish & Create Performance Regressions', () => {
       );
       s.ashers.splice(20, 30);
       expect(replenishStressAshers(s, 120)).toBe(30);
-      expect(hashSimState(s), 'oversized Boss/non-Boss radii pass-2 hash must match c7507ac').toBe(
-        'b9122e77',
+      // Pass-2 replenishes a Boss warden; synced after R39 Bug #2 Boss HUD top-clearance floor (>= 152)
+      expect(hashSimState(s), 'oversized Boss/non-Boss radii pass-2 hash must match R39 Boss HUD clearance baseline').toBe(
+        '11137f60',
       );
     }
   }, 30_000);

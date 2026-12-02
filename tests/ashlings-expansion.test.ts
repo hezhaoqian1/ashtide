@@ -2042,7 +2042,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       });
       expect(state.tideState.totalToSpawn).toBe(150);
 
-      for (let t = 0; t < 180 && state.phase === 'combat'; t += 1) {
+      // Under R50-D1 non-Boss entry-line backpressure, 150 mixed units rate-limit cleanly
+      // through the highway entry line without stacking; step 360 ticks so >= 120 enter cleanly.
+      for (let t = 0; t < 360 && state.phase === 'combat'; t += 1) {
         const laneX = HIGHWAY_LANES[t % HIGHWAY_LANES.length]!;
         stepSim(state, {
           aimX: laneX,
@@ -6720,8 +6722,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         st.cardMods.ricochetBounces = 2;
         st.cardMods.ricochetSearchRadius = 220;
 
-        // Spawn all 150 entities across highway before firing
-        for (let t = 0; t < 90; t += 1) {
+        // Spawn all 150 entities cleanly across highway before firing (respecting R50-D1 entry-line backpressure)
+        for (let t = 0; t < 360 && st.tideState.pendingSpawns.length > 0; t += 1) {
           stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
         }
         expect(st.ashers.length).toBeGreaterThanOrEqual(140);

@@ -407,7 +407,8 @@ function isCardEligible(
     policy.requiresBurnSource === true &&
     !(
       (state.turret.spec.burnDurationSec ?? 0) > 0 ||
-      state.expansionMods?.hasEmberDetonator === true
+      state.expansionMods?.hasEmberDetonator === true ||
+      state.expansionMods?.hasSlagMineStake === true
     )
   ) {
     return false;

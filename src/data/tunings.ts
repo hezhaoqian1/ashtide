@@ -3,11 +3,11 @@ import type { FieldTuningDef } from './types.ts';
 const BARREL_RIFLING: FieldTuningDef = {
   id: 'tuning-barrel-rifling',
   name: '膛线精校',
-  summary: '炮弹基础伤害永久 +1.1%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
+  summary: '炮弹基础伤害永久 +1.4%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
   maxStacks: 5,
   effect: {
     kind: 'barrel_damage',
-    damageBonusRatio: 0.011,
+    damageBonusRatio: 0.014,
   },
 };
 

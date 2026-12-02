@@ -1169,9 +1169,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const item = aligned[k]!;
         const b = item.asher;
         let w = 1.0;
-        // [R41-A2] Give flank #10 flare-skitter at simY >= 520 urgent intercept weight (+4.0 + (simY - 520) / 50)
-        // via monotonic +120px urgency lead, beating non-telegraph Boss (+1.8) while respecting >= 640 emergencies.
-        const urgentY = b.kind === 'flare-skitter' ? b.simY + 120 : b.simY;
+        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+1.8) while respecting >= 640 emergencies.
+        const urgentY =
+          b.kind === 'flare-skitter'
+            ? b.simY + 120
+            : isKilnRamEnraged(b)
+              ? b.simY + 80
+              : b.simY;
         if (urgentY >= 640) {
           w += 4.0 + (urgentY - 640) / 50;
         }
@@ -1269,9 +1274,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const b = aligned[k]!.asher;
         const rampMult = isLance ? 1 + 0.21 * k : 1;
         let w = 1.0 * rampMult;
-        // [R41-A2] Give flank #10 flare-skitter at simY >= 520 urgent intercept weight (+8.0 + (simY - 520) / 40)
-        // via monotonic +120px urgency lead, beating non-telegraph Boss (+2.6/+2.4) while preserving interrupt telegraphs.
-        const urgentY = b.kind === 'flare-skitter' ? b.simY + 120 : b.simY;
+        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+2.6/+2.4) while preserving interrupt telegraphs.
+        const urgentY =
+          b.kind === 'flare-skitter'
+            ? b.simY + 120
+            : isKilnRamEnraged(b)
+              ? b.simY + 80
+              : b.simY;
         if (urgentY >= 640) {
           w += 8.0 + (urgentY - 640) / 40;
         }
@@ -1345,23 +1355,41 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
   ): BotAimDecision {
-    // 1. Imminent defense-line threats always take top priority
+    // 1. Imminent defense-line threats always take top priority (incl. urgent #10 flare-skitter & enraged #12 kiln-ram)
     let emergency: TelemetryAsherSnapshot | null = null;
     let maxSimY = Number.NEGATIVE_INFINITY;
+    let hasMidRangePrioritySpecial = false;
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
       if (a.simY > maxSimY) {
         maxSimY = a.simY;
       }
+      if (
+        a.kind === 'scorch-hexer' ||
+        a.kind === 'ash-warder' ||
+        (a.kind === 'flare-skitter' && a.simY >= 500) ||
+        (isKilnRamEnraged(a) && a.simY >= 460) ||
+        (isExposedSlagAegis(a) && a.simY >= 520)
+      ) {
+        hasMidRangePrioritySpecial = true;
+      }
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
-      if (a.simY >= 640 || isUrgentSkitter) {
-        const candUrgency = a.kind === 'flare-skitter' ? a.simY + 120 : a.simY;
+      const isUrgentRam = isKilnRamEnraged(a) && a.simY >= 540;
+      if (a.simY >= 640 || isUrgentSkitter || isUrgentRam) {
+        const candUrgency =
+          a.kind === 'flare-skitter'
+            ? a.simY + 120
+            : isKilnRamEnraged(a)
+              ? a.simY + 100
+              : a.simY;
         const emUrgency =
           emergency === null
             ? Number.NEGATIVE_INFINITY
             : emergency.kind === 'flare-skitter'
               ? emergency.simY + 120
-              : emergency.simY;
+              : isKilnRamEnraged(emergency)
+                ? emergency.simY + 100
+                : emergency.simY;
         if (
           emergency === null ||
           candUrgency > emUrgency ||
@@ -1375,9 +1403,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       return clampAimResult(emergency.simX, emergency.simY, true, false);
     }
 
-    // 2. With ballistics-sniper-horizon and no emergency threat, prefer long-range targets
-    // (threshold injected from live UPGRADE_CARDS farThreshold * ROAD_TO_WORLD_SCALE)
-    if (hasCard(appliedCardIds, 'ballistics-sniper-horizon') && maxSimY < 620) {
+    // 2. With ballistics-sniper-horizon and no emergency or mid-range high-threat special, prefer long-range targets
+    // [R42-2] Never ignore parked #8 scorch-hexer (simY=415), #9 ash-warder, or enraged #12 kiln-ram for a far dragger.
+    if (
+      hasCard(appliedCardIds, 'ballistics-sniper-horizon') &&
+      maxSimY < 620 &&
+      !hasMidRangePrioritySpecial
+    ) {
       const farPool: TelemetryAsherSnapshot[] = [];
       for (let i = 0; i < engageable.length; i += 1) {
         const a = engageable[i]!;
@@ -1412,8 +1444,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
 
-    // 3. Otherwise prioritize high-threat specials, then nearest engageable
+    // 3. Otherwise prioritize high-threat specials, then #11 cinder-brood (break shield early before near-wall split), then nearest engageable
     const highPrioritySpecials: TelemetryAsherSnapshot[] = [];
+    const broodSpecials: TelemetryAsherSnapshot[] = [];
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
       if (
@@ -1425,12 +1458,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         isKilnRamEnraged(a)
       ) {
         highPrioritySpecials.push(a);
+      } else if (a.kind === 'cinder-brood') {
+        broodSpecials.push(a);
       }
     }
     const target =
       highPrioritySpecials.length > 0
         ? pickNearestTarget(highPrioritySpecials)
-        : pickNearestTarget(engageable);
+        : broodSpecials.length > 0
+          ? pickNearestTarget(broodSpecials)
+          : pickNearestTarget(engageable);
     return clampAimResult(target.simX, target.simY, true, false);
   }
 
@@ -1587,6 +1624,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasHeavyHeatFlareTelegraph = false;
     let hasActiveHeavyHeatFlareBoss = false;
     let hasBossInterruptTelegraph = false;
+    let hasUrgentCloseSpecial = false;
     let asherHeatThreat = 0;
     let maxAsherSimY = 0;
     let hasEnemyInQuenchCone = false;
@@ -1680,6 +1718,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           asherHeatThreat += 9 / maxHeatSafe;
         } else if (a.kind === 'flare-skitter' && a.simY >= 560) {
           asherHeatThreat += 10 / maxHeatSafe;
+        }
+        if (
+          (a.kind === 'flare-skitter' && a.simY >= 520) ||
+          (isKilnRamEnraged(a) && a.simY >= 520)
+        ) {
+          hasUrgentCloseSpecial = true;
         }
       }
     }
@@ -2083,19 +2127,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !turret.overheated &&
       currentTier === 0 &&
       heatRatio + nextShot0 + flareMargin >= overheatLimit - 0.025;
-    // [R26-1.1 / R30-2 / R31-1] When net-heating even in Tier 0 or facing scorch-hexer/flare heat,
-    // briefly feather RMB above tier0RedlineCap so shots stay strictly below overheatLimit.
+    // [R26-1.1 / R30-2 / R31-1 / R42-1] Decouple overheat protection (flareMargin guarded strictly against
+    // overheatLimit in imminentOverheatAtT0) from optional Tier-0 Redline-ceiling feathering (t0UpperBound).
+    // Never tap-hold for Redline-ceiling alone during Boss interrupt telegraphs or urgent defense-line threats.
+    const hasUrgentT0FireNeed =
+      hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
     const t0UpperBound = hasRedlineGov ? 0.875 : 0.9;
-    const tier0RedlineCap = Math.max(
-      flareMargin > 0 ? 0.45 : 0.71,
-      t0UpperBound - nextShot0 - flareMargin,
-    );
+    const tier0RedlineCap = Math.max(0.71, t0UpperBound - nextShot0);
     const holdFireAtT0 =
       imminentOverheatAtT0 ||
       (!turret.overheated &&
         currentTier === 0 &&
+        !hasUrgentT0FireNeed &&
         heatRatio >= tier0RedlineCap &&
-        heatRatio + nextShot0 + flareMargin > t0UpperBound);
+        heatRatio + nextShot0 > t0UpperBound);
     // [R32-1] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
     // trigger a 1-tick overheat, abort an active #16 vent cycle, break #07 cold-bore discipline,
     // or prematurely release an active prior RMB hold.
@@ -2821,9 +2866,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
     const ownsCasingBypass = hasCard(owned, 'ballistics-casing-bypass');
     const ownsArmorSalvage = hasCard(owned, 'tide-armor-salvage-bounty');
-    // [R32-3 / B2A-1 / R33-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
-    // count owned direct-damage-tax cards and apply progressive penalty on the 3rd+ tax card.
+    // [R32-3 / B2A-1 / R33-3 / R42-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
+    // include sniper-horizon (0.66x close-range Boss tax) and shrapnel-deathburst (0.84x heavy/shielded tax) and apply
+    // strong progressive penalties (-22 at 2 owned, -48 at 3+ owned) so 4th tax cards lose in pure rule_card pools.
     const isDirectDamageTaxCard = (cardId: string): boolean =>
+      cardId === 'ballistics-sniper-horizon' ||
+      cardId === 'ballistics-shrapnel-deathburst' ||
       cardId === 'ballistics-ricochet-edge' ||
       cardId === 'ballistics-arc-conductor' ||
       cardId === 'ballistics-overkill-concussion' ||
@@ -2844,9 +2892,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const directTaxPenalty =
       isDirectDamageTaxCard(id) && directTaxCount >= 3
-        ? 28
+        ? 48
         : isDirectDamageTaxCard(id) && directTaxCount === 2
-          ? 12
+          ? 22
           : 0;
 
     switch (id) {
@@ -2878,11 +2926,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 10;
       case 'ballistics-sniper-horizon': {
         if (turretId === 'mawbore' || turretId === 'cinderlob') return 5;
-        let base = 64;
+        let base = 36;
         if (turretId === 'ridgebreaker' || turretId === 'ashlance') base = 90;
         else if (turretId === 'tidereel') base = 68;
-        // [R28-D1.4 / R30-4] Wide 23-deg trifurcate fan dilutes long-range single-beam sniper value
-        return ownsTrifurcate ? base - 40 : base;
+        // [R28-D1.4 / R30-4 / R42-3] Wide 23-deg trifurcate fan dilutes long-range single-beam sniper value;
+        // also apply directTaxPenalty so close-range 0.66x Boss tax never stacks into 4-tax collapse.
+        return (ownsTrifurcate ? base - 40 : base) - directTaxPenalty;
       }
       case 'chassis-charge-capacitor':
         if (
@@ -2896,7 +2945,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         return 68;
       case 'ballistics-shrapnel-deathburst':
-        return 74;
+        return 74 - directTaxPenalty;
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
       case 'survival-emergency-purge-shield':
@@ -2904,15 +2953,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3] Avoid inflating Boss/heavy HP (+15%) on low single-target mortar (cinderlob)
-        // and on ridgebreaker (pierceDamageRamp=0; also locks out corridor_geometry trifurcate-prism).
+        // [R25-1.3 / R32-3 / R42-3] Avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry
+        // trifurcate-prism on cinderlob, ridgebreaker, and single-target Redline railgun ashlance.
         if (turretId === 'cinderlob') {
           return 18;
         }
         if (turretId === 'ridgebreaker') {
           return 24;
         }
-        return turretId === 'ashlance' ? 72 : 44;
+        return turretId === 'ashlance' ? 34 : 44;
       case 'tide-armor-salvage-bounty':
         // [R34-1D] #31 casing-bypass sets suppressShieldBreakTriggers=true, disabling #17's shield-break pulse & heal
         if (ownsCasingBypass) return 14;
@@ -2928,6 +2977,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           : 48;
       case 'survival-reactive-counterbarrage':
         if (turretId === 'ashrain' || turretId === 'tidereel') return 5;
+        if (turretId === 'ashlance') return 18;
         return turretId === 'cinderlob' || turretId === 'ridgebreaker' ? 36 : 46;
       case 'survival-recoil-bulwark':
         // [R25-1.3 / R35-6 / R36-5 / R39-4] Commit 4G (5052883) tuned to 0.50s hold / -40% tide-clear heal (0.6x), still a trap without hold-fire repair camping
@@ -2969,11 +3019,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3)
       case 'chassis-quench-discharge': {
-        // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16
+        // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
+        // keep low on Redline-core turrets (ashlance/ashrain/tidereel) so it does not cripple Redline or lock #22.
         if (ownsRedlineGov) return 12;
-        return ownsPurgeShield ? 44 : 74;
+        if (turretId === 'ashlance' || turretId === 'ashrain' || turretId === 'tidereel') {
+          return ownsPurgeShield ? 24 : 34;
+        }
+        return ownsPurgeShield ? 44 : 68;
       }
       case 'ballistics-casing-bypass':
         // [R33-3 / R34-1D / R36-5 / R41-A3] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
@@ -2989,10 +3043,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // [R34-1E] Non-cinderlob turrets only see #37 via #36, whose burn zone requires a 30t hold-fire pause the bot never takes
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        return (
-          (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70) -
-          directTaxPenalty
-        );
+        // [b8aa912 / R42-3] Excluded on mawbore, cinderlob, and ridgebreaker; keep penalized below non-tax rule cards at 3+ tax
+        if (turretId === 'mawbore' || turretId === 'cinderlob' || turretId === 'ridgebreaker') {
+          return 5;
+        }
+        return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
       // Batch 2B expansion cards (pre-registered per @tide-cards)

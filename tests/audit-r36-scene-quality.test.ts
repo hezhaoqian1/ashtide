@@ -963,7 +963,8 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         m.deltaLumFloat,
         `throttled impactRing ΔL=${m.deltaLumFloat.toFixed(4)} < 0.09 over ${surf.name}`,
       ).toBeLessThan(0.09);
-      expect(m.crFloat, `throttled impactRing remains visibly readable over ${surf.name}`).toBeGreaterThan(1.8);
+      // R49-J2 lowered !ringBright alpha 0.36 -> 0.15 so even 2x-stacked rings stay |ΔL| <= 0.075 < 0.09 (CR ~1.30..1.33)
+      expect(m.crFloat, `throttled impactRing remains subtly visible over ${surf.name}`).toBeGreaterThan(1.25);
     }
 
     // Advance 260ms (total 360ms >= 340ms) -> recovers bright = true

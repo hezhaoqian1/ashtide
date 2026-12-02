@@ -190,8 +190,9 @@ describe('R21 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
     });
 
     const b = g.boundsForColor();
-    // Exact drop center diamond sits at (270, simTargetY=808) matching sim/engine.ts defenseLineY - 12 parity
+    // Exact foreground drop center diamond sits at (270, simTargetY=808) matching sim/engine.ts defenseLineY - 12 parity
     const diamondTris = g.triangles.filter((t) => {
+      if (t.color === 0x0d1015) return false;
       const cx = (t.x0 + t.x1 + t.x2) / 3;
       const cy = (t.y0 + t.y1 + t.y2) / 3;
       return Math.hypot(cx - 270, cy - simTargetY) <= 4;
