@@ -343,6 +343,10 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x454d4232);
       h = hashInt32(h, p.emberVolleyId);
     }
+    if (p.volleyId !== undefined && p.volleyId > 0) {
+      h = hashInt32(h, 0x53484b33);
+      h = hashInt32(h, p.volleyId);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -713,6 +717,10 @@ export function hashSimState(state: SimState): string {
   }
   h = hashInt32(h, em?.lastShackleTargetId ?? 0);
   h = hashInt32(h, em?.lastShackleHitTick ?? -1);
+  if (em !== undefined && em.lastShackleVolleyId !== undefined && em.lastShackleVolleyId >= 0) {
+    h = hashInt32(h, 0x53484b34);
+    h = hashInt32(h, em.lastShackleVolleyId);
+  }
   h = hashBool(h, em?.hasBulwarkSlam === true);
   h = hashFloat64(h, em?.bulwarkTideStartShield ?? 0);
   h = hashFloat64(h, em?.bulwarkMinMaxBarrier ?? 0);

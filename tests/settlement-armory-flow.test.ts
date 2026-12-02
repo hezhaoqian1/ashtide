@@ -6311,4 +6311,161 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.events.emit('shutdown');
   });
+
+  it('Armory owned permanent bonus 4-tier visual hierarchy (Maxed > Affordable > Owned Lv.1+ Cyan > Locked Lv.0), cumulative value subtext, zero-earcut segmented level pip bars, WCAG contrast, and 0 idle churn', () => {
+    const channelLin = (c: number): number => {
+      const srgb = c / 255;
+      return srgb <= 0.03928 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    };
+    const relLum = (hex: number): number =>
+      0.2126 * channelLin((hex >> 16) & 0xff) +
+      0.7152 * channelLin((hex >> 8) & 0xff) +
+      0.0722 * channelLin(hex & 0xff);
+    const contrast = (a: number, b: number): number => {
+      const l1 = relLum(a);
+      const l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const measure11px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 11 : 6.2;
+      }
+      return w;
+    };
+
+    const scene = new AshtideScene();
+    // Mixed 4-tier state with 100 Ash:
+    // - slot 0 (hull_reinforce): Lv.1/5, nextCost 85 <= 100 -> OWNED + AFFORDABLE (gold spotlight wins!)
+    // - slot 1 (barrel_calibration): Lv.2/5, nextCost 145 > 100 -> OWNED + NON-AFFORDABLE (cyan tier!)
+    // - slot 2 (cooling_manifold): Lv.5/5 -> MAXED (emerald tier!)
+    // - slot 3 (ash_salvage): Lv.0/4, nextCost 25 <= 100 (also verified at 0 Ash locked Lv.0 below)
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 1500,
+      bonusLevels: {
+        hull_reinforce: 1,
+        barrel_calibration: 2,
+        cooling_manifold: 5,
+        ash_salvage: 0,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      openArmory: (inputLockMs?: number) => void;
+      armoryBonusSlots: Array<{
+        titleText: { x: number; text: string; visible: boolean; style: { color: string } };
+        subText: { x: number; text: string; visible: boolean; style: { color: string } };
+      }>;
+    };
+
+    s.openArmory(0);
+    s.renderOverlays();
+
+    // Slot 0 (hull_reinforce Lv.1, affordable): warm amber fill + 3px gold bar + cumulative value subtext
+    expect(s.armoryBonusSlots[0]!.titleText.text).toBe('壁垒补强  Lv.1/5');
+    expect(s.armoryBonusSlots[0]!.titleText.style.color).toBe('#fef3c7');
+    expect(s.armoryBonusSlots[0]!.subText.text).toBe('当前 +6 耐久 · 下级 85 灰');
+    expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#fbbf24');
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 30 && r.y === 600 && r.w === 234 && r.h === 68 && r.color === 0x221b11),
+    ).toBe(true);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 32 && r.y === 602 && r.w === 3 && r.h === 64 && r.color === 0xfbbf24),
+    ).toBe(true);
+    const slot0Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 40 && r.x < 264);
+    expect(slot0Pips).toHaveLength(5);
+    expect(slot0Pips.filter((r) => r.color === 0xfbbf24)).toHaveLength(1);
+    expect(slot0Pips.filter((r) => r.color === 0x3d311f)).toHaveLength(4);
+
+    // Slot 1 (barrel_calibration Lv.2, owned non-affordable): cyan-tinted owned tier + 2px cyan accent bar + cumulative subtext
+    expect(s.armoryBonusSlots[1]!.titleText.text).toBe('膛线定标  Lv.2/5');
+    expect(s.armoryBonusSlots[1]!.titleText.style.color).toBe('#e2e8f0');
+    expect(s.armoryBonusSlots[1]!.subText.text).toBe('当前 +5% 伤害 · 下级 145 灰');
+    expect(s.armoryBonusSlots[1]!.subText.style.color).toBe('#7dd3fc');
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 276 && r.y === 600 && r.w === 234 && r.h === 68 && r.color === 0x14222b),
+    ).toBe(true);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 277.5 && r.y === 601.5 && r.w === 2 && r.h === 65 && r.color === 0x38bdf8),
+    ).toBe(true);
+    const slot1Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 286 && r.x < 510);
+    expect(slot1Pips).toHaveLength(5);
+    expect(slot1Pips.filter((r) => r.color === 0x38bdf8)).toHaveLength(2);
+    expect(slot1Pips.filter((r) => r.color === 0x243645)).toHaveLength(3);
+
+    // Slot 2 (cooling_manifold Lv.5/5, maxed): emerald tier + 5/5 emerald pips
+    expect(s.armoryBonusSlots[2]!.titleText.text).toBe('散热歧管  Lv.5/5');
+    expect(s.armoryBonusSlots[2]!.titleText.style.color).toBe('#86efac');
+    expect(s.armoryBonusSlots[2]!.subText.text).toBe('已满级（累计 +15% 散热）');
+    const slot2Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 40 && r.x < 264);
+    expect(slot2Pips).toHaveLength(5);
+    expect(slot2Pips.filter((r) => r.color === 0x4ade80)).toHaveLength(5);
+
+    // Zero earcut / strokePath & strict WCAG 1.4.3 (>=4.5:1) & 1.4.11 (>=3.0:1)
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(contrast(0xe2e8f0, 0x14222b)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(0x7dd3fc, 0x14222b)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(0x38bdf8, 0x14222b)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x38bdf8, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x38bdf8, 0x243645)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0xfbbf24, 0x221b11)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0xfbbf24, 0x3d311f)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x4ade80, 0x18241d)).toBeGreaterThanOrEqual(3.0);
+
+    // Zero steady-state idle redraw churn over 60 frames
+    const idleClears = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(2000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleClears);
+
+    // Drop Ash to 0 -> Slot 0 transitions to owned cyan tier while Slot 3 (Lv.0) stays calm recessed slate with 0/4 filled pips
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      totalAshEarned: 1500,
+      bonusLevels: {
+        hull_reinforce: 1,
+        barrel_calibration: 4,
+        cooling_manifold: 4,
+        ash_salvage: 0,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.renderOverlays();
+    expect(s.armoryBonusSlots[0]!.titleText.style.color).toBe('#e2e8f0');
+    expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#7dd3fc');
+    expect(s.armoryBonusSlots[3]!.titleText.style.color).toBe('#94a3b8');
+    expect(s.armoryBonusSlots[3]!.subText.style.color).toBe('#94a3b8');
+    expect(s.armoryBonusSlots[3]!.subText.text).toBe('+10% 灰烬/级 · 升级 25 灰烬');
+    const slot3Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 286 && r.x < 510);
+    expect(slot3Pips).toHaveLength(4);
+    expect(slot3Pips.filter((r) => r.color === 0x252d3b)).toHaveLength(4);
+
+    // Verify all 4 bonuses at every Lv.1..maxLevel-1 stay strictly <= 214px with zero ellipsis/overflow
+    for (const lvl of [1, 2, 3, 4] as const) {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 2000,
+        bonusLevels: {
+          hull_reinforce: lvl,
+          barrel_calibration: lvl,
+          cooling_manifold: lvl,
+          ash_salvage: Math.min(lvl, 3),
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.renderOverlays();
+      for (const slot of s.armoryBonusSlots) {
+        expect(slot.subText.text).not.toContain('…');
+        expect(slot.subText.text).not.toContain('...');
+        expect(measure11px(slot.subText.text)).toBeLessThanOrEqual(214);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
 });

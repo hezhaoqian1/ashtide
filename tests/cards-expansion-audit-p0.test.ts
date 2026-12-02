@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
 import {
+  ALL_UPGRADE_CARDS,
+  BASE_CARD_VISUAL_META_BY_ID,
   EXPANSION_CARD_BY_ID,
   getActiveSynergyPartners,
   getCardVisualMeta,
@@ -1707,5 +1709,234 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc).not.toContain('最佳射程从 270 延伸至 460');
     expect(doc).not.toContain('mawbore` `[270, 760]');
+  });
+});
+
+describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
+  it('[R48-D2 | P1] #43 pain-shackle blocks single-volley self-transfer across 2-6 ticks at real projectile speeds (ashlance 1600 & mawbore 980) while preserving separate-volley immediate transfer & conditional hashing', () => {
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    expect(lanceOpts.turretSpec.projectileSpeed).toBe(1600);
+    const lanceSim = createSimState(48201, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 100, pierce: 4, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(lanceSim);
+    expect(applyUpgradeCard(lanceSim, 'ballistics-pain-shackle')).toBe(true);
+    // 100px spacing at 1600px/s (~26.67px/tick) -> hit(A) & hit(B) land 4 ticks apart (within 2-6 ticks)
+    const pA = makeTestAsher({ id: 48211, x: TURRET_X, y: 660, hp: 5000, maxHp: 5000 });
+    const pB = makeTestAsher({ id: 48212, x: TURRET_X, y: 560, hp: 5000, maxHp: 5000 });
+    lanceSim.ashers.push(pA, pB);
+
+    const volley1Evs = stepAndCollect(lanceSim, 20, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0 }));
+    const hitA = volley1Evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === pA.id)!;
+    const hitB = volley1Evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === pB.id)!;
+    expect(hitB.tick - hitA.tick).toBeGreaterThanOrEqual(3);
+    expect(hitB.tick - hitA.tick).toBeLessThanOrEqual(5);
+    expect(lanceSim.painShackles?.length).toBe(1);
+    expect(volley1Evs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(0);
+    expect(5000 - pA.hp).toBeCloseTo(hitA.damage, 2);
+
+    // Wait for 9-tick link cooldown to finish, then a 2nd volley DOES transfer!
+    stepAndCollect(lanceSim, 10, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    lanceSim.turret.fireCooldown = 0;
+    const volley2Evs = stepAndCollect(lanceSim, 20, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0 }));
+    expect(volley2Evs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(1);
+
+    // B. Real mawbore projectileSpeed=980 staggered multi-pellet volley hitting A then B >=2 ticks apart: 0 self-transfer!
+    const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+    expect(mawOpts.turretSpec.projectileSpeed).toBe(980);
+    const mawSim = createSimState(48202, {
+      ...mawOpts,
+      turretSpec: { ...mawOpts.turretSpec, damage: 40, critChance: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(mawSim);
+    expect(applyUpgradeCard(mawSim, 'ballistics-pain-shackle')).toBe(true);
+    const mA = makeTestAsher({ id: 48221, x: TURRET_X - 18, y: 740, radius: 18, hp: 5000, maxHp: 5000 });
+    const mB = makeTestAsher({ id: 48222, x: TURRET_X + 22, y: 675, radius: 18, hp: 5000, maxHp: 5000 });
+    mawSim.ashers.push(mA, mB);
+    const mawEvs = stepAndCollect(mawSim, 20, (t) => ({ aimX: TURRET_X, aimY: 660, holdFire: t === 0 }));
+    const mHitA = mawEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === mA.id)!;
+    const mHitB = mawEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === mB.id)!;
+    expect(mHitB.tick - mHitA.tick).toBeGreaterThanOrEqual(2);
+    expect(mawSim.painShackles?.length).toBe(1);
+    expect(mawEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(0);
+
+    // C. Separate-volley target swap (Volley 1 -> A, Volley 2 -> B) STILL transfers immediately on link creation!
+    const swapSim = createSimState(48203, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 100, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(swapSim);
+    expect(applyUpgradeCard(swapSim, 'ballistics-pain-shackle')).toBe(true);
+    const sA = makeTestAsher({ id: 48231, x: TURRET_X - 45, y: 600, hp: 5000, maxHp: 5000 });
+    const sB = makeTestAsher({ id: 48232, x: TURRET_X + 45, y: 600, hp: 5000, maxHp: 5000 });
+    swapSim.ashers.push(sA, sB);
+    stepAndCollect(swapSim, 15, (t) => ({ aimX: sA.x, aimY: sA.y, holdFire: t === 0 }));
+    swapSim.turret.fireCooldown = 0;
+    const swapEvs = stepAndCollect(swapSim, 15, (t) => ({ aimX: sB.x, aimY: sB.y, holdFire: t === 0 }));
+    expect(swapSim.painShackles?.length).toBe(1);
+    expect(swapEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(1);
+
+    // D. Conditional hashSimState sensitivity for lastShackleVolleyId (undefined === -1, !== positive)
+    const em = swapSim.expansionMods as unknown as { lastShackleVolleyId?: number };
+    const prevVolleyId = em.lastShackleVolleyId;
+    em.lastShackleVolleyId = undefined;
+    const hUndef = hashSimState(swapSim);
+    em.lastShackleVolleyId = -1;
+    expect(hashSimState(swapSim)).toBe(hUndef);
+    em.lastShackleVolleyId = 7;
+    expect(hashSimState(swapSim)).not.toBe(hUndef);
+    em.lastShackleVolleyId = prevVolleyId;
+  });
+
+  it('[R48-D3 | P1] Boss phase-gate hit (gateHp+1 clamped to 1 HP + phaseTransitionTicks=27) blocks new #28/#42/#43 marks/anchors/links, clamps #43 transfer to actual damage, and pauses 1.12x heat surcharge while invulnerable', () => {
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    const markSim = createSimState(48301, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 100, pierce: 4, projectileSpeed: 1600, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(markSim);
+    expect(applyUpgradeCard(markSim, 'ballistics-skewer-rupture')).toBe(true); // #28
+    expect(applyUpgradeCard(markSim, 'ballistics-arc-conductor')).toBe(true); // #42
+    expect(applyUpgradeCard(markSim, 'ballistics-pain-shackle')).toBe(true); // #43
+
+    const escort = makeTestAsher({ id: 48311, x: TURRET_X, y: 660, hp: 5000, maxHp: 5000 });
+    const boss = makeTestAsher({
+      id: 48312, kind: 'tidebringer-ironspine', name: '铁脊执潮者', x: TURRET_X, y: 560, radius: 38,
+      hp: 651, maxHp: 1000, shield: 0, maxShield: 0, armor: 0,
+      isBoss: true, entranceComplete: true, tidebringerId: 'tidebringer-ironspine', formIndex: 1, phaseTransitionTicks: 0,
+    });
+    markSim.ashers.push(escort, boss);
+    markSim.expansionMods!.lastShackleTargetId = escort.id;
+    markSim.expansionMods!.lastShackleHitTick = markSim.tick;
+
+    stepAndCollect(markSim, 18, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0 }));
+    expect(boss.hp).toBe(650);
+    expect(boss.formIndex).toBe(2);
+    expect(boss.phaseTransitionTicks).toBeGreaterThan(0);
+    expect(boss.ruptureMarkTicksLeft ?? 0).toBe(0);
+    expect(boss.arcAnchorTicksLeft ?? 0).toBe(0);
+    expect(markSim.painShackles?.length ?? 0).toBe(0);
+
+    // 2. Already-linked Boss at gateHp+1 taking a 100-damage shot (94 raw): transfer <= 1 * 0.40 (NOT 37.6!)
+    const linkSim = createSimState(48302, {
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, heatPerShot: 10, fireRate: 20, pierce: 0, projectileSpeed: 1600, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(linkSim);
+    expect(applyUpgradeCard(linkSim, 'ballistics-pain-shackle')).toBe(true);
+
+    const linkedBoss = makeTestAsher({
+      id: 48321, kind: 'tidebringer-ironspine', name: '铁脊执潮者', x: TURRET_X, y: 520, radius: 38,
+      hp: 651, maxHp: 1000, shield: 0, maxShield: 0, armor: 0,
+      isBoss: true, entranceComplete: true, tidebringerId: 'tidebringer-ironspine', formIndex: 1, phaseTransitionTicks: 0,
+    });
+    const linkedEscort = makeTestAsher({ id: 48322, x: TURRET_X + 70, y: 520, hp: 5000, maxHp: 5000, armor: 0 });
+    linkSim.ashers.push(linkedBoss, linkedEscort);
+    linkSim.painShackles = [
+      { id: 48399, aId: linkedBoss.id, bId: linkedEscort.id, remainingTicks: 300, maxTicks: 300, cooldownTicksLeft: 0 },
+    ];
+
+    const gateEvs = stepAndCollect(linkSim, 18, (t) => ({ aimX: linkedBoss.x, aimY: linkedBoss.y, holdFire: t === 0 }));
+    expect(linkedBoss.hp).toBe(650);
+    expect(linkedBoss.formIndex).toBe(2);
+    expect(linkedBoss.phaseTransitionTicks).toBeGreaterThan(0);
+    const gateShackles = gateEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle');
+    expect(gateShackles.length).toBe(1);
+    expect(gateShackles[0]!.damage).toBeCloseTo(1 * 0.4, 4);
+    expect(5000 - linkedEscort.hp).toBeCloseTo(1 * 0.4, 4);
+
+    // 3. Heat surcharge paused while linked Boss is invulnerable (phaseTransitionTicks > 0), resumed once engageable!
+    const heatBeforeInvulnShot = linkSim.turret.heat;
+    linkSim.turret.fireCooldown = 0;
+    stepSim(linkSim, { aimX: TURRET_X - 120, aimY: 300, holdFire: true });
+    expect(linkSim.turret.heat - heatBeforeInvulnShot).toBeCloseTo(10, 3);
+
+    stepAndCollect(linkSim, (linkedBoss.phaseTransitionTicks ?? 0) + 1, { aimX: TURRET_X - 120, aimY: 300, holdFire: false });
+    expect(linkedBoss.phaseTransitionTicks).toBe(0);
+    const heatBeforeResumeShot = linkSim.turret.heat;
+    linkSim.turret.fireCooldown = 0;
+    stepSim(linkSim, { aimX: TURRET_X - 120, aimY: 300, holdFire: true });
+    expect(linkSim.turret.heat - heatBeforeResumeShot).toBeCloseTo(11.2, 3);
+
+    // 4. Phase 2->3 transition WITH +140 shield grant still transfers exact clamped 1 * 0.40 (not corrupted by shield grant)
+    linkSim.ashers = [linkedBoss, linkedEscort];
+    linkedBoss.hp = 301;
+    linkedBoss.shield = 0;
+    linkedBoss.maxShield = 0;
+    linkedBoss.phaseTransitionTicks = 0;
+    linkSim.painShackles[0]!.cooldownTicksLeft = 0;
+    linkedBoss.lastPainShackleSourceTick = -999;
+    linkedEscort.lastPainShackleTransferTick = -999;
+    const escortHpBeforeP3 = linkedEscort.hp;
+    linkSim.turret.fireCooldown = 0;
+    stepAndCollect(linkSim, 18, (t) => ({ aimX: linkedBoss.x, aimY: linkedBoss.y, holdFire: t === 0 }));
+    expect(linkedBoss.hp).toBe(300);
+    expect(linkedBoss.formIndex).toBe(3);
+    expect(linkedBoss.shield).toBe(140);
+    expect(escortHpBeforeP3 - linkedEscort.hp).toBeCloseTo(1 * 0.4, 4);
+  });
+
+  it('[QA-06:30 | P2] ALL 20 base + ALL 15 expansion cardSummary entries satisfy <=28 chars, 0 digits, 0 forbidden/dev terms, and 0 portrait single-char orphans at 14px & 13px (410px & 188px)', () => {
+    const CJK_NO_LINE_START = /^[，。、；：！？）》】」』％%·—….,;:!?)\]]$/;
+    const CJK_NO_LINE_END = /^[（《【「『(\[]$/;
+    const wrapPortraitCjk = (text: string, maxW: number, fs: number): string[] => {
+      const raw = text.match(/[A-Za-z0-9+\-.%°]+| |./g) ?? [text];
+      const tokens: string[] = [];
+      for (let i = 0; i < raw.length; i += 1) {
+        const tok = raw[i]!;
+        if (CJK_NO_LINE_START.test(tok) && tokens.length > 0 && tokens[tokens.length - 1] !== ' ') {
+          tokens[tokens.length - 1] += tok;
+        } else if (CJK_NO_LINE_END.test(tok) && i + 1 < raw.length) {
+          let glued = tok;
+          while (i + 1 < raw.length && CJK_NO_LINE_END.test(raw[i + 1]!)) glued += raw[++i]!;
+          if (i + 1 < raw.length) glued += raw[++i]!;
+          tokens.push(glued);
+        } else {
+          tokens.push(tok);
+        }
+      }
+      const measure = (s: string): number =>
+        [...s].reduce((w, ch) => w + (ch.charCodeAt(0) > 0xff ? fs : ch === ' ' ? fs * 0.34 : fs * 0.6), 0);
+      const lines: string[] = [];
+      let cur = '';
+      for (const tok of tokens) {
+        if (!cur && tok === ' ') continue;
+        if (!cur || measure(cur + tok) <= maxW) cur += tok;
+        else { lines.push(cur.trimEnd()); cur = tok === ' ' ? '' : tok; }
+      }
+      if (cur.trimEnd()) lines.push(cur.trimEnd());
+      return lines;
+    };
+
+    const forbiddenTerms = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bnextWave\b|\bzombies?\b|僵尸|丧尸|波次/i;
+    const forbiddenDevCopy = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|max\(|min\(|√|\bO\(/i;
+    expect(Object.keys(BASE_CARD_VISUAL_META_BY_ID)).toHaveLength(20);
+    expect(ALL_UPGRADE_CARDS).toHaveLength(35);
+
+    for (const card of ALL_UPGRADE_CARDS) {
+      const meta = getCardVisualMeta(card.id)!;
+      const summary = meta.cardSummary;
+      expect(summary.length, `${card.id} <= 28 chars (got ${summary.length})`).toBeLessThanOrEqual(28);
+      expect(summary.length, `${card.id} > 8 chars`).toBeGreaterThan(8);
+      expect(/\d/.test(summary), `${card.id} 0 digits`).toBe(false);
+      expect(forbiddenTerms.test(summary), `${card.id} 0 forbidden terms`).toBe(false);
+      expect(forbiddenDevCopy.test(summary), `${card.id} 0 dev formulas`).toBe(false);
+      for (const [maxW, fs] of [[410, 14], [410, 13], [188, 14], [188, 13]] as const) {
+        const lines = wrapPortraitCjk(summary, maxW, fs);
+        expect(lines.length, `${card.id} @${maxW}/${fs} <= 2 lines`).toBeLessThanOrEqual(2);
+        if (lines.length > 1) {
+          const last = lines[lines.length - 1]!;
+          expect(last.replace(/[，。、；：！？）》】」』·—….,;:!?)\]\s]/g, '').length, `${card.id} @${maxW}/${fs} orphan "${last}"`).toBeGreaterThanOrEqual(2);
+        }
+      }
+    }
+    for (const card of Object.values(EXPANSION_CARD_BY_ID)) {
+      expect(card.ruleHook.ruleChangeSummary.length, `${card.id} <= 192`).toBeLessThanOrEqual(192);
+    }
   });
 });

@@ -367,6 +367,8 @@ export interface Projectile {
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
   emberVolleyId?: number;
+  /** Shot volley identifier (shotsFired+1) stamped while #43 pain-shackle is active so single-volley multi-tick hits cannot self-transfer on link creation. */
+  volleyId?: number;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -696,6 +698,7 @@ export interface ExpansionCardModifiers {
   shackleDirectDamageMult: number;
   lastShackleTargetId: number;
   lastShackleHitTick: number;
+  lastShackleVolleyId: number;
   hasBulwarkSlam: boolean;
   bulwarkTideStartShield: number;
   bulwarkMinMaxBarrier: number;
@@ -948,6 +951,7 @@ export interface EmberDetonateEvent {
   readonly charges: number;
   readonly damage: number;
   readonly hitCount: number;
+  readonly eventSpan?: number;
 }
 
 export interface ArcChainEvent {

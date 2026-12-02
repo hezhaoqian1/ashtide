@@ -7904,4 +7904,69 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       }
     }
   });
+
+  it('44. [Wave-12 BUG-3] Dropped touch pointerup (!isDown on pointermove) in A11y pill, Throttle [-]/[+], and Combat/Intermission branches cleans activePointerIds & touchIdentifierToPointerId', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const sInternals = s as unknown as {
+      activePointerIds: Set<number>;
+      touchIdentifierToPointerId: Map<number, number>;
+    };
+
+    // 1. A11y [M] pill dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 101, false, 1));
+    expect(sInternals.activePointerIds.has(101)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(1)).toBe(101);
+    s.input.emit('pointermove', makePointer(1, 412, 933, true, false, 101, false, 1));
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(101)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(1)).toBe(false);
+
+    // 2. Bottom-bar Throttle [+] dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 353, 950, true, true, 102, false, 2));
+    expect(sInternals.activePointerIds.has(102)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(2)).toBe(102);
+    s.input.emit('pointermove', makePointer(2, 353, 950, true, false, 102, false, 2));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(102)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(2)).toBe(false);
+
+    // 3. Combat highway aim dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, 270, 480, true, true, 103, false, 3));
+    expect(sInternals.activePointerIds.has(103)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(3)).toBe(103);
+    s.input.emit('pointermove', makePointer(3, 270, 480, true, false, 103, false, 3));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(sInternals.activePointerIds.has(103)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(3)).toBe(false);
+
+    // 4. Combat UI-captured pointer (Top HUD y=20) dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 270, 20, true, true, 104, false, 4));
+    expect(sInternals.activePointerIds.has(104)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(4)).toBe(104);
+    s.input.emit('pointermove', makePointer(4, 270, 20, true, false, 104, false, 4));
+    expect(sInternals.activePointerIds.has(104)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(4)).toBe(false);
+
+    // 5. Combat Armory pill dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(5, 55, 866, true, true, 105, false, 5));
+    expect(sInternals.activePointerIds.has(105)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(5)).toBe(105);
+    s.input.emit('pointermove', makePointer(5, 55, 866, true, false, 105, false, 5));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(105)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(5)).toBe(false);
+
+    s.events.emit('shutdown');
+  });
 });

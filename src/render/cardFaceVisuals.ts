@@ -477,6 +477,14 @@ const POLY_CLIP_BUF_B = new Float64Array(32);
 const QUAD_CLIP_BUF_A = new Float64Array(16); // Up to 8 clipped convex quad vertices [x, y, ...]
 const QUAD_CLIP_BUF_B = new Float64Array(16);
 const PILL_OUTLINE_SCRATCH = new Float64Array(16); // 8 chamfered pill outline vertices [x, y, ...]
+const CARD_SEG_SCRATCH = new Float64Array(40); // Up to 10 card-icon / corner-bracket segments [x0, y0, x1, y1, ...]
+const CARD_POLY_SCRATCH = new Float64Array(16); // Up to 8 card-icon / crest polyline vertices [x, y, ...]
+const CARD_CLIP_SCRATCH: { minX: number; maxX: number; minY: number; maxY: number } = {
+  minX: 0,
+  maxX: 0,
+  minY: 0,
+  maxY: 0,
+};
 const BATCH2B_SEG_SCRATCH = new Float64Array(96); // Up to 24 clipped line segments [x0, y0, x1, y1, ...]
 const BATCH2B_BOLT_SCRATCH_XY = new Float64Array(26); // Up to 13 polyline / polygon vertices [x, y, ...]
 const STAKE_DIAG_UNIT = new Float64Array([
@@ -877,21 +885,6 @@ function fillFlatHex(
   g.fillPath();
 }
 
-function strokeFlatHex(
-  g: ProceduralGraphicsLike,
-  cx: number,
-  cy: number,
-  r: number,
-): void {
-  g.beginPath();
-  g.moveTo(cx + UNIT_CIRCLE_6_FLAT[0]! * r, cy + UNIT_CIRCLE_6_FLAT[1]! * r);
-  for (let i = 1; i < 6; i += 1) {
-    g.lineTo(cx + UNIT_CIRCLE_6_FLAT[i * 2]! * r, cy + UNIT_CIRCLE_6_FLAT[i * 2 + 1]! * r);
-  }
-  g.closePath();
-  g.strokePath();
-}
-
 function fillDiamond(
   g: ProceduralGraphicsLike,
   cx: number,
@@ -1115,25 +1108,6 @@ function traceChamferedPill(
   g.closePath();
 }
 
-function strokePolylineFromTable(
-  g: ProceduralGraphicsLike,
-  table: Float64Array,
-  cx: number,
-  cy: number,
-  scale: number,
-): void {
-  const count = table.length >> 1;
-  if (count < 2) {
-    return;
-  }
-  g.beginPath();
-  g.moveTo(cx + table[0]! * scale, cy + table[1]! * scale);
-  for (let i = 1; i < count; i += 1) {
-    g.lineTo(cx + table[i * 2]! * scale, cy + table[i * 2 + 1]! * scale);
-  }
-  g.strokePath();
-}
-
 function traceClosedTablePoly(
   g: ProceduralGraphicsLike,
   table: Float64Array,
@@ -1328,31 +1302,22 @@ export function drawArchetypeVectorIcon(
   switch (resolvedArchetype) {
     case 'thermal': {
       // Three-stage pressure thermometer: vertical column + 3 left ticks + top redline poly-arc + bottom bulb
-      // Top redline warning polygon arc
-      g.lineStyle(strokeW, safeColor, 0.96);
-      strokePolyArc(g, cx, cy - 0.34 * r, 0.56 * r, -Math.PI * 0.85, -Math.PI * 0.15, 6);
-
-      // Redline peak pointer tick on right upper quadrant
-      g.lineStyle(thinW, safeColor, 0.95);
-      g.beginPath();
-      g.moveTo(cx + 0.32 * r, cy - 0.66 * r);
-      g.lineTo(cx + 0.50 * r, cy - 0.84 * r);
-      g.strokePath();
+      // Top redline warning polygon arc & peak pointer tick
+      drawArcOutlineFast(g, cx, cy - 0.34 * r, 0.56 * r, -Math.PI * 0.85, -Math.PI * 0.15, 6, strokeW, safeColor, 0.96);
+      drawSegmentQuadFast(g, cx + 0.32 * r, cy - 0.66 * r, cx + 0.50 * r, cy - 0.84 * r, thinW, safeColor, 0.95);
 
       // Central vertical thermometer tube outline
       const tubeW = 0.34 * r;
       const tubeX = cx - tubeW * 0.5;
       const tubeTop = cy - 0.54 * r;
       const tubeH = 0.96 * r;
-      g.lineStyle(strokeW, safeColor, 0.98);
-      g.beginPath();
-      g.moveTo(tubeX, tubeTop + tubeH);
-      g.lineTo(tubeX, tubeTop + 0.08 * r);
-      g.lineTo(tubeX + 0.08 * r, tubeTop);
-      g.lineTo(tubeX + tubeW - 0.08 * r, tubeTop);
-      g.lineTo(tubeX + tubeW, tubeTop + 0.08 * r);
-      g.lineTo(tubeX + tubeW, tubeTop + tubeH);
-      g.strokePath();
+      CARD_POLY_SCRATCH[0] = tubeX; CARD_POLY_SCRATCH[1] = tubeTop + tubeH;
+      CARD_POLY_SCRATCH[2] = tubeX; CARD_POLY_SCRATCH[3] = tubeTop + 0.08 * r;
+      CARD_POLY_SCRATCH[4] = tubeX + 0.08 * r; CARD_POLY_SCRATCH[5] = tubeTop;
+      CARD_POLY_SCRATCH[6] = tubeX + tubeW - 0.08 * r; CARD_POLY_SCRATCH[7] = tubeTop;
+      CARD_POLY_SCRATCH[8] = tubeX + tubeW; CARD_POLY_SCRATCH[9] = tubeTop + 0.08 * r;
+      CARD_POLY_SCRATCH[10] = tubeX + tubeW; CARD_POLY_SCRATCH[11] = tubeTop + tubeH;
+      drawPolylineFast(g, CARD_POLY_SCRATCH, 6, strokeW, safeColor, 0.98);
 
       // Inner pressurized thermal column fill
       const coreW = 0.14 * r;
@@ -1360,48 +1325,33 @@ export function drawArchetypeVectorIcon(
       g.fillRect(cx - coreW * 0.5, cy - 0.22 * r, coreW, 0.68 * r);
 
       // Left 3 graduation notches
-      g.lineStyle(thinW, safeColor, 0.92);
+      let segs = 0;
       for (let i = 0; i < 3; i += 1) {
         const ty = cy + ICON_THERMAL_TICK_Y[i]! * r;
-        g.beginPath();
-        g.moveTo(cx + ICON_THERMAL_TICK_X0[i]! * r, ty);
-        g.lineTo(cx - 0.28 * r, ty);
-        g.strokePath();
+        segs = pushCardSeg(segs, cx + ICON_THERMAL_TICK_X0[i]! * r, ty, cx - 0.28 * r, ty);
       }
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.92);
 
       // Bottom bulb (octagonal disk + outer rim)
       const bulbCy = cy + 0.60 * r;
       const bulbR = 0.30 * r;
       g.fillStyle(safeColor, 0.95);
       fillPolyDisk(g, cx, bulbCy, bulbR, 8);
-      g.lineStyle(thinW, safeColor, 1);
-      strokePolyRing(g, cx, bulbCy, bulbR, 8);
+      drawRingOutlineFast(g, cx, bulbCy, bulbR, 8, thinW, safeColor, 1);
       break;
     }
 
     case 'pierce': {
       // Twin breached parallel steel plates + 45-degree beveled conical lance + 2 wake slipstream ticks
-      // Breached parallel plates (oriented perpendicular to 45-deg lance with puncture gap)
-      g.lineStyle(strokeW, safeColor, 0.88);
-      // Front breached plate (upper-left & lower-right segments)
-      g.beginPath();
-      g.moveTo(cx - 0.32 * r, cy - 0.72 * r);
-      g.lineTo(cx + 0.04 * r, cy - 0.36 * r);
-      g.moveTo(cx + 0.36 * r, cy - 0.04 * r);
-      g.lineTo(cx + 0.72 * r, cy + 0.32 * r);
-      // Rear breached plate
-      g.moveTo(cx - 0.72 * r, cy - 0.32 * r);
-      g.lineTo(cx - 0.36 * r, cy + 0.04 * r);
-      g.moveTo(cx - 0.04 * r, cy + 0.36 * r);
-      g.lineTo(cx + 0.32 * r, cy + 0.72 * r);
-      g.strokePath();
+      let segs = 0;
+      segs = pushCardSeg(segs, cx - 0.32 * r, cy - 0.72 * r, cx + 0.04 * r, cy - 0.36 * r);
+      segs = pushCardSeg(segs, cx + 0.36 * r, cy - 0.04 * r, cx + 0.72 * r, cy + 0.32 * r);
+      segs = pushCardSeg(segs, cx - 0.72 * r, cy - 0.32 * r, cx - 0.36 * r, cy + 0.04 * r);
+      segs = pushCardSeg(segs, cx - 0.04 * r, cy + 0.36 * r, cx + 0.32 * r, cy + 0.72 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, strokeW, safeColor, 0.88);
 
       // Main 45-degree magnetic rail shaft
-      g.lineStyle(strokeW * 1.1, safeColor, 1);
-      g.beginPath();
-      g.moveTo(cx - 0.80 * r, cy + 0.80 * r);
-      g.lineTo(cx + 0.56 * r, cy - 0.56 * r);
-      g.strokePath();
+      drawSegmentQuadFast(g, cx - 0.80 * r, cy + 0.80 * r, cx + 0.56 * r, cy - 0.56 * r, strokeW * 1.1, safeColor, 1);
 
       // Beveled conical spearhead tip (4-vertex symmetric concave dart split along tip->notch symmetry axis)
       const tipX = cx + 0.90 * r;
@@ -1427,13 +1377,9 @@ export function drawArchetypeVectorIcon(
       }
 
       // Two wake slipstream ticks flanking tail
-      g.lineStyle(thinW, safeColor, 0.85);
-      g.beginPath();
-      g.moveTo(cx - 0.88 * r, cy + 0.54 * r);
-      g.lineTo(cx - 0.54 * r, cy + 0.20 * r);
-      g.moveTo(cx - 0.54 * r, cy + 0.88 * r);
-      g.lineTo(cx - 0.20 * r, cy + 0.54 * r);
-      g.strokePath();
+      segs = pushCardSeg(0, cx - 0.88 * r, cy + 0.54 * r, cx - 0.54 * r, cy + 0.20 * r);
+      segs = pushCardSeg(segs, cx - 0.54 * r, cy + 0.88 * r, cx - 0.20 * r, cy + 0.54 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.85);
       break;
     }
 
@@ -1441,8 +1387,7 @@ export function drawArchetypeVectorIcon(
       // Eight-way diamond shrapnel burst: central hexagonal charge + 4 long + 4 short sharp shards
       g.fillStyle(safeColor, 0.95);
       fillFlatHex(g, cx, cy, 0.30 * r);
-      g.lineStyle(thinW, safeColor, 1);
-      strokeFlatHex(g, cx, cy, 0.34 * r);
+      drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, cx, cy, 0.34 * r, thinW, safeColor, 1);
 
       // 4 cardinal long sharp tapered shards
       for (let i = 0; i < 4; i += 1) {
@@ -1471,36 +1416,28 @@ export function drawArchetypeVectorIcon(
       }
 
       // 4 diagonal short sharp shrapnel spikes
-      g.lineStyle(strokeW * 0.92, safeColor, 0.92);
-      g.beginPath();
+      let segs = 0;
       for (let i = 0; i < 4; i += 1) {
         const a = ICON_BLAST_SHORT_ANGLES[i]!;
         const ca = Math.cos(a);
         const sa = Math.sin(a);
-        g.moveTo(cx + ca * 0.42 * r, cy + sa * 0.42 * r);
-        g.lineTo(cx + ca * 0.78 * r, cy + sa * 0.78 * r);
+        segs = pushCardSeg(segs, cx + ca * 0.42 * r, cy + sa * 0.42 * r, cx + ca * 0.78 * r, cy + sa * 0.78 * r);
       }
-      g.strokePath();
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, strokeW * 0.92, safeColor, 0.92);
       break;
     }
 
     case 'chain': {
       // Three-terminal zigzag conductor bridge: 3 diamond nodes + sharp Z-arcs + primary cross-spark spikes
-      // Sharp Z-shaped bridge segments
-      g.lineStyle(strokeW, safeColor, 0.98);
-      strokePolylineFromTable(g, ICON_CHAIN_BRIDGE_A, cx, cy, r);
-      strokePolylineFromTable(g, ICON_CHAIN_BRIDGE_B, cx, cy, r);
+      drawTableStrokeFast(g, ICON_CHAIN_BRIDGE_A, cx, cy, r, false, strokeW, safeColor, 0.98);
+      drawTableStrokeFast(g, ICON_CHAIN_BRIDGE_B, cx, cy, r, false, strokeW, safeColor, 0.98);
 
       // Primary terminal cross-spark spikes (top-left node)
       const pCx = cx + ICON_CHAIN_NODES[0]! * r;
       const pCy = cy + ICON_CHAIN_NODES[1]! * r;
-      g.lineStyle(thinW, safeColor, 0.95);
-      g.beginPath();
-      g.moveTo(pCx - 0.36 * r, pCy);
-      g.lineTo(pCx + 0.36 * r, pCy);
-      g.moveTo(pCx, pCy - 0.36 * r);
-      g.lineTo(pCx, pCy + 0.36 * r);
-      g.strokePath();
+      let segs = pushCardSeg(0, pCx - 0.36 * r, pCy, pCx + 0.36 * r, pCy);
+      segs = pushCardSeg(segs, pCx, pCy - 0.36 * r, pCx, pCy + 0.36 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.95);
 
       // Three diamond terminals
       for (let i = 0; i < 3; i += 1) {
@@ -1517,19 +1454,12 @@ export function drawArchetypeVectorIcon(
       // Hexagonal riveted blast shield: wide-top tapered hex outline + 2 angled internal ribs + 4 corner rivets
       g.fillStyle(safeColor, 0.22);
       fillConvexTablePoly(g, ICON_SHIELD_POLY, cx, cy, r);
-
-      g.lineStyle(strokeW, safeColor, 1);
-      traceClosedTablePoly(g, ICON_SHIELD_POLY, cx, cy, r);
-      g.strokePath();
+      drawTableStrokeFast(g, ICON_SHIELD_POLY, cx, cy, r, true, strokeW, safeColor, 1);
 
       // Internal double diagonal reinforcement ribs
-      g.lineStyle(thinW * 1.1, safeColor, 0.92);
-      g.beginPath();
-      g.moveTo(cx - 0.46 * r, cy - 0.02 * r);
-      g.lineTo(cx + 0.44 * r, cy - 0.34 * r);
-      g.moveTo(cx - 0.36 * r, cy + 0.32 * r);
-      g.lineTo(cx + 0.44 * r, cy + 0.02 * r);
-      g.strokePath();
+      let segs = pushCardSeg(0, cx - 0.46 * r, cy - 0.02 * r, cx + 0.44 * r, cy - 0.34 * r);
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy + 0.32 * r, cx + 0.44 * r, cy + 0.02 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.1, safeColor, 0.92);
 
       // Four corner rivet studs (bounded proportionally so even tiny icons stay inside size box)
       const rivetS = Math.min(0.24 * r, Math.max(1.6, 0.14 * r));
@@ -1545,39 +1475,20 @@ export function drawArchetypeVectorIcon(
 
     case 'summon': {
       // Twin-anchored deployment rig: heavy trapezoidal concrete base + twin barrels/masts + bottom twin anchors
-      // Trapezoidal concrete base
       g.fillStyle(safeColor, 0.28);
       fillConvexTablePoly(g, ICON_SUMMON_BASE, cx, cy, r);
-
-      g.lineStyle(strokeW, safeColor, 0.98);
-      traceClosedTablePoly(g, ICON_SUMMON_BASE, cx, cy, r);
-      g.strokePath();
-
-      // Horizontal armor recess seam across base
-      g.lineStyle(thinW, safeColor, 0.85);
-      g.beginPath();
-      g.moveTo(cx - 0.52 * r, cy + 0.40 * r);
-      g.lineTo(cx + 0.52 * r, cy + 0.40 * r);
-      g.strokePath();
+      drawTableStrokeFast(g, ICON_SUMMON_BASE, cx, cy, r, true, strokeW, safeColor, 0.98);
+      drawSegmentQuadFast(g, cx - 0.52 * r, cy + 0.40 * r, cx + 0.52 * r, cy + 0.40 * r, thinW, safeColor, 0.85);
 
       // Upper turret receiver block
       g.fillStyle(safeColor, 0.92);
       g.fillRect(cx - 0.34 * r, cy - 0.30 * r, 0.68 * r, 0.44 * r);
 
       // Twin barrels / beacon masts rising above receiver + transverse collar bar
-      g.lineStyle(strokeW, safeColor, 1);
-      g.beginPath();
-      g.moveTo(cx - 0.18 * r, cy - 0.30 * r);
-      g.lineTo(cx - 0.18 * r, cy - 0.88 * r);
-      g.moveTo(cx + 0.18 * r, cy - 0.30 * r);
-      g.lineTo(cx + 0.18 * r, cy - 0.88 * r);
-      g.strokePath();
-
-      g.lineStyle(thinW, safeColor, 0.92);
-      g.beginPath();
-      g.moveTo(cx - 0.30 * r, cy - 0.64 * r);
-      g.lineTo(cx + 0.30 * r, cy - 0.64 * r);
-      g.strokePath();
+      let segs = pushCardSeg(0, cx - 0.18 * r, cy - 0.30 * r, cx - 0.18 * r, cy - 0.88 * r);
+      segs = pushCardSeg(segs, cx + 0.18 * r, cy - 0.30 * r, cx + 0.18 * r, cy - 0.88 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, strokeW, safeColor, 1);
+      drawSegmentQuadFast(g, cx - 0.30 * r, cy - 0.64 * r, cx + 0.30 * r, cy - 0.64 * r, thinW, safeColor, 0.92);
 
       // Bottom twin anchor feet / spikes
       g.fillStyle(safeColor, 0.98);
@@ -1620,44 +1531,13 @@ function drawCornerBracketsRare(
   armLen: number,
   color: number,
   alpha: number,
+  bounds?: ClipBoundsRect | undefined,
 ): void {
   if (w < 16 || h < 16 || armLen <= 2) {
     return;
   }
   const diagArm = Math.min(armLen * 0.7, Math.max(2, Math.min(w - c, h - c) * 0.35));
-  g.lineStyle(2.0, color, alpha);
-  g.beginPath();
-  // Top-left 90-deg bracket
-  g.moveTo(x + 2, y + armLen);
-  g.lineTo(x + 2, y + 2);
-  g.lineTo(x + armLen, y + 2);
-  // Top-right 45-deg chamfered guard (or crisp 90-deg bracket when chamfer <= 2)
-  if (c > 2) {
-    g.moveTo(x + w - c - diagArm, y + 2);
-    g.lineTo(x + w - c, y + 2);
-    g.lineTo(x + w - 2, y + c);
-    g.lineTo(x + w - 2, y + c + diagArm);
-  } else {
-    g.moveTo(x + w - armLen, y + 2);
-    g.lineTo(x + w - 2, y + 2);
-    g.lineTo(x + w - 2, y + armLen);
-  }
-  // Bottom-right 90-deg bracket
-  g.moveTo(x + w - armLen, y + h - 2);
-  g.lineTo(x + w - 2, y + h - 2);
-  g.lineTo(x + w - 2, y + h - armLen);
-  // Bottom-left 45-deg chamfered guard (or crisp 90-deg bracket when chamfer <= 2)
-  if (c > 2) {
-    g.moveTo(x + 2, y + h - c - diagArm);
-    g.lineTo(x + 2, y + h - c);
-    g.lineTo(x + c, y + h - 2);
-    g.lineTo(x + c + diagArm, y + h - 2);
-  } else {
-    g.moveTo(x + 2, y + h - armLen);
-    g.lineTo(x + 2, y + h - 2);
-    g.lineTo(x + armLen, y + h - 2);
-  }
-  g.strokePath();
+  drawCornerBracketsFast(g, x, y, w, h, c, 2, armLen, diagArm, 2.0, color, alpha, bounds);
 }
 
 function drawCornerIronsRelic(
@@ -1670,45 +1550,14 @@ function drawCornerIronsRelic(
   armLen: number,
   goldColor: number,
   inlayColor: number,
+  bounds?: ClipBoundsRect | undefined,
 ): void {
   if (w < 16 || h < 16 || armLen <= 2) {
     return;
   }
   const diagArm = Math.min(armLen * 0.85, Math.max(2, Math.min(w - c, h - c) * 0.35));
   // Outer thickened forged-gold L-irons across all 4 corners
-  g.lineStyle(2.8, goldColor, 1);
-  g.beginPath();
-  // Top-left
-  g.moveTo(x + 1.5, y + armLen);
-  g.lineTo(x + 1.5, y + 1.5);
-  g.lineTo(x + armLen, y + 1.5);
-  // Top-right bevel guard (or crisp 90-deg iron when chamfer <= 2)
-  if (c > 2) {
-    g.moveTo(x + w - c - diagArm, y + 1.5);
-    g.lineTo(x + w - c, y + 1.5);
-    g.lineTo(x + w - 1.5, y + c);
-    g.lineTo(x + w - 1.5, y + c + diagArm);
-  } else {
-    g.moveTo(x + w - armLen, y + 1.5);
-    g.lineTo(x + w - 1.5, y + 1.5);
-    g.lineTo(x + w - 1.5, y + armLen);
-  }
-  // Bottom-right
-  g.moveTo(x + w - armLen, y + h - 1.5);
-  g.lineTo(x + w - 1.5, y + h - 1.5);
-  g.lineTo(x + w - 1.5, y + h - armLen);
-  // Bottom-left bevel guard (or crisp 90-deg iron when chamfer <= 2)
-  if (c > 2) {
-    g.moveTo(x + 1.5, y + h - c - diagArm);
-    g.lineTo(x + 1.5, y + h - c);
-    g.lineTo(x + c, y + h - 1.5);
-    g.lineTo(x + c + diagArm, y + h - 1.5);
-  } else {
-    g.moveTo(x + 1.5, y + h - armLen);
-    g.lineTo(x + 1.5, y + h - 1.5);
-    g.lineTo(x + armLen, y + h - 1.5);
-  }
-  g.strokePath();
+  drawCornerBracketsFast(g, x, y, w, h, c, 1.5, armLen, diagArm, 2.8, goldColor, 1, bounds);
 
   // Secondary inner archetype-inlay L-reinforcement across all 4 corners
   const inset = 5;
@@ -1717,40 +1566,21 @@ function drawCornerIronsRelic(
     const maxInnerArm = Math.max(2, Math.min(w - inset * 2 - innerC, h - inset * 2 - innerC) * 0.35);
     const innerArm = Math.min(Math.max(5, armLen * 0.58), maxInnerArm);
     const innerDiagArm = Math.min(innerArm * 0.65, maxInnerArm);
-
-    g.lineStyle(1.3, inlayColor, 0.92);
-    g.beginPath();
-    // Top-left inner L
-    g.moveTo(x + inset, y + inset + innerArm);
-    g.lineTo(x + inset, y + inset);
-    g.lineTo(x + inset + innerArm, y + inset);
-    // Top-right inner bevel L
-    if (innerC > 2) {
-      g.moveTo(x + w - inset - innerC - innerDiagArm, y + inset);
-      g.lineTo(x + w - inset - innerC, y + inset);
-      g.lineTo(x + w - inset, y + inset + innerC);
-      g.lineTo(x + w - inset, y + inset + innerC + innerDiagArm);
-    } else {
-      g.moveTo(x + w - inset - innerArm, y + inset);
-      g.lineTo(x + w - inset, y + inset);
-      g.lineTo(x + w - inset, y + inset + innerArm);
-    }
-    // Bottom-right inner L
-    g.moveTo(x + w - inset - innerArm, y + h - inset);
-    g.lineTo(x + w - inset, y + h - inset);
-    g.lineTo(x + w - inset, y + h - inset - innerArm);
-    // Bottom-left inner bevel L
-    if (innerC > 2) {
-      g.moveTo(x + inset, y + h - inset - innerC - innerDiagArm);
-      g.lineTo(x + inset, y + h - inset - innerC);
-      g.lineTo(x + inset + innerC, y + h - inset);
-      g.lineTo(x + inset + innerC + innerDiagArm, y + h - inset);
-    } else {
-      g.moveTo(x + inset, y + h - inset - innerArm);
-      g.lineTo(x + inset, y + h - inset);
-      g.lineTo(x + inset + innerArm, y + h - inset);
-    }
-    g.strokePath();
+    drawCornerBracketsFast(
+      g,
+      x + inset,
+      y + inset,
+      w - inset * 2,
+      h - inset * 2,
+      innerC,
+      0,
+      innerArm,
+      innerDiagArm,
+      1.3,
+      inlayColor,
+      0.92,
+      bounds,
+    );
   }
 
   // Four forged corner rivets (strictly inside chamfered card bounds)
@@ -1776,16 +1606,13 @@ function drawRelicFurnaceWatermark(
   radius: number,
 ): void {
   // Subtle furnace anvil/kiln emblem strictly capped at alpha <= 0.08
-  g.lineStyle(1.2, CARD_SURFACE_COLORS.relicFrameGold, RELIC_WATERMARK_ALPHA);
-  strokeFlatHex(g, cx, cy, radius);
-  strokeFlatHex(g, cx, cy, radius * 0.62);
-  g.beginPath();
-  g.moveTo(cx - radius * 0.88, cy);
-  g.lineTo(cx + radius * 0.88, cy);
-  g.moveTo(cx, cy - radius * 0.78);
-  g.lineTo(cx, cy + radius * 0.78);
-  g.strokePath();
-  g.fillStyle(CARD_SURFACE_COLORS.relicFrameGold, RELIC_WATERMARK_ALPHA * 0.75);
+  const gold = CARD_SURFACE_COLORS.relicFrameGold;
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, cx, cy, radius, 1.2, gold, RELIC_WATERMARK_ALPHA);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, cx, cy, radius * 0.62, 1.2, gold, RELIC_WATERMARK_ALPHA);
+  let segs = pushCardSeg(0, cx - radius * 0.88, cy, cx + radius * 0.88, cy);
+  segs = pushCardSeg(segs, cx, cy - radius * 0.78, cx, cy + radius * 0.78);
+  strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, 1.2, gold, RELIC_WATERMARK_ALPHA);
+  g.fillStyle(gold, RELIC_WATERMARK_ALPHA * 0.75);
   fillDiamond(g, cx, cy, radius * 0.24, radius * 0.24);
 }
 
@@ -1804,6 +1631,11 @@ export function drawUpgradeCardChrome(
   ) {
     return;
   }
+
+  CARD_CLIP_SCRATCH.minX = x;
+  CARD_CLIP_SCRATCH.maxX = x + w;
+  CARD_CLIP_SCRATCH.minY = y;
+  CARD_CLIP_SCRATCH.maxY = y + h;
 
   const c = clamp(Number.isFinite(params.chamfer) ? params.chamfer : 10, 0, Math.min(w, h) * 0.35);
   const arch = getArchetypeVisualStyle(params.archetype);
@@ -1875,18 +1707,15 @@ export function drawUpgradeCardChrome(
     const botLineY = y + headerH - 4;
     const topLineRight = chamferMaxXAtY(x, y, w, c, topLineY) - 6;
     const botLineRight = chamferMaxXAtY(x, y, w, c, botLineY) - 8;
-    if (topLineRight > lineLeft + 4 || botLineRight > lineLeft + 4) {
-      g.lineStyle(1, brushColor, rarityId === 'relic' ? 0.14 : 0.12);
-      g.beginPath();
-      if (topLineRight > lineLeft + 4) {
-        g.moveTo(lineLeft, topLineY);
-        g.lineTo(topLineRight, topLineY);
-      }
-      if (botLineRight > lineLeft + 4) {
-        g.moveTo(lineLeft, botLineY);
-        g.lineTo(botLineRight, botLineY);
-      }
-      g.strokePath();
+    let hairlineSegs = 0;
+    if (topLineRight > lineLeft + 4) {
+      hairlineSegs = pushCardSeg(hairlineSegs, lineLeft, topLineY, topLineRight, topLineY);
+    }
+    if (botLineRight > lineLeft + 4) {
+      hairlineSegs = pushCardSeg(hairlineSegs, lineLeft, botLineY, botLineRight, botLineY);
+    }
+    if (hairlineSegs > 0) {
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, hairlineSegs, 1, brushColor, rarityId === 'relic' ? 0.14 : 0.12);
     }
   }
 
@@ -1949,9 +1778,7 @@ export function drawUpgradeCardChrome(
     ? Math.max(2.5, rarity.borderWidth + 0.5)
     : rarity.borderWidth;
 
-  g.lineStyle(outerWidth, outerColor, params.isHovered ? 1 : 0.96);
-  traceChamferedCard(g, x, y, w, h, c);
-  g.strokePath();
+  drawChamferedCardOutlineFast(g, x, y, w, h, c, outerWidth, outerColor, params.isHovered ? 1 : 0.96, true);
 
   const maxCornerArm = Math.max(0, Math.min(w - c, h - c) * 0.36);
   let crestRightEdge = x;
@@ -1974,23 +1801,15 @@ export function drawUpgradeCardChrome(
         Math.min(c - inset * CHAMFER_INSET_FACTOR, Math.min(w - inset * 2, h - inset * 2) * 0.35),
       );
       const innerColor = lerpColorHex(arch.borderHex, CARD_SURFACE_COLORS.base, 0.38);
-      g.lineStyle(1.0, innerColor, 0.88);
-      traceChamferedCard(g, x + inset, y + inset, w - inset * 2, h - inset * 2, innerC);
-      g.strokePath();
+      drawChamferedCardOutlineFast(g, x + inset, y + inset, w - inset * 2, h - inset * 2, innerC, 1.0, innerColor, 0.88);
     }
 
     // Four 45-deg machined corner brackets
     const bracketArm = Math.min(clamp(Math.min(w, h) * 0.11, 6, 18), maxCornerArm);
     drawCornerBracketsRare(
-      g,
-      x,
-      y,
-      w,
-      h,
-      c,
-      bracketArm,
+      g, x, y, w, h, c, bracketArm,
       params.isHovered ? CARD_SURFACE_COLORS.hoverFrameGold : arch.borderHex,
-      0.94,
+      0.94, CARD_CLIP_SCRATCH,
     );
   } else {
     // Relic: forged gold outer frame + inset archetype primary color inlay + 4-corner double L-irons + top crest
@@ -2000,9 +1819,7 @@ export function drawUpgradeCardChrome(
         0,
         Math.min(c - inset * CHAMFER_INSET_FACTOR, Math.min(w - inset * 2, h - inset * 2) * 0.35),
       );
-      g.lineStyle(1.5, arch.borderHex, 0.95);
-      traceChamferedCard(g, x + inset, y + inset, w - inset * 2, h - inset * 2, innerC);
-      g.strokePath();
+      drawChamferedCardOutlineFast(g, x + inset, y + inset, w - inset * 2, h - inset * 2, innerC, 1.5, arch.borderHex, 0.95);
     }
 
     // Subtle secondary forged-gold hairline step
@@ -2012,23 +1829,15 @@ export function drawUpgradeCardChrome(
         0,
         Math.min(c - step2 * CHAMFER_INSET_FACTOR, Math.min(w - step2 * 2, h - step2 * 2) * 0.35),
       );
-      g.lineStyle(0.9, CARD_SURFACE_COLORS.relicFrameGold, 0.42);
-      traceChamferedCard(g, x + step2, y + step2, w - step2 * 2, h - step2 * 2, step2C);
-      g.strokePath();
+      drawChamferedCardOutlineFast(g, x + step2, y + step2, w - step2 * 2, h - step2 * 2, step2C, 0.9, CARD_SURFACE_COLORS.relicFrameGold, 0.42);
     }
 
     // Thickened double-layer L-shaped forged corner irons + corner rivets across all 4 corners
     const ironArm = Math.min(clamp(Math.min(w, h) * 0.13, 8, 22), maxCornerArm);
     drawCornerIronsRelic(
-      g,
-      x,
-      y,
-      w,
-      h,
-      c,
-      ironArm,
+      g, x, y, w, h, c, ironArm,
       params.isHovered ? CARD_SURFACE_COLORS.relicHighlightGold : CARD_SURFACE_COLORS.relicFrameGold,
-      arch.borderHex,
+      arch.borderHex, CARD_CLIP_SCRATCH,
     );
 
     // Top-center trapezoidal forged-gold furnace serial crest plate
@@ -2057,13 +1866,11 @@ export function drawUpgradeCardChrome(
         y + crestH,
       );
 
-      g.lineStyle(1.5, CARD_SURFACE_COLORS.relicFrameGold, 0.98);
-      g.beginPath();
-      g.moveTo(crestCx - crestHalfTop, y);
-      g.lineTo(crestCx - crestHalfBot, y + crestH);
-      g.lineTo(crestCx + crestHalfBot, y + crestH);
-      g.lineTo(crestCx + crestHalfTop, y);
-      g.strokePath();
+      CARD_POLY_SCRATCH[0] = crestCx - crestHalfTop; CARD_POLY_SCRATCH[1] = y;
+      CARD_POLY_SCRATCH[2] = crestCx - crestHalfBot; CARD_POLY_SCRATCH[3] = y + crestH;
+      CARD_POLY_SCRATCH[4] = crestCx + crestHalfBot; CARD_POLY_SCRATCH[5] = y + crestH;
+      CARD_POLY_SCRATCH[6] = crestCx + crestHalfTop; CARD_POLY_SCRATCH[7] = y;
+      drawPolylineFast(g, CARD_POLY_SCRATCH, 4, 1.5, CARD_SURFACE_COLORS.relicFrameGold, 0.98, CARD_CLIP_SCRATCH);
 
       // Twin serial-plate micro-rivets
       g.fillStyle(CARD_SURFACE_COLORS.relicFrameGold, 0.96);
@@ -2075,9 +1882,7 @@ export function drawUpgradeCardChrome(
     if (effFlash > 0 && w > 4 && h > 4) {
       const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * RELIC_BREATH_HZ * TWO_PI);
       const sheenAlpha = effFlash * (0.14 + 0.16 * pulse01);
-      g.lineStyle(1.4, CARD_SURFACE_COLORS.relicHighlightGold, sheenAlpha);
-      traceChamferedCard(g, x + 1, y + 1, w - 2, h - 2, Math.max(0, c - CHAMFER_INSET_FACTOR));
-      g.strokePath();
+      drawChamferedCardOutlineFast(g, x + 1, y + 1, w - 2, h - 2, Math.max(0, c - CHAMFER_INSET_FACTOR), 1.4, CARD_SURFACE_COLORS.relicHighlightGold, sheenAlpha);
     }
   }
 
@@ -2097,12 +1902,12 @@ export function drawUpgradeCardChrome(
     if (hasPlinth) {
       g.fillStyle(CARD_SURFACE_COLORS.base, 0.96);
       fillFlatHex(g, iconCx, headerCy, plinthR);
-      g.lineStyle(
+      drawRingOutlineFromTableFast(
+        g, UNIT_CIRCLE_6_FLAT, iconCx, headerCy, plinthR,
         rarityId === 'relic' ? 1.5 : 1.2,
         rarityId === 'relic' ? CARD_SURFACE_COLORS.relicFrameGold : arch.borderHex,
         0.94,
       );
-      strokeFlatHex(g, iconCx, headerCy, plinthR);
     }
     drawArchetypeVectorIcon(g, arch.id, iconCx, headerCy, iconSize, arch.borderHex);
     iconRightEdge = iconCx + iconFootprintR;
@@ -2127,9 +1932,7 @@ export function drawUpgradeCardChrome(
     const rarityPillX = pillRightEdge - rarityPillW;
     g.fillStyle(rarity.badgeBgHex, 0.96);
     fillChamferedPill(g, rarityPillX, pillY, rarityPillW, pillH, 4);
-    g.lineStyle(1.2, pillBorderColor, 0.94);
-    traceChamferedPill(g, rarityPillX, pillY, rarityPillW, pillH, 4);
-    g.strokePath();
+    drawChamferedPillOutlineFast(g, rarityPillX, pillY, rarityPillW, pillH, 4, 1.2, pillBorderColor, 0.94);
 
     if (params.hasSynergy) {
       const synRightEdge = rarityPillX - 6;
@@ -2139,9 +1942,7 @@ export function drawUpgradeCardChrome(
         const synPillX = synRightEdge - synPillW;
         g.fillStyle(arch.badgeBgHex, 0.96);
         fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        g.lineStyle(1.2, arch.borderHex, 0.96);
-        traceChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        g.strokePath();
+        drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.2, arch.borderHex, 0.96);
 
         // Tiny interlocking diamond link glyph on left edge of synergy pill
         const linkCx = synPillX + 10;
@@ -2162,11 +1963,7 @@ export function drawUpgradeCardChrome(
       : rarityId === 'relic'
         ? CARD_SURFACE_COLORS.dividerRelic
         : CARD_SURFACE_COLORS.dividerIdle;
-    g.lineStyle(1, dividerColor, 0.9);
-    g.beginPath();
-    g.moveTo(dividerLeft, y + headerH);
-    g.lineTo(dividerRight, y + headerH);
-    g.strokePath();
+    drawSegmentQuadFast(g, dividerLeft, y + headerH, dividerRight, y + headerH, 1, dividerColor, 0.9);
   }
 }
 
@@ -2656,6 +2453,139 @@ function drawChamferedPillOutlineFast(
   PILL_OUTLINE_SCRATCH[14] = x;
   PILL_OUTLINE_SCRATCH[15] = y + b;
   drawPolygonOutlineFast(g, PILL_OUTLINE_SCRATCH, 8, width, color, alpha);
+}
+
+function pushCardSeg(segs: number, x0: number, y0: number, x1: number, y1: number): number {
+  const base = segs * 4;
+  CARD_SEG_SCRATCH[base] = x0;
+  CARD_SEG_SCRATCH[base + 1] = y0;
+  CARD_SEG_SCRATCH[base + 2] = x1;
+  CARD_SEG_SCRATCH[base + 3] = y1;
+  return segs + 1;
+}
+
+function drawTableStrokeFast(
+  g: ProceduralGraphicsLike,
+  table: Float64Array,
+  cx: number,
+  cy: number,
+  scale: number,
+  closed: boolean,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  const count = table.length >> 1;
+  if (count < (closed ? 3 : 2) || count * 2 > CARD_POLY_SCRATCH.length) {
+    return;
+  }
+  for (let i = 0; i < count; i += 1) {
+    CARD_POLY_SCRATCH[i * 2] = cx + table[i * 2]! * scale;
+    CARD_POLY_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * scale;
+  }
+  if (closed) {
+    drawPolygonOutlineFast(g, CARD_POLY_SCRATCH, count, width, color, alpha);
+  } else {
+    drawPolylineFast(g, CARD_POLY_SCRATCH, count, width, color, alpha);
+  }
+}
+
+function writeChamferedCardVerts(buf: Float64Array, x: number, y: number, w: number, h: number, c: number): void {
+  buf[0] = x; buf[1] = y;
+  buf[2] = x + w - c; buf[3] = y;
+  buf[4] = x + w; buf[5] = y + c;
+  buf[6] = x + w; buf[7] = y + h;
+  buf[8] = x + c; buf[9] = y + h;
+  buf[10] = x; buf[11] = y + h - c;
+}
+
+function drawChamferedCardOutlineFast(
+  g: ProceduralGraphicsLike,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  chamfer: number,
+  width: number,
+  color: number,
+  alpha: number,
+  innerAligned = false,
+): void {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(alpha) || alpha <= 0) {
+    return;
+  }
+  const c = clamp(Number.isFinite(chamfer) ? chamfer : 0, 0, Math.min(w, h) * 0.5);
+  if (typeof g.fillTriangle === 'function') {
+    const outExp = innerAligned ? 0 : width * 0.5;
+    const inInset = innerAligned ? width : width * 0.5;
+    const ox = x - outExp, oy = y - outExp, ow = w + outExp * 2, oh = h + outExp * 2;
+    const oc = c > 0 ? clamp(c + outExp * CHAMFER_INSET_FACTOR, 0, Math.min(ow, oh) * 0.5) : 0;
+    const ix = x + inInset, iy = y + inInset, iw = w - inInset * 2, ih = h - inInset * 2;
+    if (iw <= 1e-6 || ih <= 1e-6) {
+      g.fillStyle(color, alpha);
+      fillChamferedCard(g, ox, oy, ow, oh, oc);
+      return;
+    }
+    const ic = c > 0 ? clamp(c - inInset * CHAMFER_INSET_FACTOR, 0, Math.min(iw, ih) * 0.5) : 0;
+    writeChamferedCardVerts(CARD_POLY_SCRATCH, ox, oy, ow, oh, oc);
+    writeChamferedCardVerts(CARD_SEG_SCRATCH, ix, iy, iw, ih, ic);
+    let styleSet = false;
+    for (let i = 0; i < 6; i += 1) {
+      const next = i + 1 < 6 ? i + 1 : 0;
+      styleSet = emitConvexQuadFast(
+        g,
+        CARD_POLY_SCRATCH[i * 2]!, CARD_POLY_SCRATCH[i * 2 + 1]!,
+        CARD_POLY_SCRATCH[next * 2]!, CARD_POLY_SCRATCH[next * 2 + 1]!,
+        CARD_SEG_SCRATCH[next * 2]!, CARD_SEG_SCRATCH[next * 2 + 1]!,
+        CARD_SEG_SCRATCH[i * 2]!, CARD_SEG_SCRATCH[i * 2 + 1]!,
+        false, -Infinity, Infinity, -Infinity, Infinity, color, alpha, styleSet,
+      );
+    }
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  traceChamferedCard(g, x, y, w, h, c);
+  g.strokePath();
+}
+
+function drawCornerBracketsFast(
+  g: ProceduralGraphicsLike,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  c: number,
+  offset: number,
+  armLen: number,
+  diagArm: number,
+  width: number,
+  color: number,
+  alpha: number,
+  bounds?: ClipBoundsRect | undefined,
+): void {
+  const hw = typeof g.fillTriangle === 'function' ? width * 0.5 : 0;
+  let segs = 0;
+  segs = pushCardSeg(segs, x + offset, y + armLen, x + offset, y + offset - hw);
+  segs = pushCardSeg(segs, Math.min(x + offset + hw, x + armLen), y + offset, x + armLen, y + offset);
+  if (c > 2) {
+    segs = pushCardSeg(segs, x + w - c - diagArm, y + offset, x + w - c, y + offset);
+    segs = pushCardSeg(segs, x + w - c, y + offset, x + w - offset, y + c);
+    segs = pushCardSeg(segs, x + w - offset, y + c, x + w - offset, y + c + diagArm);
+  } else {
+    segs = pushCardSeg(segs, x + w - armLen, y + offset, x + w - offset + hw, y + offset);
+    segs = pushCardSeg(segs, x + w - offset, Math.min(y + offset + hw, y + armLen), x + w - offset, y + armLen);
+  }
+  segs = pushCardSeg(segs, x + w - armLen, y + h - offset, Math.max(x + w - offset - hw, x + w - armLen), y + h - offset);
+  segs = pushCardSeg(segs, x + w - offset, y + h - offset + hw, x + w - offset, y + h - armLen);
+  if (c > 2) {
+    segs = pushCardSeg(segs, x + offset, y + h - c - diagArm, x + offset, y + h - c);
+    segs = pushCardSeg(segs, x + offset, y + h - c, x + c, y + h - offset);
+    segs = pushCardSeg(segs, x + c, y + h - offset, x + c + diagArm, y + h - offset);
+  } else {
+    segs = pushCardSeg(segs, x + offset, y + h - armLen, x + offset, y + h - offset + hw);
+    segs = pushCardSeg(segs, Math.min(x + offset + hw, x + armLen), y + h - offset, x + armLen, y + h - offset);
+  }
+  strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, width, color, alpha, bounds);
 }
 
 function drawRingOutlineFromTableFast(

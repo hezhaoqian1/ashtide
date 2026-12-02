@@ -12406,4 +12406,257 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(500);
     });
   });
+
+  describe('30. R41 Live-Chrome main@8cbdba1 Regression Tests (R41-1)', () => {
+    it('[R41-1] ignores cross-tide tier reset when tracking #21 gearshift-surge & #23 quench-discharge cooldowns, preventing live-Chrome ashlance T20 stale overheat', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const ctrl = bot.createControllerState();
+      const cards = [
+        'chassis-shoulder-autocannon',
+        'chassis-kill-vent',
+        'chassis-redline-governor',
+        'chassis-gearshift-surge',
+        'tuning-feed-servo',
+        'tuning-feed-servo',
+        'tuning-feed-servo',
+      ];
+
+      // End of Tide 19: turret finishes combat in Tier 0 at 78% heat.
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 28550,
+          tide: 19,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4101, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 78, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        ctrl,
+        cards,
+      );
+
+      // Start of Tide 20: engine resets turret to Tier 1 / heat 0 without triggering #21 cooldown.
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 28589,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 0, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      expect(
+        ctrl.gearshiftCooldownUntilTick,
+        'Tide 19->20 automatic Tier 0->1 reset MUST NOT start a phantom 156-tick #21 cooldown',
+      ).toBeLessThan(0);
+
+      // Real manual shift at tick 28688 (99t into Tide 20): MUST trigger #21 cooldown to 28688+156=28844.
+      for (let t = 28590; t <= 28687; t += 1) {
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: t,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 124,
+            maxHp: 124,
+            hasEngageable: false,
+            ashers: [],
+            turret: { heat: 8, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          ctrl,
+          cards,
+        );
+      }
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 28688,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4102, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 9.62, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      expect(ctrl.gearshiftCooldownUntilTick).toBe(28688 + 156);
+
+      // Shifting during real cooldown (tick 28746 < 28844) MUST NOT reset stale counter.
+      for (let t = 28689; t <= 28745; t += 1) {
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: t,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 124,
+            maxHp: 124,
+            hasEngageable: true,
+            ashers: [makeAsher({ id: 4102, kind: 'ash-dragger', simX: 270, simY: 360 })],
+            turret: { heat: 32, maxHeat: 100, overheated: false, throttleTier: 3, inRedlineZone: false },
+          },
+          ctrl,
+          cards,
+        );
+      }
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 28746,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4102, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 32.4, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      expect(ctrl.gearshiftCooldownUntilTick, 'tick 28746 is inside real 28844 cooldown and must not retrigger').toBe(
+        28688 + 156,
+      );
+      expect(ctrl.gearshiftSameTierFireTicks).toBeGreaterThanOrEqual(50);
+
+      // Companion #23 quench-discharge cross-tide guard: Tide 9 ends at heat 75% Tier 1, Tide 10 starts Tier 0 -> no phantom quench.
+      const qCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 1000,
+          tide: 9,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4103, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 75, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        qCtrl,
+        ['chassis-quench-discharge'],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 1040,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        qCtrl,
+        ['chassis-quench-discharge'],
+      );
+      expect(
+        qCtrl.quenchCooldownUntilTick,
+        'cross-tide Tier 1->0 transition must not start a phantom #23 quench cooldown',
+      ).toBeLessThan(0);
+
+      // Mid-run draft gap: Tide K runs WITHOUT #21/#23, then player drafts #21/#23 for Tide K+1 across a tier reset.
+      const draftGsCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 5000,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4104, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 78, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        draftGsCtrl,
+        [],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 5040,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 0, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        draftGsCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(
+        draftGsCtrl.gearshiftCooldownUntilTick,
+        'newly drafted #21 on Tide K->K+1 tier reset must not start a phantom 156-tick cooldown',
+      ).toBeLessThan(0);
+
+      const draftQCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 5000,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4105, kind: 'ash-dragger', simX: 270, simY: 360 })],
+          turret: { heat: 75, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        draftQCtrl,
+        [],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 5040,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        draftQCtrl,
+        ['chassis-quench-discharge'],
+      );
+      expect(
+        draftQCtrl.quenchCooldownUntilTick,
+        'newly drafted #23 on Tide K->K+1 tier reset must not start a phantom 240-tick quench cooldown',
+      ).toBeLessThan(0);
+      expect(
+        draftQCtrl.quenchRecoveryEndTick,
+        'newly drafted #23 on Tide K->K+1 tier reset must not start a phantom 42-tick recovery window',
+      ).toBeLessThan(0);
+    });
+  });
 });
