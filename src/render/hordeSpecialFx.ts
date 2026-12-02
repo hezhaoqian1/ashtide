@@ -25,7 +25,7 @@ export const VOLATILE_DETONATE_LIFE_MS = 320;
 export const MAX_ENRAGE_IGNITIONS = 10;
 export const ENRAGE_IGNITION_LIFE_MS = 340;
 
-/** Per-pool WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for bright bursts. */
+/** Horde-wide & per-pool WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for bright bursts. */
 export const HORDE_BRIGHT_COOLDOWN_MS = 340;
 
 export const ACID_SPIT_FLASH_BOLT_COLOR = 0xa3e635;
@@ -114,8 +114,8 @@ const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.88;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
-/** Calm peak alpha cap for cooldown-throttled (!bright) rapid repeats (ΔL < 0.09 over #181c23..#333845). */
-const HORDE_THROTTLED_PEAK_ALPHA = 0.24;
+/** Calm peak alpha cap for cooldown-throttled (!bright) rapid repeats (single & 2x-stacked |ΔL| < 0.09 over #181c23..#4e5460 + 0/1/2x Bulwark/Warder auras + #bc8025). */
+export const HORDE_THROTTLED_PEAK_ALPHA = 0.14;
 
 const BULWARK_RIM_STEADY_COLOR = 0x64d4ec;
 const BULWARK_RIM_FLASH_COLOR = 0x67e8f9;
@@ -867,6 +867,10 @@ export function fillEnragedVisualTone(
  * and kiln-ram enrage ignition pulses with WCAG-safe flash scaling.
  */
 export class HordeSpecialFxController {
+  private clockMs = 0;
+  private globalBrightCooldownMs = 0;
+  private globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+
   private readonly spitSlots: MutableAcidSpitBolt[];
   private readonly spitMeta: PoolSlotMeta[];
   private readonly activeSpitsView: AcidSpitBolt[] = [];
@@ -925,6 +929,18 @@ export class HordeSpecialFxController {
     }
   }
 
+  private consumeBrightBurst(poolCooldownMs: number): boolean {
+    if (poolCooldownMs > 0) {
+      return false;
+    }
+    if (this.globalBrightCooldownMs <= 0) {
+      this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+      this.globalBrightBurstClockMs = this.clockMs;
+      return true;
+    }
+    return this.clockMs === this.globalBrightBurstClockMs;
+  }
+
   triggerSpitterAttack(
     sourceX: number,
     sourceY: number,
@@ -949,9 +965,8 @@ export class HordeSpecialFxController {
       return;
     }
 
-    let isBright = false;
-    if (this.spitBrightCdMs <= 0) {
-      isBright = true;
+    const isBright = this.consumeBrightBurst(this.spitBrightCdMs);
+    if (isBright) {
       this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
     }
 
@@ -993,9 +1008,8 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 2, 160) : SPLIT_POD_DEFAULT_RADIUS;
 
-    let isBright = false;
-    if (this.splitBrightCdMs <= 0) {
-      isBright = true;
+    const isBright = this.consumeBrightBurst(this.splitBrightCdMs);
+    if (isBright) {
       this.splitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
     }
 
@@ -1037,9 +1051,8 @@ export class HordeSpecialFxController {
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : VOLATILE_DETONATE_DEFAULT_RADIUS;
     const hasHeatSpike = Number.isFinite(heatAdded) && heatAdded > 0;
 
-    let isBright = false;
-    if (this.volatileBrightCdMs <= 0) {
-      isBright = true;
+    const isBright = this.consumeBrightBurst(this.volatileBrightCdMs);
+    if (isBright) {
       this.volatileBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
     }
 
@@ -1079,9 +1092,8 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : ENRAGE_IGNITION_DEFAULT_RADIUS;
 
-    let isBright = false;
-    if (this.enrageBrightCdMs <= 0) {
-      isBright = true;
+    const isBright = this.consumeBrightBurst(this.enrageBrightCdMs);
+    if (isBright) {
       this.enrageBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
     }
 
@@ -1104,6 +1116,10 @@ export class HordeSpecialFxController {
   update(dtMs: number, accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): void {
     const dt = sanitizeDtMs(dtMs);
     if (dt > 0) {
+      this.clockMs += dt;
+      if (this.globalBrightCooldownMs > 0) {
+        this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
+      }
       if (this.spitBrightCdMs > 0) {
         this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
       }
@@ -1293,6 +1309,7 @@ export class HordeSpecialFxController {
 
   hasActiveBrightCooldown(): boolean {
     return (
+      this.globalBrightCooldownMs > 0 ||
       this.spitBrightCdMs > 0 ||
       this.splitBrightCdMs > 0 ||
       this.volatileBrightCdMs > 0 ||
@@ -1386,6 +1403,9 @@ export class HordeSpecialFxController {
     this.activeEnragesView.length = 0;
     this.nextEnrageSeq = 0;
     this.enrageBrightCdMs = 0;
+    this.clockMs = 0;
+    this.globalBrightCooldownMs = 0;
+    this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
   }
 
   private syncSpitSlot(
