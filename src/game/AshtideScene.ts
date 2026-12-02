@@ -5,12 +5,14 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TidebringerId, TurretId } from '../data/types.ts';
 import {
+  META_BONUS_BY_ID,
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
   MetaProgressionStore,
   computeMetaMilestones,
   getMetaBonusNextCost,
   type MetaBonusCatalogEntry,
+  type MetaBonusId,
   type MetaCardCatalogEntry,
   type MetaLoadStatus,
   type MetaSaveData,
@@ -39,7 +41,9 @@ import {
   computeSettlementRollDisplay,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
+  formatRunStartLoadoutCue,
   type RunSettlementViewState,
+  type RunStartLoadoutChange,
 } from './settlementFlow.ts';
 import {
   DEFAULT_ONBOARDING_PROGRESS,
@@ -3399,6 +3403,8 @@ export class AshtideScene extends Phaser.Scene {
   private cachedMetaSaveFailed = false;
   private cachedMetaSaveFailedRevision = -1;
   private activeRunLoadoutSignature = '';
+  private activeRunTurretId: TurretId = 'ashrain';
+  private pendingRunStartLoadoutChanges: RunStartLoadoutChange[] = [];
   private armoryOpen = false;
   private armoryInputLockMs = 0;
   private armoryLoadoutChanged = false;
@@ -4417,6 +4423,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
+    this.activeRunTurretId = 'ashrain';
+    this.pendingRunStartLoadoutChanges = [];
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.turretShowcase.close();
@@ -9007,6 +9015,8 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedMetaSaveFailed = false;
       this.cachedMetaSaveFailedRevision = -1;
       this.activeRunLoadoutSignature = '';
+      this.activeRunTurretId = 'ashrain';
+      this.pendingRunStartLoadoutChanges = [];
       this.armoryOpen = false;
       this.armoryInputLockMs = 0;
       this.armoryLoadoutChanged = false;
@@ -9375,6 +9385,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.activeRunLoadoutSignature =
       isStressMode || this.isDevJumpMode() ? '' : this.computeCurrentLoadoutSignature();
+    let launchedTurretId: TurretId = 'ashrain';
     if (isStressMode) {
       this.sim = createStressSimState(seed, this.stressTargetCount);
     } else {
@@ -9398,6 +9409,7 @@ export class AshtideScene extends Phaser.Scene {
       const effectiveTurretOverride =
         this.devTurretOverride ??
         (this.devCardsMode !== null ? this.devCardsSelectedTurretId : null);
+      launchedTurretId = effectiveTurretOverride ?? metaOptions.turretId;
       const simOptions: CreateSimOptions = {
         ...metaOptions,
         ...(effectiveTurretOverride !== null
@@ -9426,6 +9438,15 @@ export class AshtideScene extends Phaser.Scene {
       };
       this.sim = createSimState(seed, simOptions);
     }
+    const runStartLoadoutCue =
+      isStressMode || this.isDevJumpMode()
+        ? ''
+        : formatRunStartLoadoutCue(
+            this.reconcilePendingRunStartLoadoutChanges(this.getMetaStore().getState()),
+            { activeTurretId: launchedTurretId },
+          );
+    this.pendingRunStartLoadoutChanges = [];
+    this.activeRunTurretId = launchedTurretId;
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
@@ -9614,6 +9635,7 @@ export class AshtideScene extends Phaser.Scene {
     this.showBanner(
       isStressMode ? `压测模式 · ${this.stressTargetCount} 灰者` : `第 ${this.sim.tide} 潮 来袭`,
       1500,
+      runStartLoadoutCue,
     );
     this.setTextIfChanged(
       this.onboardingHintLabel,
@@ -28952,6 +28974,9 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
     this.lastRunSettlement = this.getMetaStore().settleRun(summary);
+    this.pendingRunStartLoadoutChanges = this.pendingRunStartLoadoutChanges.filter(
+      (entry) => !(entry.kind === 'upgrade_bonus' && entry.id === 'ash_salvage'),
+    );
     return this.lastRunSettlement;
   }
 
@@ -29349,6 +29374,88 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private reconcilePendingRunStartLoadoutChanges(
+    metaState: MetaSaveData,
+  ): RunStartLoadoutChange[] {
+    if (this.pendingRunStartLoadoutChanges.length === 0) {
+      return [];
+    }
+    const reconciled: RunStartLoadoutChange[] = [];
+    for (let i = 0; i < this.pendingRunStartLoadoutChanges.length; i += 1) {
+      const entry = this.pendingRunStartLoadoutChanges[i]!;
+      switch (entry.kind) {
+        case 'upgrade_bonus': {
+          if (!Object.prototype.hasOwnProperty.call(META_BONUS_BY_ID, entry.id)) {
+            break;
+          }
+          const bonusId = entry.id as MetaBonusId;
+          const liveLevel = metaState.bonusLevels[bonusId];
+          if (liveLevel <= 0) {
+            break;
+          }
+          const bonusDef = META_BONUS_BY_ID[bonusId];
+          const liveTotalText = this.formatBonusValueForTotal(
+            bonusDef,
+            liveLevel * bonusDef.perLevelValue,
+          );
+          reconciled.push({
+            kind: 'upgrade_bonus',
+            id: bonusId,
+            label: `${bonusDef.name} Lv.${liveLevel}（${liveTotalText}）`,
+            shortLabel: `${bonusDef.name} Lv.${liveLevel}`,
+          });
+          break;
+        }
+        case 'unlock_card': {
+          if (metaState.unlockedCardIds.includes(entry.id)) {
+            reconciled.push(entry);
+          }
+          break;
+        }
+        case 'unlock_turret': {
+          if (metaState.unlockedTurretIds.some((turretId) => turretId === entry.id)) {
+            reconciled.push(entry);
+          }
+          break;
+        }
+        case 'equip_turret': {
+          reconciled.push(entry);
+          break;
+        }
+      }
+    }
+    return reconciled;
+  }
+
+  private recordPendingRunStartLoadoutChange(change: RunStartLoadoutChange): void {
+    if (change.kind === 'equip_turret') {
+      this.pendingRunStartLoadoutChanges = this.pendingRunStartLoadoutChanges.filter(
+        (entry) => entry.kind !== 'equip_turret',
+      );
+      if (change.id !== this.activeRunTurretId) {
+        this.pendingRunStartLoadoutChanges.push(change);
+      }
+      return;
+    }
+    if (change.kind === 'unlock_turret') {
+      this.pendingRunStartLoadoutChanges = this.pendingRunStartLoadoutChanges.filter(
+        (entry) =>
+          entry.kind !== 'equip_turret' &&
+          !(entry.kind === 'unlock_turret' && entry.id === change.id),
+      );
+      this.pendingRunStartLoadoutChanges.push(change);
+      return;
+    }
+    const existingIdx = this.pendingRunStartLoadoutChanges.findIndex(
+      (entry) => entry.kind === change.kind && entry.id === change.id,
+    );
+    if (existingIdx !== -1) {
+      this.pendingRunStartLoadoutChanges[existingIdx] = change;
+    } else {
+      this.pendingRunStartLoadoutChanges.push(change);
+    }
+  }
+
   private handleArmoryTurretAction(index: number, fromPointer = false): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
@@ -29370,6 +29477,12 @@ export class AshtideScene extends Phaser.Scene {
         this.devCardsSelectedTurretId = entry.id;
         this.cachedLoadoutSignatureRevision = -1;
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.recordPendingRunStartLoadoutChange({
+          kind: 'equip_turret',
+          id: entry.id,
+          label: `${entry.name} · ${entry.subtitle}`,
+          shortLabel: entry.name,
+        });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
         this.armoryNotice =
@@ -29381,6 +29494,12 @@ export class AshtideScene extends Phaser.Scene {
       const res = store.selectTurret(entry.id);
       if (res.ok) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.recordPendingRunStartLoadoutChange({
+          kind: 'equip_turret',
+          id: entry.id,
+          label: `${entry.name} · ${entry.subtitle}`,
+          shortLabel: entry.name,
+        });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
         this.armoryNotice =
@@ -29400,6 +29519,12 @@ export class AshtideScene extends Phaser.Scene {
     const res = store.purchaseTurret(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+      this.recordPendingRunStartLoadoutChange({
+        kind: 'unlock_turret',
+        id: entry.id,
+        label: `${entry.name} · ${entry.subtitle}`,
+        shortLabel: entry.name,
+      });
       this.resetPausedBackdropCache();
       this.soundEngine.playTideChime();
       this.armoryUnlockPulseRect = this.getArmoryTurretSlotRect(index);
@@ -29426,11 +29551,23 @@ export class AshtideScene extends Phaser.Scene {
       this.resetPausedBackdropCache();
       if (res.state.selectedTurretId === entry.id) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.recordPendingRunStartLoadoutChange({
+          kind: 'equip_turret',
+          id: entry.id,
+          label: `${entry.name} · ${entry.subtitle}`,
+          shortLabel: entry.name,
+        });
         this.armoryNotice = `${entry.name} 已装配 · 点「试射当前炮」试射`;
       } else {
         const selectRes = store.selectTurret(entry.id);
         if (selectRes.ok) {
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.recordPendingRunStartLoadoutChange({
+            kind: 'equip_turret',
+            id: entry.id,
+            label: `${entry.name} · ${entry.subtitle}`,
+            shortLabel: entry.name,
+          });
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -29464,6 +29601,12 @@ export class AshtideScene extends Phaser.Scene {
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+      this.recordPendingRunStartLoadoutChange({
+        kind: 'unlock_card',
+        id: entry.id,
+        label: entry.name,
+        shortLabel: entry.name,
+      });
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryCardSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
@@ -29501,7 +29644,14 @@ export class AshtideScene extends Phaser.Scene {
     const res = this.getMetaStore().purchaseBonus(entry.id);
     if (res.ok) {
       const nextLevel = res.state.bonusLevels[entry.id];
+      const nextTotalText = this.formatBonusValueForTotal(entry, nextLevel * entry.perLevelValue);
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+      this.recordPendingRunStartLoadoutChange({
+        kind: 'upgrade_bonus',
+        id: entry.id,
+        label: `${entry.name} Lv.${nextLevel}（${nextTotalText}）`,
+        shortLabel: `${entry.name} Lv.${nextLevel}`,
+      });
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryBonusSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
@@ -29654,12 +29804,19 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private formatBonusValue(entry: MetaBonusCatalogEntry): string {
+  private formatBonusValueForTotal(
+    entry: Pick<MetaBonusCatalogEntry, 'id' | 'unitLabel'>,
+    totalValue: number,
+  ): string {
     if (entry.id === 'hull_reinforce') {
-      return `+${Math.round(entry.currentTotalValue)} 耐久`;
+      return `+${Math.round(totalValue)} 耐久`;
     }
-    const pct = Number((entry.currentTotalValue * 100).toFixed(1));
+    const pct = Number((totalValue * 100).toFixed(1));
     return `+${pct}${entry.unitLabel}`;
+  }
+
+  private formatBonusValue(entry: MetaBonusCatalogEntry): string {
+    return this.formatBonusValueForTotal(entry, entry.currentTotalValue);
   }
 
   private formatBonusPerLevel(entry: MetaBonusCatalogEntry): string {
@@ -30055,13 +30212,20 @@ export class AshtideScene extends Phaser.Scene {
       (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
       this.armoryNotice.startsWith('灰烬不足') ||
       this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE;
+    const isPurchaseConfirmNotice =
+      !isErrorOrWarningNotice &&
+      (this.armoryNotice.startsWith('已强化 ') ||
+        this.armoryNotice.startsWith('已解锁并装配 ') ||
+        this.armoryNotice.startsWith('已解锁规则卡'));
     this.setColorIfChanged(
       this.armoryNoticeLabel,
       isErrorOrWarningNotice
         ? '#fca5a5'
-        : this.armoryNotice.length === 0 && guidance.noticeIsHighlighted
-          ? '#fbbf24'
-          : '#cbd5e1',
+        : isPurchaseConfirmNotice
+          ? '#6ee7b7'
+          : this.armoryNotice.length === 0 && guidance.noticeIsHighlighted
+            ? '#fbbf24'
+            : '#cbd5e1',
     );
     this.armoryNoticeLabel.setVisible(true);
 

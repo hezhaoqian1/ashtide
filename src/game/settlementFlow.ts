@@ -20,6 +20,27 @@ export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
 /** Maximum logical width (px) for a single-line Armory post-purchase notice at 12px CJK sizing. */
 export const ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448;
 
+/** Maximum logical width (px) for the Run-Start active loadout confirmation subtitle at 13px CJK sizing. */
+export const RUN_START_LOADOUT_CUE_MAX_WIDTH_PX = 436;
+
+export type RunStartLoadoutChangeKind =
+  | 'unlock_turret'
+  | 'equip_turret'
+  | 'upgrade_bonus'
+  | 'unlock_card';
+
+export interface RunStartLoadoutChange {
+  readonly kind: RunStartLoadoutChangeKind;
+  readonly id: string;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+export interface FormatRunStartLoadoutCueOptions {
+  readonly activeTurretId?: TurretId;
+  readonly maxWidthPx?: number;
+}
+
 /**
  * Concise, full-meaning Chinese effect tags for the 4 canonical unlockable Armory rule cards
  * (`META_CARD_UNLOCKS` where `!starter`), avoiding mid-sentence truncation on 390x844 portrait screens.
@@ -775,4 +796,189 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
     bonusesHeaderText,
     bonusesHeaderColor,
   };
+}
+
+function estimateCjk13PxTenths(text: string): number {
+  if (typeof text !== 'string') {
+    return 0;
+  }
+  let tenths = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        tenths += 130;
+        i += 1;
+        continue;
+      }
+    }
+    tenths += code > 0xff ? 130 : 74;
+  }
+  return tenths;
+}
+
+/** Estimates rendered logical width (px) at 13px CJK font sizing (CJK > 0xff = 13px, ASCII = 7.4px). */
+export function estimateCjk13PxWidth(text: string): number {
+  return estimateCjk13PxTenths(text) / 10;
+}
+
+function fitTextToWidth13PxTenths(text: string, maxWidthTenths: number): string {
+  if (estimateCjk13PxTenths(text) <= maxWidthTenths) {
+    return text;
+  }
+  const ellipsisTenths = 130;
+  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
+  let widthTenths = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let step = 1;
+    let charTenths = code > 0xff ? 130 : 74;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        charTenths = 130;
+      }
+    }
+    if (widthTenths + charTenths > contentBudgetTenths) {
+      break;
+    }
+    widthTenths += charTenths;
+    endIdx = i + step;
+    if (step === 2) {
+      i += 1;
+    }
+  }
+  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/+（(]+$/, '');
+  if (trimmed.length > 0) {
+    return `${trimmed}…`;
+  }
+  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+}
+
+function getRunStartLoadoutPriority(
+  item: RunStartLoadoutChange,
+  activeTurretId: TurretId | undefined,
+): number {
+  switch (item.kind) {
+    case 'unlock_turret':
+      return activeTurretId === undefined || item.id === activeTurretId ? 0 : 4;
+    case 'equip_turret':
+      return 1;
+    case 'upgrade_bonus':
+      return 2;
+    case 'unlock_card':
+      return 3;
+  }
+}
+
+/**
+ * Formats a concise, single-line Run-Start banner subtitle confirming newly unlocked or equipped
+ * Armory items that are now live in this run (e.g. `新武装生效 · 壁垒补强 Lv.1（+6 耐久）`).
+ * Returns `''` when no valid changes are pending.
+ */
+export function formatRunStartLoadoutCue(
+  changes: readonly RunStartLoadoutChange[],
+  options?: FormatRunStartLoadoutCueOptions,
+): string {
+  if (!Array.isArray(changes) || changes.length === 0) {
+    return '';
+  }
+  const activeTurretId = options?.activeTurretId;
+  const safeMaxWidthPx =
+    options?.maxWidthPx !== undefined &&
+    Number.isFinite(options.maxWidthPx) &&
+    options.maxWidthPx > 0
+      ? options.maxWidthPx
+      : RUN_START_LOADOUT_CUE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const deduped: RunStartLoadoutChange[] = [];
+  const keyToIndex = new Map<string, number>();
+  for (let i = 0; i < changes.length; i += 1) {
+    const raw = changes[i];
+    if (!raw || typeof raw.id !== 'string' || typeof raw.label !== 'string') {
+      continue;
+    }
+    const id = raw.id.trim();
+    const label = raw.label.trim();
+    const shortLabel =
+      typeof raw.shortLabel === 'string' && raw.shortLabel.trim().length > 0
+        ? raw.shortLabel.trim()
+        : label;
+    if (id.length === 0 || label.length === 0) {
+      continue;
+    }
+    if (raw.kind === 'equip_turret' && activeTurretId !== undefined && id !== activeTurretId) {
+      continue;
+    }
+    const entry: RunStartLoadoutChange = { kind: raw.kind, id, label, shortLabel };
+    const key = `${raw.kind}:${id}`;
+    const existingIdx = keyToIndex.get(key);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = entry;
+    } else {
+      keyToIndex.set(key, deduped.length);
+      deduped.push(entry);
+    }
+  }
+
+  // Avoid double-counting a turret that was both unlocked and selected in the same Armory visit
+  const unlockedTurretIds = new Set<string>();
+  for (let i = 0; i < deduped.length; i += 1) {
+    if (deduped[i]!.kind === 'unlock_turret') {
+      unlockedTurretIds.add(deduped[i]!.id);
+    }
+  }
+  const filtered = deduped.filter(
+    (item) => !(item.kind === 'equip_turret' && unlockedTurretIds.has(item.id)),
+  );
+  if (filtered.length === 0) {
+    return '';
+  }
+
+  const ordered = filtered
+    .map((item, idx) => ({ item, idx, prio: getRunStartLoadoutPriority(item, activeTurretId) }))
+    .sort((a, b) => (a.prio !== b.prio ? a.prio - b.prio : a.idx - b.idx))
+    .map((x) => x.item);
+
+  const first = ordered[0]!;
+  if (ordered.length === 1) {
+    let singleText: string;
+    switch (first.kind) {
+      case 'unlock_turret':
+        singleText =
+          activeTurretId !== undefined && first.id !== activeTurretId
+            ? `已解锁新炮 · ${first.label}`
+            : `新炮型出战 · ${first.label}`;
+        break;
+      case 'equip_turret':
+        singleText = `换装出战 · ${first.label}`;
+        break;
+      case 'upgrade_bonus':
+        singleText = `新武装生效 · ${first.label}`;
+        break;
+      case 'unlock_card':
+        singleText = `新规则卡入池 · ${first.label}`;
+        break;
+    }
+    return fitTextToWidth13PxTenths(singleText, maxWidthTenths);
+  }
+
+  const allInactiveUnlockedTurrets =
+    activeTurretId !== undefined &&
+    ordered.every((item) => item.kind === 'unlock_turret' && item.id !== activeTurretId);
+  const multiPrefix = allInactiveUnlockedTurrets ? '已解锁新炮' : '新武装生效';
+
+  if (ordered.length === 2) {
+    const second = ordered[1]!;
+    const pairCandidate = `${multiPrefix} · ${first.shortLabel} + ${second.shortLabel}`;
+    if (estimateCjk13PxTenths(pairCandidate) <= maxWidthTenths) {
+      return pairCandidate;
+    }
+  }
+
+  return fitTextToWidth13PxTenths(`${multiPrefix} · ${first.shortLabel} 等 ${ordered.length} 项`, maxWidthTenths);
 }
