@@ -9,15 +9,20 @@ import {
   applyExpansionConditionalDamageSoftCap,
   checkMortarFuelAirDetonationExpansion,
   checkMortarPylonRelayExpansion,
+  checkMortarSlagMineDetonationExpansion,
   checkProjectilePylonRelayExpansion,
+  checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
   computeExpansionUpshiftHeatMult,
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
+  computeResonanceDirectDamageMult,
+  computeVacuumBossDamageMult,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
+  getGlobalKnockbackMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
   isShieldBreakSuppressedExpansion,
   onAsherKilledExpansion,
@@ -34,6 +39,7 @@ import {
   stepDeployablesExpansion,
   stepExpansionTickTimers,
   stepTurretPostFireExpansion,
+  stepVacuumSlipstreamPullExpansion,
   type ExpansionDamageCallbacks,
   type ExpansionDamageSource,
 } from './cardsExpansion.ts';
@@ -1755,7 +1761,7 @@ function applyKillHeatVent(
     if (deferKillVentInAsherStep && !fromOverheatBlast && cappedRefund > vented) {
       pendingKillVentRemainderScratch += cappedRefund - vented;
     }
-    syncTurretThrottleDerived(turret);
+    syncTurretThrottleDerived(turret, state);
     return;
   }
 
@@ -1885,7 +1891,7 @@ function applyKillHeatVent(
       entered: false,
     });
   }
-  syncTurretThrottleDerived(turret);
+  syncTurretThrottleDerived(turret, state);
 }
 
 interface DamageApplication {
@@ -3885,7 +3891,8 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
 
   const worldRadius =
     sanitizeFinite(cm.overheatBlastRadius, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
-  const snareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+  const snareKnockbackMult =
+    sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
   const worldKnockback =
     sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000) *
     ROAD_TO_WORLD_SCALE *
@@ -4017,7 +4024,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   });
 }
 
-function syncTurretThrottleDerived(turret: TurretState): void {
+function syncTurretThrottleDerived(turret: TurretState, state?: SimState): void {
   const tier = clampThrottleTier(turret.throttleTier);
   const tierSpec = getThrottleTierSpec(tier);
   const maxHeat = sanitizeFinite(
@@ -4037,18 +4044,15 @@ function syncTurretThrottleDerived(turret: TurretState): void {
     1,
   );
   const bonus = sanitizeFinite(turret.redlineDamageBonus, REDLINE_DAMAGE_BONUS, 0, 10);
+  const suppressRedline = state?.expansionMods?.hasFurnaceOverpressure === true && tier === 3;
   turret.throttleTier = tier;
   turret.throttleLabel = tierSpec.label;
   turret.redlineMinRatio = minRatio;
   turret.redlineMaxRatio = maxRatio;
   turret.redlineDamageBonus = bonus;
-  turret.inRedlineZone = isInRedlineZone(
-    turret.heat,
-    maxHeat,
-    turret.overheated,
-    minRatio,
-    maxRatio,
-  );
+  turret.inRedlineZone =
+    !suppressRedline &&
+    isInRedlineZone(turret.heat, maxHeat, turret.overheated, minRatio, maxRatio);
 }
 
 function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent[]): void {
@@ -4176,7 +4180,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
       turret.fireCooldownTier = nextTier;
     }
   }
-  syncTurretThrottleDerived(turret);
+  syncTurretThrottleDerived(turret, state);
 }
 
 function fireTurretVolley(
@@ -4225,7 +4229,8 @@ function fireTurretVolley(
     redlineMaxRatio,
   );
   const count = Math.max(1, Math.trunc(spec.projectileCount));
-  const snareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+  const snareKnockbackMult =
+    sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
   computeExpansionShotMods(
     state,
     heatRatioBeforeShot,
@@ -4235,7 +4240,7 @@ function fireTurretVolley(
     expansionShotModsScratch,
     events,
   );
-  const effectiveInRedline = inRedline;
+  const effectiveInRedline = inRedline && !expansionShotModsScratch.suppressRedlineDamageBonus;
   const redlineDamageMult = effectiveInRedline ? 1 + redlineBonus : 1;
   const activeLaw = getActiveTidebringerRuleOverride(state);
   const lawHotDamageMult =
@@ -4280,7 +4285,10 @@ function fireTurretVolley(
     Math.PI / 2,
   );
   const heatSpreadRad = sanitizeFinite(spec.heatSpreadRad ?? 0, 0, 0, Math.PI / 2);
-  const effectiveSpreadRad = baseSpreadRad + heatSpreadRad * heatRatioBeforeShot;
+  const effectiveSpreadRad = Math.min(
+    Math.PI / 2,
+    baseSpreadRad + heatSpreadRad * heatRatioBeforeShot + expansionShotModsScratch.extraSpreadRad,
+  );
 
   const splitMods = computeSplitProjectileMods(state, cardPoolOverride);
   let polarityDamageMult = 1;
@@ -4325,20 +4333,25 @@ function fireTurretVolley(
     (delivery === 'delayed_mortar' ? expansionShotModsScratch.mortarBlastMult : 1);
 
   fillEffectiveCritStats(state);
-  const effectiveCritChance = clamp(
-    critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance,
-    0,
-    1,
-  );
+  const effectiveCritChance =
+    state.expansionMods?.hasCapacitorStrike === true
+      ? 0
+      : clamp(critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance, 0, 1);
   const effectiveCritMult = critStatsScratch.critMultiplier;
 
   const emberVolleyId =
     state.expansionMods?.hasEmberDetonator === true && count > 1
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
-  const shackleVolleyId =
-    state.expansionMods?.hasPainShackle === true
+  const shotVolleyId =
+    state.expansionMods?.hasPainShackle === true ||
+    state.expansionMods?.hasResonanceCrater === true ||
+    state.expansionMods?.hasCapacitorStrike === true
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
+      : 0;
+  const stampedGearshiftCrit =
+    state.expansionMods?.hasCapacitorStrike === true && expansionShotModsScratch.bonusCritChance > 0
+      ? expansionShotModsScratch.bonusCritChance
       : 0;
 
   for (let i = 0; i < count; i += 1) {
@@ -4465,7 +4478,11 @@ function fireTurretVolley(
           ? { isHighThrottleShot: true }
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
-        ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
+        ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
+        ...(expansionShotModsScratch.furnaceBlastStacks > 0
+          ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
+          : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'delayed_mortar',
@@ -4592,7 +4609,12 @@ function fireTurretVolley(
           ? { isHighThrottleShot: true }
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
-        ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
+        ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
+        ...(expansionShotModsScratch.furnaceBlastStacks > 0
+          ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
+          : {}),
+        ...(expansionShotModsScratch.furnaceOutboundMult > 1 ? { furnaceOutboundMult: expansionShotModsScratch.furnaceOutboundMult } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'returning_blade',
@@ -4644,7 +4666,11 @@ function fireTurretVolley(
         ? { wallBouncesLeft: expansionShotModsScratch.wallBouncesLeft, hasWallBounced: false }
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
-      ...(shackleVolleyId > 0 ? { volleyId: shackleVolleyId } : {}),
+      ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+      ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
+      ...(expansionShotModsScratch.furnaceBlastStacks > 0
+        ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
+        : {}),
       hitIds: [],
       lifeTicks: 0,
       ...(delivery !== undefined ? { delivery } : {}),
@@ -4746,7 +4772,7 @@ function fireTurretVolley(
       cm.ventBarrierArmed = true;
     }
   }
-  syncTurretThrottleDerived(turret);
+  syncTurretThrottleDerived(turret, state);
 }
 
 function stepTurret(
@@ -4852,7 +4878,7 @@ function stepTurret(
     );
   }
 
-  syncTurretThrottleDerived(turret);
+  syncTurretThrottleDerived(turret, state);
 
   const cm = state.cardMods;
   if (
@@ -5568,6 +5594,9 @@ function resolveProjectileImpact(
   _piercedCount = 0,
   isRicochetShot = false,
   _isHighThrottleShot = false,
+  hitX?: number,
+  hitY?: number,
+  volleyId = 0,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -5593,6 +5622,10 @@ function resolveProjectileImpact(
       dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
     }
   }
+  if (hitX !== undefined && hitY !== undefined) {
+    dmg *= computeResonanceDirectDamageMult(state, hitX, hitY, volleyId, isRicochetShot);
+  }
+  dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot);
 
   if (projTickModsScratch.snareActive) {
     asher.snareTicksLeft = Math.max(
@@ -5607,7 +5640,7 @@ function resolveProjectileImpact(
       Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
     if (distRoad > projTickModsScratch.longRangeFarThreshold) {
       dmg *= projTickModsScratch.longRangeFarDamageMult;
-      if (!crit && projTickModsScratch.longRangeFarCritBonus > 0) {
+      if (!crit && projTickModsScratch.longRangeFarCritBonus > 0 && em?.hasCapacitorStrike !== true) {
         fillEffectiveCritStats(state);
         const baseCrit = critStatsScratch.critChance;
         const farCritCondChance =
@@ -6243,6 +6276,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           0,
           isMortarRicochet,
           isMortarHighThrottle,
+          tx,
+          ty,
+          proj.volleyId ?? 0,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -6321,6 +6357,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         events,
         PROJ_EXPANSION_CALLBACKS,
       );
+      checkMortarSlagMineDetonationExpansion(state, tx, ty, blastR, events, PROJ_EXPANSION_CALLBACKS, !triggeredFuelAir);
 
       if (proj.bouncesLeft > 0 && epicenterTarget !== null) {
         const nextTarget = findRicochetTarget(
@@ -6486,6 +6523,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (outboundPylonRes === 'consumed') {
                 break;
               }
+              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
+                break;
+              }
               if (projExpPendingCandidateRevalidate) {
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
@@ -6521,6 +6561,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 isBladeRicochet,
                 isBladeHighThrottle,
+                asher.x,
+                asher.y,
+                proj.volleyId ?? 0,
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -6653,6 +6696,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
 
         checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
+        checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (reachedApex) {
           proj.bladePhase = 'hover';
@@ -6754,6 +6798,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               piercedSoFar,
               isHoverRicochet,
               isHoverHighThrottle,
+              asher.x,
+              asher.y,
+              proj.volleyId ?? 0,
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
@@ -6820,6 +6867,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           PROJ_EXPANSION_CALLBACKS,
           hoverRadius,
         );
+        checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, hoverRadius);
 
         const nextHover = Math.max(
           0,
@@ -6830,6 +6878,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const retMult = sanitizeFinite(proj.returnDamageMult ?? 1.34, 1.34, 0.1, 10);
           proj.bladePhase = 'return';
           proj.hitIds = [];
+          if (proj.furnaceOutboundMult !== undefined && proj.furnaceOutboundMult > 1) {
+            proj.damage /= proj.furnaceOutboundMult;
+            proj.baseDamage /= proj.furnaceOutboundMult;
+            proj.furnaceOutboundMult = undefined;
+          }
           proj.damage *= retMult;
           proj.baseDamage *= retMult;
           proj.piercedCount = 0;
@@ -6912,6 +6965,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (outboundPylonRes === 'consumed') {
                 break;
               }
+              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
+                break;
+              }
               if (projExpPendingCandidateRevalidate) {
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
@@ -6947,6 +7003,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 isBladeRicochet,
                 isBladeHighThrottle,
+                asher.x,
+                asher.y,
+                proj.volleyId ?? 0,
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -7071,6 +7130,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
 
         checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
+        checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (nextProgress >= 1 - 1e-9) {
           consumed = true;
@@ -7186,6 +7246,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           if (pylonRes === 'relayed') {
             pylonChecked = true;
           }
+          if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
+            consumed = true;
+            break;
+          }
           if (projExpPendingCandidateRevalidate) {
             projExpPendingCandidateRevalidate = false;
             candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
@@ -7235,6 +7299,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             piercedSoFar,
             isLinearRicochet,
             isLinearHighThrottle,
+            asher.x,
+            asher.y,
+            proj.volleyId ?? 0,
           );
           const rampShred =
             piercedSoFar > 0 &&
@@ -7481,6 +7548,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       if (postPylonRes === 'consumed') {
         consumed = true;
       }
+    }
+    if (!consumed && checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS) === 'consumed') {
+      consumed = true;
     }
 
     if (!consumed && proj.bouncedCount === 0 && wallContactSide !== null) {
@@ -14031,7 +14101,7 @@ function applyTurretHeatFlare(
   if (shouldTriggerOverheatExpansion(state, maxHeat)) {
     enterTurretOverheat(state, events);
   }
-  syncTurretThrottleDerived(turret);
+  syncTurretThrottleDerived(turret, state);
 }
 
 function applyRangedBarrageDamage(
@@ -14195,7 +14265,10 @@ function applyCounterSalvoImpact(
   }
 
   fillEffectiveCritStats(state);
-  const totalCritChance = clamp(critStatsScratch.critChance + extraCrit, 0, 1);
+  const totalCritChance =
+    state.expansionMods?.hasCapacitorStrike === true
+      ? 0
+      : clamp(critStatsScratch.critChance + extraCrit, 0, 1);
   const isCrit = nextFloat(state) < totalCritChance;
   if (isCrit) {
     dmg *= critStatsScratch.critMultiplier;
@@ -14298,7 +14371,7 @@ function triggerHitCounterSalvo(
     const appliedRefund = curHeat - nextHeat;
     unspentHeatRefund = Math.max(0, heatRefund - appliedRefund);
     turret.heat = nextHeat;
-    syncTurretThrottleDerived(turret);
+    syncTurretThrottleDerived(turret, state);
   }
 
   let firedCounterShot = false;
@@ -14364,7 +14437,8 @@ function triggerHitCounterSalvo(
         Math.round(sanitizeFinite(cm.snareDurationSec, 0, 0, 1_000) * TICK_RATE),
       );
       const snareActive = snareDurationTicks > 0 && snareSlowSpeedMult < 1;
-      const snareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+      const snareKnockbackMult =
+    sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
 
       const healthyThreshold = clamp(
         sanitizeFinite(cm.corpseHealthyThreshold, 1, 0, 1),
@@ -14743,7 +14817,8 @@ function stepAshersAndBreaches(
 
         if (
           (asher.phaseTransitionTicks ?? 0) > 0 ||
-          (asher.chargeInterruptStaggerTicks ?? 0) > 0
+          (asher.chargeInterruptStaggerTicks ?? 0) > 0 ||
+          (!asher.isBoss && (asher.stunTicksLeft ?? 0) > 0)
         ) {
           asher.vx = 0;
           asher.vy = 0;
@@ -14866,11 +14941,10 @@ function stepAshersAndBreaches(
           }
         } else {
           if (
-            asher.isBoss &&
             asher.tidebringerId === undefined &&
-            (asher.vy === 0 || asher.vy > asher.speed) &&
             asher.speed > 0 &&
-            asher.y < state.world.defenseLineY
+            asher.y < state.world.defenseLineY &&
+            (asher.vy === 0 || (asher.isBoss && asher.vy > asher.speed))
           ) {
             asher.vy = asher.speed;
           }
@@ -14997,6 +15071,7 @@ function stepAshersAndBreaches(
       pruneDeadPainShackles(state);
 
       if (state.hp > 0) {
+        stepVacuumSlipstreamPullExpansion(state);
         steerAshersOutOfBossCorridor(state);
         separateMovingAshers(state, preMoveXScratch, preMoveYScratch);
         if (counterSalvoKbCount > 0) {
@@ -15409,7 +15484,7 @@ export function stepSim(
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
     state.turret.recoil = 0;
-    syncTurretThrottleDerived(state.turret);
+    syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
     const sanitizedKillRefundCap = sanitizeFinite(
       state.cardMods.killHeatRefundMaxPerSec,

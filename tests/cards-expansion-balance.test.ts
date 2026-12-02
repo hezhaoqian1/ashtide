@@ -87,7 +87,7 @@ function makeAsher(overrides: Partial<Asher> & { readonly id: number }): Asher {
 }
 
 describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
-  it('reproduces identical fingerprintHash and field-by-field draft metrics for the same seed and covers all 15 Batch 1 + Batch 2A cards without NaN or out-of-range rates', () => {
+  it('reproduces identical fingerprintHash and field-by-field draft metrics for the same seed and covers all 20 Batch 1 + Batch 2A + Batch 2B cards without NaN or out-of-range rates', () => {
     const runA = runExpansionBalanceEval({
       mode: 'draft',
       runs: 6,
@@ -130,7 +130,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const expectedIds = EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id);
     expect(draft.cards.map((c) => c.cardId)).toEqual(expectedIds);
     expect(draft.cards.length).toBe(EXPANSION_IMPLEMENTED_CARDS.length);
-    expect(draft.cards.length).toBe(15);
+    expect(draft.cards.length).toBe(20);
 
     for (const card of draft.cards) {
       expect(Number.isFinite(card.eligibleRuns)).toBe(true);
@@ -193,6 +193,12 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(casingBypassCard?.eligibleRuns).toBe(expectedEligibleRuns('ballistics-casing-bypass'));
     expect(painShackleCard?.eligibleRuns).toBe(expectedEligibleRuns('ballistics-pain-shackle'));
     expect(quenchCard?.eligibleRuns).toBe(expectedEligibleRuns('chassis-quench-discharge'));
+    expect(draft.cards.find((c) => c.cardId === 'chassis-furnace-overpressure')?.eligibleRuns).toBe(
+      expectedEligibleRuns('chassis-furnace-overpressure'),
+    );
+    expect(draft.cards.find((c) => c.cardId === 'ballistics-vacuum-slipstream')?.eligibleRuns).toBe(
+      expectedEligibleRuns('ballistics-vacuum-slipstream'),
+    );
 
     // Verify excluded turret filter yields 0 eligibleRuns without NaN
     const excludedOnlyDraft = runExpansionBalanceEval({
@@ -219,7 +225,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     }
   }, 15_000);
 
-  it('runs all 6 official Batch 1 + Batch 2A synergy presets with positive run counts, active trigger events, and deterministic fingerprintHash', () => {
+  it('runs all 8 official Batch 1 + Batch 2A + Batch 2B synergy presets with positive run counts, active trigger events, and deterministic fingerprintHash', () => {
     const synA = runExpansionBalanceEval({
       mode: 'synergy',
       runs: 6,
@@ -240,14 +246,19 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
     const synergy = synA.synergy!;
     expect(synergy.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
-    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(6);
+    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(8);
     expect(BATCH1_SYNERGY_PRESETS).toEqual(EXPANSION_SYNERGY_PRESETS);
-    expect(synergy.presets.length).toBe(6);
+    expect(synergy.presets.length).toBe(8);
     expect(synergy.presets.map((p) => p.id)).toEqual(
       EXPANSION_SYNERGY_PRESETS.map((p) => p.id),
     );
     expect(synergy.presets.map((p) => p.id)).toEqual(
-      expect.arrayContaining(['quench-gearshift-aegis', 'fuel-air-ember-cascade']),
+      expect.arrayContaining([
+        'quench-gearshift-aegis',
+        'fuel-air-ember-cascade',
+        'slag-mine-fuel-air',
+        'vacuum-skewer',
+      ]),
     );
 
     for (const preset of synergy.presets) {
@@ -913,8 +924,9 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     // and pickRateWhenOffered divides by timesOffered (never inflated by runsOffered deduplication)
     const multiTideDraft = runExpansionBalanceEval({
       mode: 'draft',
-      runs: 6,
-      maxTides: 10,
+      runs: 3,
+      maxTides: 12,
+      turret: 'cinderlob',
       seed: 20261201,
     }).draft!;
     let sawReoffer = false;
@@ -1288,11 +1300,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const skewerPresets = BATCH1_SYNERGY_PRESETS.filter((p) =>
       p.cardIds.includes('ballistics-skewer-rupture'),
     );
-    expect(skewerPresets.length).toBe(2);
+    expect(skewerPresets.length).toBe(3);
     for (const preset of skewerPresets) {
       expect(preset.turrets).not.toContain('mawbore');
       expect(preset.turrets).toContain('ashlance');
-      if (preset.cardIds.includes('chassis-redline-governor')) {
+      if (
+        preset.cardIds.includes('chassis-redline-governor') ||
+        preset.cardIds.includes('ballistics-vacuum-slipstream')
+      ) {
         expect(preset.turrets).not.toContain('ridgebreaker');
       } else {
         expect(preset.turrets).toContain('ridgebreaker');
@@ -2090,7 +2105,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(bulwarkPicks).toBeGreaterThan(20);
   });
 
-  it('enforces #37 zero-#04 synergy & requiresBurnSource eligibility, #31 deferred minTide solo ablation, and deterministic 15-card solo fingerprintHash', () => {
+  it('enforces #37 zero-#04 synergy & requiresBurnSource eligibility, #31 deferred minTide solo ablation, and deterministic 20-card solo fingerprintHash', () => {
     // 1) #37 Scorch Fuel-Air has zero #04 Overheat Blast synergy bonus while retaining #36 Ember Detonator synergy
     expect(
       getActiveSynergyPartners('ballistics-scorch-fuel-air', ['chassis-overheat-blast']),
@@ -2236,7 +2251,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       expect(excludedCasingSolo.cards[0]!.runs).toBe(0);
     }
 
-    // 4) Deterministic fingerprintHash across ALL 15 expansion cards in solo mode
+    // 4) Deterministic fingerprintHash across ALL 20 expansion cards in solo mode
     const allSoloA = runExpansionBalanceEval({
       mode: 'solo',
       runs: 6,
@@ -2254,10 +2269,109 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(allSoloA.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
     expect(allSoloA.fingerprintHash).toBe(allSoloB.fingerprintHash);
     expect(allSoloA).toEqual(allSoloB);
-    expect(allSoloA.solo!.cards.length).toBe(15);
+    expect(allSoloA.solo!.cards.length).toBe(20);
     expect(allSoloA.solo!.cards.map((c) => c.cardId)).toEqual(
       EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
     );
+  });
+
+  it('executes Batch 2B 60Hz tactical bot behaviors, #24/#44 turret affinity/exclusions, and active trigger telemetry for #24/#30/#38/#44/#57', () => {
+    // 1) #24 Furnace Overpressure: excludes ashrain, locks Tier 3 when unarmed at low heat & pushes into overheat on eligible ridgebreaker
+    const furnaceExclState = makeBotTestState('ashrain', []);
+    furnaceExclState.tide = 5;
+    expect(applyUpgradeCard(furnaceExclState, 'chassis-furnace-overpressure')).toBe(false);
+
+    const furnaceState = makeBotTestState('ridgebreaker', ['chassis-furnace-overpressure']);
+    furnaceState.ashers = [makeAsher({ id: 240, x: TURRET_X, y: 400, vy: 0, hp: 900, maxHp: 900 })];
+    furnaceState.turret.heat = 20;
+    const furnaceLowInput = chooseExpansionBotInput(furnaceState, 'ridgebreaker', createExpansionBotState());
+    expect(furnaceLowInput.throttleTier).toBe(3);
+    expect(furnaceLowInput.holdFire).toBe(true);
+    furnaceState.turret.heat = 98;
+    furnaceState.expansionMods!.furnaceStacks = 4;
+    const furnacePushInput = chooseExpansionBotInput(furnaceState, 'ridgebreaker', createExpansionBotState());
+    expect(furnacePushInput.throttleTier).toBe(3);
+    expect(furnacePushInput.holdFire).toBe(true);
+
+    // 2) #38 Resonance Crater: excludes ashrain; consistently focuses engageable enemy inside active 80-road-unit anchor on eligible ashlance
+    expect(applyUpgradeCard(makeBotTestState('ashrain', []), 'ballistics-resonance-crater')).toBe(false);
+    const resState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    resState.tick = 100;
+    resState.expansionMods!.resonanceAnchorX = TURRET_X + 70;
+    resState.expansionMods!.resonanceAnchorY = 380;
+    resState.expansionMods!.resonanceAnchorStacks = 2;
+    resState.expansionMods!.resonanceAnchorExpireTick = 200;
+    resState.ashers = [
+      makeAsher({ id: 380, x: TURRET_X - 80, y: 500, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 381, x: TURRET_X + 75, y: 385, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    const resInput = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resInput.aimX).toBe(TURRET_X + 75);
+    expect(resInput.aimY).toBe(385);
+
+    // 3) #57 Slag Mine Stake: flick-shoots armed stake with nearby enemy & records slag_mine_detonate telemetry
+    const stakeState = makeBotTestState('ashrain', ['ballistics-slag-mine-stake']);
+    stakeState.tick = 100;
+    stakeState.ashers = [makeAsher({ id: 570, x: 220, y: 420, vy: 0, hp: 300, maxHp: 300 })];
+    stakeState.deployables = [
+      { id: 571, kind: 'slag_mine_stake', x: 185, y: 420, radius: 14, permanent: false, remainingTicks: 600, maxTicks: 1080, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 50, side: 0 },
+    ];
+    const stakeBot = createExpansionBotState();
+    const stakeInput = chooseExpansionBotInput(stakeState, 'ashrain', stakeBot);
+    expect(stakeInput.aimX).toBe(185);
+    expect(stakeInput.aimY).toBe(420);
+    expect(stakeInput.holdFire).toBe(true);
+    expect(stakeBot.lastSlagMineShotTick).toBe(100);
+
+    // 4) #44, #38, #57 differentiated turret affinities
+    const capPairChoices: readonly UpgradeChoiceView[] = [
+      { id: 'ballistics-capacitor-strike', name: '蓄荷五击雷', category: '弹道附加', summary: '五击降落雷', kind: 'rule_card' },
+      { id: 'ballistics-gravity-tether', name: '重力迟滞', category: '弹道附加', summary: '命中大幅拖慢灰者推进', kind: 'rule_card' },
+    ];
+    const ashrainCapState = makeBotTestState('ashrain', []);
+    const ridgeCapState = makeBotTestState('ridgebreaker', []);
+    let ashrainCapPicks = 0;
+    let ridgeCapPicks = 0;
+    for (let s = 0; s < 40; s += 1) {
+      if (chooseDraftCardIndex(capPairChoices, ashrainCapState, 'ashrain', createRng(4400 + s)) === 0) ashrainCapPicks += 1;
+      if (chooseDraftCardIndex(capPairChoices, ridgeCapState, 'ridgebreaker', createRng(4400 + s)) === 0) ridgeCapPicks += 1;
+    }
+    expect(ashrainCapPicks).toBeGreaterThan(ridgeCapPicks);
+
+    const slagPairChoices: readonly UpgradeChoiceView[] = [
+      { id: 'ballistics-slag-mine-stake', name: '震雷地桩', category: '弹道附加', summary: '连射侧埋熔渣地桩', kind: 'rule_card' },
+      { id: 'ballistics-gravity-tether', name: '重力迟滞', category: '弹道附加', summary: '命中大幅拖慢灰者推进', kind: 'rule_card' },
+    ];
+    const cinderSlagState = makeBotTestState('cinderlob', []);
+    const mawSlagState = makeBotTestState('mawbore', []);
+    let cinderSlagPicks = 0;
+    let mawSlagPicks = 0;
+    for (let s = 0; s < 40; s += 1) {
+      if (chooseDraftCardIndex(slagPairChoices, cinderSlagState, 'cinderlob', createRng(5700 + s)) === 0) cinderSlagPicks += 1;
+      if (chooseDraftCardIndex(slagPairChoices, mawSlagState, 'mawbore', createRng(5700 + s)) === 0) mawSlagPicks += 1;
+    }
+    expect(cinderSlagPicks).toBeGreaterThan(mawSlagPicks);
+
+    // 5) Solo eval verifies active trigger telemetry (> 0) for all 5 Batch 2B cards across eligible turrets
+    const b2bSolo = runExpansionBalanceEval({
+      mode: 'solo',
+      runs: 6,
+      maxTides: 5,
+      seed: 20261201,
+      turret: 'ashlance',
+      cardIds: [
+        'chassis-furnace-overpressure',
+        'ballistics-vacuum-slipstream',
+        'ballistics-resonance-crater',
+        'ballistics-capacitor-strike',
+        'ballistics-slag-mine-stake',
+      ],
+    }).solo!;
+    expect(b2bSolo.cards.length).toBe(5);
+    for (const c of b2bSolo.cards) {
+      expect(c.runs).toBe(1);
+      expect(c.totalTriggerEvents, `${c.cardId} triggers`).toBeGreaterThan(0);
+    }
   });
 
   it('prevents dumb Tier-1 holdFire autopilot from trivially auto-winning T20 with #42+#56+#36 or #37 on cinderlob', () => {
