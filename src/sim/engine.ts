@@ -12640,7 +12640,11 @@ function separateMovingAshers(
     const m = movingScratch[i]!;
     const mr = m.radius;
     const mvy = m.vy;
-    const baseStep = (mvy > m.speed ? mvy : m.speed) * FIXED_DT;
+    const snareMult =
+      (m.snareTicksLeft ?? 0) > 0 || (m.quenchSlowTicksLeft ?? 0) > 0
+        ? computeEffectiveSnareMult(m)
+        : 1;
+    const baseStep = (mvy > m.speed ? mvy : m.speed) * snareMult * FIXED_DT;
     mXScratch[i] = m.x;
     mYScratch[i] = m.y;
     mRScratch[i] = mr;
