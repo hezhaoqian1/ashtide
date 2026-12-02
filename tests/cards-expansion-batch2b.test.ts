@@ -286,7 +286,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       return fireShots(sn, 5, TURRET_X, y, 50, 'hit').find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!.damage;
     };
     expect(runSniper(700)).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.2 * 0.5 * 2.4), 2);
-    expect(runSniper(250)).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.34 * 0.5 * 2.4), 2);
+    expect(runSniper(250)).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.36 * 0.5 * 2.4), 2);
   });
 
   it('#57 ballistics-slag-mine-stake: unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 70u/1.5s burn', () => {

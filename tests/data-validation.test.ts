@@ -3964,7 +3964,11 @@ describe('Ashtide game data validation', () => {
             ...t,
             stats: { ...t.stats, burnDps: 0, burnDurationSec: 0 },
           })),
-          expansionCards: EXPANSION_UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-ember-detonator'),
+          expansionCards: EXPANSION_UPGRADE_CARDS.filter(
+            (c) =>
+              c.id !== 'ballistics-ember-detonator' &&
+              !c.ruleHook.effects.some((e) => e.kind === 'slag_mine_stake_deploy'),
+          ),
         },
       },
       {
@@ -4278,7 +4282,8 @@ describe('Ashtide game data validation', () => {
                     exclusiveGroup: 'burn_conflict_test',
                   },
                 }
-              : c.id === 'ballistics-ember-detonator'
+              : c.id === 'ballistics-ember-detonator' ||
+                  c.ruleHook.effects.some((e) => e.kind === 'slag_mine_stake_deploy')
                 ? {
                     ...c,
                     draftPolicy: {
