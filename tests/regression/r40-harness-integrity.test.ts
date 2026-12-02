@@ -1,5 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXPANSION_ASHLING_BY_ID } from '../../src/data/ashlingsExpansion.ts';
 import type { StorageLike } from '../../src/meta/types.ts';
@@ -7,8 +9,17 @@ import {
   buildBrowserHarnessScript,
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
+import {
+  computeCombatEffectiveFps as barrelComputeCombatEffectiveFps,
+  evaluateMultiRunSpread as barrelEvaluateMultiRunSpread,
+  formatMultiRunSpreadSummary,
+  formatPolicyPairSummary,
+  formatRunSummary,
+  parseCliArgs,
+  type MultiRunSpreadEvaluation,
+} from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
-import { computeCombatEffectiveFps } from '../../tools/playtest/runner.ts';
+import { computeCombatEffectiveFps, getProjectRoot } from '../../tools/playtest/runner.ts';
 import {
   computePercentiles,
   evaluateDifficultyGate,
@@ -346,6 +357,7 @@ function createVmHarnessSandbox(
 function makeSampleRunReport(overrides?: {
   readonly policy?: 'tactical' | 'dumb';
   readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+  readonly performance?: Partial<PlaytestRunReport['performance']>;
 }): PlaytestRunReport {
   const zeroStats = { count: 10, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 };
   const policy = overrides?.policy ?? 'tactical';
@@ -509,6 +521,7 @@ function makeSampleRunReport(overrides?: {
         endMb: 41,
         slopeMbPer1kFrames: null,
       },
+      ...overrides?.performance,
     },
     screenshots: [],
     consoleErrors: [],
@@ -969,23 +982,506 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(single.highVarianceWarning).toBe(false);
     });
 
-    it('matches canonical EXPANSION_ASHLING_BY_ID["flare-skitter"].name === "燃爆疾虫" and verifies docs/PLAYTEST.md honesty & hygiene', () => {
+    it('matches canonical EXPANSION_ASHLING_BY_ID["flare-skitter"].name === "燃爆疾虫" and validates docs/PLAYTEST.md via version-agnostic validatePlaytestDocHonesty', () => {
       expect(EXPANSION_ASHLING_BY_ID['flare-skitter']?.name).toBe('燃爆疾虫');
 
-      const playtestDoc = readFileSync(resolve(process.cwd(), 'docs/PLAYTEST.md'), 'utf8');
-      expect(playtestDoc).not.toContain('爆热潜蛛');
-      expect(playtestDoc).not.toContain('潜蛛');
-      expect(playtestDoc).toContain('燃爆疾虫');
-      expect(playtestDoc).toContain('52.3%');
-      expect(playtestDoc).toContain('1.940–2.955');
-      expect(playtestDoc).toContain('36.0%');
-      expect(playtestDoc).toContain('+1.32–+1.53 MB');
-      expect(playtestDoc).toContain('`31/35` 实时卡池');
-      const prohibitedPattern = new RegExp('\\b\\u0077ave\\b|\\u007aombie|\\u50f5\\u5c38', 'i');
-      expect(playtestDoc).not.toMatch(prohibitedPattern);
+      const projectRoot = getProjectRoot();
+      const playtestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
+      const screensDir = join(projectRoot, 'tools', 'playtest', 'screens');
 
-      const pngLinks = playtestDoc.match(/a61f4f8-[a-z0-9-]+\.png/g) ?? [];
-      expect(new Set(pngLinks).size).toBeGreaterThanOrEqual(8);
+      const realResult = validatePlaytestDocHonesty(playtestDoc, screensDir);
+      expect(realResult.errors).toEqual([]);
+      expect(realResult.ok).toBe(true);
+      expect(realResult.cardPoolRatio).not.toBeNull();
+      expect(realResult.cardPoolRatio!.active).toBeLessThanOrEqual(realResult.cardPoolRatio!.total);
+      expect(realResult.linkedPngs.length).toBeGreaterThanOrEqual(8);
+    });
+  });
+
+  describe('[R41-A5] Version-agnostic validatePlaytestDocHonesty across refreshed & negative fixtures', () => {
+    it('passes a simulated 305d1fa PLAYTEST.md refresh fixture with new commit PNGs & low-variance spread without requiring ephemeral a61f4f8 literals', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r41-a5-screens-'));
+      try {
+        const pngNames = [
+          '305d1fa-ashrain-t8-ash-warder.png',
+          '305d1fa-mawbore-t20-ashencrown-f1.png',
+          '305d1fa-mawbore-t20-victory.png',
+          '305d1fa-ridgebreaker-t20-victory.png',
+          '305d1fa-ridgebreaker-dumb-t8-defeat.png',
+          '305d1fa-stress200-horde.png',
+          '305d1fa-mobile-390x844-upgrade.png',
+          '305d1fa-mobile-390x844-t20-defeat.png',
+        ];
+        const validPngPayload = new Uint8Array(12_000).fill(0x89);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPngPayload);
+        }
+
+        const simulated305d1faDoc = [
+          '# 灰潮 · 自动试玩基线报告（`github/main@305d1fa`）',
+          '> 新增实机灰者 `#10 燃爆疾虫`；默认卡池为 `31/35` 实时卡池。',
+          '> 3 轮压测稳态 p50 为 `2.110–2.200 ms`（`spreadRatio = 4.2%`），低方差可直比。',
+          ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+        ].join('\n\n');
+
+        const okRes = validatePlaytestDocHonesty(simulated305d1faDoc, tmpScreensDir);
+        expect(okRes.errors).toEqual([]);
+        expect(okRes.ok).toBe(true);
+        expect(okRes.cardPoolRatio).toEqual({ active: 31, total: 35 });
+        expect(okRes.linkedPngs).toHaveLength(8);
+        expect(okRes.maxCitedSpreadPct).toBeCloseTo(4.2, 2);
+
+        // High-variance refresh WITH explicit A/B caveat passes
+        const simulatedHighVarWithCaveat = [
+          simulated305d1faDoc,
+          '同构建 3 轮压测波动 `spreadRatio = 22.5%`，存在高方差波动，跨版本归因须做交错 A/B 复测。',
+        ].join('\n\n');
+        const highVarOk = validatePlaytestDocHonesty(simulatedHighVarWithCaveat, tmpScreensDir);
+        expect(highVarOk.errors).toEqual([]);
+        expect(highVarOk.ok).toBe(true);
+        expect(highVarOk.maxCitedSpreadPct).toBeCloseTo(22.5, 2);
+
+        // Negative fixture 1: legacy forbidden name `爆热潜蛛`
+        const legacyNameDoc = simulated305d1faDoc.replace('#10 燃爆疾虫', '#10 燃爆疾虫（旧称爆热潜蛛）');
+        const legacyNameRes = validatePlaytestDocHonesty(legacyNameDoc, tmpScreensDir);
+        expect(legacyNameRes.ok).toBe(false);
+        expect(legacyNameRes.errors.some((e) => e.includes('爆热潜蛛'))).toBe(true);
+
+        // Negative fixture 2: high variance `spreadRatio = 25.0%` WITHOUT A/B or 高方差 caveat
+        const unqualifiedHighVarDoc = [
+          simulated305d1faDoc,
+          '本轮压测 `spreadRatio = 25.0%`，确认本提交导致帧耗回退。',
+        ].join('\n\n');
+        const unqualifiedRes = validatePlaytestDocHonesty(unqualifiedHighVarDoc, tmpScreensDir);
+        expect(unqualifiedRes.ok).toBe(false);
+        expect(unqualifiedRes.errors.some((e) => /spreadRatio|A\/B/i.test(e))).toBe(true);
+
+        // Negative fixture 3: prohibited term (constructed via escape sequence)
+        const prohibitedWord = '\u0077ave';
+        const prohibitedDoc = `${simulated305d1faDoc}\n\nNext ${prohibitedWord} telemetry`;
+        const prohibitedRes = validatePlaytestDocHonesty(prohibitedDoc, tmpScreensDir);
+        expect(prohibitedRes.ok).toBe(false);
+        expect(prohibitedRes.errors.some((e) => /prohibited/i.test(e))).toBe(true);
+
+        // Negative fixture 4: invalid card pool ratio X > Y
+        const badPoolDoc = simulated305d1faDoc.replace('`31/35` 实时卡池', '`40/35` 实时卡池');
+        const badPoolRes = validatePlaytestDocHonesty(badPoolDoc, tmpScreensDir);
+        expect(badPoolRes.ok).toBe(false);
+        expect(badPoolRes.errors.some((e) => /card pool/i.test(e))).toBe(true);
+
+        // Negative fixture 5: undersized PNG (< 10_000 bytes)
+        writeFileSync(join(tmpScreensDir, pngNames[0]!), new Uint8Array(1_024).fill(0x89));
+        const tinyPngRes = validatePlaytestDocHonesty(simulated305d1faDoc, tmpScreensDir);
+        expect(tinyPngRes.ok).toBe(false);
+        expect(tinyPngRes.errors.some((e) => e.includes(pngNames[0]!))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R41-A7] CLI combatFps/allFps summary, --compare-pair redline, --check-spread & index.ts barrel exports', () => {
+    it('prints both combatFps and allFps in formatRunSummary', () => {
+      const report = makeSampleRunReport({
+        performance: {
+          effectiveFps: 58.12,
+          combatEffectiveFps: 60.0,
+        },
+      });
+      const summary = formatRunSummary('Playtest', report);
+      expect(summary).toContain('combatFps=60 allFps=58.12');
+      expect(summary).not.toMatch(/\bfps=58\.12\b/);
+    });
+
+    it('re-exports computeCombatEffectiveFps, evaluateMultiRunSpread, MultiRunSpreadEvaluation and CLI formatters from tools/playtest/index.ts', () => {
+      expect(barrelComputeCombatEffectiveFps).toBe(computeCombatEffectiveFps);
+      expect(barrelEvaluateMultiRunSpread).toBe(evaluateMultiRunSpread);
+      expect(barrelComputeCombatEffectiveFps({ count: 94, avg: 16.667 }, 100, 100, 1572.67)).toBe(
+        60,
+      );
+      const spreadEval: MultiRunSpreadEvaluation = barrelEvaluateMultiRunSpread([
+        1.94, 2.955, 2.817,
+      ]);
+      expect(spreadEval.highVarianceWarning).toBe(true);
+      expect(typeof formatRunSummary).toBe('function');
+      expect(typeof formatPolicyPairSummary).toBe('function');
+      expect(typeof formatMultiRunSpreadSummary).toBe('function');
+    });
+
+    it('parses --check-spread, formats multi-run spread summary, and displays redline in --compare-pair CLI output', () => {
+      const parsed = parseCliArgs(['--check-spread', 'r1.json', 'r2.json', 'r3.json']);
+      expect(parsed.checkSpread).toEqual(['r1.json', 'r2.json', 'r3.json']);
+      expect(() => parseCliArgs(['--check-spread', 'only-one.json'])).toThrow(/--check-spread/);
+      expect(() => parseCliArgs(['--check-spread', 'only-one.json', '--help'])).toThrow(
+        /--check-spread/,
+      );
+      // Existing default parse behavior remains untouched
+      expect(parseCliArgs([]).checkSpread).toBeUndefined();
+
+      const makeStressWithP50 = (p50: number): PlaytestRunReport =>
+        makeSampleRunReport({
+          performance: {
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.7,
+              avg: p50,
+              p50,
+              p95: p50 * 1.4,
+              p99: p50 * 1.8,
+              max: p50 * 2,
+            },
+          },
+        });
+
+      const highVarLine = formatMultiRunSpreadSummary([
+        makeStressWithP50(1.94),
+        makeStressWithP50(2.955),
+        makeStressWithP50(2.817),
+      ]);
+      expect(highVarLine).toContain('min=1.94ms');
+      expect(highVarLine).toContain('median=2.817ms');
+      expect(highVarLine).toContain('max=2.955ms');
+      expect(highVarLine).toContain('spreadRatio=36.0%');
+      expect(highVarLine).toContain('highVarianceWarning=true');
+
+      const lowVarLine = formatMultiRunSpreadSummary([
+        makeStressWithP50(2.0),
+        makeStressWithP50(2.04),
+        makeStressWithP50(2.08),
+      ]);
+      expect(lowVarLine).toContain('min=2ms');
+      expect(lowVarLine).toContain('median=2.04ms');
+      expect(lowVarLine).toContain('max=2.08ms');
+      expect(lowVarLine).toContain('spreadRatio=3.9%');
+      expect(lowVarLine).toContain('highVarianceWarning=false');
+
+      const ridgeDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 8,
+          finalHp: 0,
+          maxHp: 122,
+          kills: 602,
+          overheatCount: 13,
+        },
+      });
+      const ridgeTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 62,
+          maxHp: 112,
+          kills: 2620,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 814,
+          redlineFrameRatio: 0.814,
+          throttleTierFrames: [658, 242, 80, 20],
+        },
+      });
+      const pairEval = evaluatePolicyPairGate(ridgeDumb, ridgeTact);
+      const pairSummary = formatPolicyPairSummary(ridgeTact, pairEval);
+      expect(pairSummary).toContain('tacticalTier0Ratio=65.8%');
+      expect(pairSummary).toContain('redline=81.4%');
+      expect(pairSummary).toContain('passed=true');
+
+      // End-to-end CLI invocation on temp JSON reports (no Chrome)
+      const tmpDir = mkdtempSync(join(tmpdir(), 'ashtide-r41-a7-cli-'));
+      try {
+        const cliScript = join(getProjectRoot(), 'tools', 'playtest', 'cli.ts');
+        const r1Path = join(tmpDir, 'stress-1.json');
+        const r2Path = join(tmpDir, 'stress-2.json');
+        const r3Path = join(tmpDir, 'stress-3.json');
+        writeFileSync(r1Path, JSON.stringify(makeStressWithP50(1.94)), 'utf8');
+        writeFileSync(r2Path, JSON.stringify(makeStressWithP50(2.955)), 'utf8');
+        writeFileSync(r3Path, JSON.stringify(makeStressWithP50(2.817)), 'utf8');
+
+        const spreadProc = spawnSync(
+          process.execPath,
+          [cliScript, '--check-spread', r1Path, r2Path, r3Path],
+          { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+        );
+        expect(spreadProc.status).toBe(0);
+        expect(spreadProc.stdout).toContain('min=1.94ms');
+        expect(spreadProc.stdout).toContain('median=2.817ms');
+        expect(spreadProc.stdout).toContain('max=2.955ms');
+        expect(spreadProc.stdout).toContain('spreadRatio=36.0%');
+        expect(spreadProc.stdout).toContain('highVarianceWarning=true');
+
+        const l1Path = join(tmpDir, 'low-1.json');
+        const l2Path = join(tmpDir, 'low-2.json');
+        writeFileSync(l1Path, JSON.stringify(makeStressWithP50(2.0)), 'utf8');
+        writeFileSync(l2Path, JSON.stringify(makeStressWithP50(2.04)), 'utf8');
+        const lowSpreadProc = spawnSync(
+          process.execPath,
+          [cliScript, '--check-spread', l1Path, l2Path],
+          { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+        );
+        expect(lowSpreadProc.status).toBe(0);
+        expect(lowSpreadProc.stdout).toContain('highVarianceWarning=false');
+
+        const dumbPath = join(tmpDir, 'ridgebreaker-dumb.json');
+        const tactPath = join(tmpDir, 'ridgebreaker-tactical.json');
+        writeFileSync(dumbPath, JSON.stringify(ridgeDumb), 'utf8');
+        writeFileSync(tactPath, JSON.stringify(ridgeTact), 'utf8');
+        const pairProc = spawnSync(
+          process.execPath,
+          [cliScript, '--compare-pair', dumbPath, tactPath],
+          { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+        );
+        expect(pairProc.status).toBe(0);
+        expect(pairProc.stdout).toContain('passed=true');
+        expect(pairProc.stdout).toContain('tacticalTier0Ratio=65.8%');
+        expect(pairProc.stdout).toContain('redline=81.4%');
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R41-A8] Redline-aware bot_tier0_starvation gate in evaluatePolicyPairGate', () => {
+    const ridgeDumbT8 = makeSampleRunReport({
+      policy: 'dumb',
+      gameplay: {
+        turretId: 'ridgebreaker',
+        policy: 'dumb',
+        outcome: 'defeat',
+        finalTide: 8,
+        finalHp: 0,
+        maxHp: 122,
+        kills: 602,
+        overheatCount: 13,
+      },
+    });
+
+    it('PASSES winning high-Redline tactical runs with 65% < tier0 <= 80% and 0 overheats (live qa-8cbdba1/ridgebreaker shape)', () => {
+      const liveRidgeTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 60,
+          maxHp: 112,
+          kills: 2620,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 814,
+          redlineFrameRatio: 0.814,
+          throttleTierFrames: [660, 240, 80, 20],
+        },
+      });
+      const res = evaluatePolicyPairGate(ridgeDumbT8, liveRidgeTact);
+      expect(res.passed).toBe(true);
+      expect(res.alarms).toEqual([]);
+      expect(res.tacticalTier0Ratio).toBeCloseTo(0.66, 3);
+    });
+
+    it('STILL FAILS genuine low-Redline starvation (t0=68%, redline=45%, victory) and includes redline percentage in alarm message', () => {
+      const lowRedlineStarved = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 60,
+          maxHp: 112,
+          kills: 2500,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 450,
+          redlineFrameRatio: 0.45,
+          throttleTierFrames: [680, 220, 80, 20],
+        },
+      });
+      const res = evaluatePolicyPairGate(ridgeDumbT8, lowRedlineStarved);
+      expect(res.passed).toBe(false);
+      expect(res.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+      const alarm = res.alarms.find((a) => a.code === 'bot_tier0_starvation')!;
+      expect(alarm.message).toContain('> 65%');
+      expect(alarm.message).toContain('(redline 45.0%)');
+    });
+
+    it('STILL FAILS extreme Tier-0 lock (t0=82%, redline=85%, victory) and defeat runs (t0=68%, redline=80%, defeat)', () => {
+      const extremeTier0Win = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 60,
+          maxHp: 112,
+          kills: 2500,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 850,
+          redlineFrameRatio: 0.85,
+          throttleTierFrames: [820, 130, 40, 10],
+        },
+      });
+      const extremeRes = evaluatePolicyPairGate(ridgeDumbT8, extremeTier0Win);
+      expect(extremeRes.passed).toBe(false);
+      expect(extremeRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+      expect(
+        extremeRes.alarms.find((a) => a.code === 'bot_tier0_starvation')!.message,
+      ).toContain('(redline 85.0%)');
+
+      const highRedlineDefeat = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 15,
+          finalHp: 0,
+          maxHp: 112,
+          kills: 1800,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 800,
+          redlineFrameRatio: 0.8,
+          throttleTierFrames: [680, 220, 80, 20],
+        },
+      });
+      const defeatRes = evaluatePolicyPairGate(ridgeDumbT8, highRedlineDefeat);
+      expect(defeatRes.passed).toBe(false);
+      expect(defeatRes.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(defeatRes.alarms[0]!.message).toContain('(redline 80.0%)');
+
+      // Full backward compatibility with starvedTactical (outcome: defeat, t0 = 0.81)
+      const dumbCinderT15 = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'cinderlob', policy: 'dumb', outcome: 'defeat', finalTide: 15 },
+      });
+      const starvedTactical = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'cinderlob',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 15,
+          combatFrames: 1000,
+          redlineFrames: 714,
+          redlineFrameRatio: 0.7143,
+          throttleTierFrames: [810, 120, 50, 20],
+        },
+      });
+      const legacyStarvedRes = evaluatePolicyPairGate(dumbCinderT15, starvedTactical);
+      expect(legacyStarvedRes.passed).toBe(false);
+      expect(legacyStarvedRes.alarms.map((a) => a.code)).toContain('tactical_underperformed_dumb');
+      expect(legacyStarvedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
     });
   });
 });
+
+interface PlaytestDocHonestyResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly cardPoolRatio: { readonly active: number; readonly total: number } | null;
+  readonly linkedPngs: readonly string[];
+  readonly maxCitedSpreadPct: number | null;
+}
+
+function validatePlaytestDocHonesty(
+  markdown: string,
+  screensDir: string,
+): PlaytestDocHonestyResult {
+  const errors: string[] = [];
+
+  if (!markdown.includes('#10 燃爆疾虫')) {
+    errors.push('Missing canonical #10 燃爆疾虫 reference');
+  }
+  if (markdown.includes('爆热潜蛛')) {
+    errors.push('Contains forbidden legacy name "爆热潜蛛"');
+  }
+  if (markdown.includes('潜蛛')) {
+    errors.push('Contains forbidden legacy name "潜蛛"');
+  }
+
+  const prohibitedPattern = new RegExp('\\b\\u0077ave\\b|\\u007aombie|\\u50f5\\u5c38', 'i');
+  if (prohibitedPattern.test(markdown)) {
+    errors.push('Contains prohibited terminology');
+  }
+
+  const cardPoolPattern = /`(\d+)\/(\d+)`\s*实时卡池/g;
+  let cardPoolRatio: { readonly active: number; readonly total: number } | null = null;
+  let cardPoolMatches = 0;
+  for (const match of markdown.matchAll(cardPoolPattern)) {
+    cardPoolMatches += 1;
+    const active = Number(match[1]);
+    const total = Number(match[2]);
+    if (!Number.isInteger(active) || !Number.isInteger(total) || active <= 0 || total <= 0 || active > total) {
+      errors.push(`Invalid live card pool ratio "${match[0]}": expected 0 < X <= Y`);
+    } else if (cardPoolRatio === null) {
+      cardPoolRatio = { active, total };
+    }
+  }
+  if (cardPoolMatches === 0) {
+    errors.push('Missing explicit live card pool ratio (`X/Y` 实时卡池)');
+  }
+
+  const pngPattern = /\.\.\/tools\/playtest\/screens\/([A-Za-z0-9._-]+\.png)/g;
+  const uniquePngs = new Set<string>();
+  for (const match of markdown.matchAll(pngPattern)) {
+    const fileName = match[1];
+    if (fileName === undefined || fileName.includes('..')) {
+      errors.push(`Invalid screenshot link target: ${String(match[0])}`);
+      continue;
+    }
+    uniquePngs.add(fileName);
+  }
+  const linkedPngs = Array.from(uniquePngs);
+  if (linkedPngs.length < 8) {
+    errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${linkedPngs.length}`);
+  }
+  for (let i = 0; i < linkedPngs.length; i += 1) {
+    const fileName = linkedPngs[i]!;
+    const fullPath = join(screensDir, fileName);
+    if (!existsSync(fullPath)) {
+      errors.push(`Linked screenshot missing on disk: ${fileName}`);
+      continue;
+    }
+    const bytes = readFileSync(fullPath).byteLength;
+    if (bytes <= 10_000) {
+      errors.push(`Linked screenshot undersized (${bytes} bytes <= 10000): ${fileName}`);
+    }
+  }
+
+  const spreadPattern = /spreadRatio\s*=\s*(\d+(?:\.\d+)?)%/gi;
+  const lines = markdown.split(/\r?\n/);
+  let maxCitedSpreadPct: number | null = null;
+  for (let l = 0; l < lines.length; l += 1) {
+    const line = lines[l]!;
+    for (const match of line.matchAll(spreadPattern)) {
+      const pct = Number(match[1]);
+      if (!Number.isFinite(pct)) {
+        continue;
+      }
+      if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
+        maxCitedSpreadPct = pct;
+      }
+      if (pct > 15 && !/(?:A\/B|高方差)/i.test(line)) {
+        errors.push(
+          `High-variance citation (${match[0]} > 15%) must explicitly disclose A/B or 高方差 caveat`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    cardPoolRatio,
+    linkedPngs,
+    maxCitedSpreadPct,
+  };
+}

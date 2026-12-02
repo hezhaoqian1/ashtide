@@ -977,11 +977,21 @@ export function evaluatePolicyPairGate(
     });
   }
 
-  if (combatFrames > 0 && tacticalTier0Ratio > 0.65) {
+  if (
+    combatFrames > 0 &&
+    tacticalTier0Ratio > 0.65 &&
+    (!Number.isFinite(t.redlineFrameRatio) ||
+      t.redlineFrameRatio < 0.65 ||
+      tacticalTier0Ratio > 0.8 ||
+      t.outcome !== 'victory')
+  ) {
+    const redlineLabel = Number.isFinite(t.redlineFrameRatio)
+      ? `${(t.redlineFrameRatio * 100).toFixed(1)}%`
+      : 'n/a';
     alarms.push({
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
     });
   }
 

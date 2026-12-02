@@ -13,7 +13,7 @@ import {
   runDeterminismVerification,
   runPlaytest,
 } from './runner.ts';
-import { evaluatePolicyPairGate } from './stats.ts';
+import { evaluateMultiRunSpread, evaluatePolicyPairGate } from './stats.ts';
 import type {
   BotPolicyName,
   ChromeFramePace,
@@ -21,6 +21,7 @@ import type {
   PlaytestMode,
   PlaytestRunOptions,
   PlaytestRunReport,
+  PolicyPairGateEvaluation,
 } from './types.ts';
 
 export interface ParsedCliArgs {
@@ -36,6 +37,7 @@ export interface ParsedCliArgs {
     readonly dumbPath: string;
     readonly tacticalPath: string;
   };
+  readonly checkSpread?: readonly string[];
   readonly allowTimeout: boolean;
   readonly maxFrames?: number;
   readonly warmupFrames?: number;
@@ -86,6 +88,7 @@ export function formatCliUsage(): string {
     `  --unlock-all-cards             Unlock all ${baseCardCount} base meta cards -> ${fullPoolSize}/${fullPoolSize} live pool (default: ${starterBaseCardCount} starter base + ${expansionCardCount} expansion = ${defaultPoolSize}/${fullPoolSize} pool)`,
     '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
     '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
+    '  --check-spread <r1> <r2> [...] Evaluate multi-run combatWork p50 spread across 2+ saved JSON reports',
     '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
     `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
     `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
@@ -169,6 +172,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let unlockAllCards = false;
   let startTide: number | undefined;
   let comparePair: { readonly dumbPath: string; readonly tacticalPath: string } | undefined;
+  let checkSpread: readonly string[] | undefined;
   let allowTimeout = false;
   let maxFrames: number | undefined;
   let warmupFrames: number | undefined;
@@ -228,6 +232,30 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         tacticalPath: tactArg.trim(),
       };
       i += 2;
+      continue;
+    }
+    if (arg === '--check-spread') {
+      const paths: string[] = [];
+      while (i + 1 < argv.length) {
+        const next = argv[i + 1]!;
+        if (next.startsWith('--')) {
+          break;
+        }
+        const trimmed = next.trim();
+        if (trimmed.length === 0) {
+          throw new Error(
+            'Missing at least two file paths for --check-spread <r1.json> <r2.json> [r3.json ...]',
+          );
+        }
+        paths.push(trimmed);
+        i += 1;
+      }
+      if (paths.length < 2) {
+        throw new Error(
+          'Missing at least two file paths for --check-spread <r1.json> <r2.json> [r3.json ...]',
+        );
+      }
+      checkSpread = paths;
       continue;
     }
 
@@ -359,6 +387,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     unlockAllCards,
     ...(startTide !== undefined ? { startTide } : {}),
     ...(comparePair !== undefined ? { comparePair } : {}),
+    ...(checkSpread !== undefined ? { checkSpread } : {}),
     allowTimeout,
     ...(maxFrames !== undefined ? { maxFrames } : {}),
     ...(warmupFrames !== undefined ? { warmupFrames } : {}),
@@ -496,9 +525,25 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     ...diffGateLines,
     `  peaksByTide: ${peaks || 'none'}`,
     coverageLine,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} fps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
+    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
     `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
   ].join('\n');
+}
+
+export function formatPolicyPairSummary(
+  tacticalReport: PlaytestRunReport,
+  pairEval: PolicyPairGateEvaluation,
+): string {
+  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(tacticalReport.gameplay.redlineFrameRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
+}
+
+export function formatMultiRunSpreadSummary(
+  reports: readonly Pick<PlaytestRunReport, 'performance'>[],
+  warnThresholdRatio = 0.15,
+): string {
+  const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
+  const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
+  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${(spread.spreadRatio * 100).toFixed(1)}% highVarianceWarning=${String(spread.highVarianceWarning)}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
@@ -521,14 +566,28 @@ async function main(): Promise<void> {
       readFileSync(resolve(args.comparePair.tacticalPath), 'utf8'),
     ) as PlaytestRunReport;
     const pairEval = evaluatePolicyPairGate(dumbReport, tacticalReport);
-    console.log(
-      `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`,
-    );
+    console.log(formatPolicyPairSummary(tacticalReport, pairEval));
     for (let i = 0; i < pairEval.alarms.length; i += 1) {
       console.error(`  ${pairEval.alarms[i]!.message}`);
     }
     if (!pairEval.passed) {
       process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (args.checkSpread !== undefined) {
+    const reports: PlaytestRunReport[] = args.checkSpread.map(
+      (filePath) => JSON.parse(readFileSync(resolve(filePath), 'utf8')) as PlaytestRunReport,
+    );
+    const spread = evaluateMultiRunSpread(
+      reports.map((report) => report.performance.combatFrameWorkMs.p50),
+    );
+    console.log(formatMultiRunSpreadSummary(reports));
+    if (spread.highVarianceWarning) {
+      console.warn(
+        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${(spread.spreadRatio * 100).toFixed(1)}% (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
+      );
     }
     return;
   }
