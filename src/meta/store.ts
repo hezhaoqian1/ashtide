@@ -25,6 +25,7 @@ import {
   createDefaultMetaSaveData,
   getBrowserMetaStorage,
   inspectExternalMetaSave,
+  isStrictlyStaleMetaSnapshot,
   loadMetaSaveWithRaw,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
@@ -32,6 +33,7 @@ import {
   readMetaSaveRawTriple,
   salvageCorruptedMetaSavePair,
   saveMetaSaveWithRaw,
+  type CorruptedMetaSaveSalvageResult,
 } from './storage.ts';
 import {
   MAX_BEST_TIDE,
@@ -146,55 +148,6 @@ type PendingMetaMutation =
 
 export interface MetaProgressionStoreOptions {
   readonly readOnly?: boolean;
-}
-
-function isStrictlyStaleBackupSnapshot(backup: MetaSaveData, local: MetaSaveData): boolean {
-  if (
-    backup.totalAshEarned > local.totalAshEarned ||
-    backup.stats.runsCompleted > local.stats.runsCompleted ||
-    backup.stats.victories > local.stats.victories ||
-    backup.stats.bestTide > local.stats.bestTide ||
-    backup.stats.totalKills > local.stats.totalKills ||
-    backup.bonusLevels.hull_reinforce > local.bonusLevels.hull_reinforce ||
-    backup.bonusLevels.barrel_calibration > local.bonusLevels.barrel_calibration ||
-    backup.bonusLevels.cooling_manifold > local.bonusLevels.cooling_manifold ||
-    backup.bonusLevels.ash_salvage > local.bonusLevels.ash_salvage ||
-    (backup.onboarding.completed && !local.onboarding.completed) ||
-    (backup.onboarding.aimed && !local.onboarding.aimed) ||
-    (backup.onboarding.shiftedThrottle && !local.onboarding.shiftedThrottle) ||
-    (backup.onboarding.pickedCard && !local.onboarding.pickedCard)
-  ) {
-    return false;
-  }
-  const localTurrets = new Set<string>(local.unlockedTurretIds);
-  for (let i = 0; i < backup.unlockedTurretIds.length; i += 1) {
-    if (!localTurrets.has(backup.unlockedTurretIds[i]!)) {
-      return false;
-    }
-  }
-  const localCards = new Set<string>(local.unlockedCardIds);
-  for (let i = 0; i < backup.unlockedCardIds.length; i += 1) {
-    if (!localCards.has(backup.unlockedCardIds[i]!)) {
-      return false;
-    }
-  }
-  return (
-    backup.totalAshEarned < local.totalAshEarned ||
-    backup.stats.runsCompleted < local.stats.runsCompleted ||
-    backup.stats.victories < local.stats.victories ||
-    backup.stats.bestTide < local.stats.bestTide ||
-    backup.stats.totalKills < local.stats.totalKills ||
-    backup.bonusLevels.hull_reinforce < local.bonusLevels.hull_reinforce ||
-    backup.bonusLevels.barrel_calibration < local.bonusLevels.barrel_calibration ||
-    backup.bonusLevels.cooling_manifold < local.bonusLevels.cooling_manifold ||
-    backup.bonusLevels.ash_salvage < local.bonusLevels.ash_salvage ||
-    backup.unlockedTurretIds.length < localTurrets.size ||
-    backup.unlockedCardIds.length < localCards.size ||
-    (!backup.onboarding.completed && local.onboarding.completed) ||
-    (!backup.onboarding.aimed && local.onboarding.aimed) ||
-    (!backup.onboarding.shiftedThrottle && local.onboarding.shiftedThrottle) ||
-    (!backup.onboarding.pickedCard && local.onboarding.pickedCard)
-  );
 }
 
 export class MetaProgressionStore {
@@ -1067,7 +1020,10 @@ export class MetaProgressionStore {
     this.lastSyncedRaw = rawPrimary;
     this.lastSyncedBackupRaw = rawBackup;
 
+    const hadVerifiedBootState =
+      this.loadStatus !== 'fresh' && this.loadStatus !== 'repaired_corrupt';
     let externalData: MetaSaveData | null = null;
+    let salvagedResult: CorruptedMetaSaveSalvageResult | null = null;
     if (inspected.status === 'ok') {
       this.loadStatus = 'ok';
       externalData = inspected.data;
@@ -1083,25 +1039,62 @@ export class MetaProgressionStore {
           this.loadStatus = 'repaired_corrupt';
         }
         externalData = salvaged.data;
+        salvagedResult = salvaged;
       }
     }
 
     let stateChanged = false;
     const recoveredFromBackup = inspected.status === 'recovered_from_backup';
+    const mergeRecovered = (extData: MetaSaveData, localRef: MetaSaveData): MetaSaveData => {
+      if (salvagedResult !== null) {
+        const merged = mergeMonotonicMetaSave(extData, localRef);
+        const includeOnboarding = salvagedResult.hasExplicitOnboarding;
+        const salvagedStrictlyNewer = isStrictlyStaleMetaSnapshot(localRef, extData, {
+          includeOnboarding,
+        });
+        const salvagedStrictlyOlder = isStrictlyStaleMetaSnapshot(extData, localRef, {
+          includeOnboarding,
+        });
+        const keepLocalAsh =
+          !salvagedResult.hasValidAsh ||
+          salvagedStrictlyOlder ||
+          (hadVerifiedBootState && !salvagedStrictlyNewer);
+        const keepLocalSelected =
+          !salvagedResult.hasValidSelectedTurret ||
+          salvagedStrictlyOlder ||
+          (hadVerifiedBootState && !salvagedStrictlyNewer);
+        const nextAsh = keepLocalAsh ? localRef.ash : merged.ash;
+        const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
+        const nextSelectedTurretId =
+          keepLocalSelected && merged.unlockedTurretIds.includes(localRef.selectedTurretId)
+            ? localRef.selectedTurretId
+            : merged.selectedTurretId;
+        if (
+          nextAsh === merged.ash &&
+          nextTotalAshEarned === merged.totalAshEarned &&
+          nextSelectedTurretId === merged.selectedTurretId
+        ) {
+          return merged;
+        }
+        return {
+          ...merged,
+          ash: nextAsh,
+          totalAshEarned: nextTotalAshEarned,
+          selectedTurretId: nextSelectedTurretId,
+        };
+      }
+      return this.mergeExternalSnapshot(recoveredFromBackup, extData, localRef);
+    };
     if (externalData !== null) {
       if (this.pendingMutations.length === 0) {
-        const merged = this.mergeExternalSnapshot(recoveredFromBackup, externalData, this.state);
+        const merged = mergeRecovered(externalData, this.state);
         this.lastSyncedState = cloneMetaSaveData(merged);
         stateChanged = !areMetaSavesEqual(this.state, merged);
         if (stateChanged) {
           this.state = merged;
         }
       } else {
-        const mergedBaseline = this.mergeExternalSnapshot(
-          recoveredFromBackup,
-          externalData,
-          this.lastSyncedState,
-        );
+        const mergedBaseline = mergeRecovered(externalData, this.lastSyncedState);
         this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
         const replayed = this.replayPendingMutations(mergedBaseline);
         this.pendingMutations = replayed.remaining;
@@ -1296,7 +1289,7 @@ export class MetaProgressionStore {
         const recoveredFromBackup = inspected.status === 'recovered_from_backup';
         const localRef = this.pendingMutations.length === 0 ? this.state : this.lastSyncedState;
         const isStaleBackup =
-          recoveredFromBackup && isStrictlyStaleBackupSnapshot(inspected.data, localRef);
+          recoveredFromBackup && isStrictlyStaleMetaSnapshot(inspected.data, localRef);
         let clearedFutureConflict = false;
         if (this.externalFutureVersion !== null) {
           this.externalFutureVersion = null;
@@ -1369,7 +1362,7 @@ export class MetaProgressionStore {
     localRef: MetaSaveData,
   ): MetaSaveData {
     const merged = mergeMonotonicMetaSave(externalData, localRef);
-    if (recoveredFromBackup && isStrictlyStaleBackupSnapshot(externalData, localRef)) {
+    if (recoveredFromBackup && isStrictlyStaleMetaSnapshot(externalData, localRef)) {
       return {
         ...merged,
         ash: localRef.ash,
