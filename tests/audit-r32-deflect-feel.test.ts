@@ -1068,7 +1068,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       s.sim.ashers = [skitter];
 
       const barrierSpy = vi.spyOn(s.soundEngine, 'playBarrierDeflect');
-      const volatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+      const volatileSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
       const turretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
 
       s.capturePreStepAsherSnapshots();

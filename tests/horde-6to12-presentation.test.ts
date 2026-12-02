@@ -525,9 +525,11 @@ interface SceneAccess {
   tickPendingShakeMag: number;
   soundEngine: {
     playSplitterRupture: () => boolean;
+    playCinderBroodSplit: () => boolean;
     playSpitterAcidSpit: () => boolean;
     playHeatHexBolt: () => boolean;
     playVolatileDetonate: () => boolean;
+    playFlareSkitterDetonate: (hasHeatSpike?: boolean) => boolean;
     playAsherEnrage: () => boolean;
   };
   cameraShake: {
@@ -635,6 +637,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
   it('1. Generalized Splitter Rupture: cinder-brood triggers 2-way split (skips middle filament), fissure-husk triggers 3-way, custom splitIntoId works via pre-step snapshot', () => {
     const { scene, s } = createMockScene();
     const ruptureAudioSpy = vi.spyOn(s.soundEngine, 'playSplitterRupture');
+    const cinderSplitAudioSpy = vi.spyOn(s.soundEngine, 'playCinderBroodSplit');
 
     // Run real sim through AshtideScene.update() killing a cinder-brood (splitCount=2)
     const broodSpec = makeAsherSpecFromDef(CINDER_BROOD_DEF);
@@ -665,7 +668,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       }
     }
     expect(killedBrood).toBe(true);
-    expect(ruptureAudioSpy).toHaveBeenCalledTimes(1);
+    expect(cinderSplitAudioSpy).toHaveBeenCalledTimes(1);
     const twoWay = s.hordeSpecialFx.getActiveSplitsView()[0]!;
     expect(twoWay.splitCount).toBe(2);
 
@@ -845,9 +848,9 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     s.events.emit('shutdown');
   });
 
-  it('3. Volatile Self-Destruct (flare-skitter): triggers detonation FX + playVolatileDetonate without stacking shakes, renders dual rings + ember shards + pulsing dorsal core', () => {
+  it('3. Volatile Self-Destruct (flare-skitter): triggers detonation FX + playFlareSkitterDetonate without stacking shakes, renders dual rings + ember shards + pulsing dorsal core', () => {
     const { scene, s } = createMockScene();
-    const detonateAudioSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const detonateAudioSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
     const shakeSpy = vi.spyOn(s.cameraShake, 'addImpulse');
 
     const skitterSpec = makeAsherSpecFromDef(FLARE_SKITTER_DEF);
