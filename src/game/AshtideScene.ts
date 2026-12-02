@@ -7253,10 +7253,16 @@ export class AshtideScene extends Phaser.Scene {
       };
     };
 
-    window.__ashtideTelemetry = readTelemetry;
+    this.cleanupTelemetry?.();
+    this.cleanupTelemetry = null;
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const win = window;
+    win.__ashtideTelemetry = readTelemetry;
     this.cleanupTelemetry = () => {
-      if (window.__ashtideTelemetry === readTelemetry) {
-        delete window.__ashtideTelemetry;
+      if (win.__ashtideTelemetry === readTelemetry) {
+        delete win.__ashtideTelemetry;
       }
     };
   }
@@ -7266,15 +7272,14 @@ export class AshtideScene extends Phaser.Scene {
     this.cleanupInputListeners?.();
     this.cleanupInputListeners = null;
 
-    this.spaceKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
-    this.restartKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.R);
-    this.muteToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.M);
-    this.shakeToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.V);
-    this.flashToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.B);
-
     const keyDownCleanups: Array<() => void> = [];
-    const keyboard = this.input.keyboard;
+    const keyboard = this.input?.keyboard ?? null;
     if (keyboard !== null) {
+      this.spaceKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+      this.restartKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+      this.muteToggleKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
+      this.shakeToggleKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.V);
+      this.flashToggleKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.B);
       const cardKeyBindings: ReadonlyArray<{ readonly code: number; readonly index: number }> = [
         { code: Phaser.Input.Keyboard.KeyCodes.ONE, index: 0 },
         { code: Phaser.Input.Keyboard.KeyCodes.TWO, index: 1 },
@@ -9043,17 +9048,19 @@ export class AshtideScene extends Phaser.Scene {
       this.cycleFlashAccessibility();
     };
 
-    this.input.on('pointermove', handlePointerMove);
-    this.input.on('pointerdown', handlePointerDown);
-    this.input.on('pointerup', handlePointerUp);
-    this.input.on('pointerupoutside', handlePointerUpOutside);
-    this.input.on('pointercancel', handlePointerCancel);
-    this.input.on(Phaser.Input.Events.GAME_OUT, handleGameOut);
-    this.restartKey.on('down', handleRestartDown);
-    this.muteToggleKey.on('down', handleMuteToggleDown);
-    this.shakeToggleKey.on('down', handleShakeToggleDown);
-    this.flashToggleKey.on('down', handleFlashToggleDown);
+    this.input?.on?.('pointermove', handlePointerMove);
+    this.input?.on?.('pointerdown', handlePointerDown);
+    this.input?.on?.('pointerup', handlePointerUp);
+    this.input?.on?.('pointerupoutside', handlePointerUpOutside);
+    this.input?.on?.('pointercancel', handlePointerCancel);
+    this.input?.on?.(Phaser.Input.Events.GAME_OUT, handleGameOut);
+    this.restartKey?.on?.('down', handleRestartDown);
+    this.muteToggleKey?.on?.('down', handleMuteToggleDown);
+    this.shakeToggleKey?.on?.('down', handleShakeToggleDown);
+    this.flashToggleKey?.on?.('down', handleFlashToggleDown);
 
+    const win = typeof window !== 'undefined' ? window : null;
+    const doc = typeof document !== 'undefined' ? document : null;
     const handleBlur = (): void => {
       this.resetHeldInputs();
     };
@@ -9070,7 +9077,7 @@ export class AshtideScene extends Phaser.Scene {
       this.getMetaStore().syncFromStorage();
     };
     const handleVisibilityChange = (): void => {
-      if (document.hidden) {
+      if (doc?.hidden) {
         this.resetHeldInputs();
         return;
       }
@@ -9119,45 +9126,64 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
     const canvas = this.game?.canvas ?? null;
-    window.addEventListener('blur', handleBlur);
-    window.addEventListener('storage', handleWindowStorage);
-    window.addEventListener('pointercancel', handleWindowPointerCancel);
-    window.addEventListener('touchcancel', handleWindowTouchCancel);
-    window.addEventListener('keydown', handleAudioUnlock);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    canvas?.addEventListener('contextmenu', handleContextMenu);
-    canvas?.addEventListener('wheel', handleWheel, { passive: false });
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('blur', handleBlur);
+      win.addEventListener('storage', handleWindowStorage);
+      win.addEventListener('pointercancel', handleWindowPointerCancel);
+      win.addEventListener('touchcancel', handleWindowTouchCancel);
+      win.addEventListener('keydown', handleAudioUnlock);
+    }
+    if (doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (canvas && typeof canvas.addEventListener === 'function') {
+      canvas.addEventListener('contextmenu', handleContextMenu);
+      canvas.addEventListener('wheel', handleWheel, { passive: false });
+    }
 
     this.cleanupInputListeners = () => {
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('storage', handleWindowStorage);
-      window.removeEventListener('pointercancel', handleWindowPointerCancel);
-      window.removeEventListener('touchcancel', handleWindowTouchCancel);
-      window.removeEventListener('keydown', handleAudioUnlock);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      canvas?.removeEventListener('contextmenu', handleContextMenu);
-      canvas?.removeEventListener('wheel', handleWheel);
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('blur', handleBlur);
+        win.removeEventListener('storage', handleWindowStorage);
+        win.removeEventListener('pointercancel', handleWindowPointerCancel);
+        win.removeEventListener('touchcancel', handleWindowTouchCancel);
+        win.removeEventListener('keydown', handleAudioUnlock);
+      }
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        canvas.removeEventListener('contextmenu', handleContextMenu);
+        canvas.removeEventListener('wheel', handleWheel);
+      }
 
-      this.input.off('pointermove', handlePointerMove);
-      this.input.off('pointerdown', handlePointerDown);
-      this.input.off('pointerup', handlePointerUp);
-      this.input.off('pointerupoutside', handlePointerUpOutside);
-      this.input.off('pointercancel', handlePointerCancel);
-      this.input.off(Phaser.Input.Events.GAME_OUT, handleGameOut);
-      this.restartKey?.off('down', handleRestartDown);
-      this.muteToggleKey?.off('down', handleMuteToggleDown);
-      this.shakeToggleKey?.off('down', handleShakeToggleDown);
-      this.flashToggleKey?.off('down', handleFlashToggleDown);
+      this.input?.off?.('pointermove', handlePointerMove);
+      this.input?.off?.('pointerdown', handlePointerDown);
+      this.input?.off?.('pointerup', handlePointerUp);
+      this.input?.off?.('pointerupoutside', handlePointerUpOutside);
+      this.input?.off?.('pointercancel', handlePointerCancel);
+      this.input?.off?.(Phaser.Input.Events.GAME_OUT, handleGameOut);
+      this.restartKey?.off?.('down', handleRestartDown);
+      this.muteToggleKey?.off?.('down', handleMuteToggleDown);
+      this.shakeToggleKey?.off?.('down', handleShakeToggleDown);
+      this.flashToggleKey?.off?.('down', handleFlashToggleDown);
       for (let i = 0; i < keyDownCleanups.length; i += 1) {
         keyDownCleanups[i]!();
       }
       keyDownCleanups.length = 0;
     };
 
+    let cleanedUp = false;
     const handleSceneCleanup = (): void => {
-      this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
-      this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
-      this.cleanupSceneLifecycle = null;
+      if (cleanedUp) {
+        return;
+      }
+      cleanedUp = true;
+      this.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
+      this.events?.off?.(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+      if (this.cleanupSceneLifecycle === handleSceneCleanup) {
+        this.cleanupSceneLifecycle = null;
+      }
 
       this.cleanupInputListeners?.();
       this.cleanupInputListeners = null;
@@ -9172,9 +9198,12 @@ export class AshtideScene extends Phaser.Scene {
       this.lastShowcaseTitleTurretId = null;
       this.damageNumberRenderer?.destroy();
       this.hideAshlingDebutLabels();
+      this.resetClimaxVictoryOutroState();
       this.destroySceneDisplayObjects();
-      this.soundEngine.dispose();
-      this.soundEngineDisposed = true;
+      if (!this.soundEngineDisposed) {
+        this.soundEngine?.dispose?.();
+        this.soundEngineDisposed = true;
+      }
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -9321,7 +9350,6 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clearBossSilhouetteExclusion();
       this.bossPresentation.reset();
       this.bossDeathFx.reset();
-      this.resetClimaxVictoryOutroState();
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
@@ -9380,8 +9408,8 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
-    this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+    this.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
+    this.events?.once?.(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
   }
 
   private queueThrottleDelta(delta: number): void {
