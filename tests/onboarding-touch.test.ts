@@ -2936,6 +2936,12 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(canvasBlocks.length).toBeGreaterThanOrEqual(1);
     const canvasCss = canvasBlocks.map((m) => m[1] ?? '').join('\n');
     expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
+
+    // Wave-14: seamless HUD-matched backdrop (#0d1015) across theme-color/shell/#app + portrait shadow-free framing
+    expect(html).toContain('<meta name="theme-color" content="#0d1015"');
+    expect(viewportShellCss).toMatch(/background\s*:\s*#0d1015\b/i);
+    expect(appCss).toMatch(/background\s*:\s*#0d1015\b/i);
+    expect(css).toMatch(/@media\s*\(\s*max-aspect-ratio\s*:\s*9\s*\/\s*16\s*\)\s*\{[\s\S]*#app\s+canvas\s*\{[^}]*box-shadow\s*:\s*none\b/);
   });
 
   it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..905) protecting rawY <= 850 defense-line aim', () => {

@@ -49,6 +49,7 @@ export interface BotCardConstants {
   readonly glassBountySpeedMult?: number;
   readonly sniperFarWorldPx?: number;
   readonly quenchCoolFireRateMult?: number;
+  readonly quenchCooldownTicks?: number;
   readonly quenchRecoveryTicks?: number;
   readonly fuelAirHeatMult?: number;
   readonly fuelAirBlastRadiusMult?: number;
@@ -230,6 +231,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.quenchCoolFireRateMult)
       ? cardConstants.quenchCoolFireRateMult
       : 0.55;
+  const QUENCH_COOLDOWN_TICKS =
+    typeof cardConstants?.quenchCooldownTicks === 'number' &&
+    Number.isFinite(cardConstants.quenchCooldownTicks)
+      ? Math.max(1, Math.round(cardConstants.quenchCooldownTicks))
+      : 288;
   const QUENCH_RECOVERY_TICKS =
     typeof cardConstants?.quenchRecoveryTicks === 'number' &&
     Number.isFinite(cardConstants.quenchRecoveryTicks)
@@ -934,8 +940,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
       const baseAngle = Math.atan2(a.simY - TURRET_Y, a.simX - TURRET_X);
       let score = (860 - dist) * 0.4;
-      if (a.simY >= 640) {
-        score += 1000 + (a.simY - 640) * 3;
+      // [R41-A2] Intercept imminent #10 flare-skitter (+10 heat suicide) at simY >= 520 within effective range
+      // using the same +120px urgency lead as ashrain/boss-bench so urgency stays monotonic across simY = 640.
+      const urgentY = a.kind === 'flare-skitter' ? a.simY + 120 : a.simY;
+      if (urgentY >= 640) {
+        score += 1000 + (urgentY - 640) * 3;
       }
       if (dist <= 300) {
         score += 320 + (300 - dist) * 0.8;
@@ -996,6 +1005,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const predX: number[] = [];
     const predY: number[] = [];
     const weights: number[] = [];
+    const isUrgentSkitterFlags: boolean[] = [];
 
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
@@ -1008,8 +1018,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       predX.push(px);
       predY.push(py);
 
+      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 84 px/s, +10 heat suicide) gets strong urgency
+      // and requires direct-center targeting so mortar heat spread never misses by splitting midpoint behind Boss.
+      const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
+      isUrgentSkitterFlags.push(isUrgentSkitter);
       let w = 1.0;
-      if (a.simY >= 620 || py >= 660) {
+      if (isUrgentSkitter) {
+        w += 4.5 + Math.max(0, py + 120 - 620) / 100;
+      } else if (a.simY >= 620 || py >= 660) {
         w += 2.5 + Math.max(0, py - 620) / 100;
       }
       if (a.kind === 'ember-spitter') {
@@ -1079,6 +1095,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let bestY = candY[0]!;
     let bestScore = Number.NEGATIVE_INFINITY;
     const blastSq = BLAST_RADIUS * BLAST_RADIUS;
+    const urgentDirectSq = (BLAST_RADIUS * 0.45) ** 2;
 
     for (let c = 0; c < candX.length; c += 1) {
       const cx = candX[c]!;
@@ -1087,8 +1104,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       for (let i = 0; i < engageable.length; i += 1) {
         const dx = predX[i]! - cx;
         const dy = predY[i]! - cy;
-        if (dx * dx + dy * dy <= blastSq + 1e-9) {
-          score += weights[i]!;
+        const distSq = dx * dx + dy * dy;
+        if (distSq <= blastSq + 1e-9) {
+          if (isUrgentSkitterFlags[i] && distSq > urgentDirectSq + 1e-9) {
+            score += 2.3;
+          } else {
+            score += weights[i]!;
+          }
         }
       }
       if (
@@ -1147,8 +1169,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const item = aligned[k]!;
         const b = item.asher;
         let w = 1.0;
-        if (b.simY >= 640) {
-          w += 4.0 + (b.simY - 640) / 50;
+        // [R41-A2] Give flank #10 flare-skitter at simY >= 520 urgent intercept weight (+4.0 + (simY - 520) / 50)
+        // via monotonic +120px urgency lead, beating non-telegraph Boss (+1.8) while respecting >= 640 emergencies.
+        const urgentY = b.kind === 'flare-skitter' ? b.simY + 120 : b.simY;
+        if (urgentY >= 640) {
+          w += 4.0 + (urgentY - 640) / 50;
         }
         if (b.kind === 'ember-spitter') {
           w += 1.4;
@@ -1244,8 +1269,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const b = aligned[k]!.asher;
         const rampMult = isLance ? 1 + 0.21 * k : 1;
         let w = 1.0 * rampMult;
-        if (b.simY >= 640) {
-          w += 8.0 + (b.simY - 640) / 40;
+        // [R41-A2] Give flank #10 flare-skitter at simY >= 520 urgent intercept weight (+8.0 + (simY - 520) / 40)
+        // via monotonic +120px urgency lead, beating non-telegraph Boss (+2.6/+2.4) while preserving interrupt telegraphs.
+        const urgentY = b.kind === 'flare-skitter' ? b.simY + 120 : b.simY;
+        if (urgentY >= 640) {
+          w += 8.0 + (urgentY - 640) / 40;
         }
         if (b.kind === 'ember-spitter') {
           w += 2.4;
@@ -1646,11 +1674,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           hasBossInterruptTelegraph = true;
         }
-        // [R31-1] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
-        // flare-skitter +10 on imminent breach) so tactical-v2 never gets surprise-overheated.
+        // [R31-1 / R41-A2] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
+        // #10 flare-skitter +10 at simY>=560 matching boss-bench.ts:381) so tactical-v2 never gets surprise-overheated.
         if (a.kind === 'scorch-hexer' && a.simY >= 340) {
           asherHeatThreat += 9 / maxHeatSafe;
-        } else if (a.kind === 'flare-skitter' && a.simY >= 620) {
+        } else if (a.kind === 'flare-skitter' && a.simY >= 560) {
           asherHeatThreat += 10 / maxHeatSafe;
         }
       }
@@ -1721,8 +1749,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisEmpoweredShotsLeft = 0;
     }
 
-    // [R33-2 / R34-1B / R36-5 / R41-1] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 0.70s (42t) 0.55x fire-rate recovery;
-    // cardsExpansion.ts:1771 skips quench when state.turret.overheated, clears ventBarrierArmed on real quench, and never fires on cross-tide reset.
+    // [R33-2 / R34-1B / R36-5 / R41-1 / R41-A1] Track #23 chassis-quench-discharge cooldown (live SSOT QUENCH_COOLDOWN_TICKS = 288t / 4.8s)
+    // & 0.70s (42t) 0.55x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
       const isCrossTideQuench =
@@ -1741,7 +1769,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         tick >= controller.quenchCooldownUntilTick
       ) {
         quenchTriggeredThisTick = true;
-        controller.quenchCooldownUntilTick = tick + 240;
+        controller.quenchCooldownUntilTick = tick + QUENCH_COOLDOWN_TICKS;
         controller.quenchRecoveryEndTick = tick + QUENCH_RECOVERY_TICKS;
         controller.ventBarrierArmed = false;
         controller.ventBarrierCycleActive = false;
@@ -1969,7 +1997,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ) {
             controller.aegisBarrierBudget = Math.max(0, controller.aegisBarrierBudget - 6);
             controller.aegisDischargeCooldownUntilTick = tick + 18;
-            controller.aegisEmpoweredEndTick = tick + 24;
+            // [R41-A4] stepExpansionTickTimers decrements aegisEmpoweredRemainingTicks BEFORE stepTurret fires,
+            // so Shot 1 at tick T empowers T+1..T+23 and expires on tick T+24.
+            controller.aegisEmpoweredEndTick = tick + 23;
             controller.aegisEmpoweredShotsLeft = 3;
           } else {
             controller.aegisForgedShots = 0;
@@ -2802,6 +2832,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       cardId === 'ballistics-ember-detonator' ||
       cardId === 'ballistics-arc-pylon-beacon' ||
       cardId === 'ballistics-gravity-tether' ||
+      cardId === 'ballistics-pain-shackle' ||
       cardId === 'survival-aegis-discharge' ||
       cardId === 'survival-kinetic-bulwark-slam' ||
       cardId === 'ballistics-slag-mine-stake';
@@ -2945,20 +2976,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return ownsPurgeShield ? 44 : 74;
       }
       case 'ballistics-casing-bypass':
-        // [R33-3 / R34-1D / R36-5] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
-        // post-04f7efb (engine.ts:4972 && + 55% shield bypass), armored/shielded/Boss & T2/3 hits avoid tax,
-        // while low-pierce turrets (spec.pierce=2 on ashrain/mawbore) in T0/1 still pay 0.94x on unshielded unarmored trash.
+        // [R33-3 / R34-1D / R36-5 / R41-A3] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
+        // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce),
+        // armored/shielded/Boss hits avoid tax while all unshielded regular ashers pay 0.94x regardless of tier/pierce.
         if (ownsArmorSalvage) return 14;
         return turretId === 'ashlance' || turretId === 'ridgebreaker'
-          ? 84
+          ? 78
           : turretId === 'tidereel'
-            ? 74
-            : 54;
+            ? 70
+            : 48;
       case 'ballistics-scorch-fuel-air':
         // [R34-1E] Non-cinderlob turrets only see #37 via #36, whose burn zone requires a 30t hold-fire pause the bot never takes
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70;
+        return (
+          (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70) -
+          directTaxPenalty
+        );
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
       // Batch 2B expansion cards (pre-registered per @tide-cards)
@@ -3033,6 +3067,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       glassBountySpeedMult: GLASS_BOUNTY_SPEED_MULT,
       sniperFarWorldPx: SNIPER_FAR_WORLD_PX,
       quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
+      quenchCooldownTicks: QUENCH_COOLDOWN_TICKS,
       quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
       fuelAirHeatMult: FUEL_AIR_HEAT_MULT,
       fuelAirBlastRadiusMult: FUEL_AIR_BLAST_MULT,

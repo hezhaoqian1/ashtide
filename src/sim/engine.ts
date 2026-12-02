@@ -553,6 +553,7 @@ const counterSalvoKbScratch: MutableKnockbackCandidate[] = [];
 let counterSalvoKbCount = 0;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
+let pendingHeatRefundRemainderScratch = 0;
 const counterSalvoCtxScratch = {
   activeArmorShred: 0,
   ricochetBounces: 0,
@@ -13145,8 +13146,18 @@ function runSepPassMovingPairs(
 
         const nextAY = origAY + (dirY < 0 ? -stepA : stepA);
         const nextBY = origBY + (dirY > 0 ? -stepB : stepB);
-        ay = weightA > 0 && !aHeavy ? clamp(nextAY, minAY, maxAY) : origAY;
-        by = weightB > 0 && !bHeavy ? clamp(nextBY, minBY, maxBY) : origBY;
+        let resolvedAY = weightA > 0 && !aHeavy ? clamp(nextAY, minAY, maxAY) : origAY;
+        let resolvedBY = weightB > 0 && !bHeavy ? clamp(nextBY, minBY, maxBY) : origBY;
+        if (stationaryLen > 0) {
+          if (resolvedAY < origAY) {
+            resolvedAY = clampBrakeMinYAgainstStationaryUnderside(ax, origAY, resolvedAY, ar, stationaryLen);
+          }
+          if (resolvedBY < origBY) {
+            resolvedBY = clampBrakeMinYAgainstStationaryUnderside(bx, origBY, resolvedBY, br, stationaryLen);
+          }
+        }
+        ay = resolvedAY;
+        by = resolvedBY;
         mY[i] = ay;
         mY[j] = by;
         if (!hadDeepOverlap || !hadSevereCrush) {
@@ -13163,7 +13174,6 @@ function runSepPassMovingPairs(
       }
     }
   }
-
   // Post-pass verification over candidate pairs so mid-pass re-compression by later pairs
   // can never mask a severe crush (< 0.64 * minDist) and trigger premature early exit.
   if (!hadDeepOverlap || !hadSevereCrush) {
@@ -13191,6 +13201,58 @@ function runSepPassMovingPairs(
   }
 
   return (hadDeepOverlap ? 1 : 0) | (hadSevereCrush ? 2 : 0) | (anyMovingOverlap ? 4 : 0);
+}
+
+function clampBrakeMinYAgainstStationaryUnderside(
+  ax: number,
+  origAY: number,
+  candY: number,
+  ar: number,
+  stationaryLen: number,
+  minClearRatio = 0.651,
+): number {
+  if (stationaryLen <= 0 || candY >= origAY) {
+    return candY;
+  }
+  const maxSpan = (ar + statIndexMaxR) * minClearRatio;
+  if (candY - maxSpan > statIndexMaxY || origAY < statIndexMinY) {
+    return candY;
+  }
+  const minX = ax - maxSpan;
+  const maxX = ax + maxSpan;
+  const bIdx = minX <= 0 ? 0 : Math.min(STAT_XBUCKET_COUNT - 1, Math.floor(minX / 16));
+  let floorY = candY;
+  for (let k = statXBucketStart[bIdx]!; k < stationaryLen; k += 1) {
+    const ux = statSortedXScratch[k]!;
+    if (ux >= maxX) {
+      break;
+    }
+    if (ux <= minX) {
+      continue;
+    }
+    const uy = statSortedYScratch[k]!;
+    if (uy >= origAY) {
+      continue;
+    }
+    const safeR = (ar + statSortedRScratch[k]!) * minClearRatio;
+    const dx = ax - ux;
+    if (dx >= safeR || dx <= -safeR) {
+      continue;
+    }
+    const origDy = origAY - uy;
+    const safeRSq = safeR * safeR;
+    if (dx * dx + origDy * origDy < safeRSq) {
+      continue;
+    }
+    const dy = floorY - uy;
+    if (dy < safeR && dx * dx + dy * dy < safeRSq) {
+      const safeY = Math.min(origAY, uy + Math.sqrt(Math.max(0, safeRSq - dx * dx)));
+      if (safeY > floorY) {
+        floorY = safeY;
+      }
+    }
+  }
+  return floorY;
 }
 
 function runPostPassTrafficBrakeSweep(
@@ -13853,10 +13915,12 @@ function separateMovingAshers(
     statPushDirScratch[i] = 0;
   }
 
+
   // Sort moving indices front-to-back (descending y, tie-break ascending id) ONCE before Step 1
   // so Step 1 gap allocation agrees with Step 2 aWins priority (preventing trailer-steals-gap
   // ordering inversions in 52.5px doorways like T5 s=1750).
   if (stationaryLen > 0 && movingLen > 0) {
+
     for (let i = 0; i < movingLen; i += 1) {
       movingOrderScratch[i] = i;
     }
@@ -13949,6 +14013,57 @@ function separateMovingAshers(
   stationaryScratch.length = 0;
 }
 
+function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: number): number {
+  let netHeat = rawHeatAdd;
+  if (netHeat <= 0) {
+    return 0;
+  }
+  if (pendingHeatRefundRemainderScratch > 0) {
+    const used = Math.min(netHeat, pendingHeatRefundRemainderScratch);
+    netHeat = Math.max(0, netHeat - used);
+    pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
+  }
+  if (netHeat > 0 && !state.turret.overheated && pendingKillVentRemainderScratch > 0) {
+    const maxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    if (maxHeat > 0) {
+      const maxPerSec = sanitizeFinite(
+        state.cardMods.killHeatRefundMaxPerSec,
+        0,
+        0,
+        1_000_000,
+      );
+      const availableBudget =
+        maxPerSec > 0
+          ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
+          : Number.POSITIVE_INFINITY;
+      const deferredKillVent = Math.min(
+        netHeat,
+        pendingKillVentRemainderScratch,
+        availableBudget,
+      );
+      if (deferredKillVent > 0) {
+        netHeat = Math.max(0, netHeat - deferredKillVent);
+        pendingKillVentRemainderScratch = Math.max(
+          0,
+          pendingKillVentRemainderScratch - deferredKillVent,
+        );
+        if (maxPerSec > 0) {
+          state.cardMods.killHeatRefundBudget = Math.max(
+            0,
+            availableBudget - deferredKillVent,
+          );
+        }
+      }
+    }
+  }
+  return netHeat;
+}
+
 function applyTurretHeatFlare(
   state: SimState,
   heatAdd: number,
@@ -13957,13 +14072,19 @@ function applyTurretHeatFlare(
   if (state.hp <= 0 || state.phase === 'defeat') {
     return;
   }
-  const safeHeatAdd = sanitizeFinite(heatAdd, 0, 0, 1_000_000);
+  let safeHeatAdd = sanitizeFinite(heatAdd, 0, 0, 1_000_000);
   if (safeHeatAdd <= 0) {
     return;
   }
   const turret = state.turret;
   if (turret.overheated) {
     return;
+  }
+  if (deferKillVentInAsherStep) {
+    safeHeatAdd = consumeDeferredHeatRefundsInAsherStep(state, safeHeatAdd);
+    if (safeHeatAdd <= 0) {
+      return;
+    }
   }
   const maxHeat = sanitizeFinite(
     turret.spec.maxHeat,
@@ -14018,7 +14139,10 @@ function applyRangedBarrageDamage(
       return;
     }
   }
-  resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
+  const attackResult = resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
+  if (deferKillVentInAsherStep && attackResult.unspentHeatRefund > 0) {
+    pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
+  }
 }
 
 const TIDEBRINGER_SUMMON_HELPERS: TidebringerSummonHelpers = {
@@ -14649,8 +14773,9 @@ function stepAshersAndBreaches(
 
   resetCounterSalvoKbScratch();
   removedSummonedEscortsScratch.length = 0;
-  deferKillVentInAsherStep = false;
+  deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
+  pendingHeatRefundRemainderScratch = 0;
   try {
     stepTidebringerAbilities(state, events, TIDEBRINGER_ABILITY_CALLBACKS);
 
@@ -14662,9 +14787,6 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
-      let pendingHeatRefundRemainder = 0;
-      deferKillVentInAsherStep = true;
-      pendingKillVentRemainderScratch = 0;
       const moveLaw = getActiveTidebringerRuleOverride(state);
       const lawNonBossSpeedMult =
         moveLaw?.kind === 'swarm_tempo_surge'
@@ -14780,7 +14902,7 @@ function stepAshersAndBreaches(
                   pendingHeatOnHit += heatOnHit;
                 }
                 if (attackResult.unspentHeatRefund > 0) {
-                  pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
+                  pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
                 }
                 if (state.hp <= 0) {
                   break;
@@ -14901,7 +15023,7 @@ function stepAshersAndBreaches(
               pendingHeatOnHit += heatOnHit;
             }
             if (attackResult.unspentHeatRefund > 0) {
-              pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
+              pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
             }
             if (state.hp <= 0) {
               break;
@@ -14965,51 +15087,14 @@ function stepAshersAndBreaches(
           applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
           resetCounterSalvoKbScratch();
         }
-        deferKillVentInAsherStep = false;
-        const pendingKillVentRemainder = pendingKillVentRemainderScratch;
-        pendingKillVentRemainderScratch = 0;
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
-        let netHeatOnHit = Math.max(0, pendingHeatOnHit - pendingHeatRefundRemainder);
-        if (
-          hasRemainingTideThreats &&
-          netHeatOnHit > 0 &&
-          !state.turret.overheated &&
-          pendingKillVentRemainder > 0
-        ) {
-          const maxHeat = sanitizeFinite(
-            state.turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          );
-          if (maxHeat > 0) {
-            const maxPerSec = sanitizeFinite(
-              state.cardMods.killHeatRefundMaxPerSec,
-              0,
-              0,
-              1_000_000,
-            );
-            const availableBudget =
-              maxPerSec > 0
-                ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
-                : Number.POSITIVE_INFINITY;
-            const deferredKillVent = Math.min(
-              netHeatOnHit,
-              pendingKillVentRemainder,
-              availableBudget,
-            );
-            if (deferredKillVent > 0) {
-              netHeatOnHit = Math.max(0, netHeatOnHit - deferredKillVent);
-              if (maxPerSec > 0) {
-                state.cardMods.killHeatRefundBudget = Math.max(
-                  0,
-                  availableBudget - deferredKillVent,
-                );
-              }
-            }
-          }
-        }
+        const netHeatOnHit = hasRemainingTideThreats
+          ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
+          : 0;
+        deferKillVentInAsherStep = false;
+        pendingKillVentRemainderScratch = 0;
+        pendingHeatRefundRemainderScratch = 0;
         if (netHeatOnHit > 0 && state.hp > 0 && hasRemainingTideThreats) {
           applyTurretHeatFlare(state, netHeatOnHit, events);
           let aliveWrite = 0;
@@ -15033,6 +15118,7 @@ function stepAshersAndBreaches(
   } finally {
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
+    pendingHeatRefundRemainderScratch = 0;
     resetCounterSalvoKbScratch();
     removedSummonedEscortsScratch.length = 0;
   }

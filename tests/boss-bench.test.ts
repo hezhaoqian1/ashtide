@@ -843,4 +843,79 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       '[R23-1] shot + active Breachfang P2 heat_flare (+16) must stay strictly below maxHeat',
     ).toBeLessThan(flareState.turret.spec.maxHeat);
   });
+
+  it('[R24-2] boss-bench selectBotTarget prioritizes enraged #12 kiln-ram (y>=540) and approaching #11 cinder-brood (y>=460/560) before non-telegraphing Boss while keeping Boss interrupt telegraphs #1', () => {
+    const state = makeManualState('ashlance');
+    const boss = makeAsher({
+      id: 2400,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 2000,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: null,
+    });
+    const enragedRam = makeAsher({
+      id: 2401,
+      kind: 'kiln-ram',
+      archetype: 'armored',
+      x: TURRET_X - 70,
+      y: 560,
+      hp: 100,
+      maxHp: 220,
+      enraged: true,
+    });
+    const brood = makeAsher({
+      id: 2402,
+      kind: 'cinder-brood',
+      archetype: 'splitter',
+      x: TURRET_X + 70,
+      y: 500,
+      hp: 140,
+      maxHp: 140,
+      shield: 50,
+      maxShield: 50,
+      splitIntoId: 'cinder-dart',
+      splitCount: 2,
+    });
+    const spitter = makeAsher({
+      id: 2403,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: TURRET_X + 120,
+      y: 325,
+      stopRange: 495,
+    });
+
+    // 1. Enraged #12 kiln-ram at y=560 enters urgent intercept tier (beats spitter, brood, and non-telegraphing Boss)
+    state.ashers = [boss, spitter, brood, enragedRam];
+    expect(selectBotTarget(state)?.id, '[R24-2] enraged #12 kiln-ram at y=560 intercepted urgently').toBe(
+      enragedRam.id,
+    );
+
+    // 2. Without enraged ram or spitter, approaching #11 cinder-brood at y=500 beats non-telegraphing Boss so its 2x darts split away from wall
+    state.ashers = [boss, brood];
+    expect(selectBotTarget(state)?.id, '[R24-2] approaching #11 cinder-brood at y=500 intercepted before Boss').toBe(
+      brood.id,
+    );
+
+    // 3. Close #11 cinder-brood at y=580 enters urgent intercept tier even ahead of backline spitter
+    const closeBrood = { ...brood, y: 580 };
+    state.ashers = [boss, spitter, closeBrood];
+    expect(selectBotTarget(state)?.id, '[R24-2] close #11 cinder-brood at y=580 preempts backline spitter').toBe(
+      closeBrood.id,
+    );
+
+    // 4. Boss interrupt telegraph (lunge_surge / ranged_barrage) still holds Priority (1) above enraged ram & brood
+    boss.telegraphKind = 'lunge_surge';
+    state.ashers = [boss, enragedRam, closeBrood];
+    expect(selectBotTarget(state)?.id, '[R24-2] Boss interrupt telegraph remains Priority #1').toBe(boss.id);
+  });
 });

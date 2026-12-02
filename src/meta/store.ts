@@ -158,7 +158,11 @@ function isStrictlyStaleBackupSnapshot(backup: MetaSaveData, local: MetaSaveData
     backup.bonusLevels.hull_reinforce > local.bonusLevels.hull_reinforce ||
     backup.bonusLevels.barrel_calibration > local.bonusLevels.barrel_calibration ||
     backup.bonusLevels.cooling_manifold > local.bonusLevels.cooling_manifold ||
-    backup.bonusLevels.ash_salvage > local.bonusLevels.ash_salvage
+    backup.bonusLevels.ash_salvage > local.bonusLevels.ash_salvage ||
+    (backup.onboarding.completed && !local.onboarding.completed) ||
+    (backup.onboarding.aimed && !local.onboarding.aimed) ||
+    (backup.onboarding.shiftedThrottle && !local.onboarding.shiftedThrottle) ||
+    (backup.onboarding.pickedCard && !local.onboarding.pickedCard)
   ) {
     return false;
   }
@@ -185,7 +189,11 @@ function isStrictlyStaleBackupSnapshot(backup: MetaSaveData, local: MetaSaveData
     backup.bonusLevels.cooling_manifold < local.bonusLevels.cooling_manifold ||
     backup.bonusLevels.ash_salvage < local.bonusLevels.ash_salvage ||
     backup.unlockedTurretIds.length < localTurrets.size ||
-    backup.unlockedCardIds.length < localCards.size
+    backup.unlockedCardIds.length < localCards.size ||
+    (!backup.onboarding.completed && local.onboarding.completed) ||
+    (!backup.onboarding.aimed && local.onboarding.aimed) ||
+    (!backup.onboarding.shiftedThrottle && local.onboarding.shiftedThrottle) ||
+    (!backup.onboarding.pickedCard && local.onboarding.pickedCard)
   );
 }
 
@@ -1289,22 +1297,23 @@ export class MetaProgressionStore {
         const localRef = this.pendingMutations.length === 0 ? this.state : this.lastSyncedState;
         const isStaleBackup =
           recoveredFromBackup && isStrictlyStaleBackupSnapshot(inspected.data, localRef);
-        if (externalHealthy) {
-          this.pendingStorageHeal = false;
-        } else if (!this.readOnly && isStaleBackup) {
-          this.pendingStorageHeal = true;
-        }
         let clearedFutureConflict = false;
         if (this.externalFutureVersion !== null) {
           this.externalFutureVersion = null;
           clearedFutureConflict =
             this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
         }
+        if (externalHealthy) {
+          this.pendingStorageHeal = false;
+        } else if (!this.readOnly && (isStaleBackup || clearedFutureConflict)) {
+          this.pendingStorageHeal = true;
+        }
         if (
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
           !this.pendingStorageHeal &&
-          (clearedFutureConflict || (externalHealthy && !this.lastSaveResult.ok))
+          externalHealthy &&
+          (clearedFutureConflict || !this.lastSaveResult.ok)
         ) {
           this.lastSaveResult = { ok: true };
         }
@@ -1337,8 +1346,8 @@ export class MetaProgressionStore {
           !this.readOnly &&
           replayed.remaining.length === 0 &&
           !this.pendingStorageHeal &&
-          !this.lastSaveResult.ok &&
-          (clearedFutureConflict || externalHealthy)
+          externalHealthy &&
+          !this.lastSaveResult.ok
         ) {
           this.lastSaveResult = { ok: true };
         }
