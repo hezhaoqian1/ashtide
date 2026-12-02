@@ -12773,12 +12773,13 @@ function runSepPassMovingPairs(
   midX: number,
   maxRadius: number,
   initFlags: number,
+  enableOffscreenBrake: boolean,
 ): number {
   let hadDeepOverlap = (initFlags & 1) !== 0;
   let hadSevereCrush = (initFlags & 2) !== 0;
   let anyMovingOverlap = false;
 
-  const reverseSweep = stationaryLen > 0 && (sepPass & 1) === 1;
+  const reverseSweep = (stationaryLen > 0 || enableOffscreenBrake) && (sepPass & 1) === 1;
   // On late corrective passes (sepPass >= 3) near stationary obstacles,
   // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on severe-crush passes 4-5)
   // so shallow neighbors can never re-crush a severely compressed pair on the final pass.
@@ -12998,7 +12999,17 @@ function runSepPassMovingPairs(
     let weightAX = weightA;
     let weightBX = weightB;
     if (weightAX > 0 && weightBX > 0) {
-      if (aWallMergeRightOfWay) {
+      const aOffX = enableOffscreenBrake && (preYA <= 0 || ay <= 0);
+      const bOffX = enableOffscreenBrake && (mPreY[j]! <= 0 || by <= 0);
+      if (aOffX !== bOffX) {
+        if (!aOffX) {
+          weightAX = 0;
+          weightBX = weightB * 0.5;
+        } else {
+          weightAX = weightA * 0.5;
+          weightBX = 0;
+        }
+      } else if (aWallMergeRightOfWay) {
         weightAX = 0;
         weightBX = 1;
       } else if (bWallMergeRightOfWay) {
@@ -13171,25 +13182,41 @@ function runSepPassMovingPairs(
           deepAfter ? MAX_SEPARATION_Y_STEP * 1.25 : MAX_SEPARATION_Y_STEP * 0.85,
           overlapAfter * (deepAfter ? 0.6 : 0.35),
         );
+        const offscreenPair = enableOffscreenBrake && (preYA <= 0 || preYB <= 0);
         const bothAtEntry =
-          preYA <= 2 && preYB <= 2 && Math.abs(dyAfter) < 3.0 && aId !== bId;
+          !offscreenPair &&
+          preYA <= 2 &&
+          preYB <= 2 &&
+          Math.abs(dyAfter) < 3.0 &&
+          aId !== bId;
         const aVy = mVy[i]!;
         const bVy = mVy[j]!;
-        const dirY = bothAtEntry
-          ? aId < bId
-            ? 1
-            : -1
-          : Math.abs(dyAfter) > 1e-3
-            ? dyAfter > 0
+        let dirY: number;
+        if (offscreenPair) {
+          const aOff = preYA <= 0 || ay <= 0;
+          const bOff = preYB <= 0 || by <= 0;
+          const aPrecedesB =
+            aOff !== bOff
+              ? !aOff
+              : preYA > preYB || (preYA === preYB && aId < bId);
+          dirY = aPrecedesB ? 1 : -1;
+        } else {
+          dirY = bothAtEntry
+            ? aId < bId
               ? 1
               : -1
-            : aVy !== bVy
-              ? aVy > bVy
+            : Math.abs(dyAfter) > 1e-3
+              ? dyAfter > 0
                 ? 1
                 : -1
-              : aId < bId
-                ? 1
-                : -1;
+              : aVy !== bVy
+                ? aVy > bVy
+                  ? 1
+                  : -1
+                : aId < bId
+                  ? 1
+                  : -1;
+        }
 
         const origAY = ay;
         const origBY = by;
@@ -13573,7 +13600,11 @@ function runPostPassTrafficBrakeSweep(
               leadY > -3.0;
             const offscreenBPrecedesA =
               isOffscreen && (!bOffscreen || preYB > preYA || (preYB === preYA && bId < aId));
-            if (isOffscreen ? offscreenBPrecedesA : leadY > 0.25 || youngerMustYieldAtEntry) {
+            if (
+              isOffscreen
+                ? offscreenBPrecedesA
+                : (!enableOffscreenBrake || !bOffscreen) && (leadY > 0.25 || youngerMustYieldAtEntry)
+            ) {
               const br = mRScratch[j]!;
               const reqDist = (ar + br) * ASHER_SEPARATION_RATIO * 0.94;
               const bx = mXScratch[j]!;
@@ -14220,6 +14251,7 @@ function separateMovingAshers(
         midX,
         maxRadius,
         passFlags,
+        anyOffscreenStaged,
       );
       if ((passFlags & 4) !== 0) {
         anyMovingOverlap = true;

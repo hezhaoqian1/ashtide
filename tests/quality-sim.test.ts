@@ -3472,10 +3472,10 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     ).toBe(true);
   });
 
-  it('[R52-D3 P1-2 Offscreen Staged Lifecycle] clears offscreenStaged once on-screen (y > 0) and causes 0.000 px divergence on subsequent normal waves', () => {
-    // 1. Controlled wave: parked unit at y=500 with offscreenStaged=true clears on tick 1
+  it('[R52-D3 P1-2 Offscreen Staged Lifecycle] clears offscreenStaged once on-screen (y > 0) and causes 0.000 px divergence on subsequent normal tides', () => {
+    // 1. Controlled tide: parked unit at y=500 with offscreenStaged=true clears on tick 1
     // and causes 0 divergence on subsequent dense normal spawns vs offscreenStaged=undefined.
-    const runControlledWave = (
+    const runControlledTide = (
       startFlagged: boolean,
     ): {
       readonly clearedAfterTick1: boolean;
@@ -3521,15 +3521,15 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       };
     };
 
-    const ctrlNormal = runControlledWave(false);
-    const ctrlFlagged = runControlledWave(true);
+    const ctrlNormal = runControlledTide(false);
+    const ctrlFlagged = runControlledTide(true);
     expect(
       ctrlFlagged.clearedAfterTick1,
-      'P1-2 controlled wave: offscreenStaged clears immediately on tick 1 when y=500 > 0',
+      'P1-2 controlled tide: offscreenStaged clears immediately on tick 1 when y=500 > 0',
     ).toBe(true);
     expect(
       ctrlFlagged.positions.length,
-      'P1-2 controlled wave: identical unit counts',
+      'P1-2 controlled tide: identical unit counts',
     ).toBe(ctrlNormal.positions.length);
     let ctrlMaxDiff = 0;
     for (let i = 0; i < ctrlNormal.positions.length; i += 1) {
@@ -3539,8 +3539,8 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (d > ctrlMaxDiff) ctrlMaxDiff = d;
     }
-    expect(ctrlMaxDiff, 'P1-2 controlled wave: 0.000 px divergence').toBe(0);
-    expect(ctrlFlagged.hash, 'P1-2 controlled wave: bit-identical final hash').toBe(ctrlNormal.hash);
+    expect(ctrlMaxDiff, 'P1-2 controlled tide: 0.000 px divergence').toBe(0);
+    expect(ctrlFlagged.hash, 'P1-2 controlled tide: bit-identical final hash').toBe(ctrlNormal.hash);
 
     // 2. Sole unit at y=500 (asherLen === 1 early-return path) & staged unit crossing y=0 -> y>0
     const soleState = createSimState(5291, {
@@ -3707,5 +3707,145 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       runA.minPairRatio,
       `R52-D4 slag-aegis spawned at x=${runA.aegisX.toFixed(2)}, y=${runA.aegisY.toFixed(2)} with ratio=${runA.minPairRatio.toFixed(4)}`,
     ).toBeGreaterThanOrEqual(0.85);
+  });
+
+  const runDeadlockProbe = (
+    seed: number,
+    setup: (state: ReturnType<typeof createSimState>) => void,
+  ): {
+    readonly stillOffscreen: number;
+    readonly stillStagedFlagged: number;
+    readonly minRamY: number;
+    readonly minPairRatio: number;
+    readonly worstPair: string;
+    readonly worstDy: number;
+    readonly hash: string;
+  } => {
+    const state = createSimState(seed, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([]),
+    });
+    setup(state);
+
+    let minPairRatio = Number.POSITIVE_INFINITY;
+    let worstPair = '';
+    let worstDy = 0;
+
+    for (let t = 0; t < 240 && state.phase === 'combat'; t += 1) {
+      const prevYById = new Map<number, number>();
+      for (const a of state.ashers) {
+        if (a.hp > 0) prevYById.set(a.id, a.y);
+      }
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const a of state.ashers) {
+        if (a.hp <= 0) continue;
+        const prevY = prevYById.get(a.id);
+        if (prevY !== undefined) {
+          const dy = a.y - prevY;
+          if (dy < worstDy) worstDy = dy;
+        }
+      }
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (a.hp <= 0) continue;
+        for (let j = i + 1; j < state.ashers.length; j += 1) {
+          const b = state.ashers[j]!;
+          if (b.hp <= 0) continue;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < minPairRatio) {
+            minPairRatio = ratio;
+            worstPair = `t+${t}: ${a.id}(${a.kind}@${a.x.toFixed(2)},${a.y.toFixed(2)}) vs ${b.id}(${b.kind}@${b.x.toFixed(2)},${b.y.toFixed(2)}) ratio=${ratio.toFixed(4)}`;
+          }
+        }
+      }
+    }
+
+    const living = state.ashers.filter((a) => a.hp > 0);
+    const rams = living.filter((a) => a.kind === 'kiln-ram');
+    const minRamY = rams.reduce((min, a) => (a.y < min ? a.y : min), Number.POSITIVE_INFINITY);
+    return {
+      stillOffscreen: living.filter((a) => a.y <= 0).length,
+      stillStagedFlagged: living.filter((a) => a.offscreenStaged === true).length,
+      minRamY,
+      minPairRatio,
+      worstPair,
+      worstDy,
+      hash: hashSimState(state),
+    };
+  };
+
+  it('[R52-D3 R4 P1-1 Repro #1] resolves staged cinder-dart (y=-0.50, id=1..8) behind kiln-ram (y=0.05, id=9..17) without circular-yield deadlock', () => {
+    const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+    const ramSpec = makeDataAsherSpec('kiln-ram', 1);
+    const setupRepro1 = (state: ReturnType<typeof createSimState>): void => {
+      for (let k = 0; k < 8; k += 1) {
+        const d = spawnAsherFromSpec(state, dartSpec, 93 + 50 * k, [], -0.5);
+        d.offscreenStaged = true;
+        expect(d.id).toBe(k + 1);
+      }
+      for (let k = 0; k < 9; k += 1) {
+        const r = spawnAsherFromSpec(state, ramSpec, 68 + 50 * k, [], 0.05);
+        expect(r.id).toBe(9 + k);
+      }
+    };
+    const r1A = runDeadlockProbe(5401, setupRepro1);
+    const r1B = runDeadlockProbe(5401, setupRepro1);
+    expect(r1A.hash, 'R4 P1-1 Repro #1 twin-run determinism').toBe(r1B.hash);
+    expect(r1A.stillOffscreen, 'R4 P1-1 Repro #1: all staged units enter onscreen (stillOffscreen === 0)').toBe(0);
+    expect(r1A.stillStagedFlagged, 'R4 P1-1 Repro #1: offscreenStaged cleared once onscreen').toBe(0);
+    expect(r1A.minRamY, 'R4 P1-1 Repro #1: all kiln-ram advance past y > 20 within 240 ticks').toBeGreaterThan(20);
+    expect(r1A.minPairRatio, `R4 P1-1 Repro #1 minPairRatio: ${r1A.worstPair}`).toBeGreaterThanOrEqual(0.65);
+    expect(r1A.worstDy, 'R4 P1-1 Repro #1: zero backward motion').toBeGreaterThanOrEqual(-1e-6);
+  });
+
+  it('[R52-D3 R4 P1-1 Repro #2] resolves both-rows-offscreen staged cinder-dart (y=-0.80, id=1..8) and kiln-ram (y=-0.10, id=9..17) without deadlock', () => {
+    const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+    const ramSpec = makeDataAsherSpec('kiln-ram', 1);
+    const setupRepro2 = (state: ReturnType<typeof createSimState>): void => {
+      for (let k = 0; k < 8; k += 1) {
+        const d = spawnAsherFromSpec(state, dartSpec, 93 + 50 * k, [], -0.8);
+        d.offscreenStaged = true;
+        expect(d.id).toBe(k + 1);
+      }
+      for (let k = 0; k < 9; k += 1) {
+        const r = spawnAsherFromSpec(state, ramSpec, 68 + 50 * k, [], -0.1);
+        r.offscreenStaged = true;
+        expect(r.id).toBe(9 + k);
+      }
+    };
+    const r2A = runDeadlockProbe(5402, setupRepro2);
+    const r2B = runDeadlockProbe(5402, setupRepro2);
+    expect(r2A.hash, 'R4 P1-1 Repro #2 twin-run determinism').toBe(r2B.hash);
+    expect(r2A.stillOffscreen, 'R4 P1-1 Repro #2: all staged units enter onscreen (stillOffscreen === 0)').toBe(0);
+    expect(r2A.stillStagedFlagged, 'R4 P1-1 Repro #2: offscreenStaged cleared once onscreen').toBe(0);
+    expect(r2A.minRamY, 'R4 P1-1 Repro #2: all kiln-ram advance past y > 20 within 240 ticks').toBeGreaterThan(20);
+    expect(r2A.minPairRatio, `R4 P1-1 Repro #2 minPairRatio: ${r2A.worstPair}`).toBeGreaterThanOrEqual(0.65);
+    expect(r2A.worstDy, 'R4 P1-1 Repro #2: zero backward motion').toBeGreaterThanOrEqual(-1e-6);
+  });
+
+  it('[R52-D3 R4 P1-1 Repro #3] resolves bId > aId fast leapfrog (kiln-ram id=1..11 at y=0.05 + staged cinder-dart id=12..23 at y=-0.50, speed=260) without mutual-braking deadlock', () => {
+    const fastDartSpec = { ...makeDataAsherSpec('cinder-dart', 1), speed: 260 };
+    const ramSpec = makeDataAsherSpec('kiln-ram', 1);
+    const setupRepro3 = (state: ReturnType<typeof createSimState>): void => {
+      for (let k = 0; k < 11; k += 1) {
+        const r = spawnAsherFromSpec(state, ramSpec, 80 + 38 * k, [], 0.05);
+        expect(r.id).toBe(k + 1);
+      }
+      for (let k = 0; k < 12; k += 1) {
+        const d = spawnAsherFromSpec(state, fastDartSpec, 61 + 38 * k, [], -0.5);
+        d.offscreenStaged = true;
+        expect(d.id).toBe(12 + k);
+      }
+    };
+    const r3A = runDeadlockProbe(5403, setupRepro3);
+    const r3B = runDeadlockProbe(5403, setupRepro3);
+    expect(r3A.hash, 'R4 P1-1 Repro #3 twin-run determinism').toBe(r3B.hash);
+    expect(r3A.stillOffscreen, 'R4 P1-1 Repro #3: all staged units enter onscreen (stillOffscreen === 0)').toBe(0);
+    expect(r3A.stillStagedFlagged, 'R4 P1-1 Repro #3: offscreenStaged cleared once onscreen').toBe(0);
+    expect(r3A.minRamY, 'R4 P1-1 Repro #3: all kiln-ram advance past y > 20 within 240 ticks').toBeGreaterThan(20);
+    expect(r3A.minPairRatio, `R4 P1-1 Repro #3 minPairRatio: ${r3A.worstPair}`).toBeGreaterThanOrEqual(0.65);
+    expect(r3A.worstDy, 'R4 P1-1 Repro #3: zero backward motion').toBeGreaterThanOrEqual(-1e-6);
   });
 });
