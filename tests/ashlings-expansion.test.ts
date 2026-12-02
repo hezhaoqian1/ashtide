@@ -14670,7 +14670,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
 
             if (effFlash === 0) {
               expect(shRim!.color).toBe(isWarder ? 0x38a89d : 0x5ea3cc);
-              expect(shRim!.alpha).toBeCloseTo(isWarder ? 0.88 : 0.85, 5);
+              expect(shRim!.alpha).toBeCloseTo(isWarder ? 0.94 : 0.92, 5);
             } else if (effFlash === 1) {
               expect(shRim!.color).toBe(isWarder ? 0x2dd4bf : 0x7dd3fc);
               expect(shRim!.alpha).toBeCloseTo(1.0, 5);
@@ -24632,6 +24632,314 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.hordeSpecialFx.getActiveVolatileDetonationsView = origGetDets;
           s.hordeSpecialFx.getActiveSpitsView = origGetSpits;
           s.hordeSpecialFx.getActiveEnrageIgnitionsView = origGetEnrages;
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('34.5 [Audit bdc27fbf BUG-3] drawHordeSpecialFx throttled (!bright) #8 heat spits & #12 enrage pulses keep calm steady hue and cap 1..5 overlapping bursts to |ΔL| <= 0.085 (float & 8-bit) across all 11 surfaces x 6 flash levels', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const origGetSplits = s.hordeSpecialFx.getActiveSplitsView;
+      const origGetDets = s.hordeSpecialFx.getActiveVolatileDetonationsView;
+      const origGetSpits = s.hordeSpecialFx.getActiveSpitsView;
+      const origGetEnrages = s.hordeSpecialFx.getActiveEnrageIgnitionsView;
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hordeSpecialFx.getActiveSplitsView = () => [];
+        s.hordeSpecialFx.getActiveVolatileDetonationsView = () => [];
+
+        const makeThrottledHeatBolt = () => ({
+          sourceX: 270,
+          sourceY: 260,
+          targetX: 270,
+          targetY: 720,
+          tailX: 270,
+          tailY: 320,
+          headX: 270,
+          headY: 420,
+          travelProgress: 0.45,
+          muzzleAlpha: 0.14,
+          trailAlpha: 0.14,
+          impactAlpha: 0.14,
+          impactRadius: 20,
+          coreAlpha: 0,
+          boltColor: 0xe8aa48,
+          coreColor: 0xd99226,
+          variant: 'heat' as const,
+          bright: false,
+        });
+
+        const makeThrottledEnrage = () => ({
+          x: 270,
+          y: 360,
+          radius: 18,
+          ringRadius: 28,
+          sparkDist: 44,
+          ringColor: 0xf28c8c,
+          sparkColor: 0xd9a838,
+          alpha: 0.14,
+          coreAlpha: 0,
+          bright: false,
+        });
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          const surfaces = buildElevenAuditSurfaces(effFlash);
+
+          // A. 1..5 overlapping throttled !bright #8 heat bolts (must NOT lift to bright 0xfba83c and stacked |ΔL| <= 0.085)
+          s.hordeSpecialFx.getActiveEnrageIgnitionsView = () => [];
+          for (const count of [1, 2, 3, 5] as const) {
+            s.hordeSpecialFx.getActiveSpitsView = () =>
+              Array.from({ length: count }, () => makeThrottledHeatBolt()) as never;
+            s.fxGfx.clear();
+            s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+            expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(2 * count);
+            expect(s.fxGfx.triangles.filter((t) => t.color === 0x0d1015)).toHaveLength(0);
+            const triColor = s.fxGfx.triangles[0]!.color;
+            const triAlpha = s.fxGfx.triangles[0]!.alpha;
+            for (const [sName, bgRgb] of surfaces) {
+              const bgLum = rgbRelLum(...bgRgb);
+              let fRgb: readonly [number, number, number] = bgRgb;
+              let qRgb: readonly [number, number, number] = [
+                Math.round(bgRgb[0]),
+                Math.round(bgRgb[1]),
+                Math.round(bgRgb[2]),
+              ];
+              for (let k = 0; k < count; k += 1) {
+                fRgb = blendRgbFloat(triColor, triAlpha, fRgb);
+                qRgb = blendRgbQuant8(triColor, triAlpha, qRgb);
+              }
+              expect(
+                Math.abs(rgbRelLum(...fRgb) - bgLum),
+                `${count}x !bright #8 heat bolt float |ΔL| over ${sName} @f=${effFlash}`,
+              ).toBeLessThanOrEqual(0.085);
+              expect(
+                Math.abs(rgbRelLum(...qRgb) - rgbRelLum(Math.round(bgRgb[0]), Math.round(bgRgb[1]), Math.round(bgRgb[2]))),
+                `${count}x !bright #8 heat bolt 8-bit |ΔL| over ${sName} @f=${effFlash}`,
+              ).toBeLessThanOrEqual(0.085);
+            }
+          }
+
+          // B. 1..5 overlapping throttled !bright #12 enrage pulses (must NOT lift to bright 0xfba83c and stacked |ΔL| <= 0.085)
+          s.hordeSpecialFx.getActiveSpitsView = () => [];
+          for (const count of [1, 2, 3, 5] as const) {
+            s.hordeSpecialFx.getActiveEnrageIgnitionsView = () =>
+              Array.from({ length: count }, () => makeThrottledEnrage()) as never;
+            s.fxGfx.clear();
+            s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+            expect(s.fxGfx.triangles.length).toBe(32 * count);
+            const triColor = s.fxGfx.triangles[0]!.color;
+            const triAlpha = s.fxGfx.triangles[0]!.alpha;
+            for (const [sName, bgRgb] of surfaces) {
+              const bgLum = rgbRelLum(...bgRgb);
+              let fRgb: readonly [number, number, number] = bgRgb;
+              let qRgb: readonly [number, number, number] = [
+                Math.round(bgRgb[0]),
+                Math.round(bgRgb[1]),
+                Math.round(bgRgb[2]),
+              ];
+              for (let k = 0; k < count; k += 1) {
+                fRgb = blendRgbFloat(triColor, triAlpha, fRgb);
+                qRgb = blendRgbQuant8(triColor, triAlpha, qRgb);
+              }
+              expect(
+                Math.abs(rgbRelLum(...fRgb) - bgLum),
+                `${count}x !bright #12 enrage float |ΔL| over ${sName} @f=${effFlash}`,
+              ).toBeLessThanOrEqual(0.085);
+              expect(
+                Math.abs(rgbRelLum(...qRgb) - rgbRelLum(Math.round(bgRgb[0]), Math.round(bgRgb[1]), Math.round(bgRgb[2]))),
+                `${count}x !bright #12 enrage 8-bit |ΔL| over ${sName} @f=${effFlash}`,
+              ).toBeLessThanOrEqual(0.085);
+            }
+          }
+        }
+      } finally {
+        s.hordeSpecialFx.getActiveSplitsView = origGetSplits;
+        s.hordeSpecialFx.getActiveVolatileDetonationsView = origGetDets;
+        s.hordeSpecialFx.getActiveSpitsView = origGetSpits;
+        s.hordeSpecialFx.getActiveEnrageIgnitionsView = origGetEnrages;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('34.6 [Audit bdc27fbf BUG-4B] full-detail & swarm_lod #9 Bulwark protection crests and #9/#7 shield bar borders clear BOTH float & 8-bit WCAG >= 3.05:1 over #333845 + 2xBulwark & 2xWarder monotonically across all 6 flash levels', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        const warderEmitter: Asher = {
+          id: 34601,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          shield: 48,
+          maxShield: 48,
+          armor: 0.38,
+          speed: 38,
+          stopRange: 0,
+          contactDamage: 6,
+          reward: 11,
+          hardness: 0.62,
+          hitFlashMs: 0,
+          isBoss: false,
+          formIndex: 0,
+          bulwarkAura: { radius: 135, damageReduction: 0.32 },
+        };
+        const protectedAlly: Asher = {
+          id: 34602,
+          kind: 'ash-dragger',
+          name: '灰行者',
+          archetype: 'crawler',
+          x: 270,
+          y: 390,
+          vx: 0,
+          vy: 45,
+          radius: 12,
+          hp: 30,
+          maxHp: 30,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          speed: 45,
+          stopRange: 0,
+          contactDamage: 5,
+          reward: 1,
+          hardness: 0.1,
+          hitFlashMs: 0,
+          isBoss: false,
+          formIndex: 0,
+        };
+        const shieldedAegis: Asher = {
+          id: 34603,
+          kind: 'slag-aegis',
+          name: '盾壁灰者',
+          archetype: 'armored',
+          x: 270,
+          y: 440,
+          vx: 0,
+          vy: 30,
+          radius: 18,
+          hp: 42,
+          maxHp: 42,
+          shield: 155,
+          maxShield: 155,
+          armor: 0.4,
+          speed: 30,
+          stopRange: 0,
+          contactDamage: 8,
+          reward: 9,
+          hardness: 0.95,
+          hitFlashMs: 0,
+          isBoss: false,
+          formIndex: 0,
+        };
+
+        const fullCrestLums: number[] = [];
+        const lodCrestLums: number[] = [];
+        const warderBarLums: number[] = [];
+        const aegisBarLums: number[] = [];
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          const wDisc = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+          const wAlpha = 0.06 + 0.08 * effFlash;
+          const bAlpha = effFlash > 0 ? 0.06 : 0.04;
+          const laneRgb = hexToRgb(LANE_STRIPE_HEX);
+          const surfaces: ReadonlyArray<
+            readonly [string, readonly [number, number, number], readonly [number, number, number]]
+          > = [
+            ['lane', laneRgb, laneRgb],
+            [
+              '2xWarder',
+              blendRgbFloat(wDisc, wAlpha, blendRgbFloat(wDisc, wAlpha, laneRgb)),
+              blendRgbQuant8(wDisc, wAlpha, blendRgbQuant8(wDisc, wAlpha, laneRgb)),
+            ],
+            [
+              '2xBossBulwark(on-static)',
+              blendRgbFloat(0x38bdf8, 0.06, blendRgbFloat(0x38bdf8, 0.06, laneRgb)),
+              blendRgbQuant8(0x38bdf8, 0.06, blendRgbQuant8(0x38bdf8, 0.06, laneRgb)),
+            ],
+            [
+              '1xWarder+1xBossBulwark',
+              blendRgbFloat(wDisc, wAlpha, blendRgbFloat(0x38bdf8, bAlpha, laneRgb)),
+              blendRgbQuant8(wDisc, wAlpha, blendRgbQuant8(0x38bdf8, bAlpha, laneRgb)),
+            ],
+          ];
+          const assertMinCr305 = (label: string, color: number, alpha: number) => {
+            for (const [sName, bgF, bg8] of surfaces) {
+              const crF = crFromLum(rgbRelLum(...blendRgbFloat(color, alpha, bgF)), rgbRelLum(...bgF));
+              const cr8 = crFromLum(rgbRelLum(...blendRgbQuant8(color, alpha, bg8)), rgbRelLum(...bg8));
+              expect(crF, `${label} float CR over ${sName} @f=${effFlash}`).toBeGreaterThanOrEqual(3.05);
+              expect(cr8, `${label} 8-bit CR over ${sName} @f=${effFlash}`).toBeGreaterThanOrEqual(3.05);
+            }
+          };
+          const expectedWarderTeal = effFlash > 0 ? lerpHexColor(0x38a89d, 0x2dd4bf, effFlash) : 0x38a89d;
+          const expectedAegisCyan = effFlash > 0 ? lerpHexColor(0x5ea3cc, 0x7dd3fc, effFlash) : 0x5ea3cc;
+
+          // Register #9 emitter in sim so classifyBulwarkProtectionSource(protectedAlly) === 2
+          s.sim.ashers.length = 0;
+          s.sim.ashers.push(warderEmitter, protectedAlly);
+          s.syncAsherByIdIndex();
+          s.worldGfx.clear();
+          s.renderWorld(1);
+
+          // 1. Full-detail #9 Bulwark protection crown arc & triad crest on protectedAlly (near y=390-12-5.65 = 372)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, protectedAlly, protectedAlly.x, protectedAlly.y, 0, 'standard');
+          const fullCrestTri = s.worldGfx.triangles.find((t) => t.color === expectedWarderTeal);
+          expect(fullCrestTri, `full-detail #9 crest @f=${effFlash}`).toBeDefined();
+          assertMinCr305('full-detail #9 crest', fullCrestTri!.color, fullCrestTri!.alpha);
+          fullCrestLums.push(rgbRelLum(...blendRgbFloat(fullCrestTri!.color, fullCrestTri!.alpha, laneRgb)));
+
+          // 2. swarm_lod #9 Bulwark protection triad crest on protectedAlly
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, protectedAlly, protectedAlly.x, protectedAlly.y, 0, 'swarm_lod');
+          const lodCrestTri = s.worldGfx.triangles.find((t) => t.color === expectedWarderTeal);
+          expect(lodCrestTri, `swarm_lod #9 crest @f=${effFlash}`).toBeDefined();
+          assertMinCr305('swarm_lod #9 crest', lodCrestTri!.color, lodCrestTri!.alpha);
+          lodCrestLums.push(rgbRelLum(...blendRgbFloat(lodCrestTri!.color, lodCrestTri!.alpha, laneRgb)));
+
+          // 3. #9 ash-warder shield bar border (fillRect with color === expectedWarderTeal)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, warderEmitter, warderEmitter.x, warderEmitter.y, 0, 'elite');
+          const warderBarRect = s.worldGfx.rects.find((r) => r.color === expectedWarderTeal);
+          expect(warderBarRect, `#9 shield bar border @f=${effFlash}`).toBeDefined();
+          assertMinCr305('#9 shield bar border', warderBarRect!.color, warderBarRect!.alpha);
+          warderBarLums.push(rgbRelLum(...blendRgbFloat(warderBarRect!.color, warderBarRect!.alpha, laneRgb)));
+
+          // 4. #7 slag-aegis shield bar border (fillRect with color === expectedAegisCyan)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, shieldedAegis, shieldedAegis.x, shieldedAegis.y, 0, 'elite');
+          const aegisBarRect = s.worldGfx.rects.find((r) => r.color === expectedAegisCyan);
+          expect(aegisBarRect, `#7 shield bar border @f=${effFlash}`).toBeDefined();
+          assertMinCr305('#7 shield bar border', aegisBarRect!.color, aegisBarRect!.alpha);
+          aegisBarLums.push(rgbRelLum(...blendRgbFloat(aegisBarRect!.color, aegisBarRect!.alpha, laneRgb)));
+        }
+
+        for (const [name, series] of [
+          ['full #9 crest', fullCrestLums],
+          ['lod #9 crest', lodCrestLums],
+          ['#9 shield bar', warderBarLums],
+          ['#7 shield bar', aegisBarLums],
+        ] as const) {
+          for (let i = 1; i < series.length; i += 1) {
+            expect(series[i]!, `${name} monotonic step ${i}`).toBeGreaterThan(series[i - 1]!);
+          }
         }
       } finally {
         s.events.emit('shutdown');

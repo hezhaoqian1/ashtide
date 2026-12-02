@@ -20704,7 +20704,7 @@ export class AshtideScene extends Phaser.Scene {
             asherFlashIntensity > 0
               ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
               : 0x38a89d;
-          const crestAlpha = 0.88 + 0.12 * asherFlashIntensity;
+          const crestAlpha = 0.94 + 0.06 * asherFlashIntensity;
           const pipCy = outerTopY - 3.6;
           const pipR = 2.0;
           const wingOffX = 4.2;
@@ -23038,7 +23038,7 @@ export class AshtideScene extends Phaser.Scene {
           : 0x38a89d
         : bTone.memberRimColor;
       const rimAlpha = isWarderSource
-        ? 0.88 + 0.12 * asherFlashIntensity
+        ? 0.94 + 0.06 * asherFlashIntensity
         : clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
       drawPrecomputedArcFast(
         g,
@@ -23364,11 +23364,12 @@ export class AshtideScene extends Phaser.Scene {
             : isWarden
               ? 0x5ea3cc
               : 0x7dd3fc;
-      const shBorderAlpha =
-        isAshWarderShieldBar || isCinderBroodShieldBar
+      const shBorderAlpha = isAshWarderShieldBar
+        ? 0.94 + 0.06 * asherFlashIntensity
+        : isCinderBroodShieldBar
           ? 0.88 + 0.12 * asherFlashIntensity
           : asher.kind === 'slag-aegis'
-            ? 0.85 + 0.15 * asherFlashIntensity
+            ? 0.92 + 0.08 * asherFlashIntensity
             : isWarden
               ? 0.85
               : 0.94;
@@ -25628,6 +25629,18 @@ export class AshtideScene extends Phaser.Scene {
         : 0;
     // 1. Ranged ember-spitter traveling acid-spit bolts + muzzle flares + impact rings
     const spits = this.hordeSpecialFx.getActiveSpitsView();
+    let activeThrottledSpits = 0;
+    for (let i = 0; i < spits.length; i += 1) {
+      const bolt = spits[i];
+      if (
+        bolt &&
+        bolt.trailAlpha > 0.01 &&
+        ((bolt as { readonly bright?: boolean }).bright ?? true) === false
+      ) {
+        activeThrottledSpits += 1;
+      }
+    }
+    const spitThrottledInv = activeThrottledSpits > 1 ? 1 / activeThrottledSpits : 1;
     for (let i = 0; i < spits.length; i += 1) {
       const bolt = spits[i];
       if (!bolt) {
@@ -25670,7 +25683,11 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
       if (bolt.trailAlpha > 0.01) {
-        const drawTrailAlpha = boostHeat ? boostHeatBoltAlpha(bolt.trailAlpha) : bolt.trailAlpha;
+        const drawTrailAlpha = boostHeat
+          ? boostHeatBoltAlpha(bolt.trailAlpha)
+          : boltBright
+            ? bolt.trailAlpha
+            : bolt.trailAlpha * spitThrottledInv;
         if (boltBright) {
           fillThickLineFast(
             fx,
@@ -26039,6 +26056,18 @@ export class AshtideScene extends Phaser.Scene {
 
     // 4. Kiln-ram enrage ignition pulses: expanding ignition ring + 4 upward/outward furnace vents (single outer ring on !bright)
     const enrages = this.hordeSpecialFx.getActiveEnrageIgnitionsView();
+    let activeThrottledEnrages = 0;
+    for (let i = 0; i < enrages.length; i += 1) {
+      const pulse = enrages[i];
+      if (
+        pulse &&
+        pulse.alpha > 0.01 &&
+        ((pulse as { readonly bright?: boolean }).bright ?? true) === false
+      ) {
+        activeThrottledEnrages += 1;
+      }
+    }
+    const enrageThrottledInv = activeThrottledEnrages > 1 ? 1 / activeThrottledEnrages : 1;
     for (let i = 0; i < enrages.length; i += 1) {
       const pulse = enrages[i];
       if (!pulse || pulse.alpha <= 0.01) {
@@ -26047,7 +26076,9 @@ export class AshtideScene extends Phaser.Scene {
       const pulseClip =
         pulse.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
       const pulseBright = (pulse as { readonly bright?: boolean }).bright ?? true;
-      const drawPulseAlpha = pulseBright ? boostHeatBoltAlpha(pulse.alpha) : pulse.alpha;
+      const drawPulseAlpha = pulseBright
+        ? boostHeatBoltAlpha(pulse.alpha)
+        : pulse.alpha * enrageThrottledInv;
       const drawRingColor = effFlash > 0 ? lerpColor(0xe5a432, 0xfba83c, effFlash) : 0xe5a432;
       const drawSparkColor = effFlash > 0 ? lerpColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
       drawPrecomputedRingFast(
