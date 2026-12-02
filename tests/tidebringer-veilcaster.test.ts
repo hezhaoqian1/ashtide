@@ -11,6 +11,7 @@ import {
   type GainNodeLike,
   type OscillatorNodeLike,
 } from '../src/audio/index.ts';
+import { EXPANSION_CARD_BY_ID } from '../src/data/cardsExpansion.ts';
 import {
   ASHLINGS,
   FIELD_TUNINGS,
@@ -1391,5 +1392,121 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
         '[R25A-1] surviving escort must NOT retain dangling summonerBossId after non-climax boss death',
       ).toBeUndefined();
     }
+  });
+
+  it('11. [R26-S1] breaching or self-destructing final tethered escort clears boss.activeTetherCount BEFORE synchronous Bulwark Slam retaliation (zero phantom -45% DR)', () => {
+    // 11A. Breach path at DEFENSE_LINE_Y
+    const breachState = createSimState(10026, {
+      totalTides: 1,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    breachState.tide = 10;
+    expect(applyUpgradeCard(breachState, 'survival-kinetic-bulwark-slam')).toBe(true);
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(breachState);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    const escorts = breachState.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(escorts.length).toBe(2);
+    const finalEscort = escorts[0]!;
+    // Keep only 1 final tethered fissure-husk escort and park Veilcaster inside Bulwark Slam semicircle (radius 240px)
+    breachState.ashers = [finalEscort, boss];
+    boss.activeTetherCount = 1;
+    boss.phaseTransitionTicks = 0;
+    boss.entranceComplete = true;
+    boss.x = TURRET_X;
+    boss.y = DEFENSE_LINE_Y - 180;
+    boss.vy = 0;
+    boss.shield = 0;
+    boss.armor = 0;
+    boss.summonCooldownTicks = 9999;
+
+    // Pre-charge Bulwark Slam so real fissure-husk breach (contactDamage=7) crosses 14 threshold (7+7=14 -> 65 + 14*1.2 = 81.80)
+    breachState.cardMods.ventBarrierHp = 24;
+    breachState.expansionMods!.bulwarkAbsorbedAccum = 7;
+    breachState.expansionMods!.bulwarkCooldownTicks = 0;
+
+    finalEscort.x = TURRET_X;
+    finalEscort.y = DEFENSE_LINE_Y - 0.1;
+    finalEscort.vy = 60;
+    finalEscort.contactDamage = 7;
+    const bulwarkEff = EXPANSION_CARD_BY_ID['survival-kinetic-bulwark-slam']!.ruleHook.effects[0]!;
+    expect(bulwarkEff.kind).toBe('kinetic_bulwark_slam');
+    const expectedSlamDamage =
+      bulwarkEff.kind === 'kinetic_bulwark_slam'
+        ? bulwarkEff.baseDamage + 14 * bulwarkEff.damagePerAbsorbed
+        : 50 + 14 * 1.2; // 66.80 (vs phantom -45% DR = 36.74)
+    const bossHpBefore = boss.hp;
+
+    const breachEvents = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      breachEvents.some((e) => e.type === 'bulwark_slam'),
+      '[R26-S1] breaching escort must trigger synchronous Bulwark Slam retaliation',
+    ).toBe(true);
+    expect(boss.activeTetherCount, '[R26-S1] activeTetherCount drops to 0 immediately on breach').toBe(0);
+    const actualBreachSlamDmg = bossHpBefore - boss.hp;
+    expect(
+      actualBreachSlamDmg,
+      '[R26-S1] Veilcaster must take full 100% un-tethered Bulwark Slam damage on final escort breach (no phantom -45% DR)',
+    ).toBeCloseTo(expectedSlamDamage, 2);
+
+    // 11B. Self-destruct ranged attack path (selfDestructOnAttack === true)
+    const sdState = createSimState(10027, {
+      totalTides: 1,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    sdState.tide = 10;
+    expect(applyUpgradeCard(sdState, 'survival-kinetic-bulwark-slam')).toBe(true);
+    stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const sdBoss = findBoss(sdState);
+    sdBoss.x = TURRET_X;
+    sdBoss.y = 320;
+    stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    const sdEscort = sdState.ashers.find((a) => !a.isBoss && a.summonerBossId === sdBoss.id)!;
+    sdState.ashers = [sdEscort, sdBoss];
+    sdBoss.activeTetherCount = 1;
+    sdBoss.phaseTransitionTicks = 0;
+    sdBoss.entranceComplete = true;
+    sdBoss.x = TURRET_X;
+    sdBoss.y = DEFENSE_LINE_Y - 180;
+    sdBoss.vy = 0;
+    sdBoss.shield = 0;
+    sdBoss.armor = 0;
+    sdBoss.summonCooldownTicks = 9999;
+
+    sdState.cardMods.ventBarrierHp = 24;
+    sdState.expansionMods!.bulwarkAbsorbedAccum = 7;
+    sdState.expansionMods!.bulwarkCooldownTicks = 0;
+
+    sdEscort.stopRange = 200;
+    sdEscort.y = DEFENSE_LINE_Y - 190;
+    sdEscort.rangedAttackIntervalTicks = 10;
+    sdEscort.rangedCooldownTicks = 1;
+    sdEscort.selfDestructOnAttack = true;
+    sdEscort.contactDamage = 7;
+    const sdBossHpBefore = sdBoss.hp;
+
+    const sdEvents = stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      sdEvents.some((e) => e.type === 'bulwark_slam'),
+      '[R26-S1] self-destructing escort must trigger synchronous Bulwark Slam retaliation',
+    ).toBe(true);
+    expect(sdBoss.activeTetherCount, '[R26-S1] activeTetherCount drops to 0 immediately on self-destruct').toBe(0);
+    const actualSdSlamDmg = sdBossHpBefore - sdBoss.hp;
+    expect(
+      actualSdSlamDmg,
+      '[R26-S1] Veilcaster must take full 100% un-tethered Bulwark Slam damage on final escort self-destruct (no phantom -45% DR)',
+    ).toBeCloseTo(expectedSlamDamage, 2);
   });
 });

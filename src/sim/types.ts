@@ -428,6 +428,7 @@ export interface PainShackleLink {
   remainingTicks: number;
   maxTicks: number;
   cooldownTicksLeft?: number;
+  lastTransferVolleyId?: number;
 }
 
 export interface VacuumSlipstreamLane {

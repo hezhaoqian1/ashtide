@@ -13,7 +13,12 @@ import {
   runDeterminismVerification,
   runPlaytest,
 } from './runner.ts';
-import { evaluateMultiRunSpread, evaluatePolicyPairGate } from './stats.ts';
+import {
+  evaluateComparableMultiRunSpread,
+  evaluateMultiRunSpread,
+  evaluatePolicyPairGate,
+  type ComparableMultiRunSpreadResult,
+} from './stats.ts';
 import type {
   BotPolicyName,
   ChromeFramePace,
@@ -543,7 +548,20 @@ export function formatMultiRunSpreadSummary(
 ): string {
   const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
   const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
-  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${(spread.spreadRatio * 100).toFixed(1)}% highVarianceWarning=${String(spread.highVarianceWarning)}`;
+  const spreadPct = Number.isFinite(spread.spreadRatio)
+    ? `${(spread.spreadRatio * 100).toFixed(1)}%`
+    : 'Infinity';
+  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)}`;
+}
+
+export function formatComparableMultiRunSpreadSummary(
+  result: ComparableMultiRunSpreadResult,
+): string {
+  const { spread } = result;
+  const spreadPct = Number.isFinite(spread.spreadRatio)
+    ? `${(spread.spreadRatio * 100).toFixed(1)}%`
+    : 'Infinity';
+  return `[MultiRunSpread] comparable=${String(result.comparable)} count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)} issues=${result.issues.length}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
@@ -580,13 +598,21 @@ async function main(): Promise<void> {
     const reports: PlaytestRunReport[] = args.checkSpread.map(
       (filePath) => JSON.parse(readFileSync(resolve(filePath), 'utf8')) as PlaytestRunReport,
     );
-    const spread = evaluateMultiRunSpread(
-      reports.map((report) => report.performance.combatFrameWorkMs.p50),
-    );
-    console.log(formatMultiRunSpreadSummary(reports));
-    if (spread.highVarianceWarning) {
+    const result = evaluateComparableMultiRunSpread(reports);
+    console.log(formatComparableMultiRunSpreadSummary(result));
+    if (!result.comparable) {
+      for (let i = 0; i < result.issues.length; i += 1) {
+        console.error(`  [INCOMPARABLE] ${result.issues[i]!}`);
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (result.spread.highVarianceWarning) {
+      const spreadPct = Number.isFinite(result.spread.spreadRatio)
+        ? `${(result.spread.spreadRatio * 100).toFixed(1)}%`
+        : 'Infinity';
       console.warn(
-        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${(spread.spreadRatio * 100).toFixed(1)}% (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
+        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${spreadPct} (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
       );
     }
     return;

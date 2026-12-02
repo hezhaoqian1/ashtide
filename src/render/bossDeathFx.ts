@@ -222,6 +222,12 @@ export interface BossDeathStepFeedback {
   readonly nonFlashCueX: number;
   readonly nonFlashCueY: number;
   readonly nonFlashCueRadius: number;
+  /** Monotonic origin silhouette cue active across all Flash tiers (0%..100%) on the same 0..560ms decay envelope. */
+  readonly originCueAlpha: number;
+  readonly originCueColor: number;
+  readonly originCueX: number;
+  readonly originCueY: number;
+  readonly originCueRadius: number;
 }
 
 interface MutableBossExplosionBlast {
@@ -343,6 +349,11 @@ interface MutableBossDeathStepFeedback {
   nonFlashCueX: number;
   nonFlashCueY: number;
   nonFlashCueRadius: number;
+  originCueAlpha: number;
+  originCueColor: number;
+  originCueX: number;
+  originCueY: number;
+  originCueRadius: number;
 }
 
 interface ScheduledDetonation {
@@ -1179,6 +1190,11 @@ export class BossDeathFxController {
     nonFlashCueX: 0,
     nonFlashCueY: 0,
     nonFlashCueRadius: 0,
+    originCueAlpha: 0,
+    originCueColor: BOSS_DEATH_NON_FLASH_RING_COLOR,
+    originCueX: 0,
+    originCueY: 0,
+    originCueRadius: 0,
   };
 
   private sequenceRunning = false;
@@ -1440,6 +1456,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = 0;
 
     if (!this.sequenceRunning) {
       return fb;
@@ -1537,6 +1558,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = 0;
 
     if (!this.sequenceRunning) {
       return fb;
@@ -1577,24 +1603,40 @@ export class BossDeathFxController {
     flashAllowed: boolean,
     flashIntensity: number,
   ): void {
+    const withinEnvelope = this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS;
+    const glowProgress = withinEnvelope
+      ? clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS)
+      : 1;
+    const envelopeDecay = withinEnvelope ? Math.pow(1 - glowProgress, 3.6) : 0;
+    const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
+    const envelopeRadius = withinEnvelope
+      ? clamp(
+          lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
+          0,
+          BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
+        )
+      : 0;
+
+    // [R26-R1] Monotonic origin silhouette cue active across ALL Flash tiers (0%..100%) on the exact
+    // 0..560ms single-envelope timeline, preventing 5%..50% brightness inversion & early shutoff while
+    // preserving legacy nonFlashCueAlpha === 0 when flashAllowed=true.
+    const steadyCueAlpha = withinEnvelope ? clamp(0.72 * envelopeDecay, 0, 0.72) : 0;
+    fb.originCueAlpha = steadyCueAlpha;
+    fb.originCueColor = flashAllowed
+      ? lerpHexColor(this.activeNonFlashRingColor, 0xfde678, flashIntensity)
+      : this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = steadyCueAlpha > 0 ? envelopeRadius : 0;
+
     if (flashAllowed) {
       const glowCeiling = this.activeCoreGlowCeiling * flashIntensity;
-      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
-        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
-        const rawGlowAlpha =
-          this.activeCoreGlowPeak * flashIntensity * Math.pow(1 - glowProgress, 3.6);
+      if (withinEnvelope) {
+        const rawGlowAlpha = this.activeCoreGlowPeak * flashIntensity * envelopeDecay;
         fb.coreGlowAlpha = clamp(rawGlowAlpha, 0, glowCeiling);
         fb.coreGlowX = this.originX;
         fb.coreGlowY = this.originY;
-        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
-        fb.coreGlowRadius =
-          fb.coreGlowAlpha > 0
-            ? clamp(
-                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
-                0,
-                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
-              )
-            : 0;
+        fb.coreGlowRadius = fb.coreGlowAlpha > 0 ? envelopeRadius : 0;
       } else {
         fb.coreGlowAlpha = 0;
         fb.coreGlowX = this.originX;
@@ -1612,26 +1654,10 @@ export class BossDeathFxController {
       fb.coreGlowX = this.originX;
       fb.coreGlowY = this.originY;
       fb.coreGlowRadius = 0;
-      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
-        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
-        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
-        fb.nonFlashCueAlpha = clamp(0.72 * Math.pow(1 - glowProgress, 3.6), 0, 0.72);
-        fb.nonFlashCueX = this.originX;
-        fb.nonFlashCueY = this.originY;
-        fb.nonFlashCueRadius =
-          fb.nonFlashCueAlpha > 0
-            ? clamp(
-                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
-                0,
-                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
-              )
-            : 0;
-      } else {
-        fb.nonFlashCueAlpha = 0;
-        fb.nonFlashCueX = this.originX;
-        fb.nonFlashCueY = this.originY;
-        fb.nonFlashCueRadius = 0;
-      }
+      fb.nonFlashCueAlpha = steadyCueAlpha;
+      fb.nonFlashCueX = this.originX;
+      fb.nonFlashCueY = this.originY;
+      fb.nonFlashCueRadius = steadyCueAlpha > 0 ? envelopeRadius : 0;
     }
   }
 
@@ -1722,6 +1748,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = 0;
     fb.nonFlashCueY = 0;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.originCueX = 0;
+    fb.originCueY = 0;
+    fb.originCueRadius = 0;
   }
 
   private hasPendingOrActiveWork(): boolean {
@@ -1967,15 +1998,16 @@ export class BossDeathFxController {
       // (5%/10%) never hard-switches to a darker raw hue and inverts lum(0%) > lum(5%) (R24-4).
       slot.color = lerpHexColor(this.activeNonFlashRingColor, meta.flashColor, flashIntensity);
       slot.innerColor = this.activeNonFlashRingColor;
-      // Floor 0.72 keeps 1%..100% flash >= 3.48:1 over #333845 lane dash and strictly monotonic 0% < 1% < ... <= 100% (R43-J3)
-      slot.alpha = (0.72 + 0.22 * flashIntensity) * Math.pow(1 - progress, 1.3);
+      // Floor 0.72 keeps 1%..100% flash >= 3.48:1 over #333845 lane dash and strictly monotonic 0% < 1% < ... <= 100% (R43-J3);
+      // 0.75 exponent sustains WCAG >= 3.0:1 visibility through mid-detonation t=240ms across all 8 Flash tiers (R26-R1).
+      slot.alpha = (0.72 + 0.22 * flashIntensity) * Math.pow(1 - progress, 0.75);
     } else {
       slot.isNonFlashSilhouette = true;
       slot.color = this.activeNonFlashRingColor;
       slot.innerColor = SCRAP_RIM_COLORS[2];
-      // 0xd4a56a @ 0.72 over #333845 lane dash = 3.49:1 (WCAG >= 3.0:1, R43-J3); exponent 1.3 matches flash decay
-      // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime.
-      slot.alpha = 0.72 * Math.pow(1 - progress, 1.3);
+      // 0xd4a56a @ 0.72 over #333845 lane dash = 3.49:1 (WCAG >= 3.0:1, R43-J3); exponent 0.75 matches flash decay
+      // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime and CR >= 3.0:1 at t=240ms.
+      slot.alpha = 0.72 * Math.pow(1 - progress, 0.75);
     }
   }
 

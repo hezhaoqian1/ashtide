@@ -54,6 +54,127 @@ export function createPhaserGameConfig(
   };
 }
 
+export interface LifecycleDestroyableGame {
+  readonly isRunning?: boolean;
+  readonly pendingDestroy?: boolean;
+  readonly events?: {
+    readonly once?: (event: string, listener: () => void) => unknown;
+    readonly off?: (event: string, listener: () => void) => unknown;
+  } | null;
+  destroy(removeCanvas: boolean, noReturn?: boolean): void;
+  step?(time: number, delta: number): void;
+}
+
+export interface PageTransitionEventLike {
+  readonly persisted?: boolean;
+}
+
+export interface LifecycleEventTarget {
+  addEventListener(type: string, listener: (event?: PageTransitionEventLike) => void): void;
+  removeEventListener(type: string, listener: (event?: PageTransitionEventLike) => void): void;
+}
+
+export interface HotModuleLike {
+  dispose(callback: () => void): void;
+}
+
+export interface GameLifecycleTeardownOptions {
+  readonly target?: LifecycleEventTarget | null;
+  readonly hot?: HotModuleLike | null;
+  readonly destroyEventName?: string;
+  readonly onDestroy?: () => void;
+}
+
+export function bindGameLifecycleTeardown(
+  game: LifecycleDestroyableGame,
+  options: GameLifecycleTeardownOptions = {},
+): () => void {
+  const target =
+    options.target !== undefined
+      ? options.target
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  const hot = options.hot ?? null;
+  const destroyEventName = options.destroyEventName ?? Phaser.Core.Events.DESTROY;
+
+  let destroyed = false;
+  let listenersDetached = false;
+  let onDestroyCalled = false;
+
+  const runOnDestroyOnce = (): void => {
+    if (onDestroyCalled) {
+      return;
+    }
+    onDestroyCalled = true;
+    options.onDestroy?.();
+  };
+
+  const detachWindowListeners = (): void => {
+    if (listenersDetached) {
+      return;
+    }
+    listenersDetached = true;
+    if (target && typeof target.removeEventListener === 'function') {
+      target.removeEventListener('pagehide', handlePageHide);
+    }
+  };
+
+  const handleGameDestroyed = (): void => {
+    destroyed = true;
+    detachWindowListeners();
+    runOnDestroyOnce();
+  };
+
+  const teardown = (): void => {
+    if (destroyed) {
+      detachWindowListeners();
+      runOnDestroyOnce();
+      return;
+    }
+    destroyed = true;
+    detachWindowListeners();
+    try {
+      if (typeof game.destroy === 'function') {
+        game.destroy(true);
+      }
+      // Phaser.Game#destroy defers actual teardown (`runDestroy`) until the next
+      // requestAnimationFrame tick (`step()`). During non-persisted `pagehide`
+      // or Vite HMR dispose, no further RAF may run, so flush pending destruction
+      // synchronously when the game loop is already running.
+      if (
+        game.isRunning === true &&
+        game.pendingDestroy === true &&
+        typeof game.step === 'function'
+      ) {
+        game.step(0, 0);
+      }
+    } finally {
+      game.events?.off?.(destroyEventName, handleGameDestroyed);
+      runOnDestroyOnce();
+    }
+  };
+
+  const handlePageHide = (event?: PageTransitionEventLike): void => {
+    // Do not destroy the live game when the browser freezes the page into BFCache;
+    // keep listeners attached so a later non-persisted pagehide or HMR dispose still cleans up.
+    if (event?.persisted === true) {
+      return;
+    }
+    teardown();
+  };
+
+  if (target && typeof target.addEventListener === 'function') {
+    target.addEventListener('pagehide', handlePageHide);
+  }
+  if (hot && typeof hot.dispose === 'function') {
+    hot.dispose(teardown);
+  }
+  game.events?.once?.(destroyEventName, handleGameDestroyed);
+
+  return teardown;
+}
+
 function bootAshtideGame(): Phaser.Game {
   const initialMetrics = readViewportMetrics();
   const config = createPhaserGameConfig(initialMetrics);
@@ -132,24 +253,29 @@ function bootAshtideGame(): Phaser.Game {
     resizeObserver.observe(appContainer);
   }
 
-  game.events.once(Phaser.Core.Events.DESTROY, () => {
-    if (pendingRafId !== null) {
-      window.cancelAnimationFrame(pendingRafId);
-      pendingRafId = null;
-    }
-    if (pendingSettleTimer !== null) {
-      window.clearTimeout(pendingSettleTimer);
-      pendingSettleTimer = null;
-    }
-    window.removeEventListener('resize', scheduleViewportSync);
-    window.removeEventListener('orientationchange', scheduleViewportSync);
-    window.visualViewport?.removeEventListener('resize', scheduleViewportSync);
-    if (dprMediaQuery) {
-      dprMediaQuery.removeEventListener('change', handleDprChange);
-      dprMediaQuery = null;
-    }
-    resizeObserver?.disconnect();
-    resizeObserver = null;
+  const viteHot = (import.meta as ImportMeta & { readonly hot?: HotModuleLike }).hot;
+  bindGameLifecycleTeardown(game, {
+    target: window,
+    hot: viteHot,
+    onDestroy: () => {
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
+      if (pendingSettleTimer !== null) {
+        window.clearTimeout(pendingSettleTimer);
+        pendingSettleTimer = null;
+      }
+      window.removeEventListener('resize', scheduleViewportSync);
+      window.removeEventListener('orientationchange', scheduleViewportSync);
+      window.visualViewport?.removeEventListener('resize', scheduleViewportSync);
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener('change', handleDprChange);
+        dprMediaQuery = null;
+      }
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+    },
   });
 
   return game;
