@@ -67,6 +67,10 @@ import type {
 export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
 
 const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
+const CORRIDOR_FLANK_OFFSETS: readonly number[] = [0, 0.25, 0.5, 0.75];
+const FREE_LANE_OFFSETS: readonly number[] = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7];
+const spawnCandidatesScratch: number[] = [];
+const entryBandAshersScratch: Asher[] = [];
 const FAST_FORWARD_MS_PER_TIDE = 24_000;
 const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
 const FAST_FORWARD_COLD_BORE_CARD_ID = 'chassis-cold-bore-chamber';
@@ -241,6 +245,7 @@ export function getTideHpScale(tideNumber: number): number {
 }
 
 export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
+export const BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04;
 export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
 
 export function resolveTidebringerPhaseInterruptThresholdRatio(
@@ -251,6 +256,9 @@ export function resolveTidebringerPhaseInterruptThresholdRatio(
   }
   if (phase.pressure?.kind === 'ranged_barrage' && phase.ruleOverride !== undefined) {
     return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
+  }
+  if (phase.pressure?.kind === 'ranged_barrage') {
+    return BARRAGE_INTERRUPT_THRESHOLD_RATIO;
   }
   return 0;
 }
@@ -738,46 +746,43 @@ export function spawnAsherFromSpec(
     const span = Math.max(0, maxX - minX);
     const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
     const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
-    const candidates: number[] = [];
+    spawnCandidatesScratch.length = 0;
+    entryBandAshersScratch.length = 0;
 
-    if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
-      const preferLeft = baseX < centerX;
-      const primaryMin = preferLeft ? minX : rightFlankMin;
-      const primaryMax = preferLeft ? leftFlankMax : maxX;
-      const secondaryMin = preferLeft ? rightFlankMin : minX;
-      const secondaryMax = preferLeft ? maxX : leftFlankMax;
-      const pSpan = Math.max(0, primaryMax - primaryMin);
-      const sSpan = Math.max(0, secondaryMax - secondaryMin);
-      const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
-      const offsets = [0, 0.25, 0.5, 0.75];
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        const frac = (baseFrac + offsets[oi]!) % 1;
-        candidates.push(primaryMin + frac * pSpan);
-      }
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        const frac = (baseFrac + offsets[oi]!) % 1;
-        candidates.push(secondaryMin + frac * sSpan);
-      }
-    } else {
-      const offsets = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7];
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        let cx = baseX + offsets[oi]! * span;
-        if (cx < minX) {
-          cx += span;
-        } else if (cx > maxX) {
-          cx -= span;
+    try {
+      if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
+        const preferLeft = baseX < centerX;
+        const primaryMin = preferLeft ? minX : rightFlankMin;
+        const primaryMax = preferLeft ? leftFlankMax : maxX;
+        const secondaryMin = preferLeft ? rightFlankMin : minX;
+        const secondaryMax = preferLeft ? maxX : leftFlankMax;
+        const pSpan = Math.max(0, primaryMax - primaryMin);
+        const sSpan = Math.max(0, secondaryMax - secondaryMin);
+        const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
+        for (let oi = 0; oi < CORRIDOR_FLANK_OFFSETS.length; oi += 1) {
+          const frac = (baseFrac + CORRIDOR_FLANK_OFFSETS[oi]!) % 1;
+          spawnCandidatesScratch.push(primaryMin + frac * pSpan);
         }
-        candidates.push(clamp(cx, minX, maxX));
+        for (let oi = 0; oi < CORRIDOR_FLANK_OFFSETS.length; oi += 1) {
+          const frac = (baseFrac + CORRIDOR_FLANK_OFFSETS[oi]!) % 1;
+          spawnCandidatesScratch.push(secondaryMin + frac * sSpan);
+        }
+      } else {
+        for (let oi = 0; oi < FREE_LANE_OFFSETS.length; oi += 1) {
+          let cx = baseX + FREE_LANE_OFFSETS[oi]! * span;
+          if (cx < minX) {
+            cx += span;
+          } else if (cx > maxX) {
+            cx -= span;
+          }
+          spawnCandidatesScratch.push(clamp(cx, minX, maxX));
+        }
       }
-    }
 
-    let bestX = candidates[0] ?? baseX;
-    let bestClearance = Number.NEGATIVE_INFINITY;
-    for (let ci = 0; ci < candidates.length; ci += 1) {
-      const candX = candidates[ci]!;
-      let minClearance = Number.POSITIVE_INFINITY;
-      for (let ai = 0; ai < state.ashers.length; ai += 1) {
-        const other = state.ashers[ai]!;
+      const ashers = state.ashers;
+      const asherLen = ashers.length;
+      for (let ai = 0; ai < asherLen; ai += 1) {
+        const other = ashers[ai]!;
         if (
           other.hp <= 0 ||
           !Number.isFinite(other.x) ||
@@ -788,59 +793,33 @@ export function spawnAsherFromSpec(
         ) {
           continue;
         }
-        const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
-        if (clearance < minClearance) {
-          minClearance = clearance;
-        }
+        entryBandAshersScratch.push(other);
       }
-      if (minClearance > bestClearance + 1e-6) {
-        bestClearance = minClearance;
-        bestX = candX;
-        if (minClearance >= 4) {
-          break;
-        }
-      }
-    }
-    const fallbackClearanceThreshold =
-      avoidCorridor || useEntryGridFallback ? -radius * 0.25 : -radius * 0.55;
-    if (
-      !isBoss &&
-      overrideY === undefined &&
-      bestClearance < fallbackClearanceThreshold
-    ) {
-      const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
-      const preferLeft = baseX < centerX;
-      const pMin = preferLeft ? minX : rightFlankMin;
-      const pMax = preferLeft ? leftFlankMax : maxX;
-      const sMin = preferLeft ? rightFlankMin : minX;
-      const sMax = preferLeft ? maxX : leftFlankMax;
-      const flankSlots = 5;
-      const totalSlots = splitFlanks ? flankSlots * 2 : 16;
-      for (let slot = 0; slot < totalSlots; slot += 1) {
-        let candX: number;
-        if (splitFlanks) {
-          const isPrimary = slot < flankSlots;
-          const fMin = isPrimary ? pMin : sMin;
-          const fMax = isPrimary ? pMax : sMax;
-          candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
-        } else {
-          const orderedSlot = preferLeft ? slot : totalSlots - 1 - slot;
-          candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
-        }
+      const bandLen = entryBandAshersScratch.length;
+
+      let bestX = spawnCandidatesScratch[0] ?? baseX;
+      let bestClearance = Number.NEGATIVE_INFINITY;
+      for (let ci = 0; ci < spawnCandidatesScratch.length; ci += 1) {
+        const candX = spawnCandidatesScratch[ci]!;
         let minClearance = Number.POSITIVE_INFINITY;
-        for (let ai = 0; ai < state.ashers.length; ai += 1) {
-          const other = state.ashers[ai]!;
-          if (
-            other.hp <= 0 ||
-            !Number.isFinite(other.x) ||
-            !Number.isFinite(other.y) ||
-            !Number.isFinite(other.radius) ||
-            other.radius <= 0 ||
-            other.y > y + radius + other.radius + 48
-          ) {
-            continue;
+        for (let ai = 0; ai < bandLen; ai += 1) {
+          const other = entryBandAshersScratch[ai]!;
+          const sumR = radius + other.radius;
+          const dx = candX - other.x;
+          const dy = y - other.y;
+          if (minClearance < Number.POSITIVE_INFINITY) {
+            const limit = minClearance + sumR;
+            if (
+              limit < -1e-9 ||
+              dx > limit + 1e-9 ||
+              dx < -limit - 1e-9 ||
+              dy > limit + 1e-9 ||
+              dy < -limit - 1e-9
+            ) {
+              continue;
+            }
           }
-          const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
+          const clearance = Math.hypot(dx, dy) - sumR;
           if (clearance < minClearance) {
             minClearance = clearance;
           }
@@ -848,13 +827,74 @@ export function spawnAsherFromSpec(
         if (minClearance > bestClearance + 1e-6) {
           bestClearance = minClearance;
           bestX = candX;
-          if (minClearance >= 0) {
+          if (minClearance >= 4) {
             break;
           }
         }
       }
+      const fallbackClearanceThreshold =
+        avoidCorridor || useEntryGridFallback ? -radius * 0.25 : -radius * 0.55;
+      if (
+        !isBoss &&
+        overrideY === undefined &&
+        bestClearance < fallbackClearanceThreshold
+      ) {
+        const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+        const preferLeft = baseX < centerX;
+        const pMin = preferLeft ? minX : rightFlankMin;
+        const pMax = preferLeft ? leftFlankMax : maxX;
+        const sMin = preferLeft ? rightFlankMin : minX;
+        const sMax = preferLeft ? maxX : leftFlankMax;
+        const flankSlots = 5;
+        const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+        for (let slot = 0; slot < totalSlots; slot += 1) {
+          let candX: number;
+          if (splitFlanks) {
+            const isPrimary = slot < flankSlots;
+            const fMin = isPrimary ? pMin : sMin;
+            const fMax = isPrimary ? pMax : sMax;
+            candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+          } else {
+            const orderedSlot = preferLeft ? slot : totalSlots - 1 - slot;
+            candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
+          }
+          let minClearance = Number.POSITIVE_INFINITY;
+          for (let ai = 0; ai < bandLen; ai += 1) {
+            const other = entryBandAshersScratch[ai]!;
+            const sumR = radius + other.radius;
+            const dx = candX - other.x;
+            const dy = y - other.y;
+            if (minClearance < Number.POSITIVE_INFINITY) {
+              const limit = minClearance + sumR;
+              if (
+                limit < -1e-9 ||
+                dx > limit + 1e-9 ||
+                dx < -limit - 1e-9 ||
+                dy > limit + 1e-9 ||
+                dy < -limit - 1e-9
+              ) {
+                continue;
+              }
+            }
+            const clearance = Math.hypot(dx, dy) - sumR;
+            if (clearance < minClearance) {
+              minClearance = clearance;
+            }
+          }
+          if (minClearance > bestClearance + 1e-6) {
+            bestClearance = minClearance;
+            bestX = candX;
+            if (minClearance >= 0) {
+              break;
+            }
+          }
+        }
+      }
+      x = bestX;
+    } finally {
+      spawnCandidatesScratch.length = 0;
+      entryBandAshersScratch.length = 0;
     }
-    x = bestX;
   }
 
   const id = state.nextEntityId;
@@ -1462,19 +1502,8 @@ function hasEntryLineSpawnClearance(
   const ashers = state.ashers;
   const asherLen = ashers.length;
 
-  const flankSlots = 5;
-  const totalSlots = splitFlanks ? flankSlots * 2 : 16;
-  for (let slot = 0; slot < totalSlots; slot += 1) {
-    let candX: number;
-    if (splitFlanks) {
-      const isLeft = slot < flankSlots;
-      const fMin = isLeft ? minX : rightFlankMin;
-      const fMax = isLeft ? leftFlankMax : maxX;
-      candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
-    } else {
-      candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);
-    }
-    let blocked = false;
+  entryBandAshersScratch.length = 0;
+  try {
     for (let ai = 0; ai < asherLen; ai += 1) {
       const other = ashers[ai]!;
       if (
@@ -1483,24 +1512,57 @@ function hasEntryLineSpawnClearance(
         !Number.isFinite(other.x) ||
         !Number.isFinite(other.y) ||
         !Number.isFinite(other.radius) ||
-        other.radius <= 0 ||
-        other.y > y + safeRadius + other.radius + 48
+        other.radius <= 0
       ) {
         continue;
       }
       const minDist = (safeRadius + other.radius) * 0.85;
-      const dx = candX - other.x;
       const dy = y - other.y;
-      if (dx * dx + dy * dy < minDist * minDist) {
-        blocked = true;
-        break;
+      if (dy >= minDist || dy <= -minDist) {
+        continue;
       }
+      entryBandAshersScratch.push(other);
     }
-    if (!blocked) {
+
+    const bandLen = entryBandAshersScratch.length;
+    if (bandLen === 0) {
       return true;
     }
+
+    const flankSlots = 5;
+    const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+    for (let slot = 0; slot < totalSlots; slot += 1) {
+      let candX: number;
+      if (splitFlanks) {
+        const isLeft = slot < flankSlots;
+        const fMin = isLeft ? minX : rightFlankMin;
+        const fMax = isLeft ? leftFlankMax : maxX;
+        candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+      } else {
+        candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);
+      }
+      let blocked = false;
+      for (let ai = 0; ai < bandLen; ai += 1) {
+        const other = entryBandAshersScratch[ai]!;
+        const minDist = (safeRadius + other.radius) * 0.85;
+        const dx = candX - other.x;
+        if (dx >= minDist || dx <= -minDist) {
+          continue;
+        }
+        const dy = y - other.y;
+        if (dx * dx + dy * dy < minDist * minDist) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    entryBandAshersScratch.length = 0;
   }
-  return false;
 }
 
 export function stepTideSpawner(

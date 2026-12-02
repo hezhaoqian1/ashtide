@@ -1393,6 +1393,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(state.hp).toBe(hpBeforeStandoff);
 
     // 4) Transition into Phase 3 (stopRange === 0) at defenseLineY: melee cooldown resets to 0.5x (no instant tick-1 slam)
+    // [R29-S2] Phase 2 standoff transition recoiled Boss off wall; reposition at defenseLineY to test P3 wall-melee cooldown
+    boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 0;
     transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[2]!, [], {
       findBestLateralX: (baseX) => baseX,
@@ -1843,7 +1845,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     vBoss.telegraphTicksLeft = 40;
     vBoss.telegraphTotalTicks = 57;
 
-    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
+    // [R29-S1] Veilcaster P2 ranged_barrage uses BARRAGE_INTERRUPT_THRESHOLD_RATIO (0.04)
+    const thresholdRatio =
+      (vBoss.chargeInterruptThresholdRatio ?? 0) > 0 ? vBoss.chargeInterruptThresholdRatio! : 0.1;
+    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * thresholdRatio));
     const halfPlusShot = Math.ceil(thresholdDmg * 0.6);
     expect(halfPlusShot).toBeLessThan(thresholdDmg);
     expect(halfPlusShot * 2).toBeGreaterThanOrEqual(thresholdDmg);
@@ -3842,13 +3847,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(ironSliver.interrupted).toBe(false);
     expect(ironSliver.boss.telegraphKind).toBe('lunge_surge');
 
-    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt (no stagger)
+    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt ([R29-S1] 27t default stagger)
     const ironMeaningful = runIronspineShieldCase(12, 15);
     expect(ironMeaningful.hitLanded).toBe(true);
     expect(ironMeaningful.boss.shield).toBe(0);
     expect(ironMeaningful.interrupted).toBe(true);
     expect(ironMeaningful.boss.telegraphKind).toBeNull();
-    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(27);
 
     // 3. tools/balance/sim.ts parity:
     //    (a) 0.10 fallback charge_interrupt on ranged_barrage without explicit chargeInterrupt
@@ -4160,12 +4165,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
 
     // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
+    // [R29-S3] Position Boss at y=188 (124 + 46 + 14 + 4) so rawRearY === 124 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], BOSS_ENGAGE_Y);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 188);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(
