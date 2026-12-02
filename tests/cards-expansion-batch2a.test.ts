@@ -184,12 +184,12 @@ function stepAndCollect(
 
 describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
   it('registers 15 expansion / 35 total cards cleanly with exact metadata, bidirectional synergies, 92-key CardModifiers, and zero forbidden terms', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(15);
-    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(15);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 15);
-    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(35);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
+    expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(20);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(IMPLEMENTED_UPGRADE_CARDS.length + 20);
+    expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(40);
 
     const baseState = createSimState(2026001);
     expect(Object.keys(baseState.cardMods).length).toBe(96);
