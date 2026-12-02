@@ -163,6 +163,7 @@ class AuditMockGraphics {
   public strokeRectCount = 0;
   public pathYs: number[] = [];
   public pathXs: number[] = [];
+  public lineCalls: Array<{ width: number; color: number; alpha: number }> = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -202,6 +203,7 @@ class AuditMockGraphics {
     this.strokeRectCount = 0;
     this.pathYs = [];
     this.pathXs = [];
+    this.lineCalls = [];
     return this;
   }
 
@@ -215,6 +217,7 @@ class AuditMockGraphics {
     this.lastLineWidth = width;
     this.lastLineColor = color;
     this.lastLineAlpha = alpha;
+    this.lineCalls.push({ width, color, alpha });
     return this;
   }
 
@@ -406,6 +409,7 @@ interface SceneAccess {
   endCooldownMs: number;
   devStartTide: number | null;
   bossBarNameLabel: AuditMockText;
+  bossBarFormLabel: AuditMockText;
   bossBarHpLabel: AuditMockText;
   bossLawBadgeLabel: AuditMockText;
   bossWarningTitleLabel: AuditMockText;
@@ -11996,6 +12000,248 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       );
       expect(frame1.bar.justShiftedPhase).toBe(false);
       expect(frame1.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+    });
+  });
+
+  describe('Commit #56: Top Boss HP Bar Live Counterplay Telegraph Prompts & Canvas2D lunge_surge Chevron Parity', () => {
+    const measureBossBarLabelPx = (text: string, fontSize: number): number => {
+      let px = 0;
+      for (const ch of text) {
+        px += /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? fontSize : fontSize * 0.58;
+      }
+      return px;
+    };
+
+    it('1. renders all 4 live counterplay prompt tags across all 4 Tidebringers, suppresses while entering/staggered, transitions shield drop mid-barrage, and guarantees zero overlap & zero 60Hz rebuilds', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        lastBossBarTelegraphTagCode: number;
+        lastBossBarHpX: number;
+        resetBossHudCache: () => void;
+        startNewRun: () => void;
+        setTextIfChanged: (label: AuditMockText, next: string) => void;
+      };
+
+      const renderBossBarCase = (tide: number, boss: Asher): string => {
+        s.sim.phase = 'combat';
+        s.sim.tide = tide;
+        s.sim.ashers = [boss];
+        s.bossPresentation.update(
+          { tide, tideTick: 300, pendingSpawns: [], activeBoss: boss, visualTimeMs: 600 },
+          16,
+          DEFAULT_ACCESSIBILITY,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        return s.bossBarHpLabel.text;
+      };
+
+      const assertNoHeaderCollision = (label: string): void => {
+        const nameRight = s.bossBarNameLabel.x + measureBossBarLabelPx(s.bossBarNameLabel.text, 12);
+        const formLeft = s.bossBarFormLabel.x - measureBossBarLabelPx(s.bossBarFormLabel.text, 11);
+        const hpW = measureBossBarLabelPx(s.bossBarHpLabel.text, 11);
+        const hpLeft = s.bossBarHpLabel.x - hpW * 0.5;
+        const hpRight = s.bossBarHpLabel.x + hpW * 0.5;
+        expect(s.bossBarHpLabel.text.length, `${label}: concise safe char length`).toBeLessThanOrEqual(36);
+        expect(hpLeft - nameRight, `${label}: clearance from bossBarNameLabel`).toBeGreaterThanOrEqual(8);
+        expect(formLeft - hpRight, `${label}: clearance from bossBarFormLabel`).toBeGreaterThanOrEqual(8);
+      };
+
+      // Case 1: lunge_surge across T5 Ironspine P3, T15 Breachfang P1, and T20 Ashencrown P3 -> [蓄力可断]
+      const ironLunge = makeIronspineAsher({
+        id: 5601,
+        formIndex: 3,
+        hp: 560,
+        maxHp: 560,
+        shield: 78,
+        maxShield: 78,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 45,
+      });
+      expect(renderBossBarCase(5, ironLunge)).toBe('560 / 560  [盾 78]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+      assertNoHeaderCollision('T5 Ironspine P3 lunge_surge');
+
+      const breachLunge = makeBreachfangAsher({
+        id: 5602,
+        formIndex: 1,
+        hp: 1500,
+        maxHp: 1500,
+        shield: 210,
+        maxShield: 210,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 40,
+        telegraphTotalTicks: 69,
+      });
+      expect(renderBossBarCase(15, breachLunge)).toBe('1500 / 1500  [盾 210]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+      assertNoHeaderCollision('T15 Breachfang P1 lunge_surge');
+
+      // Case 2 & 3: ranged_barrage shielded ([可反噬盾]) -> unshielded ([齐射可断]) mid-telegraph on T10 Veilcaster & T20 Ashencrown
+      const veilBarrage = makeVeilcasterAsher({
+        id: 5603,
+        formIndex: 2,
+        hp: 950,
+        maxHp: 950,
+        shield: 95,
+        maxShield: 95,
+        activeTetherCount: 0,
+        shieldTetherReduction: 0,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 42,
+        telegraphTotalTicks: 57,
+      });
+      expect(renderBossBarCase(10, veilBarrage)).toBe('950 / 950  [盾 95]  [可反噬盾]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(2);
+      assertNoHeaderCollision('T10 Veilcaster P2 shielded ranged_barrage');
+
+      // Synthetic worst-case T10: shield + 2 tethers + shielded barrage still clears both left & right labels
+      veilBarrage.shield = 152;
+      veilBarrage.maxShield = 152;
+      veilBarrage.activeTetherCount = 2;
+      veilBarrage.shieldTetherReduction = 0.45;
+      expect(renderBossBarCase(10, veilBarrage)).toBe('950 / 950  [盾 152]  [织盾×2]  [可反噬盾]');
+      assertNoHeaderCollision('T10 Veilcaster worst-case shield + tether + barrage');
+
+      // Shield breaks mid-barrage -> switches cleanly from [可反噬盾] to [齐射可断]
+      veilBarrage.activeTetherCount = 0;
+      veilBarrage.shield = 0;
+      expect(renderBossBarCase(10, veilBarrage)).toBe('950 / 950  [齐射可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(3);
+      assertNoHeaderCollision('T10 Veilcaster P2 unshielded ranged_barrage');
+
+      // Case 4 + T20 worst-case width safety: 7200 / 7200 [盾 720] across all 4 tags with 'Ⅲ 三律·红线死斗' on right
+      const ashenBoss = makeAshencrownAsher({
+        id: 5604,
+        formIndex: 3,
+        hp: 7200,
+        maxHp: 7200,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 35,
+        telegraphTotalTicks: 54,
+      });
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [热浪控温]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(4);
+      assertNoHeaderCollision('T20 Ashencrown 7200/7200 [盾 720] heat_flare');
+
+      ashenBoss.telegraphKind = 'ranged_barrage';
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [可反噬盾]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(2);
+      assertNoHeaderCollision('T20 Ashencrown 7200/7200 [盾 720] shielded ranged_barrage');
+
+      ashenBoss.telegraphKind = 'lunge_surge';
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+      assertNoHeaderCollision('T20 Ashencrown 7200/7200 [盾 720] lunge_surge');
+
+      // Zero 60Hz string rebuild / zero redundant setText or setPosition across 60 steady frames
+      const setTextSpy = vi.spyOn(s.bossBarHpLabel, 'setText');
+      const setPosSpy = vi.spyOn(s.bossBarHpLabel, 'setPosition');
+      for (let f = 0; f < 60; f += 1) {
+        ashenBoss.telegraphTicksLeft = Math.max(1, 35 - (f % 20));
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+      }
+      expect(setTextSpy).toHaveBeenCalledTimes(0);
+      expect(setPosSpy).toHaveBeenCalledTimes(0);
+      setTextSpy.mockRestore();
+      setPosSpy.mockRestore();
+
+      // Suppression 1: entering Boss suppresses telegraph prompt
+      ashenBoss.entranceComplete = false;
+      ashenBoss.y = 90;
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(0);
+
+      // Suppression 2: interruptStaggered suppresses telegraph prompt and preserves canonical [破招僵直]
+      ashenBoss.entranceComplete = true;
+      ashenBoss.y = 260;
+      ashenBoss.chargeInterruptStaggerTicks = 30;
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [破招僵直]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(0);
+
+      // Suppression 3: telegraphTicksLeft === 0 clears prompt
+      ashenBoss.chargeInterruptStaggerTicks = 0;
+      ashenBoss.telegraphTicksLeft = 0;
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(0);
+
+      // Clean cache reset on resetBossHudCache() and startNewRun()
+      ashenBoss.telegraphTicksLeft = 24;
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+      internals.resetBossHudCache();
+      expect(internals.lastBossBarTelegraphTagCode).toBe(-1);
+      expect(internals.lastBossBarHpX).toBe(-1);
+
+      expect(renderBossBarCase(20, ashenBoss)).toBe('7200 / 7200  [盾 720]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+      internals.startNewRun();
+      expect(internals.lastBossBarTelegraphTagCode).toBe(-1);
+      expect(internals.lastBossBarHpX).toBe(-1);
+    });
+
+    it('2. preserves Canvas2D lunge_surge 2.8px chevron lineStyle parity (audit-r10) while keeping exact Liang-Barsky wall & defenseLineY clipping ([R23-4b])', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // A. Mid-road onset Ironspine F3 emits >= 3 width=2.8 chevron lineStyle calls with WCAG >= 3.0:1 vs asphalt
+      const ironOnset = makeIronspineAsher({
+        id: 5610,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 45,
+        telegraphTotalTicks: 45,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironOnset, 270, 260, 1, 'elite');
+      const chevLines = s.worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05);
+      expect(chevLines.length).toBeGreaterThanOrEqual(3);
+      for (const c of chevLines) {
+        expect(blendedContrastRatio(c.color, c.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
+      }
+
+      // B. Left-edge & bottom-wall straddling Breachfang clips at exact Liang-Barsky boundary (zero bent vertices, zero spill)
+      const breachWall = makeBreachfangAsher({
+        id: 5611,
+        formIndex: 3,
+        x: 68,
+        y: 686,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachWall, 68, 686, 1, 'elite');
+      // Chevron 0 (800..812) + straddling Chevron 1 (818..830 clipped at y=820) emit 2 lines; Chevron 2 (836..848) skips cleanly
+      expect(s.worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05).length).toBe(2);
+      for (const px of s.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of s.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      expect(s.worldGfx.pathYs.some((py) => py >= 811 && py <= DEFENSE_LINE_Y + 1e-4)).toBe(true);
+      // Verify exact Liang-Barsky left-wall slope intersection (at x=ROAD_LEFT, y is strictly sloped > topY=800, not clamped to 800)
+      const leftWallClipYs = s.worldGfx.pathXs
+        .map((px, idx) => ({ px, py: s.worldGfx.pathYs[idx]! }))
+        .filter((pt) => Math.abs(pt.px - ROAD_LEFT) < 0.1 && pt.py >= 800 && pt.py <= 812);
+      expect(leftWallClipYs.some((pt) => pt.py > 801 && pt.py < 811)).toBe(true);
     });
   });
 });
