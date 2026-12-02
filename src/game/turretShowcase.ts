@@ -1,5 +1,6 @@
 import { TURRETS, TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretDef, TurretDelivery, TurretId } from '../data/types.ts';
+import type { TurretSpecBonuses } from '../sim/turretAdapter.ts';
 import {
   getTurretFeelProfile,
   type BurnZoneSnapshot,
@@ -464,15 +465,37 @@ function finiteNonNeg(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function sanitizeBonusRatio(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value;
+}
+
+function scaleStatWithBonus(base: number, bonusRatio: number): number {
+  const safeBase = finiteNonNeg(base);
+  if (!Number.isFinite(bonusRatio) || bonusRatio <= 0) {
+    return safeBase;
+  }
+  const product = safeBase * (1 + bonusRatio);
+  if (!Number.isFinite(product)) {
+    return safeBase;
+  }
+  const scaled = Number(product.toFixed(2));
+  return scaled === 0 ? 0 : scaled;
+}
+
 function getDeliveryPhysics(delivery: TurretDelivery): DeliveryPhysics {
   return hasOwn(DELIVERY_PHYSICS, delivery) ? DELIVERY_PHYSICS[delivery] : DELIVERY_PHYSICS.rapid_stream;
 }
 
-function computeRawImpactScore(def: TurretDef): number {
+function computeRawImpactScore(def: TurretDef, damageBonusRatio = 0): number {
   const s = def.stats;
-  const baseVolley = finiteNonNeg(s.damage) * Math.max(1, finiteNonNeg(s.projectileCount));
+  const effectiveDamage = scaleStatWithBonus(s.damage, damageBonusRatio);
+  const effectiveBurnDps = s.burnDps > 0 ? scaleStatWithBonus(s.burnDps, damageBonusRatio) : 0;
+  const baseVolley = effectiveDamage * Math.max(1, finiteNonNeg(s.projectileCount));
   const rampBonus = 1 + finiteNonNeg(s.returnDamageMult) * 0.65 + finiteNonNeg(s.pierceDamageRamp) * 1.5;
-  return baseVolley * rampBonus + finiteNonNeg(s.burnDps) * finiteNonNeg(s.burnDurationSec) * 0.5;
+  return baseVolley * rampBonus + effectiveBurnDps * finiteNonNeg(s.burnDurationSec) * 0.5;
 }
 
 function computeRawCoverageScore(def: TurretDef): number {
@@ -485,10 +508,11 @@ function computeRawCoverageScore(def: TurretDef): number {
   );
 }
 
-function computeRawThermalControlScore(def: TurretDef): number {
+function computeRawThermalControlScore(def: TurretDef, coolRateBonusRatio = 0): number {
   const s = def.stats;
   const heatLoad = Math.max(1, finiteNonNeg(s.fireRate) * finiteNonNeg(s.heatPerShot));
-  return (finiteNonNeg(s.coolPerSec) / heatLoad) * (1.2 / Math.max(0.6, finiteNonNeg(s.overheatLockSec) || 1.2));
+  const effectiveCool = scaleStatWithBonus(s.coolPerSec, coolRateBonusRatio);
+  return (effectiveCool / heatLoad) * (1.2 / Math.max(0.6, finiteNonNeg(s.overheatLockSec) || 1.2));
 }
 
 const STAT_REFERENCE_MAX = (() => {
@@ -506,9 +530,9 @@ const STAT_REFERENCE_MAX = (() => {
   return { maxImpact, maxFireRate, maxCoverage, maxThermal };
 })();
 
-function formatImpactValueText(def: TurretDef): string {
+function formatImpactValueText(def: TurretDef, damageBonusRatio = 0): string {
   const s = def.stats;
-  const dmg = finiteNonNeg(s.damage);
+  const dmg = scaleStatWithBonus(s.damage, damageBonusRatio);
   const count = Math.max(1, Math.round(finiteNonNeg(s.projectileCount)));
   if (count > 1) return `${Math.round(dmg)}×${count}`;
   if (finiteNonNeg(s.returnDamageMult) > 0) return `${Math.round(dmg)}+${Math.round(dmg * s.returnDamageMult)}`;
@@ -536,19 +560,27 @@ export function getDeliveryBadgeText(delivery: TurretDelivery): string {
 
 /**
  * Computes 4 normalized stat bars in [0.12, 1.0] across all 6 canonical turrets
- * so players immediately grasp a weapon's profile in the Armory showcase.
+ * so players immediately grasp a weapon's profile in the Armory showcase,
+ * optionally applying permanent Armory meta bonuses (`barrel_calibration`, `cooling_manifold`).
  */
-export function computeTurretStatBars(def: TurretDef): readonly TurretStatBar[] {
-  const impactRatio = clamp(Math.pow(clamp01(computeRawImpactScore(def) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
+export function computeTurretStatBars(
+  def: TurretDef,
+  bonuses?: TurretSpecBonuses,
+): readonly TurretStatBar[] {
+  const damageBonusRatio = sanitizeBonusRatio(bonuses?.damageBonusRatio);
+  const coolRateBonusRatio = sanitizeBonusRatio(bonuses?.coolRateBonusRatio);
+  const effectiveCool = scaleStatWithBonus(def.stats.coolPerSec, coolRateBonusRatio);
+
+  const impactRatio = clamp(Math.pow(clamp01(computeRawImpactScore(def, damageBonusRatio) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
   const fireRateRatio = clamp(Math.pow(clamp01(finiteNonNeg(def.stats.fireRate) / STAT_REFERENCE_MAX.maxFireRate), 0.55), 0.12, 1.0);
   const coverageRatio = clamp(clamp01(computeRawCoverageScore(def) / STAT_REFERENCE_MAX.maxCoverage), 0.12, 1.0);
-  const thermalRatio = clamp(clamp01(computeRawThermalControlScore(def) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
+  const thermalRatio = clamp(clamp01(computeRawThermalControlScore(def, coolRateBonusRatio) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
 
   return Object.freeze([
-    Object.freeze({ label: '单发威力', ratio: impactRatio, valueText: formatImpactValueText(def) }),
+    Object.freeze({ label: '单发威力', ratio: impactRatio, valueText: formatImpactValueText(def, damageBonusRatio) }),
     Object.freeze({ label: '倾泻射速', ratio: fireRateRatio, valueText: `${Number(finiteNonNeg(def.stats.fireRate).toFixed(2))}/s` }),
     Object.freeze({ label: '贯穿 / 范围', ratio: coverageRatio, valueText: formatCoverageValueText(def) }),
-    Object.freeze({ label: '散热控温', ratio: thermalRatio, valueText: `${finiteNonNeg(def.stats.coolPerSec).toFixed(1)}/s` }),
+    Object.freeze({ label: '散热控温', ratio: thermalRatio, valueText: `${effectiveCool.toFixed(1)}/s` }),
   ]);
 }
 
@@ -825,6 +857,9 @@ export class TurretShowcaseController {
   private mode: ShowcaseMode = 'preview';
   private turretId: TurretId | null = null;
   private turretDef: TurretDef | null = null;
+  private effectiveDamage = 0;
+  private effectiveCoolPerSec = 0;
+  private effectiveBurnDps = 0;
   private statBars: readonly TurretStatBar[] = EMPTY_FROZEN_LIST;
   private deliveryBadgeText = '';
 
@@ -878,6 +913,9 @@ export class TurretShowcaseController {
     this.mode = 'preview';
     this.turretId = null;
     this.turretDef = null;
+    this.effectiveDamage = 0;
+    this.effectiveCoolPerSec = 0;
+    this.effectiveBurnDps = 0;
     this.statBars = EMPTY_FROZEN_LIST;
     this.deliveryBadgeText = '';
     this.aimAngle = this.manualAimAngle = -Math.PI * 0.5;
@@ -915,16 +953,26 @@ export class TurretShowcaseController {
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
   }
 
-  public open(turretId: TurretId, mode: ShowcaseMode): void {
+  public open(turretId: TurretId, mode: ShowcaseMode, bonuses?: TurretSpecBonuses): void {
     this.resetState();
     const def = hasOwn(TURRET_BY_ID, turretId) ? TURRET_BY_ID[turretId] : undefined;
     if (!def) return;
+
+    const damageBonusRatio = sanitizeBonusRatio(bonuses?.damageBonusRatio);
+    const coolRateBonusRatio = sanitizeBonusRatio(bonuses?.coolRateBonusRatio);
 
     this.openState = true;
     this.mode = mode === 'unlock' ? 'unlock' : 'preview';
     this.turretId = def.id;
     this.turretDef = def;
-    this.statBars = computeTurretStatBars(def);
+    this.effectiveDamage = scaleStatWithBonus(def.stats.damage, damageBonusRatio);
+    this.effectiveCoolPerSec = scaleStatWithBonus(def.stats.coolPerSec, coolRateBonusRatio);
+    this.effectiveBurnDps =
+      def.stats.burnDps > 0 ? scaleStatWithBonus(def.stats.burnDps, damageBonusRatio) : 14;
+    this.statBars = computeTurretStatBars(def, {
+      damageBonusRatio,
+      coolRateBonusRatio,
+    });
     this.deliveryBadgeText = getDeliveryBadgeText(def.delivery);
 
     const blueprints = hasOwn(DUMMY_FORMATIONS, def.delivery)
@@ -996,7 +1044,7 @@ export class TurretShowcaseController {
       this.heatRatio = clamp(this.heatRatio - HEAT_VENT_COOL_PER_SEC * dtSec, 0, 0.88);
       if (this.heatRatio <= HEAT_VENT_RESUME_THRESHOLD) this.venting = false;
     } else {
-      this.heatRatio = clamp(this.heatRatio - (finiteNonNeg(def.stats.coolPerSec) / 100) * 0.55 * dtSec, 0, 0.88);
+      this.heatRatio = clamp(this.heatRatio - (this.effectiveCoolPerSec / 100) * 0.55 * dtSec, 0, 0.88);
     }
 
     this.stepRings(clampedDtMs);
@@ -1202,7 +1250,7 @@ export class TurretShowcaseController {
     slot.vx = 0;
     slot.vy = 0;
     slot.radius = physics.radius;
-    slot.baseDamage = def.stats.damage;
+    slot.baseDamage = this.effectiveDamage;
     slot.armorShred = def.stats.armorShred;
     slot.knockbackPx = physics.knockbackPx;
     slot.inRedline = inRedline;
@@ -1275,7 +1323,7 @@ export class TurretShowcaseController {
       slot.blastRadius = MORTAR_BLAST_RADIUS_PX;
       slot.fuseDurationMs = MORTAR_FUSE_MS;
       slot.fuseProgress = 0;
-      slot.burnDps = def.stats.burnDps > 0 ? def.stats.burnDps : 14;
+      slot.burnDps = this.effectiveBurnDps;
       return;
     }
 
