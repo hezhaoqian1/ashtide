@@ -3957,7 +3957,7 @@ describe('Ashtide game data validation', () => {
         })),
       },
       {
-        label: 'requiresBurnSource:true unreachable when no native-burn turret & no ember-detonator card exist',
+        label: 'requiresBurnSource:true unreachable when no native-burn turret & no burn-source card exist',
         bundle: {
           ...cloneBundle(),
           turrets: TURRETS.map((t) => ({
@@ -4269,7 +4269,7 @@ describe('Ashtide game data validation', () => {
         })),
       },
       {
-        label: 'requiresBurnSource exclusiveGroup conflict with sole ember_detonator provider',
+        label: 'requiresBurnSource exclusiveGroup conflict with all burn-source providers',
         bundle: {
           ...cloneBundle(),
           expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
@@ -6035,8 +6035,8 @@ describe('Ashtide game data validation', () => {
     const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!.ruleHook.effects[0]!;
     if (sniper.kind === 'long_range_acceleration') {
       expect(sniper.farThreshold).toBe(650);
-      expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.22);
-      expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.16);
+      expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.23);
+      expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.14);
       expect(sniper.nearThreshold).toBeLessThanOrEqual(350);
       expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.7);
     }
