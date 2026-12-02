@@ -64,6 +64,8 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
   readonly ops: RecordedDrawOp[] = [];
   readonly allVertices: RecordedVertex[] = [];
   styleAndPathCalls = 0;
+  fillStyleCalls = 0;
+  readonly fillStyleLog: Array<{ readonly color: number; readonly alpha: number }> = [];
   arcCalls = 0;
   roundedRectCalls = 0;
 
@@ -99,6 +101,8 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
 
   fillStyle(color: number, alpha = 1): this {
     this.styleAndPathCalls += 1;
+    this.fillStyleCalls += 1;
+    this.fillStyleLog.push({ color, alpha });
     this.fillColor = color;
     this.fillAlpha = alpha;
     return this;
@@ -3691,49 +3695,49 @@ describe('Batch 2B procedural battlefield renderers (#24, #30, #38, #44, #57)', 
         name: '#24 drawFurnaceOverpressureBlast (stacks=1)',
         render: (g, flashEnabled, flashIntensity) =>
           drawFurnaceOverpressureBlast(g, { x: 270, y: 420, radiusPx: 74, stacks: 1, progress: 0.35, flashEnabled, flashIntensity, seed: 24, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#24 drawFurnaceOverpressureBlast (stacks=5)',
         render: (g, flashEnabled, flashIntensity) =>
           drawFurnaceOverpressureBlast(g, { x: 270, y: 420, radiusPx: 74, stacks: 5, progress: 0.35, flashEnabled, flashIntensity, seed: 24, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#30 drawVacuumSlipstreamLane',
         render: (g, flashEnabled, flashIntensity) =>
           drawVacuumSlipstreamLane(g, { x0: 180, y0: 220, x1: 360, y1: 620, halfWidthPx: 26, remainingRatio: 0.75, timeSec: 0.3, flashEnabled, flashIntensity, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#38 drawResonanceCraterFx (anchor, stacks=2)',
         render: (g, flashEnabled, flashIntensity) =>
           drawResonanceCraterFx(g, { x: 270, y: 420, radiusPx: 44, mode: 'anchor', stacks: 2, progress: 0.35, flashEnabled, flashIntensity, seed: 38, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#38 drawResonanceCraterFx (detonate, stacks=3)',
         render: (g, flashEnabled, flashIntensity) =>
           drawResonanceCraterFx(g, { x: 270, y: 420, radiusPx: 84, mode: 'detonate', stacks: 3, progress: 0.35, flashEnabled, flashIntensity, seed: 38, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#44 drawCapacitorStrikeBolt',
         render: (g, flashEnabled, flashIntensity) =>
           drawCapacitorStrikeBolt(g, { x: 270, y: 460, topY: 74, groundRadiusPx: 32, progress: 0.35, flashEnabled, flashIntensity, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        selectPrimary: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
       {
         name: '#57 drawSlagMineStake (arming)',
         render: (g, flashEnabled, flashIntensity) =>
           drawSlagMineStake(g, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 0.4, triggeredFlash: 0, flashEnabled, flashIntensity, timeSec: 0.2, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.color !== 0x282e38),
+        selectPrimary: (ops) => ops.filter((op) => op.color !== 0x282e38 && op.color !== 0x0d1015),
       },
       {
         name: '#57 drawSlagMineStake (armed + triggered)',
         render: (g, flashEnabled, flashIntensity) =>
           drawSlagMineStake(g, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 1, flashEnabled, flashIntensity, timeSec: 0.2, bounds: HIGHWAY_CLIP_BOUNDS }),
-        selectPrimary: (ops) => ops.filter((op) => op.color !== 0x282e38),
+        selectPrimary: (ops) => ops.filter((op) => op.color !== 0x282e38 && op.color !== 0x0d1015),
       },
     ];
 
@@ -3991,12 +3995,12 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
       {
         name: 'CapacitorStrikeBolt (incl. outer halo)',
         render: (g, on, p) => drawCapacitorStrikeBolt(g, { x: 270, y: 460, topY: 74, groundRadiusPx: 32, progress: p, flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS }),
-        select: (ops) => ops,
+        select: (ops) => ops.filter((op) => op.color !== 0x0d1015),
       },
       {
         name: 'ResonanceCrater (stacks=1)',
         render: (g, on, p) => drawResonanceCraterFx(g, { x: 270, y: 420, radiusPx: 54, mode: 'detonate', stacks: 1, progress: p, flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 38, bounds: HIGHWAY_CLIP_BOUNDS }),
-        select: (ops) => ops.filter((op) => op.alpha >= 0.65),
+        select: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== 0x0d1015),
       },
     ];
 
@@ -4095,5 +4099,551 @@ describe('[R47-D3 · P2] Card-face icons & upgrade chrome zero-strokePath WebGL 
         }
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. [R51-X1 / R53-D1 · P0], [R51-X2 · P1] & [R51-X3 · P2] Batch 2B Visual Gates
+// ---------------------------------------------------------------------------
+
+describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG contrast & [R51-X3] Stake fillStyle batching', () => {
+  const DARK_BACKING_HEX = 0x0d1015;
+  const BG_ASPHALT_22 = 0x22262e;
+  const BG_LANE_46 = 0x464b56;
+  const BG_SCORCH_BC = 0xbc8025;
+  const EIGHT_FLASH_LEVELS: ReadonlyArray<{
+    readonly label: string;
+    readonly flashEnabled: boolean;
+    readonly flashIntensity: number;
+  }> = [
+    { label: 'Flash-OFF (false/1.0)', flashEnabled: false, flashIntensity: 1.0 },
+    { label: '0%', flashEnabled: true, flashIntensity: 0 },
+    { label: '5%', flashEnabled: true, flashIntensity: 0.05 },
+    { label: '15%', flashEnabled: true, flashIntensity: 0.15 },
+    { label: '25%', flashEnabled: true, flashIntensity: 0.25 },
+    { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+    { label: '75%', flashEnabled: true, flashIntensity: 0.75 },
+    { label: '90%', flashEnabled: true, flashIntensity: 0.9 },
+    { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+  ];
+
+  const bulwarkBg2x = (flashOn: boolean): number => {
+    const auraHex = flashOn ? 0x67e8f9 : 0x38bdf8;
+    const auraAlpha = flashOn ? 0.14 : 0.06;
+    return compositeColorOverBg(auraHex, auraAlpha, compositeColorOverBg(auraHex, auraAlpha, 0x333845));
+  };
+
+  it('[R51-X1 / R53-D1 · P0] honors alphaScale in #24/#30/#38/#44: single |ΔL| < 0.045, 2x stacked < 0.085 at 0.24 & 0.16, zero dark backing when throttled, and strict 8-level Flash monotonicity', () => {
+    const bgLum22 = computeRelativeLuminance(BG_ASPHALT_22);
+
+    const renderers: ReadonlyArray<{
+      readonly name: string;
+      readonly run: (
+        g: ProceduralGraphicsLike,
+        flashEnabled: boolean,
+        flashIntensity: number,
+        alphaScale?: number,
+      ) => void;
+    }> = [
+      {
+        name: '#24 FurnaceOverpressureBlast (stacks=5, p=0)',
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawFurnaceOverpressureBlast(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 74,
+            stacks: 5,
+            progress: 0,
+            flashEnabled,
+            flashIntensity,
+            seed: 24,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+            ...(alphaScale !== undefined ? { alphaScale } : {}),
+          }),
+      },
+      {
+        name: '#30 VacuumSlipstreamLane (rem=1)',
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawVacuumSlipstreamLane(g, {
+            x0: 180,
+            y0: 220,
+            x1: 360,
+            y1: 620,
+            halfWidthPx: 26,
+            remainingRatio: 1,
+            timeSec: 0.3,
+            flashEnabled,
+            flashIntensity,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+            ...(alphaScale !== undefined ? { alphaScale } : {}),
+          }),
+      },
+      {
+        name: '#38 ResonanceCraterFx (detonate, stacks=3, p=0)',
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawResonanceCraterFx(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 84,
+            mode: 'detonate',
+            stacks: 3,
+            progress: 0,
+            flashEnabled,
+            flashIntensity,
+            seed: 38,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+            ...(alphaScale !== undefined ? { alphaScale } : {}),
+          }),
+      },
+      {
+        name: '#38 ResonanceCraterFx (anchor, stacks=3, p=0)',
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawResonanceCraterFx(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 48,
+            mode: 'anchor',
+            stacks: 3,
+            progress: 0,
+            flashEnabled,
+            flashIntensity,
+            seed: 38,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+            ...(alphaScale !== undefined ? { alphaScale } : {}),
+          }),
+      },
+      {
+        name: '#44 CapacitorStrikeBolt (p=0)',
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawCapacitorStrikeBolt(g, {
+            x: 270,
+            y: 460,
+            topY: 74,
+            groundRadiusPx: 32,
+            progress: 0,
+            flashEnabled,
+            flashIntensity,
+            seed: 44,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+            ...(alphaScale !== undefined ? { alphaScale } : {}),
+          }),
+      },
+    ];
+
+    for (const r of renderers) {
+      // 1. Default / boundary alphaScale semantics
+      const gDefault = new RecordingMockGraphics(true);
+      const gOne = new RecordingMockGraphics(true);
+      const gNaN = new RecordingMockGraphics(true);
+      const gOver = new RecordingMockGraphics(true);
+      const gZero = new RecordingMockGraphics(true);
+      const gNeg = new RecordingMockGraphics(true);
+      r.run(gDefault, false, 0, undefined);
+      r.run(gOne, false, 0, 1);
+      r.run(gNaN, false, 0, Number.NaN);
+      r.run(gOver, false, 0, 2.5);
+      r.run(gZero, false, 0, 0);
+      r.run(gNeg, false, 0, -0.5);
+
+      expect(gOne.ops, `${r.name} alphaScale=1 matches default`).toEqual(gDefault.ops);
+      expect(gNaN.ops, `${r.name} alphaScale=NaN defaults to 1`).toEqual(gDefault.ops);
+      expect(gOver.ops, `${r.name} alphaScale=2.5 clamps to 1`).toEqual(gDefault.ops);
+      expect(gZero.ops, `${r.name} alphaScale=0 emits 0 ops`).toHaveLength(0);
+      expect(gZero.styleAndPathCalls, `${r.name} alphaScale=0 zero style leak`).toBe(0);
+      expect(gNeg.ops, `${r.name} alphaScale=-0.5 emits 0 ops`).toHaveLength(0);
+      expect(gNeg.styleAndPathCalls, `${r.name} alphaScale=-0.5 zero style leak`).toBe(0);
+
+      // 2. Throttled (!bright) strobe budget across alphaScale = 0.16, 0.24, 0.50 & ALL 8 Flash intensities
+      const peakDeltaByScale: Record<number, number> = {};
+      for (const scale of [0.16, 0.24, 0.5] as const) {
+        let maxSingleDelta = 0;
+        let maxStacked2xDelta = 0;
+        const peakCompLums: number[] = [];
+        const peakColorLums: number[] = [];
+        const weightedSums: number[] = [];
+
+        for (const lvl of EIGHT_FLASH_LEVELS) {
+          const gThrot = new RecordingMockGraphics(true);
+          r.run(gThrot, lvl.flashEnabled, lvl.flashIntensity, scale);
+          assertAllVerticesFinite(gThrot);
+          assertVerticesInsideBounds(
+            gThrot,
+            HIGHWAY_CLIP_BOUNDS.minX,
+            HIGHWAY_CLIP_BOUNDS.maxX,
+            HIGHWAY_CLIP_BOUNDS.minY,
+            HIGHWAY_CLIP_BOUNDS.maxY,
+          );
+          expect(gThrot.ops.length, `${r.name} scale=${scale} ${lvl.label} ops > 0`).toBeGreaterThan(0);
+          expect(gThrot.ops.length, `${r.name} scale=${scale} ${lvl.label} single-layer < bright`).toBeLessThan(
+            gDefault.ops.length,
+          );
+          expect(gThrot.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+          expect(gThrot.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+          expect(gThrot.arcCalls).toBe(0);
+          expect(gThrot.roundedRectCalls).toBe(0);
+
+          // MUST emit zero dark backing strokes when throttled (!bright)
+          const darkBackingOps = gThrot.ops.filter((op) => op.color === DARK_BACKING_HEX);
+          expect(darkBackingOps, `${r.name} scale=${scale} ${lvl.label} zero dark backing`).toHaveLength(0);
+
+          let lvlPeakCompLum = 0;
+          for (const op of gThrot.ops) {
+            const comp1 = compositeColorOverBg(op.color, op.alpha, BG_ASPHALT_22);
+            const comp2 = compositeColorOverBg(op.color, op.alpha, comp1);
+            const lum1 = computeRelativeLuminance(comp1);
+            const lum2 = computeRelativeLuminance(comp2);
+            const dL1 = Math.abs(lum1 - bgLum22);
+            const dL2 = Math.abs(lum2 - bgLum22);
+            if (dL1 > maxSingleDelta) maxSingleDelta = dL1;
+            if (dL2 > maxStacked2xDelta) maxStacked2xDelta = dL2;
+            if (lum1 > lvlPeakCompLum) lvlPeakCompLum = lum1;
+            expect(dL1, `${r.name} scale=${scale} ${lvl.label} single |ΔL| < 0.045`).toBeLessThan(0.045);
+            expect(dL2, `${r.name} scale=${scale} ${lvl.label} 2x stacked |ΔL| < 0.085`).toBeLessThan(0.085);
+          }
+
+          const stats = measureEffectiveBrightness(gThrot);
+          peakCompLums.push(lvlPeakCompLum);
+          peakColorLums.push(stats.peakColorLum);
+          weightedSums.push(stats.weightedSum);
+        }
+
+        peakDeltaByScale[scale] = maxSingleDelta;
+        expect(maxSingleDelta, `${r.name} scale=${scale} peak single |ΔL| < 0.045`).toBeLessThan(0.045);
+        expect(maxStacked2xDelta, `${r.name} scale=${scale} peak 2x |ΔL| < 0.085`).toBeLessThan(0.085);
+
+        // Flash-OFF matches 0% and is strictly monotonic across all 8 Flash levels
+        expect(weightedSums[0]!, `${r.name} scale=${scale} Flash-OFF === 0%`).toBeCloseTo(weightedSums[1]!, 9);
+        for (let i = 1; i < EIGHT_FLASH_LEVELS.length; i += 1) {
+          expect(peakCompLums[i]!, `${r.name} scale=${scale} compLum mono[${i}]`).toBeGreaterThanOrEqual(
+            peakCompLums[i - 1]! - 1e-9,
+          );
+          expect(peakColorLums[i]!, `${r.name} scale=${scale} colorLum mono[${i}]`).toBeGreaterThanOrEqual(
+            peakColorLums[i - 1]! - 1e-9,
+          );
+          expect(weightedSums[i]!, `${r.name} scale=${scale} weightedSum mono[${i}]`).toBeGreaterThanOrEqual(
+            weightedSums[i - 1]! - 1e-9,
+          );
+        }
+        expect(
+          weightedSums[weightedSums.length - 1]!,
+          `${r.name} scale=${scale} 100% > Flash-OFF`,
+        ).toBeGreaterThan(weightedSums[0]!);
+      }
+      expect(peakDeltaByScale[0.16]!, `${r.name} 0.16 < 0.24 deltaL`).toBeLessThan(peakDeltaByScale[0.24]!);
+
+      // 3. Bright mode 8-level Flash monotonicity
+      const brightPeakColorLums: number[] = [];
+      const brightWeightedSums: number[] = [];
+      for (const lvl of EIGHT_FLASH_LEVELS) {
+        const gBright = new RecordingMockGraphics(true);
+        r.run(gBright, lvl.flashEnabled, lvl.flashIntensity, 1);
+        const stats = measureEffectiveBrightness(gBright);
+        brightPeakColorLums.push(stats.peakColorLum);
+        brightWeightedSums.push(stats.weightedSum);
+      }
+      expect(brightWeightedSums[0]!, `${r.name} bright Flash-OFF === 0%`).toBeCloseTo(brightWeightedSums[1]!, 9);
+      for (let i = 1; i < EIGHT_FLASH_LEVELS.length; i += 1) {
+        expect(brightPeakColorLums[i]!).toBeGreaterThanOrEqual(brightPeakColorLums[i - 1]! - 1e-9);
+        expect(brightWeightedSums[i]!).toBeGreaterThanOrEqual(brightWeightedSums[i - 1]! - 1e-9);
+      }
+      expect(brightWeightedSums[brightWeightedSums.length - 1]!).toBeGreaterThan(brightWeightedSums[0]!);
+    }
+
+    // 4. #57 SlagMineStake 8-level Flash monotonicity
+    const stakeWeighted: number[] = [];
+    const stakePeakLum: number[] = [];
+    for (const lvl of EIGHT_FLASH_LEVELS) {
+      const g = new RecordingMockGraphics(true);
+      drawSlagMineStake(g, {
+        x: 270,
+        y: 500,
+        stakeRadiusPx: 14,
+        triggerRadiusPx: 34,
+        armedRatio: 1,
+        triggeredFlash: 0.5,
+        flashEnabled: lvl.flashEnabled,
+        flashIntensity: lvl.flashIntensity,
+        timeSec: 0.25,
+        bounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      const stats = measureEffectiveBrightness(g);
+      stakePeakLum.push(stats.peakColorLum);
+      stakeWeighted.push(stats.weightedSum);
+    }
+    expect(stakeWeighted[0]!).toBeCloseTo(stakeWeighted[1]!, 9);
+    for (let i = 1; i < EIGHT_FLASH_LEVELS.length; i += 1) {
+      expect(stakePeakLum[i]!).toBeGreaterThanOrEqual(stakePeakLum[i - 1]! - 1e-9);
+      expect(stakeWeighted[i]!).toBeGreaterThanOrEqual(stakeWeighted[i - 1]! - 1e-9);
+    }
+    expect(stakeWeighted[stakeWeighted.length - 1]!).toBeGreaterThan(stakeWeighted[0]!);
+  });
+
+  it('[R51-X2 · P1] draws 0x0d1015 @ 0.72-0.78 (+2px) dark backing in bright mode for all 5 Batch 2B visualizers achieving >= 3.05:1 WCAG contrast over #22262e, #464b56, 2xBulwark & #bc8025', () => {
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly expectedBackAlphaPeak: number;
+      readonly visFade: number;
+      readonly render: (g: ProceduralGraphicsLike, flashOn: boolean) => void;
+      readonly selectBackedForeground: (ops: readonly RecordedDrawOp[]) => readonly RecordedDrawOp[];
+    }> = [
+      {
+        name: '#24 drawFurnaceOverpressureBlast (stacks=1, p=0.35)',
+        expectedBackAlphaPeak: 0.74,
+        visFade: 1 - 0.35 * 0.35,
+        render: (g, flashOn) =>
+          drawFurnaceOverpressureBlast(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 74,
+            stacks: 1,
+            progress: 0.35,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            seed: 24,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#30 drawVacuumSlipstreamLane (rem=0.75)',
+        expectedBackAlphaPeak: 0.72,
+        visFade: 1 - 0.25 * 0.25,
+        render: (g, flashOn) =>
+          drawVacuumSlipstreamLane(g, {
+            x0: 180,
+            y0: 220,
+            x1: 360,
+            y1: 620,
+            halfWidthPx: 26,
+            remainingRatio: 0.75,
+            timeSec: 0.3,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#38 drawResonanceCraterFx (anchor, stacks=1, p=0.35)',
+        expectedBackAlphaPeak: 0.76,
+        visFade: 1 - 0.35 * 0.35,
+        render: (g, flashOn) =>
+          drawResonanceCraterFx(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 44,
+            mode: 'anchor',
+            stacks: 1,
+            progress: 0.35,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            seed: 38,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#38 drawResonanceCraterFx (detonate, stacks=1, p=0.35)',
+        expectedBackAlphaPeak: 0.76,
+        visFade: 1 - 0.35 * 0.35,
+        render: (g, flashOn) =>
+          drawResonanceCraterFx(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 84,
+            mode: 'detonate',
+            stacks: 1,
+            progress: 0.35,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            seed: 38,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#44 drawCapacitorStrikeBolt (p=0.35)',
+        expectedBackAlphaPeak: 0.76,
+        visFade: 1 - 0.35 * 0.35,
+        render: (g, flashOn) =>
+          drawCapacitorStrikeBolt(g, {
+            x: 270,
+            y: 460,
+            topY: 74,
+            groundRadiusPx: 32,
+            progress: 0.35,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            seed: 44,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.alpha >= 0.65 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#57 drawSlagMineStake (arming, armed=0.4)',
+        expectedBackAlphaPeak: 0.76,
+        visFade: 1,
+        render: (g, flashOn) =>
+          drawSlagMineStake(g, {
+            x: 270,
+            y: 500,
+            stakeRadiusPx: 14,
+            triggerRadiusPx: 34,
+            armedRatio: 0.4,
+            triggeredFlash: 0,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            timeSec: 0.2,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.color !== 0x282e38 && op.color !== DARK_BACKING_HEX),
+      },
+      {
+        name: '#57 drawSlagMineStake (armed + triggered)',
+        expectedBackAlphaPeak: 0.76,
+        visFade: 1,
+        render: (g, flashOn) =>
+          drawSlagMineStake(g, {
+            x: 270,
+            y: 500,
+            stakeRadiusPx: 14,
+            triggerRadiusPx: 34,
+            armedRatio: 1,
+            triggeredFlash: 1,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+            timeSec: 0.2,
+            bounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+        selectBackedForeground: (ops) => ops.filter((op) => op.color !== 0x282e38 && op.color !== DARK_BACKING_HEX),
+      },
+    ];
+
+    for (const tc of cases) {
+      for (const flashOn of [false, true]) {
+        const g = new RecordingMockGraphics(true);
+        tc.render(g, flashOn);
+        assertAllVerticesFinite(g);
+
+        const backOps = g.ops.filter((op) => op.color === DARK_BACKING_HEX);
+        expect(backOps.length, `${tc.name} flash=${flashOn} emits 0x0d1015 dark backing`).toBeGreaterThan(0);
+
+        const expectedAlpha = tc.expectedBackAlphaPeak * tc.visFade;
+        for (const bop of backOps) {
+          expect(bop.alpha, `${tc.name} backing alpha`).toBeCloseTo(expectedAlpha, 4);
+        }
+
+        // First dark backing op must be painted before its paired bright foreground op
+        const firstBackIdx = g.ops.findIndex((op) => op.color === DARK_BACKING_HEX);
+        const firstFgAfterBackIdx = g.ops.findIndex(
+          (op, idx) => idx > firstBackIdx && op.color !== DARK_BACKING_HEX && op.color !== 0x282e38 && op.alpha >= 0.65,
+        );
+        expect(firstFgAfterBackIdx, `${tc.name} dark backing drawn underneath foreground`).toBeGreaterThan(firstBackIdx);
+
+        // Dark backing bounding box must cover foreground (wider +2px stroke)
+        const backBox = mergeBounds(backOps);
+        expect(backBox.maxX - backBox.minX).toBeGreaterThan(0);
+        expect(backBox.maxY - backBox.minY).toBeGreaterThan(0);
+
+        const fgOps = tc.selectBackedForeground(g.ops);
+        expect(fgOps.length, `${tc.name} foreground ops > 0`).toBeGreaterThan(0);
+
+        const backgrounds: ReadonlyArray<{ readonly label: string; readonly hex: number }> = [
+          { label: '#22262e', hex: BG_ASPHALT_22 },
+          { label: '#464b56', hex: BG_LANE_46 },
+          { label: '2xBulwark(OFF)', hex: bulwarkBg2x(false) },
+          { label: '2xBulwark(ON)', hex: bulwarkBg2x(true) },
+          { label: '#bc8025(scorch)', hex: BG_SCORCH_BC },
+        ];
+
+        for (const bg of backgrounds) {
+          const backComp = compositeColorOverBg(DARK_BACKING_HEX, expectedAlpha, bg.hex);
+          for (const fg of fgOps) {
+            const fgOverBack = compositeColorOverBg(fg.color, fg.alpha, backComp);
+            const cr = computeContrastRatio(fgOverBack, backComp);
+            expect(
+              cr,
+              `${tc.name} flash=${flashOn} vs ${bg.label} fg=0x${fg.color.toString(16)}@${fg.alpha.toFixed(3)} CR>=3.05`,
+            ).toBeGreaterThanOrEqual(3.05);
+          }
+        }
+      }
+    }
+  });
+
+  it('[R51-X3 · P2] drawSlagMineStake batches all 8 segmented trigger ring arcs (16 chords) into 1 backing + 1 foreground strokeScratchSegs call with reduced fillStyle switches & 0 strokePath/arc/roundedRect', () => {
+    const gFast = new RecordingMockGraphics(true);
+    drawSlagMineStake(gFast, {
+      x: 270,
+      y: 500,
+      stakeRadiusPx: 14,
+      triggerRadiusPx: 34,
+      armedRatio: 1,
+      triggeredFlash: 0.5,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      timeSec: 0.2,
+      bounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    assertAllVerticesFinite(gFast);
+    assertVerticesInsideBounds(
+      gFast,
+      HIGHWAY_CLIP_BOUNDS.minX,
+      HIGHWAY_CLIP_BOUNDS.maxX,
+      HIGHWAY_CLIP_BOUNDS.minY,
+      HIGHWAY_CLIP_BOUNDS.maxY,
+    );
+
+    expect(gFast.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+    expect(gFast.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    expect(gFast.arcCalls).toBe(0);
+    expect(gFast.roundedRectCalls).toBe(0);
+
+    // Previously 14 fillStyle calls (8 separate drawArcOutlineFast loop calls for trigger ring alone).
+    // Batched into 1 backing + 1 foreground strokeScratchSegs => <= 10 total fillStyle calls even with 3 dark backing passes!
+    expect(gFast.fillStyleCalls, 'total drawSlagMineStake fillStyle switches <= 10 (down from 14)').toBeLessThanOrEqual(
+      10,
+    );
+
+    // First two fillStyle calls are the batched trigger ring dark backing (0x0d1015) + batched trigger ring foreground
+    expect(gFast.fillStyleLog[0]?.color, 'trigger ring dark backing is single fillStyle').toBe(DARK_BACKING_HEX);
+    const triggerRingColor = gFast.fillStyleLog[1]?.color;
+    expect(triggerRingColor).toBeDefined();
+    expect(triggerRingColor).not.toBe(DARK_BACKING_HEX);
+
+    // Trigger ring color switches at most twice total (1 batched 16-chord ring + 1 cardinal tick batch; previously 9!)
+    const trigRingSwitches = gFast.fillStyleLog.filter((entry) => entry.color === triggerRingColor).length;
+    expect(trigRingSwitches, 'triggerRingColor fillStyle switches <= 2 (down from 9)').toBeLessThanOrEqual(2);
+
+    // All 8 segmented arcs (16 chords * 2 triangles = 32 triangles) emitted for both backing and foreground trigger ring
+    const backingTrisBeforeFg = gFast.ops.slice(0, 32).filter((op) => op.color === DARK_BACKING_HEX).length;
+    const fgRingTris = gFast.ops.slice(32, 64).filter((op) => op.color === triggerRingColor).length;
+    expect(backingTrisBeforeFg, '16 backing ring chords -> 32 triangles').toBe(32);
+    expect(fgRingTris, '16 foreground ring chords -> 32 triangles').toBe(32);
+
+    // Fallback (Canvas2D without fillTriangle) stays finite, clipped, and uses 0 arc()/roundedRect()
+    const gSlow = new RecordingMockGraphics(false);
+    drawSlagMineStake(gSlow, {
+      x: 52,
+      y: 500,
+      stakeRadiusPx: 14,
+      triggerRadiusPx: 34,
+      armedRatio: 1,
+      triggeredFlash: 0.5,
+      flashEnabled: false,
+      flashIntensity: 0,
+      timeSec: 0.2,
+      bounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    assertAllVerticesFinite(gSlow);
+    assertVerticesInsideBounds(
+      gSlow,
+      HIGHWAY_CLIP_BOUNDS.minX,
+      HIGHWAY_CLIP_BOUNDS.maxX,
+      HIGHWAY_CLIP_BOUNDS.minY,
+      HIGHWAY_CLIP_BOUNDS.maxY,
+    );
+    expect(gSlow.arcCalls).toBe(0);
+    expect(gSlow.roundedRectCalls).toBe(0);
   });
 });
