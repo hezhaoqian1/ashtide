@@ -735,6 +735,7 @@ export class BossPresentationController {
   private walkInCompletedBossId: number | null = null;
   private hadAliveBoss = false;
   private lastBossFormIndex: BossFormIndex = 1;
+  private lastTriggeredPhaseForm: BossFormIndex = 1;
   private lastBossTidebringerId: string | undefined = undefined;
   private prevHpRatio = 1;
   private hpTrailRatio = 0;
@@ -845,6 +846,7 @@ export class BossPresentationController {
     this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
+    this.lastTriggeredPhaseForm = 1;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;
@@ -938,7 +940,12 @@ export class BossPresentationController {
   ): BossBarState {
     const normalizedFrom = normalizeBossFormIndex(fromForm);
     const normalizedTo = normalizeBossFormIndex(toForm);
-    if (normalizedTo === normalizedFrom) {
+    // [R26-R4] Deduplicate repeat phase transitions, block regressions, and ignore phase events during kill-drain
+    if (
+      normalizedTo <= normalizedFrom ||
+      normalizedTo <= this.lastTriggeredPhaseForm ||
+      this.killDrainMsLeft > 0
+    ) {
       return this.barState;
     }
     if (tidebringerId !== undefined) {
@@ -1206,6 +1213,7 @@ export class BossPresentationController {
   ): void {
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastBossFormIndex = toForm;
+    this.lastTriggeredPhaseForm = toForm;
     this.phaseFlashRemainingMs = PHASE_FLASH_DURATION_MS;
     this.phaseCalloutRemainingMs = PHASE_CALLOUT_DURATION_MS;
     this.phaseCalloutTextCache = getBossPhaseCallout(toForm, tidebringerId);
@@ -1239,7 +1247,8 @@ export class BossPresentationController {
     if (this.phaseFlashRemainingMs > 0) {
       const flashRatio = clamp01(this.phaseFlashRemainingMs / PHASE_FLASH_DURATION_MS);
       if (flashVisible) {
-        bar.phaseFlashAlpha = PHASE_FLASH_MAX_ALPHA * flashRatio * flashIntensity;
+        // [R26-R2] Floor >= 0.002 while active so 5% Flash at the 415ms tail never drops out before 420ms
+        bar.phaseFlashAlpha = Math.max(0.002, PHASE_FLASH_MAX_ALPHA * flashRatio * flashIntensity);
         bar.phaseBarFlashT = flashRatio * flashIntensity;
         bar.phaseFlashIsSteady = false;
       } else {
@@ -1310,6 +1319,7 @@ export class BossPresentationController {
         this.hpTrailHoldMs = 0;
 
         if (hadPreviousDifferentBoss) {
+          this.lastTriggeredPhaseForm = 1;
           this.phaseFlashRemainingMs = 0;
           this.phaseCalloutRemainingMs = 0;
           this.phaseCalloutTextCache = '';
@@ -1365,7 +1375,8 @@ export class BossPresentationController {
         }
       }
 
-      if (!shiftedThisTick && dtMs > 0) {
+      // [R26-R4] Preserve frame-0 peak when an explicit onPhaseChange() shift is consumed on this tick
+      if (!shiftedThisTick && !consumeExplicitShift && dtMs > 0) {
         this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
         this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
         this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
@@ -1399,11 +1410,13 @@ export class BossPresentationController {
       this.hpTrailHoldMs = 0;
       this.prevHpRatio = 0;
 
-      if (dtMs > 0) {
-        this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
-        this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
-        this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
-      }
+      // [R26-R4] Clear residual phase-switch flash, callout, and notch burst immediately on Boss death kill-drain
+      this.phaseFlashRemainingMs = 0;
+      this.phaseCalloutRemainingMs = 0;
+      this.phaseCalloutTextCache = '';
+      this.shatteredNotchRatio = null;
+      this.shatteredNotchRemainingMs = 0;
+      bar.justShiftedPhase = false;
 
       bar.visible = true;
       bar.alpha = 1;
@@ -1455,6 +1468,7 @@ export class BossPresentationController {
       }
 
       this.trackedBossId = null;
+      this.lastTriggeredPhaseForm = 1;
       this.lastBossTidebringerId = undefined;
       this.shatteredNotchRatio = null;
       this.shatteredNotchRemainingMs = 0;
@@ -1490,6 +1504,7 @@ export class BossPresentationController {
     this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
+    this.lastTriggeredPhaseForm = 1;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;

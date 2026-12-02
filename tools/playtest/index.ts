@@ -23,6 +23,7 @@ export {
 } from './cdp.ts';
 export {
   formatCliUsage,
+  formatComparableMultiRunSpreadSummary,
   formatMultiRunSpreadSummary,
   formatPolicyPairSummary,
   formatRunSummary,
@@ -71,10 +72,12 @@ export {
   compareDeterminism,
   computeHeapSummary,
   computePercentiles,
+  evaluateComparableMultiRunSpread,
   evaluateDifficultyGate,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   roundMetric,
+  type ComparableMultiRunSpreadResult,
   type MultiRunSpreadEvaluation,
 } from './stats.ts';
 export { createViteQaConfig, type ViteQaConfig, type ViteQaServerOptions } from './vite-qa.config.ts';

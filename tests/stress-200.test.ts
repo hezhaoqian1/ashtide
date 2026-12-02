@@ -8,6 +8,7 @@ import {
 import { PhaserDamageNumberRenderer } from '../src/render/phaserDamageNumbers.ts';
 import {
   ARMORED_ASHER_SPEC,
+  BOSS_ENGAGE_Y,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
   ROAD_LEFT,
@@ -1613,5 +1614,76 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     expect(t20A.finalHash).toBe(t20B.finalHash);
     expect(t20A.maxDx, `Cross-highway teleport: ${t20A.worstDxInfo}`).toBeLessThanOrEqual(72);
     expect(t20A.minRatio, `Overheat crush: ${t20A.worstCrushInfo}`).toBeGreaterThanOrEqual(0.55);
+  });
+
+  it('[R39 Bug #2] keeps Stress-150 & Stress-200 warden Bosses strictly below the 108px Top Boss HP Bar (minTopEdgeY >= 108, 0 HUD overlap frames)', () => {
+    const BOSS_HUD_BOTTOM_Y = 108;
+
+    // 1. Sustained 600-tick combat + replenish invariant on exact R39 Seg 6 repro (?stress=150&seed=42) and ?stress=200&seed=42
+    for (const targetCount of [150, 200] as const) {
+      const state = createStressSimState(42, targetCount);
+      let hudOverlapFrames = 0;
+      let minTopEdgeY = Number.POSITIVE_INFINITY;
+      let minBossY = Number.POSITIVE_INFINITY;
+      let bossReplenishObserved = 0;
+      const seenBossIds = new Set<number>();
+      for (const a of state.ashers) {
+        if (a.isBoss) seenBossIds.add(a.id);
+      }
+
+      for (let t = 0; t < 600; t += 1) {
+        stepSim(state, stressAimForTick(t));
+        replenishStressAshers(state, targetCount);
+        let frameOverlap = false;
+        for (let i = 0; i < state.ashers.length; i += 1) {
+          const a = state.ashers[i]!;
+          if (!a.isBoss || a.hp <= 0) continue;
+          if (!seenBossIds.has(a.id)) {
+            seenBossIds.add(a.id);
+            bossReplenishObserved += 1;
+          }
+          const topEdgeY = a.y - a.radius;
+          if (a.y < minBossY) minBossY = a.y;
+          if (topEdgeY < minTopEdgeY) minTopEdgeY = topEdgeY;
+          if (topEdgeY < BOSS_HUD_BOTTOM_Y - 1e-6) {
+            frameOverlap = true;
+          }
+        }
+        if (frameOverlap) {
+          hudOverlapFrames += 1;
+        }
+      }
+
+      expect(
+        bossReplenishObserved,
+        `stress=${targetCount} seed=42 over 600 ticks must exercise warden replenishment`,
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        hudOverlapFrames,
+        `stress=${targetCount} seed=42 logged ${hudOverlapFrames} HUD overlap frames (minBossY=${minBossY.toFixed(1)}, minTopEdgeY=${minTopEdgeY.toFixed(1)}, minClearancePx=${(minTopEdgeY - BOSS_HUD_BOTTOM_Y).toFixed(1)})`,
+      ).toBe(0);
+      expect(minTopEdgeY).toBeGreaterThanOrEqual(BOSS_HUD_BOTTOM_Y - 1e-6);
+    }
+
+    // 2. Tick-0 placement invariant across seeds & counts (including seed=29 count=150 where relocation previously landed at y=125.5)
+    for (const [seed, count] of [
+      [42, 150],
+      [29, 150],
+      [42, 200],
+      [1, 150],
+      [7, 150],
+    ] as const) {
+      const initState = createStressSimState(seed, count);
+      const initBosses = initState.ashers.filter((a) => a.isBoss && a.hp > 0);
+      expect(initBosses.length, `stress=${count} seed=${seed} should spawn warden bosses`).toBeGreaterThan(0);
+      for (const b of initBosses) {
+        const minExpectedY = Math.max(BOSS_ENGAGE_Y, BOSS_HUD_BOTTOM_Y + b.radius);
+        expect(
+          b.y - b.radius,
+          `tick=0 stress=${count} seed=${seed} warden id=${b.id} topEdgeY=${(b.y - b.radius).toFixed(1)} overlapped 108px Top Boss HP Bar`,
+        ).toBeGreaterThanOrEqual(BOSS_HUD_BOTTOM_Y - 1e-6);
+        expect(b.y).toBeGreaterThanOrEqual(minExpectedY - 1e-6);
+      }
+    }
   });
 });

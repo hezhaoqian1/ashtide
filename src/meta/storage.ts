@@ -266,6 +266,8 @@ interface InternalMigrationResult {
   readonly hasValidAsh: boolean;
   readonly hasValidSelectedTurret: boolean;
   readonly rawSelectedTurretId: TurretId | null;
+  readonly hasExplicitOnboarding: boolean;
+  readonly onboardingSynthesizedFromProgress: boolean;
 }
 
 function inspectAndMigrateMetaSave(
@@ -280,6 +282,8 @@ function inspectAndMigrateMetaSave(
       hasValidAsh: false,
       hasValidSelectedTurret: false,
       rawSelectedTurretId: null,
+      hasExplicitOnboarding: false,
+      onboardingSynthesizedFromProgress: false,
     };
   }
 
@@ -481,6 +485,8 @@ function inspectAndMigrateMetaSave(
     hasBonusProgress;
 
   let onboarding: MetaOnboardingState | null = null;
+  let hasExplicitOnboarding = false;
+  let onboardingSynthesizedFromProgress = false;
   if (hasOwn(src, 'onboarding') && isPlainObject(src.onboarding)) {
     const rawOnboarding = src.onboarding;
     const aimedParsed = readBoolean(
@@ -502,14 +508,17 @@ function inspectAndMigrateMetaSave(
       completedParsed.valid
     ) {
       salvagedAnyField = true;
+      hasExplicitOnboarding = true;
       const aimed = aimedParsed.value;
       const shiftedThrottle = shiftedParsed.value;
       const pickedCard = pickedParsed.value;
       const explicitNotCompleted = completedParsed.valid && !completedParsed.value;
-      const completed =
-        completedParsed.value ||
-        (aimed && shiftedThrottle && pickedCard) ||
-        (hasProgress && !explicitNotCompleted);
+      const completedFromExplicitOrSteps =
+        completedParsed.value || (aimed && shiftedThrottle && pickedCard);
+      const completedFromProgress =
+        !completedFromExplicitOrSteps && hasProgress && !explicitNotCompleted;
+      onboardingSynthesizedFromProgress = completedFromProgress;
+      const completed = completedFromExplicitOrSteps || completedFromProgress;
       onboarding = completed
         ? {
             completed: true,
@@ -529,6 +538,7 @@ function inspectAndMigrateMetaSave(
   if (onboarding === null) {
     if (hasOwn(src, 'tutorialCompleted') && typeof src.tutorialCompleted === 'boolean') {
       salvagedAnyField = true;
+      hasExplicitOnboarding = true;
       const done = src.tutorialCompleted;
       onboarding = {
         completed: done,
@@ -537,6 +547,7 @@ function inspectAndMigrateMetaSave(
         pickedCard: done,
       };
     } else {
+      onboardingSynthesizedFromProgress = hasProgress;
       onboarding = hasProgress
         ? { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true }
         : { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false };
@@ -565,6 +576,8 @@ function inspectAndMigrateMetaSave(
     hasValidAsh: ashParsed.valid,
     hasValidSelectedTurret,
     rawSelectedTurretId,
+    hasExplicitOnboarding,
+    onboardingSynthesizedFromProgress,
   };
 }
 
@@ -797,8 +810,11 @@ function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
     return NOT_FUTURE_SAVE;
   }
   const env = verifyMetaEnvelope(parsed.value);
-  if (env.valid && env.version > META_SAVE_SCHEMA_VERSION) {
-    return { isFuture: true, version: env.version, enveloped: true };
+  if (env.valid && env.payload !== undefined) {
+    const effectiveVersion = Math.max(env.version, readPayloadVersion(env.payload, 0));
+    if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
+      return { isFuture: true, version: effectiveVersion, enveloped: true };
+    }
   }
   if (
     isPlainObject(parsed.value) &&
@@ -1158,11 +1174,12 @@ export function inspectExternalMetaSave(
   if (parsedPrimary.ok) {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
-      if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
-        return { status: 'future_version', version: primaryEnv.version };
+      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const effectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
+      if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: effectiveVersion };
       }
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
-      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
       const needsMigration =
         primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
         (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
@@ -1202,14 +1219,13 @@ export function inspectExternalMetaSave(
   if (parsedBackup.ok) {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
-      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
-        return { status: 'future_version', version: backupEnv.version };
+      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const effectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
+      if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: effectiveVersion };
       }
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
-      const backupSourceVersion = Math.min(
-        backupEnv.version,
-        readPayloadVersion(backupEnv.payload, 0),
-      );
+      const backupSourceVersion = Math.min(backupEnv.version, backupPayloadVersion);
       return {
         status: 'recovered_from_backup',
         data: restored.data,
@@ -1242,6 +1258,72 @@ export interface CorruptedMetaSaveSalvageResult {
   readonly data: MetaSaveData;
   readonly sourceVersion: number;
   readonly salvagedAnyField: boolean;
+  readonly hasValidAsh: boolean;
+  readonly hasValidSelectedTurret: boolean;
+  readonly hasExplicitOnboarding: boolean;
+}
+
+/**
+ * Returns `true` iff `older` is strictly behind `newer` on at least one monotonic progression axis
+ * and is never ahead of `newer` on any monotonic progression axis (including unlocks, bonus levels,
+ * lifetime Ash, stats, and optionally onboarding flags).
+ */
+export function isStrictlyStaleMetaSnapshot(
+  older: MetaSaveData,
+  newer: MetaSaveData,
+  options?: { readonly includeOnboarding?: boolean },
+): boolean {
+  const includeOnboarding = options?.includeOnboarding !== false;
+  if (
+    older.totalAshEarned > newer.totalAshEarned ||
+    older.stats.runsCompleted > newer.stats.runsCompleted ||
+    older.stats.victories > newer.stats.victories ||
+    older.stats.bestTide > newer.stats.bestTide ||
+    older.stats.totalKills > newer.stats.totalKills ||
+    older.bonusLevels.hull_reinforce > newer.bonusLevels.hull_reinforce ||
+    older.bonusLevels.barrel_calibration > newer.bonusLevels.barrel_calibration ||
+    older.bonusLevels.cooling_manifold > newer.bonusLevels.cooling_manifold ||
+    older.bonusLevels.ash_salvage > newer.bonusLevels.ash_salvage ||
+    (includeOnboarding &&
+      ((older.onboarding.completed && !newer.onboarding.completed) ||
+        (older.onboarding.aimed && !newer.onboarding.aimed) ||
+        (older.onboarding.shiftedThrottle && !newer.onboarding.shiftedThrottle) ||
+        (older.onboarding.pickedCard && !newer.onboarding.pickedCard)))
+  ) {
+    return false;
+  }
+  const olderTurrets = new Set<string>(older.unlockedTurretIds);
+  const newerTurrets = new Set<string>(newer.unlockedTurretIds);
+  for (const id of olderTurrets) {
+    if (!newerTurrets.has(id)) {
+      return false;
+    }
+  }
+  const olderCards = new Set<string>(older.unlockedCardIds);
+  const newerCards = new Set<string>(newer.unlockedCardIds);
+  for (const id of olderCards) {
+    if (!newerCards.has(id)) {
+      return false;
+    }
+  }
+  return (
+    older.totalAshEarned < newer.totalAshEarned ||
+    older.stats.runsCompleted < newer.stats.runsCompleted ||
+    older.stats.victories < newer.stats.victories ||
+    older.stats.bestTide < newer.stats.bestTide ||
+    older.stats.totalKills < newer.stats.totalKills ||
+    older.bonusLevels.hull_reinforce < newer.bonusLevels.hull_reinforce ||
+    older.bonusLevels.barrel_calibration < newer.bonusLevels.barrel_calibration ||
+    older.bonusLevels.cooling_manifold < newer.bonusLevels.cooling_manifold ||
+    older.bonusLevels.ash_salvage < newer.bonusLevels.ash_salvage ||
+    olderTurrets.size < newerTurrets.size ||
+    olderCards.size < newerCards.size ||
+    (includeOnboarding &&
+      ((!older.onboarding.completed && newer.onboarding.completed) ||
+        (!older.onboarding.aimed && newer.onboarding.aimed) ||
+        (!older.onboarding.shiftedThrottle && newer.onboarding.shiftedThrottle) ||
+        (!older.onboarding.pickedCard && newer.onboarding.pickedCard)))
+  );
 }
 
 function hasAnyMetaProgress(data: MetaSaveData): boolean {
@@ -1287,9 +1369,21 @@ export function salvageCorruptedMetaSavePair(
   if (hasPrimary && hasBackup) {
     const merged = mergeMonotonicMetaSave(primaryCandidate.data, backupCandidate.data);
     const primaryHasProgress = hasAnyMetaProgress(primaryCandidate.data);
+    const primaryOnboardingReliable =
+      primaryCandidate.hasExplicitOnboarding &&
+      !primaryCandidate.onboardingSynthesizedFromProgress;
+    const backupOnboardingReliable =
+      backupCandidate.hasExplicitOnboarding &&
+      !backupCandidate.onboardingSynthesizedFromProgress;
+    const primaryStrictlyStale =
+      primaryCandidate.data.ash <= backupCandidate.data.ash &&
+      isStrictlyStaleMetaSnapshot(primaryCandidate.data, backupCandidate.data, {
+        includeOnboarding: primaryOnboardingReliable && backupOnboardingReliable,
+      });
     const shouldTakeBackupAsh =
       backupCandidate.hasValidAsh &&
       (!primaryCandidate.hasValidAsh ||
+        primaryStrictlyStale ||
         (primaryCandidate.data.ash === 0 &&
           !primaryHasProgress &&
           backupCandidate.data.ash > 0));
@@ -1308,6 +1402,7 @@ export function salvageCorruptedMetaSavePair(
     const shouldTakeBackupSelectedTurret =
       backupSelected !== null &&
       (primarySelected === null ||
+        primaryStrictlyStale ||
         (primarySelected === STARTER_TURRET_ID &&
           !primaryHasProgress &&
           backupSelected !== STARTER_TURRET_ID));
@@ -1331,47 +1426,72 @@ export function salvageCorruptedMetaSavePair(
       data: combinedData,
       sourceVersion: Math.max(primaryCandidate.sourceVersion, backupCandidate.sourceVersion),
       salvagedAnyField: true,
+      hasValidAsh: primaryCandidate.hasValidAsh || backupCandidate.hasValidAsh,
+      hasValidSelectedTurret: primarySelected !== null || backupSelected !== null,
+      hasExplicitOnboarding:
+        (primaryCandidate.hasExplicitOnboarding || backupCandidate.hasExplicitOnboarding) &&
+        !primaryCandidate.onboardingSynthesizedFromProgress &&
+        !backupCandidate.onboardingSynthesizedFromProgress,
     };
   }
 
   if (hasPrimary) {
     let data = primaryCandidate.data;
+    let hasValidSelectedTurret = primaryCandidate.hasValidSelectedTurret;
     if (
-      !primaryCandidate.hasValidSelectedTurret &&
+      !hasValidSelectedTurret &&
       backupCandidate !== null &&
       backupCandidate.rawSelectedTurretId !== null &&
-      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId) &&
-      data.selectedTurretId !== backupCandidate.rawSelectedTurretId
+      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId)
     ) {
-      data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
+      hasValidSelectedTurret = true;
+      if (data.selectedTurretId !== backupCandidate.rawSelectedTurretId) {
+        data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
+      }
     }
     return {
       data,
       sourceVersion: primaryCandidate.sourceVersion,
       salvagedAnyField: true,
+      hasValidAsh: primaryCandidate.hasValidAsh,
+      hasValidSelectedTurret,
+      hasExplicitOnboarding:
+        primaryCandidate.hasExplicitOnboarding &&
+        !primaryCandidate.onboardingSynthesizedFromProgress,
     };
   }
   if (hasBackup) {
     let data = backupCandidate.data;
+    let hasValidSelectedTurret = backupCandidate.hasValidSelectedTurret;
     if (
       primaryCandidate !== null &&
       primaryCandidate.rawSelectedTurretId !== null &&
       primaryCandidate.rawSelectedTurretId !== STARTER_TURRET_ID &&
-      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId) &&
-      data.selectedTurretId !== primaryCandidate.rawSelectedTurretId
+      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId)
     ) {
-      data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+      hasValidSelectedTurret = true;
+      if (data.selectedTurretId !== primaryCandidate.rawSelectedTurretId) {
+        data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+      }
     }
     return {
       data,
       sourceVersion: backupCandidate.sourceVersion,
       salvagedAnyField: true,
+      hasValidAsh: backupCandidate.hasValidAsh,
+      hasValidSelectedTurret,
+      hasExplicitOnboarding:
+        backupCandidate.hasExplicitOnboarding &&
+        !backupCandidate.onboardingSynthesizedFromProgress,
     };
   }
   return {
     data: createDefaultMetaSaveData(),
     sourceVersion: 0,
     salvagedAnyField: false,
+    hasValidAsh: false,
+    hasValidSelectedTurret: false,
+    hasExplicitOnboarding: false,
   };
 }
 
@@ -1586,12 +1706,18 @@ export function loadMetaSaveWithRaw(
   if (parsedPrimary.ok) {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
-      const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const effectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
+      const isFutureEnvelope = effectiveVersion > META_SAVE_SCHEMA_VERSION;
+      const migrated = inspectAndMigrateMetaSave(
+        primaryEnv.payload,
+        isFutureEnvelope ? effectiveVersion : primaryEnv.version,
+      );
       const needsMigration =
-        primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
-        (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
-          primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
+        !isFutureEnvelope &&
+        (primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
+          (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
+            primaryPayloadVersion < META_SAVE_SCHEMA_VERSION));
       if (needsMigration) {
         const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
         const {
@@ -1616,10 +1742,10 @@ export function loadMetaSaveWithRaw(
       if (!readOnly && partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
-        if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
+        if (isFutureEnvelope) {
           if (
             shouldMirrorFutureToBackup(
-              { isFuture: true, version: primaryEnv.version, enveloped: true },
+              { isFuture: true, version: effectiveVersion, enveloped: true },
               backupFuture,
               backupIsValidEnvelope,
             )
@@ -1693,7 +1819,7 @@ export function loadMetaSaveWithRaw(
         loadResult: {
           data: migrated.data,
           status: 'ok',
-          sourceVersion: primaryEnv.version,
+          sourceVersion: effectiveVersion,
           ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
           ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
         },
@@ -1779,15 +1905,20 @@ export function loadMetaSaveWithRaw(
   if (parsedBackup.ok) {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
-      const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
-      const backupSourceVersion =
-        backupEnv.version <= META_SAVE_SCHEMA_VERSION
-          ? Math.min(backupEnv.version, readPayloadVersion(backupEnv.payload, 0))
-          : backupEnv.version;
+      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const effectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
+      const isFutureEnvelope = effectiveVersion > META_SAVE_SCHEMA_VERSION;
+      const restored = inspectAndMigrateMetaSave(
+        backupEnv.payload,
+        isFutureEnvelope ? effectiveVersion : backupEnv.version,
+      );
+      const backupSourceVersion = isFutureEnvelope
+        ? effectiveVersion
+        : Math.min(backupEnv.version, backupPayloadVersion);
       let persistResult: MetaSaveResult | undefined;
       let nextPrimaryRaw: string | null = rawPrimary;
       let nextBackupRaw: string | null = rawBackup;
-      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
+      if (isFutureEnvelope) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
         if (!readOnly) {
           if (partialReadError !== undefined) {
