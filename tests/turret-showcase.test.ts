@@ -2464,4 +2464,121 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
       }
     }
   });
+
+  it('Wave-15B [BUG-B1]: computeTurretStatBars & TurretShowcaseController.open scale damage, burnDps, and coolPerSec with permanent meta bonuses and reset cleanly on reopen', () => {
+    const ashrainDef = TURRET_BY_ID.ashrain;
+    const baseBars = computeTurretStatBars(ashrainDef);
+    const upgradedBars = computeTurretStatBars(ashrainDef, {
+      damageBonusRatio: 0.125, // barrel_calibration Lv.5 (+12.5%: 18.0 -> 20.25 -> '20')
+      coolRateBonusRatio: 0.15, // cooling_manifold Lv.5 (+15%: 22.4 -> 25.76 -> '25.8/s')
+    });
+
+    expect(baseBars[0]!.valueText).toBe('18.0');
+    expect(upgradedBars[0]!.valueText).toBe('20');
+    expect(upgradedBars[0]!.ratio).toBeGreaterThan(baseBars[0]!.ratio);
+    expect(baseBars[3]!.valueText).toBe('22.4/s');
+    expect(upgradedBars[3]!.valueText).toBe('25.8/s');
+    expect(upgradedBars[3]!.ratio).toBeGreaterThan(baseBars[3]!.ratio);
+
+    // Non-finite / negative / overflow bonus values sanitize cleanly to base without 'Infinity' leaks
+    const invalidBars = computeTurretStatBars(ashrainDef, {
+      damageBonusRatio: Number.NaN,
+      coolRateBonusRatio: -0.5,
+    });
+    expect(invalidBars[0]!.valueText).toBe(baseBars[0]!.valueText);
+    expect(invalidBars[3]!.valueText).toBe(baseBars[3]!.valueText);
+
+    const overflowBars = computeTurretStatBars(ashrainDef, {
+      damageBonusRatio: 1e308,
+      coolRateBonusRatio: 1e308,
+    });
+    expect(overflowBars[0]!.valueText).toBe(baseBars[0]!.valueText);
+    expect(overflowBars[0]!.ratio).toBe(baseBars[0]!.ratio);
+    expect(overflowBars[3]!.valueText).toBe(baseBars[3]!.valueText);
+    expect(overflowBars[3]!.ratio).toBe(baseBars[3]!.ratio);
+
+    // Live hit damage & cooling comparison on ashrain
+    const baseCtrl = new TurretShowcaseController();
+    const upgradedCtrl = new TurretShowcaseController();
+    baseCtrl.open('ashrain', 'preview');
+    upgradedCtrl.open('ashrain', 'preview', {
+      damageBonusRatio: 0.125,
+      coolRateBonusRatio: 0.15,
+    });
+    expect(upgradedCtrl.getStatBars()[0]!.valueText).toBe('20');
+    expect(upgradedCtrl.getStatBars()[3]!.valueText).toBe('25.8/s');
+
+    // R1 P1: 60Hz steady-state stepInto() with active meta bonuses MUST NOT call toFixed() per tick/shot
+    const origToFixed = Number.prototype.toFixed;
+    let toFixedCallsDuringStep = 0;
+    Number.prototype.toFixed = function (this: number, digits?: number): string {
+      toFixedCallsDuringStep += 1;
+      return origToFixed.call(this, digits);
+    };
+    const zeroAllocCues: ShowcaseAudioCue[] = [];
+    try {
+      for (let tick = 0; tick < 60; tick += 1) {
+        upgradedCtrl.stepInto(16, zeroAllocCues);
+      }
+    } finally {
+      Number.prototype.toFixed = origToFixed;
+    }
+    expect(toFixedCallsDuringStep).toBe(0);
+
+    // Reopen fresh for deterministic side-by-side hit & heat comparison
+    upgradedCtrl.open('ashrain', 'preview', {
+      damageBonusRatio: 0.125,
+      coolRateBonusRatio: 0.15,
+    });
+
+    const baseTarget = baseCtrl.getRenderState().dummies[0]!;
+    let baseFirstHit = 0;
+    let upgradedFirstHit = 0;
+    for (let tick = 0; tick < 80; tick += 1) {
+      baseCtrl.setManualAim(baseTarget.x, baseTarget.y);
+      upgradedCtrl.setManualAim(baseTarget.x, baseTarget.y);
+      const bCues = baseCtrl.step(16);
+      const uCues = upgradedCtrl.step(16);
+      if (baseFirstHit === 0) {
+        const hit = bCues.find((c) => c.kind === 'hit');
+        if (hit && hit.kind === 'hit') baseFirstHit = hit.damage;
+      }
+      if (upgradedFirstHit === 0) {
+        const hit = uCues.find((c) => c.kind === 'hit');
+        if (hit && hit.kind === 'hit') upgradedFirstHit = hit.damage;
+      }
+    }
+    expect(baseFirstHit).toBeCloseTo(18, 2);
+    expect(upgradedFirstHit).toBeCloseTo(20.25, 2);
+    // Upgraded cooling keeps heat strictly lower after identical 80-tick firing sequence
+    expect(upgradedCtrl.getRenderState().heatRatio).toBeLessThan(baseCtrl.getRenderState().heatRatio);
+
+    // Cinderlob burnDps & impact bar scaling (89 * 1.125 = 100.125 -> '100+灼', burnDps 14 * 1.125 = 15.75)
+    const cinderBaseBars = computeTurretStatBars(TURRET_BY_ID.cinderlob);
+    const cinderUpBars = computeTurretStatBars(TURRET_BY_ID.cinderlob, { damageBonusRatio: 0.125 });
+    expect(cinderBaseBars[0]!.valueText).toBe('89+灼');
+    expect(cinderUpBars[0]!.valueText).toBe('100+灼');
+
+    const cinderBase = new TurretShowcaseController();
+    const cinderUp = new TurretShowcaseController();
+    cinderBase.open('cinderlob', 'preview');
+    cinderUp.open('cinderlob', 'preview', { damageBonusRatio: 0.125 });
+    let firstBaseBurnHit = 0;
+    let firstUpBurnHit = 0;
+    for (let tick = 0; tick < 220; tick += 1) {
+      for (const c of cinderBase.step(16)) {
+        if (c.kind === 'hit' && c.isBurn && firstBaseBurnHit === 0) firstBaseBurnHit = c.damage;
+      }
+      for (const c of cinderUp.step(16)) {
+        if (c.kind === 'hit' && c.isBurn && firstUpBurnHit === 0) firstUpBurnHit = c.damage;
+      }
+    }
+    expect(firstBaseBurnHit).toBeGreaterThan(0);
+    expect(firstUpBurnHit).toBeCloseTo(firstBaseBurnHit * 1.125, 4);
+
+    // Reopening without bonuses resets bonus ratios cleanly to 0
+    upgradedCtrl.open('ashrain', 'preview');
+    expect(upgradedCtrl.getStatBars()[0]!.valueText).toBe('18.0');
+    expect(upgradedCtrl.getStatBars()[3]!.valueText).toBe('22.4/s');
+  });
 });

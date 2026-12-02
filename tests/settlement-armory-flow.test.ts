@@ -6670,8 +6670,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.bossPhaseSubLabel?.visible).toBe(true);
     expect(s.bossPhaseSubLabel?.text).toBe('新武装生效 · 膛线定标 Lv.1（+2.5% 伤害）');
 
-    // --- Part C: Red-Team R1 regressions (P1-1 cross-tab/reset reconcile, P1-2 inactive turret ranking, P2-1 consumed ash_salvage) ---
-    // P1-2: inactive unlocked turret demoted below active bonus/card, and all-inactive unlocked turrets use '已解锁新炮' prefix
+    // --- Part C: Red-Team R1 regressions (P1-1 cross-tab/reset reconcile, P1-2 inactive turret exclusion, P2-1 consumed ash_salvage) ---
+    // P1-2 + Wave-15B [BUG-B2]: inactive unlocked turret never falsely appears under '新武装生效';
+    // all-inactive unlocked turrets fall back to '已解锁新炮' prefix.
     expect(
       formatRunStartLoadoutCue(
         [
@@ -6680,7 +6681,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         ],
         { activeTurretId: 'ashrain' },
       ),
-    ).toBe('新武装生效 · 壁垒补强 Lv.1 + 断脊');
+    ).toBe('新武装生效 · 壁垒补强 Lv.1（+6 耐久）');
     expect(
       formatRunStartLoadoutCue(
         [
@@ -6690,7 +6691,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         ],
         { activeTurretId: 'ashrain' },
       ),
-    ).toBe('新武装生效 · 壁垒补强 Lv.1 等 3 项');
+    ).toBe('新武装生效 · 壁垒补强 Lv.1 + 冷膛首弹');
     expect(
       formatRunStartLoadoutCue(
         [
@@ -6776,6 +6777,119 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.renderHud();
     expect(s.bossPhaseSubLabel?.visible).toBe(true);
     expect(s.bossPhaseSubLabel?.text).toBe('新武装生效 · 灰烬收集器 Lv.2（+20% 灰烬）');
+
+    s.events.emit('shutdown');
+  });
+
+  it('41. Wave-15B [BUG-B1 & BUG-B2]: Armory Showcase reflects live permanent meta bonuses & multi-item Run-Start cue excludes unequipped unlocked turrets', () => {
+    // --- BUG-B2: Pure multi-item inactive turret exclusion ---
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          { kind: 'unlock_turret', id: 'ridgebreaker', label: '断脊 · 重轨炮', shortLabel: '断脊' },
+          { kind: 'unlock_turret', id: 'mawbore', label: '裂口 · 近距霰炮', shortLabel: '裂口' },
+        ],
+        { activeTurretId: 'mawbore' },
+      ),
+    ).toBe('新炮型出战 · 裂口 · 近距霰炮');
+
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          { kind: 'unlock_turret', id: 'ridgebreaker', label: '断脊 · 重轨炮', shortLabel: '断脊' },
+          { kind: 'equip_turret', id: 'ashrain', label: '骤雨 · 速射机炮', shortLabel: '骤雨' },
+        ],
+        { activeTurretId: 'ashrain' },
+      ),
+    ).toBe('换装出战 · 骤雨 · 速射机炮');
+
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          { kind: 'unlock_turret', id: 'ridgebreaker', label: '断脊 · 重轨炮', shortLabel: '断脊' },
+          { kind: 'upgrade_bonus', id: 'hull_reinforce', label: '壁垒补强 Lv.1（+6 耐久）', shortLabel: '壁垒补强 Lv.1' },
+        ],
+        { activeTurretId: 'ashrain' },
+      ),
+    ).toBe('新武装生效 · 壁垒补强 Lv.1（+6 耐久）');
+
+    // --- BUG-B1: Scene Armory -> Showcase opens with live barrel_calibration & cooling_manifold bonuses ---
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    scene.getMetaStore().resetForTesting({
+      ash: 600,
+      totalAshEarned: 600,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99501);
+    s.openArmory(0);
+
+    // Upgrade barrel_calibration Lv.2 (+5% damage: 18.0 -> 18.9) and cooling_manifold Lv.2 (+6% cool: 22.4 -> 23.74 -> '23.7/s')
+    s.handleArmoryClick(393, 634); // barrel_calibration Lv.1
+    s.handleArmoryClick(393, 634); // barrel_calibration Lv.2
+    s.handleArmoryClick(147, 710); // cooling_manifold Lv.1
+    s.handleArmoryClick(147, 710); // cooling_manifold Lv.2
+
+    // Open preview showcase for ashrain via ARMORY_PREVIEW_BTN
+    s.handleArmoryClick(
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    const previewState = scene.getTurretShowcaseState();
+    expect(previewState.open).toBe(true);
+    expect(previewState.turretDef?.id).toBe('ashrain');
+    expect(previewState.statBars[0]!.valueText).toBe('18.9');
+    expect(previewState.statBars[3]!.valueText).toBe('23.7/s');
+
+    // Close preview via SHOWCASE_CLOSE_BTN, let 180ms post-showcase lock expire, and unlock ridgebreaker (col=1, row=0 -> x=390, y=208) -> unlock showcase ALSO gets +5% dmg / +6% cool!
+    s.handleArmoryClick(
+      SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+      SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+    );
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(390, 208); // unlock ridgebreaker
+    const unlockState = scene.getTurretShowcaseState();
+    expect(unlockState.open).toBe(true);
+    expect(unlockState.mode).toBe('unlock');
+    expect(unlockState.turretDef?.id).toBe('ridgebreaker');
+    // ridgebreaker base damage = 100 (*1.05 = 105 -> '105'), base cool = 20.5 (*1.06 = 21.73 -> '21.7/s')
+    expect(unlockState.statBars[0]!.valueText).toBe('105');
+    expect(unlockState.statBars[3]!.valueText).toBe('21.7/s');
+
+    // Live scene E2E for BUG-B2: unlock ridgebreaker + upgrade hull_reinforce + re-equip ashrain + launch
+    // -> Run-Start cue announces ONLY the active hull_reinforce bonus, NOT unequipped ridgebreaker!
+    s.handleArmoryClick(
+      SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+      SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+    );
+    scene.getMetaStore().resetForTesting({
+      ash: 400,
+      totalAshEarned: 400,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99502);
+    s.openArmory(0);
+    s.handleArmoryClick(390, 208); // unlock ridgebreaker (auto-opens unlock showcase)
+    s.handleArmoryClick(
+      SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+      SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+    );
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(147, 634); // upgrade hull_reinforce Lv.1
+    s.handleArmoryClick(147, 208); // re-equip ashrain (col=0, row=0)
+    s.handleArmoryClick(270, 816); // 出击
+    s.renderHud();
+    expect(s.bossPhaseSubLabel?.visible).toBe(true);
+    expect(s.bossPhaseSubLabel?.text).toBe('新武装生效 · 壁垒补强 Lv.1（+6 耐久）');
 
     s.events.emit('shutdown');
   });
