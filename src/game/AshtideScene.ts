@@ -20871,6 +20871,14 @@ export class AshtideScene extends Phaser.Scene {
         : this.bossBarBoundsApplied
           ? 110
           : TOP_BAR_SAFE_Y;
+      const wakeBelowOffset =
+        asher.kind === 'slag-aegis' && wakeHasShield
+          ? 13
+          : (asher.kind === 'ash-warder' || asher.kind === 'cinder-brood') && wakeHasShield
+            ? 12
+            : asher.kind === 'kiln-ram'
+              ? 10
+              : 8;
       const wakeHasOverheadBar =
         shouldDrawEntityHealthBar(asher, lodTier, activeCount) &&
         computeAsherBarLayout(
@@ -20879,7 +20887,7 @@ export class AshtideScene extends Phaser.Scene {
           false,
           wakeHasShield,
           this.barLayoutScratch,
-          8,
+          wakeBelowOffset,
           wakeBarSafeTopY,
         ).visible &&
         !this.barLayoutScratch.flippedBelow;
