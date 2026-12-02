@@ -10424,4 +10424,272 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
   });
+
+  describe('Commit #49: Boss Flank-Escort Deployment Cue (#9 ash-warder & #10 flare-skitter)', () => {
+    interface FlankCuePoolEntry {
+      active: boolean;
+      sx: number;
+      sy: number;
+      tx: number;
+      ty: number;
+      targetRadius: number;
+      isWarder: boolean;
+      bright: boolean;
+      elapsedMs: number;
+      lifeMs: number;
+    }
+
+    it('1. emits flank deployment cues exclusively for newly spawned #9/#10 escorts, expires at 360ms, resets cleanly, and clips below active Boss HUD / Live Law Badge on WebGL & Canvas2D', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntry[];
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+        resetExpansionFxPools: () => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      expect(internals.bossFlankCuePool.length, 'fixed 8-slot bossFlankCuePool').toBe(8);
+
+      const ashen = makeAshencrownAsher({ id: 4900, formIndex: 2, x: 270, y: 181, radius: 51 });
+      const oldWarder: Asher = {
+        ...makeTetheredHusk(4901, 4900, 166, 187),
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 20,
+      };
+      const ignoredSpitter: Asher = {
+        ...makeTetheredHusk(4902, 4900, 270, 220),
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        radius: 13,
+      };
+      s.sim.ashers = [ashen, oldWarder, ignoredSpitter];
+      // Snapshot pre-step ashers so oldWarder is recognized as pre-existing
+      internals.capturePreStepAsherSnapshots();
+
+      // Append freshly summoned right-flank #9 ash-warder on tick 100
+      const newWarder: Asher = {
+        ...makeTetheredHusk(4903, 4900, 374, 187),
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 20,
+      };
+      s.sim.ashers.push(newWarder);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 100,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+
+      const activeAfterWarder = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(activeAfterWarder.length, 'only the newly spawned #9 ash-warder spawns a flank cue').toBe(1);
+      expect(activeAfterWarder[0]!.isWarder).toBe(true);
+      expect(activeAfterWarder[0]!.tx).toBe(374);
+      expect(activeAfterWarder[0]!.sx).toBeGreaterThan(ashen.x);
+      expect(activeAfterWarder[0]!.bright).toBe(true);
+
+      // Draw near Live Law Badge (y=131): every WebGL triangle must stay >= 131 & inside highway bounds, with 0 strokePath
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      activeAfterWarder[0]!.sy = 140;
+      activeAfterWarder[0]!.ty = 140;
+      internals.updateVisualEffects(100, 100, 0);
+      expect(activeAfterWarder[0]!.active).toBe(true);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      expect(s.fxGfx.strokePathCount, 'WebGL zero strokePath on flank deploy cue').toBe(0);
+      const cueTris = s.fxGfx.ops.filter((op) => op.op === 'tri');
+      expect(cueTris.length).toBeGreaterThan(0);
+      for (const tri of cueTris) {
+        const minY = Math.min(tri.y ?? 999, tri.y1 ?? 999, tri.y2 ?? 999);
+        const maxY = Math.max(tri.y ?? -999, tri.y1 ?? -999, tri.y2 ?? -999);
+        const minX = Math.min(tri.x ?? 999, tri.x1 ?? 999, tri.x2 ?? 999);
+        const maxX = Math.max(tri.x ?? -999, tri.x1 ?? -999, tri.x2 ?? -999);
+        expect(minY, 'flank cue clips strictly below Live Law Badge (y>=131)').toBeGreaterThanOrEqual(131 - 1e-4);
+        expect(maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(minX).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(maxX).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Canvas2D fallback also clips strictly inside bounds
+      const c2dGfx = new AuditMockGraphics(false);
+      internals.drawBossFlankCues(c2dGfx, true, 1);
+      expect(c2dGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of c2dGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(131 - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of c2dGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+
+      // Advancing past 360ms life expires the cue cleanly
+      internals.updateVisualEffects(265, 265, 0);
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+
+      // Re-spawn and verify resetExpansionFxPools clears active cues immediately
+      activeAfterWarder[0]!.active = true;
+      internals.resetExpansionFxPools();
+      expect(internals.bossFlankCuePool.filter((e) => e.active).length).toBe(0);
+    });
+
+    it('2. satisfies WCAG >= 3.0:1 and strict 8-tier Flash monotonicity across all 7 highway/aura surfaces for both #9 cyan-steel & #10 ember-amber cues', () => {
+      const surfaces = [
+        0x181c23, // dark edge
+        0x25282f, // asphalt
+        0x333845, // lane dash
+        0x685434, // centerline
+        0x34566d, // 2x Bulwark cyan
+        0x60563e, // 2x Bulwark gold
+        0x316165, // 2x Warder aura
+      ];
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+      const lerpHex = (a: number, b: number, t: number): number => {
+        const ar = (a >>> 16) & 0xff;
+        const ag = (a >>> 8) & 0xff;
+        const ab = a & 0xff;
+        const br = (b >>> 16) & 0xff;
+        const bg = (b >>> 8) & 0xff;
+        const bb = b & 0xff;
+        return (
+          (Math.round(ar + (br - ar) * t) << 16) |
+          (Math.round(ag + (bg - ag) * t) << 8) |
+          Math.round(ab + (bb - ab) * t)
+        );
+      };
+
+      const palettes = [
+        { label: '#9 ash-warder', low: 0x7be0f2, high: 0xcffafe },
+        { label: '#10 flare-skitter', low: 0xf5b342, high: 0xfde047 },
+      ];
+      for (const pal of palettes) {
+        for (const bg of surfaces) {
+          let prevLum = -1;
+          const backedBg = blendOverBg(0x0d1015, 0.78, bg);
+          for (const fi of tiers) {
+            const color = fi > 0 ? lerpHex(pal.low, pal.high, fi) : pal.low;
+            const alpha = 0.9 + 0.08 * fi;
+            const blendedBare = blendOverBg(color, alpha, bg);
+            const blendedBacked = blendOverBg(color, alpha, backedBg);
+            const crBare = wcagContrastRatio(blendedBare, bg);
+            const crBacked = wcagContrastRatio(blendedBacked, bg);
+            expect(crBare, `${pal.label} bare CR >= 3.0 at fi=${fi} over 0x${bg.toString(16)}`).toBeGreaterThanOrEqual(3.0);
+            expect(crBacked, `${pal.label} backed CR >= 3.0 at fi=${fi} over 0x${bg.toString(16)}`).toBeGreaterThanOrEqual(3.0);
+            const lum = relativeLuminance(blendedBare);
+            expect(lum, `${pal.label} monotonic luminance at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-6);
+            prevLum = lum;
+          }
+        }
+      }
+    });
+
+    it('3. shares 340ms anti-strobe bright window across same-tick dual escorts (T15 P2) while throttling <340ms repeats to calm trim (|dL| < 0.09, zero dark backing)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossFlankCuePool: FlankCuePoolEntry[];
+        bossFlankCueBrightCooldownMs: number;
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, hitstop: number) => void;
+        drawBossFlankCues: (fx: AuditMockGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      const breach = makeBreachfangAsher({ id: 4910, formIndex: 2, x: 270, y: 360, radius: 49 });
+      s.sim.ashers = [breach];
+      internals.capturePreStepAsherSnapshots();
+
+      // Same-tick dual flare-skitter summon (T15 P2 onEnterCount: 2) -> BOTH share bright=true!
+      const skL: Asher = { ...makeTetheredHusk(4911, 4910, 172, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      const skR: Asher = { ...makeTetheredHusk(4912, 4910, 368, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(skL, skR);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 200,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 2,
+        },
+      ]);
+      const dualCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(dualCues.length).toBe(2);
+      expect(dualCues.every((e) => e.bright), 'same-tick dual flank escorts share bright=true').toBe(true);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(340);
+
+      // Repeat summon 100ms later (< 340ms cooldown via real updateVisualEffects decay) -> throttled to bright=false with ZERO 0x0d1015 dark backing
+      internals.updateVisualEffects(100, 100, 0);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(240);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      const sk3: Asher = { ...makeTetheredHusk(4913, 4910, 172, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(sk3);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 206,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 1,
+        },
+      ]);
+      const throttledCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(throttledCues.length).toBe(1);
+      expect(throttledCues[0]!.bright, '<340ms repeat throttles to bright=false').toBe(false);
+      s.fxGfx.clear();
+      internals.drawBossFlankCues(s.fxGfx, true, 1);
+      const darkBackingOps = s.fxGfx.ops.filter((op) => op.color === 0x0d1015);
+      expect(darkBackingOps.length, 'throttled flank cue omits 0x0d1015 dark backing').toBe(0);
+
+      // Verify throttled trim |ΔL| < 0.09 across all 7 surfaces for both #9 and #10
+      const surfaces = [0x181c23, 0x25282f, 0x333845, 0x685434, 0x34566d, 0x60563e, 0x316165];
+      for (const bg of surfaces) {
+        const bgLum = relativeLuminance(bg);
+        const wDelta = Math.abs(relativeLuminance(blendOverBg(0x60bcd8, 0.3, bg)) - bgLum);
+        const sDelta = Math.abs(relativeLuminance(blendOverBg(0xd4a56a, 0.32, bg)) - bgLum);
+        expect(wDelta, '#9 throttled |dL| < 0.09').toBeLessThan(0.09);
+        expect(sDelta, '#10 throttled |dL| < 0.09').toBeLessThan(0.09);
+      }
+
+      // After remaining 240ms cooldown expires via real updateVisualEffects, next summon re-arms bright=true
+      internals.updateVisualEffects(245, 245, 0);
+      expect(internals.bossFlankCueBrightCooldownMs).toBe(0);
+      for (const e of internals.bossFlankCuePool) e.active = false;
+      internals.capturePreStepAsherSnapshots();
+      const sk4: Asher = { ...makeTetheredHusk(4914, 4910, 368, 366), kind: 'flare-skitter', archetype: 'sprinter', radius: 11 };
+      s.sim.ashers.push(sk4);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 230,
+          targetId: breach.id,
+          kind: breach.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: breach.x,
+          y: breach.y,
+          value: 1,
+        },
+      ]);
+      const rearmedCues = internals.bossFlankCuePool.filter((e) => e.active);
+      expect(rearmedCues.length).toBe(1);
+      expect(rearmedCues[0]!.bright, '>=340ms re-arms bright=true').toBe(true);
+    });
+  });
 });
