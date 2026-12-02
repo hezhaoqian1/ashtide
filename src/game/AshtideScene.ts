@@ -703,6 +703,25 @@ interface BarrageBoltFxEntry {
 const MAX_BARRAGE_BOLT_FX = 12;
 const BARRAGE_BOLT_FX_LIFE_MS = 180;
 
+interface BossFlankCueFxEntry {
+  active: boolean;
+  sx: number;
+  sy: number;
+  cx: number;
+  cy: number;
+  tx: number;
+  ty: number;
+  targetRadius: number;
+  isWarder: boolean;
+  bright: boolean;
+  elapsedMs: number;
+  lifeMs: number;
+}
+
+const MAX_BOSS_FLANK_CUE_FX = 8;
+const BOSS_FLANK_CUE_LIFE_MS = 360;
+const BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS = 340;
+
 interface BankshotSparkFxEntry {
   active: boolean;
   x: number;
@@ -3927,6 +3946,11 @@ export class AshtideScene extends Phaser.Scene {
   private arcChainFxCursor = 0;
   private barrageBoltPool: BarrageBoltFxEntry[] = [];
   private barrageBoltCursor = 0;
+  private bossFlankCuePool: BossFlankCueFxEntry[] = [];
+  private bossFlankCueCursor = 0;
+  private bossFlankCueBrightCooldownMs = 0;
+  private bossFlankCueBrightBurstTick = -1;
+  private bossFlankCueBrightBurstState = false;
   private arcChainBrightCooldownMs = 0;
   private arcChainBrightBurstTick = -1;
   private arcChainBrightBurstState = false;
@@ -8720,6 +8744,11 @@ export class AshtideScene extends Phaser.Scene {
       this.arcChainFxCursor = 0;
       this.barrageBoltPool.length = 0;
       this.barrageBoltCursor = 0;
+      this.bossFlankCuePool.length = 0;
+      this.bossFlankCueCursor = 0;
+      this.bossFlankCueBrightCooldownMs = 0;
+      this.bossFlankCueBrightBurstTick = -1;
+      this.bossFlankCueBrightBurstState = false;
       this.activeLaw2TempoSurge = false;
       this.bannerSubtitleText = '';
       this.bossPhaseSubLabel = undefined;
@@ -9528,6 +9557,28 @@ export class AshtideScene extends Phaser.Scene {
         lifeMs: BARRAGE_BOLT_FX_LIFE_MS,
       });
     }
+
+    this.bossFlankCuePool = [];
+    this.bossFlankCueCursor = 0;
+    this.bossFlankCueBrightCooldownMs = 0;
+    this.bossFlankCueBrightBurstTick = -1;
+    this.bossFlankCueBrightBurstState = false;
+    for (let i = 0; i < MAX_BOSS_FLANK_CUE_FX; i += 1) {
+      this.bossFlankCuePool.push({
+        active: false,
+        sx: 0,
+        sy: 0,
+        cx: 0,
+        cy: 0,
+        tx: 0,
+        ty: 0,
+        targetRadius: 12,
+        isWarder: false,
+        bright: true,
+        elapsedMs: 0,
+        lifeMs: BOSS_FLANK_CUE_LIFE_MS,
+      });
+    }
   }
 
   private resetExpansionFxPools(): void {
@@ -9545,6 +9596,16 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
       const entry = this.barrageBoltPool[i]!;
       entry.active = false;
+      entry.elapsedMs = 0;
+    }
+    this.bossFlankCueCursor = 0;
+    this.bossFlankCueBrightCooldownMs = 0;
+    this.bossFlankCueBrightBurstTick = -1;
+    this.bossFlankCueBrightBurstState = false;
+    for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
+      const entry = this.bossFlankCuePool[i]!;
+      entry.active = false;
+      entry.bright = false;
       entry.elapsedMs = 0;
     }
     this.activeLaw2TempoSurge = false;
@@ -9677,6 +9738,146 @@ export class AshtideScene extends Phaser.Scene {
       fillPolyDisk(fx, hx, hy, 5.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
       fx.fillStyle(boltColor, alpha);
       fillPolyDisk(fx, hx, hy, 4.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+    }
+  }
+
+  private acquireBossFlankCueBright(tick: number): boolean {
+    const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+    if (safeTick >= 0 && safeTick === this.bossFlankCueBrightBurstTick) {
+      return this.bossFlankCueBrightBurstState;
+    }
+    if (this.bossFlankCueBrightCooldownMs <= 0) {
+      this.bossFlankCueBrightCooldownMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
+      this.bossFlankCueBrightBurstTick = safeTick;
+      this.bossFlankCueBrightBurstState = true;
+      return true;
+    }
+    this.bossFlankCueBrightBurstTick = safeTick;
+    this.bossFlankCueBrightBurstState = false;
+    return false;
+  }
+
+  private spawnBossFlankCueFx(
+    sx: number,
+    sy: number,
+    tx: number,
+    ty: number,
+    targetRadius: number,
+    isWarder: boolean,
+    tick: number,
+  ): void {
+    const len = this.bossFlankCuePool.length;
+    if (
+      len === 0 ||
+      !Number.isFinite(sx) ||
+      !Number.isFinite(sy) ||
+      !Number.isFinite(tx) ||
+      !Number.isFinite(ty)
+    ) {
+      return;
+    }
+    let slot: BossFlankCueFxEntry | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.bossFlankCueCursor + step) % len;
+      const entry = this.bossFlankCuePool[idx]!;
+      if (!entry.active) {
+        slot = entry;
+        this.bossFlankCueCursor = (idx + 1) % len;
+        break;
+      }
+    }
+    if (slot === null) {
+      slot = this.bossFlankCuePool[this.bossFlankCueCursor]!;
+      this.bossFlankCueCursor = (this.bossFlankCueCursor + 1) % len;
+    }
+    const side = tx < sx ? -1 : 1;
+    slot.active = true;
+    slot.sx = sx;
+    slot.sy = sy;
+    slot.cx = (sx + tx) * 0.5 + side * 14;
+    slot.cy = Math.min(sy, ty) - 22;
+    slot.tx = tx;
+    slot.ty = ty;
+    slot.targetRadius = Number.isFinite(targetRadius) && targetRadius > 0 ? targetRadius : 12;
+    slot.isWarder = isWarder;
+    slot.bright = this.acquireBossFlankCueBright(tick);
+    slot.elapsedMs = 0;
+    slot.lifeMs = BOSS_FLANK_CUE_LIFE_MS;
+  }
+
+  private drawBossFlankCues(
+    fx: Phaser.GameObjects.Graphics,
+    flashVisible: boolean,
+    flashIntensity: number,
+  ): void {
+    const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
+    const warderBrightColor = fi > 0 ? lerpColor(0x7be0f2, 0xcffafe, fi) : 0x7be0f2;
+    const skitterBrightColor = fi > 0 ? lerpColor(0xf5b342, 0xfde047, fi) : 0xf5b342;
+    const brightBaseAlpha = 0.9 + 0.08 * fi;
+    const cueClip = this.bossStaggerClipScratch;
+    cueClip.minY = this.bossLawBadgeVisible
+      ? 131
+      : this.bossBarBoundsApplied
+        ? 110
+        : TOP_ENGAGE_Y;
+
+    for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
+      const e = this.bossFlankCuePool[i]!;
+      if (!e.active) {
+        continue;
+      }
+      const p = clamp(e.elapsedMs / Math.max(1, e.lifeMs), 0, 1);
+      const fade = p < 0.65 ? 1 : clamp(1 - (p - 0.65) / 0.35, 0, 1);
+      if (fade <= 0.01) {
+        continue;
+      }
+      const headT = clamp(0.18 + (p / 0.55) * 0.82, 0.18, 1);
+      const easeP = 1 - (1 - p) * (1 - p);
+      const color = e.bright
+        ? e.isWarder
+          ? warderBrightColor
+          : skitterBrightColor
+        : e.isWarder
+          ? 0x60bcd8
+          : 0xd4a56a;
+      const alpha = e.bright
+        ? brightBaseAlpha * fade
+        : (e.isWarder ? 0.3 : 0.32) * fade;
+      const arcW = e.bright ? 2.6 : 1.8;
+      const ringW = e.bright ? 2.4 : 1.6;
+      const ringR = e.targetRadius + 4 + 14 * (1 - easeP);
+
+      // 3-segment zero-GC quadratic Bezier deployment arc from Boss wing to flank escort
+      let px0 = e.sx;
+      let py0 = e.sy;
+      let hx = e.sx;
+      let hy = e.sy;
+      for (let seg = 1; seg <= 3; seg += 1) {
+        const t = (headT * seg) / 3;
+        const inv = 1 - t;
+        const px1 = inv * inv * e.sx + 2 * inv * t * e.cx + t * t * e.tx;
+        const py1 = inv * inv * e.sy + 2 * inv * t * e.cy + t * t * e.ty;
+        if (e.bright) {
+          fillThickLineFast(fx, px0, py0, px1, py1, 4.6, 0x0d1015, 0.78 * fade, cueClip);
+        }
+        fillThickLineFast(fx, px0, py0, px1, py1, arcW, color, alpha, cueClip);
+        px0 = px1;
+        py0 = py1;
+        hx = px1;
+        hy = py1;
+      }
+
+      if (e.bright && headT < 0.99) {
+        fx.fillStyle(0x0d1015, 0.78 * fade);
+        fillPolyDisk(fx, hx, hy, 4.6, 6, cueClip);
+        fx.fillStyle(color, alpha);
+        fillPolyDisk(fx, hx, hy, 3.2, 6, cueClip);
+      }
+
+      if (e.bright) {
+        drawPrecomputedRingFast(fx, e.tx, e.ty, ringR, 14, 4.4, 0x0d1015, 0.78 * fade, cueClip);
+      }
+      drawPrecomputedRingFast(fx, e.tx, e.ty, ringR, 14, ringW, color, alpha, cueClip);
     }
   }
 
@@ -12446,6 +12647,36 @@ export class AshtideScene extends Phaser.Scene {
                 flashVisible ? 0xf59e0b : 0xb8864b,
                 160,
               );
+              // [Commit #49] Zero-GC wing-to-escort flank deployment cues for newly summoned #9 ash-warder & #10 flare-skitter
+              const maxExpected =
+                Number.isFinite(ev.value) && ev.value > 0 ? Math.min(4, Math.trunc(ev.value)) : 4;
+              const livingBoss = this.findAsherById(ev.targetId);
+              const bossR = livingBoss && Number.isFinite(livingBoss.radius) ? livingBoss.radius : 44;
+              const ashers = this.sim.ashers;
+              let matched = 0;
+              for (let ai = ashers.length - 1; ai >= 0 && matched < maxExpected; ai -= 1) {
+                const escort = ashers[ai]!;
+                if (
+                  escort.isBoss ||
+                  escort.hp <= 0 ||
+                  escort.summonerBossId !== ev.targetId ||
+                  (escort.kind !== 'ash-warder' && escort.kind !== 'flare-skitter') ||
+                  this.preStepAsherById.has(escort.id)
+                ) {
+                  continue;
+                }
+                const side = escort.x < ev.x ? -1 : 1;
+                this.spawnBossFlankCueFx(
+                  ev.x + side * bossR * 0.82,
+                  ev.y + bossR * 0.06,
+                  escort.x,
+                  escort.y,
+                  escort.radius,
+                  escort.kind === 'ash-warder',
+                  ev.tick,
+                );
+                matched += 1;
+              }
             } else if (ev.abilityKind === 'shield_tether') {
               this.considerCustomShake(2.6, Math.PI / 2, 130);
               const shatterColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
@@ -14605,6 +14836,12 @@ export class AshtideScene extends Phaser.Scene {
         this.aegisDischargeBrightCooldownMs - rawDtMs,
       );
     }
+    if (this.bossFlankCueBrightCooldownMs > 0) {
+      this.bossFlankCueBrightCooldownMs = Math.max(
+        0,
+        this.bossFlankCueBrightCooldownMs - rawDtMs,
+      );
+    }
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
     }
@@ -14864,6 +15101,17 @@ export class AshtideScene extends Phaser.Scene {
         bolt.elapsedMs += effDtMs;
         if (bolt.elapsedMs >= bolt.lifeMs) {
           bolt.active = false;
+        }
+      }
+
+      for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
+        const cue = this.bossFlankCuePool[i]!;
+        if (!cue.active) {
+          continue;
+        }
+        cue.elapsedMs += effDtMs;
+        if (cue.elapsedMs >= cue.lifeMs) {
+          cue.active = false;
         }
       }
 
@@ -18065,6 +18313,7 @@ export class AshtideScene extends Phaser.Scene {
       this.drawHordeSpecialFx(fx, flashVisible);
     }
     this.drawBarrageBolts(fx, flashVisible, worldFlashIntensity);
+    this.drawBossFlankCues(fx, flashVisible, worldFlashIntensity);
     if (this.ashlingShatterPool.isActive()) {
       this.ashlingShatterPool.draw(
         fx,
