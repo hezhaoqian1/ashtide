@@ -610,6 +610,7 @@ interface SceneProbe {
   soundEngine: {
     playTurretHit: () => void;
     playVolatileDetonate: () => void;
+    playFlareSkitterDetonate: (hasHeatSpike?: boolean) => void;
     playHeatHexBolt: () => void;
   };
   hordeSpecialFx: {
@@ -3400,7 +3401,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     // C1-2 AshtideScene end-to-end: damage=0 turret_hit (flare-skitter on aegisReady & scorch-hexer on ventBarrierHp)
     // plays dedicated FX/SFX and cleans entity caches WITHOUT firing breachFlashMs / defenseHpTrailHoldMs / playTurretHit()
     const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
-    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
     const playHeatHexSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
 
     // (a) flare-skitter vs aegisReady
@@ -12484,7 +12485,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sA.fxGfx = new RecordingWebGLGraphics();
         sA.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyA = vi.spyOn(sA.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyA = vi.spyOn(sA.soundEngine, 'playVolatileDetonate');
+        const skitterDetAudioSpyA = vi.spyOn(sA.soundEngine, 'playFlareSkitterDetonate');
+        const genericVolAudioSpyA = vi.spyOn(sA.soundEngine, 'playVolatileDetonate');
         sA.sim = createSimState(20202, {
           totalTides: 1,
           enableUpgrades: false,
@@ -12521,7 +12523,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(sA.sim.hp).toBe(500);
         expect(sA.sim.turret.heat).toBe(0);
         expect(detFxSpyA).not.toHaveBeenCalled();
-        expect(detAudioSpyA).not.toHaveBeenCalled();
+        expect(skitterDetAudioSpyA).not.toHaveBeenCalled();
+        expect(genericVolAudioSpyA).not.toHaveBeenCalled();
         expect(sA.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(0);
       } finally {
         sA.events.emit('shutdown');
@@ -12614,7 +12617,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(breachSim.hp).toBe(437);
       expect(breachSim.tideState.breachedInTide).toBe(4);
 
-      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playVolatileDetonate() once
+      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playFlareSkitterDetonate(true) once
       const sceneB = new AshtideScene();
       sceneB.create();
       const sB = sceneB as unknown as SceneProbe;
@@ -12623,7 +12626,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sB.fxGfx = new RecordingWebGLGraphics();
         sB.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyB = vi.spyOn(sB.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playVolatileDetonate');
+        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playFlareSkitterDetonate');
         sB.sim = createSimState(20204, {
           totalTides: 1,
           enableUpgrades: false,

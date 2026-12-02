@@ -980,7 +980,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     expect(fxGfx.triangles.some((t) => t.color === 0x5ee0bd || t.color === 0x99f6e4), 'zero muzzleTeal on !bright').toBe(false);
     const outerTris = fxGfx.triangles.filter((t) => t.color === 0x38d9c4);
     expect(outerTris.length, 'single 20-seg outerTeal ring = 40 tris').toBe(40);
-    expect(outerTris[0]!.alpha).toBeCloseTo(0.31, 5);
+    expect(outerTris[0]!.alpha).toBeCloseTo(0.26, 5);
 
     const raster = measureMaxRasterDeltaL(outerTris, turretStrobeBgs, 0.5);
     expect(raster.maxLayers, 'zero overlapping rings on throttled shield_discharge').toBe(1);
@@ -1056,7 +1056,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
         fxGfx.triangles.filter((t) => t.color === 0x0d1015).length,
         `throttled !bright ${variant} spit (trail + impact) must emit ZERO 0x0d1015 dark-backing tris`,
       ).toBe(0);
-      expect(fxGfx.triangles.length, `throttled !bright ${variant} spit still draws visibly`).toBeGreaterThan(10);
+      expect(fxGfx.triangles.length, `throttled !bright ${variant} spit draws single unbacked trail (2 tris)`).toBe(2);
       for (const tri of fxGfx.triangles) {
         const bg = unpackHex(SURFACE_HAZARD_STRIPE);
         const dlF = Math.abs(rgbLum(blendFloat(unpackHex(tri.color), tri.alpha, bg)) - rgbLum(bg));
@@ -1098,7 +1098,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
       fxGfx.triangles.filter((t) => t.color === 0x0d1015).length,
       'throttled !bright volatile detonation (outer ring, heat ring, 6 shards) emits ZERO 0x0d1015 dark-backing tris',
     ).toBe(0);
-    expect(fxGfx.triangles.length, 'throttled !bright volatile still renders visibly').toBeGreaterThan(30);
+    expect(fxGfx.triangles.length, 'throttled !bright volatile renders single clipped primary ring visibly').toBeGreaterThanOrEqual(16);
     for (const tri of fxGfx.triangles) {
       const bg = unpackHex(SURFACE_HAZARD_STRIPE);
       const dlF = Math.abs(rgbLum(blendFloat(unpackHex(tri.color), tri.alpha, bg)) - rgbLum(bg));

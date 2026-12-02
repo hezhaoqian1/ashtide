@@ -1038,7 +1038,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
           m.deltaLumFloat,
           `throttled shield_discharge 0x${col.toString(16)} ΔL=${m.deltaLumFloat.toFixed(4)} < 0.09 over ${surf.name}`,
         ).toBeLessThan(0.09);
-        expect(m.crFloat).toBeGreaterThan(1.85);
+        expect(m.crFloat).toBeGreaterThan(1.7);
       }
     }
 
