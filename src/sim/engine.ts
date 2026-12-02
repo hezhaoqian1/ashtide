@@ -1963,8 +1963,8 @@ function applyImmediateCustomExpansionKnockback(
 }
 
 const DEFAULT_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
-  applyDamage(state, asher, params, events): void {
-    applyDamageToAsher(state, asher, params, events);
+  applyDamage(state, asher, params, events, outcomeOut): void {
+    applyDamageToAsher(state, asher, params, events, outcomeOut);
   },
   applyImmediateKnockback: applyImmediateExpansionKnockback,
   applyImmediateCustomKnockback: applyImmediateCustomExpansionKnockback,
@@ -1976,8 +1976,8 @@ let projExpAnyAsherKilled = false;
 let projExpPendingCandidateRevalidate = false;
 
 const PROJ_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
-  applyDamage(state, asher, params, events): void {
-    applyDamageToAsher(state, asher, params, events);
+  applyDamage(state, asher, params, events, outcomeOut): void {
+    applyDamageToAsher(state, asher, params, events, outcomeOut);
   },
   queueKnockback(asher, rawKnockbackPx): void {
     const state = projExpStateScratch;
@@ -5612,12 +5612,18 @@ function resolveProjectileImpact(
     }
   }
 
-  // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, non-Boss ashers
-  // suffer 0.94x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded)
+  // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, low-hardness, non-Boss ashers
+  // suffer 0.94x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
+  // heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
   if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
     const targetProtected =
-      asher.shield > 0 || asher.armor > 0 || asher.isBoss || asher.archetype === 'armored';
+      asher.shield > 0 ||
+      asher.maxShield > 0 ||
+      asher.armor > 0 ||
+      asher.isBoss ||
+      asher.archetype === 'armored' ||
+      (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
       dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
     }
@@ -7407,8 +7413,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.hasWallBounced === true
                   ? clamp(
                       sanitizeFinite(
-                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.2,
-                        0.2,
+                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                        0.1,
                         0,
                         1,
                       ),
@@ -7494,8 +7500,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (proj.hasWallBounced === true) {
               const bankedShredToStrip = clamp(
                 sanitizeFinite(
-                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.2,
-                  0.2,
+                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                  0.1,
                   0,
                   1,
                 ),
