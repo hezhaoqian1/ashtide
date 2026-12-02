@@ -7412,8 +7412,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.hasWallBounced === true
                   ? clamp(
                       sanitizeFinite(
-                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.15,
-                        0.15,
+                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                        0.1,
                         0,
                         1,
                       ),
@@ -7499,8 +7499,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (proj.hasWallBounced === true) {
               const bankedShredToStrip = clamp(
                 sanitizeFinite(
-                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.15,
-                  0.15,
+                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                  0.1,
                   0,
                   1,
                 ),

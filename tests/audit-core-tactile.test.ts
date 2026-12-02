@@ -2663,7 +2663,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
-      // Golden hashes synced after Batch 2B (poolCardIds 35 -> 40) and a12180df D2 (#29 1.28/0.20 -> 1.20/0.15 on ridgebreaker; cinderlob/tidereel exclude #29 and stay bit-identical!)
+      // Golden hashes synced after Batch 2B (poolCardIds 35 -> 40) and 2477f4bf D4 (#29 1.20/0.15/0.84 -> 1.12/0.10/0.80 on ridgebreaker; cinderlob/tidereel exclude #29 and stay bit-identical!)
       const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
       const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
       expect(r1.appliedCount).toBe(9);
@@ -2673,7 +2673,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('1d312661');
+      expect(r1.hash).toBe('0ec29ca8');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2709,7 +2709,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('1d312661');
+      expect(afterThrow.hash).toBe('0ec29ca8');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });

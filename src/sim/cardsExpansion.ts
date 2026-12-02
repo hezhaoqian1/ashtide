@@ -696,6 +696,7 @@ function getEffectiveCritMultiplier(state: SimState): number {
 
 const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 const CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
+const SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 for (const card of Object.values(CARD_BY_ID)) {
   const effects = card.ruleHook.effects;
   for (let e = 0; e < effects.length; e += 1) {
@@ -710,6 +711,12 @@ for (const card of Object.values(CARD_BY_ID)) {
       if (f > 0) {
         CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID[card.id] =
           (CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID[card.id] ?? 1) * f;
+      }
+    } else if (eff.kind === 'split_projectile') {
+      const sd = sanitizeFinite(eff.damageMultiplier, 1, 0.01, 100);
+      if (sd > 0 && sd < 1) {
+        SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] =
+          (SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] ?? 1) * sd;
       }
     }
   }
@@ -762,6 +769,31 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
   }
   const chargeDmgMult = getChargeReleaseDamageMult(state);
   return chargeDmgMult > 1 ? specDmg / chargeDmgMult : specDmg;
+}
+
+/**
+ * Returns volley-level turret base damage with BOTH #08 lump inflation AND
+ * #01 split_projectile per-beam division (0.42x) normalized out, so volley-capped
+ * proc effects (#38 resonance crater, #44 capacitor strike) do not suffer a -46%..-58%
+ * penalty when paired with #01 trifurcate-prism. Zero-GC at 60Hz.
+ */
+function getUninflatedVolleyBaseDamage(state: SimState): number {
+  const base = getUninflatedTurretBaseDamage(state);
+  if (!(base > 0)) {
+    return base;
+  }
+  const applied = state.appliedUpgrades;
+  if (applied.length === 0) {
+    return base;
+  }
+  let splitMult = 1;
+  for (let i = 0; i < applied.length; i += 1) {
+    const m = SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[applied[i]!];
+    if (m !== undefined && m > 0 && m < 1) {
+      splitMult *= m;
+    }
+  }
+  return splitMult < 1 ? base / splitMult : base;
 }
 
 const CHARGE_PROC_NORM_SAMPLES = 48;
@@ -1177,17 +1209,17 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.maxWallBounces, 1, 1, 5)),
       );
       em.guardrailUnbankedDamageMult = round4(
-        sanitizeFinite(effect.unbankedDamageMultiplier, 0.84, 0.05, 10),
+        sanitizeFinite(effect.unbankedDamageMultiplier, 0.8, 0.05, 10),
       );
       em.guardrailBankedDamageMult = round4(
-        sanitizeFinite(effect.bankedDamageMultiplier, 1.28, 0.05, 10),
+        sanitizeFinite(effect.bankedDamageMultiplier, 1.12, 0.05, 10),
       );
       em.guardrailBankedPierceBonus = Math.max(
         0,
         Math.trunc(sanitizeFinite(effect.bankedPierceBonus, 1, 0, 50)),
       );
       em.guardrailBankedArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.2, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.1, 0, 1), 0, 1),
       );
       em.guardrailBankedRangeMult = round4(
         sanitizeFinite(effect.bankedRangeMultiplier, 1.25, 0.5, 10),
@@ -3212,8 +3244,8 @@ export function computePierceAndBankshotMult(
   ) {
     mult *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.2, 1.2, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.84, 0.84, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.12, 1.12, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
 
   return mult;
@@ -3356,13 +3388,13 @@ export function commitGuardrailBounce(
   proj.prevY = proj.y;
   proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
   proj.hasWallBounced = true;
-  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.84 + 1.28 double-hit;
+  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.12 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
   proj.armorShredBonus = clamp(
     sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
-      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.15, 0.15, 0, 1), 0, 1),
+      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.1, 0.1, 0, 1), 0, 1),
     0,
     1,
   );
@@ -4158,6 +4190,14 @@ function handlePainShackleMainHit(
   const maxActiveLinks = Math.max(1, Math.trunc(em.shackleMaxActiveLinks ?? 3));
   const sourceVolleyId =
     sourceProjectile !== undefined ? Math.max(0, Math.trunc(sourceProjectile.volleyId ?? 0)) : 0;
+  // Distinguish tidereel outbound vs delayed 140% return leg so same-leg multi-hits stay
+  // blocked while the delayed return pass transfers normally after cooldown (2477f4bf #1).
+  const sourcePassKey =
+    sourceVolleyId > 0
+      ? sourceProjectile?.bladePhase === 'return'
+        ? -sourceVolleyId
+        : sourceVolleyId
+      : 0;
 
   // Create or refresh link between previous target and current engageable target.
   // Pierced/secondary hits (piercedBeforeHit > 0 || hadPriorHit) MUST NOT sever/thrash
@@ -4305,7 +4345,7 @@ function handlePainShackleMainHit(
       if (
         link.remainingTicks <= 0 ||
         (link.cooldownTicksLeft ?? 0) > 0 ||
-        (sourceVolleyId > 0 && link.lastTransferVolleyId === sourceVolleyId)
+        (sourcePassKey !== 0 && link.lastTransferVolleyId === sourcePassKey)
       ) {
         continue;
       }
@@ -4376,8 +4416,8 @@ function handlePainShackleMainHit(
           continue;
         }
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-        if (sourceVolleyId > 0) {
-          shackleActiveLinksScratch[i]!.lastTransferVolleyId = sourceVolleyId;
+        if (sourcePassKey !== 0) {
+          shackleActiveLinksScratch[i]!.lastTransferVolleyId = sourcePassKey;
         }
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
@@ -5830,8 +5870,8 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.2, 1.2, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.84, 0.84, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.12, 1.12, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   return dmg;
 }
@@ -6042,11 +6082,16 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
   const w = state.world; const minY = TOP_ENGAGE_Y; const maxY = Math.max(minY + 12, w.defenseLineY - 12);
   let x0 = clamp(proj.vacuumFirstHitX ?? hitX, w.roadLeft, w.roadRight); let y0 = clamp(proj.vacuumFirstHitY ?? hitY, minY, maxY);
   let x1 = clamp(hitX, w.roadLeft, w.roadRight); let y1 = clamp(hitY, minY, maxY);
-  if ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) < 16) {
-    const spd = Math.hypot(proj.vx, proj.vy); const ux = spd > 1e-6 ? proj.vx / spd : 0; const uy = spd > 1e-6 ? proj.vy / spd : -1;
-    const halfExt = isBoss ? 42 : 24;
-    x0 = clamp(x0 - ux * halfExt, w.roadLeft, w.roadRight); y0 = clamp(y0 - uy * halfExt, minY, maxY);
-    x1 = clamp(x1 + ux * halfExt, w.roadLeft, w.roadRight); y1 = clamp(y1 + uy * halfExt, minY, maxY);
+  const segLen = Math.hypot(x1 - x0, y1 - y0);
+  const minLaneLenPx = 180;
+  if (segLen < minLaneLenPx) {
+    const spd = Math.hypot(proj.vx, proj.vy);
+    const ux = segLen > 1e-4 ? (x1 - x0) / segLen : (spd > 1e-6 ? proj.vx / spd : 0);
+    const uy = segLen > 1e-4 ? (y1 - y0) / segLen : (spd > 1e-6 ? proj.vy / spd : -1);
+    const midX = (x0 + x1) * 0.5; const midY = (y0 + y1) * 0.5;
+    const halfExt = minLaneLenPx * 0.5;
+    x0 = clamp(midX - ux * halfExt, w.roadLeft, w.roadRight); y0 = clamp(midY - uy * halfExt, minY, maxY);
+    x1 = clamp(midX + ux * halfExt, w.roadLeft, w.roadRight); y1 = clamp(midY + uy * halfExt, minY, maxY);
   }
   const lanes = getOrInitVacuumLanes(state);
   while (lanes.length >= VACUUM_CFG.maxActiveLanes) lanes.shift();
@@ -6080,7 +6125,9 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
     if (a.isBoss || a.hp <= 0 || isAsherInvulnerable(a) || !(a.y > TOP_ENGAGE_Y)) continue;
-    if (a.vy === 0 && (a.stopRange ?? 0) > 0) continue;
+    // R42-B2B-1: skip ALL halted/stunned/wall-stopped ashers (vy <= 0), not just stopRange > 0 spitters,
+    // so #44-stunned and melee-stopped units cannot be funneled laterally into same-X overlap.
+    if (a.vy <= 0) continue;
     let bestDx = 0; let bestDistSq = Number.POSITIVE_INFINITY; let bestLaneId = Number.POSITIVE_INFINITY; let matched = false;
     for (let l = 0; l < lanes.length; l += 1) {
       const lane = lanes[l]!;
@@ -6161,7 +6208,14 @@ export function computeResonanceDirectDamageMult(state: SimState, hitX: number, 
   let ax = em.resonanceAnchorX ?? 0; let ay = em.resonanceAnchorY ?? 0;
   let active = (em.resonanceAnchorStacks ?? 0) > 0 && state.tick <= (em.resonanceAnchorExpireTick ?? -1);
   const pendId = em.resonancePendingVolleyId ?? 0;
-  if (pendId > 0 && pendId >= (em.resonanceMatchedVolleyId ?? 0) && !isResonanceVolleyMatched(em, pendId) && volleyId > 0 && volleyId > pendId) {
+  if (
+    pendId > 0 &&
+    pendId >= (em.resonanceMatchedVolleyId ?? 0) &&
+    !isResonanceVolleyMatched(em, pendId) &&
+    volleyId > 0 &&
+    volleyId > pendId &&
+    !hasResonanceVolleyContinuePotential(state, undefined, pendId)
+  ) {
     ax = em.resonancePendingX ?? 0; ay = em.resonancePendingY ?? 0; active = true;
   }
   if (!active) return 1;
@@ -6176,7 +6230,15 @@ function handleResonanceCraterHit(
 ): void {
   const em = state.expansionMods;
   if (em?.hasResonanceCrater !== true || isResonanceVolleyMatched(em, volleyId)) return;
-  if ((em.resonancePendingVolleyId ?? 0) > 0 && volleyId > 0 && volleyId > em.resonancePendingVolleyId) commitPendingResonanceAnchor(state, em);
+  const pendId = em.resonancePendingVolleyId ?? 0;
+  if (
+    pendId > 0 &&
+    volleyId > 0 &&
+    volleyId > pendId &&
+    !hasResonanceVolleyContinuePotential(state, undefined, pendId)
+  ) {
+    commitPendingResonanceAnchor(state, em);
+  }
   const anchorR = RESONANCE_CFG.anchorRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const reqStacks = RESONANCE_CFG.requiredStacks;
   const newestMatched = em.resonanceMatchedVolleyId ?? 0;
@@ -6205,7 +6267,7 @@ function handleResonanceCraterHit(
     const anchorX = em.resonanceAnchorX; const anchorY = em.resonanceAnchorY;
     em.resonanceAnchorStacks = 0; em.resonanceAnchorExpireTick = -1;
     em.resonanceCooldownTicks = Math.max(1, Math.round(RESONANCE_CFG.cooldownSec * TICK_RATE));
-    const specDmg = getUninflatedTurretBaseDamage(state);
+    const specDmg = getUninflatedVolleyBaseDamage(state);
     const falloffMult = proj !== undefined ? computeProjectileRangeFalloffMult(proj, proj.originX ?? state.turret.x, proj.originY ?? state.turret.y, asher.x, asher.y) : 1;
     const craterDmg = Math.min(RESONANCE_CFG.maxDamageCap, reqStacks * specDmg * falloffMult * RESONANCE_CFG.damageScalePerStack);
     const radiusPx = RESONANCE_CFG.craterRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
@@ -6248,7 +6310,7 @@ function getCapacitorConvertedCritChance(state: SimState, targetDistRoad: number
     ? clamp(sanitizeFinite(proj.gearshiftBonusCrit ?? 0, 0, 0, 1), 0, 1)
     : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true ? clamp(sanitizeFinite(em.gearshiftBonusCritChance ?? 0, 0, 0, 1), 0, 1) : 0);
   const farThreshold = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
-  const farCrit = farThreshold > 0 && targetDistRoad >= farThreshold ? clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1) : 0;
+  const farCrit = farThreshold > 0 && targetDistRoad > farThreshold ? clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1) : 0;
   return clamp(
     clamp(sanitizeFinite(em?.capacitorConvertedBaseCrit ?? 0, 0, 0, 1), 0, 1) +
     clamp(sanitizeFinite(state.turret.spec.critChance, 0, 0, 1), 0, 1) +
@@ -6265,8 +6327,24 @@ function handleCapacitorStrikeHit(
   const nextCharge = Math.min(CAPACITOR_CFG.hitsRequired, Math.max(0, Math.trunc(em.capacitorChargeCount ?? 0)) + 1);
   em.capacitorChargeCount = nextCharge;
   if (nextCharge < CAPACITOR_CFG.hitsRequired) return;
+  const chainRadiusPx = CAPACITOR_CFG.chainRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
+  // Empty-strike guard (2477f4bf #2): if hit #5 killed a lone enemy with 0 live engageable neighbors,
+  // hold 4/5 armed charges with 0 cooldown and 0 phantom VFX (parity with #42/#56 empty-target guards).
+  let hasValidTarget = isAsherEngageable(asher, state.tick);
+  if (!hasValidTarget) {
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const cand = state.ashers[i]!;
+      if (cand.id === asher.id || !isAsherEngageable(cand, state.tick)) continue;
+      const dx = cand.x - hitX; const dy = cand.y - hitY; const reach = chainRadiusPx + cand.radius;
+      if (dx * dx + dy * dy <= reach * reach) { hasValidTarget = true; break; }
+    }
+  }
+  if (!hasValidTarget) {
+    em.capacitorChargeCount = Math.max(0, CAPACITOR_CFG.hitsRequired - 1);
+    return;
+  }
   em.capacitorChargeCount = 0; em.capacitorCooldownTicks = Math.max(1, Math.round(CAPACITOR_CFG.cooldownSec * TICK_RATE));
-  const specDmg = getUninflatedTurretBaseDamage(state);
+  const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100);
   const distRoad = Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
   const effCritMult = getEffectiveCritMultiplier(state);
@@ -6276,7 +6354,6 @@ function handleCapacitorStrikeHit(
     (CAPACITOR_CFG.baseDamage + CAPACITOR_CFG.baseDamageScale * specDmg) * tuningMult *
       (1 + convertedCrit * Math.max(0, effCritMult - 1) * CAPACITOR_CFG.critConversionScale),
   );
-  const chainRadiusPx = CAPACITOR_CFG.chainRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const baseStunTicks = Math.max(1, Math.round(CAPACITOR_CFG.stunDurationSec * TICK_RATE));
   const stunImmunityTicks = Math.max(1, Math.round(CAPACITOR_CFG.stunImmunitySec * TICK_RATE));
   capacitorVisitedIdsScratch.length = 0;

@@ -421,7 +421,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, link.remainingTicks);
     h = hashInt32(h, link.maxTicks);
     h = hashInt32(h, link.cooldownTicksLeft ?? 0);
-    if (link.lastTransferVolleyId !== undefined && link.lastTransferVolleyId > 0) {
+    if (link.lastTransferVolleyId !== undefined && link.lastTransferVolleyId !== 0) {
       h = hashInt32(hashInt32(h, 0x2b7e), link.lastTransferVolleyId);
     }
   }
