@@ -676,6 +676,7 @@ interface SceneProbe {
   soundEngine: {
     playTurretHit: () => void;
     playVolatileDetonate: () => void;
+    playFlareSkitterDetonate: (hasHeatSpike?: boolean) => void;
     playHeatHexBolt: () => void;
     playSpitterAcidSpit: () => void;
   };
@@ -3508,7 +3509,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     // C1-2 AshtideScene end-to-end: damage=0 turret_hit (flare-skitter on aegisReady & scorch-hexer on ventBarrierHp)
     // plays dedicated FX/SFX and cleans entity caches WITHOUT firing breachFlashMs / defenseHpTrailHoldMs / playTurretHit()
     const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
-    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
     const playHeatHexSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
 
     // (a) flare-skitter vs aegisReady
@@ -12637,7 +12638,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sA.fxGfx = new RecordingWebGLGraphics();
         sA.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyA = vi.spyOn(sA.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyA = vi.spyOn(sA.soundEngine, 'playVolatileDetonate');
+        const skitterDetAudioSpyA = vi.spyOn(sA.soundEngine, 'playFlareSkitterDetonate');
+        const genericVolAudioSpyA = vi.spyOn(sA.soundEngine, 'playVolatileDetonate');
         sA.sim = createSimState(20202, {
           totalTides: 1,
           enableUpgrades: false,
@@ -12674,7 +12676,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(sA.sim.hp).toBe(500);
         expect(sA.sim.turret.heat).toBe(0);
         expect(detFxSpyA).not.toHaveBeenCalled();
-        expect(detAudioSpyA).not.toHaveBeenCalled();
+        expect(skitterDetAudioSpyA).not.toHaveBeenCalled();
+        expect(genericVolAudioSpyA).not.toHaveBeenCalled();
         expect(sA.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(0);
       } finally {
         sA.events.emit('shutdown');
@@ -12767,7 +12770,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(breachSim.hp).toBe(437);
       expect(breachSim.tideState.breachedInTide).toBe(4);
 
-      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playVolatileDetonate() once
+      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playFlareSkitterDetonate(true) once
       const sceneB = new AshtideScene();
       sceneB.create();
       const sB = sceneB as unknown as SceneProbe;
@@ -12776,7 +12779,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sB.fxGfx = new RecordingWebGLGraphics();
         sB.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyB = vi.spyOn(sB.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playVolatileDetonate');
+        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playFlareSkitterDetonate');
         sB.sim = createSimState(20204, {
           totalTides: 1,
           enableUpgrades: false,
@@ -22304,6 +22307,17 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
         // 2. [42b3e093 P1-1] Consecutive ticks (sim.tick = 100, 101) at IDENTICAL (x, y) without intervening hordeSpecialFx.update()
         //    in BOTH orders: (a) fissure-husk -> cinder-brood, and (b) cinder-brood -> fissure-husk!
+        //    Note: R41-D1/R49-D3 omits filaments on !bright throttled splits (single 28-tri ring); we verify that first,
+        //    then lift bright=true across the active pool to verify exact per-slot amber vs violet filament tagging!
+        const liftAllActiveSplitsBright = (): void => {
+          for (const sp of s.hordeSpecialFx.getActiveSplitsView()) {
+            const mutSp = sp as unknown as { bright?: boolean; alpha: number };
+            mutSp.bright = true;
+            if (mutSp.alpha < 0.55) {
+              mutSp.alpha = 0.96;
+            }
+          }
+        };
         for (const [firstKind, secondKind] of [
           ['fissure-husk', 'cinder-brood'],
           ['cinder-brood', 'fissure-husk'],
@@ -22314,6 +22328,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           triggerKillRupture(firstKind, 29221, 270, 340, fullFlash, 100);
           triggerKillRupture(secondKind, 29222, 270, 340, fullFlash, 101);
           expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(2);
+          liftAllActiveSplitsBright();
           s.fxGfx.clear();
           s.drawHordeSpecialFx(s.fxGfx, true);
           const amberFil = s.fxGfx.triangles.filter((t) => t.color === 0xfba83c && isSplitPrimaryTri(t));
@@ -22335,6 +22350,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
         triggerKillRupture('cinder-brood', 29299, 270, 340, fullFlash, 200 + MAX_SPLIT_POD_BURSTS);
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
+        liftAllActiveSplitsBright();
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         expect(
@@ -22356,6 +22372,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           triggerKillRupture('fissure-husk', 29300 + i, 180 + i * 15, 340, fullFlash, 300 + i);
         }
         triggerKillRupture('fissure-husk', 29350, 270, 340, fullFlash, 300 + MAX_SPLIT_POD_BURSTS);
+        liftAllActiveSplitsBright();
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         expect(s.fxGfx.triangles.filter((t) => t.color === 0xfba83c)).toHaveLength(0);
@@ -22380,6 +22397,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         s.accessibility = fullFlash;
         s.triggerTaggedSplitterRupture(270, 340, 16, 2, true);
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
+        liftAllActiveSplitsBright();
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
         const mixedAmberAll = s.fxGfx.triangles.filter((t) => t.color === 0xfba83c);
@@ -23144,42 +23162,34 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(s.fxGfx.triangles).toHaveLength(46);
         expect(s.fxGfx.triangles[0]!.alpha).toBeGreaterThan(rawAlpha + 0.05);
 
-        // Throttled bright=false: preserves exact rawAlpha without boost AND strictly 0 core-flash disk tris (32 + 8 = 40)
+        // Throttled bright=false (R41-D1 / R49-D3): preserves exact rawAlpha without boost AND renders single unbacked outer ring (32 tris, 0 overlapping vents/core disk)
         activePulse.bright = false;
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
-        expect(s.fxGfx.triangles).toHaveLength(40);
+        expect(s.fxGfx.triangles).toHaveLength(32);
         expect(s.fxGfx.triangles[0]!.alpha).toBeCloseTo(rawAlpha, 6);
-        expect(s.fxGfx.triangles[32]!.alpha).toBeCloseTo(rawAlpha, 6);
 
         // Low-alpha throttled !bright pulse (alpha = 0.25): stays delta-L < 0.09 with zero Flash-OFF inversion (L(f=1) > L(f=0))
         activePulse.alpha = 0.25;
         s.accessibility = fullFlash;
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, true);
-        expect(s.fxGfx.triangles).toHaveLength(40);
+        expect(s.fxGfx.triangles).toHaveLength(32);
         const throttledRingF1 = s.fxGfx.triangles[0]!;
-        const throttledSparkF1 = s.fxGfx.triangles[32]!;
         expect(throttledRingF1.alpha).toBeCloseTo(0.25, 6);
-        expect(throttledSparkF1.alpha).toBeCloseTo(0.25, 6);
 
         s.accessibility = offFlash;
         s.fxGfx.clear();
         s.drawHordeSpecialFx(s.fxGfx, false);
-        expect(s.fxGfx.triangles).toHaveLength(40);
+        expect(s.fxGfx.triangles).toHaveLength(32);
         const throttledRingF0 = s.fxGfx.triangles[0]!;
-        const throttledSparkF0 = s.fxGfx.triangles[32]!;
 
         for (const bg of [ASPHALT_HEX, ROAD_LINE_HEX] as const) {
           const bgLum = hexRelLum(bg);
           const ringLumF1 = hexRelLum(blendOverBg(throttledRingF1.color, throttledRingF1.alpha, bg));
           const ringLumF0 = hexRelLum(blendOverBg(throttledRingF0.color, throttledRingF0.alpha, bg));
-          const sparkLumF1 = hexRelLum(blendOverBg(throttledSparkF1.color, throttledSparkF1.alpha, bg));
-          const sparkLumF0 = hexRelLum(blendOverBg(throttledSparkF0.color, throttledSparkF0.alpha, bg));
           expect(ringLumF1 - bgLum, `throttled !bright ring delta-L < 0.09 over #${bg.toString(16)}`).toBeLessThan(0.09);
-          expect(sparkLumF1 - bgLum, `throttled !bright spark delta-L < 0.09 over #${bg.toString(16)}`).toBeLessThan(0.09);
           expect(ringLumF1, `throttled !bright ring L(f=1) > L(f=0) over #${bg.toString(16)}`).toBeGreaterThan(ringLumF0);
-          expect(sparkLumF1, `throttled !bright spark L(f=1) > L(f=0) over #${bg.toString(16)}`).toBeGreaterThan(sparkLumF0);
         }
         delete activePulse.bright;
 
