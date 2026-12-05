@@ -448,4 +448,217 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
     expect(baseA.ruleCardOffers).toEqual(baseB.ruleCardOffers);
     expect(baseA.hashes).toEqual(baseRoundTrip.hashes);
   });
+
+  it('6. [P1-1] keeps hashSimState and rollUpgradeChoices 100% identical when recentOfferedCardIds is undefined vs [] with non-empty expansionMods.lastOfferedRuleCardIds', () => {
+    for (let seed = 4800; seed < 4825; seed += 1) {
+      const sUndefined = createTurretSim(seed, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      const sEmpty = createTurretSim(seed, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+
+      const firstUndefined = rollUpgradeChoices(sUndefined, 3);
+      const firstEmpty = rollUpgradeChoices(sEmpty, 3);
+      expect(firstUndefined).toEqual(firstEmpty);
+
+      recordOfferedRuleCards(sUndefined, firstUndefined, ALL_IMPLEMENTED_UPGRADE_CARDS);
+      recordOfferedRuleCards(sEmpty, firstEmpty, ALL_IMPLEMENTED_UPGRADE_CARDS);
+
+      // Simulate legacy/cleared recentOfferedCardIds while em.lastOfferedRuleCardIds remains populated
+      sUndefined.recentOfferedCardIds = undefined;
+      sEmpty.recentOfferedCardIds = [];
+
+      expect(sUndefined.expansionMods?.lastOfferedRuleCardIds).toHaveLength(3);
+      expect(sEmpty.expansionMods?.lastOfferedRuleCardIds).toEqual(
+        sUndefined.expansionMods?.lastOfferedRuleCardIds,
+      );
+
+      // Identical pre-roll hash MUST produce identical rollUpgradeChoices output & post-roll hash
+      expect(hashSimState(sEmpty)).toBe(hashSimState(sUndefined));
+
+      const nextUndefined = rollUpgradeChoices(sUndefined, 3);
+      const nextEmpty = rollUpgradeChoices(sEmpty, 3);
+      expect(nextEmpty, `seed=${seed}: [] vs undefined diverged on rollUpgradeChoices`).toEqual(
+        nextUndefined,
+      );
+      expect(hashSimState(sEmpty), `seed=${seed}: post-roll hash diverged`).toBe(
+        hashSimState(sUndefined),
+      );
+
+      // Both must still honor the fallback anti-repeat list from em.lastOfferedRuleCardIds
+      const firstSet = new Set(firstUndefined.map((c) => c.id));
+      for (const choice of nextEmpty) {
+        expect(firstSet.has(choice.id), `seed=${seed}: fallback anti-repeat missed ${choice.id}`).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it('7. [P1-1][P1-2] safely handles malformed recentOfferedCardIds in both hashSimState and rollUpgradeChoices without throwing', () => {
+    const malformedInputs: readonly unknown[] = [
+      null,
+      { length: 1, size: 1 },
+      [{ length: 3 }],
+      [['a']],
+      ['', undefined, null, 'chassis-kill-vent'],
+    ];
+
+    for (let i = 0; i < malformedInputs.length; i += 1) {
+      const malformed = malformedInputs[i];
+      const s = createTurretSim(4850 + i, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      (s as { recentOfferedCardIds?: unknown }).recentOfferedCardIds = malformed;
+
+      let hash = '';
+      expect(() => {
+        hash = hashSimState(s);
+      }).not.toThrow();
+      expect(hash).toMatch(/^[0-9a-f]{8}$/);
+
+      let choices: ReturnType<typeof rollUpgradeChoices> = [];
+      expect(() => {
+        choices = rollUpgradeChoices(s, 3);
+      }).not.toThrow();
+      expect(choices).toHaveLength(3);
+    }
+
+    // Non-array malformed recentOfferedCardIds (null / array-like object) must also match undefined parity
+    for (const nonArray of [null, { length: 1, size: 1 }] as const) {
+      const ref = createTurretSim(4870, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      const mut = createTurretSim(4870, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      (mut as { recentOfferedCardIds?: unknown }).recentOfferedCardIds = nonArray;
+      expect(hashSimState(mut)).toBe(hashSimState(ref));
+      expect(rollUpgradeChoices(mut, 3)).toEqual(rollUpgradeChoices(ref, 3));
+    }
+  });
+
+  it('8. [P2] guards prototype lookup and non-string entries in state.appliedUpgrades across countEligibleUpgrades and rollUpgradeChoices', () => {
+    for (const pool of [ALL_IMPLEMENTED_UPGRADE_CARDS, UPGRADE_CARDS] as const) {
+      const s = createTurretSim(4901, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: pool,
+      });
+      s.appliedUpgrades.push('toString', 'constructor', 'valueOf', undefined as unknown as string);
+
+      let eligibleCount = 0;
+      expect(() => {
+        eligibleCount = countEligibleUpgrades(s);
+      }).not.toThrow();
+      expect(eligibleCount).toBeGreaterThanOrEqual(3);
+
+      let choices: ReturnType<typeof rollUpgradeChoices> = [];
+      expect(() => {
+        choices = rollUpgradeChoices(s, 3);
+      }).not.toThrow();
+      expect(choices).toHaveLength(3);
+
+      expect(() => hashSimState(s)).not.toThrow();
+    }
+  });
+
+  it('9. [P0-3] distributes dry-streak pity expansion card fairly across all 3 offer slots (0, 1, 2) rather than pinning to slot 0', () => {
+    // A. Controlled single-expansion pool: pity guarantees the 1 expansion card appears every roll,
+    //    so its exact slot index isolates slot-swap fairness cleanly.
+    const singleExp = EXPANSION_CARD_BY_ID['ballistics-ember-detonator']!;
+    const matchingBase: readonly AnyUpgradeCardDef[] = [
+      CARD_BY_ID['chassis-kill-vent']!,
+      CARD_BY_ID['ballistics-ricochet-edge']!,
+      CARD_BY_ID['survival-redline-adrenaline']!,
+      CARD_BY_ID['tide-blood-surge']!,
+      CARD_BY_ID['chassis-cold-bore-chamber']!,
+      CARD_BY_ID['tide-split-harvest']!,
+    ];
+    const controlledPool: readonly AnyUpgradeCardDef[] = [singleExp, ...matchingBase];
+
+    const slotCounts: [number, number, number] = [0, 0, 0];
+    const totalSeeds = 90;
+    for (let seed = 4950; seed < 4950 + totalSeeds; seed += 1) {
+      const s = createTurretSim(seed, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: controlledPool,
+      });
+      // Simulate 1 prior draft with zero expansion cards offered so dry-streak pity fires
+      recordOfferedRuleCards(
+        s,
+        [
+          {
+            id: 'chassis-kill-vent',
+            name: '击杀泄压',
+            category: '炮体改造',
+            summary: '',
+            kind: 'rule_card',
+          },
+        ],
+        controlledPool,
+      );
+      expect(s.expansionMods?.consecutiveNoExpansionDrafts).toBe(1);
+
+      const choices = rollUpgradeChoices(s, 3);
+      expect(choices).toHaveLength(3);
+      const expSlot = choices.findIndex((c) => c.id === singleExp.id);
+      expect(expSlot, `seed=${seed}: dry-streak pity must include expansion card`).toBeGreaterThanOrEqual(
+        0,
+      );
+      slotCounts[expSlot as 0 | 1 | 2] += 1;
+    }
+
+    expect(slotCounts[0] + slotCounts[1] + slotCounts[2]).toBe(totalSeeds);
+    expect(slotCounts[0], `slot 0 hits=${slotCounts[0]}`).toBeGreaterThanOrEqual(15);
+    expect(slotCounts[1], `slot 1 hits=${slotCounts[1]}`).toBeGreaterThanOrEqual(15);
+    expect(slotCounts[2], `slot 2 hits=${slotCounts[2]}`).toBeGreaterThanOrEqual(15);
+
+    // B. Full 40-card pool with dry-streak pity: expansion cards appear across all 3 slots and slot 0 is not 100% expansion
+    const fullSlotHits: [number, number, number] = [0, 0, 0];
+    let slot0NonExpansion = 0;
+    for (let seed = 5050; seed < 5110; seed += 1) {
+      const s = createTurretSim(seed, 'ridgebreaker', {
+        tide: 5,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      recordOfferedRuleCards(
+        s,
+        [
+          {
+            id: 'chassis-kill-vent',
+            name: '击杀泄压',
+            category: '炮体改造',
+            summary: '',
+            kind: 'rule_card',
+          },
+        ],
+        ALL_IMPLEMENTED_UPGRADE_CARDS,
+      );
+      const choices = rollUpgradeChoices(s, 3);
+      expect(choices).toHaveLength(3);
+      let hasAnyExp = false;
+      for (let slot = 0; slot < 3; slot += 1) {
+        const isExp = Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, choices[slot]!.id);
+        if (isExp) {
+          hasAnyExp = true;
+          fullSlotHits[slot as 0 | 1 | 2] += 1;
+        } else if (slot === 0) {
+          slot0NonExpansion += 1;
+        }
+      }
+      expect(hasAnyExp, `seed=${seed}: 40-card dry-streak pity must offer at least one expansion card`).toBe(
+        true,
+      );
+    }
+    expect(fullSlotHits[0]).toBeGreaterThan(0);
+    expect(fullSlotHits[1]).toBeGreaterThan(0);
+    expect(fullSlotHits[2]).toBeGreaterThan(0);
+    expect(slot0NonExpansion).toBeGreaterThan(0);
+  });
 });

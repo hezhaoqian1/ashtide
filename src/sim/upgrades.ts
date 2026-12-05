@@ -319,8 +319,11 @@ export function resolveRegisteredCardPool(
     const reconstructed: AnyUpgradeCardDef[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < storedIds.length; i += 1) {
-      const id = storedIds[i]!;
-      if (seen.has(id)) {
+      const id = storedIds[i];
+      if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
         continue;
       }
       const def = ALL_CARD_BY_ID[id];
@@ -401,10 +404,15 @@ function buildSimDraftContext(
 ): SimDraftContext {
   const ownedStacks = new Map<string, number>();
   const ownedCardIds = new Set<string>();
-  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-    const id = state.appliedUpgrades[i]!;
-    ownedStacks.set(id, (ownedStacks.get(id) ?? 0) + 1);
-    ownedCardIds.add(id);
+  if (Array.isArray(state.appliedUpgrades)) {
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      const id = state.appliedUpgrades[i];
+      if (typeof id !== 'string' || id.length === 0) {
+        continue;
+      }
+      ownedStacks.set(id, (ownedStacks.get(id) ?? 0) + 1);
+      ownedCardIds.add(id);
+    }
   }
 
   let catalog: readonly AnyUpgradeCardDef[] = pool;
@@ -419,6 +427,9 @@ function buildSimDraftContext(
         }
       }
       if (poolIds.has(appliedId)) {
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)) {
         continue;
       }
       const def = ALL_CARD_BY_ID[appliedId];
@@ -537,22 +548,42 @@ function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
   return false;
 }
 
+function sanitizeCardIdList(input: readonly unknown[] | undefined): string[] | undefined {
+  if (!Array.isArray(input) || input.length === 0) {
+    return undefined;
+  }
+  const filtered: string[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const id = input[i];
+    if (typeof id === 'string' && id.length > 0) {
+      filtered.push(id);
+    }
+  }
+  return filtered.length > 0 ? filtered : undefined;
+}
+
 export function recordOfferedRuleCards(
   state: SimState,
   choices: readonly UpgradeChoiceView[],
   cardPool?: readonly AnyUpgradeCardDef[],
 ): void {
-  if (choices.length === 0) {
+  if (!Array.isArray(choices) || choices.length === 0) {
     return;
   }
   const offeredIds: string[] = [];
   let offeredExpansion = false;
   for (let i = 0; i < choices.length; i += 1) {
-    const id = choices[i]!.id;
-    offeredIds.push(id);
-    if (isExpansionCardId(id)) {
+    const choice = choices[i];
+    if (choice === undefined || typeof choice.id !== 'string' || choice.id.length === 0) {
+      continue;
+    }
+    offeredIds.push(choice.id);
+    if (isExpansionCardId(choice.id)) {
       offeredExpansion = true;
     }
+  }
+  if (offeredIds.length === 0) {
+    return;
   }
   state.recentOfferedCardIds = offeredIds;
 
@@ -602,16 +633,15 @@ export function rollUpgradeChoices(
   }
 
   const em = state.expansionMods;
-  const recentOfferedCardIds =
-    state.recentOfferedCardIds !== undefined
-      ? state.recentOfferedCardIds.length > 0
-        ? state.recentOfferedCardIds
-        : undefined
+  const rawRecentOfferedCardIds =
+    Array.isArray(state.recentOfferedCardIds) && state.recentOfferedCardIds.length > 0
+      ? state.recentOfferedCardIds
       : em !== undefined &&
           Array.isArray(em.lastOfferedRuleCardIds) &&
           em.lastOfferedRuleCardIds.length > 0
         ? em.lastOfferedRuleCardIds
         : undefined;
+  const recentOfferedCardIds = sanitizeCardIdList(rawRecentOfferedCardIds);
 
   const dryStreak =
     em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
