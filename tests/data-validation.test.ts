@@ -5999,8 +5999,37 @@ describe('Ashtide game data validation', () => {
     });
     expect(liveFullRes.errors).toEqual([]);
     expect(
-      liveFullRes.warnings.some((w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP')),
-      '[R18-3 / R24-3] must emit non-boss EHP warning on Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
+      liveFullRes.warnings.some(
+        (w) =>
+          (w.includes('expansionTideReplacements[15]') ||
+            w.includes('expansionTideReplacements[20]')) &&
+          w.includes('non-boss EHP'),
+      ),
+      '[R18-3 / R24-3] live T15/T20 expansion schedules stay within non-boss EHP warning threshold after Commit 33 relief',
+    ).toBe(false);
+
+    const liveT20Plan = EXPANSION_TIDE_REPLACEMENTS[20]!;
+    const inflatedT20EhpRes = validateGameData({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: {
+        ...EXPANSION_TIDE_REPLACEMENTS,
+        20: {
+          ...liveT20Plan,
+          addGroups: [
+            ...liveT20Plan.addGroups,
+            { ashlingId: 'kiln-ram', count: 16, startDelaySec: 4, intervalSec: 1.5 },
+          ],
+        },
+      },
+    });
+    expect(
+      inflatedT20EhpRes.warnings.some(
+        (w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP'),
+      ),
+      '[R18-3 / R24-3] must emit non-boss EHP warning on synthetic inflated Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
     ).toBe(true);
 
     // 4. [R18-4 / P1] Cross-card overheat_blast x redline_governor_valve warning & FIELD_TUNINGS non-dominance
