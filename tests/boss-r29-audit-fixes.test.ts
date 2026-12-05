@@ -1403,4 +1403,76 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
     expect(runTwinBattle(10, 31410)).toEqual(runTwinBattle(10, 31410));
     expect(runTwinBattle(15, 31415)).toEqual(runTwinBattle(15, 31415));
   });
+
+  it('[R32-2] refreshes activeTetherCount and clears stale tether reduction during chargeInterruptStaggerTicks when escorts breach without kill callback', () => {
+    const state = createSimState(3202, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const veilBoss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 260);
+    veilBoss.entranceComplete = true;
+    veilBoss.phase1SummonTriggered = true;
+    veilBoss.summonCooldownTicks = 9999;
+
+    // Spawn a linked escort, verify active tether + non-zero reduction
+    const escort = spawnAsherFromSpec(state, makeDataAsherSpec('ash-dragger'), ROAD_LEFT + 60, [], 280);
+    escort.summonerBossId = veilBoss.id;
+    veilBoss.activeTetherCount = 1;
+    expect(veilBoss.shieldTetherReduction ?? 0).toBeGreaterThan(0);
+    expect(computeShieldTetherReduction(state, veilBoss)).toBeGreaterThan(0);
+
+    // Boss enters charge-interrupt stagger punish window; escort breaches wall and is removed without notifySummonedEscortKilled
+    veilBoss.chargeInterruptStaggerTicks = DEFAULT_INTERRUPT_STAGGER_TICKS;
+    state.ashers = state.ashers.filter((a) => a.id !== escort.id);
+
+    const events: SimEvent[] = [];
+    stepTidebringerAbilities(state, events, {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      },
+    });
+
+    expect(
+      veilBoss.activeTetherCount,
+      'Staggered Boss must sync activeTetherCount to 0 immediately when last linked escort disappears',
+    ).toBe(0);
+    expect(
+      computeShieldTetherReduction(state, veilBoss),
+      'Staggered Boss must NOT retain stale shield tether reduction after last linked escort vanishes',
+    ).toBe(0);
+    const tetherEvs = events.filter(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.targetId === veilBoss.id,
+    );
+    expect(tetherEvs.length).toBe(1);
+    expect(tetherEvs[0]!.value).toBe(0);
+    // Boss stays halted during stagger
+    expect(veilBoss.vx).toBe(0);
+    expect(veilBoss.vy).toBe(0);
+
+    // Regression guard: during invulnerable phaseTransitionTicks, tether sync does not fire spuriously
+    const phaseBoss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 260);
+    phaseBoss.entranceComplete = true;
+    phaseBoss.phase1SummonTriggered = true;
+    phaseBoss.phaseTransitionTicks = 30;
+    phaseBoss.activeTetherCount = 1;
+    const phaseEvents: SimEvent[] = [];
+    stepTidebringerAbilities(state, phaseEvents, {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      },
+    });
+    expect(computeShieldTetherReduction(state, phaseBoss)).toBe(0);
+    expect(
+      phaseEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.targetId === phaseBoss.id,
+      ),
+    ).toBe(false);
+  });
 });
