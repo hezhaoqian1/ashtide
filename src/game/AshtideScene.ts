@@ -498,15 +498,16 @@ const SETTLEMENT_CARD_Y = 288;
 const SETTLEMENT_CARD_H = 430;
 export const SETTLEMENT_CTA_BTN = Object.freeze({ x: 100, y: 556, w: 340, h: 48 });
 export const SETTLEMENT_QUICK_RESTART_BTN = Object.freeze({ x: 100, y: 614, w: 340, h: 44 });
-// Touch-only Settlement CTA expands upward to milestone bar bottom (551..604) preserving the exact 604..614 gap;
+// Touch-only Settlement CTA expands upward to y=543..604 (61 logical = 44.1 CSS px on 390x844), borrowing 8px
+// into the non-interactive milestone bar bottom while preserving the exact 604..614 inter-CTA gap;
 // Quick Restart expands downward only (614..675, 61 logical = 44.1 CSS px) clearing SETTLEMENT_HINT_Y (688) by 13px.
-const TOUCH_SETTLEMENT_CTA_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SETTLEMENT_CTA_HIT_RECT: TouchRect = Object.freeze({
   x: SETTLEMENT_CTA_BTN.x,
-  y: 551,
+  y: 543,
   w: SETTLEMENT_CTA_BTN.w,
-  h: 53,
+  h: 61,
 });
-const TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT: TouchRect = Object.freeze({
   x: SETTLEMENT_QUICK_RESTART_BTN.x,
   y: SETTLEMENT_QUICK_RESTART_BTN.y,
   w: SETTLEMENT_QUICK_RESTART_BTN.w,
@@ -5051,10 +5052,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (this.armoryOpen) {
       this.accumulatorMs = 0;
-      if (this.pendingThrottleDelta !== 0) {
-        this.pendingThrottleDelta = 0;
-        this.lastKnownThrottleTier = this.sim ? clamp(this.sim.turret.throttleTier, 0, 3) : null;
-      }
+      this.discardPendingThrottleDelta();
       this.leftClickBuffered = false;
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -5130,6 +5128,8 @@ export class AshtideScene extends Phaser.Scene {
 
     if (this.sim.phase === 'upgrade' && this.prevPhase !== 'upgrade') {
       this.enterUpgradePhase();
+    } else if (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission') {
+      this.discardPendingThrottleDelta();
     }
 
     const hitstopStep = this.hitstopController.advanceInto(rawDt, this.hitstopStepScratch);
@@ -5237,10 +5237,7 @@ export class AshtideScene extends Phaser.Scene {
         this.prevPhase = this.getSimPhase();
       } else if (this.sim.phase === 'victory' || this.sim.phase === 'defeat') {
         this.accumulatorMs = 0;
-        if (this.pendingThrottleDelta !== 0) {
-          this.pendingThrottleDelta = 0;
-          this.lastKnownThrottleTier = clamp(this.sim.turret.throttleTier, 0, 3);
-        }
+        this.discardPendingThrottleDelta();
         this.leftClickBuffered = false;
         const holdingClimaxOutro =
           this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement();
@@ -5447,6 +5444,13 @@ export class AshtideScene extends Phaser.Scene {
             this.leftClickBufferMs = 0;
           }
           const triggeredHitstop = this.consumeSimEvents(events, overheatedBeforeTick);
+          if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
+            const prevKnownTier = this.lastKnownThrottleTier;
+            this.syncLastKnownThrottleTierToSim();
+            if (this.lastKnownThrottleTier !== prevKnownTier) {
+              this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+            }
+          }
           this.detectAshlingShieldShatters();
           this.checkAshlingDebutEmergence();
           this.seedHpTrails();
@@ -5681,10 +5685,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideOnboardingCueLabels();
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
-    if (this.pendingThrottleDelta !== 0) {
-      this.pendingThrottleDelta = 0;
-      this.lastKnownThrottleTier = this.sim ? clamp(this.sim.turret.throttleTier, 0, 3) : null;
-    }
+    this.discardPendingThrottleDelta();
     this.leftClickBuffered = false;
     this.hasPreUpgradeAim = false;
     this.heldDesktopAimPointerId = null;
@@ -5817,10 +5818,7 @@ export class AshtideScene extends Phaser.Scene {
   private enterUpgradePhase(): void {
     this.upgradeInputLockMs = UPGRADE_INPUT_LOCK_MS;
     this.pendingCardIndex = null;
-    if (this.pendingThrottleDelta !== 0) {
-      this.pendingThrottleDelta = 0;
-      this.lastKnownThrottleTier = this.sim ? clamp(this.sim.turret.throttleTier, 0, 3) : null;
-    }
+    this.discardPendingThrottleDelta();
     if (!this.hasPreUpgradeAim) {
       this.preUpgradeAimX = Number.isFinite(this.aimX)
         ? clamp(this.aimX, 0, WORLD_WIDTH)
@@ -7222,6 +7220,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
     this.touchTracker.resetAllPointers();
     this.wheelDeltaAccum = 0;
+    this.discardPendingThrottleDelta();
     this.input.keyboard?.resetKeys();
   }
 
@@ -8892,9 +8891,10 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      // Capture residual seam strip (y in (900, 906)) above bottom bar as 'ui' in touch mode so
-      // missed taps above [-]/[+]/[M]/[V]/[B] or hidden Armory pill never snap aim or buffer fire
-      if (useTouchHit && ly > 900) {
+      // Capture bunker dead-zone & seam strip (y in (850, 906)) outside Armory pill / Cool Pad as 'ui' in touch mode:
+      // every legal defense-line touch aim has rawY <= 850 (aimY <= 808 = TOUCH_AIM_MAX_Y), so missed taps beside
+      // Cool Pad / Armory pill or on the turret deck never snap aim downward or buffer fire.
+      if (useTouchHit && ly > 850) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
@@ -10099,6 +10099,27 @@ export class AshtideScene extends Phaser.Scene {
       this.throttleSwitchFlashMs = 0;
       this.lastKnownThrottleTier = nextTier;
     }
+  }
+
+  private syncLastKnownThrottleTierToSim(): void {
+    if (!this.sim) {
+      this.lastKnownThrottleTier = null;
+      return;
+    }
+    const simThrottle = readOptionalTurretThrottle(
+      this.sim.turret,
+      this.throttleReadScratch,
+    );
+    this.lastKnownThrottleTier = simThrottle?.throttleTier ?? null;
+  }
+
+  private discardPendingThrottleDelta(): void {
+    if (this.pendingThrottleDelta === 0) {
+      return;
+    }
+    this.pendingThrottleDelta = 0;
+    this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+    this.syncLastKnownThrottleTierToSim();
   }
 
   private destroySceneDisplayObjects(): void {
@@ -16835,6 +16856,12 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       this.resetHeatTrendTracker();
     }
+    if (
+      this.armoryOpen ||
+      (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')
+    ) {
+      this.discardPendingThrottleDelta();
+    }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
       if (this.lastKnownThrottleTier === null) {
@@ -18102,10 +18129,10 @@ export class AshtideScene extends Phaser.Scene {
 
     this.overlayStats = this.createManagedText(WORLD_WIDTH / 2, 456, '', {
       fontFamily,
-      fontSize: '16px',
+      fontSize: '15px',
       color: '#d1d5db',
       align: 'center',
-      lineSpacing: 8,
+      lineSpacing: 5,
     })
       .setOrigin(0.5, 0.5)
       .setDepth(65)
@@ -32522,10 +32549,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseRect = null;
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
-    if (this.pendingThrottleDelta !== 0) {
-      this.pendingThrottleDelta = 0;
-      this.lastKnownThrottleTier = this.sim ? clamp(this.sim.turret.throttleTier, 0, 3) : null;
-    }
+    this.discardPendingThrottleDelta();
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
