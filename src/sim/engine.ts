@@ -12776,13 +12776,26 @@ function runSepPassMovingPairs(
 ): number {
   let hadDeepOverlap = (initFlags & 1) !== 0;
   let hadSevereCrush = (initFlags & 2) !== 0;
+  let hadCriticalCrush = (initFlags & 8) !== 0;
   let anyMovingOverlap = false;
 
   const reverseSweep = stationaryLen > 0 && (sepPass & 1) === 1;
   // On late corrective passes (sepPass >= 3) near stationary obstacles,
-  // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on severe-crush passes 4-5)
-  // so shallow neighbors can never re-crush a severely compressed pair on the final pass.
-  const lateActiveRatio = sepPass >= 4 ? 0.70 : sepPass === 3 ? 0.78 : 1.0;
+  // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on passes 4-5,
+  // < 0.72 on chain-propagation polish passes 6-9, and < 0.61 on final crush-isolation
+  // polish passes 10-15) so shallow flanking neighbors (0.62..0.70) can never re-crush
+  // a severely compressed pair (< 0.55) while sandwiched chains converge smoothly.
+  const isDampedCrushPolish = sepPass >= 6;
+  const lateActiveRatio =
+    sepPass >= 10
+      ? 0.61
+      : isDampedCrushPolish
+        ? 0.72
+        : sepPass >= 4
+          ? 0.70
+          : sepPass === 3
+            ? 0.78
+            : 1.0;
   const hasStat = stationaryLen > 0;
   const statYLow = statIndexMinY;
   const statYHigh = statIndexMaxY;
@@ -12997,7 +13010,7 @@ function runSepPassMovingPairs(
     const distRatio = minDist > 1e-6 ? dist / minDist : 1;
     let weightAX = weightA;
     let weightBX = weightB;
-    if (weightAX > 0 && weightBX > 0) {
+    if (weightAX > 0 && weightBX > 0 && !isDampedCrushPolish) {
       if (aWallMergeRightOfWay) {
         weightAX = 0;
         weightBX = 1;
@@ -13066,13 +13079,21 @@ function runSepPassMovingPairs(
       deepOverlap || Math.abs(dy) <= Math.abs(dx) * 1.15
         ? Math.min(neededDx, radialOverlap * (1 + stiffness))
         : Math.min(neededDx, radialOverlap * stiffness * 2.0);
-    const pushX =
-      aWallMergeRightOfWay || bWallMergeRightOfWay
-        ? Math.min(MAX_SEPARATION_X_STEP * 1.35, neededDx)
-        : Math.min(
-            maxPushX,
-            overlapScaledDx * stiffness + (deepOverlap ? radialOverlap * 0.35 : 0),
-          );
+    let pushX: number;
+    if (isDampedCrushPolish) {
+      const targetPolishDist = minDist * lateActiveRatio;
+      const targetPolishDx = Math.sqrt(Math.max(0, targetPolishDist * targetPolishDist - dy * dy));
+      const neededPolishDx = Math.max(0, targetPolishDx - Math.abs(dx));
+      pushX = Math.min(MAX_SEPARATION_X_STEP * 0.85, neededPolishDx * 0.45);
+    } else {
+      pushX =
+        aWallMergeRightOfWay || bWallMergeRightOfWay
+          ? Math.min(MAX_SEPARATION_X_STEP * 1.35, neededDx)
+          : Math.min(
+              maxPushX,
+              overlapScaledDx * stiffness + (deepOverlap ? radialOverlap * 0.35 : 0),
+            );
+    }
 
     if (pushX > 0) {
       const preXB = mPreX[j]!;
@@ -13158,7 +13179,9 @@ function runSepPassMovingPairs(
     // clamping newly-entering units (preY < 0 -> y >= 0) to minY = 0 and enforcing
     // strict FIFO (smaller id = front) in the entry staging band so waiting units at y === 0
     // are never skipped or leapfrogged by younger/faster newcomers.
-    if (ay >= 0 && by >= 0) {
+    // During post-brake X-only damped crush polish (sepPass >= 6), skip Y separation completely
+    // so polish operates strictly against final post-brake Y without creating phantom forward-Y.
+    if (ay >= 0 && by >= 0 && !isDampedCrushPolish) {
       const preYB = mPreY[j]!;
       const dxAfter = ax - bx;
       const dyAfter = ay - by;
@@ -13294,7 +13317,7 @@ function runSepPassMovingPairs(
         by = resolvedBY;
         mY[i] = ay;
         mY[j] = by;
-        if (!hadDeepOverlap || !hadSevereCrush) {
+        if (!hadDeepOverlap || !hadSevereCrush || !hadCriticalCrush) {
           const finalDx = ax - bx;
           const finalDy = ay - by;
           const finalDistSq = finalDx * finalDx + finalDy * finalDy;
@@ -13304,13 +13327,18 @@ function runSepPassMovingPairs(
           if (finalDistSq < (minDist * 0.64) * (minDist * 0.64)) {
             hadSevereCrush = true;
           }
+          if (finalDistSq < (minDist * 0.585) * (minDist * 0.585)) {
+            hadCriticalCrush = true;
+          }
         }
       }
     }
   }
   // Post-pass verification over candidate pairs so mid-pass re-compression by later pairs
-  // can never mask a severe crush (< 0.64 * minDist) and trigger premature early exit.
-  if (!hadDeepOverlap || !hadSevereCrush) {
+  // can never mask a severe (< 0.64 * minDist) or critical (< 0.585 * minDist, checked on sepPass >= 5)
+  // crush and trigger premature early exit.
+  const needCriticalCheck = sepPass >= 5 && !hadCriticalCrush;
+  if (!hadDeepOverlap || !hadSevereCrush || needCriticalCheck) {
     for (let p = 0; p < pairCount; p += 1) {
       const i = pA[p]!;
       const j = pB[p]!;
@@ -13328,13 +13356,24 @@ function runSepPassMovingPairs(
         hadDeepOverlap = true;
         if (fDistSq < (minDist * 0.64) * (minDist * 0.64)) {
           hadSevereCrush = true;
-          break;
+          if (!needCriticalCheck) {
+            break;
+          }
+          if (fDistSq < (minDist * 0.585) * (minDist * 0.585)) {
+            hadCriticalCrush = true;
+            break;
+          }
         }
       }
     }
   }
 
-  return (hadDeepOverlap ? 1 : 0) | (hadSevereCrush ? 2 : 0) | (anyMovingOverlap ? 4 : 0);
+  return (
+    (hadDeepOverlap ? 1 : 0) |
+    (hadSevereCrush ? 2 : 0) |
+    (anyMovingOverlap ? 4 : 0) |
+    (hadCriticalCrush ? 8 : 0)
+  );
 }
 
 function clampBrakeMinYAgainstStationaryUnderside(
@@ -13808,6 +13847,7 @@ function separateMovingAshers(
   // Sort stationary obstacles in ascending id order once, build zero-GC Y-band & fine-grid indices,
   // part halted spitters out of approaching moving Bosses & pocketed movers, then resolve lateral
   // overlaps among halted stopRange > 0 non-boss units while leaving Bosses & speed=0 dummies untouched.
+  let hasStunnedImmovStat = false;
   if (stationaryLen > 0) {
     if (stationaryLen > 1 && !isStatSortedById) {
       for (let i = 1; i < stationaryLen; i += 1) {
@@ -13837,6 +13877,9 @@ function separateMovingAshers(
       if (!canSep) {
         immovStatIndicesScratch[immovStatCount] = sIdx;
         immovStatCount += 1;
+        if (!s.isBoss && (s.stunTicksLeft ?? 0) > 0) {
+          hasStunnedImmovStat = true;
+        }
       }
       if (s.y < sMinY) sMinY = s.y;
       if (s.y > sMaxY) sMaxY = s.y;
@@ -14190,6 +14233,51 @@ function separateMovingAshers(
       maxRadius,
       statMaxR,
     );
+  }
+
+  // Step 4: Emergency post-brake X-only damped contraction-mapping polish when a #44-stunned
+  // non-boss immovable roadblock (or wake-up tick while Capacitor Strike is active) leaves any
+  // critical mover-mover crush (< 0.585 * minDist) after Step 3 traffic braking.
+  // Passes 6-9 propagate chain slack at 0.72; passes 10-15 isolate remaining <0.61 crushes from
+  // already-legal 0.62..0.70 flanks against the final post-brake mY coordinates (zero phantom Y).
+  const allowStunCrushPolish =
+    hasStunnedImmovStat || state.expansionMods?.hasCapacitorStrike === true;
+  if (allowStunCrushPolish && pairCount > 0) {
+    let hasPostBrakeCriticalCrush = false;
+    for (let p = 0; p < pairCount; p += 1) {
+      const pi = pairAScratch[p]!;
+      const pj = pairBScratch[p]!;
+      const pMinDist = (mRScratch[pi]! + mRScratch[pj]!) * ASHER_SEPARATION_RATIO;
+      const pdx = mXScratch[pi]! - mXScratch[pj]!;
+      if (pdx >= pMinDist || pdx <= -pMinDist) {
+        continue;
+      }
+      const pdy = mYScratch[pi]! - mYScratch[pj]!;
+      if (pdy >= pMinDist || pdy <= -pMinDist) {
+        continue;
+      }
+      if (pdx * pdx + pdy * pdy < (pMinDist * 0.585) * (pMinDist * 0.585)) {
+        hasPostBrakeCriticalCrush = true;
+        break;
+      }
+    }
+    if (hasPostBrakeCriticalCrush) {
+      for (let polishPass = 6; polishPass < 16; polishPass += 1) {
+        const polishFlags = runSepPassMovingPairs(
+          polishPass,
+          pairCount,
+          stationaryLen,
+          roadLeft,
+          roadRight,
+          midX,
+          maxRadius,
+          0,
+        );
+        if ((polishFlags & 8) === 0) {
+          break;
+        }
+      }
+    }
   }
 
   // Write final SoA coordinates back to moving Asher instances
