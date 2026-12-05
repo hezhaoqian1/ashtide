@@ -763,6 +763,7 @@ describe('R24 Canvas, Pipeline & Turret Polish Audit Regressions', () => {
         const streak = spy.ops.find(
           (op) =>
             op.op === 'stroke' &&
+            op.color.toUpperCase() !== '#0D1015' &&
             op.pathPoints.length === 2 &&
             Math.abs(op.pathPoints[0]![0] - 640) < 0.01 &&
             Math.abs(op.pathPoints[0]![1] - 390) < 0.01 &&
