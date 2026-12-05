@@ -29905,4 +29905,541 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(aegisDebutRow!).toContain('#5EA3CC');
     });
   });
+
+  describe('40. Audit 1480bdce Sim, Physics & Perf Closure (Commit 35A)', () => {
+    it('40.1 [1480bdce #1 · P1 Class 1] #44-stunned #8 scorch-hexer at stopY clamps rangedCooldownTicks >= 39 so wake-up preserves full 0.65s telegraph (no 0-tick snipe), while unstunned #8 & #5 ember-spitter stay untouched', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 15);
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+      expect(stopY).toBe(415);
+
+      const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+      const st = createSimState(40101, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: {
+          ...lanceOpts.turretSpec,
+          damage: 10,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+          pierce: 0,
+          projectileSpeed: 24_000,
+        },
+        tideProvider: makeSoloTide([], 15),
+      });
+      st.phase = 'combat';
+      st.tide = 15;
+      st.tideState.pendingSpawns = [];
+      st.ashers = [];
+      expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+      const em = st.expansionMods!;
+      em.capacitorChargeCount = Math.max(0, (em.capacitorHitsRequired ?? 5) - 1);
+      em.capacitorCooldownTicks = 0;
+
+      // Frontline #7 slag-aegis absorbs the direct shot; #44 chains stun (0 knockback) onto #8 at stopY=415 with cd=1
+      const aegis = spawnAsherFromSpec(
+        st,
+        { ...aegisSpec, maxHp: 5000, maxShield: 5000, speed: 0 },
+        TURRET_X,
+        [],
+        460,
+      );
+      aegis.vy = 0;
+      const hex = spawnAsherFromSpec(
+        st,
+        { ...hexSpec, maxHp: 5000 },
+        TURRET_X + 45,
+        [],
+        stopY,
+      );
+      hex.vy = 0;
+      hex.rangedCooldownTicks = 1;
+
+      // Tick 0: single ashlance shot hits #7 and triggers #44 Capacitor Strike chain onto #8 (0 knockback)
+      const ev0 = stepSim(st, { aimX: aegis.x, aimY: aegis.y, holdFire: true }, undefined, pool);
+      expect(
+        ev0.some((e) => e.type === 'arc_chain' && e.arcSource === 'capacitor'),
+        '#44 Capacitor Strike must fire and chain onto #8',
+      ).toBe(true);
+      expect(hex.stunTicksLeft ?? 0, '#8 must be stunned by #44 chain').toBeGreaterThan(0);
+      expect(Math.abs(hex.y - stopY), '#44 chain stun must apply 0 knockback').toBeLessThan(1e-6);
+      expect(ev0.some((e) => e.type === 'turret_hit')).toBe(false);
+
+      // Step through remaining stun duration and post-stun telegraph until #8 fires
+      let lastStunnedTick = 0;
+      let wakeTick = -1;
+      let fireTick = -1;
+      let visibleTelegraphTicks = 0;
+      let cdAtLastStunTick = hex.rangedCooldownTicks ?? 0;
+
+      for (let t = 1; t <= 120; t += 1) {
+        const evs = stepSim(st, { aimX: aegis.x, aimY: aegis.y, holdFire: false }, undefined, pool);
+        const hexFired = evs.some((e) => e.type === 'turret_hit' && e.targetId === hex.id);
+        if ((hex.stunTicksLeft ?? 0) > 0) {
+          expect(hexFired, `stunned #8 must never fire at tick ${t}`).toBe(false);
+          lastStunnedTick = t;
+          cdAtLastStunTick = hex.rangedCooldownTicks ?? 0;
+        } else {
+          if (wakeTick < 0) {
+            wakeTick = t;
+          }
+          if (hexFired) {
+            fireTick = t;
+            break;
+          }
+          if (computeScorchHexerChargeRatio(hex, DEFENSE_LINE_Y) > 0) {
+            visibleTelegraphTicks += 1;
+          }
+        }
+      }
+
+      expect(wakeTick).toBeGreaterThan(0);
+      expect(fireTick).toBeGreaterThan(0);
+      expect(
+        cdAtLastStunTick,
+        'stunned #8 must clamp rangedCooldownTicks >= SCORCH_HEXER_TELEGRAPH_TICKS (39) before wake-up',
+      ).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS);
+      const postStunTelegraphTicks = fireTick - lastStunnedTick;
+      expect(
+        postStunTelegraphTicks,
+        `#8 must preserve full >= ${SCORCH_HEXER_TELEGRAPH_TICKS}-tick post-stun telegraph after 1->0 expiry (got ${postStunTelegraphTicks})`,
+      ).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS);
+      expect(visibleTelegraphTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS - 1);
+
+      // Control 1: Normal unstunned #8 at stopY with cd=1 still fires immediately on tick 0
+      const unstunnedSt = createSimState(40102, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([], 15),
+      });
+      unstunnedSt.phase = 'combat';
+      unstunnedSt.tide = 15;
+      unstunnedSt.tideState.pendingSpawns = [];
+      unstunnedSt.ashers = [];
+      const normalHex = spawnAsherFromSpec(unstunnedSt, { ...hexSpec, maxHp: 5000 }, TURRET_X, [], stopY);
+      normalHex.vy = 0;
+      normalHex.rangedCooldownTicks = 1;
+      const normalEvs = stepSim(unstunnedSt, { aimX: TURRET_X, aimY: stopY, holdFire: false }, undefined, pool);
+      expect(normalEvs.some((e) => e.type === 'turret_hit' && e.targetId === normalHex.id)).toBe(true);
+
+      // Control 2: Stunned #5 ember-spitter (no turretHeatOnHit) remains untouched (no heat telegraph clamp)
+      const spitterStopY = DEFENSE_LINE_Y - spitterSpec.stopRange!;
+      const spitterSt = createSimState(40103, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([], 15),
+      });
+      spitterSt.phase = 'combat';
+      spitterSt.tide = 15;
+      spitterSt.tideState.pendingSpawns = [];
+      spitterSt.ashers = [];
+      expect(applyUpgradeCard(spitterSt, 'ballistics-capacitor-strike', pool)).toBe(true);
+      const spitter = spawnAsherFromSpec(spitterSt, { ...spitterSpec, maxHp: 5000 }, TURRET_X, [], spitterStopY);
+      spitter.vy = 0;
+      spitter.rangedCooldownTicks = 1;
+      spitter.stunTicksLeft = 4;
+      // 3 ticks while stunned (stunTicksLeft 4->3->2->1)
+      for (let t = 0; t < 3; t += 1) {
+        const evs = stepSim(spitterSt, { aimX: TURRET_X, aimY: spitterStopY, holdFire: false }, undefined, pool);
+        expect(evs.some((e) => e.type === 'turret_hit')).toBe(false);
+        expect(spitter.rangedCooldownTicks).toBe(1);
+      }
+      // 4th tick: stun expires 1->0 and #5 fires immediately (untouched)
+      const wakeSpitEvs = stepSim(spitterSt, { aimX: TURRET_X, aimY: spitterStopY, holdFire: false }, undefined, pool);
+      expect(wakeSpitEvs.some((e) => e.type === 'turret_hit' && e.targetId === spitter.id)).toBe(true);
+    });
+
+    it('40.2 [1480bdce #2 · P1 Class 1 & Class 4] stunned #8/#5 stay strictly immobile (dx === 0) across adjacent pairs, pocketed #12 kiln-ram, and T10 Boss corridor while keeping >= 0.55 mover & >= 0.65 spitter clearance', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 15);
+      const ramSpec = makeDataAsherSpec('kiln-ram', 15);
+
+      // (a) Two adjacent mid-march stunned #8 (and #5) with stunTicksLeft = 29 stay strictly dx === 0 during stun
+      const stA = createSimState(40201, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([], 15),
+      });
+      stA.phase = 'combat';
+      stA.tide = 15;
+      stA.tideState.pendingSpawns = [];
+      stA.ashers = [];
+      expect(applyUpgradeCard(stA, 'ballistics-capacitor-strike', pool)).toBe(true);
+      const h1 = spawnAsherFromSpec(stA, { ...hexSpec, maxHp: 5000 }, 264, [], 260);
+      const h2 = spawnAsherFromSpec(stA, { ...hexSpec, maxHp: 5000 }, 276, [], 260);
+      const sp1 = spawnAsherFromSpec(stA, { ...spitterSpec, maxHp: 5000 }, 264, [], 180);
+      const sp2 = spawnAsherFromSpec(stA, { ...spitterSpec, maxHp: 5000 }, 276, [], 180);
+      for (const u of [h1, h2, sp1, sp2]) {
+        u.stunTicksLeft = 29;
+        u.vy = 0;
+      }
+      const initXA = [h1.x, h2.x, sp1.x, sp2.x] as const;
+      for (let t = 0; t < 28; t += 1) {
+        stepSim(stA, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        expect(h1.stunTicksLeft).toBeGreaterThan(0);
+        expect(h1.x, `(a) tick ${t} stunned #8-1 must stay dx===0`).toBe(initXA[0]);
+        expect(h2.x, `(a) tick ${t} stunned #8-2 must stay dx===0`).toBe(initXA[1]);
+        expect(sp1.x, `(a) tick ${t} stunned #5-1 must stay dx===0`).toBe(initXA[2]);
+        expect(sp2.x, `(a) tick ${t} stunned #5-2 must stay dx===0`).toBe(initXA[3]);
+      }
+      // Wake-up tick 28: stunTicksLeft 1->0, units resume normal movement/separation
+      stepSim(stA, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      expect(h1.stunTicksLeft).toBe(0);
+      expect(h1.y).toBeGreaterThan(260);
+
+      // (b) Stunned #8 pocket with #12 kiln-ram behind: #8 stays dx === 0 during stun, >= 0.55 mover & >= 0.65 spitter clearance
+      const stB = createSimState(40202, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([], 15),
+      });
+      stB.phase = 'combat';
+      stB.tide = 15;
+      stB.tideState.pendingSpawns = [];
+      stB.ashers = [];
+      expect(applyUpgradeCard(stB, 'ballistics-capacitor-strike', pool)).toBe(true);
+      const pLeft = spawnAsherFromSpec(stB, { ...hexSpec, maxHp: 5000 }, 248, [], 320);
+      const pRight = spawnAsherFromSpec(stB, { ...hexSpec, maxHp: 5000 }, 292, [], 320);
+      pLeft.stunTicksLeft = 29;
+      pLeft.vy = 0;
+      pRight.stunTicksLeft = 29;
+      pRight.vy = 0;
+      const ram1 = spawnAsherFromSpec(stB, { ...ramSpec, maxHp: 5000 }, 270, [], 288);
+      const ram2 = spawnAsherFromSpec(stB, { ...ramSpec, maxHp: 5000 }, 270, [], 250);
+      ram1.hp = ram1.maxHp * 0.4;
+      ram2.hp = ram2.maxHp * 0.4;
+      const initLeftX = pLeft.x;
+      const initRightX = pRight.x;
+      let minMoverRatioB = Number.POSITIVE_INFINITY;
+      let minSpitterRatioB = Number.POSITIVE_INFINITY;
+      const prevYB = new Map<number, number>(stB.ashers.map((u) => [u.id, u.y]));
+      for (let t = 0; t < 70; t += 1) {
+        stepSim(stB, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        if ((pLeft.stunTicksLeft ?? 0) > 0) {
+          expect(pLeft.x, `(b) tick ${t} stunned left #8 must stay dx===0`).toBe(initLeftX);
+          expect(pRight.x, `(b) tick ${t} stunned right #8 must stay dx===0`).toBe(initRightX);
+        }
+        for (let i = 0; i < stB.ashers.length; i += 1) {
+          const a = stB.ashers[i]!;
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          const py = prevYB.get(a.id);
+          if (py !== undefined) {
+            expect(a.y, `(b) tick ${t} ${a.kind}#${a.id} backward-Y`).toBeGreaterThanOrEqual(py - 1e-6);
+          }
+          prevYB.set(a.id, a.y);
+          for (let j = i + 1; j < stB.ashers.length; j += 1) {
+            const b = stB.ashers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (a.archetype === 'spitter' || b.archetype === 'spitter') {
+              if (r < minSpitterRatioB) minSpitterRatioB = r;
+            } else if (r < minMoverRatioB) {
+              minMoverRatioB = r;
+            }
+          }
+        }
+      }
+      expect(minMoverRatioB, '(b) mover-mover clearance >= 0.55').toBeGreaterThanOrEqual(0.55);
+      expect(minSpitterRatioB, '(b) spitter clearance >= 0.65').toBeGreaterThanOrEqual(0.65);
+
+      // (c) T10 Boss entering corridor does NOT slide mid-march stunned #8 while stunTicksLeft > 0
+      const stC = createSimState(40203, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([], 10),
+      });
+      stC.phase = 'combat';
+      stC.tide = 10;
+      stC.tideState.pendingSpawns = [];
+      stC.ashers = [];
+      expect(applyUpgradeCard(stC, 'ballistics-capacitor-strike', pool)).toBe(true);
+      const bossSpec = makeWardenSpec(10);
+      const boss = spawnAsherFromSpec(stC, bossSpec, TURRET_X, [], -bossSpec.radius);
+      boss.entranceComplete = false;
+      const midHex = spawnAsherFromSpec(stC, { ...hexSpec, maxHp: 5000 }, TURRET_X + 6, [], 260);
+      midHex.stunTicksLeft = 29;
+      midHex.vy = 0;
+      const initMidHexX = midHex.x;
+      for (let t = 0; t < 28; t += 1) {
+        stepSim(stC, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        expect(midHex.stunTicksLeft).toBeGreaterThan(0);
+        expect(
+          midHex.x,
+          `(c) tick ${t} T10 Boss entering corridor must NOT slide stunned #8 (was ${initMidHexX}, got ${midHex.x})`,
+        ).toBe(initMidHexX);
+      }
+      // After stun expires, #8 resumes normal movement/corridor parting with 0 OOB
+      for (let t = 0; t < 20; t += 1) {
+        stepSim(stC, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        expect(midHex.x).toBeGreaterThanOrEqual(ROAD_LEFT + midHex.radius - 1e-6);
+        expect(midHex.x).toBeLessThanOrEqual(ROAD_RIGHT - midHex.radius + 1e-6);
+      }
+    });
+
+    it('40.3 [1480bdce #3 · P1 Class 5 & Class 1] T20 Ashencrown P2 swarm_tempo_surge (15% Law-2 DR) never applies to solo #9 ash-warder (100 dmg), still applies to #1 ash-dragger (85 dmg), and preserves paired #9 <-> #9 32% DR (68 dmg)', () => {
+      const warderSpec = makeDataAsherSpec('ash-warder', 20);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 20);
+      const crownSpec = makeWardenSpec(20);
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const exactTurret: TurretSpec = {
+        ...ridgeOpts.turretSpec,
+        damage: 100,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        knockback: 0,
+        pierce: 0,
+        projectileSpeed: 24_000,
+      };
+
+      const runCrownLaw2Probe = (
+        seed: number,
+        mode: 'solo-warder' | 'dragger' | 'paired-warder',
+      ): number => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: exactTurret,
+          tideProvider: makeSoloTide([], 20),
+        });
+        st.phase = 'combat';
+        st.tide = 20;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        // Spawn T20 Ashencrown in Phase 2 (formIndex = 2 => swarm_tempo_surge, 15% escort DR)
+        const crown = spawnAsherFromSpec(st, { ...crownSpec, speed: 0 }, ROAD_LEFT + 60, [], 140);
+        crown.entranceComplete = true;
+        crown.formIndex = 2;
+        crown.hp = crown.maxHp * 0.55;
+        crown.vy = 0;
+        crown.phaseTransitionTicks = 0;
+
+        let victim: Asher;
+        if (mode === 'solo-warder') {
+          victim = spawnAsherFromSpec(
+            st,
+            { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            TURRET_X,
+            [],
+            380,
+          );
+          victim.vy = 0;
+        } else if (mode === 'paired-warder') {
+          victim = spawnAsherFromSpec(
+            st,
+            { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            TURRET_X,
+            [],
+            380,
+          );
+          victim.vy = 0;
+          const partner = spawnAsherFromSpec(
+            st,
+            { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            TURRET_X + 60,
+            [],
+            380,
+          );
+          partner.vy = 0;
+        } else {
+          // Solo #9 far away + regular #1 outside #9 Bulwark aura so #1 tests pure Law-2 15% DR
+          const farWarder = spawnAsherFromSpec(
+            st,
+            { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            ROAD_RIGHT - 25,
+            [],
+            240,
+          );
+          farWarder.vy = 0;
+          victim = spawnAsherFromSpec(
+            st,
+            { ...draggerSpec, maxHp: 500, maxShield: 0, hardness: 0, speed: 0 },
+            TURRET_X - 40,
+            [],
+            460,
+          );
+          victim.vy = 0;
+        }
+
+        const hpBefore = victim.hp;
+        for (let t = 0; t < 15 && victim.hp === hpBefore; t += 1) {
+          stepSim(st, { aimX: victim.x, aimY: victim.y, holdFire: t === 0 });
+        }
+        return hpBefore - victim.hp;
+      };
+
+      const soloWarderDmg = runCrownLaw2Probe(40301, 'solo-warder');
+      const draggerDmg = runCrownLaw2Probe(40302, 'dragger');
+      const pairedWarderDmg = runCrownLaw2Probe(40303, 'paired-warder');
+
+      expect(soloWarderDmg, 'solo #9 ash-warder must receive 0% Ashencrown Law-2 DR (full 100 dmg)').toBeCloseTo(100, 4);
+      expect(draggerDmg, 'regular #1 ash-dragger must still receive 15% Ashencrown Law-2 DR (85 dmg)').toBeCloseTo(85, 4);
+      expect(pairedWarderDmg, 'paired #9 <-> #9 must keep non-stacking 32% mutual Bulwark DR (68 dmg)').toBeCloseTo(68, 4);
+    });
+
+    it('40.4 [1480bdce #5 · P2 Class 3] Step 4 crush-polish always uses lateActiveRatio, early-exits via hadPolishMove bit 16 on unresolvable rail crush, skips offscreen y<=0 pairs, narrows #44 arming, and preserves determinism + JSON round-trip', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 15);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 15);
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const kilnSpec = makeDataAsherSpec('kiln-ram', 15);
+      const skitterSpec = makeDataAsherSpec('flare-skitter', 15);
+
+      // 1. Behavioral proof: #44 armed with 0 stunned units + offscreen compressed pair (y <= 0) + ay <= 20 pair
+      // must NOT spuriously trigger Step 4 polish or diverge from identical no-#44 control state!
+      const buildOffscreenProbe = (withCap: boolean): SimState => {
+        const st = createSimState(40401, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          tideProvider: makeSoloTide([], 15),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        if (withCap) {
+          expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        }
+        // Tight offscreen staged pair (y <= 0, dist < 0.585 * minDist)
+        const off1 = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, 270, [], -14);
+        const off2 = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, 274, [], -14);
+        off1.offscreenStaged = true;
+        off2.offscreenStaged = true;
+        // Shallow pair near top edge (ay <= 20)
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, 180, [], 15);
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, 196, [], 15);
+        return st;
+      };
+      const stNoCap = buildOffscreenProbe(false);
+      const stWithCap = buildOffscreenProbe(true);
+      for (let t = 0; t < 5; t += 1) {
+        stepSim(stNoCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        stepSim(stWithCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      }
+      expect(
+        stWithCap.ashers.map((u) => [u.x, u.y]),
+        '#44 with 0 stunned units must not alter offscreen/top-edge unit trajectories via spurious Step 4 polish',
+      ).toEqual(stNoCap.ashers.map((u) => [u.x, u.y]));
+
+      // 2. Source invariants: preserve exact sepPass < 6 loop, activeDist lateActiveRatio clamp, bit-16 early-exit, offscreen skip
+      const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+      expect(engineSrc.includes('for (let sepPass = 0; sepPass < 6; sepPass += 1)')).toBe(true);
+      expect(engineSrc.includes('isDampedCrushPolish || (lateActiveRatio < 1 && hasStat && ay > 20 && by > 20)')).toBe(true);
+      expect(engineSrc.includes('(polishFlags & 8) === 0 || (polishFlags & 16) === 0')).toBe(true);
+      expect(engineSrc.includes('(hadPolishMove ? 16 : 0)')).toBe(true);
+
+      // 3. Controlled behavioral proof: active stunned roadblock + offscreen pair at y <= 0 must NOT trigger Step 4 polish
+      // (compare identical geometries where only stunTicksLeft differs: sepPass 0..5 is identical, so any divergence would be spurious Step 4 polish!)
+      const buildStunPlusOffscreen = (isStunned: boolean): SimState => {
+        const st = createSimState(40402, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          tideProvider: makeSoloTide([], 15),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        const roadblock = spawnAsherFromSpec(st, { ...aegisSpec, maxHp: 5000, speed: 0 }, 270, [], 380);
+        roadblock.vy = 0;
+        if (isStunned) {
+          roadblock.stunTicksLeft = 60;
+        }
+        // Pair in top band ay <= 20 (distance ~0.68 * minDist)
+        spawnAsherFromSpec(st, { ...kilnSpec, maxHp: 5000 }, 160, [], 14);
+        spawnAsherFromSpec(st, { ...kilnSpec, maxHp: 5000 }, 175, [], 14);
+        // Tight offscreen pair (y <= 0, dist < 0.585 * minDist even after sepPass 0..5)
+        const o1 = spawnAsherFromSpec(st, { ...kilnSpec, maxHp: 5000 }, 360, [], -12);
+        const o2 = spawnAsherFromSpec(st, { ...kilnSpec, maxHp: 5000 }, 362, [], -12);
+        o1.offscreenStaged = true;
+        o2.offscreenStaged = true;
+        return st;
+      };
+      const stDummyControl = buildStunPlusOffscreen(false);
+      const stStunControlled = buildStunPlusOffscreen(true);
+      for (let t = 0; t < 3; t += 1) {
+        stepSim(stDummyControl, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        stepSim(stStunControlled, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      }
+      expect(
+        stStunControlled.ashers.map((u) => [u.x, u.y]),
+        'active stunned roadblock + offscreen y<=0 pair must NOT trigger Step 4 polish on offscreen or top-edge pairs',
+      ).toEqual(stDummyControl.ashers.map((u) => [u.x, u.y]));
+
+      // 4. Unresolvable rail-crush determinism & JSON round-trip across stun -> wake-up cliff
+      const buildWakeupDeterminismState = (): SimState => {
+        const st = createSimState(40403, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 99_999,
+          tideProvider: makeSoloTide([], 15),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        const stopY = st.world.defenseLineY - hexSpec.stopRange!;
+        // Unresolvable left-rail pinch next to stunned roadblock + full roadblock wake-up at t=15
+        for (let i = 0; i < 6; i += 1) {
+          const blk = spawnAsherFromSpec(st, i % 2 === 0 ? aegisSpec : kilnSpec, 85 + i * 68, [], stopY);
+          blk.stunTicksLeft = 15;
+          blk.vy = 0;
+        }
+        for (let i = 0; i < 5; i += 1) {
+          const hx = spawnAsherFromSpec(st, hexSpec, 119 + i * 68, [], stopY);
+          hx.vy = 0;
+        }
+        // Two units stacked directly on left guardrail (dx === 0, unresolvable laterally)
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, ROAD_LEFT + draggerSpec.radius, [], 220);
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, ROAD_LEFT + draggerSpec.radius, [], 224);
+        // Trailing movers approaching the roadblock
+        for (let col = 0; col < 6; col += 1) {
+          const u = spawnAsherFromSpec(
+            st,
+            col % 2 === 0 ? kilnSpec : skitterSpec,
+            90 + col * 62,
+            [],
+            stopY - 45,
+          );
+          if (u.kind === 'kiln-ram') {
+            u.hp = u.maxHp * 0.4;
+          }
+        }
+        return st;
+      };
+
+      const stOrig = buildWakeupDeterminismState();
+      const stMirror = buildWakeupDeterminismState();
+      // Step up to right before wake-up (t=13, stunTicksLeft = 2)
+      for (let t = 0; t < 13; t += 1) {
+        stepSim(stOrig, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        stepSim(stMirror, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      }
+      const stRoundTrip = JSON.parse(JSON.stringify(stMirror)) as SimState;
+      // Step through wake-up (t=14..35)
+      for (let t = 13; t < 35; t += 1) {
+        stepSim(stOrig, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        stepSim(stRoundTrip, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      }
+      expect(hashSimState(stRoundTrip), 'JSON round-trip across stun->wake-up must be 100% bit-identical').toBe(
+        hashSimState(stOrig),
+      );
+    });
+  });
 });
