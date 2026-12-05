@@ -552,6 +552,9 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.gearshiftStaleHeatMult ?? 1);
   h = hashInt32(h, em?.gearshiftCooldownTicks ?? 0);
   h = hashBool(h, em?.gearshiftSurgeActive === true);
+  if ((em?.gearshiftSurgeOriginTier ?? -1) >= 0) {
+    h = hashInt32(h, em!.gearshiftSurgeOriginTier);
+  }
   h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);

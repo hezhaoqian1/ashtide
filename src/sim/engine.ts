@@ -3928,7 +3928,10 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     1,
   );
   const activeDamageMult = 1 + sanitizeFinite(cm.activeTideDamageBonus, 0, 0, 100);
-  const rawBlastDamage = baseBlastDamage * activeDamageMult;
+  // 7e5e8190 F7: #22 redline governor trips safety lock early at 90% heat, damping #04 overheat_blast to 0.72x
+  // so tidereel #22+#04 cycle AoE DPS stays strictly <= 72 (58.3 vs 80.93) while keeping standalone #04 untouched.
+  const governorOverheatBlastMult = state.expansionMods?.hasRedlineGovernor === true ? 0.72 : 1;
+  const rawBlastDamage = baseBlastDamage * activeDamageMult * governorOverheatBlastMult;
   const blastOriginX = state.turret.x;
   const blastOriginY = state.world.defenseLineY;
 
@@ -7448,7 +7451,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.hasWallBounced === true
                   ? clamp(
                       sanitizeFinite(
-                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
                         0.1,
                         0,
                         1,
@@ -7535,7 +7538,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (proj.hasWallBounced === true) {
               const bankedShredToStrip = clamp(
                 sanitizeFinite(
-                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.1,
+                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
                   0.1,
                   0,
                   1,

@@ -550,6 +550,8 @@ export interface ExpansionCardModifiers {
   gearshiftStaleHeatMult: number;
   gearshiftCooldownTicks: number;
   gearshiftSurgeActive: boolean;
+  /** Origin throttle tier shifted FROM when #21 surge triggers (-1 = none); flicking straight back to origin with 0 shots fired cancels surge (blocks 1-tick flick macro without breaking multi-step T0->T1->T2 shifts). */
+  gearshiftSurgeOriginTier: number;
   gearshiftSurgeWindowTicks: number;
   gearshiftSurgeExpireTicks: number;
   gearshiftSurgeShotsUsed: number;
