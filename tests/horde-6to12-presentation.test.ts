@@ -1025,8 +1025,8 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.drawHordeSpecialFx(s.fxGfx, fOn && fInt > 0);
       expect(s.fxGfx.strokePathCount).toBe(0);
       expect(s.fxGfx.triangles.length).toBeGreaterThan(20);
-      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55);
-      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55);
+      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55 && t.color !== 0x0d1015);
+      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55 && t.color !== 0x0d1015);
       expect(primaryTris.length).toBeGreaterThanOrEqual(24);
       if (!fOn) {
         expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!.ringColor).toBe(

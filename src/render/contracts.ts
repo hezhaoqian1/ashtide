@@ -1,3 +1,7 @@
+import type { AshlingEliteAffixId } from '../data/ashlingsExpansion';
+
+export type { AshlingEliteAffixId } from '../data/ashlingsExpansion';
+
 export type WeaponKind =
   | 'heavy_cannon'
   | 'autocannon'
@@ -74,6 +78,7 @@ export interface RenderEnemySnapshot {
   readonly summonerBossId?: string;
   readonly shieldTetherActive?: boolean;
   readonly shieldTetherCount?: number;
+  readonly eliteAffix?: AshlingEliteAffixId;
 }
 
 export interface RenderProjectileSnapshot {

@@ -16,6 +16,7 @@ import {
   type MutableAshencrownLawTelegraphInput,
 } from './bossPresentation';
 import type {
+  AshlingEliteAffixId,
   BattlePhase,
   EnemyArchetype,
   RenderEnemySnapshot,
@@ -357,6 +358,7 @@ interface MutableRenderAsherSnapshot {
   activeRuleOverride: TidebringerRuleOverride | null | undefined;
   imminentLawTelegraph: AshencrownLawTelegraphState | null | undefined;
   deathTier: TidebringerDeathTier | undefined;
+  eliteAffix: AshlingEliteAffixId | undefined;
 }
 
 interface MutableRenderProjectileSnapshot {
@@ -456,7 +458,22 @@ function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
     activeRuleOverride: undefined,
     imminentLawTelegraph: undefined,
     deathTier: undefined,
+    eliteAffix: undefined,
   };
+}
+
+function sanitizeEliteAffix(
+  affix: AshlingEliteAffixId | undefined,
+): AshlingEliteAffixId | undefined {
+  if (
+    affix === 'surge' ||
+    affix === 'bastion' ||
+    affix === 'fission' ||
+    affix === 'scorch-wake'
+  ) {
+    return affix;
+  }
+  return undefined;
 }
 
 function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
@@ -669,6 +686,10 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.activeRuleOverride = asher.isBoss ? activeRuleOverride : undefined;
     slot.imminentLawTelegraph = asher.isBoss ? imminentLawTelegraph : undefined;
     slot.deathTier = deathTier;
+    slot.eliteAffix =
+      !asher.isBoss && asher.archetype !== 'warden' && Number.isFinite(asher.hp) && asher.hp > 0
+        ? sanitizeEliteAffix(asher.eliteAffix)
+        : undefined;
 
     ENEMY_SNAPSHOT_VIEW[i] = slot;
   }
