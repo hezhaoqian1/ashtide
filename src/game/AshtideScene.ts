@@ -5717,7 +5717,14 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleThrottleShiftDir = 0;
       this.reticleHitConfirmMs = 0;
       this.reticleHitConfirmKind = 0;
-      this.resetManualCoolFeelState();
+      this.resetManualCoolFeelState(true);
+      if (this.manualCoolSteamCooldownMs > 0) {
+        const armoryCoolDecayMs = Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
+        this.manualCoolSteamCooldownMs = Math.max(
+          0,
+          this.manualCoolSteamCooldownMs - armoryCoolDecayMs,
+        );
+      }
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
       this.cameraShake.reset();
@@ -7945,10 +7952,17 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private resetManualCoolFeelState(): void {
+  private resetManualCoolFeelState(preserveSteamCooldown = false): void {
     this.wasManualCoolActive = false;
     this.manualCoolEngageMs = 0;
-    this.manualCoolSteamCooldownMs = 0;
+    if (!preserveSteamCooldown) {
+      this.manualCoolSteamCooldownMs = 0;
+    } else if (
+      !Number.isFinite(this.manualCoolSteamCooldownMs) ||
+      this.manualCoolSteamCooldownMs < 0
+    ) {
+      this.manualCoolSteamCooldownMs = 0;
+    }
     this.manualCoolBarrelTwitchMs = 0;
   }
 
@@ -7967,7 +7981,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchTracker.resetAllPointers();
     this.wheelDeltaAccum = 0;
     this.discardPendingThrottleDelta();
-    this.resetManualCoolFeelState();
+    this.resetManualCoolFeelState(true);
     this.input.keyboard?.resetKeys();
   }
 
@@ -18149,21 +18163,21 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       this.discardPendingThrottleDelta();
     }
+    const coolDecayMs =
+      Number.isFinite(safeStrobeDtMs) && safeStrobeDtMs > 0 ? safeStrobeDtMs : 0;
+    this.manualCoolSteamCooldownMs = Number.isFinite(this.manualCoolSteamCooldownMs)
+      ? Math.max(0, this.manualCoolSteamCooldownMs - coolDecayMs)
+      : 0;
     if (
       !this.sim ||
       this.sim.phase !== 'combat' ||
       this.armoryOpen ||
       this.sim.turret.overheated
     ) {
-      this.resetManualCoolFeelState();
+      this.resetManualCoolFeelState(true);
     } else {
-      const coolDecayMs =
-        Number.isFinite(safeStrobeDtMs) && safeStrobeDtMs > 0 ? safeStrobeDtMs : 0;
       this.manualCoolEngageMs = Number.isFinite(this.manualCoolEngageMs)
         ? Math.max(0, this.manualCoolEngageMs - coolDecayMs)
-        : 0;
-      this.manualCoolSteamCooldownMs = Number.isFinite(this.manualCoolSteamCooldownMs)
-        ? Math.max(0, this.manualCoolSteamCooldownMs - coolDecayMs)
         : 0;
       this.manualCoolBarrelTwitchMs = Number.isFinite(this.manualCoolBarrelTwitchMs)
         ? Math.max(0, this.manualCoolBarrelTwitchMs - coolDecayMs)
@@ -18171,6 +18185,7 @@ export class AshtideScene extends Phaser.Scene {
 
       const manualCoolActive = this.isManualCoolEngaged();
       const turretHeat = Number.isFinite(this.sim.turret.heat) ? this.sim.turret.heat : 0;
+      const canEmitSteam = Number.isFinite(effDtMs) && effDtMs > 0;
       if (manualCoolActive) {
         if (!this.wasManualCoolActive) {
           this.manualCoolEngageMs = MANUAL_COOL_ENGAGE_MS;
@@ -18180,6 +18195,7 @@ export class AshtideScene extends Phaser.Scene {
             this.wasActivelyCooling = true;
           }
           if (
+            canEmitSteam &&
             turretHeat >= MANUAL_COOL_STEAM_RISING_MIN_HEAT &&
             this.manualCoolSteamCooldownMs <= 0
           ) {
@@ -18187,6 +18203,7 @@ export class AshtideScene extends Phaser.Scene {
             this.manualCoolSteamCooldownMs = MANUAL_COOL_STEAM_COOLDOWN_MS;
           }
         } else if (
+          canEmitSteam &&
           turretHeat >= MANUAL_COOL_STEAM_HOLD_MIN_HEAT &&
           this.manualCoolSteamCooldownMs <= 0
         ) {
@@ -22623,35 +22640,36 @@ export class AshtideScene extends Phaser.Scene {
       if (this.isManualCoolEngaged()) {
         const reducedMotion = this.isReducedMotionActive();
         const calmMode = !flashVisible || reducedMotion;
+        const ventFlashFactor =
+          !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
         const ventColor = calmMode
           ? MANUAL_COOL_CHEVRON_OFF_COLOR
-          : lerpColor(MANUAL_COOL_CHEVRON_OFF_COLOR, MANUAL_COOL_CHEVRON_ON_COLOR, flashIntensity);
-        const ventAlpha = calmMode ? 0.24 : 0.24 + 0.07 * flashIntensity;
+          : lerpColor(MANUAL_COOL_CHEVRON_OFF_COLOR, MANUAL_COOL_CHEVRON_ON_COLOR, ventFlashFactor);
+        const ventAlpha = calmMode ? 0.24 : 0.24 + 0.07 * ventFlashFactor;
         const engageRatio = Number.isFinite(this.manualCoolEngageMs)
           ? clamp(this.manualCoolEngageMs / MANUAL_COOL_ENGAGE_MS, 0, 1)
           : 0;
-        const snapOffsetPx = reducedMotion ? 0 : 2.5 * engageRatio;
-        const centerOffset = 19 + snapOffsetPx;
-        const topCenterY = clampedReticleY - centerOffset;
-        const botCenterY = clampedReticleY + centerOffset;
-        // Top chevron points downward (inward toward reticle); bottom chevron points upward (inward)
-        const topApexY = topCenterY + 2.0;
-        const topWingY = topCenterY - 2.0;
-        const botApexY = botCenterY - 2.0;
-        const botWingY = botCenterY + 2.0;
+        const snapOffsetPx = reducedMotion ? 0 : 2.2 * engageRatio;
+        // Twin upward-pointing cool-vent chevrons stacked strictly BELOW reticle:
+        // inner top miter >= +19.209px (+0.709px clear of max 3.00px Redline recoil bottom tick @ +18.50px),
+        // 0% occlusion behind Top HUD/Boss HP/Law Badge/Banners, outer gap >= +0.582px, bottom <= +33.91px (< 850 at clamp 808)
+        const innerApexY = clampedReticleY + 20.5 + snapOffsetPx;
+        const innerWingY = innerApexY + 3.6;
+        const outerApexY = innerApexY + 6.1 + snapOffsetPx * 0.4;
+        const outerWingY = outerApexY + 3.6;
         if (fxFastPath) {
           fx.fillStyle(ventColor, ventAlpha);
-          fillMiteredChevronFast(fx, reticleX, topApexY, topWingY, 3.5, 1.8, ventColor, ventAlpha, true);
-          fillMiteredChevronFast(fx, reticleX, botApexY, botWingY, 3.5, 1.8, ventColor, ventAlpha, true);
+          fillMiteredChevronFast(fx, reticleX, innerApexY, innerWingY, 3.5, 1.8, ventColor, ventAlpha, true);
+          fillMiteredChevronFast(fx, reticleX, outerApexY, outerWingY, 3.5, 1.8, ventColor, ventAlpha, true);
         } else {
           fx.lineStyle(1.8, ventColor, ventAlpha);
           fx.beginPath();
-          fx.moveTo(reticleX - 3.5, topWingY);
-          fx.lineTo(reticleX, topApexY);
-          fx.lineTo(reticleX + 3.5, topWingY);
-          fx.moveTo(reticleX - 3.5, botWingY);
-          fx.lineTo(reticleX, botApexY);
-          fx.lineTo(reticleX + 3.5, botWingY);
+          fx.moveTo(reticleX - 3.5, innerWingY);
+          fx.lineTo(reticleX, innerApexY);
+          fx.lineTo(reticleX + 3.5, innerWingY);
+          fx.moveTo(reticleX - 3.5, outerWingY);
+          fx.lineTo(reticleX, outerApexY);
+          fx.lineTo(reticleX + 3.5, outerWingY);
           fx.strokePath();
         }
       }
@@ -34578,7 +34596,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmMs = 0;
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
-    this.resetManualCoolFeelState();
+    this.resetManualCoolFeelState(true);
     this.clearArmoryRestartConfirm();
     if (applyEntryInputLock && (mode === 'unlock' || this.touchTracker.isTouchModeActive())) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
@@ -34904,7 +34922,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.lastReticleRecoilKickPx = 0;
-    this.resetManualCoolFeelState();
+    this.resetManualCoolFeelState(true);
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);

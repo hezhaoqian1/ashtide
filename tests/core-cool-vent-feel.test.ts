@@ -108,6 +108,14 @@ const { MockSceneBase } = vi.hoisted(() => {
     public currentFillAlpha = 1;
     public recordTriangles = false;
     public strokePathCalls = 0;
+    public readonly rects: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }> = [];
     public readonly triangles: Array<{
       x0: number;
       y0: number;
@@ -121,6 +129,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public setDepth(): this { return this; }
     public setScrollFactor(): this { return this; }
     public clear(): this {
+      this.rects.length = 0;
       this.triangles.length = 0;
       this.strokePathCalls = 0;
       return this;
@@ -131,7 +140,19 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public lineStyle(): this { return this; }
-    public fillRect(): this { return this; }
+    public fillRect(x = 0, y = 0, w = 0, h = 0): this {
+      if (this.recordTriangles) {
+        this.rects.push({
+          x,
+          y,
+          w,
+          h,
+          color: this.currentFillColor,
+          alpha: this.currentFillAlpha,
+        });
+      }
+      return this;
+    }
     public strokeRect(): this { return this; }
     public fillTriangle(
       x0 = 0,
@@ -285,10 +306,20 @@ interface TriRec {
   readonly alpha: number;
 }
 
+interface RectRec {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
 interface RecordingGfxProbe {
   recordTriangles: boolean;
   strokePathCalls: number;
   clear(): void;
+  rects: RectRec[];
   triangles: TriRec[];
 }
 
@@ -321,6 +352,36 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   manualCoolBarrelTwitchMs: number;
   reticleThrottleShiftMs: number;
   reticleThrottleShiftDir: -1 | 0 | 1;
+  reticleHitConfirmMs: number;
+  reticleHitConfirmTotalMs: number;
+  reticleHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5;
+  lastReticleX: number;
+  lastReticleY: number;
+  lastReticleRecoilKickPx: number;
+  bossLawBadgeVisible: boolean;
+  bannerTimerMs: number;
+  bannerSubtitleText: string;
+  bannerLabel: { visible: boolean; alpha: number };
+  onboardingFlow: {
+    syncExternalProgress(p: {
+      completed: boolean;
+      aimed: boolean;
+      shiftedThrottle: boolean;
+      pickedCard: boolean;
+    }): boolean;
+  };
+  bossPresentation: {
+    getState(): {
+      bar: { visible: boolean; alpha: number };
+      warning: { warningActive: boolean; bannerAlpha: number; bannerSlideOffsetY: number };
+    };
+  };
+  renderInterp: {
+    snap(sim: SimState): void;
+  };
+  hitstopController: {
+    reset(): void;
+  };
   lastHeatMode: string;
   spaceKey?: { isDown: boolean; emit: (ev: string, ...args: unknown[]) => void };
   accessibility: AccessibilitySettings & { reducedMotion?: boolean };
@@ -369,7 +430,9 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   ): void;
   freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   startNewRun(seed: number): void;
+  closeArmoryResumeRun(fromPointerClick?: boolean): void;
   resetHeldInputs(): void;
+  getBannerPlateBottomY(): number;
 };
 
 function makeStaticTideProvider(
@@ -599,8 +662,43 @@ function collectCoolVentChevronTris(
     const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
     const dx = Math.abs(cx - reticleX);
     const dy = Math.abs(cy - reticleY);
-    return dx <= 4.5 && dy >= 14 && dy <= 26;
+    return dx <= 4.5 && dy >= 14 && dy <= 36 && tri.alpha <= 0.35;
   });
+}
+
+function rectToTris(r: RectRec): [TriRec, TriRec] {
+  return [
+    {
+      x0: r.x,
+      y0: r.y,
+      x1: r.x + r.w,
+      y1: r.y,
+      x2: r.x + r.w,
+      y2: r.y + r.h,
+      color: r.color,
+      alpha: r.alpha,
+    },
+    {
+      x0: r.x,
+      y0: r.y,
+      x1: r.x + r.w,
+      y1: r.y + r.h,
+      x2: r.x,
+      y2: r.y + r.h,
+      color: r.color,
+      alpha: r.alpha,
+    },
+  ];
+}
+
+function triPairGroupOverlapArea(groupA: readonly TriRec[], groupB: readonly TriRec[]): number {
+  let sum = 0;
+  for (let i = 0; i < groupA.length; i += 1) {
+    for (let j = 0; j < groupB.length; j += 1) {
+      sum += triIntersectionArea(groupA[i]!, groupB[j]!);
+    }
+  }
+  return sum;
 }
 
 describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
@@ -826,7 +924,9 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       expect(activeSteam()).toHaveLength(2);
       expect(s.manualCoolSteamCooldownMs).toBe(340);
 
-      // 2e. Sustained hold at heat >= 25 emits periodic puff strictly after >= 340ms
+      // 2e. Sustained hold at heat >= 25 emits periodic puff strictly after >= 340ms (clear stray 2d projectiles/hitstop so cadence is isolated)
+      s.sim.projectiles.length = 0;
+      s.hitstopController.reset();
       clearParticles();
       for (let step = 0; step < 8; step += 1) {
         s.sim.turret.heat = 50;
@@ -919,7 +1019,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     }
   });
 
-  it('4. renders zero-strokePath top/bottom inward reticle chevrons with 0.000000 px² self-overlap, 160ms inward snap (0px in reducedMotion), disjointness from throttle/diagonal zones, hidden outside manual cool, and WCAG |ΔL| < 0.085 across all 72 surfaces', () => {
+  it('4. renders zero-strokePath bottom-stacked twin upward cool-vent chevrons with 0.000000 px² self-overlap, 160ms inward snap (0px in reducedMotion), disjointness from throttle/diagonal zones, hidden outside manual cool, and WCAG |ΔL| < 0.085 across all 72 surfaces', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -938,74 +1038,58 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.renderWorld(1);
       expect(collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360)).toHaveLength(0);
 
-      // 4b. Active manual cool via Space -> 8 triangles, 0 strokePath, exact 0 self-overlap, inward orientation
+      // 4b. Active manual cool via Space -> 8 triangles strictly BELOW reticle, 0 strokePath, exact 0 self-overlap, both pointing UPWARD
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
       s.prefersReducedMotion = false;
       s.spaceKey!.isDown = true;
-      s.manualCoolEngageMs = 160; // peak outward snapOffsetPx = 2.5
+      s.manualCoolEngageMs = 160; // peak outward snapOffsetPx = 2.2
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.fxGfx.strokePathCalls).toBe(0);
       const snapTris = collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360);
       expect(snapTris).toHaveLength(8);
-      expect(totalTriArea(snapTris)).toBeCloseTo(38.2685, 2);
+      expect(totalTriArea(snapTris)).toBeCloseTo(36.1509, 2);
       expect(totalTriOverlapArea(snapTris), 'snap chevrons zero self-overlap').toBeLessThanOrEqual(
         1e-6,
       );
 
-      // Verify exact inward pointing orientation & strict spatial bounds (|dx| <= 4.5, |dy| in [14, 26])
-      const topSnap = snapTris.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360);
-      const botSnap = snapTris.filter((t) => (t.y0 + t.y1 + t.y2) / 3 > 360);
-      expect(topSnap).toHaveLength(4);
-      expect(botSnap).toHaveLength(4);
+      // Verify strict spatial bounds: strictly BELOW reticle (|dx| <= 4.3, dy in [+19.1, +34.0])
+      const sortedSnap = [...snapTris].sort(
+        (a, b) => (a.y0 + a.y1 + a.y2) / 3 - (b.y0 + b.y1 + b.y2) / 3,
+      );
+      const innerSnap = sortedSnap.slice(0, 4);
+      const outerSnap = sortedSnap.slice(4, 8);
+      expect(innerSnap).toHaveLength(4);
+      expect(outerSnap).toHaveLength(4);
       for (const tri of snapTris) {
         for (const [vx, vy] of [
           [tri.x0, tri.y0],
           [tri.x1, tri.y1],
           [tri.x2, tri.y2],
         ] as const) {
-          expect(Math.abs(vx - 270)).toBeLessThanOrEqual(4.5);
-          expect(Math.abs(vy - 360)).toBeGreaterThanOrEqual(15.5);
-          expect(Math.abs(vy - 360)).toBeLessThanOrEqual(26);
+          expect(Math.abs(vx - 270)).toBeLessThanOrEqual(4.3);
+          expect(vy - 360).toBeGreaterThanOrEqual(19.1);
+          expect(vy - 360).toBeLessThanOrEqual(34.0);
           // 100% disjoint from diagonal hit-confirm zone (|dx|,|dy| <= 13)
-          expect(Math.abs(vy - 360)).toBeGreaterThan(13);
+          expect(vy - 360).toBeGreaterThan(13);
         }
       }
-      // Top chevron points DOWNWARD/inward: apex at x === 270 has larger Y than outer wings at |x - 270| > 2
-      const topApexMaxY = Math.max(
-        ...topSnap
-          .flatMap((t) => [
-            { x: t.x0, y: t.y0 },
-            { x: t.x1, y: t.y1 },
-            { x: t.x2, y: t.y2 },
-          ])
-          .filter((p) => Math.abs(p.x - 270) < 1e-6)
-          .map((p) => p.y),
-      );
-      const topWingMeanY =
-        topSnap
-          .flatMap((t) => [
-            { x: t.x0, y: t.y0 },
-            { x: t.x1, y: t.y1 },
-            { x: t.x2, y: t.y2 },
-          ])
-          .filter((p) => Math.abs(p.x - 270) > 2)
-          .reduce((acc, p, _, arr) => acc + p.y / arr.length, 0);
-      expect(topApexMaxY).toBeGreaterThan(topWingMeanY);
-
-      // Bottom chevron points UPWARD/inward: apex at x === 270 has smaller Y than outer wings at |x - 270| > 2
-      const botApexMinY = Math.min(
-        ...botSnap
-          .flatMap((t) => [
-            { x: t.x0, y: t.y0 },
-            { x: t.x1, y: t.y1 },
-            { x: t.x2, y: t.y2 },
-          ])
-          .filter((p) => Math.abs(p.x - 270) < 1e-6)
-          .map((p) => p.y),
-      );
-      const botWingMeanY =
-        botSnap
+      // BOTH inner and outer chevrons point UPWARD toward reticle: apex at x === 270 has smaller Y than outer wings at |x - 270| > 2
+      for (const [tag, group] of [
+        ['inner', innerSnap],
+        ['outer', outerSnap],
+      ] as const) {
+        const apexMinY = Math.min(
+          ...group
+            .flatMap((t) => [
+              { x: t.x0, y: t.y0 },
+              { x: t.x1, y: t.y1 },
+              { x: t.x2, y: t.y2 },
+            ])
+            .filter((p) => Math.abs(p.x - 270) < 1e-6)
+            .map((p) => p.y),
+        );
+        const wingMeanY = group
           .flatMap((t) => [
             { x: t.x0, y: t.y0 },
             { x: t.x1, y: t.y1 },
@@ -1013,13 +1097,14 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
           ])
           .filter((p) => Math.abs(p.x - 270) > 2)
           .reduce((acc, p, _, arr) => acc + p.y / arr.length, 0);
-      expect(botApexMinY).toBeLessThan(botWingMeanY);
+        expect(apexMinY, `${tag} chevron points upward`).toBeLessThan(wingMeanY);
+      }
 
-      // 4c. 160ms inward snap settles inward by 2.5px at manualCoolEngageMs = 0
-      const snapTopMeanY =
-        topSnap.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / topSnap.length;
-      const snapBotMeanY =
-        botSnap.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / botSnap.length;
+      // 4c. 160ms inward snap pulls inner chevron upward by 2.2px and outer chevron by 3.08px (2.2 * 1.4) at manualCoolEngageMs = 0
+      const snapInnerMeanY =
+        innerSnap.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / innerSnap.length;
+      const snapOuterMeanY =
+        outerSnap.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / outerSnap.length;
 
       s.manualCoolEngageMs = 0;
       s.fxGfx.clear();
@@ -1029,14 +1114,17 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       expect(totalTriOverlapArea(settledTris), 'settled chevrons zero overlap').toBeLessThanOrEqual(
         1e-6,
       );
-      const settledTop = settledTris.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360);
-      const settledBot = settledTris.filter((t) => (t.y0 + t.y1 + t.y2) / 3 > 360);
-      const settledTopMeanY =
-        settledTop.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledTop.length;
-      const settledBotMeanY =
-        settledBot.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledBot.length;
-      expect(settledTopMeanY - snapTopMeanY).toBeCloseTo(2.5, 2);
-      expect(snapBotMeanY - settledBotMeanY).toBeCloseTo(2.5, 2);
+      const sortedSettled = [...settledTris].sort(
+        (a, b) => (a.y0 + a.y1 + a.y2) / 3 - (b.y0 + b.y1 + b.y2) / 3,
+      );
+      const settledInner = sortedSettled.slice(0, 4);
+      const settledOuter = sortedSettled.slice(4, 8);
+      const settledInnerMeanY =
+        settledInner.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledInner.length;
+      const settledOuterMeanY =
+        settledOuter.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledOuter.length;
+      expect(snapInnerMeanY - settledInnerMeanY).toBeCloseTo(2.2, 2);
+      expect(snapOuterMeanY - settledOuterMeanY).toBeCloseTo(3.08, 2);
 
       // 4d. reducedMotion = true -> 0px snap even at manualCoolEngageMs = 160 & calm steady alpha <= 0.32
       s.accessibility = {
@@ -1050,9 +1138,17 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.renderWorld(1);
       const rmTris = collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360);
       expect(rmTris).toHaveLength(8);
-      const rmTop = rmTris.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360);
-      const rmTopMeanY = rmTop.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmTop.length;
-      expect(rmTopMeanY).toBeCloseTo(settledTopMeanY, 4);
+      const sortedRm = [...rmTris].sort(
+        (a, b) => (a.y0 + a.y1 + a.y2) / 3 - (b.y0 + b.y1 + b.y2) / 3,
+      );
+      const rmInner = sortedRm.slice(0, 4);
+      const rmOuter = sortedRm.slice(4, 8);
+      const rmInnerMeanY =
+        rmInner.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmInner.length;
+      const rmOuterMeanY =
+        rmOuter.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmOuter.length;
+      expect(rmInnerMeanY).toBeCloseTo(settledInnerMeanY, 4);
+      expect(rmOuterMeanY).toBeCloseTo(settledOuterMeanY, 4);
       for (const t of rmTris) {
         expect(t.alpha).toBeLessThanOrEqual(0.32);
       }
@@ -1219,7 +1315,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     }
   });
 
-  it('5. resets all 4 manual-cool scalar fields across every lifecycle boundary and non-combat/overheat/armory transitions', () => {
+  it('5. resets all 4 manual-cool scalar fields on full run/scene boundaries while preserving monotonic 340ms steam cooldown on transient modal/input/overheat transitions', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1228,6 +1324,16 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       expect(s.wasManualCoolActive, `${label}: wasManualCoolActive`).toBe(false);
       expect(s.manualCoolEngageMs, `${label}: manualCoolEngageMs`).toBe(0);
       expect(s.manualCoolSteamCooldownMs, `${label}: manualCoolSteamCooldownMs`).toBe(0);
+      expect(s.manualCoolBarrelTwitchMs, `${label}: manualCoolBarrelTwitchMs`).toBe(0);
+    };
+
+    const assertTransientResetPreservingCooldown = (label: string, expectedCooldownMs: number) => {
+      expect(s.wasManualCoolActive, `${label}: wasManualCoolActive`).toBe(false);
+      expect(s.manualCoolEngageMs, `${label}: manualCoolEngageMs`).toBe(0);
+      expect(s.manualCoolSteamCooldownMs, `${label}: manualCoolSteamCooldownMs preserved`).toBeCloseTo(
+        expectedCooldownMs,
+        5,
+      );
       expect(s.manualCoolBarrelTwitchMs, `${label}: manualCoolBarrelTwitchMs`).toBe(0);
     };
 
@@ -1243,15 +1349,17 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     try {
       assertAllReset('create');
 
+      // Transient mid-run transitions preserve monotonic 340ms steam cooldown (WCAG < 3 Hz)
       armAll();
       s.openArmory(0);
-      assertAllReset('openArmory');
+      assertTransientResetPreservingCooldown('openArmory', 340);
       s.armoryOpen = false;
 
       armAll();
       s.openTurretShowcase('ashrain', 'preview', false);
-      assertAllReset('openTurretShowcase');
+      assertTransientResetPreservingCooldown('openTurretShowcase', 340);
 
+      // Full run / phase / scene boundaries reset all 4 fields including steam cooldown
       armAll();
       s.enterUpgradePhase();
       assertAllReset('enterUpgradePhase');
@@ -1268,26 +1376,27 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.startNewRun(8106);
       assertAllReset('startNewRun');
 
+      // resetHeldInputs preserves monotonic 340ms steam cooldown
       armAll();
       s.resetHeldInputs();
-      assertAllReset('resetHeldInputs');
+      assertTransientResetPreservingCooldown('resetHeldInputs', 340);
 
-      // updateVisualEffects clears all 4 on non-combat, armoryOpen, or overheated
+      // updateVisualEffects clears engagement fields while monotonically decaying 340ms steam cooldown
       armAll();
       s.sim.phase = 'intermission';
       s.updateVisualEffects(16, 16, 0, 16);
-      assertAllReset('updateVisualEffects(intermission)');
+      assertTransientResetPreservingCooldown('updateVisualEffects(intermission)', 324);
 
       armAll();
       s.armoryOpen = true;
       s.updateVisualEffects(16, 16, 0, 16);
-      assertAllReset('updateVisualEffects(armoryOpen)');
+      assertTransientResetPreservingCooldown('updateVisualEffects(armoryOpen)', 324);
       s.armoryOpen = false;
 
       armAll();
       s.sim.turret.overheated = true;
       s.updateVisualEffects(16, 16, 0, 16);
-      assertAllReset('updateVisualEffects(overheated)');
+      assertTransientResetPreservingCooldown('updateVisualEffects(overheated)', 324);
 
       // NaN / negative scalar & NaN dt resilience
       s.sim = makeCombatSim('ashrain', 8107);
@@ -1307,5 +1416,401 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       scene.events.emit('shutdown');
     }
     assertAllReset('shutdown');
+  });
+
+  it('6. [P1-1] places twin upward-pointing cool-vent chevrons strictly BELOW reticle with 0% occlusion against Top HUD (67), Boss HP (108), Live Law Badge (129), Banner Plates, and bottom bounds (<= 850 << 906)', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = makeCombatSim('ashrain', 8201);
+      s.onboardingFlow.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+      s.bannerTimerMs = 0;
+      s.bannerLabel.visible = false;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      s.prefersReducedMotion = false;
+      s.spaceKey!.isDown = true;
+      s.fxGfx.recordTriangles = true;
+
+      const measureBounds = (label: string, expectedMinReticleY: number, hudBottomY: number) => {
+        for (const engageMs of [0, 80, 160] as const) {
+          s.manualCoolEngageMs = engageMs;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          expect(s.lastReticleY, `${label} clampedReticleY`).toBeCloseTo(expectedMinReticleY, 3);
+          const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+          expect(tris, `${label} engage=${engageMs} renders 8 cool-vent triangles`).toHaveLength(8);
+          const ys = tris.flatMap((t) => [t.y0, t.y1, t.y2]);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          // Strictly BELOW reticle with >= +19.10px clearance -> ZERO occlusion behind top HUD / boss bar / law badge / banners
+          expect(
+            minY,
+            `${label} engage=${engageMs}: minY (${minY.toFixed(3)}) >= clampedReticleY + 19.10 (${(s.lastReticleY + 19.1).toFixed(3)})`,
+          ).toBeGreaterThanOrEqual(s.lastReticleY + 19.1);
+          expect(
+            minY,
+            `${label} engage=${engageMs}: minY strictly clears hudBottom=${hudBottomY}`,
+          ).toBeGreaterThan(hudBottomY);
+          expect(
+            maxY,
+            `${label} engage=${engageMs}: maxY <= clampedReticleY + 34.0`,
+          ).toBeLessThanOrEqual(s.lastReticleY + 34.0);
+        }
+      };
+
+      // 6a. Top HUD Bar (y <= 67, minReticleY = 85)
+      s.aimX = 270;
+      s.aimY = 10;
+      measureBounds('Top HUD (y<=67)', 85, 67);
+
+      // 6b. Boss HP Bar (y <= 108, minReticleY = 126)
+      const bossPresState = s.bossPresentation.getState();
+      bossPresState.bar.visible = true;
+      bossPresState.bar.alpha = 1;
+      s.bossLawBadgeVisible = false;
+      measureBounds('Boss HP Bar (y<=108)', 126, 108);
+
+      // 6c. Live Law Badge (y <= 129, minReticleY = 146)
+      s.bossLawBadgeVisible = true;
+      measureBounds('Live Law Badge (y<=129)', 146, 129);
+      bossPresState.bar.visible = false;
+      bossPresState.bar.alpha = 0;
+      s.bossLawBadgeVisible = false;
+
+      // 6d. Banner Plate (clampedReticleY = plateBottom + 20)
+      s.bannerTimerMs = 1500;
+      s.bannerSubtitleText = 'BOSS PHASE';
+      s.bannerLabel.visible = true;
+      s.bannerLabel.alpha = 1;
+      const plateBottom = s.getBannerPlateBottomY();
+      expect(plateBottom).toBeGreaterThan(80);
+      measureBounds(`Banner Plate (y<=${plateBottom})`, plateBottom + 20, plateBottom);
+      s.bannerTimerMs = 0;
+      s.bannerSubtitleText = '';
+      s.bannerLabel.visible = false;
+
+      // 6e. Touch bottom clamp (aimY = 808 = TOUCH_AIM_MAX_Y): outermost vertex <= 842 < 850 (touch bunker zone) << 906 (bottom bar)
+      s.aimX = 270;
+      s.aimY = 808;
+      for (const engageMs of [0, 160] as const) {
+        s.manualCoolEngageMs = engageMs;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.lastReticleY).toBeCloseTo(808, 3);
+        const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(tris).toHaveLength(8);
+        const maxY = Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(maxY, `touch bottom clamp engage=${engageMs}: maxY < 850 (touch bunker clearance)`).toBeLessThan(850);
+        expect(maxY, `touch bottom clamp engage=${engageMs}: maxY << 906 (bottom bar)`).toBeLessThan(850);
+      }
+
+      // 6f. Desktop bottom clamp (aimY = 950 -> clampedReticleY = TURRET_Y - AIM_Y_MIN_OFFSET = 844): outermost vertex <= 878 << 906 (bottom bar)
+      s.aimX = 270;
+      s.aimY = 950;
+      for (const engageMs of [0, 160] as const) {
+        s.manualCoolEngageMs = engageMs;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.lastReticleY).toBeCloseTo(844, 3);
+        const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(tris).toHaveLength(8);
+        const maxY = Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(maxY, `desktop bottom clamp engage=${engageMs}: maxY <= 878 << 906 (bottom bar)`).toBeLessThanOrEqual(878);
+      }
+
+      s.fxGfx.recordTriangles = false;
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('7. [P1-2] enforces exact 0.000000 px² Sutherland-Hodgman overlap against MAX 3.00px Redline recoil-kicked cardinal ticks (backing+fg), all 5 diagonal hit-confirm tiers, flanking throttle-shift chevrons, and across all 8 cool-vent triangles', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = makeCombatSim('ridgebreaker', 8202);
+      s.sim.turret.inRedlineZone = true;
+      s.sim.turret.recoil = 1.0;
+      s.renderInterp.snap(s.sim);
+      s.aimX = 270;
+      s.aimY = 360;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      s.prefersReducedMotion = false;
+      s.spaceKey!.isDown = true;
+      s.fxGfx.recordTriangles = true;
+
+      // 7a. Sweep engageRatio in [0, 0.25, 0.5, 0.75, 1] at MAX 3.00px Redline recoil kick
+      for (const engageRatio of [0, 0.25, 0.5, 0.75, 1] as const) {
+        s.manualCoolEngageMs = engageRatio * 160;
+        s.reticleThrottleShiftMs = 160;
+        s.reticleThrottleShiftDir = 1;
+        s.reticleHitConfirmKind = 5;
+        s.reticleHitConfirmMs = 110;
+        s.reticleHitConfirmTotalMs = 110;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+
+        expect(s.fxGfx.strokePathCalls).toBe(0);
+        expect(s.lastReticleRecoilKickPx, 'max Redline recoilKickPx === 3.00').toBeCloseTo(3.0, 5);
+
+        // Extract all 8 cardinal reticle tick rects (4 dark backing + 4 fg = 16 triangles)
+        const cardinalRects = s.fxGfx.rects.filter(
+          (r) =>
+            r.x + r.w >= s.lastReticleX - 22 &&
+            r.x <= s.lastReticleX + 22 &&
+            r.y + r.h >= s.lastReticleY - 22 &&
+            r.y <= s.lastReticleY + 22,
+        );
+        expect(cardinalRects, '4 backing + 4 fg cardinal tick rects').toHaveLength(8);
+        const cardinalTris = cardinalRects.flatMap(rectToTris);
+
+        const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(coolTris).toHaveLength(8);
+
+        // Verify strict 0.000000 px² overlap against ALL 4 cardinal ticks (backing + fg)
+        const cardinalOverlap = triPairGroupOverlapArea(coolTris, cardinalTris);
+        expect(
+          cardinalOverlap,
+          `engageRatio=${engageRatio} overlap vs 3.00px recoil cardinal ticks`,
+        ).toBeLessThanOrEqual(1e-6);
+
+        // Verify >= +0.60px vertical clearance from bottom cardinal tick backing (15.5 + 3.00 = 18.50)
+        const maxCardinalY = Math.max(...cardinalRects.map((r) => r.y + r.h));
+        expect(maxCardinalY - s.lastReticleY).toBeCloseTo(18.5, 5);
+        const minCoolY = Math.min(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(
+          minCoolY - maxCardinalY,
+          `engageRatio=${engageRatio} vertical clearance from 18.50px bottom cardinal tick >= 0.60px`,
+        ).toBeGreaterThanOrEqual(0.6);
+
+        // Verify twin stacked bottom chevrons: inner (4 tris) strictly above outer (4 tris) by >= 0.50px & 0 self-overlap
+        expect(totalTriOverlapArea(coolTris), `engageRatio=${engageRatio} self-overlap`).toBeLessThanOrEqual(
+          1e-6,
+        );
+        const sortedByMeanY = [...coolTris].sort(
+          (a, b) => (a.y0 + a.y1 + a.y2) / 3 - (b.y0 + b.y1 + b.y2) / 3,
+        );
+        const innerChev = sortedByMeanY.slice(0, 4);
+        const outerChev = sortedByMeanY.slice(4, 8);
+        const innerMaxY = Math.max(...innerChev.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const outerMinY = Math.min(...outerChev.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(
+          outerMinY - innerMaxY,
+          `engageRatio=${engageRatio} inner/outer stacked clearance >= 0.50px`,
+        ).toBeGreaterThanOrEqual(0.5);
+
+        // Verify flanking throttle-shift chevrons overlap === 0.000000 px²
+        const shiftTris = s.fxGfx.triangles.filter((tri) => {
+          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+          return (
+            Math.abs(cx - s.lastReticleX) >= 19 &&
+            Math.abs(cx - s.lastReticleX) <= 28 &&
+            Math.abs(cy - s.lastReticleY) <= 10
+          );
+        });
+        expect(shiftTris).toHaveLength(8);
+        expect(triPairGroupOverlapArea(coolTris, shiftTris)).toBeLessThanOrEqual(1e-6);
+      }
+
+      // 7b. Verify EVERY turret at max Redline recoil has 0.000000 px² overlap & >= +0.60px vertical clearance
+      s.reticleThrottleShiftMs = 0;
+      s.reticleThrottleShiftDir = 0;
+      s.reticleHitConfirmMs = 0;
+      s.reticleHitConfirmKind = 0;
+      s.manualCoolEngageMs = 0;
+      for (const turretId of Object.keys(TURRET_BY_ID) as TurretId[]) {
+        s.sim = makeCombatSim(turretId, 8210);
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.recoil = 1.0;
+        s.renderInterp.snap(s.sim);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.lastReticleRecoilKickPx, `${turretId} recoil <= 3.00`).toBeLessThanOrEqual(3.0001);
+        const cardinalRects = s.fxGfx.rects.filter(
+          (r) =>
+            r.x + r.w >= s.lastReticleX - 22 &&
+            r.x <= s.lastReticleX + 22 &&
+            r.y + r.h >= s.lastReticleY - 22 &&
+            r.y <= s.lastReticleY + 22,
+        );
+        expect(cardinalRects).toHaveLength(8);
+        const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(coolTris).toHaveLength(8);
+        expect(
+          triPairGroupOverlapArea(coolTris, cardinalRects.flatMap(rectToTris)),
+          `${turretId} max Redline recoil overlap === 0`,
+        ).toBeLessThanOrEqual(1e-6);
+        const maxCardinalY = Math.max(...cardinalRects.map((r) => r.y + r.h));
+        const minCoolY = Math.min(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(
+          minCoolY - maxCardinalY,
+          `${turretId} vertical clearance >= 0.60px`,
+        ).toBeGreaterThanOrEqual(0.6);
+      }
+
+      // 7c. Verify ALL 5 tiers of diagonal hit-confirm ticks have 0.000000 px² overlap with cool-vent chevrons
+      s.sim = makeCombatSim('ridgebreaker', 8202);
+      s.sim.turret.inRedlineZone = true;
+      s.sim.turret.recoil = 1.0;
+      s.renderInterp.snap(s.sim);
+      s.manualCoolEngageMs = 0;
+      for (const kind of [1, 2, 3, 4, 5] as const) {
+        s.reticleHitConfirmKind = kind;
+        s.reticleHitConfirmMs = 100;
+        s.reticleHitConfirmTotalMs = 100;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        const hitTris = s.fxGfx.triangles.filter((tri) => {
+          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+          const dx = Math.abs(cx - s.lastReticleX);
+          const dy = Math.abs(cy - s.lastReticleY);
+          return dx >= 3 && dx <= 13 && dy >= 3 && dy <= 13 && tri.alpha <= 0.35;
+        });
+        expect(coolTris).toHaveLength(8);
+        expect(hitTris, `hit-confirm tier ${kind} renders 8 triangles`).toHaveLength(8);
+        expect(
+          triPairGroupOverlapArea(coolTris, hitTris),
+          `hit-confirm tier ${kind} overlap === 0`,
+        ).toBeLessThanOrEqual(1e-6);
+      }
+
+      s.fxGfx.recordTriangles = false;
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('8. [P2-1] preserves monotonic 340ms wall-clock manualCoolSteamCooldownMs across openArmory / armoryOpen update / openTurretShowcase / resetHeldInputs / overheated and gates steam emission on effDtMs > 0', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      const clearParticles = () => {
+        for (const p of s.particles) p.active = false;
+      };
+      const activeSteam = () => s.particles.filter((p) => p.active && p.kind === 'steam');
+
+      // 8a. Space at t=0 -> openArmory + armoryOpen frames at t=80ms -> resume & Space at t=120ms -> ZERO steam puffs!
+      s.sim = makeCombatSim('ashrain', 8203);
+      s.aimX = TURRET_X;
+      s.aimY = 360;
+      scene.update(1000, 16);
+      clearParticles();
+
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      scene.update(1004, 4); // t_rel = 0 -> emits 2 steam wisps, cooldown = 340ms
+      expect(activeSteam()).toHaveLength(2);
+      expect(s.manualCoolSteamCooldownMs).toBe(340);
+
+      // Release Space and advance to t_rel = 80ms
+      s.spaceKey!.isDown = false;
+      scene.update(1044, 40);
+      scene.update(1084, 40); // cooldown = 260ms
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(260, 4);
+
+      // Open Armory at t_rel = 80ms -> cooldown MUST NOT be zeroed!
+      s.openArmory(0);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.wasManualCoolActive).toBe(false);
+      expect(s.manualCoolEngageMs).toBe(0);
+      expect(s.manualCoolBarrelTwitchMs).toBe(0);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(260, 4);
+
+      // Advance 40ms wall clock while armoryOpen (t_rel = 120ms) -> decays monotonically to 220ms
+      scene.update(1124, 40);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(220, 4);
+      // Backwards clock / inflated delta while armoryOpen CANNOT accelerate cooldown
+      scene.update(1100, 50);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(220, 4);
+
+      // Close Armory and press Space at t_rel = 120ms (< 340ms) -> MUST emit 0 steam puffs!
+      clearParticles();
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      scene.update(1128, 4); // cooldown drops to 216ms > 0
+      expect(activeSteam()).toHaveLength(0);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(216, 4);
+
+      // Release and wait until total wall clock >= 340ms (1004 + 340 = 1344ms)
+      s.spaceKey!.isDown = false;
+      for (let ts = 1168; ts <= 1328; ts += 40) {
+        scene.update(ts, 40);
+      }
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(16, 4);
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      scene.update(1348, 20); // total elapsed = 344ms >= 340ms -> NOW emits 2 wisps!
+      expect(activeSteam()).toHaveLength(2);
+      expect(s.manualCoolSteamCooldownMs).toBe(340);
+
+      // 8b. openTurretShowcase preserves manualCoolSteamCooldownMs
+      s.openTurretShowcase('ashrain', 'preview', false);
+      expect(s.manualCoolSteamCooldownMs).toBe(340);
+      expect(s.wasManualCoolActive).toBe(false);
+      expect(s.manualCoolEngageMs).toBe(0);
+      expect(s.manualCoolBarrelTwitchMs).toBe(0);
+
+      // 8c. resetHeldInputs() preserves manualCoolSteamCooldownMs (alt-tab / blur cannot bypass 340ms gate)
+      s.sim = makeCombatSim('ashrain', 8204);
+      s.armoryOpen = false;
+      clearParticles();
+      s.manualCoolSteamCooldownMs = 260;
+      s.resetHeldInputs();
+      expect(s.manualCoolSteamCooldownMs).toBe(260);
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      s.updateVisualEffects(40, 40, 0, 40);
+      expect(activeSteam()).toHaveLength(0);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(220, 4);
+
+      // 8d. Transient turret.overheated preserves & monotonically decays manualCoolSteamCooldownMs
+      s.spaceKey!.isDown = false;
+      s.sim.turret.overheated = true;
+      s.updateVisualEffects(40, 40, 0, 40); // decays 220 -> 180
+      expect(s.wasManualCoolActive).toBe(false);
+      expect(s.manualCoolEngageMs).toBe(0);
+      expect(s.manualCoolBarrelTwitchMs).toBe(0);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(180, 4);
+      s.sim.turret.overheated = false;
+      clearParticles(); // discard overheat-mode steam emitted while overheated
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      s.updateVisualEffects(40, 40, 0, 40); // decays 180 -> 140 > 0 -> 0 manual-cool puffs!
+      expect(activeSteam()).toHaveLength(0);
+      expect(s.manualCoolSteamCooldownMs).toBeCloseTo(140, 4);
+
+      // 8e. Hitstop freeze (effDtMs === 0) gates emitManualCoolSteamPuff() so no frozen stationary steam disks spawn
+      clearParticles();
+      s.spaceKey!.isDown = false;
+      s.wasManualCoolActive = false;
+      s.manualCoolSteamCooldownMs = 0;
+      s.sim.turret.heat = 65;
+      s.spaceKey!.isDown = true;
+      s.updateVisualEffects(16, 0, 16, 16);
+      expect(activeSteam()).toHaveLength(0);
+      expect(s.manualCoolSteamCooldownMs).toBe(0);
+      // Unfreeze (effDtMs = 16 > 0) while still held -> immediately emits 2 wisps!
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(activeSteam()).toHaveLength(2);
+      expect(s.manualCoolSteamCooldownMs).toBe(340);
+    } finally {
+      scene.events.emit('shutdown');
+    }
   });
 });
