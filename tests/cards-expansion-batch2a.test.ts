@@ -1090,8 +1090,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const multiBlasts = multiEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(multiBlasts.length).toBe(2); // capped at max 2/tick!
     expect(multiSim.burnZones.length).toBe(1); // 3rd zone untouched!
-    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (110 = min(110, max(45, 100*2))), NEVER 2 blasts!
-    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 110, 1);
+    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (130 = min(130, max(65, 100*2))), NEVER 2 blasts!
+    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 130, 1);
 
     // 5. Hard Tradeoff 2 + Mortar Trigger: cinderlob blastRadius × 0.90 (incl. getEffectiveTurretBlastRadius) & mortar overlaps armed BurnZone (consumes zone and suppresses replacement zone)!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -1488,21 +1488,21 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const evsSecond = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const slam = evsSecond.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam')!;
     expect(slam).toBeDefined();
-    expect(slam.radiusPx).toBeCloseTo(240, 2);
-    expect(slam.damage).toBeCloseTo(65 + 30 * 1.2, 2); // 101
+    expect(slam.radiusPx).toBeCloseTo(195, 2);
+    expect(slam.damage).toBeCloseTo(50 + 30 * 1.2, 2); // 86
     expect(slam.hitCount).toBe(2); // cornerOutsideSemicircle MUST NOT be hit!
-    expect(sim.expansionMods!.bulwarkCooldownTicks).toBe(120);
+    expect(sim.expansionMods!.bulwarkCooldownTicks).toBe(168);
     expect(sim.expansionMods!.bulwarkAbsorbedAccum).toBe(0);
 
-    // Verify 45% armor shred & 50% kbResist bypass knockback (101.25 for 0 resist; 101.25 * (1 - 0.5*0.8) = 60.75 for 0.8 resist)
+    // Verify 45% armor shred & 50% kbResist bypass knockback (86.25 for 0 resist; 86.25 * (1 - 0.5*0.8) = 51.75 for 0.8 resist)
     const effArmor = 100 * (1 - 0.45);
     expect(500 - victimNoResist.hp).toBeCloseTo(
-      101 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor)),
+      86 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor)),
       2,
     );
-    expect(500 - victimHighResist.hp).toBeCloseTo(101, 2);
-    expect(700 - victimNoResist.y).toBeCloseTo(101.25, 2);
-    expect(700 - victimHighResist.y).toBeCloseTo(101.25 * (1 - 0.5 * 0.8), 2);
+    expect(500 - victimHighResist.hp).toBeCloseTo(86, 2);
+    expect(700 - victimNoResist.y).toBeCloseTo(86.25, 2);
+    expect(700 - victimHighResist.y).toBeCloseTo(86.25 * (1 - 0.5 * 0.8), 2);
     expect(outOfRange.hp).toBe(500);
     expect(outOfRange.y).toBe(500);
     expect(cornerOutsideSemicircle.hp).toBe(500);
@@ -1564,8 +1564,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const shatterEvs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const shatterSlam = shatterEvs.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam')!;
     expect(shatterSlam).toBeDefined();
-    expect(shatterSlam.damage).toBeCloseTo(65 * (10 / 14) + 10 * 1.2, 2);
-    expect(700 - scaledVictim.y).toBeCloseTo(101.25 * (10 / 14), 2);
+    expect(shatterSlam.damage).toBeCloseTo(50 * (10 / 14) + 10 * 1.2, 2);
+    expect(700 - scaledVictim.y).toBeCloseTo(86.25 * (10 / 14), 2);
 
     // 4. [Prior P1-4] #11 Snare KB compliance: with ballistics-gravity-tether (snareKnockbackMult=0), #50 slam deals damage but 0 knockback!
     const snareBulwark = createSimState(5012, {
@@ -1841,9 +1841,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(1.65);
-    expect(eff.flatBonusDamage).toBe(34);
-    expect(eff.minDamageCap).toBe(110);
+    expect(eff.remainingBurnDamageRatio).toBe(2.15);
+    expect(eff.flatBonusDamage).toBe(42);
+    expect(eff.minDamageCap).toBe(130);
 
     // Copy + docs check
     const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
@@ -1882,7 +1882,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const mortarEvs = stepAndCollect(mortarSim, 45, (t) => ({ aimX: TURRET_X, aimY: 460, holdFire: t === 0 }));
     const faEvs = mortarEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(faEvs.length).toBe(1);
-    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(110, Math.max(45, cinderOpts.turretSpec.damage * 2)), 2);
+    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(130, Math.max(65, cinderOpts.turretSpec.damage * 2)), 2);
     // Old zone consumed AND NO replacement burn zone spawned on the fuel-air mortar shot!
     expect(mortarSim.burnZones.length).toBe(0);
 
@@ -1911,9 +1911,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const highEvs = stepAndCollect(highCapSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const highFa = highEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(highFa).toBeDefined();
-    expect(highFa.damage).toBeCloseTo(110, 2);
+    expect(highFa.damage).toBeCloseTo(130, 2);
 
-    // 2. Tiny ashrain (#36+#37) caps fuel-air damage at 45 (NOT 140)!
+    // 2. Tiny ashrain (#36+#37) caps fuel-air damage at 65 (7e5e8190 F5 floor raised 45 -> 65)!
     const rainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
     const rainSim = createSimState(95102, {
       ...rainOpts,
@@ -1941,7 +1941,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const rainEvs = stepAndCollect(rainSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const rainFa = rainEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(rainFa).toBeDefined();
-    expect(rainFa.damage).toBeCloseTo(45, 2);
+    expect(rainFa.damage).toBeCloseTo(65, 2);
   });
 
   it('[bbbbfd95 · Fix 5] #31 casing-bypass: minTide=5, excludes cinderlob, softens unshieldedDamageMultiplier=0.94, and protects shieldless armored & Boss targets', () => {
@@ -2109,7 +2109,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(hashSimState(cdSim)).not.toBe(hashUndef);
     (cdSim.painShackles[0] as unknown as Record<string, number>).cooldownTicksLeft = 0;
 
-    // Fire 5-pellet mawbore point-blank at t1: at most 1 shackle transfer fires across the entire 5-pellet volley!
+    // Fire 5-pellet ashlance point-blank at t1: at most 1 shackle transfer fires across the entire 5-pellet volley!
     const volleyEvs = stepAndCollect(cdSim, 8, (t) => ({ aimX: t1.x, aimY: t1.y, holdFire: t === 0 }));
     const shackleArcs = volleyEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle');
     expect(shackleArcs.length).toBe(1);

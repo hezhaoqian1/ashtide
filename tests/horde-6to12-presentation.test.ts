@@ -522,6 +522,7 @@ interface SceneAccess {
   bulwarkEmitterPool: Array<{ id: number; radius: number }>;
   activeBulwarkEmitterCount: number;
   particles: Array<{ active: boolean; kind: string; color: number; alpha: number; x: number; y: number }>;
+  sparkBrightCooldownMs: number;
   tickPendingShakeMag: number;
   soundEngine: {
     playSplitterRupture: () => boolean;
@@ -812,6 +813,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     // Flash-OFF spawn emits canonical 0xfb923c launch droplets that remap live to muted amber 0xd98632 (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
     for (const p of s.particles) p.active = false;
     s.hordeSpecialFx.reset();
+    s.sparkBrightCooldownMs = 0;
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     hexer.rangedCooldownTicks = 1;
     scene.update(60, FIXED_DT_MS);
@@ -1381,10 +1383,12 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
             const aimAngle = Math.atan2(aimY - DEFENSE_LINE_Y, edgeX - TURRET_X);
             drawTurretAimPreview(g, baseInput({ aimX: edgeX, aimY, aimAngle, heatRatio, overheated }));
             expect(g.strokePathCount).toBe(0);
+            const fgTris = g.triangles.filter((t) => t.color !== 0x0d1015);
             if (edgeX === TURRET_X && aimY === 380) {
-              expect(g.triangles.length).toBe(12);
+              expect(fgTris.length).toBe(12);
+              expect(g.triangles.length).toBe(24);
             } else {
-              expect(g.triangles.length).toBeGreaterThanOrEqual(6);
+              expect(fgTris.length).toBeGreaterThanOrEqual(6);
             }
 
             const minClearR = overheated ? 21.3 : 13.3;

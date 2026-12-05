@@ -16,6 +16,7 @@ import {
 } from './constants.ts';
 import {
   BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+  getBossEngageY,
   getTideHpScale,
   hasTidebringerRuleOverride,
   isBossEntering,
@@ -73,10 +74,17 @@ export interface TidebringerPhaseTransitionPending {
   readonly nextPhase: TidebringerPhaseDef;
 }
 
+export const DEFAULT_INTERRUPT_STAGGER_TICKS = 27;
+
 const tidebringerScratch: Asher[] = [];
 const summonOffsetsScratch: number[] = [];
 const summonOccupiedScratch: Asher[] = [];
 const summonCandidateRowsScratch: number[] = [];
+const recoilOverlappedScratch: Asher[] = [];
+
+function compareAshersById(a: Asher, b: Asher): number {
+  return a.id - b.id;
+}
 
 function pushUniqueRow(rows: number[], rowY: number): void {
   for (let i = 0; i < rows.length; i += 1) {
@@ -386,8 +394,36 @@ export function spawnTidebringerSummons(
         summonOffsetsScratch.push(-flank, flank);
       }
     } else {
-      for (let i = 0; i < count; i += 1) {
-        summonOffsetsScratch.push(-flank + (2 * flank * i) / (count - 1));
+      // [R29-S3] Redirect guardrail-hugging count >= 3 summons onto staggered open-side flanks
+      // while preserving centered symmetric spread (-flank..+flank) for Ironspine P2 parity.
+      const leftX = clampRoadX(
+        boss.x - flank,
+        escortSpec.radius,
+        state.world.roadLeft,
+        state.world.roadRight,
+      );
+      const rightX = clampRoadX(
+        boss.x + flank,
+        escortSpec.radius,
+        state.world.roadLeft,
+        state.world.roadRight,
+      );
+      const minFlankClear = boss.radius + escortSpec.radius;
+      const leftClear = Math.abs(leftX - boss.x) >= minFlankClear;
+      const rightClear = Math.abs(rightX - boss.x) >= minFlankClear;
+      const step = escortSpec.radius * 2 + 8;
+      if (!leftClear && rightClear) {
+        for (let i = 0; i < count; i += 1) {
+          summonOffsetsScratch.push(flank + i * step);
+        }
+      } else if (!rightClear && leftClear) {
+        for (let i = 0; i < count; i += 1) {
+          summonOffsetsScratch.push(-(flank + i * step));
+        }
+      } else {
+        for (let i = 0; i < count; i += 1) {
+          summonOffsetsScratch.push(-flank + (2 * flank * i) / (count - 1));
+        }
       }
     }
 
@@ -414,34 +450,43 @@ export function spawnTidebringerSummons(
       );
       const needsForwardOffset = Math.abs(desiredX - boss.x) < boss.radius + escortSpec.radius;
       const forwardY = boss.y + boss.radius + escortSpec.radius + 4;
-      const rearY = clamp(boss.y - boss.radius - escortSpec.radius - 4, minY, maxY);
+      const rawRearY = boss.y - boss.radius - escortSpec.radius - 4;
+      const rearRowSafe = rawRearY >= minY;
+      const rearY = clamp(rawRearY, minY, maxY);
       const primaryY = needsForwardOffset
         ? forwardY <= maxY
           ? clamp(forwardY, minY, maxY)
-          : rearY
+          : rearRowSafe
+            ? rearY
+            : clamp(boss.y + 18, minY, maxY)
         : clamp(boss.y + 6, minY, maxY);
 
       summonCandidateRowsScratch.length = 0;
       pushUniqueRow(summonCandidateRowsScratch, primaryY);
-      pushUniqueRow(summonCandidateRowsScratch, rearY);
+      if (rearRowSafe) {
+        pushUniqueRow(summonCandidateRowsScratch, rearY);
+      } else {
+        pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y + 18, minY, maxY));
+        pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y + 34, minY, maxY));
+      }
       pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y + 6, minY, maxY));
       pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y - 12, minY, maxY));
       pushUniqueRow(
         summonCandidateRowsScratch,
         clamp(boss.y + boss.radius + escortSpec.radius + 24, minY, maxY),
       );
-      pushUniqueRow(
-        summonCandidateRowsScratch,
-        clamp(boss.y - boss.radius - escortSpec.radius - 24, minY, maxY),
-      );
+      const rawRearY24 = boss.y - boss.radius - escortSpec.radius - 24;
+      if (rawRearY24 >= minY) {
+        pushUniqueRow(summonCandidateRowsScratch, clamp(rawRearY24, minY, maxY));
+      }
       pushUniqueRow(
         summonCandidateRowsScratch,
         clamp(boss.y + boss.radius + escortSpec.radius + 56, minY, maxY),
       );
-      pushUniqueRow(
-        summonCandidateRowsScratch,
-        clamp(boss.y - boss.radius - escortSpec.radius - 56, minY, maxY),
-      );
+      const rawRearY56 = boss.y - boss.radius - escortSpec.radius - 56;
+      if (rawRearY56 >= minY) {
+        pushUniqueRow(summonCandidateRowsScratch, clamp(rawRearY56, minY, maxY));
+      }
 
       let spawnX = desiredX;
       let spawnY = primaryY;
@@ -578,6 +623,187 @@ export function resolveTidebringerPhaseGate(
   return null;
 }
 
+function clearOverlappedAshersAfterBossRecoil(
+  state: SimState,
+  boss: Asher,
+  helpers: TidebringerSummonHelpers,
+): void {
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+  if (asherLen < 2 || boss.hp <= 0) {
+    return;
+  }
+
+  recoilOverlappedScratch.length = 0;
+  summonOccupiedScratch.length = 0;
+  summonCandidateRowsScratch.length = 0;
+
+  try {
+    for (let i = 0; i < asherLen; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp <= 0) {
+        continue;
+      }
+      if (!a.isBoss && a.id !== boss.id) {
+        const minClear = (boss.radius + a.radius) * 0.95;
+        const dx = a.x - boss.x;
+        const dy = a.y - boss.y;
+        if (dx * dx + dy * dy < minClear * minClear - 1e-6) {
+          recoilOverlappedScratch.push(a);
+          continue;
+        }
+      }
+      summonOccupiedScratch.push(a);
+    }
+
+    if (recoilOverlappedScratch.length === 0) {
+      return;
+    }
+
+    if (recoilOverlappedScratch.length > 1) {
+      recoilOverlappedScratch.sort(compareAshersById);
+    }
+
+    const world = state.world;
+    const roadLeft = world.roadLeft;
+    const roadRight = world.roadRight;
+    const defenseLineY = world.defenseLineY;
+    const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
+
+    helpers.beginPlacementBatch?.(summonOccupiedScratch, recoilOverlappedScratch.length);
+
+    for (let i = 0; i < recoilOverlappedScratch.length; i += 1) {
+      const other = recoilOverlappedScratch[i]!;
+      const r = other.radius;
+      const minX = roadLeft + r;
+      const maxX = roadRight - r;
+      const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + r + 2;
+      const hasStopRange = (other.stopRange ?? 0) > 0;
+      const isHeatRanged =
+        hasStopRange &&
+        !other.isBoss &&
+        other.tidebringerId === undefined &&
+        (other.turretHeatOnHit ?? 0) > 0 &&
+        (other.rangedAttackIntervalTicks ?? 0) > 0;
+      const stopY = hasStopRange ? defenseLineY - other.stopRange! : defenseLineY - r;
+      const wallMaxY = Math.max(minY, defenseLineY - r);
+      const maxY = isHeatRanged ? Math.max(minY, Math.min(wallMaxY, stopY)) : wallMaxY;
+      const baseY = clamp(other.y, minY, maxY);
+      const bossClearDist = (boss.radius + r) * 0.95;
+      const bossClearY = boss.radius + r + 4;
+      const rawAboveY = boss.y - bossClearY;
+      const rawAboveY32 = boss.y - bossClearY - 32;
+      const belowY = clamp(boss.y + bossClearY, minY, maxY);
+      const belowY32 = clamp(boss.y + bossClearY + 32, minY, maxY);
+      const preferBelow = (!isHeatRanged && hasStopRange) || other.y >= boss.y;
+
+      summonCandidateRowsScratch.length = 0;
+      pushUniqueRow(summonCandidateRowsScratch, baseY);
+      if (preferBelow) {
+        pushUniqueRow(summonCandidateRowsScratch, belowY);
+        if (rawAboveY >= minY) {
+          pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        pushUniqueRow(summonCandidateRowsScratch, belowY32);
+        if (rawAboveY32 >= minY) {
+          pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+      } else {
+        if (rawAboveY >= minY) {
+          pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        pushUniqueRow(summonCandidateRowsScratch, belowY);
+        if (rawAboveY32 >= minY) {
+          pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+        pushUniqueRow(summonCandidateRowsScratch, belowY32);
+      }
+
+      let placedX = clampRoadX(other.x, r, roadLeft, roadRight);
+      let placedY = baseY;
+      let placed = false;
+
+      for (let rIdx = 0; rIdx < summonCandidateRowsScratch.length; rIdx += 1) {
+        const rowY = summonCandidateRowsScratch[rIdx]!;
+        const clearX = helpers.findBestLateralX(
+          other.x,
+          rowY,
+          r,
+          other.id,
+          summonOccupiedScratch,
+          world,
+        );
+        if (
+          clearX !== null &&
+          Math.hypot(clearX - boss.x, rowY - boss.y) >= bossClearDist - 1e-6
+        ) {
+          placedX = clearX;
+          placedY = rowY;
+          placed = true;
+          break;
+        }
+      }
+
+      if (!placed) {
+        let bestClearMargin = Number.NEGATIVE_INFINITY;
+        let bestClearX = placedX;
+        let bestClearY = placedY;
+        let hasClearCandidate = false;
+        let bestAnyMargin = Number.NEGATIVE_INFINITY;
+        let bestAnyX = placedX;
+        let bestAnyY = placedY;
+        for (let rIdx = 0; rIdx < summonCandidateRowsScratch.length; rIdx += 1) {
+          const rowY = summonCandidateRowsScratch[rIdx]!;
+          for (let step = 0; step <= 12; step += 1) {
+            const cx = minX + ((maxX - minX) * step) / 12;
+            const isBossClear = Math.hypot(cx - boss.x, rowY - boss.y) >= bossClearDist;
+            if (!isBossClear && hasClearCandidate) {
+              continue;
+            }
+            const cutoff = isBossClear ? bestClearMargin : bestAnyMargin;
+            const margin = helpers.minClearanceToAshers(
+              cx,
+              rowY,
+              r,
+              summonOccupiedScratch,
+              cutoff,
+            );
+            if (margin > bestAnyMargin) {
+              bestAnyMargin = margin;
+              bestAnyX = cx;
+              bestAnyY = rowY;
+            }
+            if (isBossClear && margin > bestClearMargin) {
+              bestClearMargin = margin;
+              bestClearX = cx;
+              bestClearY = rowY;
+              hasClearCandidate = true;
+            }
+          }
+        }
+        if (hasClearCandidate) {
+          placedX = bestClearX;
+          placedY = bestClearY;
+        } else {
+          placedX = bestAnyX;
+          placedY = bestAnyY;
+        }
+      }
+
+      other.x = placedX;
+      other.y = placedY;
+      const occupiedIdx = summonOccupiedScratch.length;
+      summonOccupiedScratch.push(other);
+      helpers.recordPlacedAsher?.(occupiedIdx, other);
+    }
+  } finally {
+    helpers.endPlacementBatch?.();
+    recoilOverlappedScratch.length = 0;
+    summonOccupiedScratch.length = 0;
+    summonCandidateRowsScratch.length = 0;
+  }
+}
+
 export function transitionTidebringerPhase(
   state: SimState,
   asher: Asher,
@@ -614,12 +840,24 @@ export function transitionTidebringerPhase(
     nextPhase.stopRange > 0
       ? Number((nextPhase.stopRange * ROAD_TO_WORLD_SCALE).toFixed(4))
       : 0;
+  if (asher.stopRange > 0) {
+    const wallClearY = state.world.defenseLineY - (asher.radius + 28);
+    const safeStandoffY = Math.max(
+      getBossEngageY(asher),
+      state.world.defenseLineY - Math.max(asher.radius + 28, asher.stopRange * 0.5),
+    );
+    if (asher.y > wallClearY && asher.y > safeStandoffY) {
+      asher.y = safeStandoffY;
+      clearOverlappedAshersAfterBossRecoil(state, asher, helpers);
+    }
+  }
   asher.shieldDamageReduction = clamp(
     sanitizeFinite(nextPhase.shieldDamageReduction, 0, 0, 0.95),
     0,
     0.95,
   );
   asher.hardness = clamp(sanitizeFinite(nextPhase.armorHardness, 0, 0, 1), 0, 1);
+  asher.baseHardness = asher.hardness;
   asher.kbResist = clamp(sanitizeFinite(nextPhase.knockbackResist, 0, 0, 1), 0, 1);
 
   asher.telegraphKind = null;
@@ -659,6 +897,10 @@ export function transitionTidebringerPhase(
     nextPhase.shieldTether !== undefined
       ? Math.max(0, Math.trunc(sanitizeFinite(nextPhase.shieldTether.maxLinks, 0, 0, 16)))
       : 0;
+  const prevTetherCount = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.activeTetherCount ?? 0, 0, 0, 16)),
+  );
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
     if (!a.isBoss && a.summonerBossId === asher.id) {
@@ -667,6 +909,7 @@ export function transitionTidebringerPhase(
   }
   asher.activeTetherCount =
     asher.shieldTetherReduction > 0 ? countLiveShieldTethers(state, asher) : 0;
+  const brokeTetherOnTransition = prevTetherCount > 0 && asher.activeTetherCount === 0;
 
   if (nextPhase.pressure?.kind === 'escort_bulwark') {
     asher.escortAuraRadius = Number(
@@ -684,7 +927,8 @@ export function transitionTidebringerPhase(
     const useOpeningLead =
       nextPhase.pressure?.kind === 'ranged_barrage' ||
       def.id === 'tidebringer-breachfang' ||
-      def.id === 'tidebringer-ashencrown';
+      def.id === 'tidebringer-ashencrown' ||
+      (def.id === 'tidebringer-ironspine' && nextPhase.pressure?.kind === 'lunge_surge');
     asher.pressureCooldownTicks =
       nextPhase.pressure?.kind === 'ranged_barrage' ||
       nextPhase.pressure?.kind === 'heat_flare' ||
@@ -715,6 +959,20 @@ export function transitionTidebringerPhase(
     phaseName: nextPhase.name,
     shieldGranted,
   });
+
+  if (brokeTetherOnTransition) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: 0,
+    });
+  }
 
   if (nextPhase.ruleOverride !== undefined) {
     events.push({
@@ -909,6 +1167,11 @@ export function maybeTriggerTidebringerChargeInterrupt(
     asher.chargeInterruptStaggerTicks = Math.max(
       1,
       Math.round(sanitizeFinite(phaseCi.staggerSec, 0, 0, 30) * TICK_RATE),
+    );
+  } else {
+    asher.chargeInterruptStaggerTicks = Math.max(
+      asher.chargeInterruptStaggerTicks ?? 0,
+      DEFAULT_INTERRUPT_STAGGER_TICKS,
     );
   }
   const maxPushPx = 300 * ROAD_TO_WORLD_SCALE;

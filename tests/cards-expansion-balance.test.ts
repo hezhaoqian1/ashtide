@@ -2058,6 +2058,18 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
         contactDamage: Math.max(bulwarkStartShield, bulwarkThreshold) + 2,
         meleeAttackCooldownTicks: 0,
       }),
+      // Live target inside 260u semicircle so #50's pre-scan (7e5e8190 F8) triggers a real slam (hitCount >= 1)
+      makeAsher({
+        id: 501,
+        x: TURRET_X + 40,
+        y: bulwarkState.world.defenseLineY - 90,
+        vy: 30,
+        speed: 30,
+        hp: 300,
+        maxHp: 300,
+        contactDamage: 8,
+        meleeAttackCooldownTicks: 0,
+      }),
     ];
     const bulwarkOwned = new Set<string>(['survival-kinetic-bulwark-slam']);
     const bulwarkCounts = new Map<string, number>();
@@ -2342,15 +2354,15 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       { id: 'ballistics-slag-mine-stake', name: '震雷地桩', category: '弹道附加', summary: '连射侧埋熔渣地桩', kind: 'rule_card' },
       { id: 'ballistics-gravity-tether', name: '重力迟滞', category: '弹道附加', summary: '命中大幅拖慢灰者推进', kind: 'rule_card' },
     ];
-    const cinderSlagState = makeBotTestState('cinderlob', []);
+    const ashrainSlagState = makeBotTestState('ashrain', []);
     const mawSlagState = makeBotTestState('mawbore', []);
-    let cinderSlagPicks = 0;
+    let ashrainSlagPicks = 0;
     let mawSlagPicks = 0;
     for (let s = 0; s < 40; s += 1) {
-      if (chooseDraftCardIndex(slagPairChoices, cinderSlagState, 'cinderlob', createRng(5700 + s)) === 0) cinderSlagPicks += 1;
+      if (chooseDraftCardIndex(slagPairChoices, ashrainSlagState, 'ashrain', createRng(5700 + s)) === 0) ashrainSlagPicks += 1;
       if (chooseDraftCardIndex(slagPairChoices, mawSlagState, 'mawbore', createRng(5700 + s)) === 0) mawSlagPicks += 1;
     }
-    expect(cinderSlagPicks).toBeGreaterThan(mawSlagPicks);
+    expect(ashrainSlagPicks).toBeGreaterThan(mawSlagPicks);
 
     // 5) Solo eval verifies active trigger telemetry (> 0) for all 5 Batch 2B cards across eligible turrets
     const b2bSolo = runExpansionBalanceEval({

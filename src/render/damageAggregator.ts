@@ -17,6 +17,7 @@ const CRIT_SURGE_WINDOW_MS = 155;
 const CRIT_LOAD_DECAY_MS = 180;
 const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
 const MAX_CLUSTER_ANCHOR_RADIUS_PX = 28;
+const BOSS_ANCHOR_RADIUS_THRESHOLD_PX = 30;
 const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
 const TIER_CRIT = 0;
@@ -85,6 +86,7 @@ interface MutableRawHit {
 interface ClusterBucket {
   active: boolean;
   tier: TierCode;
+  isBossScale: boolean;
   damageSum: number;
   weightedX: number;
   weightedY: number;
@@ -194,6 +196,10 @@ function sanitizeOptionalRadius(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
 
+function isBossScaleRadius(entityRadius: number | undefined): boolean {
+  return entityRadius !== undefined && entityRadius >= BOSS_ANCHOR_RADIUS_THRESHOLD_PX;
+}
+
 function sanitizeOptionalDelay(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
@@ -239,6 +245,7 @@ function createEmptyBucket(): ClusterBucket {
   return {
     active: false,
     tier: TIER_NORMAL,
+    isBossScale: false,
     damageSum: 0,
     weightedX: 0,
     weightedY: 0,
@@ -266,6 +273,7 @@ function createEmptyBucket(): ClusterBucket {
 function clearBucket(bucket: ClusterBucket): void {
   bucket.active = false;
   bucket.tier = TIER_NORMAL;
+  bucket.isBossScale = false;
   bucket.damageSum = 0;
   bucket.weightedX = 0;
   bucket.weightedY = 0;
@@ -322,6 +330,7 @@ function initBucketFromHit(
 ): void {
   bucket.active = true;
   bucket.tier = resolveTier(isCrit, armorMitigated);
+  bucket.isBossScale = isBossScaleRadius(entityRadius);
   bucket.damageSum = damage;
   bucket.weightedX = x * damage;
   bucket.weightedY = y * damage;
@@ -436,7 +445,11 @@ function addHitToBucket(
           : entityRadius
         : bucket.entityRadius;
     bucket.entityRadius =
-      rawMaxR !== undefined ? Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR) : undefined;
+      rawMaxR !== undefined
+        ? bucket.isBossScale
+          ? rawMaxR
+          : Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR)
+        : undefined;
   }
 
   if (bucket.bounds === undefined && bounds !== undefined) {
@@ -526,7 +539,11 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
           : source.entityRadius
         : target.entityRadius;
     target.entityRadius =
-      rawMaxR !== undefined ? Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR) : undefined;
+      rawMaxR !== undefined
+        ? target.isBossScale
+          ? rawMaxR
+          : Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR)
+        : undefined;
   }
 
   if (target.bounds === undefined && source.bounds !== undefined) {
@@ -1090,6 +1107,7 @@ export class DenseDamageAggregator {
     radiusSq: number,
   ): number {
     const tier = resolveTier(isCrit, armorMitigated);
+    const hitIsBoss = isBossScaleRadius(entityRadius);
     let bestInRadiusIdx = -1;
     let bestInRadiusDistSq = Number.POSITIVE_INFINITY;
     let bestSameTierIdx = -1;
@@ -1097,7 +1115,7 @@ export class DenseDamageAggregator {
 
     for (let i = 0; i < bucketCount; i += 1) {
       const bucket = buckets[i];
-      if (!bucket || !bucket.active || bucket.tier !== tier) {
+      if (!bucket || !bucket.active || bucket.tier !== tier || bucket.isBossScale !== hitIsBoss) {
         continue;
       }
       const dx = x - bucket.centroidX;
@@ -1205,9 +1223,15 @@ export class DenseDamageAggregator {
   }
 
   private compactClosestSameTierPair(buckets: ClusterBucket[], bucketCount: number): number {
+    let bestEscortNonCritA = -1;
+    let bestEscortNonCritB = -1;
+    let bestEscortNonCritDistSq = Number.POSITIVE_INFINITY;
     let bestNonCritA = -1;
     let bestNonCritB = -1;
     let bestNonCritDistSq = Number.POSITIVE_INFINITY;
+    let bestEscortAnyA = -1;
+    let bestEscortAnyB = -1;
+    let bestEscortAnyDistSq = Number.POSITIVE_INFINITY;
     let bestAnyA = -1;
     let bestAnyB = -1;
     let bestAnyDistSq = Number.POSITIVE_INFINITY;
@@ -1219,7 +1243,7 @@ export class DenseDamageAggregator {
       }
       for (let j = i + 1; j < bucketCount; j += 1) {
         const b = buckets[j];
-        if (!b || !b.active || b.tier !== a.tier) {
+        if (!b || !b.active || b.tier !== a.tier || b.isBossScale !== a.isBossScale) {
           continue;
         }
         const dx = a.centroidX - b.centroidX;
@@ -1230,16 +1254,40 @@ export class DenseDamageAggregator {
           bestAnyA = i;
           bestAnyB = j;
         }
+        if (!a.isBossScale && distSq < bestEscortAnyDistSq) {
+          bestEscortAnyDistSq = distSq;
+          bestEscortAnyA = i;
+          bestEscortAnyB = j;
+        }
         if (a.tier !== TIER_CRIT && distSq < bestNonCritDistSq) {
           bestNonCritDistSq = distSq;
           bestNonCritA = i;
           bestNonCritB = j;
         }
+        if (!a.isBossScale && a.tier !== TIER_CRIT && distSq < bestEscortNonCritDistSq) {
+          bestEscortNonCritDistSq = distSq;
+          bestEscortNonCritA = i;
+          bestEscortNonCritB = j;
+        }
       }
     }
 
-    const keepIdx = bestNonCritA !== -1 ? bestNonCritA : bestAnyA;
-    const dropIdx = bestNonCritB !== -1 ? bestNonCritB : bestAnyB;
+    const keepIdx =
+      bestEscortNonCritA !== -1
+        ? bestEscortNonCritA
+        : bestNonCritA !== -1
+          ? bestNonCritA
+          : bestEscortAnyA !== -1
+            ? bestEscortAnyA
+            : bestAnyA;
+    const dropIdx =
+      bestEscortNonCritB !== -1
+        ? bestEscortNonCritB
+        : bestNonCritB !== -1
+          ? bestNonCritB
+          : bestEscortAnyB !== -1
+            ? bestEscortAnyB
+            : bestAnyB;
     if (keepIdx === -1 || dropIdx === -1) {
       return -1;
     }
@@ -1292,15 +1340,40 @@ export class DenseDamageAggregator {
           : cap;
 
     let critBucketTotal = 0;
-    if (critSlotLimit < cap) {
-      for (let i = 0; i < bucketCount; i += 1) {
-        if (buckets[i]?.tier === TIER_CRIT) {
-          critBucketTotal += 1;
-        }
+    let presentClassMask = 0;
+    for (let i = 0; i < bucketCount; i += 1) {
+      const b = buckets[i];
+      if (!b || !b.active) {
+        continue;
+      }
+      if (b.tier === TIER_CRIT) {
+        critBucketTotal += 1;
+      }
+      presentClassMask |= 1 << ((b.isBossScale ? 3 : 0) + b.tier);
+    }
+    const hasNonBossBucket = (presentClassMask & 0b000111) !== 0;
+    const hasBossBucket = (presentClassMask & 0b111000) !== 0;
+    const hasMixedScale = hasBossBucket && hasNonBossBucket;
+    const hasMixedCrits =
+      (presentClassMask & (1 << TIER_CRIT)) !== 0 &&
+      (presentClassMask & (1 << (3 + TIER_CRIT))) !== 0;
+    let distinctClassCount = 0;
+    for (let bit = 0; bit < 6; bit += 1) {
+      if ((presentClassMask & (1 << bit)) !== 0) {
+        distinctClassCount += 1;
       }
     }
+    // Preserve Boss-vs-Escort scale isolation under busy/saturated backpressure while strictly
+    // respecting configured maxEmitPerFlush (baseCap).
+    const effectiveCap = hasMixedScale
+      ? Math.min(baseCap, Math.max(cap, distinctClassCount))
+      : cap;
+    const effectiveCritSlotLimit =
+      hasMixedCrits && effectiveCap >= 2
+        ? Math.min(effectiveCap, Math.max(critSlotLimit, 2))
+        : critSlotLimit;
 
-    if (bucketCount <= cap && critBucketTotal <= critSlotLimit) {
+    if (bucketCount <= effectiveCap && critBucketTotal <= effectiveCritSlotLimit) {
       for (let i = 0; i < bucketCount; i += 1) {
         const idx = sortIndices[i];
         const bucket = idx !== undefined ? buckets[idx] : undefined;
@@ -1324,40 +1397,72 @@ export class DenseDamageAggregator {
     const keptIndices = this.keptIndicesScratch;
     keptIndices.length = 0;
 
-    let hasCritKept = false;
-    let hasNormalKept = false;
-    let hasArmoredKept = false;
+    let keptClassMask = 0;
     let keptCritCount = 0;
 
-    // Pass 1: reserve at least one kept slot per present tier (crit -> normal -> armored)
-    // so every tier stays pure and never dilutes into another tier during overflow folding.
-    for (let i = 0; i < bucketCount && keptIndices.length < cap; i += 1) {
+    // Pass 1a: when both Boss and non-Boss buckets are present and effectiveCap >= 2,
+    // guarantee at least one kept Boss bucket and one kept non-Boss bucket first so
+    // overflow folding never merges Boss hits into escort clusters (or vice versa).
+    if (hasMixedScale && effectiveCap >= 2) {
+      let hasKeptBoss = false;
+      let hasKeptNonBoss = false;
+      for (let i = 0; i < bucketCount && (!hasKeptBoss || !hasKeptNonBoss); i += 1) {
+        const idx = sortIndices[i];
+        if (idx === undefined) {
+          continue;
+        }
+        const bucket = buckets[idx];
+        if (!bucket || !bucket.active) {
+          continue;
+        }
+        if (bucket.isBossScale && !hasKeptBoss) {
+          bucket.kept = true;
+          hasKeptBoss = true;
+          keptClassMask |= 1 << (3 + bucket.tier);
+          if (bucket.tier === TIER_CRIT) {
+            keptCritCount += 1;
+          }
+          keptIndices.push(idx);
+        } else if (!bucket.isBossScale && !hasKeptNonBoss) {
+          bucket.kept = true;
+          hasKeptNonBoss = true;
+          keptClassMask |= 1 << bucket.tier;
+          if (bucket.tier === TIER_CRIT) {
+            keptCritCount += 1;
+          }
+          keptIndices.push(idx);
+        }
+      }
+    }
+
+    // Pass 1b: reserve at least one kept slot per present (scale, tier) class
+    // (crit -> normal -> armored) so every tier and Boss/escort scale stays pure.
+    for (let i = 0; i < bucketCount && keptIndices.length < effectiveCap; i += 1) {
       const idx = sortIndices[i];
       if (idx === undefined) {
         continue;
       }
       const bucket = buckets[idx];
-      if (!bucket) {
+      if (!bucket || !bucket.active || bucket.kept) {
         continue;
       }
-      if (bucket.tier === TIER_CRIT && !hasCritKept) {
-        bucket.kept = true;
-        hasCritKept = true;
-        keptCritCount += 1;
-        keptIndices.push(idx);
-      } else if (bucket.tier === TIER_NORMAL && !hasNormalKept) {
-        bucket.kept = true;
-        hasNormalKept = true;
-        keptIndices.push(idx);
-      } else if (bucket.tier === TIER_ARMORED && !hasArmoredKept) {
-        bucket.kept = true;
-        hasArmoredKept = true;
-        keptIndices.push(idx);
+      const classBit = 1 << ((bucket.isBossScale ? 3 : 0) + bucket.tier);
+      if ((keptClassMask & classBit) !== 0) {
+        continue;
       }
+      if (bucket.tier === TIER_CRIT && keptCritCount >= effectiveCritSlotLimit) {
+        continue;
+      }
+      bucket.kept = true;
+      keptClassMask |= classBit;
+      if (bucket.tier === TIER_CRIT) {
+        keptCritCount += 1;
+      }
+      keptIndices.push(idx);
     }
 
-    // Pass 2: fill remaining emission budget prioritizing crits (up to critSlotLimit when busy) then normals/armored.
-    for (let i = 0; i < bucketCount && keptIndices.length < cap; i += 1) {
+    // Pass 2: fill remaining emission budget prioritizing crits (up to effectiveCritSlotLimit when busy) then normals/armored.
+    for (let i = 0; i < bucketCount && keptIndices.length < effectiveCap; i += 1) {
       const idx = sortIndices[i];
       if (idx === undefined) {
         continue;
@@ -1366,7 +1471,7 @@ export class DenseDamageAggregator {
       if (!bucket || bucket.kept) {
         continue;
       }
-      if (bucket.tier === TIER_CRIT && keptCritCount >= critSlotLimit) {
+      if (bucket.tier === TIER_CRIT && keptCritCount >= effectiveCritSlotLimit) {
         continue;
       }
       bucket.kept = true;
@@ -1376,13 +1481,19 @@ export class DenseDamageAggregator {
       keptIndices.push(idx);
     }
 
-    // Pass 3: fold overflow buckets into the nearest kept bucket of the same tier
-    // (100% damage conservation, deterministic tie-breaking).
+    // Pass 3: fold overflow buckets into the nearest kept bucket of the same scale & tier
+    // (100% damage conservation, Boss/escort isolation, deterministic tie-breaking).
     for (let i = 0; i < bucketCount; i += 1) {
       const overflow = buckets[i];
       if (!overflow || !overflow.active || overflow.kept) {
         continue;
       }
+      let bestSameScaleTierIdx = -1;
+      let bestSameScaleTierDistSq = Number.POSITIVE_INFINITY;
+      let bestSameScaleNonCritIdx = -1;
+      let bestSameScaleNonCritDistSq = Number.POSITIVE_INFINITY;
+      let bestSameScaleAnyIdx = -1;
+      let bestSameScaleAnyDistSq = Number.POSITIVE_INFINITY;
       let bestSameTierIdx = -1;
       let bestSameTierDistSq = Number.POSITIVE_INFINITY;
       let bestNonCritFallbackIdx = -1;
@@ -1403,6 +1514,20 @@ export class DenseDamageAggregator {
         const dy = overflow.centroidY - kept.centroidY;
         const distSq = dx * dx + dy * dy;
 
+        if (kept.isBossScale === overflow.isBossScale) {
+          if (kept.tier === overflow.tier && distSq < bestSameScaleTierDistSq) {
+            bestSameScaleTierDistSq = distSq;
+            bestSameScaleTierIdx = keptIdx;
+          }
+          if (kept.tier !== TIER_CRIT && distSq < bestSameScaleNonCritDistSq) {
+            bestSameScaleNonCritDistSq = distSq;
+            bestSameScaleNonCritIdx = keptIdx;
+          }
+          if (distSq < bestSameScaleAnyDistSq) {
+            bestSameScaleAnyDistSq = distSq;
+            bestSameScaleAnyIdx = keptIdx;
+          }
+        }
         if (kept.tier === overflow.tier && distSq < bestSameTierDistSq) {
           bestSameTierDistSq = distSq;
           bestSameTierIdx = keptIdx;
@@ -1418,11 +1543,17 @@ export class DenseDamageAggregator {
       }
 
       const targetIdx =
-        bestSameTierIdx !== -1
-          ? bestSameTierIdx
-          : bestNonCritFallbackIdx !== -1
-            ? bestNonCritFallbackIdx
-            : bestAnyFallbackIdx;
+        bestSameScaleTierIdx !== -1
+          ? bestSameScaleTierIdx
+          : bestSameScaleNonCritIdx !== -1
+            ? bestSameScaleNonCritIdx
+            : bestSameScaleAnyIdx !== -1
+              ? bestSameScaleAnyIdx
+              : bestSameTierIdx !== -1
+                ? bestSameTierIdx
+                : bestNonCritFallbackIdx !== -1
+                  ? bestNonCritFallbackIdx
+                  : bestAnyFallbackIdx;
       const target = targetIdx !== -1 ? buckets[targetIdx] : undefined;
       if (target) {
         mergeBucketInto(target, overflow);

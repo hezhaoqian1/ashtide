@@ -383,7 +383,7 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '命中距炮台 650 单位以外的灰者时伤害提升至 122% 且暴击率 +16%；但命中 350 单位以内的近身目标时伤害降至 70%（不适用于近距霰炮裂口与燃雷迫炮余烬）。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 123% 且暴击率 +14%；但命中 350 单位以内的近身目标时伤害降至 70%（不适用于近距霰炮裂口与燃雷迫炮余烬）。',
     playstyleShift:
       '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 350 近距衰减死线。',
     tradeoffSummary:
@@ -392,8 +392,8 @@ const SNIPER_HORIZON: UpgradeCardDef = {
       {
         kind: 'long_range_acceleration',
         farThreshold: 650,
-        farDamageMultiplier: 1.22,
-        farCritChanceBonus: 0.16,
+        farDamageMultiplier: 1.23,
+        farCritChanceBonus: 0.14,
         nearThreshold: 350,
         nearDamageMultiplier: 0.7,
       },
@@ -417,7 +417,7 @@ const ABLATIVE_PLATES: UpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '装备一块完全抵消单次灰者攻击的剥蚀护板（不抵消过热自灼；面对多发齐射仅抵消首弹），连续 8.5 秒未受击后自动再生（被临时护罩吸收的受击与过热自灼同样重置计时）；但炮体最大耐久永久降至 90%。',
+      '装备一块完全抵消单次灰者攻击的剥蚀护板（不抵消过热自灼；面对多发齐射仅抵消首弹，换潮自动回满），连续 8.5 秒未受击后自动再生（被临时护罩吸收的受击与过热自灼同样重置计时）；但炮体最大耐久永久降至 90%。',
     playstyleShift:
       '把防守思维从「硬扛耗血」切换为「拉开受击间隔」：用护板精准挡下零星远吐或关键一击（并保护催潮控损），同时严防 8.5 秒漫长空窗内的持续集火或执潮者连锤。',
     tradeoffSummary:

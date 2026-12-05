@@ -93,7 +93,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!.draftPolicy.exclusiveGroup).toBe('overheat_stance');
     expect(getCardVisualMeta('chassis-furnace-overpressure')!.synergyPartnerIds).toEqual(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
     expect(EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker']);
-    expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain']);
+    expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain', 'cinderlob']);
     expect(EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'mawbore']);
     expect(getCardVisualMeta('ballistics-capacitor-strike')!.synergyPartnerIds).toContain('tide-split-harvest');
     expect(getCardVisualMeta('ballistics-capacitor-strike')!.synergyPartnerIds).not.toContain('ballistics-arc-conductor');
@@ -102,12 +102,12 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(/\bMath\.random\b|\bDate\.now\b|\bperformance\.now\b|\bwindow\b|\bdocument\b|\bphaser\b|\bshockwave\b/i.test(readFileSync(resolve(process.cwd(), 'src/sim/cardsExpansion.ts'), 'utf8'))).toBe(false);
   });
 
-  it('#24 chassis-furnace-overpressure: real continuous Tier-3 fire reaches 5 stacks before OH across all 3 eligible turrets (no heat cheat), half-angle 3.5deg spread & redline loss, armed blast', () => {
+  it('#24 chassis-furnace-overpressure: real continuous Tier-3 fire reaches 5 stacks before OH across eligible turrets (no heat cheat), half-angle 3deg spread & redline loss, armed blast', () => {
     const rb = makeRealTurret(2401, 'ridgebreaker');
     rb.turret.spec = { ...rb.turret.spec, critChance: 0 };
     expect(applyUpgradeCard(rb, 'chassis-furnace-overpressure')).toBe(true);
 
-    const halfSpreadMax = (3.5 * Math.PI) / 180 / 2 + 1e-6;
+    const halfSpreadMax = (3 * Math.PI) / 180 / 2 + 1e-6;
     let sawSpread = false; let sawRedlineNoBonus = false;
     for (let t = 0; t < 160 && !rb.turret.overheated; t += 1) {
       const prevCount = rb.projectiles.length; const inRed = rb.turret.heat >= 70 && rb.turret.heat <= 90;
@@ -131,18 +131,18 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     rb.ashers.push(primary, near);
     const furnaceEvs = fireShots(rb, 1, TURRET_X, 420, 40);
     const blasts = furnaceEvs.filter((e): e is FurnaceBlastEvent => e.type === 'furnace_blast');
-    expect(blasts.length).toBe(1); expect(blasts[0]!.stacks).toBe(5); expect(blasts[0]!.damage).toBe(290);
+    expect(blasts.length).toBe(1); expect(blasts[0]!.stacks).toBe(5); expect(blasts[0]!.damage).toBe(300);
     expect(blasts[0]!.eventSpan).toBe(2);
-    expect(blasts[0]!.radiusPx).toBeCloseTo(115 * ROAD_TO_WORLD_SCALE, 3);
-    expect(1000 - primary.hp).toBeCloseTo(135 + 290, 1);
-    expect(500 - near.hp).toBeCloseTo(290 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 45)), 1);
+    expect(blasts[0]!.radiusPx).toBeCloseTo(130 * ROAD_TO_WORLD_SCALE, 3);
+    expect(1000 - primary.hp).toBeCloseTo(135 + 300, 1);
+    expect(500 - near.hp).toBeCloseTo(300 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 45)), 1);
 
     const alFull = makeRealTurret(2410, 'ashlance'); applyUpgradeCard(alFull, 'chassis-furnace-overpressure');
     for (let t = 0; t < 200 && !alFull.turret.overheated; t += 1) stepSim(alFull, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 3 });
     expect(alFull.turret.overheated && alFull.expansionMods!.furnaceStacks === 5).toBe(true);
-    const al60 = makeRealTurret(2403, 'ashlance'); applyUpgradeCard(al60, 'chassis-furnace-overpressure'); al60.turret.heat = 60;
-    for (let t = 0; t < 120 && !al60.turret.overheated; t += 1) stepSim(al60, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 3 });
-    expect(al60.turret.overheated && al60.expansionMods!.furnaceStacks === 3).toBe(true);
+    const al75 = makeRealTurret(2403, 'ashlance'); applyUpgradeCard(al75, 'chassis-furnace-overpressure'); al75.turret.heat = 75;
+    for (let t = 0; t < 120 && !al75.turret.overheated; t += 1) stepSim(al75, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 3 });
+    expect(al75.turret.overheated && al75.expansionMods!.furnaceStacks === 3).toBe(true);
 
     const split = makeRealTurret(2404, 'ridgebreaker');
     applyUpgradeCard(split, 'ballistics-trifurcate-prism'); applyUpgradeCard(split, 'chassis-furnace-overpressure');
@@ -151,16 +151,16 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(fireShots(split, 1, TURRET_X, 500, 35).filter((e) => e.type === 'furnace_blast').length).toBe(1);
   });
 
-  it('#30 ballistics-vacuum-slipstream: >=3 distinct hits spawns 84t/84u lane (max 3), tidereel return never double-counts same enemy, 0 KB & +12% heat', () => {
+  it('#30 ballistics-vacuum-slipstream: >=3 distinct hits spawns 108t/96u lane (max 3), tidereel return never double-counts same enemy, 0 KB & +12% heat', () => {
     const s = makeSim(3001, { damage: 20, heatPerShot: 10, pierce: 5, knockback: 60 });
     expect(applyUpgradeCard(s, 'ballistics-vacuum-slipstream')).toBe(true);
     expect(s.turret.spec.heatPerShot).toBeCloseTo(11.2, 3);
-    const a1 = makeAsher({ id: 1, x: TURRET_X, y: 500 }); const pull = makeAsher({ id: 4, x: TURRET_X + 36, y: 420, kbResist: 0.5 });
+    const a1 = makeAsher({ id: 1, x: TURRET_X, y: 500 }); const pull = makeAsher({ id: 4, x: TURRET_X + 36, y: 420, speed: 46, vy: 46, kbResist: 0.5 });
     const boss = makeAsher({ id: 5, x: TURRET_X + 36, y: 360, isBoss: true }); const top = makeAsher({ id: 6, x: TURRET_X + 25, y: TOP_ENGAGE_Y - 10 });
     s.ashers.push(a1, makeAsher({ id: 2, x: TURRET_X, y: 420 }), makeAsher({ id: 3, x: TURRET_X, y: 340 }), pull, boss, top);
     fireShots(s, 1, TURRET_X, 300, 45);
     expect(a1.y).toBe(500); expect(s.vacuumLanes?.length).toBe(1);
-    expect(s.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(42 * ROAD_TO_WORLD_SCALE, 3); expect(s.vacuumLanes![0]!.maxTicks).toBe(84);
+    expect(s.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3); expect(s.vacuumLanes![0]!.maxTicks).toBe(108);
     expect(pull.x).toBeLessThan(TURRET_X + 36); expect(pull.x).toBeGreaterThanOrEqual(ROAD_LEFT + pull.radius);
     expect(pull.x).toBeLessThanOrEqual(ROAD_RIGHT - pull.radius); expect(boss.x).toBe(TURRET_X + 36); expect(top.x).toBe(TURRET_X + 25);
 
@@ -216,18 +216,17 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(dp.expansionMods!.resonanceAnchorStacks).toBe(2);
   });
 
-  it('#38 regression (P1-1): cinderlob off-anchor mortar deals 0.82x to all 3 enemies then commits new anchor (stacks = 1)', () => {
-    const cl = makeRealTurret(3806, 'cinderlob'); cl.turret.spec = { ...cl.turret.spec, critChance: 0, spreadRad: 0, heatSpreadRad: 0 };
-    applyUpgradeCard(cl, 'ballistics-resonance-crater');
-    const em = cl.expansionMods!; em.resonanceAnchorX = TURRET_X - 110; em.resonanceAnchorY = 450; em.resonanceAnchorStacks = 2; em.resonanceAnchorExpireTick = cl.tick + 132;
+  it('#38 regression (P1-1): excludes cinderlob, and eligible off-anchor multi-hit (ashlance pierce) deals 0.82x to all 3 enemies then commits new anchor (stacks = 1)', () => {
+    expect(applyUpgradeCard(makeRealTurret(3806, 'cinderlob'), 'ballistics-resonance-crater')).toBe(false);
+    const al = makeRealTurret(3806, 'ashlance'); al.turret.spec = { ...al.turret.spec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, pierceDamageRamp: 0 };
+    expect(applyUpgradeCard(al, 'ballistics-resonance-crater')).toBe(true);
+    const em = al.expansionMods!; em.resonanceAnchorX = TURRET_X - 110; em.resonanceAnchorY = 450; em.resonanceAnchorStacks = 2; em.resonanceAnchorExpireTick = al.tick + 132;
     const offX = TURRET_X + 70;
-    cl.ashers.push(makeAsher({ id: 1, x: offX - 18, y: 450, hp: 1000, maxHp: 1000 }), makeAsher({ id: 2, x: offX, y: 450, hp: 1000, maxHp: 1000 }), makeAsher({ id: 3, x: offX + 18, y: 450, hp: 1000, maxHp: 1000 }));
-    const clHits = fireShots(cl, 1, offX, 450, 40, 'hit').filter((e): e is HitEvent => e.type === 'hit');
-    expect(clHits.length).toBe(3); clHits.forEach((h) => expect(h.damage).toBeCloseTo(89 * 0.82, 2));
-    expect(em.resonancePendingVolleyId).toBeGreaterThan(0);
-    stepSim(cl, { aimX: offX, aimY: 450, holdFire: false, throttleTier: 1 });
+    al.ashers.push(makeAsher({ id: 1, x: offX, y: 540, hp: 1000, maxHp: 1000 }), makeAsher({ id: 2, x: offX, y: 450, hp: 1000, maxHp: 1000 }), makeAsher({ id: 3, x: offX, y: 360, hp: 1000, maxHp: 1000 }));
+    const alHits = fireShots(al, 1, offX, 450, 40).filter((e): e is HitEvent => e.type === 'hit');
+    expect(alHits.length).toBe(3); alHits.forEach((h) => expect(h.damage).toBeCloseTo(al.turret.spec.damage * 0.82, 2));
     expect(em.resonancePendingVolleyId).toBe(0); expect(em.resonanceAnchorStacks).toBe(1);
-    expect(em.resonanceAnchorX).toBeCloseTo(offX, 1); expect(em.resonanceAnchorY).toBeCloseTo(450, 1);
+    expect(em.resonanceAnchorX).toBeCloseTo(offX, 2);
   });
 
   it('#38 regression (P1-2): overlapping returning tidereel blade (volley 1) cannot commit volley 2 pending hit or wipe stacks before 3rd stack detonates', () => {
@@ -269,7 +268,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const strikes = evs.filter((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike');
     expect(strikes.length).toBe(1); expect(strikes[0]!.hopCount).toBe(3);
     expect(evs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'capacitor').length).toBe(3);
-    expect(strikes[0]!.damage).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.5 * (2 - 1) * 2.4), 2);
+    expect(strikes[0]!.damage).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.5 * (2 - 1) * 1.9), 2);
     expect(n1.stunTicksLeft).toBe(21); expect(n2.stunTicksLeft).toBe(15); expect(boss.stunTicksLeft ?? 0).toBe(0);
     expect(s.expansionMods!.capacitorCooldownTicks).toBe(51);
 
@@ -285,19 +284,19 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       sn.ashers.push(makeAsher({ id: 1, x: TURRET_X, y, hp: 2000, maxHp: 2000 }));
       return fireShots(sn, 5, TURRET_X, y, 50, 'hit').find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!.damage;
     };
-    expect(runSniper(700)).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.2 * 0.5 * 2.4), 2);
-    expect(runSniper(250)).toBeCloseTo((9 + 0.36 * 40) * (1 + 0.36 * 0.5 * 2.4), 2);
+    expect(runSniper(700)).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.2 * 0.5 * 1.9), 2);
+    expect(runSniper(250)).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.34 * 0.5 * 1.9), 2);
   });
 
-  it('#57 ballistics-slag-mine-stake: unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 70u/1.5s burn', () => {
+  it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 70u/1.5s burn', () => {
     const s = makeSim(5701, { damage: 25, fireRate: 6, heatPerShot: 1, projectileSpeed: 500, pierce: 0, burnDurationSec: 0 }, 3);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(false);
     expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake')).toBe(true);
     expect(s.turret.spec.projectileSpeed).toBeCloseTo(400, 2);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(true);
 
-    const mortar = makeRealTurret(5702, 'cinderlob'); const baseFuse = mortar.turret.spec.fuseSec ?? 0.5;
-    applyUpgradeCard(mortar, 'ballistics-slag-mine-stake'); expect(mortar.turret.spec.fuseSec).toBeCloseTo(baseFuse + 0.1, 4);
+    const mortar = makeRealTurret(5702, 'cinderlob');
+    expect(applyUpgradeCard(mortar, 'ballistics-slag-mine-stake')).toBe(false);
 
     for (let t = 0; t < 350; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
     expect(s.deployables.filter((d) => d.kind === 'slag_mine_stake').length).toBe(0);
@@ -470,14 +469,14 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(gsStrike).toBeDefined(); expect(gsStrike.damage).toBeGreaterThan(runCrit(2.0) + 5);
   });
 
-  it('[B2B-4] #24 excludes ashrain/tidereel, exempts armed shot from +3.5deg spread, and updates copy/synergy to #07', () => {
+  it('[B2B-4] #24 excludes ashrain/tidereel, exempts armed shot from +3deg spread, and updates copy/synergy to #07', () => {
     const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!; const m24 = getCardVisualMeta('chassis-furnace-overpressure')!;
     const e24 = c24.ruleHook.effects[0]!;
     expect(e24.kind).toBe('furnace_overpressure_chamber');
-    if (e24.kind === 'furnace_overpressure_chamber') expect([e24.directDamageBonusPerStack, e24.blastDamagePerStack, e24.blastDamageCap]).toEqual([0.07, 58, 290]);
+    if (e24.kind === 'furnace_overpressure_chamber') expect([e24.directDamageBonusPerStack, e24.blastDamagePerStack, e24.blastDamageCap]).toEqual([0.07, 60, 300]);
     expect(c24.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'mawbore', 'ashrain', 'tidereel']);
     expect(c24.ruleHook.ruleChangeSummary).toContain('与熔芯泄爆/紧急泄压罩互斥');
-    expect(c24.ruleHook.ruleChangeSummary).toContain('+7%'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 290');
+    expect(c24.ruleHook.ruleChangeSummary).toContain('+7%'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 300');
     expect(m24.detailSummary).toContain('与熔芯泄爆/紧急泄压罩互斥');
     expect(m24.synergyPartnerIds).toContain('chassis-cold-bore-chamber'); expect(m24.synergyPartnerIds).not.toContain('survival-reactive-counterbarrage');
 
@@ -492,11 +491,11 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     al.expansionMods!.furnaceStacks = 5; al.expansionMods!.furnaceOverpressureArmed = true;
     const target = makeAsher({ id: 1, x: TURRET_X, y: 460, radius: 22, hp: 5000, maxHp: 5000 }); al.ashers.push(target);
     const alBlast = fireShots(al, 1, TURRET_X, 460, 40).find((e): e is FurnaceBlastEvent => e.type === 'furnace_blast')!;
-    expect(alBlast.damage).toBe(290); expect(5000 - target.hp).toBeCloseTo(37.5 * 1.35 + 290, 1);
+    expect(alBlast.damage).toBe(300); expect(5000 - target.hp).toBeCloseTo(37.5 * 1.35 + 300, 1);
   });
 
-  it('[B2B-5] #38 widens anchor to 80u & lowers requiredStacks to 3 (cap 110, excludes mawbore/ashrain) so moving ash-dragger triggers crater', () => {
-    expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain']);
+  it('[B2B-5] #38 widens anchor to 80u & lowers requiredStacks to 3 (cap 110, excludes mawbore/ashrain/cinderlob) so moving ash-dragger triggers crater', () => {
+    expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain', 'cinderlob']);
     const rb = makeRealTurret(7501, 'ridgebreaker'); rb.turret.spec = { ...rb.turret.spec, critChance: 0, knockback: 0 };
     applyUpgradeCard(rb, 'ballistics-resonance-crater');
     const dragger = makeAsher({ id: 1, x: TURRET_X, y: 300, hp: 2000, maxHp: 2000, speed: 46, vy: 46 }); rb.ashers.push(dragger);
@@ -508,24 +507,24 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(craters.length).toBeGreaterThanOrEqual(1); expect(craters[0]!.damage).toBeCloseTo(110, 1);
   });
 
-  it('[B2B-6] #30 widens to 84u / 96 u/s, skips halted stopRange>0 spitters, keeps Commit B v11 lateral cap <=4px/tick, and gives solo Boss lane+vulnerability', () => {
+  it('[B2B-6] #30 widens to 96u / 112 u/s, skips halted stopRange>0 spitters, keeps Commit B v11 lateral cap <=4px/tick, and gives solo Boss lane+vulnerability', () => {
     const s = makeSim(7601, { damage: 50, fireRate: 6, heatPerShot: 5, pierce: 5, knockback: 0 }, 3);
     applyUpgradeCard(s, 'ballistics-vacuum-slipstream');
     const spitter = makeAsher({ id: 1, x: TURRET_X + 24, y: 420, hp: 500, maxHp: 500, speed: 170, vy: 0, stopRange: 440 });
     const mover = makeAsher({ id: 2, x: TURRET_X + 40, y: 500, hp: 500, maxHp: 500, speed: 46, vy: 46, kbResist: 0 });
     const overlapMover = makeAsher({ id: 3, x: TURRET_X + 38, y: 420, hp: 500, maxHp: 500, speed: 46, vy: 46, kbResist: 0 });
     s.ashers.push(spitter, mover, overlapMover);
-    s.vacuumLanes = [{ id: 1, x0: TURRET_X, y0: 300, x1: TURRET_X, y1: 550, halfWidthPx: 42 * ROAD_TO_WORLD_SCALE, remainingTicks: 60, maxTicks: 84, createdAtTick: s.tick }];
+    s.vacuumLanes = [{ id: 1, x0: TURRET_X, y0: 300, x1: TURRET_X, y1: 550, halfWidthPx: 48 * ROAD_TO_WORLD_SCALE, remainingTicks: 60, maxTicks: 108, createdAtTick: s.tick }];
     const prevMoverX = mover.x; const prevOverlapX = overlapMover.x;
     stepSim(s, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
-    expect(spitter.x).toBe(TURRET_X + 24); expect(prevMoverX - mover.x).toBeCloseTo(1.2, 2);
+    expect(spitter.x).toBe(TURRET_X + 24); expect(prevMoverX - mover.x).toBeCloseTo(1.4, 2);
     expect(Math.abs(overlapMover.x - prevOverlapX)).toBeLessThanOrEqual(4.0 + 1e-6);
 
     const sb = makeSim(7602, { damage: 100, fireRate: 6, heatPerShot: 1, pierce: 5, knockback: 0 }, 3);
     applyUpgradeCard(sb, 'ballistics-vacuum-slipstream');
     sb.ashers.push(makeAsher({ id: 10, x: TURRET_X, y: 400, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true }));
     expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(100, 1);
-    expect(sb.vacuumLanes?.length).toBe(1); expect(sb.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(42 * ROAD_TO_WORLD_SCALE, 3);
+    expect(sb.vacuumLanes?.length).toBe(1); expect(sb.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3);
     expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(116, 1);
   });
 
@@ -663,7 +662,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const e24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!.ruleHook.effects[0]!;
       expect(e24.kind).toBe('furnace_overpressure_chamber');
       if (e24.kind === 'furnace_overpressure_chamber') {
-        expect([e24.heatPerStack, e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred, e24.tier3SpreadAddDeg]).toEqual([13, 115, 58, 290, 0.55, 3.5]);
+        expect([e24.heatPerStack, e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred, e24.tier3SpreadAddDeg]).toEqual([10, 130, 60, 300, 0.55, 3]);
       }
       for (const [idx, tid] of (['ridgebreaker', 'ashlance'] as const).entries()) {
         const ts = makeRealTurret(9301 + idx, tid); ts.turret.spec = { ...ts.turret.spec, critChance: 0 };
@@ -693,7 +692,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     it('[Audit-4 | P1 Crit Anti-Trap & P2 #08/#30/#49] #44 skips CD banking (0.85s CD), scales with tuningDamageBonus, resists #08 inflation, beats crit EV on 3-target chains, and #30 zeroes #49 extraKnockbackPerProj', () => {
       const e44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!.ruleHook.effects[0]!;
       expect(e44.kind).toBe('capacitor_five_hit_strike');
-      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 9, 0.36, 2.4, 150]);
+      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.28, 1.9, 120]);
 
       const bank = makeSim(9401, { damage: 30, fireRate: 12, heatPerShot: 0.5, critChance: 0.2, critMultiplier: 2, pierce: 0 });
       applyUpgradeCard(bank, 'ballistics-capacitor-strike'); bank.expansionMods!.capacitorCooldownTicks = 120;
@@ -729,7 +728,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
         s.expansionMods!.capacitorChargeCount = 4; s.expansionMods!.gearshiftSurgeActive = true;
         s.expansionMods!.gearshiftSurgeWindowTicks = 30; s.expansionMods!.gearshiftSurgeExpireTicks = 60;
         const baseSpec = TURRET_BY_ID[tid].stats;
-        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.25);
+        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.18);
         const critMult = baseSpec.critMultiplier + (has19 ? 12 * 0.025 : 0);
         const lostCrit5Hits = 5 * baseSpec.damage * critChance * (critMult - 1);
         s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 2, x: TURRET_X + 55, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 3, x: TURRET_X - 55, y: 560, hp: 9999, maxHp: 9999 }));
@@ -753,10 +752,10 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
   });
 
   describe('Audit 18c489d0 P0/P1/P2 Calibration Red-to-Green Closure', () => {
-    it('[18c489d0-1 | P0 #44] removes CD hit banking and calibrates #44 (0.85s CD, 9+36%, critConv=2.4, cap=150) for honest 1T tradeoff & bounded 3T crit-chain payoff', () => {
+    it('[18c489d0-1 | P0 #44] removes CD hit banking and calibrates #44 (0.85s CD, 8+28%, critConv=1.9, cap=120) for honest 1T tradeoff & bounded 3T crit-chain payoff', () => {
       const e44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!.ruleHook.effects[0]!;
       expect(e44.kind).toBe('capacitor_five_hit_strike');
-      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 9, 0.36, 2.4, 150]);
+      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.28, 1.9, 120]);
 
       const noBank = makeSim(9501, { damage: 30, fireRate: 12, heatPerShot: 0.5, critChance: 0.2, critMultiplier: 2, pierce: 0 });
       applyUpgradeCard(noBank, 'ballistics-capacitor-strike'); noBank.expansionMods!.capacitorCooldownTicks = 120;
@@ -770,16 +769,16 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
       const arSpec = TURRET_BY_ID.ashrain.stats;
       const arVanilla1T = arSpec.damage * (1 + arSpec.critChance * (arSpec.critMultiplier - 1));
-      const arBaseStrike = (9 + 0.36 * arSpec.damage) * (1 + arSpec.critChance * (arSpec.critMultiplier - 1) * 2.4);
+      const arBaseStrike = (8 + 0.28 * arSpec.damage) * (1 + arSpec.critChance * (arSpec.critMultiplier - 1) * 1.9);
       expect((arSpec.fireRate * arSpec.damage + 0.71 * arBaseStrike - arSpec.fireRate * arVanilla1T) / (arSpec.fireRate * arVanilla1T)).toBeLessThanOrEqual(0.03);
     });
 
-    it('[18c489d0-2 & #3 | P0 #24 & P1 Redline HUD] excludes tidereel, calibrates #24 (115u/58/290/55% shred < #04), and suppresses turret.inRedlineZone in Tier 3 only', () => {
+    it('[18c489d0-2 & #3 | P0 #24 & P1 Redline HUD] excludes tidereel, calibrates #24 (130u/60/300/55% shred < #04), and suppresses turret.inRedlineZone in Tier 3 only', () => {
       const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
       expect(c24.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'mawbore', 'ashrain', 'tidereel']);
       expect(applyUpgradeCard(makeRealTurret(9502, 'tidereel'), 'chassis-furnace-overpressure')).toBe(false);
       const e24 = c24.ruleHook.effects[0]!; expect(e24.kind).toBe('furnace_overpressure_chamber');
-      if (e24.kind === 'furnace_overpressure_chamber') expect([e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred]).toEqual([115, 58, 290, 0.55]);
+      if (e24.kind === 'furnace_overpressure_chamber') expect([e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred]).toEqual([130, 60, 300, 0.55]);
 
       const rb = makeRealTurret(9503, 'ridgebreaker'); expect(applyUpgradeCard(rb, 'chassis-furnace-overpressure')).toBe(true);
       for (const [tier, expected] of [[3, false], [2, true], [1, true]] as const) {
@@ -789,8 +788,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       }
     });
 
-    it('[18c489d0-6 | P1 #38/#30/#57] excludes ashrain on #38, excludes ridgebreaker on #30, and scales #57 proximity & empowered blasts by (1 + tuningDamageBonus)', () => {
-      expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain']);
+    it('[18c489d0-6 | P1 #38/#30/#57] excludes ashrain/cinderlob on #38, excludes ridgebreaker on #30, and scales #57 proximity & empowered blasts by (1 + tuningDamageBonus)', () => {
+      expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.draftPolicy.excludedTurrets).toEqual(['mawbore', 'ashrain', 'cinderlob']);
       expect(applyUpgradeCard(makeRealTurret(9504, 'ashrain'), 'ballistics-resonance-crater')).toBe(false);
       expect(EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker']);
       expect(applyUpgradeCard(makeRealTurret(9505, 'ridgebreaker'), 'ballistics-vacuum-slipstream')).toBe(false);
@@ -810,7 +809,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const c30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
       expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('16%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
       const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
-      expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 290'); expect(c24.ruleHook.ruleChangeSummary).toContain('55% 破甲');
+      expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 300'); expect(c24.ruleHook.ruleChangeSummary).toContain('55% 破甲');
       expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.ruleHook.ruleChangeSummary).toContain('骤雨');
       const c44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!; const m44 = getCardVisualMeta('ballistics-capacitor-strike')!;
       expect(c44.ruleHook.ruleChangeSummary).toContain('0.85 秒冷却内不计层'); expect(c44.ruleHook.ruleChangeSummary).not.toContain('预存');
