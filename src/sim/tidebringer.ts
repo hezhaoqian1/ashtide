@@ -293,6 +293,7 @@ export function notifySummonedEscortKilled(
   state: SimState,
   deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'> & Partial<Pick<Asher, 'id'>>,
   events: SimEvent[],
+  onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void,
 ): void {
   if (deadEscort.isBoss || deadEscort.summonerBossId === undefined) {
     return;
@@ -325,6 +326,7 @@ export function notifySummonedEscortKilled(
       wasEscortKilledByPlayerThisTick(events, state.tick, deadEscort.id);
 
     if (prevCount > nextCount && nextCount > 0) {
+      let shieldBrokenByBackfire = false;
       if (
         isPlayerTetherCounterplay &&
         Number.isFinite(boss.shield) &&
@@ -337,14 +339,23 @@ export function notifySummonedEscortKilled(
             TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
         );
         if (singleBackfire > 0) {
-          boss.shield = Math.max(0, boss.shield - Math.min(boss.shield, singleBackfire));
+          const shieldBeforeBackfire = boss.shield;
+          boss.shield = Math.max(
+            0,
+            shieldBeforeBackfire - Math.min(shieldBeforeBackfire, singleBackfire),
+          );
+          shieldBrokenByBackfire = shieldBeforeBackfire > 0 && boss.shield <= 0;
         }
+      }
+      if (shieldBrokenByBackfire) {
+        onBossShieldBroken?.(state, boss, events);
       }
       return;
     }
 
     if (prevCount > 0 && nextCount === 0 && tetherDr > 0) {
       let actualBackfire = 0;
+      let shieldBrokenByBackfire = false;
       if (isPlayerTetherCounterplay) {
         if (
           Number.isFinite(boss.shield) &&
@@ -360,6 +371,7 @@ export function notifySummonedEscortKilled(
             const shieldBeforeBackfire = boss.shield;
             boss.shield = Math.max(0, shieldBeforeBackfire - breakBackfire);
             actualBackfire = Math.round(Math.max(0, shieldBeforeBackfire - boss.shield));
+            shieldBrokenByBackfire = shieldBeforeBackfire > 0 && boss.shield <= 0;
           }
         }
         const prevStagger = Math.max(
@@ -380,6 +392,9 @@ export function notifySummonedEscortKilled(
         value: 0,
         ...(actualBackfire > 0 ? { backfireShieldDamage: actualBackfire } : {}),
       });
+      if (shieldBrokenByBackfire) {
+        onBossShieldBroken?.(state, boss, events);
+      }
     }
     return;
   }
