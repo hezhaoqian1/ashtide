@@ -177,6 +177,7 @@ import {
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
   drawAshlingDebutBannerPlate,
+  drawAshlingEliteAffixSigil,
   drawBurnZone,
   drawClimaxTideRecede,
   drawClimaxVictoryCrest,
@@ -4528,6 +4529,17 @@ export class AshtideScene extends Phaser.Scene {
     maxY: DEFENSE_LINE_Y,
   };
   private readonly ashlingHudClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
+  private readonly eliteAffixClipScratch: {
     minX: number;
     maxX: number;
     minY: number;
@@ -19959,7 +19971,10 @@ export class AshtideScene extends Phaser.Scene {
             asher.radius,
           );
         }
-        let lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
+        let lodTier: EntityLodTier =
+          !asher.isBoss && asher.eliteAffix !== undefined
+            ? 'elite'
+            : classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
         // Prevent 200-entity near-breach LOD cliff: keep at most 24 grunts full-detail when >60 active
         if (lodTier === 'standard' && activeCount > 60) {
           if (nearStandardGruntBudget > 0) {
@@ -22348,16 +22363,21 @@ export class AshtideScene extends Phaser.Scene {
     renderX = asher.x,
     renderY = asher.y,
     activeCount = this.sim.ashers.length,
-    lodTier: EntityLodTier = classifyHordeEntityLod(
-      asher,
-      activeCount,
-      this.sim.world.defenseLineY,
-    ),
+    lodTier: EntityLodTier = !asher.isBoss && asher.eliteAffix !== undefined
+      ? 'elite'
+      : classifyHordeEntityLod(
+          asher,
+          activeCount,
+          this.sim.world.defenseLineY,
+        ),
     skipGroundAura = false,
   ): void {
     // Render Tidebringer Boss at >= 2.5x colossal scale (44px vs 17px normal crawler)
     const r = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
     const isWarden = asher.isBoss || asher.archetype === 'warden';
+    if (!isWarden && asher.eliteAffix !== undefined) {
+      lodTier = 'elite';
+    }
     const isIronspine = asher.kind === 'tidebringer-ironspine';
     const isVeilcaster =
       asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
@@ -25733,6 +25753,30 @@ export class AshtideScene extends Phaser.Scene {
         lawColor,
         lawAlpha,
         overlayClip,
+      );
+    }
+
+    // Shared T10+ Elite Affix crown/shoulder sigil (non-Boss only, zero-GC, Boss-HUD-safe >= 110 / >= 131 / >= 74)
+    if (!isWarden && asher.eliteAffix !== undefined) {
+      const affixClip = this.eliteAffixClipScratch;
+      affixClip.minX = overlayClip.minX;
+      affixClip.maxX = overlayClip.maxX;
+      affixClip.minY = this.bossLawBadgeVisible
+        ? 131
+        : bossBarHudActive
+          ? 110
+          : TOP_ENGAGE_Y;
+      affixClip.maxY = overlayClip.maxY;
+      drawAshlingEliteAffixSigil(
+        g,
+        cx,
+        cy,
+        r,
+        asher.eliteAffix,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        affixClip,
       );
     }
 

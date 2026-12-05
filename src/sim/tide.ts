@@ -1,3 +1,8 @@
+import {
+  ASHLING_ELITE_DEBUT_TIDE,
+  EXPANSION_ELITE_SCHEDULE,
+  type AshlingEliteTideSchedule,
+} from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import {
   TIDEBRINGER_BY_ID,
@@ -6,6 +11,9 @@ import {
 } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
+  MAX_TOTAL_ASHERS,
+  applyEliteAffixToSpec,
+  isEliteAffixAllowedOnTide,
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
   resolveShieldBlocksPierce,
@@ -738,6 +746,123 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
+export function resolveExpansionEliteSpawnGroups(
+  tideNumber: number,
+  baseGroups: readonly TideSpawnGroup[],
+  hpScale = getTideHpScale(tideNumber),
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): readonly TideSpawnGroup[] {
+  if (!Number.isFinite(tideNumber)) {
+    return baseGroups;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return baseGroups;
+  }
+  const entries = schedule[tide];
+  if (entries === undefined || entries.length === 0) {
+    return baseGroups;
+  }
+
+  const validEntries: AshlingEliteTideSchedule[] = [];
+  const remainingReduce = Object.create(null) as Record<string, number>;
+  const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (
+      !isEliteAffixAllowedOnTide(entry.affixId, tide) ||
+      !Number.isFinite(entry.count) ||
+      resolveAshlingDefById(entry.ashlingId) === undefined
+    ) {
+      continue;
+    }
+    const clampedCount = Math.trunc(sanitizeFinite(entry.count, 0, 0, MAX_TOTAL_ASHERS));
+    if (clampedCount <= 0) {
+      continue;
+    }
+    validEntries.push(entry);
+    if (
+      entry.replaceBaseCount !== undefined &&
+      Number.isFinite(entry.replaceBaseCount) &&
+      entry.replaceBaseCount > 0
+    ) {
+      const dec = Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS));
+      if (dec > 0) {
+        remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
+        matchingGroupCounts[entry.ashlingId] = 0;
+      }
+    }
+  }
+
+  if (validEntries.length === 0) {
+    return baseGroups;
+  }
+
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    if (
+      safeCount > 0 &&
+      !grp.spec.isBoss &&
+      grp.spec.eliteAffix === undefined &&
+      matchingGroupCounts[grp.spec.id] !== undefined
+    ) {
+      matchingGroupCounts[grp.spec.id] = matchingGroupCounts[grp.spec.id]! + 1;
+    }
+  }
+
+  const resolved: TideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const id = grp.spec.id;
+    const toReduce =
+      !grp.spec.isBoss && grp.spec.eliteAffix === undefined ? (remainingReduce[id] ?? 0) : 0;
+    if (toReduce > 0) {
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      if (safeCount <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      // Distribute deductions evenly across twin symmetric spawn groups (matching resolveExpansionTideSpawnGroups)
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const deducted = Math.min(safeCount, fairShare);
+      remainingReduce[id] = toReduce - deducted;
+      matchingGroupCounts[id] = remainingMatches - 1;
+      const nextCount = safeCount - deducted;
+      if (nextCount > 0) {
+        resolved.push({
+          ...grp,
+          count: nextCount,
+        });
+      }
+    } else {
+      resolved.push(grp);
+    }
+  }
+
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const entry = validEntries[i]!;
+    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
+    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
+    if (eliteSpec.eliteAffix === undefined) {
+      continue;
+    }
+    const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
+    const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
+    const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
+    resolved.push({
+      spec: eliteSpec,
+      count: safeCount,
+      spawnIntervalTicks: Math.max(3, Math.round(safeIntervalSec * TICK_RATE)),
+      startDelayTicks: Math.max(0, Math.round(safeDelaySec * TICK_RATE)),
+    });
+  }
+
+  return resolved;
+}
+
 export function getDefaultTideConfig(tideNumber: number): TideConfig {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
   const isBossTide = tide % 5 === 0;
@@ -756,16 +881,20 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
   }
 
   const resolvedGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
-  const groups: TideSpawnGroup[] = [];
+  const baseSimGroups: TideSpawnGroup[] = [];
   for (let i = 0; i < resolvedGroups.length; i += 1) {
     const g = resolvedGroups[i]!;
-    groups.push({
+    baseSimGroups.push({
       spec: makeDataAsherSpec(g.ashlingId, hpScale),
       count: Math.max(1, Math.trunc(g.count)),
       spawnIntervalTicks: Math.max(3, Math.round(g.intervalSec * TICK_RATE)),
       startDelayTicks: Math.max(0, Math.round(g.startDelaySec * TICK_RATE)),
     });
   }
+
+  const withElites = resolveExpansionEliteSpawnGroups(tide, baseSimGroups, hpScale);
+  const groups: TideSpawnGroup[] =
+    withElites === baseSimGroups ? baseSimGroups : [...withElites];
 
   if (isBossTide) {
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
@@ -1380,6 +1509,9 @@ export function spawnAsherFromSpec(
         speedMultiplier: sanitizeFinite(spec.enrage.speedMultiplier, 1, 0.01, 20),
       };
       asher.enraged = false;
+    }
+    if (!isBoss && spec.eliteAffix !== undefined) {
+      asher.eliteAffix = spec.eliteAffix;
     }
   }
 
