@@ -13,6 +13,7 @@ import {
   TURRET_IDS,
   UPGRADE_CARDS,
 } from '../src/data/index.ts';
+import { TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES } from '../src/data/tidebringers.ts';
 import {
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
@@ -5425,6 +5426,13 @@ describe('Ashtide game data validation', () => {
           maxStacks: 1,
           powerBudget: 6,
           ...(exclusiveGroup !== undefined ? { exclusiveGroup } : {}),
+          ...(effect?.['kind'] === 'furnace_overpressure_chamber'
+            ? { excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel'] }
+            : effect?.['kind'] === 'vacuum_slipstream_lane'
+              ? { excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] }
+              : effect?.['kind'] === 'capacitor_five_hit_strike'
+                ? { excludedTurrets: ['cinderlob', 'mawbore'] }
+                : {}),
         },
       }) as unknown as ExpansionUpgradeCardDef;
 
@@ -5436,7 +5444,7 @@ describe('Ashtide game data validation', () => {
         'on_overheat',
         {
           kind: 'furnace_overpressure_chamber',
-          heatPerStack: 20,
+          heatPerStack: 13,
           maxStacks: 5,
           idleResetSec: 3.0,
           directDamageBonusPerStack: 0.04,
@@ -5460,6 +5468,7 @@ describe('Ashtide game data validation', () => {
           laneWidthRoadUnits: 72,
           maxActiveLanes: 2,
           pullSpeedRoadUnitsPerSec: 80,
+          bossInLaneDamageBonus: 0.16,
           knockbackMultiplier: 0,
           heatPerShotMultiplier: 1.08,
         },
@@ -5499,7 +5508,7 @@ describe('Ashtide game data validation', () => {
           baseDamage: 45,
           baseDamageScale: 0.8,
           critConversionScale: 1.2,
-          damageCap: 260,
+          damageCap: 180,
           armorShred: 0.5,
           stunDurationSec: 0.35,
           stunImmunitySec: 2.0,
@@ -5525,6 +5534,7 @@ describe('Ashtide game data validation', () => {
           empoweredBlastRoadUnits: 170,
           empoweredArmorShred: 0.55,
           empoweredKnockbackRoadUnits: 120,
+          burnRadiusRoadUnits: 70,
           burnDurationSec: 2.0,
           burnDps: 14,
           projectileSpeedMultiplier: 0.88,
@@ -5860,6 +5870,7 @@ describe('Ashtide game data validation', () => {
       empoweredBlastRoadUnits: 170,
       empoweredArmorShred: 0.55,
       empoweredKnockbackRoadUnits: 120,
+      burnRadiusRoadUnits: 70,
       burnDurationSec: 2.0,
       burnDps: 14,
       projectileSpeedMultiplier: 0.88,
@@ -5988,8 +5999,37 @@ describe('Ashtide game data validation', () => {
     });
     expect(liveFullRes.errors).toEqual([]);
     expect(
-      liveFullRes.warnings.some((w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP')),
-      '[R18-3 / R24-3] must emit non-boss EHP warning on Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
+      liveFullRes.warnings.some(
+        (w) =>
+          (w.includes('expansionTideReplacements[15]') ||
+            w.includes('expansionTideReplacements[20]')) &&
+          w.includes('non-boss EHP'),
+      ),
+      '[R18-3 / R24-3] live T15/T20 expansion schedules stay within non-boss EHP warning threshold after Commit 33 relief',
+    ).toBe(false);
+
+    const liveT20Plan = EXPANSION_TIDE_REPLACEMENTS[20]!;
+    const inflatedT20EhpRes = validateGameData({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: {
+        ...EXPANSION_TIDE_REPLACEMENTS,
+        20: {
+          ...liveT20Plan,
+          addGroups: [
+            ...liveT20Plan.addGroups,
+            { ashlingId: 'kiln-ram', count: 16, startDelaySec: 4, intervalSec: 1.5 },
+          ],
+        },
+      },
+    });
+    expect(
+      inflatedT20EhpRes.warnings.some(
+        (w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP'),
+      ),
+      '[R18-3 / R24-3] must emit non-boss EHP warning on synthetic inflated Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
     ).toBe(true);
 
     // 4. [R18-4 / P1] Cross-card overheat_blast x redline_governor_valve warning & FIELD_TUNINGS non-dominance
@@ -6159,5 +6199,253 @@ describe('Ashtide game data validation', () => {
     for (const id of ['slag-aegis', 'scorch-hexer', 'ash-warder', 'flare-skitter', 'cinder-brood', 'kiln-ram']) {
       expect(codex, `[R18-6] CODEX §5.1 must document expansion ashling ${id}`).toContain(id);
     }
+  });
+
+  it('[R19-Audit / Commit 4K] enforces typed Batch 2B field/DPS/reachability guards, conflictsWithCardIds & summon-override validation, cooling-fins/barrier warnings, #13 copy & CODEX §4 parity', () => {
+    const withMutatedExpansion = (
+      cardId: string,
+      mutate: (c: ExpansionUpgradeCardDef) => ExpansionUpgradeCardDef,
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // 1. [A1-1] vacuum_slipstream_lane: bossInLaneDamageBonus & minDistinctHits <= pierce & delayed_mortar exclusion
+    const badVacuumBossBonus = withMutatedExpansion('ballistics-vacuum-slipstream', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            ...(c.ruleHook.effects[0] as Extract<ExpansionUpgradeCardDef['ruleHook']['effects'][number], { kind: 'vacuum_slipstream_lane' }>),
+            bossInLaneDamageBonus: 99,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(badVacuumBossBonus).errors.some(
+        (e) => e.includes('vacuum_slipstream_lane') && e.includes('bossInLaneDamageBonus'),
+      ),
+      '[R19-A1] must reject vacuum_slipstream_lane bossInLaneDamageBonus > 0.50',
+    ).toBe(true);
+
+    const badVacuumMortar = withMutatedExpansion('ballistics-vacuum-slipstream', (c) => ({
+      ...c,
+      draftPolicy: {
+        ...c.draftPolicy,
+        excludedTurrets: ['ashrain', 'mawbore', 'ridgebreaker'],
+      },
+    }));
+    expect(
+      validateGameData(badVacuumMortar).errors.some(
+        (e) => e.includes('vacuum_slipstream_lane') && (e.includes('cinderlob') || e.includes('pierce')),
+      ),
+      '[R19-A1] must reject vacuum_slipstream_lane when un-excluded turret cannot satisfy minDistinctHits <= pierce or is delayed_mortar',
+    ).toBe(true);
+
+    // 2. [A1-2] slag_mine_stake_deploy: burnRadiusRoadUnits validation
+    const badStakeBurnRadius = withMutatedExpansion('ballistics-slag-mine-stake', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            ...(c.ruleHook.effects[0] as Extract<ExpansionUpgradeCardDef['ruleHook']['effects'][number], { kind: 'slag_mine_stake_deploy' }>),
+            burnRadiusRoadUnits: -10,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(badStakeBurnRadius).errors.some(
+        (e) => e.includes('slag_mine_stake_deploy') && e.includes('burnRadiusRoadUnits'),
+      ),
+      '[R19-A1] must reject slag_mine_stake_deploy burnRadiusRoadUnits <= 0',
+    ).toBe(true);
+
+    // 3. [A1-3] furnace_overpressure_chamber: single-cycle reachability (<=75), 60Hz cycle AoE DPS (<=72), and sprinter-traverse silence guard
+    const unreachableFurnace = withMutatedExpansion('chassis-furnace-overpressure', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            ...(c.ruleHook.effects[0] as Extract<ExpansionUpgradeCardDef['ruleHook']['effects'][number], { kind: 'furnace_overpressure_chamber' }>),
+            heatPerStack: 20,
+            maxStacks: 5,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(unreachableFurnace).errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('75'),
+      ),
+      '[R19-A1] must reject furnace_overpressure_chamber heatPerStack*maxStacks > 75 unreachable in 1 cycle from 25% unlock',
+    ).toBe(true);
+
+    const tidereelFurnace = withMutatedExpansion('chassis-furnace-overpressure', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            ...(c.ruleHook.effects[0] as Extract<ExpansionUpgradeCardDef['ruleHook']['effects'][number], { kind: 'furnace_overpressure_chamber' }>),
+            blastDamagePerStack: 48,
+            blastDamageCap: 240,
+          },
+        ],
+      },
+      draftPolicy: {
+        ...c.draftPolicy,
+        excludedTurrets: ['cinderlob', 'mawbore', 'ashrain'],
+      },
+    }));
+    expect(
+      validateGameData(tidereelFurnace).errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('tidereel'),
+      ),
+      '[R19-A1 / P1-1] must reject furnace_overpressure_chamber blastCap=240 un-excluding tidereel under true 1.9x Tier-3 heat (cycle AoE DPS > 72)',
+    ).toBe(true);
+
+    const longLockFurnace = withMutatedExpansion('chassis-furnace-overpressure', (c) => ({
+      ...c,
+      draftPolicy: {
+        ...c.draftPolicy,
+        excludedTurrets: ['mawbore', 'ashrain', 'tidereel'],
+      },
+    }));
+    expect(
+      validateGameData(longLockFurnace).errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('cinderlob'),
+      ),
+      '[R19-A1] must reject furnace_overpressure_chamber un-excluding long-lock cinderlob (>= sprinter traverse)',
+    ).toBe(true);
+
+    // 4. [A1-4] capacitor_five_hit_strike: mortar/scatter exclusion & total chain burst cap (damageCap * maxHops <= 600)
+    const mortarCapacitor = withMutatedExpansion('ballistics-capacitor-strike', (c) => ({
+      ...c,
+      draftPolicy: { ...c.draftPolicy, excludedTurrets: ['mawbore'] },
+    }));
+    expect(
+      validateGameData(mortarCapacitor).errors.some(
+        (e) => e.includes('capacitor_five_hit_strike') && e.includes('cinderlob'),
+      ),
+      '[R19-A1] must reject capacitor_five_hit_strike un-excluding delayed_mortar',
+    ).toBe(true);
+
+    const bloatedCapacitor = withMutatedExpansion('ballistics-capacitor-strike', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            ...(c.ruleHook.effects[0] as Extract<ExpansionUpgradeCardDef['ruleHook']['effects'][number], { kind: 'capacitor_five_hit_strike' }>),
+            damageCap: 250,
+            maxHops: 4,
+          },
+        ],
+      },
+    }));
+    expect(
+      validateGameData(bloatedCapacitor).errors.some(
+        (e) => e.includes('capacitor_five_hit_strike') && e.includes('damageCap * maxHops'),
+      ),
+      '[R19-A1] must reject capacitor_five_hit_strike damageCap * maxHops > 600',
+    ).toBe(true);
+
+    // 5. [A1-5] conflictsWithCardIds validation & cardVisualMeta synergyPartnerIds anti-collision
+    const badConflictId = withMutatedExpansion('ballistics-casing-bypass', (c) => ({
+      ...c,
+      draftPolicy: {
+        ...c.draftPolicy,
+        conflictsWithCardIds: ['nonexistent-card-id'],
+      },
+    }));
+    expect(
+      validateGameData(badConflictId).errors.some(
+        (e) => e.includes('conflictsWithCardIds') && e.includes('nonexistent-card-id'),
+      ),
+      '[R19-A1] must reject unknown ID in conflictsWithCardIds',
+    ).toBe(true);
+
+    const collidingSynergyMeta: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: {
+        ...CARD_VISUAL_META_BY_ID,
+        'ballistics-casing-bypass': {
+          ...CARD_VISUAL_META_BY_ID['ballistics-casing-bypass']!,
+          synergyPartnerIds: ['tide-armor-salvage-bounty'],
+        },
+      },
+    };
+    expect(
+      validateGameData(collidingSynergyMeta).warnings.some(
+        (w) => w.includes('ballistics-casing-bypass') && w.includes('conflictsWithCardIds'),
+      ),
+      '[R19-A1] must warn when cardVisualMeta.synergyPartnerIds collides with conflictsWithCardIds',
+    ).toBe(true);
+
+    // 6. [A1-6] tidebringerExpansionSummonOverrides validation (live passes 0 errors, bad ashlingId/flankOffset fails)
+    const liveWithOverrides = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+    });
+    expect(liveWithOverrides.errors, '[R19-A1] live TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES must pass with 0 errors').toEqual([]);
+
+    const badSummonOverride = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      tidebringerExpansionSummonOverrides: {
+        ...TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+        'tidebringer-breachfang': {
+          2: {
+            ashlingId: 'unknown-summon-species',
+            onEnterCount: 2,
+            periodicCount: 1,
+            intervalSec: 7.5,
+            maxTotalSummons: 5,
+            flankOffset: 260,
+          },
+        },
+      },
+    });
+    expect(
+      badSummonOverride.errors.some((e) => e.includes('unknown-summon-species')),
+      '[R19-A1] must reject unknown ashlingId in tidebringerExpansionSummonOverrides',
+    ).toBe(true);
+    expect(
+      badSummonOverride.errors.some((e) => e.includes('flankOffset')),
+      '[R19-A1] must reject out-of-bounds flankOffset in tidebringerExpansionSummonOverrides',
+    ).toBe(true);
+
+    // 7. [A1-7] Non-blocking warnings surface cinderlob 5-stack cooling-fins Tier-1 sustain (>38s) & ungrouped barrier stacking (>36)
+    expect(
+      liveWithOverrides.warnings.some((w) => w.includes('tuning-cooling-fins') && w.includes('cinderlob')),
+      '[R19-A1] must surface non-blocking warning for cinderlob 5x cooling-fins Tier-1 sustain (>38s)',
+    ).toBe(true);
+    expect(
+      liveWithOverrides.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
+      '[R19-A1] must surface non-blocking warning for ungrouped cross-card barrier stacking',
+    ).toBe(true);
+
+    // 8. [A4/A5] #13 ablative-plates tide-start reset copy & CODEX §4 / §5.3 parity
+    const ablative = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    expect(ablative.ruleHook.ruleChangeSummary).toContain('换潮自动回满');
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[R19-A4] CODEX §4 must not contain stale 潮修提至 60%').not.toContain('潮修提至 `60%`');
+    expect(codex, '[R19-A4] CODEX §4 must not contain stale 熔芯泄爆 232 / 300 / 230').not.toContain('熔芯泄爆 `232 / 300 / 230`');
+    expect(codex, '[R19-A4] CODEX §4 must not contain stale 破甲熔炉 215').not.toContain('破甲熔炉 `215`');
+    expect(codex, '[R19-A4] CODEX §4 must not contain stale 薄壳死斗 78%/1.10x/1.28x').not.toContain('薄壳死斗 `78%/1.10x/1.28x`');
+    expect(codex, '[R19-A4] CODEX must include #24 窑压蓄爆膛 in overheat_stance').toContain('窑压蓄爆膛');
+    expect(codex, '[R19-A4] CODEX §5.3 must document TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES').toContain('TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES');
   });
 });

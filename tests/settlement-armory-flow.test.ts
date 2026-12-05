@@ -19,6 +19,8 @@ import {
   ARMORY_PREVIEW_BTN,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
@@ -26,11 +28,13 @@ import {
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
+  computeShowcaseActionState,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
   formatArmoryPostPurchaseNotice,
   formatRunStartLoadoutCue,
   type ArmoryGuidanceInput,
+  type ShowcaseActionStateInput,
 } from '../src/game/settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN,
@@ -641,10 +645,10 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   };
   overlayHint: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
   armoryLaunchLabel: { text: string; visible: boolean; x: number; style: { color: string } };
-  showcaseBadgeLabel: { text: string; visible: boolean };
-  showcaseTitleLabel: { text: string; visible: boolean };
-  showcaseDeliveryLabel: { text: string; visible: boolean };
-  showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
+  showcaseBadgeLabel: { text: string; visible: boolean; x: number; y: number; style: { color: string } };
+  showcaseTitleLabel: { text: string; visible: boolean; x: number; y: number };
+  showcaseDeliveryLabel: { text: string; visible: boolean; x: number; y: number };
+  showcaseHintLabel: { text: string; visible: boolean; x: number; y: number; style: { color: string } };
   showcasePersonalityLabel: {
     text: string;
     visible: boolean;
@@ -6890,6 +6894,635 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.renderHud();
     expect(s.bossPhaseSubLabel?.visible).toBe(true);
     expect(s.bossPhaseSubLabel?.text).toBe('新武装生效 · 壁垒补强 Lv.1（+6 耐久）');
+
+    s.events.emit('shutdown');
+  });
+
+  it('42. Wave-16 Pure View-Model: computeShowcaseActionState covers all 4 action states, mid-run confirmation, readOnly, and NaN/negative sanitization', () => {
+    const base: ShowcaseActionStateInput = {
+      mode: 'preview',
+      unlocked: true,
+      equipped: true,
+      ash: 20,
+      cost: 0,
+      activeMidRunProgress: false,
+      restartArmed: false,
+    };
+
+    // 1. Equipped preview (non-mid-run) -> exact legacy badge '实弹靶场预览' & '立即出击'
+    const eqPreview = computeShowcaseActionState(base);
+    expect(eqPreview).toEqual({
+      actionKind: 'launch',
+      badgeText: '实弹靶场预览',
+      badgeColor: '#7dd3fc',
+      launchLabel: '立即出击',
+      launchTone: 'amber',
+      launchTextColor: '#0b0e14',
+      hintText: '拖动靶道试射 · 左右切炮可试射全部 6 门炮',
+      hintColor: '#cbd5e1',
+    });
+
+    // 2. Equipped unlock celebration mode -> gold badge
+    const eqUnlock = computeShowcaseActionState({ ...base, mode: 'unlock' });
+    expect(eqUnlock.badgeText).toBe('新炮解锁 · 实弹试射');
+    expect(eqUnlock.badgeColor).toBe('#fde047');
+    expect(eqUnlock.actionKind).toBe('launch');
+    expect(eqUnlock.launchLabel).toBe('立即出击');
+
+    // 3. Equipped mid-run unarmed -> '放弃重开' amber, armed -> '确认重开' danger
+    const eqMidUnarmed = computeShowcaseActionState({
+      ...base,
+      activeMidRunProgress: true,
+      restartArmed: false,
+    });
+    expect(eqMidUnarmed.actionKind).toBe('launch');
+    expect(eqMidUnarmed.launchLabel).toBe('放弃重开');
+    expect(eqMidUnarmed.launchTone).toBe('amber');
+    const eqMidArmed = computeShowcaseActionState({
+      ...base,
+      activeMidRunProgress: true,
+      restartArmed: true,
+    });
+    expect(eqMidArmed.actionKind).toBe('launch');
+    expect(eqMidArmed.launchLabel).toBe('确认重开');
+    expect(eqMidArmed.launchTone).toBe('danger');
+    // Stale restartArmed=true when not mid-run stays safe 'amber' / '立即出击'
+    const staleArmed = computeShowcaseActionState({
+      ...base,
+      activeMidRunProgress: false,
+      restartArmed: true,
+    });
+    expect(staleArmed.launchLabel).toBe('立即出击');
+    expect(staleArmed.launchTone).toBe('amber');
+
+    // 4. Unlocked unequipped -> 'equip_and_launch' ('装配并出击' / mid-run '装配并重开' -> '确认重开')
+    const unEq = computeShowcaseActionState({ ...base, equipped: false });
+    expect(unEq.actionKind).toBe('equip_and_launch');
+    expect(unEq.badgeText).toBe('实弹靶场预览');
+    expect(unEq.badgeColor).toBe('#7dd3fc');
+    expect(unEq.launchLabel).toBe('装配并出击');
+    expect(unEq.launchTone).toBe('amber');
+    expect(unEq.launchTextColor).toBe('#0b0e14');
+    const unEqMid = computeShowcaseActionState({
+      ...base,
+      equipped: false,
+      activeMidRunProgress: true,
+      restartArmed: false,
+    });
+    expect(unEqMid.launchLabel).toBe('装配并重开');
+    expect(unEqMid.launchTone).toBe('amber');
+    const unEqMidArmed = computeShowcaseActionState({
+      ...base,
+      equipped: false,
+      activeMidRunProgress: true,
+      restartArmed: true,
+    });
+    expect(unEqMidArmed.launchLabel).toBe('确认重开');
+    expect(unEqMidArmed.launchTone).toBe('danger');
+
+    // 5. Locked & affordable -> 'unlock', emerald tone with WCAG >= 5.5:1 text contrast (actual 5.88:1 > AA 4.5:1)
+    const affordable = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: 100,
+      cost: 80,
+    });
+    expect(affordable).toEqual({
+      actionKind: 'unlock',
+      badgeText: '未解锁试射 · 可解锁 (-80 灰烬)',
+      badgeColor: '#fde047',
+      launchLabel: '解锁并试射 (-80)',
+      launchTone: 'emerald',
+      launchTextColor: '#052e16',
+      hintText: '灰烬充足！点左下角立即解锁并装配此炮',
+      hintColor: '#6ee7b7',
+    });
+    expect(contrastRatioHex(cssHexToInt(affordable.launchTextColor), 1, 0x10b981)).toBeGreaterThanOrEqual(5.5);
+
+    // 6. Locked & insufficient Ash -> 'locked_insufficient', muted tone with WCAG >= 9.0:1 text contrast
+    const insuff = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: 20,
+      cost: 80,
+    });
+    expect(insuff).toEqual({
+      actionKind: 'locked_insufficient',
+      badgeText: '未解锁试射 · 还差 60 灰烬',
+      badgeColor: '#cbd5e1',
+      launchLabel: '还差 60 灰烬',
+      launchTone: 'muted',
+      launchTextColor: '#cbd5e1',
+      hintText: '拖动靶道抢先试射 · 攒够灰烬即可解锁出战',
+      hintColor: '#cbd5e1',
+    });
+    expect(contrastRatioHex(cssHexToInt(insuff.launchTextColor), 1, 0x1e293b)).toBeGreaterThanOrEqual(9.0);
+
+    // 7. readOnly blocks unlock with truthful read-only copy (both ash >= cost and ash < cost; NEVER '还差 1 灰烬'!)
+    const roLockedRich = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: 200,
+      cost: 80,
+      readOnly: true,
+    });
+    expect(roLockedRich).toEqual({
+      actionKind: 'locked_insufficient',
+      badgeText: '未解锁试射 · 只读测试模式',
+      badgeColor: '#cbd5e1',
+      launchLabel: '测试模式只读',
+      launchTone: 'muted',
+      launchTextColor: '#cbd5e1',
+      hintText: '测试卡池模式不可消耗灰烬 · 仅限实弹试射',
+      hintColor: '#cbd5e1',
+    });
+
+    const roLockedPoor = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: 10,
+      cost: 80,
+      readOnly: true,
+    });
+    expect(roLockedPoor).toEqual(roLockedRich);
+
+    // 7b. Defensive: mode === 'unlock' with unlocked === false MUST NOT emit contradictory '新炮解锁 · 实弹试射' badge
+    const contradictoryUnlock = computeShowcaseActionState({
+      ...base,
+      mode: 'unlock',
+      unlocked: false,
+      equipped: false,
+      ash: 20,
+      cost: 80,
+    });
+    expect(contradictoryUnlock.actionKind).toBe('locked_insufficient');
+    expect(contradictoryUnlock.badgeText).toBe('未解锁试射 · 还差 60 灰烬');
+    expect(contradictoryUnlock.badgeColor).toBe('#cbd5e1');
+
+    // 8. Non-finite / negative / fractional ash & cost sanitization
+    const nanState = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: Number.NaN,
+      cost: -50,
+    });
+    expect(nanState.actionKind).toBe('unlock');
+    expect(nanState.launchLabel).toBe('解锁并试射 (-0)');
+
+    const negAsh = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: -100,
+      cost: 80,
+    });
+    expect(negAsh.actionKind).toBe('locked_insufficient');
+    expect(negAsh.launchLabel).toBe('还差 80 灰烬');
+
+    const fracAsh = computeShowcaseActionState({
+      ...base,
+      unlocked: false,
+      equipped: false,
+      ash: 79.9,
+      cost: 80,
+    });
+    expect(fracAsh.actionKind).toBe('locked_insufficient');
+    expect(fracAsh.launchLabel).toBe('还差 1 灰烬');
+  });
+
+  it('43. Wave-16 Live Scene E2E: Run-1 6-turret Showcase switching, locked try-before-you-buy, in-place unlock, equip-and-launch, keyboard & touch cycling', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Run-1 player with 20 Ash, only starter 'ashrain' unlocked
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 20,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99601);
+    s.openArmory(0);
+
+    const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+    const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    // 1. Open Showcase -> equipped 'ashrain' & verify header text geometry clears PREV (right=88) and NEXT (left=452) by >= 12px
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    scene.update(100, 16.67);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    expect(s.showcaseBadgeLabel.text).toBe('实弹靶场预览');
+    expect(s.showcaseLaunchLabel.text).toBe('立即出击');
+    expect(s.showcaseBadgeLabel.x).toBeGreaterThanOrEqual(SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w + 12);
+    expect(s.showcaseTitleLabel.x).toBeGreaterThanOrEqual(SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w + 12);
+    expect(s.showcaseDeliveryLabel.x).toBeLessThanOrEqual(SHOWCASE_NEXT_BTN.x - 12);
+    expect(s.showcaseHintLabel.y).toBeGreaterThanOrEqual(SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h + 8);
+
+    // 2. Click SHOWCASE_NEXT_BTN -> previews LOCKED 'ridgebreaker' (no 180ms lock!), blocked launch does NOT launch or spend Ash
+    const simBefore = s.sim;
+    leftClick(s, nextCx, nextCy);
+    scene.update(116, 16.67);
+    expect(s.armoryInputLockMs).toBe(0);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 还差 60 灰烬');
+    expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
+    expect(s.showcaseLaunchLabel.style.color).toBe('#cbd5e1');
+    const mutedLaunchFill = s.overlayGfx.fillRects
+      .filter(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === SHOWCASE_LAUNCH_BTN.h,
+      )
+      .at(-1);
+    expect(mutedLaunchFill?.color).toBe(0x1e293b);
+
+    // Locked turret can still live-fire in the Showcase lane with 0 steady-state store.getState() allocations!
+    const lockedFireSpy = vi.spyOn(s.soundEngine, 'playTurretFire');
+    const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+    let sawLiveBallistics = false;
+    for (let step = 0; step < 14; step += 1) {
+      scene.update(150 + step * 50, 50);
+      const st = scene.getTurretShowcaseState();
+      if (st.projectiles.length + st.sparks.length > 0) {
+        sawLiveBallistics = true;
+      }
+    }
+    expect(lockedFireSpy).toHaveBeenCalled();
+    expect(sawLiveBallistics).toBe(true);
+    expect(getStateSpy).toHaveBeenCalledTimes(0);
+    getStateSpy.mockRestore();
+    lockedFireSpy.mockRestore();
+
+    // Clicking SHOWCASE_LAUNCH_BTN or pressing [Enter] on locked insufficient turret does NOT launch or spend Ash
+    leftClick(s, launchCx, launchCy);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.sim).toBe(simBefore);
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+
+    // 3. Cycle through ALL 6 turrets & wrap cleanly back to 'ashrain' + backward step to 'tidereel'
+    const visited: string[] = [scene.getTurretShowcaseState().turretDef!.id];
+    for (let i = 0; i < 6; i += 1) {
+      leftClick(s, nextCx, nextCy);
+      visited.push(scene.getTurretShowcaseState().turretDef!.id);
+    }
+    expect(visited).toEqual([
+      'ridgebreaker',
+      'mawbore',
+      'ashlance',
+      'cinderlob',
+      'tidereel',
+      'ashrain',
+      'ridgebreaker',
+    ]);
+    // Step back twice: ridgebreaker -> ashrain -> tidereel
+    leftClick(s, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    leftClick(s, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('tidereel');
+
+    // 4. Keyboard Left/Right/A/D cycling (ignores repeat=true)
+    s.keysByCode.get(39)?.emit('down', {}, { repeat: true }); // Right repeat ignored
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('tidereel');
+    s.keysByCode.get(39)?.emit('down', {}, { repeat: false }); // Right -> ashrain
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    s.keysByCode.get(68)?.emit('down', {}, { repeat: false }); // D -> ridgebreaker
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    s.keysByCode.get(65)?.emit('down', {}, { repeat: false }); // A -> ashrain
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    s.keysByCode.get(37)?.emit('down', {}, { repeat: false }); // Left -> tidereel
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('tidereel');
+
+    // 5. Touch tap on SHOWCASE_NEXT_BTN (including 4px outside button within 6px touch slop!) + tactile press highlight
+    const touchNextSlopX = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w + 4;
+    const touchNextSlopY = nextCy;
+    s.input.emit('pointerdown', {
+      id: 31,
+      x: touchNextSlopX,
+      y: touchNextSlopY,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    expect(
+      s.overlayGfx.fillRects.some(
+        (r) =>
+          r.x === SHOWCASE_NEXT_BTN.x &&
+          r.y === SHOWCASE_NEXT_BTN.y &&
+          r.w === SHOWCASE_NEXT_BTN.w &&
+          r.h === SHOWCASE_NEXT_BTN.h &&
+          r.color === 0x38bdf8,
+      ),
+    ).toBe(true);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+    s.input.emit('pointerup', {
+      id: 31,
+      x: touchNextSlopX,
+      y: touchNextSlopY,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    expect(s.armoryInputLockMs).toBe(0); // rapid touch cycling stays snappy!
+    // Tap again immediately -> ridgebreaker
+    s.input.emit('pointerdown', {
+      id: 32,
+      x: nextCx,
+      y: nextCy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 32,
+      x: nextCx,
+      y: nextCy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+    // 6. Grant 100 Ash -> Showcase flips to emerald unlock CTA -> click unlocks & equips 'ridgebreaker' in-place!
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.update(1200, 16.67);
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 可解锁 (-80 灰烬)');
+    expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+    expect(s.showcaseLaunchLabel.style.color).toBe('#052e16');
+    expect(s.showcaseHintLabel.text).toBe('灰烬充足！点左下角立即解锁并装配此炮');
+    const emeraldLaunchFill = s.overlayGfx.fillRects
+      .filter(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === SHOWCASE_LAUNCH_BTN.h,
+      )
+      .at(-1);
+    expect(emeraldLaunchFill?.color).toBe(0x10b981);
+
+    const chimeSpy = vi.spyOn(s.soundEngine, 'playTideChime');
+    s.input.emit('pointerdown', {
+      id: 33,
+      x: launchCx,
+      y: launchCy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 33,
+      x: launchCx,
+      y: launchCy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    scene.update(1220, 16.67);
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+    expect(chimeSpy).toHaveBeenCalledTimes(1);
+    expect(s.armoryUnlockPulseMs).toBeGreaterThan(0);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+    expect(s.showcaseBadgeLabel.text).toBe('新炮解锁 · 实弹试射');
+    expect(s.showcaseLaunchLabel.text).toBe('立即出击');
+
+    // 7. Wait out unlock entry lock -> switch to unlocked 'ashrain' -> '装配并出击' equips & launches with 'ashrain'!
+    advanceMs(scene, 200, 50);
+    s.input.emit('pointerdown', {
+      id: 34,
+      x: prevCx,
+      y: prevCy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 34,
+      x: prevCx,
+      y: prevCy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    scene.update(1500, 16.67);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    expect(s.showcaseLaunchLabel.text).toBe('装配并出击');
+
+    const simBeforeEquipLaunch = s.sim;
+    s.input.emit('pointerdown', {
+      id: 35,
+      x: launchCx,
+      y: launchCy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 35,
+      x: launchCx,
+      y: launchCy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(s.armoryOpen).toBe(false);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.sim).not.toBe(simBeforeEquipLaunch);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(s.sim.turret.spec.id).toBe('ashrain');
+
+    // 8. Mid-run equip_and_launch: 1st click arms crimson confirmation WITHOUT switching selected turret prematurely; 2nd click equips & launches!
+    s.sim.tide = 2;
+    s.sim.kills = 8;
+    const midRunSim = s.sim;
+    s.openArmory(0);
+    s.handleArmoryClick(
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      false,
+    );
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(nextCx, nextCy, false); // unlocked 'ridgebreaker' while 'ashrain' equipped
+    scene.update(1800, 16.67);
+    expect(s.showcaseLaunchLabel.text).toBe('装配并重开');
+    s.handleArmoryClick(launchCx, launchCy, false); // 1st click arms confirmation only
+    scene.update(1820, 16.67);
+    expect(s.sim).toBe(midRunSim);
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(s.showcaseLaunchLabel.text).toBe('确认重开');
+    // 2nd click after 180ms arming lock equips 'ridgebreaker' and launches fresh run
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(launchCx, launchCy, false);
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(midRunSim);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+    expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+
+    // Verify keyboard listeners cleaned up on shutdown
+    s.events.emit('shutdown');
+    expect(s.keysByCode.get(37)?.listenerCount('down') ?? 0).toBe(0);
+    expect(s.keysByCode.get(39)?.listenerCount('down') ?? 0).toBe(0);
+    expect(s.keysByCode.get(65)?.listenerCount('down') ?? 0).toBe(0);
+    expect(s.keysByCode.get(68)?.listenerCount('down') ?? 0).toBe(0);
+  });
+
+  it('44. Wave-16 Red-Team R1 regressions: cross-tab sync races never silently spend/launch, locked_insufficient does not pollute hidden armoryNotice, and failed selectTurret clears armoryMidRunRestartArmed', () => {
+    const storage = createMemoryStorage();
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = storage;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      armoryNotice: string;
+      armoryInputLockMs: number;
+      armoryMidRunRestartArmed: boolean;
+    };
+
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+    const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeCy = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+
+    // 1. Clicking locked_insufficient inside Showcase MUST NOT pollute hidden armoryNotice on return to Armory
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 20,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99701);
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryNotice).toBe('');
+
+    s.handleArmoryClick(
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      false,
+    );
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(nextCx, nextCy, false); // locked 'ridgebreaker' (cost 80, ash 20 -> '还差 60 灰烬')
+    scene.update(300, 16.67);
+    expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
+
+    s.handleArmoryClick(launchCx, launchCy, false); // disabled CTA tap
+    expect(s.armoryNotice).toBe(''); // MUST NOT pollute hidden armoryNotice!
+
+    // 2. Cross-tab stale Ash race: user sees muted '还差 60 灰烬', Tab B saves ash=200 -> tapping disabled CTA MUST NOT spend 80 Ash!
+    saveMetaSave(storage, {
+      ...scene.getMetaStore().getState(),
+      ash: 200,
+      totalAshEarned: 200,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+    });
+    s.handleArmoryClick(launchCx, launchCy, false);
+    expect(scene.getMetaStore().getState().ash).toBe(200); // Zero unintended spend!
+    expect(scene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+    scene.update(320, 16.67);
+    expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+    // 3. Cross-tab already-unlocked race: user sees emerald '解锁并试射 (-80)', Tab B unlocks ridgebreaker -> tapping Unlock MUST NOT launch run!
+    advanceMs(scene, 200, 50);
+    const simBeforeTabBUnlock = s.sim;
+    saveMetaSave(storage, {
+      ...scene.getMetaStore().getState(),
+      ash: 120,
+      totalAshEarned: 200,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    });
+    s.handleArmoryClick(launchCx, launchCy, false);
+    expect(s.sim).toBe(simBeforeTabBUnlock); // MUST NOT launch a run!
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker'); // Equipped cleanly!
+    expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+
+    // 4. Close Showcase back to Armory cleanly, then test failed selectTurret in mid-run equip_and_launch clears armoryMidRunRestartArmed
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(closeCx, closeCy, false);
+    s.sim.tide = 2;
+    s.sim.kills = 6;
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      false,
+    );
+    advanceMs(scene, 200, 50);
+    s.handleArmoryClick(SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5, SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5, false); // unlocked 'ashrain' while 'ridgebreaker' equipped
+    scene.update(900, 16.67);
+    expect(s.showcaseLaunchLabel.text).toBe('装配并重开');
+    s.handleArmoryClick(launchCx, launchCy, false); // 1st click arms crimson confirmation
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    advanceMs(scene, 200, 50);
+
+    const selectSpy = vi.spyOn(scene.getMetaStore(), 'selectTurret').mockReturnValueOnce({
+      ok: false,
+      reason: 'not_unlocked',
+      costSpent: 0,
+      newAshBalance: scene.getMetaStore().getState().ash,
+      state: scene.getMetaStore().getState(),
+    });
+    s.handleArmoryClick(launchCx, launchCy, false); // 2nd click fails selectTurret -> MUST clear armoryMidRunRestartArmed!
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    selectSpy.mockRestore();
 
     s.events.emit('shutdown');
   });

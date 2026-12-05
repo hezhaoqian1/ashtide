@@ -9,6 +9,8 @@ import {
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
   SHOWCASE_STAT_BAR_AREA,
   SHOWCASE_VEIL_RECT,
   drawArmoryPreviewButton,
@@ -1262,6 +1264,175 @@ describe('Layout geometry non-overlap and containment', () => {
     expect(ARMORY_PREVIEW_BTN.y - armoryHeaderDividerY).toBeGreaterThanOrEqual(4);
     expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(14);
   });
+
+  it('Wave-16: keeps SHOWCASE_PREV_BTN / SHOWCASE_NEXT_BTN touch-sized inside modal, clearing lane/hint/header text for all 6 turrets, with 0 earcut & WCAG contrast across all 4 launch tones', () => {
+    expect(SHOWCASE_PREV_BTN).toEqual({ x: 44, y: 142, w: 44, h: 44 });
+    expect(SHOWCASE_NEXT_BTN).toEqual({ x: 452, y: 142, w: 44, h: 44 });
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_PREV_BTN)).toBe(true);
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_NEXT_BTN)).toBe(true);
+    expect(rectsOverlap(SHOWCASE_PREV_BTN, SHOWCASE_NEXT_BTN)).toBe(false);
+    expect(SHOWCASE_PREV_BTN.w).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_PREV_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_NEXT_BTN.w).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_NEXT_BTN.h).toBeGreaterThanOrEqual(44);
+
+    // Clearance to lane (y=214) >= 16px (exact 28px) and centered hint text (y=196) >= 10px
+    expect(SHOWCASE_LANE_RECT.y - (SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h)).toBeGreaterThanOrEqual(16);
+    expect(SHOWCASE_LANE_RECT.y - (SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h)).toBeGreaterThanOrEqual(16);
+    expect(196 - (SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h)).toBeGreaterThanOrEqual(10);
+    expect(196 - (SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h)).toBeGreaterThanOrEqual(10);
+
+    // Header text band x=100..440 (340px wide) clears PREV (right=88) and NEXT (left=452) by >= 12px
+    const headerBandLeft = 100;
+    const headerBandRight = 440;
+    expect(headerBandLeft - (SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w)).toBeGreaterThanOrEqual(12);
+    expect(SHOWCASE_NEXT_BTN.x - headerBandRight).toBeGreaterThanOrEqual(12);
+    const estimatePx = (text: string, cjkPx: number, asciiPx: number): number => {
+      let w = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        w += text.charCodeAt(i) > 0xff ? cjkPx : asciiPx;
+      }
+      return w;
+    };
+    const ctrlAll = new TurretShowcaseController();
+    for (const def of TURRETS) {
+      ctrlAll.open(def.id, 'preview');
+      const st = ctrlAll.getRenderState();
+      const titleW = estimatePx(`${def.name} · ${def.subtitle}`, 20, 11);
+      const deliveryW = estimatePx(st.deliveryBadgeText, 12, 6.8);
+      expect(
+        titleW + deliveryW + 16,
+        `${def.id} header title+delivery fits inside 340px header band`,
+      ).toBeLessThanOrEqual(headerBandRight - headerBandLeft);
+    }
+
+    // Default showTurretSwitchers=true renders both switcher boxes + left/right fillTriangle chevrons (0 earcut, WCAG >= 3.0:1 / >= 4.5:1)
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashrain', 'preview');
+    const state = ctrl.getRenderState();
+    const recDefault = createStrictRecorder();
+    drawTurretShowcaseModal(recDefault.g, state, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    });
+    expect(recDefault.getForbiddenTotal()).toBe(0);
+    expect(recDefault.getNonFiniteArgs()).toBe(0);
+    expect(recDefault.getInvalidStyleArgs()).toBe(0);
+
+    const prevBg = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_PREV_BTN.x &&
+        r.y === SHOWCASE_PREV_BTN.y &&
+        r.w === SHOWCASE_PREV_BTN.w &&
+        r.h === SHOWCASE_PREV_BTN.h,
+    );
+    const prevBorder = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_PREV_BTN.x &&
+        r.y === SHOWCASE_PREV_BTN.y &&
+        r.w === SHOWCASE_PREV_BTN.w &&
+        r.h < 3,
+    );
+    const nextBg = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_NEXT_BTN.x &&
+        r.y === SHOWCASE_NEXT_BTN.y &&
+        r.w === SHOWCASE_NEXT_BTN.w &&
+        r.h === SHOWCASE_NEXT_BTN.h,
+    );
+    const nextBorder = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_NEXT_BTN.x &&
+        r.y === SHOWCASE_NEXT_BTN.y &&
+        r.w === SHOWCASE_NEXT_BTN.w &&
+        r.h < 3,
+    );
+    expect(prevBg).toBeDefined();
+    expect(prevBorder).toBeDefined();
+    expect(nextBg).toBeDefined();
+    expect(nextBorder).toBeDefined();
+    expect(prevBg!.color).toBe(0x1a2230);
+    expect(nextBg!.color).toBe(0x1a2230);
+    expect(prevBorder!.color).toBe(0x7cc7e8);
+    expect(nextBorder!.color).toBe(0x7cc7e8);
+    expect(blendedContrast(prevBorder!.color, prevBorder!.alpha, ARMORY_SHOWCASE_COLORS.modalHeaderBg)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(prevBorder!.color, prevBorder!.alpha, prevBg!.color)).toBeGreaterThanOrEqual(3.0);
+
+    const triInRect = (t: RecordedTri, r: Rect): boolean =>
+      Math.min(t.x0, t.x1, t.x2) >= r.x &&
+      Math.max(t.x0, t.x1, t.x2) <= r.x + r.w &&
+      Math.min(t.y0, t.y1, t.y2) >= r.y &&
+      Math.max(t.y0, t.y1, t.y2) <= r.y + r.h;
+    const prevChevrons = recDefault.tris.filter((t) => triInRect(t, SHOWCASE_PREV_BTN));
+    const nextChevrons = recDefault.tris.filter((t) => triInRect(t, SHOWCASE_NEXT_BTN));
+    expect(prevChevrons).toHaveLength(1);
+    expect(nextChevrons).toHaveLength(1);
+    expect(prevChevrons[0]!.color).toBe(0xf1f5f9);
+    expect(nextChevrons[0]!.color).toBe(0xf1f5f9);
+    expect(blendedContrast(prevChevrons[0]!.color, prevChevrons[0]!.alpha, prevBg!.color)).toBeGreaterThanOrEqual(4.5);
+    expect(blendedContrast(nextChevrons[0]!.color, nextChevrons[0]!.alpha, nextBg!.color)).toBeGreaterThanOrEqual(4.5);
+
+    // showTurretSwitchers=false omits both switcher boxes and chevrons cleanly
+    const recNoSwitchers = createStrictRecorder();
+    drawTurretShowcaseModal(recNoSwitchers.g, state, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+      showTurretSwitchers: false,
+    });
+    expect(recNoSwitchers.getForbiddenTotal()).toBe(0);
+    expect(
+      recNoSwitchers.rects.some(
+        (r) => r.x === SHOWCASE_PREV_BTN.x && r.y === SHOWCASE_PREV_BTN.y && r.w === SHOWCASE_PREV_BTN.w,
+      ),
+    ).toBe(false);
+    expect(recNoSwitchers.tris.filter((t) => triInRect(t, SHOWCASE_PREV_BTN))).toHaveLength(0);
+    expect(recNoSwitchers.tris.filter((t) => triInRect(t, SHOWCASE_NEXT_BTN))).toHaveLength(0);
+
+    // All 4 launchButtonTone variants render exact colors with WCAG contrast & 0 earcut
+    const toneExpectations = [
+      { tone: undefined, fill: ARMORY_SHOWCASE_COLORS.launchFill, trim: ARMORY_SHOWCASE_COLORS.launchTrim, text: 0x0b0e14, minTextContrast: 4.5 },
+      { tone: 'amber' as const, fill: ARMORY_SHOWCASE_COLORS.launchFill, trim: ARMORY_SHOWCASE_COLORS.launchTrim, text: 0x0b0e14, minTextContrast: 4.5 },
+      { tone: 'emerald' as const, fill: 0x10b981, trim: 0xa7f3d0, text: 0x052e16, minTextContrast: 5.5 },
+      { tone: 'muted' as const, fill: 0x1e293b, trim: 0x64748b, text: 0xcbd5e1, minTextContrast: 9.0 },
+      { tone: 'danger' as const, fill: 0xf87171, trim: 0xfecaca, text: 0x0b0e14, minTextContrast: 4.5 },
+    ];
+    for (const tc of toneExpectations) {
+      const recTone = createStrictRecorder();
+      drawTurretShowcaseModal(recTone.g, state, {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+        launchButtonTone: tc.tone,
+      });
+      expect(recTone.getForbiddenTotal()).toBe(0);
+      expect(recTone.getNonFiniteArgs()).toBe(0);
+      expect(recTone.getInvalidStyleArgs()).toBe(0);
+      const launchBg = recTone.rects.find(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === SHOWCASE_LAUNCH_BTN.h,
+      );
+      const launchTrim = recTone.rects.find(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === 2,
+      );
+      expect(launchBg?.color).toBe(tc.fill);
+      expect(launchTrim?.color).toBe(tc.trim);
+      expect(
+        blendedContrast(launchTrim!.color, launchTrim!.alpha, ARMORY_SHOWCASE_COLORS.modalChassis),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrast(tc.text, blendOverBg(launchBg!.color, launchBg!.alpha, ARMORY_SHOWCASE_COLORS.modalChassis)),
+      ).toBeGreaterThanOrEqual(tc.minTextContrast);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1488,18 +1659,30 @@ describe('Robustness edge cases and pure module isolation', () => {
     for (const bar of dummyBars) {
       expect(rectContains(SHOWCASE_LANE_RECT, bar)).toBe(true);
     }
-    // Verify EVERY triangle (dummies, shield arcs, oversized ring, barrel) stayed strictly inside SHOWCASE_LANE_RECT
+    // Verify EVERY lane triangle (dummies, shield arcs, oversized ring, barrel) stayed strictly inside SHOWCASE_LANE_RECT
+    // while header turret switcher chevrons stayed strictly inside SHOWCASE_PREV_BTN / SHOWCASE_NEXT_BTN
     // and ZERO phantom sparks/rings leaked outside SHOWCASE_LANE_RECT or to (0, 300)
     const lLeft = SHOWCASE_LANE_RECT.x;
     const lRight = lLeft + SHOWCASE_LANE_RECT.w;
     const lTop = SHOWCASE_LANE_RECT.y;
     const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+    const isTriInBox = (t: RecordedTri, r: Rect): boolean =>
+      Math.min(t.x0, t.x1, t.x2) >= r.x - 1e-6 &&
+      Math.max(t.x0, t.x1, t.x2) <= r.x + r.w + 1e-6 &&
+      Math.min(t.y0, t.y1, t.y2) >= r.y - 1e-6 &&
+      Math.max(t.y0, t.y1, t.y2) <= r.y + r.h + 1e-6;
+    let switcherChevronCount = 0;
     for (const tri of recMalformed.tris) {
+      if (isTriInBox(tri, SHOWCASE_PREV_BTN) || isTriInBox(tri, SHOWCASE_NEXT_BTN)) {
+        switcherChevronCount += 1;
+        continue;
+      }
       expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(lLeft - 1e-6);
       expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(lRight + 1e-6);
       expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(lTop - 1e-6);
       expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(lBottom + 1e-6);
     }
+    expect(switcherChevronCount).toBe(2);
     const outOfLaneSpark = recMalformed.rects.find((r) => r.x < SHOWCASE_MODAL_RECT.x && r.w < 20);
     expect(outOfLaneSpark).toBeUndefined();
     const negSizeSpark = recMalformed.rects.find(

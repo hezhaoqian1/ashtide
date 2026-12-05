@@ -14,8 +14,11 @@ export interface SettlementMilestoneExtrasInput {
   readonly showMilestoneBar: boolean; readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
   readonly fadeAlpha?: number;
 }
+export type ShowcaseLaunchButtonTone = 'amber' | 'emerald' | 'muted' | 'danger';
 export interface ShowcaseModalRenderOptions {
   readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
+  readonly launchButtonTone?: ShowcaseLaunchButtonTone;
+  readonly showTurretSwitchers?: boolean;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -30,6 +33,10 @@ export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, 
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */
 export const SHOWCASE_VEIL_RECT: Rect = Object.freeze({ x: 0, y: 66, w: 540, h: 840 });
+/** Left turret-switcher button inside Showcase header (clears lane y=214 by 28px, hint y=196 by 10px, title x=100 by 12px). */
+export const SHOWCASE_PREV_BTN: Rect = Object.freeze({ x: 44, y: 142, w: 44, h: 44 });
+/** Right turret-switcher button inside Showcase header (clears lane y=214 by 28px, hint y=196 by 10px, delivery x=440 by 12px). */
+export const SHOWCASE_NEXT_BTN: Rect = Object.freeze({ x: 452, y: 142, w: 44, h: 44 });
 /** 2x2 stat-bar container below personality copy (556..622) and above CTA buttons (766..814). */
 export const SHOWCASE_STAT_BAR_AREA: Rect = Object.freeze({ x: 52, y: 632, w: 436, h: 112 });
 
@@ -42,9 +49,13 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   unlockPulseSteady: 0xf59e0b, unlockPulseFlash: 0xfde047, unlockPulseHalo: 0xfffbeb,
   modalVeil: 0x05070b, modalChassis: 0x11151d, modalHeaderBg: 0x161c28,
   modalBorderUnlock: 0xf59e0b, modalBorderUnlockFlash: 0xfde047, modalBorderPreview: 0x7cc7e8,
+  switcherFill: 0x1a2230, switcherBorder: 0x7cc7e8, switcherChevron: 0xf1f5f9,
   laneAsphalt: TURRET_VISUALS_ASPHALT_HEX, laneBorder: 0x64748b,
   statCellBg: 0x151b26, statTrough: 0x1c2330, statBorder: 0x64748b, statFillAmber: 0xf59e0b, statFillCyan: 0x38bdf8,
   launchFill: 0xf59e0b, launchTrim: 0xfef3c7, launchText: 0x0b0e14,
+  launchEmeraldFill: 0x10b981, launchEmeraldTrim: 0xa7f3d0,
+  launchMutedFill: 0x1e293b, launchMutedTrim: 0x64748b,
+  launchDangerFill: 0xf87171, launchDangerTrim: 0xfecaca,
   closeFill: 0x1a202c, closeTrim: 0x94a3b8, closeText: 0xf1f5f9,
 });
 
@@ -431,6 +442,21 @@ function drawShowcaseTurretAndMuzzle(
   }
 }
 
+function drawShowcaseTurretSwitchers(g: GraphicsLike): void {
+  const c = ARMORY_SHOWCASE_COLORS;
+  fillBoxWithBorder(g, SHOWCASE_PREV_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+  const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+  g.fillStyle(c.switcherChevron, 1);
+  g.fillTriangle(prevCx - 7, prevCy, prevCx + 5, prevCy - 9, prevCx + 5, prevCy + 9);
+
+  fillBoxWithBorder(g, SHOWCASE_NEXT_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+  const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+  g.fillStyle(c.switcherChevron, 1);
+  g.fillTriangle(nextCx + 7, nextCy, nextCx - 5, nextCy - 9, nextCx - 5, nextCy + 9);
+}
+
 /**
  * Renders the complete live Turret Showcase modal in strict Painter's order.
  * Strictly zero-earcut, zero-`strokePath`, zero-GC, and WCAG / flash-monotonic.
@@ -464,8 +490,11 @@ export function drawTurretShowcaseModal(
     g.fillRect(mx + mw - arm, my + mh - 3, arm, 3); g.fillRect(mx + mw - 3, my + mh - arm, 3, arm);
   }
 
-  // 3. Miniature firing lane -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
+  // 3. Miniature firing lane -> header turret switchers -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
   drawShowcaseFiringLane(g);
+  if (opts.showTurretSwitchers !== false) {
+    drawShowcaseTurretSwitchers(g);
+  }
   for (let i = 0; i < state.burnZones.length; i += 1) {
     const zone = state.burnZones[i]!;
     if (
@@ -559,6 +588,23 @@ export function drawTurretShowcaseModal(
   }
 
   // 10. Action buttons: SHOWCASE_LAUNCH_BTN & SHOWCASE_CLOSE_BTN
-  fillBoxWithBorder(g, SHOWCASE_LAUNCH_BTN, c.launchFill, 0.98, 2, c.launchTrim, 1);
+  const tone = opts.launchButtonTone ?? 'amber';
+  const launchFill =
+    tone === 'emerald'
+      ? c.launchEmeraldFill
+      : tone === 'muted'
+        ? c.launchMutedFill
+        : tone === 'danger'
+          ? c.launchDangerFill
+          : c.launchFill;
+  const launchTrim =
+    tone === 'emerald'
+      ? c.launchEmeraldTrim
+      : tone === 'muted'
+        ? c.launchMutedTrim
+        : tone === 'danger'
+          ? c.launchDangerTrim
+          : c.launchTrim;
+  fillBoxWithBorder(g, SHOWCASE_LAUNCH_BTN, launchFill, 0.98, 2, launchTrim, 1);
   fillBoxWithBorder(g, SHOWCASE_CLOSE_BTN, c.closeFill, 0.98, 1.5, c.closeTrim, 1);
 }
