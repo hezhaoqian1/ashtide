@@ -12670,6 +12670,554 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(inspectedV1V3.version).toBe(3);
     }
   });
+
+  it('Wave-20C R4-Bug1 [P1]: boot .bak mirror retry works when sourceVersion > META_SAVE_SCHEMA_VERSION (corrupted future salvage + verbatim future enveloped/un-enveloped primary) while never clobbering future .bak', () => {
+    // 1A. Corrupted future-version envelope salvage (status: 'repaired_corrupt', sourceVersion: 3) ->
+    //     primary is saved as fresh v2 while .bak fails quota -> retryBackupMirror() heals .bak once writable
+    {
+      const corruptFutureRaw = JSON.stringify({
+        v: 3,
+        checksum: '00000000',
+        payload: { ash: 500, totalAshEarned: 500 },
+      });
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: corruptFutureRaw });
+      let blockBak = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writes += 1;
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getState().ash).toBe(500);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+      const salvagedPrimary = backing.getItem(META_SAVE_KEY);
+      expect(salvagedPrimary).not.toBeNull();
+      expect((JSON.parse(salvagedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+
+      blockBak = false;
+      writes = 0;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+
+      let notifications = 0;
+      store.subscribe(() => {
+        notifications += 1;
+      });
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(salvagedPrimary);
+      expect(notifications).toBe(1);
+      expect(store.retryBackupMirror()).toBe(false);
+
+      // Survives subsequent primary corruption using the healed .bak
+      backing.setItem(META_SAVE_KEY, '{broken');
+      const reloaded = new MetaProgressionStore(backing);
+      expect(reloaded.getState().ash).toBe(500);
+    }
+
+    // 1B. Valid checksummed future v3 envelope in primary + null .bak + boot .bak quota failure ->
+    //     retryBackupMirror() mirrors the exact verbatim v3 envelope to .bak once writable
+    {
+      const v3Payload = {
+        schemaVersion: 3,
+        ash: 777,
+        totalAshEarned: 900,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+        futureExclusiveField: 'keep-verbatim-env',
+      };
+      const v3EnvRaw = JSON.stringify({
+        v: 3,
+        checksum: computeMetaChecksum(v3Payload),
+        payload: v3Payload,
+      });
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3EnvRaw });
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(777);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      blockBak = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRaw);
+      expect(store.retryBackupMirror()).toBe(false);
+    }
+
+    // 1C. Valid un-enveloped future schemaVersion:3 raw object in primary + null .bak + boot .bak quota failure ->
+    //     retryBackupMirror() mirrors verbatim to .bak once writable
+    {
+      const v3RawObj = JSON.stringify({
+        schemaVersion: 3,
+        ash: 612,
+        totalAshEarned: 612,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        futureExclusiveField: 'keep-verbatim-raw',
+      });
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3RawObj });
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(612);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3RawObj);
+    }
+
+    // 1D. Guard: if another tab wrote a protected future v4 .bak before retryBackupMirror(), NEVER clobber it!
+    {
+      const v3Payload = { schemaVersion: 3, ash: 300, totalAshEarned: 300 };
+      const v3EnvRaw = JSON.stringify({
+        v: 3,
+        checksum: computeMetaChecksum(v3Payload),
+        payload: v3Payload,
+      });
+      const v4Payload = { schemaVersion: 4, ash: 999, totalAshEarned: 999, v4Secret: true };
+      const v4EnvRaw = JSON.stringify({
+        v: 4,
+        checksum: computeMetaChecksum(v4Payload),
+        payload: v4Payload,
+      });
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3EnvRaw });
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v4EnvRaw);
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v4EnvRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+    }
+
+    // 1E. [Red-Team R1 P1] Un-enveloped future v3 primary MUST NEVER clobber a valid checksummed v2 or v1 .bak
+    for (const validBak of [
+      {
+        label: 'v2',
+        expectedAsh: 888,
+        expectedTurret: 'ridgebreaker' as const,
+        raw: JSON.stringify(
+          createMetaSaveEnvelope(
+            migrateAndSanitizeMetaSave({
+              ash: 888,
+              totalAshEarned: 968,
+              unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+              selectedTurretId: 'ridgebreaker',
+              stats: { runsCompleted: 5, victories: 1, bestTide: 16, totalKills: 500 },
+            }),
+          ),
+        ),
+      },
+      {
+        label: 'v1',
+        expectedAsh: 740,
+        expectedTurret: 'ridgebreaker' as const,
+        raw: (() => {
+          const p = {
+            schemaVersion: 1,
+            ash: 740,
+            totalAshEarned: 820,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ridgebreaker',
+            unlockedCardIds: [],
+            bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+            stats: { runsCompleted: 4, victories: 0, bestTide: 12, totalKills: 350 },
+          };
+          return JSON.stringify({ v: 1, checksum: computeMetaChecksum(p), payload: p });
+        })(),
+      },
+    ]) {
+      const v3RawObj = JSON.stringify({
+        schemaVersion: 3,
+        ash: 612,
+        totalAshEarned: 612,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3RawObj });
+      let blockBak = true;
+      let writesAfterBoot = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            writesAfterBoot += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, validBak.raw);
+      writesAfterBoot = 0;
+
+      expect(store.retryBackupMirror(), `${validBak.label} .bak must not be overwritten`).toBe(false);
+      expect(writesAfterBoot).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(validBak.raw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      const reloaded = new MetaProgressionStore(backing);
+      expect(reloaded.getState().ash).toBe(validBak.expectedAsh);
+      expect(reloaded.getState().selectedTurretId).toBe(validBak.expectedTurret);
+    }
+  });
+
+  it('Wave-20C R4-Bug2 [P2]: after .bak write failure, external sync resolving to unmigrated v1 primary (migrated) heals both primary & .bak to v2 instead of leaking stuck QuotaExceededError', () => {
+    // 1. Writable recovery: Tab A fails .bak write, then external writer drops dominating v1 primary with null .bak
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Quota recovers; external writer places strictly newer unmigrated v1 save in primary & clears .bak
+      blockBak = false;
+      const v1Payload = {
+        schemaVersion: 1,
+        ash: 250,
+        totalAshEarned: 250,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        unlockedCardIds: [],
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 200 },
+      };
+      const v1EnvRaw = JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      });
+      backing.setItem(META_SAVE_KEY, v1EnvRaw);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(250);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      const healedBackup = backing.getItem(META_SAVE_BACKUP_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(healedBackup).toBe(healedPrimary);
+      expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(store.retryBackupMirror()).toBe(false);
+    }
+
+    // 2. Partial quota fault during migrated heal: primary upgrades to v2, .bak stays retryable via retryBackupMirror()
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      const v1Payload = {
+        schemaVersion: 1,
+        ash: 310,
+        totalAshEarned: 310,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        unlockedCardIds: [],
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        stats: { runsCompleted: 4, victories: 0, bestTide: 9, totalKills: 240 },
+      };
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ v: 1, checksum: computeMetaChecksum(v1Payload), payload: v1Payload }),
+      );
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      // Still blocked on .bak: sync migrates primary to v2 and keeps .bak retry armed
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(310);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      const migratedPrimary = backing.getItem(META_SAVE_KEY);
+      expect(migratedPrimary).not.toBeNull();
+      expect((JSON.parse(migratedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      // Now quota recovers: retryBackupMirror() completes the .bak mirror cleanly
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(migratedPrimary);
+    }
+
+    // 3. [Red-Team R1 P2] Transient corrupted sync clears pendingBackupMirrorRaw -> subsequent dominating v1 primary still heals to v2
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      blockBak = false;
+
+      // Transient corruption clears pendingBackupMirrorRaw while preserving failed .bak lastSaveResult
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // External writer then places dominating unmigrated v1 primary with null .bak
+      const v1Payload = {
+        schemaVersion: 1,
+        ash: 420,
+        totalAshEarned: 420,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        unlockedCardIds: [],
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        stats: { runsCompleted: 5, victories: 0, bestTide: 11, totalKills: 300 },
+      };
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ v: 1, checksum: computeMetaChecksum(v1Payload), payload: v1Payload }),
+      );
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(420);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healedPrimary);
+      expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+    }
+
+    // 4. [Red-Team R1 P2] Identical-state external v1 (areMetaSavesEqual === true): syncFromStorage() returns false, bumps revision, notifies subscriber, and heals disk to v2
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      store.completeOnboarding();
+      const live = store.getState();
+      expect(live.onboarding.completed).toBe(true);
+      blockBak = false;
+
+      // External v1 payload that migrates to the exact same state as `live`
+      const identicalV1Payload = {
+        schemaVersion: 1,
+        ash: live.ash,
+        totalAshEarned: live.totalAshEarned,
+        unlockedTurretIds: live.unlockedTurretIds,
+        selectedTurretId: live.selectedTurretId,
+        unlockedCardIds: live.unlockedCardIds,
+        bonusLevels: live.bonusLevels,
+        stats: live.stats,
+      };
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({
+          v: 1,
+          checksum: computeMetaChecksum(identicalV1Payload),
+          payload: identicalV1Payload,
+        }),
+      );
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      const revBefore = store.getRevision();
+      let notifications = 0;
+      store.subscribe(() => {
+        notifications += 1;
+      });
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifications).toBe(1);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healedPrimary);
+      expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+    }
+
+    // 5. [Red-Team R1 P2] External v1 primary with enveloped future v99 .bak -> aborts safely if archive quota fails, archives verbatim to future.bak & heals once writable
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      let blockFutureArchive = false;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (blockFutureArchive && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      blockBak = false;
+
+      const v1Payload = {
+        schemaVersion: 1,
+        ash: 360,
+        totalAshEarned: 360,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        unlockedCardIds: [],
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        stats: { runsCompleted: 4, victories: 0, bestTide: 10, totalKills: 260 },
+      };
+      const v1Raw = JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      });
+      const v99Payload = {
+        schemaVersion: 99,
+        ash: 9999,
+        totalAshEarned: 9999,
+        v99Exclusive: 'preserve-me',
+      };
+      const v99BakRaw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      });
+      backing.setItem(META_SAVE_KEY, v1Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+
+      // 5a. Archive write throws quota -> aborts safely without touching v1 primary or v99 .bak
+      blockFutureArchive = true;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(360);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(v1Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+      // 5b. Archive becomes writable -> next sync archives v99 verbatim & heals primary + .bak to v2
+      blockFutureArchive = false;
+      store.syncFromStorage();
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healedPrimary);
+      expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
