@@ -2994,7 +2994,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             phase: 'trigger',
             x: 270,
             y: 500,
-            value: 1,
+            value: 0,
           },
         ]);
         if (isolateParticlesOnly) {
@@ -5657,10 +5657,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const countInterruptTroughTris = (ops: DrawRecord[]): number =>
         ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 0.02).length;
 
-      // 5A. Universal default 0.1 threshold on Ironspine P3, Veilcaster P2, Ashencrown P2 & P3
-      const bosses: ReadonlyArray<{ label: string; make: (dmg: number) => Asher }> = [
+      // 5A. Universal default 0.1 threshold on Ironspine P3, Veilcaster P2, Ashencrown P2 (no phaseCi) + explicit 0.045 on Ashencrown P3 (Commit #68)
+      const bosses: ReadonlyArray<{ label: string; thresholdDmg: number; make: (dmg: number) => Asher }> = [
         {
           label: 'Ironspine P3 lunge_surge',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeIronspineAsher({
               formIndex: 3,
@@ -5676,6 +5677,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Veilcaster P2 ranged_barrage',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeVeilcasterAsher({
               formIndex: 2,
@@ -5691,6 +5693,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Ashencrown P2 ranged_barrage',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeAshencrownAsher({
               formIndex: 2,
@@ -5706,6 +5709,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Ashencrown P3 lunge_surge',
+          thresholdDmg: 45, // Commit #68 explicit phase.chargeInterrupt.damageThresholdRatio = 0.045 * 1000
           make: (dmg) =>
             makeAshencrownAsher({
               formIndex: 3,
@@ -5729,12 +5733,12 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(fill0, `${entry.label} 0 damage -> 0% fill`).toBe(0);
 
         s.worldGfx.clear();
-        s.drawAsher(s.worldGfx, entry.make(50), 270, 320, 1, 'elite'); // 50% of 0.1 * 1000
+        s.drawAsher(s.worldGfx, entry.make(entry.thresholdDmg * 0.5), 270, 320, 1, 'elite');
         const fill50 = countInterruptFillTris(s.worldGfx.ops);
         expect(fill50, `${entry.label} 50% damage fills half arc`).toBe(16);
 
         s.worldGfx.clear();
-        s.drawAsher(s.worldGfx, entry.make(100), 270, 320, 1, 'elite'); // 100% of 0.1 * 1000
+        s.drawAsher(s.worldGfx, entry.make(entry.thresholdDmg), 270, 320, 1, 'elite');
         const fill100 = countInterruptFillTris(s.worldGfx.ops);
         expect(fill100, `${entry.label} 100% damage fills full arc`).toBe(32);
         expect(fill100).toBeGreaterThan(fill50);
@@ -13714,19 +13718,6 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
           }),
         },
-        {
-          label: 'T20 Ashencrown P3',
-          tide: 20,
-          boss: makeAshencrownAsher({
-            id: 6205,
-            formIndex: 3,
-            hp: 2000,
-            maxHp: 7200,
-            shield: 0,
-            maxShield: 0,
-            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
-          }),
-        },
       ];
 
       for (const tc of nonPhaseCiCases) {
@@ -13788,6 +13779,25 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         chargeInterruptStaggerTicks: bfP3Total,
       });
       expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
+
+      // Commit #68: T20 Ashencrown P3 uses explicit phase.chargeInterrupt.staggerSec (0.85s = 51 ticks) from SSOT
+      const crownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      const crownP3Total = Math.round(crownDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const crownP3 = makeAshencrownAsher({
+        id: 6205,
+        formIndex: 3,
+        hp: 2000,
+        maxHp: 7200,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptStaggerTicks: crownP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(crownP3), 'Ashencrown P3 full stagger (51t)').toBeCloseTo(1, 6);
+      crownP3.chargeInterruptStaggerTicks = Math.floor(crownP3Total / 2);
+      expect(internals.resolveBossStaggerRatio(crownP3), 'Ashencrown P3 half stagger').toBeCloseTo(
+        Math.floor(crownP3Total / 2) / crownP3Total,
+        6,
+      );
     });
   });
 
@@ -13961,7 +13971,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         formIndex: 3,
         chargeInterruptThresholdRatio: 0,
       });
-      expect(internals.resolveBossEffectiveInterruptThreshold(crownP3)).toBeCloseTo(0.1, 6);
+      // Commit #68: Ashencrown P3 has explicit phase.chargeInterrupt.damageThresholdRatio = 0.045 (overrides stale 0)
+      expect(internals.resolveBossEffectiveInterruptThreshold(crownP3)).toBeCloseTo(0.045, 6);
     });
 
     it('2. [R31-R2] clamps climaxVictoryOutro.update with safeStrobeDtMs in both effDtMs > 0 and effDtMs === 0 hitstop branches', () => {
@@ -14273,7 +14284,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.bossLawBadgeLabel.text).toContain('【热律封锁】');
       expect(s.bossLawBadgeLabel.text).not.toContain('临近变相');
       expect(s.bossLawBadgeLabel.text).not.toContain('即将换律');
-      expect(s.hudGfx.ops.some((o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 46 && o.y === 109)).toBe(false);
+      expect(s.hudGfx.ops.some((o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 56 && o.y === 110.5)).toBe(false);
 
       // Phase 1 approaching 66% threshold (hpRatio = 0.68 -> 2% above 0.66, urgency ~0.667) -> Law 2 imminent telegraph!
       ashen.hp = 680;
@@ -14286,18 +14297,50 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.bossLawBadgeLabel.text).toContain('【热律封锁】');
       expect(s.bossLawBadgeLabel.text).toContain('[临近变相 · 灰潮沸腾]');
 
-      // Dark 0x0d1015 @ 0.85 backing at flanking Law Badge tabs (x=46, y=109), bottom countdown rail (x=56, y=125), and 0.66 phase notch (nx = 60 + 420 * 0.66 = 337.2)
-      const leftFlankBacking = s.hudGfx.ops.find(
-        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 46 && o.y === 109,
+      // [Commit #69B / R33-4] All Live Law Badge rects stay strictly inside [51, 489] (zero guardrail crossing at x=50/490)
+      const lawBadgeRects = s.hudGfx.ops.filter(
+        (o) => o.op === 'rect' && (o.y ?? 0) >= 109 && (o.y ?? 0) <= 135,
       );
-      expect(leftFlankBacking, 'left Law Badge beacon backing present').toBeDefined();
+      expect(lawBadgeRects.length).toBeGreaterThan(0);
+      for (const r of lawBadgeRects) {
+        expect(r.x ?? 0, `Law Badge rect x=${r.x} must stay >= 51 (zero left guardrail crossing)`).toBeGreaterThanOrEqual(51);
+        expect(
+          (r.x ?? 0) + (r.w ?? 0),
+          `Law Badge rect right=${(r.x ?? 0) + (r.w ?? 0)} must stay <= 489 (zero right guardrail crossing)`,
+        ).toBeLessThanOrEqual(489);
+      }
+
+      // Dark 0x0d1015 @ 0.85 backing at inset Law Badge tabs (x=56..61 & 479..484, y=110.5), bottom countdown rail (x=62, y=125), top hairline channel (x=62, y=110.5), and 0.66 phase notch
+      const leftFlankBacking = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 56 && o.y === 110.5 && o.w === 5,
+      );
+      expect(leftFlankBacking, 'left inset Law Badge beacon backing present').toBeDefined();
       expect(leftFlankBacking!.alpha).toBeCloseTo(0.85, 3);
 
+      const rightFlankBacking = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 479 && o.y === 110.5 && o.w === 5,
+      );
+      expect(rightFlankBacking, 'right inset Law Badge beacon backing present').toBeDefined();
+      expect(rightFlankBacking!.alpha).toBeCloseTo(0.85, 3);
+
       const bottomRailBacking = s.hudGfx.ops.find(
-        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 56 && o.y === 125,
+        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 62 && o.y === 125 && o.w === 416,
       );
       expect(bottomRailBacking, 'bottom Law Badge urgency rail backing present').toBeDefined();
       expect(bottomRailBacking!.alpha).toBeCloseTo(0.85, 3);
+
+      const topHairlineBacking = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.color === 0x0d1015 && o.x === 62 && o.y === 110.5 && o.w === 416 && o.h === 2.5,
+      );
+      expect(topHairlineBacking, 'top Law Badge hairline 0x0d1015 @ 0.85 dark backing present below 1.4px top trim').toBeDefined();
+      expect(topHairlineBacking!.alpha).toBeCloseTo(0.85, 3);
+      expect(topHairlineBacking!.y!).toBeGreaterThanOrEqual(109 + 1.4);
+
+      const topHairlineFill = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.x === 62 && o.y === 111 && o.h === 1.5 && o.color !== 0x0d1015,
+      );
+      expect(topHairlineFill, 'top Law Badge hairline accent sits inside dark channel strictly below 1.4px outer trim').toBeDefined();
+      expect(topHairlineFill!.y!).toBeGreaterThanOrEqual(109 + 1.4);
 
       const notchX = 60 + 420 * 0.66;
       const notchBacking = s.hudGfx.ops.find(
@@ -14336,7 +14379,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           s.drawBossHudAndWarning(s.hudGfx);
           expect(s.bossLawBadgeLabel.text).toContain(tc.expectedTag);
           const railFill = s.hudGfx.ops.find(
-            (o) => o.op === 'rect' && o.x === 56 && o.y === 126 && o.h === 2 && o.color !== 0x0d1015,
+            (o) => o.op === 'rect' && o.x === 62 && o.y === 126 && o.h === 2 && o.color !== 0x0d1015,
           );
           expect(railFill, `form=${tc.formIndex} fi=${fi} rail fill present`).toBeDefined();
           const backedBg = blendOverBg(0x0d1015, 0.85, BOSS_BAR_TROUGH_HEX);
@@ -14767,6 +14810,431 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         ),
         'no orphan hex-aegis dark backing when tether is inactive',
       ).toBe(false);
+    });
+  });
+
+  describe('Commit #69B: R60-D1 Shield Tether Shatter Gate, R33-4 Law Badge Inset & Top Hairline Backing, R33-7 Law-2 Crown Clearance & Backing', () => {
+    it('1. [R60-D1 · P1] gates shield_tether shatter shake, 98px cyan ring, 10 shards, preStep scan, and 链结全破! strictly to true value <= 0 non-phase-change counterplay breaks', () => {
+      type TetherInternals = {
+        considerCustomShake: (mag: number, angle: number, durationMs: number) => void;
+        showBossCounterplayCallout: (
+          text: string,
+          x: number,
+          y: number,
+          colorCss: string,
+          durationMs: number,
+          kind?: string,
+        ) => void;
+        capturePreStepAsherSnapshots: () => void;
+        findAsherById: (id: number) => Asher | null;
+        impactRings: Array<{ active: boolean; endRadius: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; kind: string; color: number }>;
+      };
+
+      const countActive98Rings = (inst: TetherInternals) =>
+        inst.impactRings.filter((r) => r.active && Math.abs(r.endRadius - 98) < 1e-4).length;
+      const countActiveTetherShards = (inst: TetherInternals, originX?: number, originY?: number) =>
+        inst.particles.filter(
+          (p) =>
+            p.active &&
+            p.kind === 'shard' &&
+            (p.color === 0x7dd3fc || p.color === 0x38bdf8 || p.color === 0x5ea3cc) &&
+            (originX === undefined || Math.abs(p.x - originX) < 1) &&
+            (originY === undefined || Math.abs(p.y - originY) < 1),
+        ).length;
+
+      // Case A: tether establishment (value = 2 > 0) MUST NOT shake, spawn 98px ring, spawn 10 shards, scan preStepAsherPool, or callout
+      {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as TetherInternals;
+        const veil = makeVeilcasterAsher({ id: 6901, formIndex: 1, x: 270, y: 260, activeTetherCount: 2 });
+        const husk = makeTetheredHusk(6902, veil.id, 180, 290);
+        s.sim.ashers = [veil, husk];
+        internals.capturePreStepAsherSnapshots();
+        const shakeSpy = vi.spyOn(internals, 'considerCustomShake');
+        const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+        const findSpy = vi.spyOn(internals, 'findAsherById');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 120,
+            targetId: veil.id,
+            kind: veil.kind,
+            abilityKind: 'shield_tether',
+            phase: 'trigger',
+            x: veil.x,
+            y: veil.y,
+            value: 2,
+          },
+        ]);
+        expect(shakeSpy, 'value=2 link establish must NOT emit shatter custom shake').not.toHaveBeenCalled();
+        expect(countActive98Rings(internals), 'value=2 link establish must NOT spawn 98px shatter ring').toBe(0);
+        expect(countActiveTetherShards(internals), 'value=2 link establish must NOT spawn 10 tether shards').toBe(0);
+        expect(calloutSpy, 'value=2 link establish must NOT flash 链结全破!').not.toHaveBeenCalled();
+        expect(findSpy, 'value=2 link establish skips preStepAsherById/Pool breach scan').not.toHaveBeenCalled();
+      }
+
+      // Case B: same-tick boss_phase_change + shield_tether(value=0) in BOTH event orders MUST NOT emit tether shatter FX
+      for (const order of ['phaseFirst', 'tetherFirst'] as const) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as TetherInternals;
+        const veil = makeVeilcasterAsher({ id: 6903, formIndex: 2, x: 270, y: 260, activeTetherCount: 0 });
+        s.sim.ashers = [veil];
+        const shakeSpy = vi.spyOn(internals, 'considerCustomShake');
+        const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        const phaseEv: SimEvent = {
+          type: 'boss_phase_change',
+          tick: 180,
+          targetId: veil.id,
+          kind: veil.kind,
+          name: '灰幕铸潮者',
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '灰幕压境',
+          shieldGranted: 150,
+        };
+        const tetherEv: SimEvent = {
+          type: 'boss_ability',
+          tick: 180,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 0,
+        };
+        s.consumeSimEvents(order === 'phaseFirst' ? [phaseEv, tetherEv] : [tetherEv, phaseEv]);
+        // Only the boss_phase_change shake (5px, 200ms) may fire; shield_tether shatter shake (2.6px, 130ms) MUST NOT fire
+        expect(
+          shakeSpy,
+          `${order}: same-tick phase change must NOT emit tether shatter shake (2.6px, 130ms)`,
+        ).not.toHaveBeenCalledWith(2.6, Math.PI / 2, 130);
+        expect(shakeSpy, `${order}: only boss_phase_change shake fires`).toHaveBeenCalledTimes(1);
+        expect(countActive98Rings(internals), `${order}: same-tick phase change must NOT spawn 98px tether ring`).toBe(0);
+        expect(countActiveTetherShards(internals), `${order}: same-tick phase change must NOT spawn 10 tether shards`).toBe(0);
+        expect(calloutSpy, `${order}: same-tick phase change must NOT flash 链结全破!`).not.toHaveBeenCalled();
+      }
+
+      // Case C: last tethered escort breaches defense line (not killed) -> suppresses shatter shake, 98px ring, shards, and callout
+      {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as TetherInternals;
+        const veil = makeVeilcasterAsher({ id: 6904, formIndex: 1, x: 270, y: 260, activeTetherCount: 1 });
+        const husk = makeTetheredHusk(6905, veil.id, 210, DEFENSE_LINE_Y - 4);
+        s.sim.ashers = [veil, husk];
+        internals.capturePreStepAsherSnapshots();
+        veil.activeTetherCount = 0;
+        s.sim.ashers = [veil];
+        const shakeSpy = vi.spyOn(internals, 'considerCustomShake');
+        const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 210,
+            targetId: husk.id,
+            damage: 14,
+            remainingHp: 100,
+            sourceX: husk.x,
+            sourceY: DEFENSE_LINE_Y,
+            attackKind: 'breach',
+          },
+          {
+            type: 'boss_ability',
+            tick: 210,
+            targetId: veil.id,
+            kind: veil.kind,
+            abilityKind: 'shield_tether',
+            phase: 'trigger',
+            x: veil.x,
+            y: veil.y,
+            value: 0,
+          },
+        ]);
+        // Only turret_hit(breach) hull-damage shake fires; celebratory tether shatter shake (2.6px, 130ms) MUST NOT fire
+        expect(
+          shakeSpy,
+          'escort breach must NOT trigger celebratory tether shatter shake (2.6px, 130ms)',
+        ).not.toHaveBeenCalledWith(2.6, Math.PI / 2, 130);
+        expect(shakeSpy, 'only turret_hit(breach) shake fires').toHaveBeenCalledTimes(1);
+        expect(countActive98Rings(internals), 'escort breach must NOT spawn 98px shatter ring').toBe(0);
+        expect(countActiveTetherShards(internals), 'escort breach must NOT spawn 10 shatter shards').toBe(0);
+        expect(calloutSpy, 'escort breach must NOT flash 链结全破!').not.toHaveBeenCalled();
+      }
+
+      // Case C2: #14 Aegis silent breach absorption (escort vanishes with no kill & no turret_hit) -> 0 shakes, 0 rings, 0 shards, 0 callouts
+      {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as TetherInternals;
+        const veil = makeVeilcasterAsher({ id: 6908, formIndex: 1, x: 270, y: 260, activeTetherCount: 1 });
+        const husk = makeTetheredHusk(6909, veil.id, 210, DEFENSE_LINE_Y - 4);
+        s.sim.ashers = [veil, husk];
+        internals.capturePreStepAsherSnapshots();
+        veil.activeTetherCount = 0;
+        s.sim.ashers = [veil];
+        const shakeSpy = vi.spyOn(internals, 'considerCustomShake');
+        const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 215,
+            targetId: veil.id,
+            kind: veil.kind,
+            abilityKind: 'shield_tether',
+            phase: 'trigger',
+            x: veil.x,
+            y: veil.y,
+            value: 0,
+          },
+        ]);
+        expect(shakeSpy, 'Aegis-absorbed breach must emit zero shatter shake').not.toHaveBeenCalled();
+        expect(countActive98Rings(internals), 'Aegis-absorbed breach must NOT spawn 98px shatter ring').toBe(0);
+        expect(countActiveTetherShards(internals), 'Aegis-absorbed breach must NOT spawn 10 shatter shards').toBe(0);
+        expect(calloutSpy, 'Aegis-absorbed breach must NOT flash 链结全破!').not.toHaveBeenCalled();
+      }
+
+      // Case D: true counterplay tether break (value = 0, escort killed, no phase change) MUST emit full shatter FX + callout
+      {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as TetherInternals;
+        const veil = makeVeilcasterAsher({ id: 6906, formIndex: 1, x: 270, y: 260, activeTetherCount: 1 });
+        const husk = makeTetheredHusk(6907, veil.id, 210, 320);
+        s.sim.ashers = [veil, husk];
+        internals.capturePreStepAsherSnapshots();
+        veil.activeTetherCount = 0;
+        s.sim.ashers = [veil];
+        const shakeSpy = vi.spyOn(internals, 'considerCustomShake');
+        const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        s.consumeSimEvents([
+          {
+            type: 'kill',
+            tick: 240,
+            targetId: husk.id,
+            kind: husk.kind,
+            x: husk.x,
+            y: husk.y,
+            radius: husk.radius,
+            angle: -Math.PI / 2,
+            overkillDamage: 4,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 12,
+          },
+          {
+            type: 'boss_ability',
+            tick: 240,
+            targetId: veil.id,
+            kind: veil.kind,
+            abilityKind: 'shield_tether',
+            phase: 'trigger',
+            x: veil.x,
+            y: veil.y,
+            value: 0,
+          },
+        ]);
+        expect(shakeSpy).toHaveBeenCalledWith(2.6, Math.PI / 2, 130);
+        expect(countActive98Rings(internals)).toBe(1);
+        expect(countActiveTetherShards(internals, veil.x, veil.y)).toBe(10);
+        expect(calloutSpy).toHaveBeenCalledWith('链结全破!', veil.x, veil.y, '#7dd3fc', 860, 'tether');
+      }
+    });
+
+    it('2. [R33-4 · P2] insets T20 Live Law Badge telegraph beacons inside [52, 488] (zero x=50/490 guardrail crossing) and places top hairline inside 0x0d1015@0.85 dark slot strictly below 1.4px top trim', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.bannerTimerMs = 0;
+      s.bannerLabel.setVisible(false);
+
+      const ashen = makeAshencrownAsher({
+        id: 6910,
+        formIndex: 1,
+        hp: 680,
+        maxHp: 1000,
+        y: 260,
+        entranceComplete: true,
+      });
+      s.sim.ashers = [ashen];
+
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] as const;
+      for (const tc of [
+        { formIndex: 1 as const, hp: 680 },
+        { formIndex: 2 as const, hp: 350 },
+      ]) {
+        ashen.formIndex = tc.formIndex;
+        ashen.hp = tc.hp;
+        s.updateVisualEffects(16, 16, 0);
+
+        let prevTopLum = -1;
+        for (const fi of tiers) {
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+          expect(s.hudGfx.strokePathCount).toBe(0);
+          expect(s.hudGfx.strokeRectCount).toBe(0);
+
+          const lawRects = s.hudGfx.ops.filter(
+            (o) => o.op === 'rect' && (o.y ?? 0) >= 109 && (o.y ?? 0) <= 135,
+          );
+          expect(lawRects.length).toBeGreaterThan(6);
+          for (const rc of lawRects) {
+            expect(rc.x ?? 0, `form=${tc.formIndex} fi=${fi} rect x=${rc.x} >= 51`).toBeGreaterThanOrEqual(51);
+            expect((rc.x ?? 0) + (rc.w ?? 0), `form=${tc.formIndex} fi=${fi} rect right <= 489`).toBeLessThanOrEqual(489);
+          }
+
+          // Preserve original Law end-caps at x=52..56 & x=484..488
+          expect(lawRects.some((r) => r.x === 52 && r.y === 109 && r.w === 4 && r.h === 20 && r.color !== 0x0b0e14)).toBe(true);
+          expect(lawRects.some((r) => r.x === 484 && r.y === 109 && r.w === 4 && r.h === 20 && r.color !== 0x0b0e14)).toBe(true);
+
+          // Inset dark-backed beacon tabs at x=56..61 & 479..484 (with 3px accent inside at x=57..60 & 480..483), clearing 1.4px top & bottom trim
+          const leftBackIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color === 0x0d1015 && Math.abs(o.alpha - 0.85) < 1e-4 && o.x === 56 && o.y === 110.5 && o.w === 5 && o.h === 17,
+          );
+          const rightBackIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color === 0x0d1015 && Math.abs(o.alpha - 0.85) < 1e-4 && o.x === 479 && o.y === 110.5 && o.w === 5 && o.h === 17,
+          );
+          const leftBarIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color !== 0x0d1015 && o.x === 57 && o.y === 111.5 && o.w === 3 && o.h === 15,
+          );
+          const rightBarIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color !== 0x0d1015 && o.x === 480 && o.y === 111.5 && o.w === 3 && o.h === 15,
+          );
+          expect(leftBackIdx).toBeGreaterThan(-1);
+          expect(rightBackIdx).toBeGreaterThan(-1);
+          expect(leftBarIdx).toBeGreaterThan(leftBackIdx);
+          expect(rightBarIdx).toBeGreaterThan(rightBackIdx);
+
+          // Top hairline dark slot strictly below 1.4px top trim (lawY + 1.4 = 110.4) & precedes bright 1.5px hairline
+          const topBackIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color === 0x0d1015 && Math.abs(o.alpha - 0.85) < 1e-4 && o.x === 62 && o.y === 110.5 && o.w === 416 && o.h === 2.5,
+          );
+          const topFillIdx = s.hudGfx.ops.findIndex(
+            (o) => o.op === 'rect' && o.color !== 0x0d1015 && o.x === 62 && o.y === 111 && o.h === 1.5,
+          );
+          expect(topBackIdx, `form=${tc.formIndex} fi=${fi} top hairline dark backing present`).toBeGreaterThan(-1);
+          expect(topFillIdx, `form=${tc.formIndex} fi=${fi} top hairline bright line drawn after dark backing`).toBeGreaterThan(topBackIdx);
+          const topFill = s.hudGfx.ops[topFillIdx]!;
+          expect(topFill.y!, 'top hairline must NOT overlap 1.4px outer top trim (109..110.4)').toBeGreaterThanOrEqual(109 + 1.4);
+
+          const backedBg = blendOverBg(0x0d1015, 0.85, BOSS_BAR_TROUGH_HEX);
+          const cr = blendedContrastRatio(topFill.color, topFill.alpha, backedBg);
+          expect(cr, `form=${tc.formIndex} fi=${fi} top hairline CR >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
+          const lum = relativeLuminance(blendOverBg(topFill.color, topFill.alpha, backedBg));
+          expect(lum, `form=${tc.formIndex} fi=${fi} top hairline monotonic lum`).toBeGreaterThanOrEqual(prevTopLum - 1e-6);
+          prevTopLum = lum;
+        }
+      }
+    });
+
+    it('3. [R33-7 · P2] backs T20 Law-2 swarm_tempo_surge non-Boss gold crown with 0x0d1015@0.59, keeps chevron strictly inside [cy-r-7.10, cy-r-4.30] below HP bar bottom (cy-r-7.5), and achieves WCAG >= 3.0:1 over #bc8025 yellow road stripe', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const renderWorld = (s as unknown as { renderWorld: (a: number) => void }).renderWorld.bind(s);
+      const ashenF2 = makeAshencrownAsher({ id: 6920, formIndex: 2, x: 270, y: 260, entranceComplete: true });
+      const YELLOW_ROAD_STRIPE_HEX = 0xbc8025;
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] as const;
+
+      for (const radius of [14, 17, 22] as const) {
+        const grunt = makeIronspineAsher({
+          id: 6921 + radius,
+          isBoss: false,
+          kind: 'ash-dragger',
+          archetype: 'crawler',
+          x: 270,
+          y: 360,
+          radius,
+          hp: 20,
+          maxHp: 30,
+          shield: 0,
+          maxShield: 0,
+          tidebringerId: undefined,
+          escortAuraRadius: 0,
+        });
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.ashers = [ashenF2, grunt];
+        const hpBarBottomY = grunt.y - radius - 7.5; // barY = y - r - 15, barH = 6, outer rim pad = 1.5 -> bottom = y - r - 7.5
+
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          let prevBackedLum = -1;
+          for (const fi of tiers) {
+            s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+            renderWorld(1);
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, grunt, grunt.x, grunt.y, lod === 'swarm_lod' ? 80 : 2, lod);
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            expect(s.worldGfx.strokeRectCount).toBe(0);
+
+            const allTris = s.worldGfx.ops.filter((o) => o.op === 'tri');
+            const firstGoldIdx = allTris.findIndex(
+              (t) => t.color >= 0xf2a824 && t.color <= 0xfbbf24 && t.alpha >= 0.85,
+            );
+            expect(firstGoldIdx, `r=${radius} ${lod} fi=${fi} gold Law-2 crown tris emitted`).toBeGreaterThan(0);
+
+            // Pass-1 dark 0x0d1015 @ 0.59 contour backing strictly precedes gold Law-2 crown
+            const darkBackingBefore = allTris
+              .slice(0, firstGoldIdx)
+              .filter(
+                (t) =>
+                  t.color === 0x0d1015 &&
+                  Math.abs(t.alpha - 0.59) < 1e-4 &&
+                  Math.min(t.y!, t.y1!, t.y2!) < grunt.y - radius - 1.5,
+              );
+            expect(
+              darkBackingBefore.length,
+              `r=${radius} ${lod} fi=${fi} 0x0d1015 @ 0.59 crown dark backing precedes gold crown`,
+            ).toBeGreaterThanOrEqual(lod === 'standard' ? 16 : 4);
+
+            const goldCrownTris = allTris.filter(
+              (t) => t.color >= 0xf2a824 && t.color <= 0xfbbf24 && t.alpha >= 0.85,
+            );
+            expect(goldCrownTris.length).toBeGreaterThanOrEqual(lod === 'standard' ? 16 : 4);
+
+            // Every gold crown vertex strictly clears overhead HP bar bottom (cy - r - 7.5)
+            let minGoldY = Number.POSITIVE_INFINITY;
+            for (const gt of goldCrownTris) {
+              const triMinY = Math.min(gt.y!, gt.y1!, gt.y2!);
+              if (triMinY < minGoldY) minGoldY = triMinY;
+              expect(
+                triMinY,
+                `r=${radius} ${lod} fi=${fi} gold crown minY=${triMinY.toFixed(2)} must stay strictly below HP bar bottom ${hpBarBottomY.toFixed(2)}`,
+              ).toBeGreaterThan(hpBarBottomY);
+            }
+            if (lod === 'standard') {
+              // Last 4 gold tris are the 2-segment apex chevron: strictly inside [cy - r - 7.10, cy - r - 4.30]
+              const chevTris = goldCrownTris.slice(-4);
+              const chevMinY = Math.min(...chevTris.flatMap((t) => [t.y!, t.y1!, t.y2!]));
+              const chevMaxY = Math.max(...chevTris.flatMap((t) => [t.y!, t.y1!, t.y2!]));
+              expect(chevMinY).toBeGreaterThanOrEqual(grunt.y - radius - 7.1);
+              expect(chevMaxY).toBeLessThanOrEqual(grunt.y - radius - 4.3);
+            }
+
+            // Over #bc8025 yellow road center line, dark-backed gold achieves WCAG >= 3.0:1 & monotonic luminance
+            const sample = goldCrownTris[0]!;
+            const backedStripe = blendOverBg(0x0d1015, 0.59, YELLOW_ROAD_STRIPE_HEX);
+            const crBacked = blendedContrastRatio(sample.color, sample.alpha, backedStripe);
+            expect(crBacked, `r=${radius} ${lod} fi=${fi} CR >= 3.0:1 over dark-backed #bc8025`).toBeGreaterThanOrEqual(3.0);
+            const lumBacked = relativeLuminance(blendOverBg(sample.color, sample.alpha, backedStripe));
+            expect(lumBacked, `r=${radius} ${lod} fi=${fi} monotonic lum`).toBeGreaterThanOrEqual(prevBackedLum - 1e-6);
+            prevBackedLum = lumBacked;
+          }
+        }
+      }
     });
   });
 });

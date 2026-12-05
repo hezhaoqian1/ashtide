@@ -742,7 +742,8 @@ export class ClimaxVictoryOutroController {
     dtMs: number,
     accessibility?: Partial<ClimaxFlashAccessibility>,
   ): ClimaxVictoryOutroSnapshot {
-    const flash = resolveFlashFactor(accessibility);
+    const flash =
+      accessibility !== undefined ? resolveFlashFactor(accessibility) : this.lastFlashFactor;
     this.lastFlashFactor = flash;
 
     if (!this.active) {

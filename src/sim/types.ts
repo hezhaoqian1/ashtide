@@ -594,6 +594,7 @@ export interface ExpansionCardModifiers {
   overkillMaxBaseDamageMult: number;
   overkillMaxTriggersPerTick: number;
   overkillTriggersThisTick: number;
+  overkillVolleyIds?: number[];
   hasEmberDetonator: boolean;
   emberDirectDamageMult: number;
   emberMaxChargesPerTarget: number;
@@ -764,6 +765,7 @@ export interface ExpansionCardModifiers {
   resonanceArmorShred?: number; resonanceKnockbackRoadUnits?: number; resonanceOffAnchorDamageMult?: number;
   hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
   capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
+  capacitorDecayTicks?: number;
   /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
   capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
   capacitorHitsRequired?: number; capacitorMaxHitsPerVolley?: number; capacitorCooldownResetTicks?: number;

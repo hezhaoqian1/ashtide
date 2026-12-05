@@ -369,7 +369,7 @@ function evaluateCardEligibility(
   if (policy.excludedTurrets !== undefined && policy.excludedTurrets.includes(turretId)) {
     return false;
   }
-  const currentStacks = ownedStacks.get(card.id) ?? 0;
+  const currentStacks = Math.max(ownedStacks.get(card.id) ?? 0, state.ownedIds.has(card.id) ? 1 : 0);
   if (!(currentStacks < policy.maxStacks)) {
     return false;
   }
@@ -540,7 +540,7 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
   const effectiveMaxSpread = Math.max(requestedSpread, minAchievableSpread);
   const useProportionalCategories = resolveUseProportionalMode(
     options.categoryBalanceMode,
-    options.cards,
+    eligible,
   );
   const recentSet = toReadonlySet(options.recentOfferedCardIds);
   const preferredSet = toReadonlySet(options.preferredCardIds);

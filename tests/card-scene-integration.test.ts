@@ -3403,6 +3403,21 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(litVerticalTicks).toHaveLength(1);
       expect(unlitVerticalTicks).toHaveLength(3);
 
+      // [AUD-02] Sentinel 4 (stripped vent-only surge): MUST render muted cyan vent-only bar with ZERO gold offensive pips/cap
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeOriginTier = 4;
+      em.gearshiftSurgeExpireTicks = 180;
+      em.gearshiftSurgeWindowTicks = 48;
+      em.gearshiftSurgeShotsUsed = 1;
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const ventOnlyRects = cueZoneRects();
+      expect(ventOnlyRects.some((r) => r.color === 0xd9a438 || r.color === 0xfde047)).toBe(false);
+      expect(ventOnlyRects.some((r) => r.color === 0x3b8ea5)).toBe(true);
+      em.gearshiftSurgeOriginTier = -1;
+
       // Stale tax active -> crimson-orange accent bar
       em.gearshiftSurgeActive = false;
       em.sameTierFiringTicks = 140;

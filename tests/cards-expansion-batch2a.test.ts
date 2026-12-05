@@ -1046,17 +1046,17 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(blasts[0]!.radiusPx).toBeCloseTo(50 * 1.45, 2);
     expect(sim.burnZones.length).toBe(1);
     expect(sim.burnZones[0]!.id).toBe(8002);
-    // Anti-nuke cap: spec.damage=40 -> cap = min(110, max(45, 80)) = 80
-    expect(blasts[0]!.damage).toBeLessThanOrEqual(80 + 1e-6);
+    // Anti-nuke cap: spec.damage=40 -> cap = min(130, max(95, 80)) = 95
+    expect(blasts[0]!.damage).toBeLessThanOrEqual(95 + 1e-6);
     expect(bystander.hp).toBeLessThan(5000);
 
-    // 3. Second hit detonates zone 8002 -> verifies 165px radius cap AND 80 damage cap (min(110, max(45, 40*2)))!
+    // 3. Second hit detonates zone 8002 -> verifies 165px radius cap AND 95 damage cap (min(130, max(95, 40*2)))!
     sim.turret.fireCooldown = 0;
     const capEvs = stepAndCollect(sim, 20, (t) => ({ aimX: TURRET_X, aimY: 620, holdFire: t === 0 }));
     const capBlast = capEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(capBlast).toBeDefined();
     expect(capBlast.radiusPx).toBeCloseTo(165, 2);
-    expect(capBlast.damage).toBeCloseTo(80, 2);
+    expect(capBlast.damage).toBeCloseTo(95, 2);
     expect(sim.burnZones.length).toBe(0);
 
     // 4. Max 2 fuel-air detonations per tick & max 1 hit per target per tick (spaced > blastRadius so each zone has an eligible off-CD target!)
@@ -1942,7 +1942,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const rainEvs = stepAndCollect(rainSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const rainFa = rainEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(rainFa).toBeDefined();
-    expect(rainFa.damage).toBeCloseTo(65, 2);
+    expect(rainFa.damage).toBeCloseTo(95, 2);
   });
 
   it('[bbbbfd95 · Fix 5] #31 casing-bypass: minTide=5, excludes cinderlob, softens unshieldedDamageMultiplier=0.94, and protects shieldless armored & Boss targets', () => {

@@ -939,10 +939,11 @@ function scoreCardForAi(
         base -= 0.15;
       }
     }
-    return base + rng.range(-0.3, 0.3);
+    return base + rng.range(-0.95, 0.95);
   }
 
   let score = 1.0 + card.draftPolicy.powerBudget * 0.025;
+  let clashPenalty = 0;
   const ownedKinds = new Set<string>();
   let ownedDirectTaxCount = 0;
   for (const owned of ownedCards) {
@@ -1043,19 +1044,19 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('cold_bore_burst')) {
-          score -= 0.55;
+          clashPenalty -= 0.32;
         }
         break;
       case 'overheat_blast':
         if (turret.delivery === 'rapid_stream' && profile === 'ace') {
-          score += 0.08;
+          score += 0.14;
         } else if (turret.stats.overheatLockSec >= 4.0) {
           score += 0.2;
         } else {
           score += 0.25;
         }
         if (ownedKinds.has('cold_bore_burst')) {
-          score -= 0.45;
+          clashPenalty -= 0.28;
         }
         break;
       case 'ricochet_on_hit':
@@ -1131,7 +1132,7 @@ function scoreCardForAi(
           score += 0.02;
         }
         if (ownedKinds.has('overheat_blast') || ownedKinds.has('missing_hp_overdrive')) {
-          score -= 0.45;
+          clashPenalty -= 0.28;
         }
         break;
       case 'charge_release_cadence':
@@ -1170,19 +1171,19 @@ function scoreCardForAi(
             score += 0.19;
             break;
           case 'escalating_lance':
-            score += 0.11;
+            score += 0.06;
             break;
           case 'breach_scatter':
-            score += 0.22;
+            score += 0.04;
             break;
           case 'returning_blade':
-            score += 0.1;
+            score += 0.05;
             break;
           case 'pierce_slug':
             score += 0.19;
             break;
           case 'delayed_mortar':
-            score += 0.08;
+            score += 0.04;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1254,22 +1255,22 @@ function scoreCardForAi(
       case 'long_range_acceleration':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.17;
+            score += 0.1;
             break;
           case 'escalating_lance':
-            score += 0.2;
+            score += 0.12;
             break;
           case 'delayed_mortar':
-            score += 0.17;
+            score += 0.11;
             break;
           case 'returning_blade':
             score -= 0.04;
             break;
           case 'rapid_stream':
-            score += 0.18;
+            score += 0.07;
             break;
           case 'breach_scatter':
-            score += 0.16;
+            score += 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1284,7 +1285,7 @@ function scoreCardForAi(
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? 0.09 : 0.25;
+        score += profile === 'ace' ? 0.04 : 0.25;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
@@ -1297,22 +1298,22 @@ function scoreCardForAi(
       case 'hold_fire_field_repair':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.13;
+            score += 0.09;
             break;
           case 'pierce_slug':
-            score += 0.14;
+            score += 0.1;
             break;
           case 'delayed_mortar':
-            score += 0.12;
+            score += 0.09;
             break;
           case 'escalating_lance':
-            score += 0.14;
+            score += 0.1;
             break;
           case 'returning_blade':
-            score += 0.14;
+            score += 0.1;
             break;
           case 'rapid_stream':
-            score += 0.14;
+            score += 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1329,22 +1330,22 @@ function scoreCardForAi(
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.15;
+            score += 0.09;
             break;
           case 'breach_scatter':
-            score += 0.18;
+            score += 0.1;
             break;
           case 'delayed_mortar':
-            score += 0.18;
+            score += 0.1;
             break;
           case 'escalating_lance':
-            score += 0.18;
+            score += 0.1;
             break;
           case 'returning_blade':
-            score += 0.18;
+            score += 0.1;
             break;
           case 'rapid_stream':
-            score += 0.18;
+            score += 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1520,13 +1521,11 @@ function scoreCardForAi(
     }
   }
 
-  const noise =
-    profile === 'ace'
-      ? turret.delivery === 'returning_blade'
-        ? 0.94
-        : 0.92
-      : 0.68;
-  return score + rng.range(-noise, noise);
+  // Monotonic draft noise: novice (±0.95) > tactical (±0.56) > ace (±0.44).
+  // Intrinsic preferences scale to match the tighter ace noise while anti-synergy clashPenalty remains strongly decisive.
+  const scaledScore = 1.0 + (score - 1.0) * 0.42 + clashPenalty;
+  const noise = profile === 'ace' ? 0.44 : 0.56;
+  return scaledScore + rng.range(-noise, noise);
 }
 
 function scoreFieldTuningForAi(
@@ -2542,6 +2541,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
   const tideStats: TideRunStats[] = [];
   const rayHitsScratch: ActiveEnemy[] = [];
   const ricochetVisitedScratch: number[] = [];
+  const ricochetAttemptExcludedScratch: number[] = [];
+  const ricochetExcludedScratch: number[] = [];
   const projHitIdsScratch: number[] = [];
   let nextEnemyId = 1;
   let tidesCleared = 0;
@@ -3295,6 +3296,37 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       knockback: number,
     ): number => applyWeaponImpact(target, prePenaltyBaseDamage, armorShred, knockback, true);
 
+    // [R21-A1] Zero-GC helper mirroring src/sim/engine.ts:7413 collectReservedPierceIds:
+    // excludes already-hit IDs PLUS upcoming on-ray pierce targets so ricochet never steals main-ray pierces.
+    const buildRicochetExcludedIds = (
+      alreadyHitIds: readonly number[],
+      rayHits: readonly ActiveEnemy[],
+      nextIdx: number,
+      remainingPierce: number,
+    ): readonly number[] => {
+      ricochetExcludedScratch.length = 0;
+      for (let i = 0; i < alreadyHitIds.length; i++) {
+        const id = alreadyHitIds[i];
+        if (id !== undefined) {
+          ricochetExcludedScratch.push(id);
+        }
+      }
+      let reserved = 0;
+      for (let k = nextIdx; k < rayHits.length && reserved < remainingPierce; k++) {
+        const upcoming = rayHits[k];
+        if (
+          upcoming !== undefined &&
+          upcoming.alive &&
+          upcoming.tbStaggerTimer <= 0 &&
+          !ricochetVisitedScratch.includes(upcoming.id)
+        ) {
+          ricochetExcludedScratch.push(upcoming.id);
+          reserved += 1;
+        }
+      }
+      return ricochetExcludedScratch;
+    };
+
     const triggerRicochet = (
       originEnemy: ActiveEnemy,
       originX: number,
@@ -3305,15 +3337,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       extraExcludedIds?: readonly number[],
     ): boolean => {
       ricochetVisitedScratch.length = 0;
+      ricochetAttemptExcludedScratch.length = 0;
       if (!mods.hasRicochet || mods.ricochetBounces <= 0) {
         return false;
       }
-      ricochetVisitedScratch.push(originEnemy.id);
+      ricochetAttemptExcludedScratch.push(originEnemy.id);
       if (extraExcludedIds !== undefined) {
         for (let idx = 0; idx < extraExcludedIds.length; idx++) {
           const id = extraExcludedIds[idx];
-          if (id !== undefined && !ricochetVisitedScratch.includes(id)) {
-            ricochetVisitedScratch.push(id);
+          if (id !== undefined && !ricochetAttemptExcludedScratch.includes(id)) {
+            ricochetAttemptExcludedScratch.push(id);
           }
         }
       }
@@ -3332,7 +3365,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           if (cand === undefined || !cand.alive || cand.tbStaggerTimer > 0) {
             continue;
           }
-          if (ricochetVisitedScratch.includes(cand.id)) {
+          if (ricochetAttemptExcludedScratch.includes(cand.id)) {
             continue;
           }
           const dist = Math.hypot(cand.x - curX, cand.y - curY);
@@ -3344,6 +3377,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
         if (nearest !== undefined) {
           bounced = true;
+          ricochetAttemptExcludedScratch.push(nearest.id);
           ricochetVisitedScratch.push(nearest.id);
           curX = nearest.x;
           curY = nearest.y;
@@ -3519,6 +3553,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             if (wasNotOverheated) {
               heat = Math.max(0, heat - mods.counterSalvoHeatRefund);
             }
+            let firedCounterShotThisSalvo = false;
             // Match src/sim/engine.ts:7135-7162: resolve counter target ONCE before the salvo loop
             // (fallback to nearest living enemy in range only when attacker is already dead; never retarget mid-salvo).
             let counterTarget: ActiveEnemy | undefined;
@@ -3572,6 +3607,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   break;
                 }
                 firedCounterSalvoThisTick = true;
+                firedCounterShotThisSalvo = true;
                 telemetry.counterSalvoHits += 1;
                 const impactX = counterTarget.x;
                 const impactY = counterTarget.y;
@@ -3588,7 +3624,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 }
               }
             }
-            if (wasNotOverheated) {
+            if (wasNotOverheated && (firedCounterShotThisSalvo || mods.counterSalvoShots <= 0)) {
               const missingHpRatioNow = clamp((effectiveMaxHp - hp) / effectiveMaxHp, 0, 1);
               const fireRateScaleNow = 1 + missingHpRatioNow * 10 * mods.fireRatePer10PctMissing;
               const effectiveFireRateNow =
@@ -3990,7 +4026,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   blade.returnBaseDamage,
                   blade.armorShred,
                   blade.knockback,
-                  projHitIdsScratch,
+                  buildRicochetExcludedIds(
+                    projHitIdsScratch,
+                    rayHitsScratch,
+                    idx + 1,
+                    blade.pierce - hitsLanded,
+                  ),
                 )
               ) {
                 blade.hasBounced = true;
@@ -4452,7 +4493,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 mods.coldBoreColdThreshold * 0.72,
                 Math.max(4, mods.coldBoreColdThreshold - minTierHeatPct * 0.45),
               );
-              if (heatPct >= mods.coldBoreColdThreshold) {
+              if (heatPct > mods.coldBoreColdThreshold + 1e-6 && passiveCoolPerSec > 0) {
                 isColdBoreCooling = true;
               } else if (isColdBoreCooling && heatPct <= coldResumeFloor) {
                 isColdBoreCooling = false;
@@ -4496,8 +4537,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 wantsFieldRepairHold ||
                 wantsCloseRangeHold;
             } else if (coldOnlyMode) {
-              // Cold-bore policy: maximize shots inside < coldThreshold using Tier 0-2 cooling efficiency (never climb into 25%-70% dead zone when Tier 0 cools back down!)
-              const coldHotResume = Math.max(18, mods.coldBoreColdThreshold - 4);
+              // Cold-bore policy: maximize shots inside <= coldThreshold using Tier 0-2 cooling efficiency
+              const coldHotResume = mods.coldBoreColdThreshold;
               const needsBarrierClimb =
                 mods.hasManualVentBarrier &&
                 canEarnBarrierThisTide &&
@@ -4512,11 +4553,20 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               if (
                 readyToFireThisTick &&
                 (wouldOverheatMinTier ||
-                  (heatPct >= effectiveColdCap && tierNextBuf[0]! >= heatPct) ||
-                  (tierNextBuf[0]! > effectiveColdCap && tierPeakBuf[0]! > effectiveColdCap))
+                  (!spitterInRange &&
+                    !hasRangedBossThreat &&
+                    nearestX > 300 &&
+                    ((heatPct >= effectiveColdCap && tierNextBuf[0]! >= heatPct) ||
+                      (tierNextBuf[0]! > effectiveColdCap && tierPeakBuf[0]! > effectiveColdCap))))
               ) {
                 isHeatVenting = true;
-              } else if (isHeatVenting && heatPct <= coldHotResume) {
+              } else if (
+                isHeatVenting &&
+                (heatPct <= coldHotResume + 1e-6 ||
+                  spitterInRange ||
+                  hasRangedBossThreat ||
+                  nearestX <= 300)
+              ) {
                 isHeatVenting = false;
               }
               if (isHeatVenting) {
@@ -4539,14 +4589,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   }
                 }
                 desiredTier = picked;
-              } else if (heatPct < mods.coldBoreColdThreshold) {
-                // Inside cold-bore window (<25%): prefer Tier 2/1/0 that stays cold, or Tier 2/1 burst when next shot can briefly vent back cold
+              } else if (heatPct <= mods.coldBoreColdThreshold + 1e-6) {
+                // Inside cold-bore window (<=25%, including exact 25% overheat unlock): prefer Tier 2/1/0 that stays cold, or Tier 1 burst
                 let picked: ThrottleTier = 1;
                 for (let ti = 0; ti < TIERS_210.length; ti++) {
                   const cand = TIERS_210[ti]!;
                   if (
                     tierPeakBuf[cand]! < overheatSafeLimit &&
-                    tierNextBuf[cand]! < mods.coldBoreColdThreshold
+                    tierNextBuf[cand]! <= mods.coldBoreColdThreshold + 1e-6
                   ) {
                     picked = cand;
                     break;
@@ -4957,7 +5007,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         baseProjDamage,
                         shotArmorShred,
                         shotKnockback,
-                        outboundHitIds,
+                        buildRicochetExcludedIds(
+                          outboundHitIds,
+                          rayHitsScratch,
+                          idx + 1,
+                          effectivePierce - hitsLanded,
+                        ),
                       );
                     }
                   }
@@ -5080,7 +5135,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         pelletBaseDmg,
                         shotArmorShred,
                         shotKnockback,
-                        projHitIdsScratch,
+                        buildRicochetExcludedIds(
+                          projHitIdsScratch,
+                          rayHitsScratch,
+                          idx + 1,
+                          effectivePierce - hitsLanded,
+                        ),
                       );
                     }
                   }
@@ -5192,7 +5252,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         baseProjDamage,
                         shotArmorShred,
                         shotKnockback,
-                        projHitIdsScratch,
+                        buildRicochetExcludedIds(
+                          projHitIdsScratch,
+                          rayHitsScratch,
+                          idx + 1,
+                          effectivePierce - hitsLanded,
+                        ),
                       );
                     }
                   }

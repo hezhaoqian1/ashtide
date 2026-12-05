@@ -1068,4 +1068,117 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       '[R26-S3] active Boss lunge_surge interrupt telegraph must keep firing instead of pausing to vent',
     ).toBe(true);
   });
+
+  it('[Commit #68] tailors T20 8-card loadouts per turret, weights ashlance collinear pierce aiming, and gates Priority 1 telegraph override on interruptible Boss phases', () => {
+    // 1. Per-turret T20 rule-card loadouts: zero self-sabotage & all 6 turrets receive 8 valid cards
+    const ashrainCards = getRuleCardLoadoutForTide(20, 'scaled', 'ashrain');
+    expect(ashrainCards.length).toBe(8);
+    expect(ashrainCards).toContain('chassis-charge-capacitor');
+    expect(ashrainCards).toContain('survival-ablative-plates');
+    expect(ashrainCards).not.toContain('ballistics-ricochet-edge');
+
+    const ashlanceCards = getRuleCardLoadoutForTide(20, 'scaled', 'ashlance');
+    expect(ashlanceCards.length).toBe(8);
+    expect(ashlanceCards).toContain('ballistics-gravity-tether');
+    expect(ashlanceCards).not.toContain('ballistics-trifurcate-prism');
+
+    const tidereelCards = getRuleCardLoadoutForTide(20, 'scaled', 'tidereel');
+    expect(tidereelCards.length).toBe(8);
+    expect(tidereelCards).toContain('ballistics-gravity-tether');
+
+    // 2. ashlance pierce collinearity weighting: prefers a 3-target aligned column over an isolated closer enemy
+    const lanceState = makeManualState('ashlance');
+    const isolated = makeAsher({
+      id: 6801,
+      kind: 'ash-dragger',
+      x: TURRET_X - 150,
+      y: 620,
+      radius: 12,
+    });
+    const colFront = makeAsher({
+      id: 6802,
+      kind: 'ash-dragger',
+      x: TURRET_X + 60,
+      y: 590,
+      radius: 12,
+    });
+    const colMid = makeAsher({
+      id: 6803,
+      kind: 'ash-dragger',
+      x: TURRET_X + 80,
+      y: 500,
+      radius: 12,
+    });
+    const colBack = makeAsher({
+      id: 6804,
+      kind: 'ash-dragger',
+      x: TURRET_X + 100,
+      y: 410,
+      radius: 12,
+    });
+    lanceState.ashers = [isolated, colFront, colMid, colBack];
+    const pickedLance = selectBotTarget(lanceState);
+    expect(
+      [colFront.id, colMid.id, colBack.id],
+      '[Commit #68] ashlance selects a target on the 3-deep collinear pierce ray over isolated enemy',
+    ).toContain(pickedLance?.id);
+
+    // 3. selectBotTarget Priority 1 interrupt gate:
+    //    - Canonical phase with resolveTidebringerPhaseInterruptThresholdRatio === 0 (Ironspine P3)
+    //      does NOT preempt an urgent near-wall threat
+    //    - Ashencrown P3 (explicit chargeInterrupt 0.045) DOES preempt to Priority 1
+    const gateState = makeManualState('ashrain');
+    const nearWall = makeAsher({
+      id: 6810,
+      kind: 'cinder-dart',
+      archetype: 'sprinter',
+      x: TURRET_X + 50,
+      y: 720,
+    });
+    const ironP3 = makeAsher({
+      id: 6811,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 44,
+      hp: 150,
+      maxHp: 560,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+    gateState.ashers = [nearWall, ironP3];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #68] non-configured fallback-only Ironspine P3 lunge_surge does NOT preempt urgent near-wall threat',
+    ).toBe(nearWall.id);
+
+    const ashenP3 = makeAsher({
+      id: 6812,
+      kind: 'tidebringer-ashencrown',
+      tidebringerId: 'tidebringer-ashencrown',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 51,
+      hp: 2000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0.045,
+    });
+    gateState.ashers = [nearWall, ashenP3];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #68] explicit chargeInterrupt Ashencrown P3 lunge_surge DOES preempt to Priority 1',
+    ).toBe(ashenP3.id);
+  });
 });

@@ -1341,7 +1341,6 @@ interface ActiveBulwarkEmitter {
 
 const SHIELD_ARC_UNIT_6 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 6);
 const SHIELD_ARC_UNIT_10 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 10);
-const TOP_RIM_ARC_UNIT_6 = buildUnitArcTable(-0.82 * Math.PI, -0.18 * Math.PI, 6);
 const BULWARK_CROWN_ARC_UNIT_6 = buildUnitArcTable(-0.585 * Math.PI, -0.415 * Math.PI, 6);
 const TOWER_SHIELD_ARC_UNIT_8 = buildUnitArcTable(0.14 * Math.PI, 0.86 * Math.PI, 8);
 const VOLATILE_SHARD_UNIT_6 = new Float32Array([
@@ -12598,6 +12597,8 @@ export class AshtideScene extends Phaser.Scene {
         sameTickKillCount += 1;
       } else if (ev0?.type === 'run_end') {
         hasRunEndInBatch = true;
+      } else if (ev0?.type === 'boss_phase_change') {
+        hasBossPhaseChangeInBatch = true;
       } else if (ev0?.type === 'overheat_blast') {
         hasOverheatBlastThisTick = true;
         overheatBlastMinIdx = lastSectionBoundaryIdx + 1;
@@ -14580,70 +14581,71 @@ export class AshtideScene extends Phaser.Scene {
                 matched += 1;
               }
             } else if (ev.abilityKind === 'shield_tether') {
-              this.considerCustomShake(2.6, Math.PI / 2, 130);
-              const shatterColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
-              this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9);
-              for (let s = 0; s < 10; s += 1) {
-                const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
-                const spd = 110 + this.nextVisualRand() * 140;
-                this.spawnParticle(
-                  ev.x,
-                  ev.y,
-                  Math.cos(ang) * spd,
-                  Math.sin(ang) * spd,
-                  3.2 + this.nextVisualRand() * 2.0,
-                  flashVisible ? (s % 2 === 0 ? 0x7dd3fc : 0x38bdf8) : 0x5ea3cc,
-                  200 + this.nextVisualRand() * 120,
-                  'shard',
-                  true,
-                );
-              }
-              let tetherEscortBreached = false;
-              let tetherEscortKilled = false;
-              if (this.preStepAsherById.size > 0) {
-                for (let ei = 0; ei < events.length; ei += 1) {
-                  const other = events[ei]!;
-                  if (other.type === 'kill') {
-                    const snap = this.preStepAsherById.get(other.targetId);
-                    if (snap && snap.summonerBossId === ev.targetId) {
-                      tetherEscortKilled = true;
-                      break;
+              // [Commit #69B / R60-D1] Gate shatter shake, 98px cyan ring, 10 shards, preStep scan, and '链结全破!'
+              // strictly to true counterplay breaks (value <= 0 without same-tick boss_phase_change and not pure escort breach).
+              const isTetherBreak = (ev.value ?? 0) <= 0;
+              if (isTetherBreak && !hasBossPhaseChangeInBatch) {
+                let tetherEscortBreached = false;
+                let tetherEscortKilled = false;
+                if (this.preStepAsherById.size > 0) {
+                  for (let ei = 0; ei < events.length; ei += 1) {
+                    const other = events[ei]!;
+                    if (other.type === 'kill') {
+                      const snap = this.preStepAsherById.get(other.targetId);
+                      if (snap && snap.summonerBossId === ev.targetId) {
+                        tetherEscortKilled = true;
+                        break;
+                      }
+                    } else if (other.type === 'turret_hit' && other.attackKind === 'breach') {
+                      const snap = this.preStepAsherById.get(other.targetId);
+                      if (snap && snap.summonerBossId === ev.targetId) {
+                        tetherEscortBreached = true;
+                      }
                     }
-                  } else if (other.type === 'turret_hit' && other.attackKind === 'breach') {
-                    const snap = this.preStepAsherById.get(other.targetId);
-                    if (snap && snap.summonerBossId === ev.targetId) {
-                      tetherEscortBreached = true;
+                  }
+                  // Guard #14 Aegis breach absorption: escort vanishes from sim.ashers without turret_hit(breach) or kill
+                  if (!tetherEscortKilled && !tetherEscortBreached) {
+                    for (let pi = 0; pi < this.preStepAsherCount; pi += 1) {
+                      const snap = this.preStepAsherPool[pi];
+                      if (
+                        snap &&
+                        snap.summonerBossId === ev.targetId &&
+                        this.findAsherById(snap.id) === null
+                      ) {
+                        tetherEscortBreached = true;
+                        break;
+                      }
                     }
                   }
                 }
-                // Guard #14 Aegis breach absorption: escort vanishes from sim.ashers without turret_hit(breach) or kill
-                if (!tetherEscortKilled && !tetherEscortBreached) {
-                  for (let pi = 0; pi < this.preStepAsherCount; pi += 1) {
-                    const snap = this.preStepAsherPool[pi];
-                    if (
-                      snap &&
-                      snap.summonerBossId === ev.targetId &&
-                      this.findAsherById(snap.id) === null
-                    ) {
-                      tetherEscortBreached = true;
-                      break;
-                    }
+                if (!tetherEscortBreached || tetherEscortKilled) {
+                  this.considerCustomShake(2.6, Math.PI / 2, 130);
+                  const shatterColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
+                  this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9);
+                  for (let s = 0; s < 10; s += 1) {
+                    const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
+                    const spd = 110 + this.nextVisualRand() * 140;
+                    this.spawnParticle(
+                      ev.x,
+                      ev.y,
+                      Math.cos(ang) * spd,
+                      Math.sin(ang) * spd,
+                      3.2 + this.nextVisualRand() * 2.0,
+                      flashVisible ? (s % 2 === 0 ? 0x7dd3fc : 0x38bdf8) : 0x5ea3cc,
+                      200 + this.nextVisualRand() * 120,
+                      'shard',
+                      true,
+                    );
                   }
+                  this.showBossCounterplayCallout(
+                    '链结全破!',
+                    ev.x,
+                    ev.y,
+                    flashVisible ? '#7dd3fc' : '#9ccce3',
+                    860,
+                    'tether',
+                  );
                 }
-              }
-              if (
-                (ev.value ?? 0) <= 0 &&
-                !hasBossPhaseChangeInBatch &&
-                (!tetherEscortBreached || tetherEscortKilled)
-              ) {
-                this.showBossCounterplayCallout(
-                  '链结全破!',
-                  ev.x,
-                  ev.y,
-                  flashVisible ? '#7dd3fc' : '#9ccce3',
-                  860,
-                  'tether',
-                );
               }
             } else if (ev.abilityKind === 'ranged_barrage') {
               this.considerShake('boss_ability', Math.PI / 2);
@@ -23269,8 +23271,11 @@ export class AshtideScene extends Phaser.Scene {
         const lawAlpha = 0.86 + 0.1 * asherFlashIntensity;
         const chevW = r * 0.56;
         const chevY = cy - (r + 1.8) * 0.82 - 5.5;
-        fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, lawColor, lawAlpha, overlayClip);
-        fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, lawColor, lawAlpha, overlayClip);
+        // [Commit #69B / R33-7] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact +/-1.4 chevron matching Bulwark swarm_lod
+        fillThickLineFast(g, cx - chevW, chevY + 1.4, cx, chevY - 1.4, 3.8, 0x0d1015, 0.59, overlayClip);
+        fillThickLineFast(g, cx, chevY - 1.4, cx + chevW, chevY + 1.4, 3.8, 0x0d1015, 0.59, overlayClip);
+        fillThickLineFast(g, cx - chevW, chevY + 1.4, cx, chevY - 1.4, 1.8, lawColor, lawAlpha, overlayClip);
+        fillThickLineFast(g, cx, chevY - 1.4, cx + chevW, chevY + 1.4, 1.8, lawColor, lawAlpha, overlayClip);
       }
 
       if (this.hitFlashController.activeCount > 0) {
@@ -25804,36 +25809,73 @@ export class AshtideScene extends Phaser.Scene {
         ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
         : 0xf2a824;
       const lawAlpha = 0.86 + 0.1 * asherFlashIntensity;
+      const apexY = cy - r - 6.45;
+      const chevHalfW = Math.max(3.6, r * 0.28);
+      // [Commit #69B / R33-7] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact crown aligned with Bulwark crown:
+      // keeps gold crown strictly inside [cy - r - 7.10, cy - r - 4.30], clears overhead HP bar bottom (cy - r - 7.5),
+      // and lifts contrast over #bc8025 road center line above WCAG 1.4.11 (>= 3.0:1).
       drawPrecomputedArcFast(
         g,
         cx,
         cy,
-        r + 4.5,
-        TOP_RIM_ARC_UNIT_6,
-        2.2,
-        lawColor,
-        lawAlpha,
-        overlayClip,
-      );
-      const apexY = cy - r - 8.5;
-      fillThickLineFast(
-        g,
-        cx - r * 0.36,
-        apexY + 4.0,
-        cx,
-        apexY,
-        2.0,
-        lawColor,
-        lawAlpha,
+        r + 3.2,
+        BULWARK_CROWN_ARC_UNIT_6,
+        3.5,
+        0x0d1015,
+        0.59,
         overlayClip,
       );
       fillThickLineFast(
         g,
+        cx - chevHalfW,
+        apexY + 1.45,
         cx,
         apexY,
-        cx + r * 0.36,
-        apexY + 4.0,
-        2.0,
+        3.3,
+        0x0d1015,
+        0.59,
+        overlayClip,
+      );
+      fillThickLineFast(
+        g,
+        cx,
+        apexY,
+        cx + chevHalfW,
+        apexY + 1.45,
+        3.3,
+        0x0d1015,
+        0.59,
+        overlayClip,
+      );
+      drawPrecomputedArcFast(
+        g,
+        cx,
+        cy,
+        r + 3.2,
+        BULWARK_CROWN_ARC_UNIT_6,
+        1.5,
+        lawColor,
+        lawAlpha,
+        overlayClip,
+      );
+      fillThickLineFast(
+        g,
+        cx - chevHalfW,
+        apexY + 1.45,
+        cx,
+        apexY,
+        1.3,
+        lawColor,
+        lawAlpha,
+        overlayClip,
+      );
+      fillThickLineFast(
+        g,
+        cx,
+        apexY,
+        cx + chevHalfW,
+        apexY + 1.45,
+        1.3,
         lawColor,
         lawAlpha,
         overlayClip,
@@ -29518,13 +29560,15 @@ export class AshtideScene extends Phaser.Scene {
           1,
           maxShots,
         );
+        const surgeOffensive = gsEm.gearshiftSurgeOriginTier !== 4;
         const surgeCyan = gsFlashVisible
           ? lerpColor(0x22b8cf, 0x38e8ff, gsFlashScale)
           : 0x22b8cf;
         const surgeGold = gsFlashVisible
           ? lerpColor(0xd9a438, 0xfde047, gsFlashScale)
           : 0xd9a438;
-        const surgeAlpha = 0.88 + 0.12 * gsFlashScale;
+        const surgeMutedCyan = 0x3b8ea5;
+        const surgeAlpha = surgeOffensive ? 0.88 + 0.12 * gsFlashScale : 0.72;
 
         // Vertical surge-shot stack beside '+' button
         g.fillStyle(0x141820, 0.94);
@@ -29537,7 +29581,10 @@ export class AshtideScene extends Phaser.Scene {
           const lit = s < litTicks;
           const ty = barY + barH - 2 - (s + 1) * tickH - s * tickGap;
           if (lit) {
-            g.fillStyle(s === litTicks - 1 ? surgeGold : surgeCyan, surgeAlpha);
+            g.fillStyle(
+              surgeOffensive ? (s === litTicks - 1 ? surgeGold : surgeCyan) : surgeMutedCyan,
+              surgeAlpha,
+            );
             g.fillRect(barX + 0.8, ty, barW - 1.6, tickH);
           } else {
             // Recessed 0x334155 socket + lifted 0x7c8a9e @ 0.82 readable pip face (WCAG >= 3.4:1 over #141820)
@@ -29548,11 +29595,13 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
 
-        // Bright cyan-gold accent cap bar above throttle badge
-        g.fillStyle(surgeCyan, surgeAlpha);
+        // Bright cyan-gold accent cap bar above throttle badge (muted cyan vent-only bar when sentinel 4 stripped offense)
+        g.fillStyle(surgeOffensive ? surgeCyan : surgeMutedCyan, surgeAlpha);
         g.fillRect(capX, capY, capW, capH);
-        g.fillStyle(surgeGold, surgeAlpha);
-        g.fillRect(capX + 10, capY + 0.5, capW - 20, capH - 1);
+        if (surgeOffensive) {
+          g.fillStyle(surgeGold, surgeAlpha);
+          g.fillRect(capX + 10, capY + 0.5, capW - 20, capH - 1);
+        }
       } else if (staleActive) {
         const staleCrimson = gsFlashVisible
           ? lerpColor(0xd94832, 0xff6840, gsFlashScale)
@@ -31067,28 +31116,34 @@ export class AshtideScene extends Phaser.Scene {
         }
         drawRectTrimFast(g, lawX, lawY, lawW, lawH, 1.4, lawTrimHex, lawTrimAlpha);
 
-        // [Commit #66] T20 imminent law-switch telegraph on Live Law Badge (strictly within y=109..129, 0x0d1015@0.85 backing, 8-tier monotonic, WebGL rect-only)
+        // [Commit #66 / Commit #69B R33-4] T20 imminent law-switch telegraph on Live Law Badge
+        // Strictly within [lawX+4, lawX+lawW-4] x [lawY+1.5, lawY+lawH-0.5] (zero guardrail crossing at x=50/490,
+        // preserves x=52..56 & 484..488 Law end-caps, top hairline dark-backed strictly below 1.4px top trim, WebGL rect-only)
         if (lawTelegraph.active && a > 0.01) {
           const teleBackAlpha = lawTeleTone.backingAlpha * a;
           const teleAccentAlpha = lawTeleTone.accentAlpha * a;
-          const railInnerX = lawX + 4;
-          const railInnerW = lawW - 8;
-          // Flanking dark-backed next-law beacon tabs outside [52, 488] (preserves x=52 end-cap & y=110 sweep invariants)
+          const railInnerX = lawX + 10;
+          const railInnerW = lawW - 20;
+          // Inset dark-backed next-law beacon tabs strictly inside [56..61] & [479..484], y=110.5..127.5 (clears 1.4px top/bottom trim & y=110 sweep selector)
           g.fillStyle(lawTeleTone.backingColor, teleBackAlpha);
-          g.fillRect(lawX - 6, lawY, 5, lawH);
-          g.fillRect(lawX + lawW + 1, lawY, 5, lawH);
+          g.fillRect(lawX + 4, lawY + 1.5, 5, lawH - 3);
+          g.fillRect(lawX + lawW - 9, lawY + 1.5, 5, lawH - 3);
           g.fillStyle(lawTeleTone.accentColor, teleAccentAlpha);
-          g.fillRect(lawX - 5, lawY + 1, 3, lawH - 2);
-          g.fillRect(lawX + lawW + 2, lawY + 1, 3, lawH - 2);
+          g.fillRect(lawX + 5, lawY + 2.5, 3, lawH - 5);
+          g.fillRect(lawX + lawW - 8, lawY + 2.5, 3, lawH - 5);
 
-          // Bottom urgency countdown progress rail (y = 125..128.5, strictly <= 129 clearance)
+          // Bottom urgency countdown progress rail (x=62..478, y=125..128.5, strictly <= 129 clearance)
           g.fillStyle(lawTeleTone.backingColor, teleBackAlpha);
           g.fillRect(railInnerX, lawY + lawH - 4, railInnerW, 3.5);
           const progressW = Math.max(6, railInnerW * lawTelegraph.urgency01);
           g.fillStyle(lawTeleTone.accentColor, teleAccentAlpha);
           g.fillRect(railInnerX, lawY + lawH - 3, progressW, 2);
-          // Top next-law accent hairline
-          g.fillRect(railInnerX, lawY + 0.5, progressW, 1.5);
+
+          // Top next-law accent hairline inside inset 0x0d1015@0.85 dark slot (y=110.5..113.0, strictly below 1.4px top trim y=109..110.4)
+          g.fillStyle(lawTeleTone.backingColor, teleBackAlpha);
+          g.fillRect(railInnerX, lawY + 1.5, railInnerW, 2.5);
+          g.fillStyle(lawTeleTone.accentColor, teleAccentAlpha);
+          g.fillRect(railInnerX, lawY + 2.0, progressW, 1.5);
         }
 
         if (this.bossLawBadgeLabel) {
