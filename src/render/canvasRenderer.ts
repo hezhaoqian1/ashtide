@@ -22,6 +22,7 @@ const CANVAS_FLASH_SCRATCH: MutableHitFlashState = {
   progress: 0,
   durationMs: 0,
   isHardHit: false,
+  suppressedStrobe: false,
 };
 
 const CANVAS_SHAKE_SCRATCH: MutableShakeSample = {
@@ -480,6 +481,15 @@ function resolveHeatColor(heatRatio: number, overheated: boolean): string {
   return PALETTE.heat.cool;
 }
 
+function resolveRoadDefenseLine(road: RenderRoadBounds, turret: RenderTurretSnapshot): number {
+  if (road.orientation === 'horizontal') {
+    const safeTurretX = finiteOr(turret.x, road.left + 80);
+    return Math.max(road.left + 24, Math.min(road.right - 24, safeTurretX + 42));
+  }
+  const safeTurretY = finiteOr(turret.y, road.bottom - 80);
+  return Math.max(road.top + 24, Math.min(road.bottom - 24, safeTurretY - 44));
+}
+
 function drawRoadEnvironment(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -655,16 +665,13 @@ function drawRoadEnvironment(
   ctx.strokeStyle = PALETTE.turret.trim;
   ctx.setLineDash(DEFENSE_LINE_DASH);
   ctx.beginPath();
+  const defenseLine = resolveRoadDefenseLine(road, turret);
   if (isHorizontal) {
-    const safeTurretX = finiteOr(turret.x, road.left + 80);
-    const lineX = Math.max(road.left + 24, Math.min(road.right - 24, safeTurretX + 42));
-    ctx.moveTo(lineX, road.top + 10);
-    ctx.lineTo(lineX, road.bottom - 10);
+    ctx.moveTo(defenseLine, road.top + 10);
+    ctx.lineTo(defenseLine, road.bottom - 10);
   } else {
-    const safeTurretY = finiteOr(turret.y, road.bottom - 80);
-    const lineY = Math.max(road.top + 24, Math.min(road.bottom - 24, safeTurretY - 44));
-    ctx.moveTo(road.left + 10, lineY);
-    ctx.lineTo(road.right - 10, lineY);
+    ctx.moveTo(road.left + 10, defenseLine);
+    ctx.lineTo(road.right - 10, defenseLine);
   }
   ctx.stroke();
   ctx.setLineDash(EMPTY_DASH);
@@ -792,14 +799,56 @@ function drawDiamond(
 function drawEnemyGroundAuras(
   ctx: CanvasRenderingContext2D,
   enemies: readonly RenderEnemySnapshot[],
+  road: RenderRoadBounds,
+  turret: RenderTurretSnapshot,
   flashIntensity: number,
 ): void {
+  let hasActiveAura = false;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i]!;
+    const rawRadius = enemy.bulwarkAuraRadius;
+    if (
+      rawRadius !== undefined &&
+      Number.isFinite(rawRadius) &&
+      rawRadius > 0 &&
+      !(Number.isFinite(enemy.hp) && enemy.hp <= 0)
+    ) {
+      hasActiveAura = true;
+      break;
+    }
+  }
+  if (!hasActiveAura) {
+    return;
+  }
+
   const safeFlash = clamp01(flashIntensity);
   const colors = syncFlashPaletteCache(safeFlash);
   const discAlpha = clamp(0.06 + 0.08 * safeFlash, 0, ASH_WARDER_AURA_MAX_FILL_ALPHA);
   const ringAlpha = clamp(0.94 + 0.06 * safeFlash, 0, 1);
   const hexAlpha = clamp(0.95 + 0.05 * safeFlash, 0, 1);
   const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+
+  const isHorizontal = road.orientation === 'horizontal';
+  const defenseLine = resolveRoadDefenseLine(road, turret);
+  const clipX = isHorizontal ? defenseLine : road.left;
+  const clipY = road.top;
+  const clipW = Math.max(0, isHorizontal ? road.right - defenseLine : road.right - road.left);
+  const clipH = Math.max(0, isHorizontal ? road.bottom - road.top : defenseLine - road.top);
+
+  ctx.save();
+  if (typeof ctx.clip === 'function') {
+    ctx.beginPath();
+    if (typeof ctx.rect === 'function') {
+      ctx.rect(clipX, clipY, clipW, clipH);
+    } else {
+      ctx.moveTo(clipX, clipY);
+      ctx.lineTo(clipX + clipW, clipY);
+      ctx.lineTo(clipX + clipW, clipY + clipH);
+      ctx.lineTo(clipX, clipY + clipH);
+      ctx.closePath();
+    }
+    ctx.clip();
+  }
 
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
@@ -867,6 +916,7 @@ function drawEnemyGroundAuras(
     }
     ctx.restore();
   }
+  ctx.restore();
 }
 
 function isExpansionAshlingSpecies(species: string | undefined): boolean {
@@ -1631,6 +1681,37 @@ function drawExpansionSpeciesDetails(
   }
 }
 
+function drawExpansionBastionShieldArc(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  r: number,
+  safeFlash: number,
+  colors: FlashPaletteCache,
+): void {
+  const shieldRatio =
+    Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+      ? clamp01(enemy.shield / enemy.maxShield)
+      : 1;
+  const shieldR = r + 5;
+  const fgWidth = 2.4 + shieldRatio * 1.1;
+  const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+  ctx.save();
+  ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+  ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+  ctx.lineWidth = bkWidth;
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
+  ctx.stroke();
+
+  ctx.globalAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+  ctx.strokeStyle = colors.aegisCyan;
+  ctx.lineWidth = fgWidth;
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawEnemyDetails(
   ctx: CanvasRenderingContext2D,
   enemy: RenderEnemySnapshot,
@@ -1641,6 +1722,15 @@ function drawEnemyDetails(
   const colors = syncFlashPaletteCache(safeFlash);
   if (isExpansionAshlingSpecies(enemy.species)) {
     drawExpansionSpeciesDetails(ctx, enemy, r, safeFlash, colors);
+    if (
+      (enemy.species === 'scorch-hexer' ||
+        enemy.species === 'flare-skitter' ||
+        enemy.species === 'kiln-ram') &&
+      Number.isFinite(enemy.shield) &&
+      enemy.shield > 0
+    ) {
+      drawExpansionBastionShieldArc(ctx, enemy, r, safeFlash, colors);
+    }
     return;
   }
 
@@ -1884,15 +1974,20 @@ function drawEnemy(
   ctx.save();
   ctx.rotate(heading);
 
-  // Crisp non-particle rear motion cut line for fast rushers
-  if (enemy.kind === 'rusher' && speedSq > 100) {
+  // Crisp non-particle rear motion cut line for fast base rushers (#10 flare-skitter renders its own dark-backed ignition vent)
+  if (!isExpansion && enemy.kind === 'rusher' && speedSq > 100) {
     ctx.save();
-    ctx.globalAlpha = 0.45;
-    ctx.strokeStyle = palette.rim;
-    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(-r * 0.8, 0);
     ctx.lineTo(-r * 0.8 - 12, 0);
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+
+    ctx.globalAlpha = clamp(0.74 + 0.14 * safeFlash, 0, 1);
+    ctx.strokeStyle = colors.projBoomerangFill;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
     ctx.restore();
   }
@@ -1944,6 +2039,8 @@ function drawEnemy(
 
   drawEnemyDetails(ctx, enemy, r, safeFlash);
 
+  const suppressed = flash.suppressedStrobe === true;
+
   // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
   if (flash.active && flash.alpha > 0) {
     const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
@@ -1952,10 +2049,12 @@ function drawEnemy(
     ctx.globalAlpha = cappedAlpha;
     ctx.fillStyle = PALETTE.feedback.hitFlash;
     ctx.fill();
-    ctx.globalAlpha = cappedAlpha;
-    ctx.lineWidth = isBoss ? 3.0 : 2.2;
-    ctx.strokeStyle = PALETTE.feedback.hitFlash;
-    ctx.stroke();
+    if (!suppressed) {
+      ctx.globalAlpha = cappedAlpha;
+      ctx.lineWidth = isBoss ? 3.0 : 2.2;
+      ctx.strokeStyle = PALETTE.feedback.hitFlash;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1966,38 +2065,46 @@ function drawEnemy(
     const cueColor = flash.isHardHit
       ? PALETTE.feedback.nonFlashHardCue
       : PALETTE.feedback.nonFlashSoftCue;
+    const rawCueAlpha = clamp01(flash.nonFlashCueAlpha);
+    const cueAlpha =
+      suppressed && flash.alpha > 0.01 ? Math.min(rawCueAlpha, 0.055) : rawCueAlpha;
     const shrinkR = Math.max(4, 14 - 10 * flash.progress);
 
     ctx.save();
-    ctx.globalAlpha = clamp01(flash.nonFlashCueAlpha);
+    ctx.globalAlpha = cueAlpha;
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
 
-    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing for contrast over armored plates
+    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing on unthrottled hits;
+    // omit dark backing & interior shrinkR ring when suppressedStrobe === true to keep |ΔL| < 0.09 (<= 0.06 on bright cores/rims).
     ctx.save();
     ctx.rotate(heading);
-    ctx.strokeStyle = PALETTE.damageNumber.stroke;
-    ctx.lineWidth = 3.4;
-    traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
-    ctx.stroke();
+    if (!suppressed) {
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.4;
+      traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
+      ctx.stroke();
+    }
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
     traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
     ctx.stroke();
     ctx.restore();
 
-    // Instant shrinking hit confirmation ring with dark outer backing for >= 3:1 contrast over armored plates
-    ctx.lineWidth = 3.4;
-    ctx.strokeStyle = PALETTE.damageNumber.stroke;
-    ctx.beginPath();
-    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
-    ctx.stroke();
+    if (!suppressed) {
+      // Instant shrinking hit confirmation ring with dark outer backing for >= 3:1 contrast over armored plates
+      ctx.lineWidth = 3.4;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.beginPath();
+      ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
+      ctx.stroke();
 
-    ctx.lineWidth = 1.8;
-    ctx.strokeStyle = cueColor;
-    ctx.beginPath();
-    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = cueColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -3874,7 +3981,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawAimSightline(ctx, snapshot.turret, maxSightLength);
     drawBackParticles(ctx, activeParticles, effectiveFlashIntensity, this);
 
-    drawEnemyGroundAuras(ctx, snapshot.enemies, effectiveFlashIntensity);
+    drawEnemyGroundAuras(ctx, snapshot.enemies, road, snapshot.turret, effectiveFlashIntensity);
 
     for (let i = 0; i < snapshot.enemies.length; i += 1) {
       drawEnemy(

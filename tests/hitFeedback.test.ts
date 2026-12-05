@@ -470,7 +470,8 @@ describe('contracts & config helpers', () => {
       ['ash_spitter_v2', false, false, 'spitter'],
       ['ash_crawler', false, false, 'crawler'],
       ['cinder-dart', true, false, 'boss'],
-      ['ash-dragger', false, true, 'splitter'],
+      // @tide-core [R61-D4]: ec38cb6 fission elites (isSplit=true) retain true species kill-burst archetype
+      ['ash-dragger', false, true, 'crawler'],
     ];
     for (const [kind, isBoss, isSplit, expected] of killKindCases) {
       expect(mapKillEnemyKind(kind, isBoss, isSplit)).toBe(expected);
