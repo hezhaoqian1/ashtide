@@ -2455,7 +2455,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
           ? ricochetEff.bouncedDamageMultiplier
           : 1.02;
       expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.02, 2); // primary banked hit gets 1.02x (after #05 direct mult)
-      // Ricochet B strictly strips BOTH 1.05x banked dmg AND +5% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
+      // Ricochet B strictly strips BOTH 1.02x banked dmg AND +5% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
       expect(bHit.damage).toBeCloseTo(100 * ricochetBouncedMult * unbankedArmorMult, 2);
     }
 
@@ -4113,13 +4113,13 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('首击94%，每穿+22%伤，贯穿目标刻18%易伤');
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
-    expect(doc).toContain('bankedDamageMultiplier: 1.05');
+    expect(doc).toContain('bankedDamageMultiplier: 1.02');
     expect(doc).toContain('bankedPierceBonus: 1');
     expect(doc).toContain('bankedArmorShredBonus: 0.05');
     expect(doc).toContain("excludedTurrets: ['ashrain', 'cinderlob']");
     expect(doc).toContain('radiusRoadUnits: 65');
-    expect(doc).toContain('overkillTransferRatio: 0.55');
-    expect(doc).toContain('maxBlastBaseDamageMult: 1.15');
+    expect(doc).toContain('overkillTransferRatio: 0.45');
+    expect(doc).toContain('maxBlastBaseDamageMult: 0.95');
     expect(doc).toContain('autoOverloadDamageMultiplier: 0.5');
     expect(doc).toContain('perTargetAttachCooldownSec: 0.25');
     expect(doc).toContain('flatBlastDamage: 3');

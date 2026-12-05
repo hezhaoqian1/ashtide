@@ -290,7 +290,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(runSniper(250)).toBeCloseTo((8 + 0.28 * 40) * (1 + (0.2 + farCrit12) * 0.5 * 1.9), 2);
   });
 
-  it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 70u/1.5s burn', () => {
+  it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 95u/2.5s burn', () => {
     const s = makeSim(5701, { damage: 25, fireRate: 6, heatPerShot: 1, projectileSpeed: 500, pierce: 0, burnDurationSec: 0 }, 3);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(false);
     expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake')).toBe(true);
@@ -402,7 +402,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(dragger.y).toBeGreaterThan(frozenY);
   });
 
-  it('[B2B-2] #57 caps 1 stake/proj & consumes pierce/0-pierce shot, honors #37 mortar !triggeredFuelAir, clamps 70u/1.5s burn, 28 prox & 0.94x direct', () => {
+  it('[B2B-2] #57 caps 1 stake/proj & consumes pierce/0-pierce shot, honors #37 mortar !triggeredFuelAir, clamps 95u/2.5s burn, 28 prox & 0.94x direct', () => {
     const s = makeSim(7201, { damage: 100, fireRate: 6, heatPerShot: 1, pierce: 0, knockback: 0 }, 3);
     applyUpgradeCard(s, 'ballistics-slag-mine-stake');
     const directTarget = makeAsher({ id: 1, x: TURRET_X - 100, y: 500, hp: 500, maxHp: 500 });

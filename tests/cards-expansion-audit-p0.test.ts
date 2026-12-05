@@ -3516,6 +3516,19 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     s24.expansionMods!.furnaceBlastDamageCap = 399;
     expect(hashSimState(s24)).not.toBe(hBefore);
     s24.expansionMods!.furnaceBlastDamageCap = 400;
+    s24.expansionMods!.vacuumPullSpeedRoadUnitsPerSec = 99;
+    expect(hashSimState(s24)).not.toBe(hBefore);
+    s24.expansionMods!.vacuumPullSpeedRoadUnitsPerSec = undefined;
+    s24.expansionMods!.resonanceMaxDamageCap = 222;
+    expect(hashSimState(s24)).not.toBe(hBefore);
+    s24.expansionMods!.resonanceMaxDamageCap = undefined;
+    s24.expansionMods!.capacitorDamageCap = 155;
+    expect(hashSimState(s24)).not.toBe(hBefore);
+    s24.expansionMods!.capacitorDamageCap = undefined;
+    s24.expansionMods!.slagMineBurnRadiusRoadUnits = 110;
+    expect(hashSimState(s24)).not.toBe(hBefore);
+    s24.expansionMods!.slagMineBurnRadiusRoadUnits = undefined;
+    expect(hashSimState(s24)).toBe(hBefore);
     s24.ashers = [makeTestAsher({ id: 88111, x: TURRET_X, y: 450, hp: 5000, maxHp: 5000 })];
     const blastEv = stepAndCollect(s24, 30, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }))
       .find((e) => e.type === 'furnace_blast');

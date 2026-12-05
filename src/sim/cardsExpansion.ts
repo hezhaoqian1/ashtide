@@ -3305,7 +3305,7 @@ export function stepTurretPostFireExpansion(
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.05x).
+ * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.02x).
  */
 export function computePierceAndBankshotMult(
   state: SimState,
@@ -3499,7 +3499,7 @@ export function commitGuardrailBounce(
   proj.prevY = proj.y;
   proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
   proj.hasWallBounced = true;
-  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.05 double-hit;
+  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.02 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
@@ -5997,7 +5997,7 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.05, 1.05, 0.05, 10)
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.02, 1.02, 0.05, 10)
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   return dmg;

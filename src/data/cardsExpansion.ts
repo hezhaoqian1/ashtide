@@ -325,20 +325,20 @@ export type ExpansionCardEffect =
       readonly maxWallBounces: number;
       /** 未经护栏反弹的常规直射伤害倍率，默认 0.80 */
       readonly unbankedDamageMultiplier: number;
-      /** 经护栏反弹后的伤害倍率，默认 1.12 */
+      /** 经护栏反弹后的伤害倍率，默认 1.02 */
       readonly bankedDamageMultiplier: number;
       /** 经护栏反弹后附加的贯穿层数，默认 1 */
       readonly bankedPierceBonus: number;
-      /** 经护栏反弹后附加的破甲值，默认 0.10 */
+      /** 经护栏反弹后附加的破甲值，默认 0.05 */
       readonly bankedArmorShredBonus: number;
-      /** 经护栏反弹后相对基础射程的延长倍率，默认 1.25 */
+      /** 经护栏反弹后相对基础射程的延长倍率，默认 1.12 */
       readonly bankedRangeMultiplier: number;
     }
   | {
       readonly kind: 'overkill_concussion_blast';
       /** 常规直击伤害倍率（代价），默认 0.88 */
       readonly directDamageMultiplier: number;
-      /** 溢出伤害转化为定向冲击锥的比例，默认 0.65 */
+      /** 溢出伤害转化为定向冲击锥的比例，默认 0.45 */
       readonly overkillTransferRatio: number;
       /** 定向冲击锥射程（路距单位，sim 内乘 ROAD_TO_WORLD_SCALE），默认 65 */
       readonly radiusRoadUnits: number;
@@ -348,9 +348,9 @@ export type ExpansionCardEffect =
       readonly armorShred: number;
       /** 冲击锥击退（路距单位），默认 24 */
       readonly knockbackRoadUnits: number;
-      /** 单次冲击锥税前封顶倍率（乘以主炮基础单发伤 spec.damage），默认 1.50 */
+      /** 单次冲击锥税前封顶倍率（乘以主炮基础单发伤 spec.damage），默认 0.95 */
       readonly maxBlastBaseDamageMult: number;
-      /** 同帧（单 tick）最多触发次数硬上限，默认 2 */
+      /** 同帧（单 tick）最多触发次数硬上限，默认 1 */
       readonly maxTriggersPerTick: number;
     }
   | {
