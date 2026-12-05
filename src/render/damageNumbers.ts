@@ -30,6 +30,12 @@ export interface PendingImpactSlash {
   readonly alpha: number;
 }
 
+export interface BossSilhouetteExtents {
+  readonly halfWidth?: number | undefined;
+  readonly topExtent?: number | undefined;
+  readonly bottomExtent?: number | undefined;
+}
+
 export interface DamageNumberItem {
   readonly id: number;
   readonly text: string;
@@ -61,6 +67,10 @@ const ENTITY_BODY_CORE_RATIO = 0.72;
 const NON_BOSS_HULL_RIM_PAD_PX = 2;
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
 const BOSS_SILHOUETTE_BOTTOM_RATIO = 0.85;
+const BOSS_SILHOUETTE_MOVE_RESET_PX = 4;
+const BOSS_SILHOUETTE_MOVE_RESET_PX_SQ =
+  BOSS_SILHOUETTE_MOVE_RESET_PX * BOSS_SILHOUETTE_MOVE_RESET_PX;
+const BOSS_SILHOUETTE_TELEPORT_THRESHOLD_PX = 24;
 const BOSS_CROWN_CLEAR_GAP_Y = 2;
 const BOSS_CROWN_CLAMP_PAD_PX = 0.5;
 const SHOULDER_CLEAR_GAP_X = 10;
@@ -617,6 +627,9 @@ export class DamageNumberPool {
   private bossSilhouetteX = 0;
   private bossSilhouetteY = 0;
   private bossSilhouetteRadius = 0;
+  private bossSilhouetteHalfX = 0;
+  private bossSilhouetteTopExtent = 0;
+  private bossSilhouetteBottomExtent = 0;
 
   private static buildTierSpec(
     config: DamageNumberTierConfig,
@@ -1207,33 +1220,76 @@ export class DamageNumberPool {
 
   /**
    * Configures the active Boss visual hull silhouette exclusion box for non-Boss escort popups.
+   * Optional `extents` override the default `(0.9r, 1.0r, 0.85r)` hull box when real Boss armor
+   * wings, crown spikes, or lower jaw extend further (e.g. `1.12r / 1.08r / 1.18r`).
    * Non-finite coordinates or non-positive radius clear the exclusion. Dirty-checked and zero-GC.
    */
-  setBossSilhouetteExclusion(x: number, y: number, radius: number): void {
+  setBossSilhouetteExclusion(
+    x: number,
+    y: number,
+    radius: number,
+    extents?: BossSilhouetteExtents,
+  ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) {
       this.clearBossSilhouetteExclusion();
       return;
     }
+    const rawHalfW = extents?.halfWidth;
+    const rawTopExt = extents?.topExtent;
+    const rawBotExt = extents?.bottomExtent;
+    const nextHalfX =
+      rawHalfW !== undefined && Number.isFinite(rawHalfW) && rawHalfW > 0
+        ? rawHalfW
+        : radius * BOSS_CROWN_WIDTH_RATIO;
+    const nextTopExtent =
+      rawTopExt !== undefined && Number.isFinite(rawTopExt) && rawTopExt > 0 ? rawTopExt : radius;
+    const nextBottomExtent =
+      rawBotExt !== undefined && Number.isFinite(rawBotExt) && rawBotExt > 0
+        ? rawBotExt
+        : radius * BOSS_SILHOUETTE_BOTTOM_RATIO;
     if (
       this.bossSilhouetteActive &&
       this.bossSilhouetteX === x &&
       this.bossSilhouetteY === y &&
-      this.bossSilhouetteRadius === radius
+      this.bossSilhouetteRadius === radius &&
+      this.bossSilhouetteHalfX === nextHalfX &&
+      this.bossSilhouetteTopExtent === nextTopExtent &&
+      this.bossSilhouetteBottomExtent === nextBottomExtent
     ) {
       return;
     }
     const wasActive = this.bossSilhouetteActive;
     const prevBossX = this.bossSilhouetteX;
     const prevBossY = this.bossSilhouetteY;
-    const prevBossR = this.bossSilhouetteRadius;
+    const prevBossHalfX = this.bossSilhouetteHalfX;
+    const prevBossTopExtent = this.bossSilhouetteTopExtent;
+    const prevBossBottomExtent = this.bossSilhouetteBottomExtent;
     this.bossSilhouetteActive = true;
     this.bossSilhouetteX = x;
     this.bossSilhouetteY = y;
     this.bossSilhouetteRadius = radius;
+    this.bossSilhouetteHalfX = nextHalfX;
+    this.bossSilhouetteTopExtent = nextTopExtent;
+    this.bossSilhouetteBottomExtent = nextBottomExtent;
 
-    const paddedHalfX = radius * BOSS_CROWN_WIDTH_RATIO + BOSS_CROWN_CLAMP_PAD_PX;
-    const paddedTopY = y - radius - BOSS_CROWN_CLAMP_PAD_PX;
-    const paddedBotY = y + radius * BOSS_SILHOUETTE_BOTTOM_RATIO + BOSS_CROWN_CLAMP_PAD_PX;
+    const moveDx = x - prevBossX;
+    const moveDy = y - prevBossY;
+    const halfXDelta = nextHalfX - prevBossHalfX;
+    const topDelta = nextTopExtent - prevBossTopExtent;
+    const botDelta = nextBottomExtent - prevBossBottomExtent;
+    if (
+      wasActive &&
+      (moveDx * moveDx + moveDy * moveDy > BOSS_SILHOUETTE_MOVE_RESET_PX_SQ ||
+        (halfXDelta < 0 ? -halfXDelta : halfXDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX ||
+        (topDelta < 0 ? -topDelta : topDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX ||
+        (botDelta < 0 ? -botDelta : botDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX)
+    ) {
+      this.bossSilhouetteBackoffFrames.fill(0);
+    }
+
+    const paddedHalfX = nextHalfX + BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedTopY = y - nextTopExtent - BOSS_CROWN_CLAMP_PAD_PX;
+    const paddedBotY = y + nextBottomExtent + BOSS_CROWN_CLAMP_PAD_PX;
 
     let dirty = false;
     for (let i = 0; i < this.slots.length; i += 1) {
@@ -1256,16 +1312,30 @@ export class DamageNumberPool {
         const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
         const beforeX = slot.x;
         const beforeY = slot.y;
+        const originX =
+          this.hasFrameSyncOrigin[i] === 1 ? this.frameSyncOriginX[i]! : beforeX;
+        const originY =
+          this.hasFrameSyncOrigin[i] === 1 ? this.frameSyncOriginY[i]! : beforeY;
         this.holdSlotOutsideBossSilhouette(
           slot,
           beforeX,
           beforeY,
+          originX,
+          originY,
           prevBossX,
           prevBossY,
-          prevBossR,
+          prevBossHalfX,
+          prevBossTopExtent,
+          prevBossBottomExtent,
           rect,
+          true,
         );
         if (slot.x !== beforeX || slot.y !== beforeY) {
+          if (this.hasFrameSyncOrigin[i] === 0) {
+            this.frameSyncOriginX[i] = beforeX;
+            this.frameSyncOriginY[i] = beforeY;
+            this.hasFrameSyncOrigin[i] = 1;
+          }
           slot.sepOffsetX += slot.x - beforeX;
           slot.sepOffsetY += slot.y - beforeY;
           this.relocBackoffFrames[i] = 0;
@@ -1307,6 +1377,9 @@ export class DamageNumberPool {
     this.bossSilhouetteX = 0;
     this.bossSilhouetteY = 0;
     this.bossSilhouetteRadius = 0;
+    this.bossSilhouetteHalfX = 0;
+    this.bossSilhouetteTopExtent = 0;
+    this.bossSilhouetteBottomExtent = 0;
     this.bossSilhouetteBackoffFrames.fill(0);
     if (this.hasActiveSlot()) {
       this.collisionsDirty = true;
@@ -1325,10 +1398,9 @@ export class DamageNumberPool {
     if (!this.bossSilhouetteActive) {
       return false;
     }
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
-    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
-    const bossBottomY =
-      this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
+    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
+    const bossBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
     const dx = x - this.bossSilhouetteX;
     return (
       (dx < 0 ? -dx : dx) < halfW + bossHalfX - 1e-4 &&
@@ -1341,10 +1413,9 @@ export class DamageNumberPool {
     if (!this.bossSilhouetteActive) {
       return false;
     }
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
-    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
-    const bossBottomY =
-      this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
+    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
+    const bossBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
     const dx = x - this.bossSilhouetteX;
     return (
       (dx < 0 ? -dx : dx) < halfW + bossHalfX &&
@@ -1357,10 +1428,9 @@ export class DamageNumberPool {
     if (!this.bossSilhouetteActive) {
       return false;
     }
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
-    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
-    const bossBottomY =
-      this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
+    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
+    const bossBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
     const dx = x - this.bossSilhouetteX;
     return (
       (dx < 0 ? -dx : dx) < halfW + bossHalfX + BOSS_CROWN_CLAMP_PAD_PX &&
@@ -1376,7 +1446,7 @@ export class DamageNumberPool {
     maxX: number,
     prefSide: 1 | -1,
   ): number {
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
     const leftEdge = this.bossSilhouetteX - bossHalfX - halfW - BOSS_CROWN_CLAMP_PAD_PX;
     const rightEdge = this.bossSilhouetteX + bossHalfX + halfW + BOSS_CROWN_CLAMP_PAD_PX;
     const leftOk = minX <= leftEdge;
@@ -1417,7 +1487,7 @@ export class DamageNumberPool {
       return;
     }
     const halfW = slot.boxWidth * 0.5;
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
     const clearX = halfW + bossHalfX;
     const onLeft = slot.x <= this.bossSilhouetteX - clearX + 1e-4;
     const onRight = slot.x >= this.bossSilhouetteX + clearX - 1e-4;
@@ -1425,12 +1495,11 @@ export class DamageNumberPool {
       return;
     }
     const halfH = slot.boxHeight * 0.5;
-    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
+    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
     if (slot.y + halfH <= bossTopY + 1e-4) {
       return;
     }
-    const bossBottomY =
-      this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+    const bossBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
     if (slot.y - slot.risePx - halfH >= bossBottomY - 1e-4) {
       return;
     }
@@ -1458,10 +1527,9 @@ export class DamageNumberPool {
     if (!this.bossSilhouetteActive) {
       return fallbackDirX;
     }
-    const bossHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
-    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
-    const bossBottomY =
-      this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
+    const bossTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
+    const bossBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
     const dx = x - this.bossSilhouetteX;
     const absDx = dx < 0 ? -dx : dx;
     if (
@@ -2420,12 +2488,11 @@ export class DamageNumberPool {
     const maxY = safeRect ? safeRect.maxY : Number.POSITIVE_INFINITY;
     const bx = this.bossSilhouetteX;
     const by = this.bossSilhouetteY;
-    const br = this.bossSilhouetteRadius;
-    const bossHalfX = br * BOSS_CROWN_WIDTH_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
     const leftOutX = bx - bossHalfX - halfW - BOSS_CROWN_CLAMP_PAD_PX;
     const rightOutX = bx + bossHalfX + halfW + BOSS_CROWN_CLAMP_PAD_PX;
-    const aboveY = by - br - halfH - BOSS_CROWN_CLAMP_PAD_PX;
-    const belowY = by + br * BOSS_SILHOUETTE_BOTTOM_RATIO + halfH + BOSS_CROWN_CLAMP_PAD_PX;
+    const aboveY = by - this.bossSilhouetteTopExtent - halfH - BOSS_CROWN_CLAMP_PAD_PX;
+    const belowY = by + this.bossSilhouetteBottomExtent + halfH + BOSS_CROWN_CLAMP_PAD_PX;
     const primFlankX = prefSide === 1 ? rightOutX : leftOutX;
     const oppFlankX = prefSide === 1 ? leftOutX : rightOutX;
     const clampedOrigX = safeRect ? clamp(origX, minX, maxX) : origX;
@@ -2441,7 +2508,7 @@ export class DamageNumberPool {
     let bestY = clampedOrigY;
     let bestScore = Number.POSITIVE_INFINITY;
 
-    for (let c = 0; c < 21; c += 1) {
+    for (let c = 0; c < 23; c += 1) {
       let px = clampedOrigX;
       let py = clampedOrigY;
       switch (c) {
@@ -2524,6 +2591,20 @@ export class DamageNumberPool {
         case 19:
           px = primFlankX;
           py = belowY;
+          break;
+        case 20:
+          if (minX <= leftOutX && rightOutX <= maxX) {
+            continue;
+          }
+          px = clampedOrigX;
+          py = aboveY - stepY;
+          break;
+        case 21:
+          if (minX <= leftOutX && rightOutX <= maxX) {
+            continue;
+          }
+          px = clampedOrigX;
+          py = belowY + stepY;
           break;
         default:
           px = this.projectOutsideBossSilhouetteX(clampedOrigX, halfW, minX, maxX, prefSide);
@@ -2680,10 +2761,9 @@ export class DamageNumberPool {
     let bossBelowOutOk = false;
     let effectiveComboDirX: 1 | -1 = comboDirX;
     if (avoidBossSilhouette) {
-      const bossSilHalfX = this.bossSilhouetteRadius * BOSS_CROWN_WIDTH_RATIO;
-      const bossSilTopY = this.bossSilhouetteY - this.bossSilhouetteRadius;
-      const bossSilBottomY =
-        this.bossSilhouetteY + this.bossSilhouetteRadius * BOSS_SILHOUETTE_BOTTOM_RATIO;
+      const bossSilHalfX = this.bossSilhouetteHalfX;
+      const bossSilTopY = this.bossSilhouetteY - this.bossSilhouetteTopExtent;
+      const bossSilBottomY = this.bossSilhouetteY + this.bossSilhouetteBottomExtent;
       bossLeftOutX = this.bossSilhouetteX - bossSilHalfX - halfW - BOSS_CROWN_CLAMP_PAD_PX;
       bossRightOutX = this.bossSilhouetteX + bossSilHalfX + halfW + BOSS_CROWN_CLAMP_PAD_PX;
       bossLeftOutOk = safeMinX <= bossLeftOutX;
@@ -4204,14 +4284,23 @@ export class DamageNumberPool {
           }
           const beforeHoldX = slot.x;
           const beforeHoldY = slot.y;
+          const originX =
+            this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginX[slotIdx]! : prevX;
+          const originY =
+            this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginY[slotIdx]! : prevY;
           this.holdSlotOutsideBossSilhouette(
             slot,
             prevX,
             prevY,
+            originX,
+            originY,
             this.bossSilhouetteX,
             this.bossSilhouetteY,
-            this.bossSilhouetteRadius,
+            this.bossSilhouetteHalfX,
+            this.bossSilhouetteTopExtent,
+            this.bossSilhouetteBottomExtent,
             rect,
+            false,
           );
           if (slot.x !== beforeHoldX) {
             slot.sepOffsetX += slot.x - beforeHoldX;
@@ -5065,12 +5154,11 @@ export class DamageNumberPool {
     const clampedOrigY = hasRect ? clamp(origY, rMinY, rMaxY) : origY;
     const bx = this.bossSilhouetteX;
     const by = this.bossSilhouetteY;
-    const br = this.bossSilhouetteRadius;
-    const bossHalfX = br * BOSS_CROWN_WIDTH_RATIO;
+    const bossHalfX = this.bossSilhouetteHalfX;
     const leftOutX = bx - bossHalfX - halfW - BOSS_CROWN_CLAMP_PAD_PX;
     const rightOutX = bx + bossHalfX + halfW + BOSS_CROWN_CLAMP_PAD_PX;
-    const aboveY = by - br - halfH - BOSS_CROWN_CLAMP_PAD_PX;
-    const belowY = by + br * BOSS_SILHOUETTE_BOTTOM_RATIO + halfH + BOSS_CROWN_CLAMP_PAD_PX;
+    const aboveY = by - this.bossSilhouetteTopExtent - halfH - BOSS_CROWN_CLAMP_PAD_PX;
+    const belowY = by + this.bossSilhouetteBottomExtent + halfH + BOSS_CROWN_CLAMP_PAD_PX;
     const leftOutOk = rMinX <= leftOutX;
     const rightOutOk = rightOutX <= rMaxX;
     const rawSide: 1 | -1 = origX >= bx ? 1 : -1;
@@ -5098,7 +5186,7 @@ export class DamageNumberPool {
 
     const primFlankX = prefSide === 1 ? rightOutX : leftOutX;
     const oppFlankX = prefSide === 1 ? leftOutX : rightOutX;
-    for (let c = 0; c < 21; c += 1) {
+    for (let c = 0; c < 23; c += 1) {
       let tx = clampedOrigX;
       let ty = clampedOrigY;
       switch (c) {
@@ -5122,6 +5210,20 @@ export class DamageNumberPool {
         case 17: tx = clampedOrigX + prefSide * stepX; ty = belowY; break;
         case 18: tx = clampedOrigX - prefSide * stepX; ty = belowY; break;
         case 19: tx = primFlankX; ty = belowY; break;
+        case 20:
+          if (leftOutOk && rightOutOk) {
+            continue;
+          }
+          tx = clampedOrigX;
+          ty = aboveY - stepY;
+          break;
+        case 21:
+          if (leftOutOk && rightOutOk) {
+            continue;
+          }
+          tx = clampedOrigX;
+          ty = belowY + stepY;
+          break;
         default:
           tx = this.projectOutsideBossSilhouetteX(clampedOrigX, halfW, rMinX, rMaxX, prefSide);
           ty = clampedOrigY;
@@ -5992,12 +6094,11 @@ export class DamageNumberPool {
     const halfH = slot.boxHeight * 0.5;
     const bx = this.bossSilhouetteX;
     const by = this.bossSilhouetteY;
-    const br = this.bossSilhouetteRadius;
-    const bossHalfX = halfW + br * BOSS_CROWN_WIDTH_RATIO;
+    const bossHalfX = halfW + this.bossSilhouetteHalfX;
     const bossLeftX = bx - bossHalfX;
     const bossRightX = bx + bossHalfX;
-    const bossTopY = by - br - halfH;
-    const bossBotY = by + br * BOSS_SILHOUETTE_BOTTOM_RATIO + halfH;
+    const bossTopY = by - this.bossSilhouetteTopExtent - halfH;
+    const bossBotY = by + this.bossSilhouetteBottomExtent + halfH;
     const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
     const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
     const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
@@ -6086,10 +6187,15 @@ export class DamageNumberPool {
     slot: DamageNumberSlot,
     prevX: number,
     prevY: number,
+    originX: number,
+    originY: number,
     prevBossX: number,
     prevBossY: number,
-    prevBossR: number,
+    prevBossHalfX: number,
+    prevBossTopExtent: number,
+    prevBossBottomExtent: number,
     rect: SafeRect | null,
+    allowEscape = false,
   ): void {
     if (!this.isBossSilhouetteSubject(slot)) {
       return;
@@ -6098,12 +6204,14 @@ export class DamageNumberPool {
     const halfH = slot.boxHeight * 0.5;
     const bx = this.bossSilhouetteX;
     const by = this.bossSilhouetteY;
-    const br = this.bossSilhouetteRadius;
-    const bossHalfX = halfW + br * BOSS_CROWN_WIDTH_RATIO;
+    const curHalfX = this.bossSilhouetteHalfX;
+    const curTopExt = this.bossSilhouetteTopExtent;
+    const curBotExt = this.bossSilhouetteBottomExtent;
+    const bossHalfX = halfW + curHalfX;
     const bossLeftX = bx - bossHalfX;
     const bossRightX = bx + bossHalfX;
-    const bossTopY = by - br - halfH;
-    const bossBotY = by + br * BOSS_SILHOUETTE_BOTTOM_RATIO + halfH;
+    const bossTopY = by - curTopExt - halfH;
+    const bossBotY = by + curBotExt + halfH;
     const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
     const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
     const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
@@ -6119,16 +6227,23 @@ export class DamageNumberPool {
       return;
     }
 
-    const prevBossHalfX = halfW + prevBossR * BOSS_CROWN_WIDTH_RATIO;
-    const prevBossLeftX = prevBossX - prevBossHalfX;
-    const prevBossRightX = prevBossX + prevBossHalfX;
-    const prevBossTopY = prevBossY - prevBossR - halfH;
-    const prevBossBotY = prevBossY + prevBossR * BOSS_SILHOUETTE_BOTTOM_RATIO + halfH;
+    const prevHalfXTotal = halfW + prevBossHalfX;
+    const prevBossLeftX = prevBossX - prevHalfXTotal;
+    const prevBossRightX = prevBossX + prevHalfXTotal;
+    const prevBossTopY = prevBossY - prevBossTopExtent - halfH;
+    const prevBossBotY = prevBossY + prevBossBottomExtent + halfH;
 
     const wasTop = prevY <= prevBossTopY + 1e-4 && (!rect || rect.minY <= bossTopY);
     const wasBot = prevY >= prevBossBotY - 1e-4 && (!rect || bossBotY <= rect.maxY);
     const wasRight = prevX >= prevBossRightX - 1e-4 && (!rect || bossRightX <= rect.maxX);
     const wasLeft = prevX <= prevBossLeftX + 1e-4 && (!rect || rect.minX <= bossLeftX);
+
+    const bossMoveDx = bx - prevBossX;
+    const bossMoveDy = by - prevBossY;
+    const bossTeleported =
+      allowEscape &&
+      ((bossMoveDx < 0 ? -bossMoveDx : bossMoveDx) > BOSS_SILHOUETTE_TELEPORT_THRESHOLD_PX ||
+        (bossMoveDy < 0 ? -bossMoveDy : bossMoveDy) > BOSS_SILHOUETTE_TELEPORT_THRESHOLD_PX);
 
     const hasYHold = wasTop || wasBot;
     const hasXHold = wasRight || wasLeft;
@@ -6139,49 +6254,152 @@ export class DamageNumberPool {
       holdAxisY = prevClearY > prevClearX;
     }
 
-    if (holdAxisY) {
-      if (wasTop) {
-        const heldY = rect ? Math.max(rect.minY, paddedTopY) : paddedTopY;
-        if (slot.y > heldY) {
-          slot.y = heldY;
+    let candX = slot.x;
+    let candY = slot.y;
+    if (!bossTeleported) {
+      if (holdAxisY) {
+        if (wasTop) {
+          const heldY = rect ? Math.max(rect.minY, paddedTopY) : paddedTopY;
+          if (candY > heldY) {
+            candY = heldY;
+          }
+        } else {
+          const heldY = rect ? Math.min(rect.maxY, paddedBotY) : paddedBotY;
+          if (candY < heldY) {
+            candY = heldY;
+          }
         }
-      } else {
-        const heldY = rect ? Math.min(rect.maxY, paddedBotY) : paddedBotY;
-        if (slot.y < heldY) {
-          slot.y = heldY;
+      } else if (wasRight) {
+        let heldX = rect ? Math.min(rect.maxX, paddedRightX) : paddedRightX;
+        if (
+          this.corridorActive &&
+          slot.y - halfH < this.corridorMaxY &&
+          prevX + halfW <= this.corridorMinX + 1e-4 &&
+          heldX + halfW > this.corridorMinX
+        ) {
+          const corrCap = this.corridorMinX - halfW;
+          if (corrCap >= bossRightX) {
+            heldX = Math.min(heldX, corrCap);
+          }
+        }
+        if (candX < heldX) {
+          candX = heldX;
+        }
+      } else if (wasLeft) {
+        let heldX = rect ? Math.max(rect.minX, paddedLeftX) : paddedLeftX;
+        if (
+          this.corridorActive &&
+          slot.y - halfH < this.corridorMaxY &&
+          prevX - halfW >= this.corridorMaxX - 1e-4 &&
+          heldX - halfW < this.corridorMaxX
+        ) {
+          const corrCap = this.corridorMaxX + halfW;
+          if (corrCap <= bossLeftX) {
+            heldX = Math.max(heldX, corrCap);
+          }
+        }
+        if (candX > heldX) {
+          candX = heldX;
         }
       }
-    } else if (wasRight) {
-      let heldX = rect ? Math.min(rect.maxX, paddedRightX) : paddedRightX;
-      if (
+    }
+
+    const primDx = candX - originX;
+    const primDy = candY - originY;
+    const wasInCorridor =
+      this.corridorActive && this.overlapsCorridor(prevX, prevY, halfW, halfH);
+    const primCrossesCorridor =
+      this.corridorActive &&
+      wasInCorridor !== this.overlapsCorridor(candX, candY, halfW, halfH);
+    if (
+      (candX !== slot.x || candY !== slot.y) &&
+      primDx * primDx + primDy * primDy <= MAX_STD_FRAME_DISP_SQ &&
+      !primCrossesCorridor
+    ) {
+      slot.x = candX;
+      slot.y = candY;
+    }
+
+    const prevDxBoss = prevX - prevBossX;
+    const overlapsPrevBoss =
+      (prevDxBoss < 0 ? -prevDxBoss : prevDxBoss) < prevHalfXTotal &&
+      prevY > prevBossTopY &&
+      prevY < prevBossBotY;
+    const bossChanged =
+      prevBossX !== bx ||
+      prevBossY !== by ||
+      prevBossHalfX !== curHalfX ||
+      prevBossTopExtent !== curTopExt ||
+      prevBossBottomExtent !== curBotExt;
+    const slotMovedBeforeHold = prevX !== slot.x || prevY !== slot.y;
+
+    // Wall/ceiling/bottom-clamped & Boss-teleport escape fallback: shift a previously-clear
+    // popup to the nearest clear side (above crown, below jaw, or opposite flank) inside `rect`
+    // within MAX_STD_FRAME_DISP, preserving corridor parity and non-Boss own-body clearance.
+    if (
+      allowEscape &&
+      (bossChanged || slotMovedBeforeHold) &&
+      !overlapsPrevBoss &&
+      this.overlapsBossSilhouetteStrict(slot.x, slot.y, halfW, halfH)
+    ) {
+      const avoidCorr =
         this.corridorActive &&
-        slot.y - halfH < this.corridorMaxY &&
-        prevX + halfW <= this.corridorMinX + 1e-4 &&
-        heldX + halfW > this.corridorMinX
-      ) {
-        const corrCap = this.corridorMinX - halfW;
-        if (corrCap >= bossRightX) {
-          heldX = Math.min(heldX, corrCap);
+        !wasInCorridor &&
+        this.canAvoidCorridor(
+          halfW,
+          halfH,
+          rect ? rect.minX : Number.NEGATIVE_INFINITY,
+          rect ? rect.maxX : Number.POSITIVE_INFINITY,
+          rect ? rect.maxY : Number.POSITIVE_INFINITY,
+        );
+      const hasOwnEntity = slot.hasEntityAnchor && slot.entityRadius > 0;
+      const ownEx = slot.lastTargetX;
+      const ownEy = slot.lastTargetY;
+      const ownEr = slot.entityRadius;
+      let bestX = slot.x;
+      let bestY = slot.y;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      for (let side = 0; side < 4; side += 1) {
+        let cx = slot.x;
+        let cy = slot.y;
+        switch (side) {
+          case 0:
+            cy = rect ? clamp(paddedTopY, rect.minY, rect.maxY) : paddedTopY;
+            break;
+          case 1:
+            cy = rect ? clamp(paddedBotY, rect.minY, rect.maxY) : paddedBotY;
+            break;
+          case 2:
+            cx = rect ? clamp(paddedLeftX, rect.minX, rect.maxX) : paddedLeftX;
+            break;
+          default:
+            cx = rect ? clamp(paddedRightX, rect.minX, rect.maxX) : paddedRightX;
+            break;
+        }
+        if (this.overlapsBossSilhouetteStrict(cx, cy, halfW, halfH)) {
+          continue;
+        }
+        if (avoidCorr && this.overlapsCorridor(cx, cy, halfW, halfH)) {
+          continue;
+        }
+        if (wasInCorridor && !this.overlapsCorridor(cx, cy, halfW, halfH)) {
+          continue;
+        }
+        if (hasOwnEntity && this.overlapsEntityBody(cx, cy, halfW, halfH, ownEx, ownEy, ownEr)) {
+          continue;
+        }
+        const jdx = cx - originX;
+        const jdy = cy - originY;
+        const distSq = jdx * jdx + jdy * jdy;
+        if (distSq <= MAX_STD_FRAME_DISP_SQ && distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestX = cx;
+          bestY = cy;
         }
       }
-      if (slot.x < heldX) {
-        slot.x = heldX;
-      }
-    } else if (wasLeft) {
-      let heldX = rect ? Math.max(rect.minX, paddedLeftX) : paddedLeftX;
-      if (
-        this.corridorActive &&
-        slot.y - halfH < this.corridorMaxY &&
-        prevX - halfW >= this.corridorMaxX - 1e-4 &&
-        heldX - halfW < this.corridorMaxX
-      ) {
-        const corrCap = this.corridorMaxX + halfW;
-        if (corrCap <= bossLeftX) {
-          heldX = Math.max(heldX, corrCap);
-        }
-      }
-      if (slot.x > heldX) {
-        slot.x = heldX;
+      if (bestDistSq < Number.POSITIVE_INFINITY) {
+        slot.x = bestX;
+        slot.y = bestY;
       }
     }
   }
@@ -6266,8 +6484,9 @@ export class DamageNumberPool {
     const bossEx = avoidBossSil ? this.bossSilhouetteX : m.lastTargetX;
     const bossEy = avoidBossSil ? this.bossSilhouetteY : m.lastTargetY;
     const bossEr = avoidBossSil ? this.bossSilhouetteRadius : m.entityRadius;
+    const bossTopExt = avoidBossSil ? this.bossSilhouetteTopExtent : m.entityRadius;
     const bossShoulderOffX = avoidBossSil
-      ? bossEr * BOSS_CROWN_WIDTH_RATIO + halfW + BOSS_CROWN_CLAMP_PAD_PX
+      ? this.bossSilhouetteHalfX + halfW + BOSS_CROWN_CLAMP_PAD_PX
       : bossEr + halfW + SHOULDER_TIGHT_GAP_X;
     const bossShoulderY = bossEy - (halfH > 28 ? halfH * 0.5 : bossEr * 0.35);
     for (let c = 0; c < candCount; c += 1) {
@@ -6297,7 +6516,7 @@ export class DamageNumberPool {
           rawTy =
             avoidOwnBody && !avoidBossSil
               ? ownEy + ownEr + halfH + BELOW_FEET_GAP_Y
-              : bossEy - bossEr - halfH - BOSS_CROWN_CLEAR_GAP_Y;
+              : bossEy - bossTopExt - halfH - BOSS_CROWN_CLEAR_GAP_Y;
           break;
       }
       const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
@@ -7461,10 +7680,15 @@ export class DamageNumberPool {
           slot,
           prevX,
           prevY,
+          prevX,
+          prevY,
           this.bossSilhouetteX,
           this.bossSilhouetteY,
-          this.bossSilhouetteRadius,
+          this.bossSilhouetteHalfX,
+          this.bossSilhouetteTopExtent,
+          this.bossSilhouetteBottomExtent,
           rect,
+          false,
         );
       }
       // Hold already-below-corridor slots at >= corridorMaxY + halfH so upward risePx never drags
@@ -7714,6 +7938,9 @@ export class DamageNumberPool {
     this.bossSilhouetteX = 0;
     this.bossSilhouetteY = 0;
     this.bossSilhouetteRadius = 0;
+    this.bossSilhouetteHalfX = 0;
+    this.bossSilhouetteTopExtent = 0;
+    this.bossSilhouetteBottomExtent = 0;
     this.relocatedThisFrame.fill(0);
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);
