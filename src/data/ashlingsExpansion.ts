@@ -1033,28 +1033,51 @@ const CINDER_BROOD_FISSION_VARIANT: AshlingEliteVariantDef = {
   cue: '裂核精英 · 击杀除2只烬镖外再裂1只灰螨，优先远距清核',
 };
 
+const SLAG_AEGIS_BASTION: AshlingEliteVariantDef = {
+  id: 'slag-aegis-bastion',
+  baseAshlingId: 'slag-aegis',
+  affixId: 'bastion',
+  name: '磐甲熔渣盾卫',
+  debutTide: 11,
+  cue: '1.3×磐甲阻穿厚盾78%减伤 · 破甲碎盾即现脆核',
+};
+
 /**
- * Commits E1..E12 register 1 species elite variant per commit.
- * Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+).
+ * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
+ * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
+ * - Commit E2: #7 slag-aegis (`slag-aegis-bastion`, bastion T11+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
+  SLAG_AEGIS_BASTION,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   Record<string, AshlingEliteVariantDef>
 > = {
   [CINDER_BROOD_FISSION_VARIANT.id]: CINDER_BROOD_FISSION_VARIANT,
+  [SLAG_AEGIS_BASTION.id]: SLAG_AEGIS_BASTION,
 };
 
 /**
- * Per-tide elite promotion schedules using 1:1 `replaceBaseCount` (T1–T11, T15 & T20 Boss tides strictly untouched).
- * Commit E1 promotes #11 cinder-brood (`fission`) on T12/T14/T16/T19 with zero extra unit bloat
- * (T20 omitted so audit-r29-perf Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
+ * Per-tide 1:1 `replaceBaseCount` elite replacement schedules (T10+ only; zero bastion on T10;
+ * T1–T10, T15 & T20 Boss tides strictly untouched so Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
+ * - Commit E1: #11 cinder-brood (`fission`) on T12/T14/T16/T19
+ * - Commit E2: #7 slag-aegis (`bastion`) on T11/T14/T17/T19
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
 > = {
+  11: [
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 4.9,
+      intervalSec: 4.5,
+      replaceBaseCount: 1,
+    },
+  ],
   12: [
     {
       ashlingId: 'cinder-brood',
@@ -1074,6 +1097,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 2.7,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 5.1,
+      intervalSec: 4.6,
+      replaceBaseCount: 1,
+    },
   ],
   16: [
     {
@@ -1081,6 +1112,16 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       affixId: 'fission',
       count: 1,
       startDelaySec: 4.0,
+      intervalSec: 3.8,
+      replaceBaseCount: 1,
+    },
+  ],
+  17: [
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 8.0,
       intervalSec: 3.8,
       replaceBaseCount: 1,
     },
@@ -1093,6 +1134,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 2.4,
       intervalSec: 5.5,
       replaceBaseCount: 2,
+    },
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 7.6,
+      intervalSec: 3.6,
+      replaceBaseCount: 1,
     },
   ],
 };
