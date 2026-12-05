@@ -83,10 +83,15 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 4.5,
-        telegraphSec: 0.75,
+        telegraphSec: 1.0,
         durationSec: 1.1,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.95,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.06,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 70,
       },
     },
   ],
