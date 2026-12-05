@@ -839,6 +839,7 @@ export interface HitEvent {
   readonly flashMs: number;
   readonly isCounterSalvo?: boolean;
   readonly bypassedShield?: boolean;
+  readonly shieldBroken?: boolean;
 }
 
 export interface KillEvent {
