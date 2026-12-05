@@ -328,6 +328,8 @@ export class PhaserDamageNumberRenderer {
   private slashDecisionCount = 0;
   private slashDecisionCursor = 0;
   private renderFrameGen = 0;
+  private globalBrightCdMs = 0;
+  private globalBrightBurstOpenedThisFrame = false;
   private critSlashBrightCdMs = 0;
   private normalBaselineBrightCdMs = 0;
   private lastSceneTimeNow = Number.NaN;
@@ -836,6 +838,18 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  private consumeGlobalBrightBurst(): boolean {
+    if (this.globalBrightBurstOpenedThisFrame) {
+      return true;
+    }
+    if (this.globalBrightCdMs > 0) {
+      return false;
+    }
+    this.globalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    this.globalBrightBurstOpenedThisFrame = true;
+    return true;
+  }
+
   private resolveCritSlashBright(itemId: number): boolean {
     const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.slashDecisionCount; i += 1) {
@@ -844,7 +858,7 @@ export class PhaserDamageNumberRenderer {
         return this.slashDecisionBright[i] === 1;
       }
     }
-    const isBright = this.critSlashBrightCdMs <= 0;
+    const isBright = this.critSlashBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
     }
@@ -1146,6 +1160,7 @@ export class PhaserDamageNumberRenderer {
       return;
     }
 
+    this.globalBrightBurstOpenedThisFrame = false;
     this.renderFrameGen = (this.renderFrameGen + 1) >>> 0;
     if (this.renderFrameGen === 0) {
       this.renderFrameGen = 1;
@@ -1165,7 +1180,7 @@ export class PhaserDamageNumberRenderer {
     }
     const frameGen = this.renderFrameGen;
 
-    // Advance independent >= 340ms bright refractory cooldowns (explicit dtMs -> monotonic scene.time.now -> surviving item ageMs delta)
+    // Advance shared + per-channel >= 340ms bright refractory cooldowns (explicit dtMs -> monotonic scene.time.now -> surviving item ageMs delta)
     const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
     const hasFiniteSceneTime = typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow);
     const hasLastSceneTime = Number.isFinite(this.lastSceneTimeNow);
@@ -1214,6 +1229,9 @@ export class PhaserDamageNumberRenderer {
       }
     }
     if (frameDt > 0) {
+      if (this.globalBrightCdMs > 0) {
+        this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - frameDt);
+      }
       if (this.critSlashBrightCdMs > 0) {
         this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - frameDt);
       }
@@ -1353,9 +1371,15 @@ export class PhaserDamageNumberRenderer {
           this.drawArmoredAccent(item.text.length, fontSizePx, cx, cy, scale, alpha);
           textX = cx + 4 * scale;
         } else if (item.tier === 'normal') {
-          if (!slot.baselineEvaluated && ageMs >= 0 && ageMs < 100 && alpha > 0.01) {
+          if (
+            !slot.baselineEvaluated &&
+            ageMs >= 0 &&
+            ageMs < 100 &&
+            clamp01(1 - ageMs / 100) * alpha > 0.01
+          ) {
             slot.baselineEvaluated = true;
-            if (this.normalBaselineBrightCdMs <= 0) {
+            const isBright = this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
+            if (isBright) {
               slot.brightBaseline = true;
               this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
             } else {
@@ -1436,6 +1460,8 @@ export class PhaserDamageNumberRenderer {
     }
     this.baseGfx.clear();
     this.critGfx.clear();
+    this.globalBrightCdMs = 0;
+    this.globalBrightBurstOpenedThisFrame = false;
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
     this.lastSceneTimeNow = Number.NaN;
@@ -1493,6 +1519,8 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     this.destroyed = true;
+    this.globalBrightCdMs = 0;
+    this.globalBrightBurstOpenedThisFrame = false;
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
     this.lastSceneTimeNow = Number.NaN;
