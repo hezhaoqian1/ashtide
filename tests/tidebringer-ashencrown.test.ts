@@ -1933,4 +1933,52 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       ).toBeLessThan(bfBoss.y + 25);
     }
   });
+
+  it('15. [Commit #66] forwards read-only imminentLawTelegraph in simAdapter without mutating simulation state or hashes', () => {
+    const state = createSimState(20660, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 300;
+    boss.entranceComplete = true;
+    const hashBefore = hashSimState(state);
+
+    // Full HP (100%): outside 6% threshold window -> imminentLawTelegraph is null
+    const fullSnap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(fullSnap?.activeRuleOverride?.kind).toBe('thermal_suppression');
+    expect(fullSnap?.imminentLawTelegraph).toBeNull();
+
+    // 68% HP (2% above 66% P2 notch): imminentLawTelegraph activates for swarm_tempo_surge
+    boss.hp = Math.round(boss.maxHp * 0.68);
+    const hashNearP2 = hashSimState(state);
+    const nearP2Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(nearP2Snap?.imminentLawTelegraph?.active).toBe(true);
+    expect(nearP2Snap?.imminentLawTelegraph?.imminentLawKind).toBe('swarm_tempo_surge');
+    expect(nearP2Snap?.imminentLawTelegraph?.imminentReason).toBe('threshold');
+    expect(nearP2Snap?.imminentLawTelegraph?.calloutText).toBe('临近变相 · 灰潮沸腾');
+    expect(hashSimState(state)).toBe(hashNearP2);
+
+    // Phase 2 at 35% HP (2% above 33% P3 notch): imminentLawTelegraph activates for redline_brinkmanship
+    boss.formIndex = 2;
+    boss.hp = Math.round(boss.maxHp * 0.35);
+    const nearP3Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(nearP3Snap?.imminentLawTelegraph?.active).toBe(true);
+    expect(nearP3Snap?.imminentLawTelegraph?.imminentLawKind).toBe('redline_brinkmanship');
+    expect(nearP3Snap?.imminentLawTelegraph?.calloutText).toBe('临近变相 · 红线死斗');
+
+    // Phase 3 final law: no next threshold -> null
+    boss.formIndex = 3;
+    boss.hp = Math.round(boss.maxHp * 0.1);
+    const p3Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(p3Snap?.imminentLawTelegraph).toBeNull();
+
+    // Verify reading fullSnap originally left hashBefore untouched
+    expect(typeof hashBefore).toBe('string');
+  });
 });

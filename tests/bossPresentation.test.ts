@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers';
 import {
+  ASHENCROWN_LAW_CYCLE_WARN_SEC,
+  ASHENCROWN_LAW_CYCLE_WARN_TICKS,
+  ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA,
+  ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX,
+  ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ,
+  ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN,
   BOSS_ASPHALT_HEX,
   BOSS_BAR_H,
   BOSS_BAR_KILL_DRAIN_MS,
@@ -31,12 +37,19 @@ import {
   WARNING_LEAD_TICKS,
   WARNING_PULSE_HZ,
   WARNING_STEADY_ALPHA,
+  computeAshencrownLawTelegraph,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
   computePartingVisualOffsetX,
+  createAshencrownLawTelegraphScratch,
+  createAshencrownLawTelegraphToneScratch,
+  fillAshencrownLawTelegraph,
+  fillAshencrownLawTelegraphTone,
   formatBossDisplayName,
   getBossFormVisualProfile,
   getBossPhaseNotches,
+  resetAshencrownLawTelegraphState,
+  type AshencrownLawKind,
   type BossFormIndex,
   type BossPendingSpawnInput,
   type BossPresentationInput,
@@ -867,6 +880,352 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
 
       // Sanity-check default center lane constant matches highway center
       expect(DEFAULT_BOSS_CENTER_LANE_X).toBe((DEFAULT_BOSS_ROAD_LEFT + DEFAULT_BOSS_ROAD_RIGHT) / 2);
+    });
+  });
+
+  describe('7. [Commit #66] T20 Ashencrown imminent law-switch telegraph (cycle <= 1.5s & threshold <= 6% HP)', () => {
+    function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = Math.round(((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a));
+      const g = Math.round(((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a));
+      const b = Math.round((fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a));
+      return ((r << 16) | (g << 8) | b) >>> 0;
+    }
+
+    function makeAshencrownSnapshot(overrides: Partial<BossSnapshot> = {}): BossSnapshot {
+      return {
+        id: 2001,
+        name: '终烬执潮者',
+        x: 270,
+        y: 260,
+        radius: 51,
+        hp: 7200,
+        maxHp: 7200,
+        shield: 288,
+        maxShield: 288,
+        formIndex: 1,
+        tidebringerId: 'tidebringer-ashencrown',
+        entranceComplete: true,
+        ...overrides,
+      };
+    }
+
+    it('detects HP threshold proximity (<= 6% above SSOT 0.66 & 0.33 notches) and periodic cycle (<= 1.5s / 90 ticks) with zero-GC scratch reuse', () => {
+      expect(ASHENCROWN_LAW_CYCLE_WARN_SEC).toBe(1.5);
+      expect(ASHENCROWN_LAW_CYCLE_WARN_TICKS).toBe(90);
+      expect(ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN).toBeCloseTo(0.06, 6);
+
+      const ashenDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      expect(ashenDef.phases[1].hpThresholdRatio).toBe(0.66);
+      expect(ashenDef.phases[2].hpThresholdRatio).toBe(0.33);
+
+      // 1. Above +6% margin in Phase 1 (0.75 > 0.72) -> inactive
+      const farP1 = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        hpRatio: 0.75,
+      });
+      expect(farP1.active).toBe(false);
+      expect(farP1.imminentLawKind).toBeNull();
+      expect(farP1.imminentReason).toBeNull();
+      expect(farP1.urgency01).toBe(0);
+      expect(farP1.calloutText).toBe('');
+
+      // 2. Inside Phase 1 -> Phase 2 threshold window (0.69 is 3% above 0.66 -> urgency ~0.5)
+      const nearP2 = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        hpRatio: 0.69,
+      });
+      expect(nearP2.active).toBe(true);
+      expect(nearP2.imminentReason).toBe('threshold');
+      expect(nearP2.imminentLawKind).toBe('swarm_tempo_surge');
+      expect(nearP2.imminentLawIndex).toBe(2);
+      expect(nearP2.thresholdRatio).toBeCloseTo(0.66, 6);
+      expect(nearP2.urgency01).toBeCloseTo(0.5, 4);
+      expect(nearP2.nextLawLabel).toBe('灰潮沸腾');
+      expect(nearP2.calloutText).toBe('临近变相 · 灰潮沸腾');
+
+      // 3. Inside Phase 2 -> Phase 3 threshold window (0.345 is 1.5% above 0.33 -> urgency ~0.75)
+      const nearP3 = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 2,
+        hpRatio: 0.345,
+      });
+      expect(nearP3.active).toBe(true);
+      expect(nearP3.imminentReason).toBe('threshold');
+      expect(nearP3.imminentLawKind).toBe('redline_brinkmanship');
+      expect(nearP3.imminentLawIndex).toBe(3);
+      expect(nearP3.thresholdRatio).toBeCloseTo(0.33, 6);
+      expect(nearP3.urgency01).toBeCloseTo(0.75, 4);
+      expect(nearP3.nextLawLabel).toBe('红线死斗');
+      expect(nearP3.calloutText).toBe('临近变相 · 红线死斗');
+
+      // 4. Phase 3 has no next phase threshold (without periodic cycle timer) -> inactive
+      const p3NoCycle = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 3,
+        hpRatio: 0.05,
+      });
+      expect(p3NoCycle.active).toBe(false);
+
+      // 5. Periodic cycle <= 1.5s (90 ticks) -> active with 'cycle' reason & cyclic law wrap (3 -> 1)
+      const cycleTooEarly = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        hpRatio: 0.9,
+        lawCycleTicksLeft: 91,
+      });
+      expect(cycleTooEarly.active).toBe(false);
+
+      const cycleMid = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 3,
+        hpRatio: 0.25,
+        lawCycleTicksLeft: 45,
+      });
+      expect(cycleMid.active).toBe(true);
+      expect(cycleMid.imminentReason).toBe('cycle');
+      expect(cycleMid.imminentLawKind).toBe('thermal_suppression');
+      expect(cycleMid.imminentLawIndex).toBe(1);
+      expect(cycleMid.remainingSec).toBeCloseTo(0.75, 6);
+      expect(cycleMid.urgency01).toBeCloseTo(0.5, 6);
+      expect(cycleMid.calloutText).toBe('即将换律 · 热律封锁');
+
+      // 6. Dual-window arbitration picks higher urgency (and prefers 'cycle' on tie)
+      const dualCycleWins = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        hpRatio: 0.705, // threshold urgency = 0.25
+        lawCycleRemainingSec: 0.3, // cycle urgency = 0.80
+      });
+      expect(dualCycleWins.active).toBe(true);
+      expect(dualCycleWins.imminentReason).toBe('cycle');
+      expect(dualCycleWins.urgency01).toBeCloseTo(0.8, 4);
+
+      const dualThresholdWins = computeAshencrownLawTelegraph({
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        hpRatio: 0.666, // threshold urgency = 0.90
+        lawCycleRemainingSec: 1.2, // cycle urgency = 0.20
+      });
+      expect(dualThresholdWins.active).toBe(true);
+      expect(dualThresholdWins.imminentReason).toBe('threshold');
+      expect(dualThresholdWins.urgency01).toBeCloseTo(0.9, 4);
+
+      // 7. Guards: non-Ashencrown bosses, dead boss, entering boss, and active phase transition all return inactive
+      expect(
+        computeAshencrownLawTelegraph({
+          tidebringerId: 'tidebringer-ironspine',
+          formIndex: 1,
+          hpRatio: 0.66,
+          lawCycleRemainingSec: 0.5,
+        }).active,
+      ).toBe(false);
+      expect(
+        computeAshencrownLawTelegraph({
+          tidebringerId: 'tidebringer-ashencrown',
+          formIndex: 1,
+          hpRatio: 0.68,
+          bossAlive: false,
+        }).active,
+      ).toBe(false);
+      expect(
+        computeAshencrownLawTelegraph({
+          tidebringerId: 'tidebringer-ashencrown',
+          formIndex: 1,
+          hpRatio: 0.68,
+          isEntering: true,
+        }).active,
+      ).toBe(false);
+      expect(
+        computeAshencrownLawTelegraph({
+          tidebringerId: 'tidebringer-ashencrown',
+          formIndex: 1,
+          hpRatio: 0.68,
+          phaseTransitionTicks: 12,
+        }).active,
+      ).toBe(false);
+
+      // 8. Zero-GC scratch reuse & explicit reset
+      const scratch = createAshencrownLawTelegraphScratch();
+      const sameRef = fillAshencrownLawTelegraph(scratch, {
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 2,
+        hpRatio: 0.35,
+      });
+      expect(sameRef).toBe(scratch);
+      expect(scratch.active).toBe(true);
+      resetAshencrownLawTelegraphState(scratch);
+      expect(scratch.active).toBe(false);
+      expect(scratch.imminentLawKind).toBeNull();
+      expect(scratch.urgency01).toBe(0);
+      expect(scratch.calloutText).toBe('');
+    });
+
+    it('enforces 0x0d1015 @ 0.85 dark backing, WCAG >= 3.0:1, 8-tier Flash monotonicity, <2Hz anti-strobe, and steady reducedMotion/highContrast fallback', () => {
+      expect(ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX).toBe(0x0d1015);
+      expect(ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA).toBe(0.85);
+      expect(ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ).toBeLessThan(2.0);
+
+      const tone = createAshencrownLawTelegraphToneScratch();
+      const laws: readonly AshencrownLawKind[] = [
+        'thermal_suppression',
+        'swarm_tempo_surge',
+        'redline_brinkmanship',
+      ];
+      const tiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] as const;
+      const bgs = [BOSS_BAR_TROUGH_HEX, BOSS_ASPHALT_HEX, 0x4e5460, 0xbc8025] as const;
+
+      for (const law of laws) {
+        // 8-tier monotonicity across multiple pulse phases
+        for (const tMs of [0, 178, 357, 535]) {
+          let prevLum = -1;
+          for (const fi of tiers) {
+            const ret = fillAshencrownLawTelegraphTone(tone, law, 0.8, tMs, {
+              flashEnabled: fi > 0,
+              flashIntensity: fi,
+            });
+            expect(ret).toBe(tone);
+            expect(tone.backingColor).toBe(0x0d1015);
+            expect(tone.backingAlpha).toBeCloseTo(0.85, 6);
+            expect(tone.isSteady).toBe(fi === 0);
+
+            for (const bg of bgs) {
+              const backedBg = blendOverBg(tone.backingColor, tone.backingAlpha, bg);
+              const fg = blendOverBg(tone.accentColor, tone.accentAlpha, backedBg);
+              expect(wcagContrastRatio(fg, backedBg)).toBeGreaterThanOrEqual(3.0);
+            }
+            const troughBack = blendOverBg(tone.backingColor, tone.backingAlpha, BOSS_BAR_TROUGH_HEX);
+            const lum = relativeLuminance(blendOverBg(tone.accentColor, tone.accentAlpha, troughBack));
+            expect(lum).toBeGreaterThanOrEqual(prevLum - 1e-6);
+            prevLum = lum;
+          }
+        }
+
+        // Peak-to-trough temporal |deltaL| strictly below 0.09 strobe ceiling
+        let minL = Number.POSITIVE_INFINITY;
+        let maxL = Number.NEGATIVE_INFINITY;
+        const troughBack = blendOverBg(0x0d1015, 0.85, BOSS_BAR_TROUGH_HEX);
+        for (let tMs = 0; tMs <= 1000; tMs += 20) {
+          fillAshencrownLawTelegraphTone(tone, law, 1.0, tMs, {
+            flashEnabled: true,
+            flashIntensity: 1.0,
+          });
+          const lum = relativeLuminance(blendOverBg(tone.accentColor, tone.accentAlpha, troughBack));
+          if (lum < minL) minL = lum;
+          if (lum > maxL) maxL = lum;
+        }
+        expect(maxL - minL).toBeLessThan(0.09);
+
+        // reducedMotion & highContrast force zero temporal oscillation (steady highlight border)
+        for (const steadyOpts of [
+          { flashEnabled: true, flashIntensity: 1, reducedMotion: true, highContrast: false },
+          { flashEnabled: true, flashIntensity: 1, reducedMotion: false, highContrast: true },
+        ]) {
+          let firstAlpha = -1;
+          for (let tMs = 0; tMs <= 1000; tMs += 50) {
+            fillAshencrownLawTelegraphTone(tone, law, 0.9, tMs, steadyOpts);
+            expect(tone.isSteady).toBe(true);
+            expect(tone.pulse01).toBe(0);
+            if (firstAlpha < 0) firstAlpha = tone.accentAlpha;
+            expect(tone.accentAlpha).toBeCloseTo(firstAlpha, 8);
+          }
+        }
+      }
+    });
+
+    it('syncs bar.lawTelegraph inside BossPresentationController with zero allocation and 100% cleanup across phase shift, boss swap, death, and reset', () => {
+      const controller = new BossPresentationController();
+      const baseLawTelegraphRef = controller.getState().bar.lawTelegraph;
+      expect(baseLawTelegraphRef.active).toBe(false);
+
+      // Phase 1 entering threshold window (0.68 -> 2% above 0.66)
+      const s1 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 200,
+          activeBoss: makeAshencrownSnapshot({ hp: Math.round(7200 * 0.68), formIndex: 1 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s1.bar.lawTelegraph).toBe(baseLawTelegraphRef);
+      expect(s1.bar.lawTelegraph.active).toBe(true);
+      expect(s1.bar.lawTelegraph.imminentLawKind).toBe('swarm_tempo_surge');
+      expect(s1.bar.lawTelegraph.imminentReason).toBe('threshold');
+
+      // Phase shifts to Form 2 at 0.66 -> imminent telegraph clears immediately
+      const s2 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 201,
+          activeBoss: makeAshencrownSnapshot({
+            hp: Math.round(7200 * 0.66),
+            formIndex: 2,
+            phaseTransitionTicks: 33,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s2.bar.lawTelegraph.active).toBe(false);
+
+      // Periodic cycle window <= 1.5s via BossSnapshot.lawCycleTicksLeft
+      const sCycle = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 260,
+          activeBoss: makeAshencrownSnapshot({
+            hp: Math.round(7200 * 0.55),
+            formIndex: 2,
+            lawCycleTicksLeft: 60,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sCycle.bar.lawTelegraph.active).toBe(true);
+      expect(sCycle.bar.lawTelegraph.imminentReason).toBe('cycle');
+      expect(sCycle.bar.lawTelegraph.imminentLawKind).toBe('redline_brinkmanship');
+
+      // Boss death / kill-drain clears lawTelegraph immediately
+      const sDead = controller.update(
+        makeInput({ tide: 20, tideTick: 261, activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sDead.bar.lawTelegraph.active).toBe(false);
+
+      // Boss swap to Ironspine clears lawTelegraph cleanly
+      controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 300,
+          activeBoss: makeAshencrownSnapshot({ hp: Math.round(7200 * 0.35), formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(controller.getState().bar.lawTelegraph.active).toBe(true);
+      controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 301,
+          activeBoss: makeIronspineBoss({ id: 9999, hp: 200, maxHp: 780, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(controller.getState().bar.lawTelegraph.active).toBe(false);
+
+      // Explicit reset() clears cleanly
+      controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 310,
+          activeBoss: makeAshencrownSnapshot({ hp: Math.round(7200 * 0.35), formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(controller.getState().bar.lawTelegraph.active).toBe(true);
+      controller.reset();
+      expect(controller.getState().bar.lawTelegraph.active).toBe(false);
+      expect(controller.getState().bar.lawTelegraph.imminentLawKind).toBeNull();
     });
   });
 });

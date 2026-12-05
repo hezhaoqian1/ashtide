@@ -169,6 +169,8 @@ import {
   computePartingVisualOffsetX,
   computeTextResolution,
   countDamageNumberOverlaps,
+  createAshencrownLawTelegraphScratch,
+  createAshencrownLawTelegraphToneScratch,
   createBulwarkAuraToneScratch,
   createEnragedVisualToneScratch,
   createHorizonHordeScratch,
@@ -193,6 +195,8 @@ import {
   drawSlagAegisShieldNonFlashCue,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
+  fillAshencrownLawTelegraph,
+  fillAshencrownLawTelegraphTone,
   fillBulwarkAuraVisualTone,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
@@ -207,6 +211,7 @@ import {
   hitTestThrottleControl,
   lerpHexColor,
   readOptionalTurretThrottle,
+  resetAshencrownLawTelegraphState,
   resolveHordeHitHitstopKind,
   resolveHordeKillHitstopKind,
   resolveSwarmLodStyle,
@@ -214,6 +219,8 @@ import {
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
+  type AshencrownLawTelegraphState,
+  type AshencrownLawTelegraphTone,
   type AshlingShieldShatterVariant,
   type BossDeathStepFeedback,
   type BossPresentationInput,
@@ -227,6 +234,8 @@ import {
   type KillBurstTier,
   type KillClusterOutput,
   type KillSample,
+  type MutableAshencrownLawTelegraphInput,
+  type MutableAshencrownLawTelegraphToneOptions,
   type MutableBossWalkInLayout,
   type MutableEliteMarkerSpec,
   type MutableHitFlashState,
@@ -2330,6 +2339,53 @@ export function drawPrecomputedRingFast(
   strokePolyRing(g, cx, cy, r, segs);
 }
 
+/** [@tide-juice R56-F5 · P2] Boss-exclusive ring dark contrast backing constants (+2.2px, 0x0d1015 @ 0.85). */
+export const BOSS_RING_BACKING_COLOR = 0x0d1015;
+export const BOSS_RING_BACKING_ALPHA = 0.85;
+export const BOSS_RING_BACKING_EXTRA_W = 2.2;
+
+/**
+ * Computes dark backing alpha synchronized with the foreground ring's visibility:
+ * full 0.85 whenever ringAlpha >= 0.4 (preserving strict 8-tier Flash luminance monotonicity),
+ * tapering smoothly to 0 as ringAlpha approaches 0 so fade-outs never leave orphan dark rings.
+ */
+export function computeBossRingBackingAlpha(ringAlpha: number): number {
+  if (!Number.isFinite(ringAlpha) || ringAlpha <= 0) {
+    return 0;
+  }
+  return ringAlpha >= 0.4
+    ? BOSS_RING_BACKING_ALPHA
+    : BOSS_RING_BACKING_ALPHA * (ringAlpha / 0.4);
+}
+
+function drawBackedBossRingFast(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  r: number,
+  segs: number,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  const backAlpha = computeBossRingBackingAlpha(alpha);
+  if (backAlpha > 0) {
+    drawPrecomputedRingFast(
+      g,
+      cx,
+      cy,
+      r,
+      segs,
+      width + BOSS_RING_BACKING_EXTRA_W,
+      BOSS_RING_BACKING_COLOR,
+      backAlpha,
+      clipBounds,
+    );
+  }
+  drawPrecomputedRingFast(g, cx, cy, r, segs, width, color, alpha, clipBounds);
+}
+
 function fillClippedRectFast(
   g: Phaser.GameObjects.Graphics,
   x: number,
@@ -3434,6 +3490,27 @@ export class AshtideScene extends Phaser.Scene {
   private bossLawSweepBrightCooldownMs = 0;
   private bossLawSweepBright = false;
   private bossLawSweepLawKind: 1 | 2 | 3 = 1;
+  private readonly bossLawTelegraphScratch: AshencrownLawTelegraphState =
+    createAshencrownLawTelegraphScratch();
+  private readonly bossLawTelegraphInputScratch: MutableAshencrownLawTelegraphInput = {
+    tidebringerId: undefined,
+    formIndex: 1,
+    hpRatio: 1,
+    bossAlive: false,
+    isEntering: false,
+    phaseTransitionTicks: 0,
+    lawCycleTicksLeft: undefined,
+    lawCycleRemainingSec: undefined,
+    nextLawKind: null,
+  };
+  private readonly bossLawTelegraphToneScratch: AshencrownLawTelegraphTone =
+    createAshencrownLawTelegraphToneScratch();
+  private readonly bossLawTelegraphToneOptsScratch: MutableAshencrownLawTelegraphToneOptions = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    reducedMotion: false,
+    highContrast: false,
+  };
   private damageNumberTopBound = -1;
   private readonly damageBoundsScratch: {
     left: number;
@@ -3664,6 +3741,7 @@ export class AshtideScene extends Phaser.Scene {
   private bossBarHpLabel!: Phaser.GameObjects.Text;
   private bossLawBadgeLabel!: Phaser.GameObjects.Text;
   private lastBossLawBadgeKey = -1;
+  private lastBossLawBadgeScale = 1;
   private bossWarningTitleLabel!: Phaser.GameObjects.Text;
   private bossWarningSubLabel!: Phaser.GameObjects.Text;
   private ashlingDebutTitleLabel!: Phaser.GameObjects.Text;
@@ -10193,6 +10271,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossLawSweepMs = 0;
     this.bossLawSweepBright = false;
     this.bossLawSweepLawKind = 1;
+    resetAshencrownLawTelegraphState(this.bossLawTelegraphScratch);
   }
 
   private resetBossLawSweepState(): void {
@@ -10208,6 +10287,10 @@ export class AshtideScene extends Phaser.Scene {
     this.bossLawBadgeVisible = false;
     this.resetBossLawSweepState();
     this.lastBossLawBadgeKey = -1;
+    if (this.lastBossLawBadgeScale !== 1) {
+      this.bossLawBadgeLabel?.setScale(1);
+      this.lastBossLawBadgeScale = 1;
+    }
     this.lastBossBarHpCeil = -1;
     this.lastBossBarMaxHpCeil = -1;
     this.lastBossBarShieldCeil = -1;
@@ -23827,15 +23910,15 @@ export class AshtideScene extends Phaser.Scene {
         fillThickLineFast(g, cx - r * 0.42, cy + r * 0.28, cx - r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98, bodyClip);
         fillThickLineFast(g, cx + r * 0.42, cy + r * 0.28, cx + r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98, bodyClip);
 
-        // Pulsing cyan hex-aegis halo whenever shield tether links are active (consistent guard across all 3 passes; WCAG >= 3.0:1 & monotonic)
+        // Pulsing cyan hex-aegis halo whenever shield tether links are active (consistent guard across all 3 passes; WCAG >= 3.0:1 & monotonic, R56-F5 +2.2px dark backing)
         if (this.isShieldTetherVisuallyActive(asher)) {
           const aegisColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
           const aegisAlpha = flashVisible
             ? clamp(0.76 + 0.18 * corePulse, 0.76, 0.96)
             : 0.74;
           const outerAegisAlpha = flashVisible ? clamp(aegisAlpha * 0.78, 0.66, 0.84) : 0.66;
-          drawPrecomputedRingFast(g, cx, cy, r + 10.5, 6, 2.8, aegisColor, aegisAlpha, bodyClip);
-          drawPrecomputedRingFast(g, cx, cy, r + 15.5, 6, 1.6, aegisColor, outerAegisAlpha, bodyClip);
+          drawBackedBossRingFast(g, cx, cy, r + 10.5, 6, 2.8, aegisColor, aegisAlpha, bodyClip);
+          drawBackedBossRingFast(g, cx, cy, r + 15.5, 6, 1.6, aegisColor, outerAegisAlpha, bodyClip);
         }
       } else if (isBreachfang) {
         // Breachfang #3 (蚀壁冲潮者): bespoke 3-form wedge siege ram + twin molten pincer fangs (100% zero-strokePath on WebGL)
@@ -24417,19 +24500,19 @@ export class AshtideScene extends Phaser.Scene {
       // [R23-4c / R29-R1] Zero-GC HUD-safe clip bounds for Boss barrier & telegraph rings so opaque Top Boss HP Bar / Live Law Badge never swallow top progress
       const bossHudClip = this.getBossHudClipBounds();
 
-      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue; zero strokePath on WebGL, HUD-clipped)
+      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue; WebGL triangle-only, HUD-clipped, R56-F5 +2.2px dark backing)
       if ((asher.phaseTransitionTicks ?? 0) > 0) {
-        drawPrecomputedRingFast(g, cx, cy, r + 9, 8, 3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85, bossHudClip);
-        drawPrecomputedRingFast(g, cx, cy, r + 14, 8, 1.6, 0x94a3b8, 0.72, bossHudClip);
+        drawBackedBossRingFast(g, cx, cy, r + 9, 8, 3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85, bossHudClip);
+        drawBackedBossRingFast(g, cx, cy, r + 14, 8, 1.6, 0x94a3b8, 0.72, bossHudClip);
       } else if (isBossEntering(asher)) {
         // Boss march-in invulnerability barrier cue until crossing getBossEngageY(asher)
-        // Outer amber ring alpha >= 0.74 guarantees WCAG 1.4.11 >= 3.1:1 over #333845 center lane dashes in Flash-OFF ([R11-5])
-        drawPrecomputedRingFast(g, cx, cy, r + 8, 8, 2.6, flashVisible ? 0x7dd3fc : 0x5ea9cf, 0.78, bossHudClip);
+        // Outer amber ring alpha >= 0.74 guarantees WCAG 1.4.11 >= 3.1:1 over #333845 center lane dashes in Flash-OFF ([R11-5]), lifted >= 4.5:1 via R56-F5 +2.2px dark backing
+        drawBackedBossRingFast(g, cx, cy, r + 8, 8, 2.6, flashVisible ? 0x7dd3fc : 0x5ea9cf, 0.78, bossHudClip);
         const marchOuterColor = flashVisible
           ? lerpColor(0xd99226, 0xfbbf24, asherFlashIntensity)
           : 0xd99226;
         const marchOuterAlpha = 0.74 + 0.08 * asherFlashIntensity;
-        drawPrecomputedRingFast(g, cx, cy, r + 13, 8, 1.4, marchOuterColor, marchOuterAlpha, bossHudClip);
+        drawBackedBossRingFast(g, cx, cy, r + 13, 8, 1.4, marchOuterColor, marchOuterAlpha, bossHudClip);
       }
 
       // Vulnerable interrupt stagger visual (cyan-gold fracture halo + 6-o'clock molten-fang-clearing countdown arc + recoil skids; WebGL zero-strokePath, WCAG >= 3.1:1, monotonic, clipped cleanly below Top Boss HP Bar / Live Law Badge)
@@ -24447,7 +24530,7 @@ export class AshtideScene extends Phaser.Scene {
         staggerClip.minY = this.resolveBossHudClipMinY(asher.isBoss && asher.hp > 0);
         staggerClip.maxY = DEFENSE_LINE_Y;
 
-        drawPrecomputedRingFast(g, cx, cy, r + 11, 8, 2.8, staggerCyan, ringAlpha, staggerClip);
+        drawBackedBossRingFast(g, cx, cy, r + 11, 8, 2.8, staggerCyan, ringAlpha, staggerClip);
         drawPrecomputedRingFast(g, cx, cy, staggerArcR, 20, 6.2, 0x0b0e14, 0.88, staggerClip);
         // Anchor countdown symmetrically around 6 o'clock (+PI/2, facing the player's turret) so draining arcs stay 100% unobstructed below Top Boss HP Bar even at y=157 pushback floor
         const halfSpan = Math.PI * Math.max(0.03, staggerRatio);
@@ -24597,7 +24680,7 @@ export class AshtideScene extends Phaser.Scene {
             : this.bossBarBoundsApplied
               ? 110
               : TOP_ENGAGE_Y;
-          drawPrecomputedRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, bossHudClip);
+          drawBackedBossRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, bossHudClip);
           drawPolyArcFast(
             g,
             cx,
@@ -30447,6 +30530,53 @@ export class AshtideScene extends Phaser.Scene {
         cachedBoss.hp > 0
           ? cachedBoss
           : this.findActiveLivingBoss();
+      const liveBossHpRatio =
+        activeBoss !== null &&
+        Number.isFinite(activeBoss.hp) &&
+        Number.isFinite(activeBoss.maxHp) &&
+        activeBoss.maxHp > 0
+          ? clamp(activeBoss.hp / activeBoss.maxHp, 0, 1)
+          : bar.hpRatio;
+      const lawTelegraph = this.bossLawTelegraphScratch;
+      if (activeLaw !== null && activeBoss !== null && activeBoss.hp > 0) {
+        const ltIn = this.bossLawTelegraphInputScratch;
+        ltIn.tidebringerId = activeBoss.tidebringerId;
+        ltIn.formIndex = activeBoss.formIndex;
+        ltIn.hpRatio = liveBossHpRatio;
+        ltIn.bossAlive = true;
+        ltIn.isEntering = isBossEntering(activeBoss);
+        ltIn.phaseTransitionTicks = activeBoss.phaseTransitionTicks ?? 0;
+        ltIn.lawCycleTicksLeft = undefined;
+        if (
+          bar.lawTelegraph.active &&
+          bar.lawTelegraph.imminentReason === 'cycle' &&
+          bar.lawTelegraph.remainingSec !== null
+        ) {
+          ltIn.lawCycleRemainingSec = bar.lawTelegraph.remainingSec;
+          ltIn.nextLawKind = bar.lawTelegraph.imminentLawKind;
+        } else {
+          ltIn.lawCycleRemainingSec = undefined;
+          ltIn.nextLawKind = null;
+        }
+        fillAshencrownLawTelegraph(lawTelegraph, ltIn);
+      } else {
+        resetAshencrownLawTelegraphState(lawTelegraph);
+      }
+      const lawTeleTone = this.bossLawTelegraphToneScratch;
+      if (lawTelegraph.active && lawTelegraph.imminentLawKind !== null) {
+        const toneOpts = this.bossLawTelegraphToneOptsScratch;
+        toneOpts.flashEnabled = this.accessibility.flashEnabled;
+        toneOpts.flashIntensity = flashIntensity;
+        toneOpts.reducedMotion = false;
+        toneOpts.highContrast = false;
+        fillAshencrownLawTelegraphTone(
+          lawTeleTone,
+          lawTelegraph.imminentLawKind,
+          lawTelegraph.urgency01,
+          this.visualTimeMs,
+          toneOpts,
+        );
+      }
       const rawTetherCount = activeBoss?.activeTetherCount;
       const safeTetherCount =
         typeof rawTetherCount === 'number' && Number.isFinite(rawTetherCount) && rawTetherCount > 0
@@ -30562,6 +30692,31 @@ export class AshtideScene extends Phaser.Scene {
           const sa = bar.shatteredNotchAlpha * a * (flashVisible ? 0.48 + 0.52 * flashIntensity : 0.72);
           g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, sa);
           g.fillRect(nx - 4, by - 4, 8, bh + 8);
+        }
+
+        // [Commit #66] T20 Ashencrown imminent law-switch beacon on upcoming phase threshold notch (0x0d1015@0.85 backing, WebGL rect-only)
+        if (
+          lawTelegraph.active &&
+          lawTelegraph.thresholdRatio !== null &&
+          Math.abs(lawTelegraph.thresholdRatio - ratio) < 0.01 &&
+          a > 0.01
+        ) {
+          const notchBackAlpha = lawTeleTone.backingAlpha * a;
+          const notchAccentAlpha = lawTeleTone.accentAlpha * a;
+          g.fillStyle(lawTeleTone.backingColor, notchBackAlpha);
+          g.fillRect(nx - 5, by - 4, 10, bh + 8);
+          g.fillStyle(lawTeleTone.accentColor, notchAccentAlpha);
+          g.fillRect(nx - 3, by - 3.5, 6, 3);
+          g.fillRect(nx - 3, by + bh + 0.5, 6, 3);
+          g.fillRect(nx - 1.5, by - 1, 3, bh + 2);
+          const hpEndX = bx + bw * liveBossHpRatio;
+          const bridgeW = hpEndX - nx;
+          if (bridgeW > 1) {
+            g.fillStyle(lawTeleTone.backingColor, notchBackAlpha);
+            g.fillRect(nx, by + bh + 1, bridgeW + 1, 3.5);
+            g.fillStyle(lawTeleTone.accentColor, notchAccentAlpha);
+            g.fillRect(nx + 0.5, by + bh + 1.5, Math.max(1, bridgeW), 2.2);
+          }
         }
       }
 
@@ -30851,8 +31006,32 @@ export class AshtideScene extends Phaser.Scene {
         }
         drawRectTrimFast(g, lawX, lawY, lawW, lawH, 1.4, lawTrimHex, lawTrimAlpha);
 
+        // [Commit #66] T20 imminent law-switch telegraph on Live Law Badge (strictly within y=109..129, 0x0d1015@0.85 backing, 8-tier monotonic, WebGL rect-only)
+        if (lawTelegraph.active && a > 0.01) {
+          const teleBackAlpha = lawTeleTone.backingAlpha * a;
+          const teleAccentAlpha = lawTeleTone.accentAlpha * a;
+          const railInnerX = lawX + 4;
+          const railInnerW = lawW - 8;
+          // Flanking dark-backed next-law beacon tabs outside [52, 488] (preserves x=52 end-cap & y=110 sweep invariants)
+          g.fillStyle(lawTeleTone.backingColor, teleBackAlpha);
+          g.fillRect(lawX - 6, lawY, 5, lawH);
+          g.fillRect(lawX + lawW + 1, lawY, 5, lawH);
+          g.fillStyle(lawTeleTone.accentColor, teleAccentAlpha);
+          g.fillRect(lawX - 5, lawY + 1, 3, lawH - 2);
+          g.fillRect(lawX + lawW + 2, lawY + 1, 3, lawH - 2);
+
+          // Bottom urgency countdown progress rail (y = 125..128.5, strictly <= 129 clearance)
+          g.fillStyle(lawTeleTone.backingColor, teleBackAlpha);
+          g.fillRect(railInnerX, lawY + lawH - 4, railInnerW, 3.5);
+          const progressW = Math.max(6, railInnerW * lawTelegraph.urgency01);
+          g.fillStyle(lawTeleTone.accentColor, teleAccentAlpha);
+          g.fillRect(railInnerX, lawY + lawH - 3, progressW, 2);
+          // Top next-law accent hairline
+          g.fillRect(railInnerX, lawY + 0.5, progressW, 1.5);
+        }
+
         if (this.bossLawBadgeLabel) {
-          // Integer dirty key (zero 60Hz string allocation): bits [kind(0..2) | law3State(0..2) | flashVisible(0..1)]
+          // Integer dirty key (zero 60Hz string allocation): bits [imminentReason(0..2) | imminentLaw(0..3) | kind(1..3) | law3State(0..2) | flashVisible(0..1)]
           const lawKindCode =
             activeLaw.kind === 'thermal_suppression'
               ? 1
@@ -30867,13 +31046,34 @@ export class AshtideScene extends Phaser.Scene {
                   ? 1
                   : 0
               : 0;
-          const lawKey = (lawKindCode << 4) | (law3StateCode << 1) | (flashVisible ? 1 : 0);
+          const imminentLawCode = lawTelegraph.active ? (lawTelegraph.imminentLawIndex ?? 0) : 0;
+          const imminentReasonCode = !lawTelegraph.active
+            ? 0
+            : lawTelegraph.imminentReason === 'cycle'
+              ? 2
+              : 1;
+          const lawKey =
+            (imminentReasonCode << 9) |
+            (imminentLawCode << 7) |
+            (lawKindCode << 4) |
+            (law3StateCode << 1) |
+            (flashVisible ? 1 : 0);
           if (lawKey !== this.lastBossLawBadgeKey) {
             this.lastBossLawBadgeKey = lawKey;
-            const badgeText =
+            const baseBadgeText =
               activeLaw.kind === 'redline_brinkmanship'
                 ? `【${activeLaw.label}】${activeLaw.summary} ${turret.overheated ? '[过热]' : law3HotActive ? `[+${Math.round(activeLaw.hotDamageBonusRatio * 100)}% 生效]` : '[未触发]'}`
                 : `【${activeLaw.label}】${activeLaw.summary}`;
+            const badgeText =
+              lawTelegraph.active && lawTelegraph.badgeTagText.length > 0
+                ? `${baseBadgeText}  ${lawTelegraph.badgeTagText}`
+                : baseBadgeText;
+            const estBadgeW = estimateHudLabelWidthPx(badgeText, 11);
+            const targetBadgeScale = estBadgeW > 420 ? clamp(420 / estBadgeW, 0.78, 1) : 1;
+            if (Math.abs(targetBadgeScale - this.lastBossLawBadgeScale) > 1e-4) {
+              this.lastBossLawBadgeScale = targetBadgeScale;
+              this.bossLawBadgeLabel.setScale(targetBadgeScale);
+            }
             const badgeColor =
               activeLaw.kind === 'thermal_suppression'
                 ? flashVisible
