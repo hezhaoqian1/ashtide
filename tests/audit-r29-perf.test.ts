@@ -1705,8 +1705,8 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
             enableUpgrades: false,
           }),
         ticks: 360,
-        // Updated after R36 entry-line backpressure gate + dev-ashlings@93f2866 (#11 cinder-brood & #12 kiln-ram T9-T20 schedule + Part-B physics)
-        expectedHash: 'c97e29bc',
+        // Updated after R36 entry-line backpressure gate + dev-ashlings@93f2866 + Commit 33 (#10/#11/#12 presence tuning & T20 EHP relief)
+        expectedHash: '01ae6b67',
         checkPerf: false,
       },
     ];

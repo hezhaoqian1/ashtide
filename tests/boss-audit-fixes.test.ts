@@ -1393,6 +1393,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(state.hp).toBe(hpBeforeStandoff);
 
     // 4) Transition into Phase 3 (stopRange === 0) at defenseLineY: melee cooldown resets to 0.5x (no instant tick-1 slam)
+    // [R29-S2] Phase 2 standoff transition recoiled Boss off wall; reposition at defenseLineY to test P3 wall-melee cooldown
+    boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 0;
     transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[2]!, [], {
       findBestLateralX: (baseX) => baseX,
@@ -1843,7 +1845,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     vBoss.telegraphTicksLeft = 40;
     vBoss.telegraphTotalTicks = 57;
 
-    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
+    // [R29-S1] Veilcaster P2 ranged_barrage uses BARRAGE_INTERRUPT_THRESHOLD_RATIO (0.04)
+    const thresholdRatio =
+      (vBoss.chargeInterruptThresholdRatio ?? 0) > 0 ? vBoss.chargeInterruptThresholdRatio! : 0.1;
+    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * thresholdRatio));
     const halfPlusShot = Math.ceil(thresholdDmg * 0.6);
     expect(halfPlusShot).toBeLessThan(thresholdDmg);
     expect(halfPlusShot * 2).toBeGreaterThanOrEqual(thresholdDmg);
@@ -2461,7 +2466,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Commit 12 P0-2a | Class 5] Breachfang P1/P2/P3 use 0.35x opening pressure lead while post-trigger resets stay 1.0x and Ironspine stays locked', () => {
+  it('[Commit 12 P0-2a / Commit #63 | Class 5] Breachfang P1/P2/P3 and Ironspine P3 lunge_surge use 0.35x opening lead while post-trigger resets stay 1.0x and Ironspine P2 stays locked', () => {
     const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
     const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
     const state = createSimState(1203, {
@@ -2517,12 +2522,12 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(maybeTriggerTidebringerChargeInterrupt(state, bf, 0, 150, intrEvs)).toBe(true);
     expect(bf.pressureCooldownTicks).toBe(Math.round(4.4 * TICK_RATE));
 
-    // Ironspine P2 & P3 MUST remain full 1.0x (unchanged locked timing!)
+    // Ironspine P2 heat_flare MUST remain full 1.0x (330 ticks), while Commit #63 enables 0.35x opening lead on P3 lunge_surge (95 ticks)
     const iron = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 300);
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[1]!, [], dummyHelpers);
     expect(iron.pressureCooldownTicks).toBe(Math.round(5.5 * TICK_RATE));
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[2]!, [], dummyHelpers);
-    expect(iron.pressureCooldownTicks).toBe(Math.round(4.5 * TICK_RATE));
+    expect(iron.pressureCooldownTicks).toBe(Math.max(1, Math.round(4.5 * 0.35 * TICK_RATE)));
   });
 
   it('[Commit 12 P1-4 | Class 5] Breachfang widened P1(1.15s)/P3(1.05s) telegraphs and 7% (147 dmg) P3 threshold let T15-scaled cinderlob 1-shot interrupt P3 and tidereel break P1', () => {
@@ -3842,13 +3847,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(ironSliver.interrupted).toBe(false);
     expect(ironSliver.boss.telegraphKind).toBe('lunge_surge');
 
-    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt (no stagger)
+    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt ([R29-S1] 27t default stagger)
     const ironMeaningful = runIronspineShieldCase(12, 15);
     expect(ironMeaningful.hitLanded).toBe(true);
     expect(ironMeaningful.boss.shield).toBe(0);
     expect(ironMeaningful.interrupted).toBe(true);
     expect(ironMeaningful.boss.telegraphKind).toBeNull();
-    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(27);
 
     // 3. tools/balance/sim.ts parity:
     //    (a) 0.10 fallback charge_interrupt on ranged_barrage without explicit chargeInterrupt
@@ -4160,12 +4165,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
 
     // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
+    // [R29-S3] Position Boss at y=188 (124 + 46 + 14 + 4) so rawRearY === 124 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], BOSS_ENGAGE_Y);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 188);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(

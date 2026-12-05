@@ -280,6 +280,7 @@ export function hashSimState(state: SimState): string {
     if (a.lastStunAppliedTick !== undefined && a.lastStunAppliedTick >= 0) {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
     }
+    h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -552,6 +553,9 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.gearshiftStaleHeatMult ?? 1);
   h = hashInt32(h, em?.gearshiftCooldownTicks ?? 0);
   h = hashBool(h, em?.gearshiftSurgeActive === true);
+  if ((em?.gearshiftSurgeOriginTier ?? -1) >= 0) {
+    h = hashInt32(h, em!.gearshiftSurgeOriginTier);
+  }
   h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);

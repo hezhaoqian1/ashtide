@@ -1247,7 +1247,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(interrupted, '380 dmg (>= 5% = 360, < old 10% = 720) interrupts P2 ranged_barrage').toBe(true);
     expect(boss.telegraphKind).toBeNull();
-    expect(boss.chargeInterruptStaggerTicks ?? 0, 'non-Breachfang interrupt keeps 0 stagger ticks').toBe(0);
+    // [R29-S1] Non-chargeInterrupt Boss interrupts grant consistent 0.45s (27t) default stagger
+    expect(boss.chargeInterruptStaggerTicks ?? 0, '[R29-S1] non-Breachfang interrupt grants 27t default stagger').toBe(
+      27,
+    );
     // Shield lost >= direct hit (~380) + 30% maxShield backfire (~216) = ~596 (leaving <= 130 vs ~340 without backfire!)
     expect(
       shieldBeforeShot - boss.shield,

@@ -8,7 +8,7 @@ import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
+import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
 import { SHAKE_IMPULSE_PRESETS } from '../src/game/cameraShake.ts';
 import { TOUCH_COOL_PAD_RECT } from '../src/game/touchControls.ts';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
@@ -310,6 +310,22 @@ function getCardEffect<K extends CardEffect['kind']>(
   return found;
 }
 
+function getFieldTuningEffect<K extends FieldTuningEffect['kind']>(
+  tuningId: string,
+  kind: K,
+): Extract<FieldTuningEffect, { readonly kind: K }> {
+  const tuning = FIELD_TUNING_BY_ID[tuningId];
+  if (!tuning) {
+    throw new Error(`Missing field tuning ${tuningId}`);
+  }
+  if (tuning.effect.kind !== kind) {
+    throw new Error(
+      `Expected field tuning ${tuningId} effect ${kind}, got ${tuning.effect.kind}`,
+    );
+  }
+  return tuning.effect as Extract<FieldTuningEffect, { readonly kind: K }>;
+}
+
 function makeStaticTideProvider(
   spec: AsherSpec,
   options: {
@@ -431,6 +447,14 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     it('enforces maxGrantsPerTide (1/tide), persists ventBarrierHp across tides (clamped to maxBarrier), resets quota each tide, and wipes on overheat', () => {
       const eff = getCardEffect('survival-emergency-purge-shield', 'manual_vent_barrier');
       expect(eff.maxGrantsPerTide).toBe(1);
+      expect(eff.maxBarrier).toBeGreaterThan(0);
+      expect(eff.barrierGrant).toBeGreaterThan(0);
+      const ventCoolTicks = Math.max(20, Math.ceil(eff.minPeakHeat + 5 - eff.coolTargetHeat) + 2);
+      const expectedTide1Barrier = Math.min(eff.maxBarrier, eff.barrierGrant);
+      const expectedTide2Barrier = Math.min(
+        eff.maxBarrier,
+        Number((expectedTide1Barrier + eff.barrierGrant).toFixed(2)),
+      );
 
       const state = createSimState(5103, {
         maxHp: 100,
@@ -451,15 +475,15 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       });
       expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
 
-      // Tide 1 Grant #1: heat peaks >= minPeakHeat (55), then manual vent cools <= coolTargetHeat (48) -> +20 barrier
+      // Tide 1 Grant #1: heat peaks >= minPeakHeat, then manual vent cools <= coolTargetHeat -> +barrierGrant
       state.turret.heat = eff.minPeakHeat - 20;
       state.turret.fireCooldown = 0;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(true);
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
-      expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // 20
+      expect(state.cardMods.ventBarrierHp).toBe(expectedTide1Barrier);
       expect(state.cardMods.ventBarrierArmed).toBe(false);
 
       // Tide 1 Grant #2 attempt: MUST be blocked by maxGrantsPerTide = 1!
@@ -467,25 +491,47 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       state.turret.fireCooldown = 0;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(false);
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
-      expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // STILL 20, NOT 36!
+      expect(state.cardMods.ventBarrierHp).toBe(expectedTide1Barrier);
 
-      // Tide 2 transition: ventBarrierHp PERSISTS at 20 across tides, armed resets, per-tide quota resets!
+      // Tide 2 transition: ventBarrierHp PERSISTS across tides, armed resets, per-tide quota resets!
       beginTide(state, 2, []);
-      expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // 20 preserved!
+      expect(state.cardMods.ventBarrierHp).toBe(expectedTide1Barrier);
       expect(state.cardMods.ventBarrierArmed).toBe(false);
 
-      // Tide 2 Grant #1: stacks 20 + 20 -> capped strictly at maxBarrier (36)
+      // Tide 2 Grant #1: stacks barrierGrant + barrierGrant (clamped strictly to maxBarrier)
       state.turret.heat = eff.minPeakHeat - 20;
       state.turret.fireCooldown = 0;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(true);
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 36
+      expect(state.cardMods.ventBarrierHp).toBe(expectedTide2Barrier);
+
+      // If 2 grants have not yet reached maxBarrier under live SSOT, advance tides until maxBarrier cap is exercised
+      let expectedBarrier = expectedTide2Barrier;
+      let nextTide = 3;
+      while (expectedBarrier < eff.maxBarrier) {
+        beginTide(state, nextTide, []);
+        expect(state.cardMods.ventBarrierHp).toBe(expectedBarrier);
+        state.turret.heat = eff.minPeakHeat - 20;
+        state.turret.fireCooldown = 0;
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+        expect(state.cardMods.ventBarrierArmed).toBe(true);
+        for (let t = 0; t < ventCoolTicks; t += 1) {
+          stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        expectedBarrier = Math.min(
+          eff.maxBarrier,
+          Number((expectedBarrier + eff.barrierGrant).toFixed(2)),
+        );
+        expect(state.cardMods.ventBarrierHp).toBe(expectedBarrier);
+        nextTide += 1;
+      }
+      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier);
 
       // Overheat STILL wipes accumulated barrier to 0 and inflicts self-burn
       state.turret.heat = 90;
@@ -493,7 +539,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.turret.overheated).toBe(true);
       expect(state.cardMods.ventBarrierHp).toBe(0);
-      expect(state.hp).toBe(100 - eff.overheatSelfDamage);
+      expect(state.hp).toBe(Number((100 - eff.overheatSelfDamage).toFixed(2)));
     });
 
     it('awards armed manual_vent_barrier during intermission cooldown and on post-clear upgrade cool-down', () => {
@@ -960,6 +1006,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('normalizes state.hp across armor_break_salvage_surge, tide_clear repair, overheatSelfDamage, and breach damage without phantom residue', () => {
+      const salvageEff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      expect(salvageEff.hullHealOnBreak).toBeGreaterThan(0);
+
       const state = createSimState(5502, {
         totalTides: 2,
         maxHp: 100,
@@ -982,7 +1031,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty')).toBe(true);
       expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
 
-      // 1. Seed classic R19 IEEE-754 noise: 15.099999999999985 + 3 (armor_break_salvage_surge) -> exact 18.1!
+      // 1. Seed classic R19 IEEE-754 noise: 15.099999999999985 + hullHealOnBreak (armor_break_salvage_surge) -> exact clean 2dp!
       state.hp = 15.099999999999985;
       const shielded = makeTestAsher({
         id: 5510,
@@ -999,7 +1048,10 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       for (let t = 0; t < 15 && shielded.shield > 0; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 440, holdFire: t === 0 });
       }
-      expect(state.hp).toBe(18.1);
+      expect(shielded.shield).toBe(0);
+      expect(state.hp).toBe(
+        Number(Math.min(state.maxHp, 15.1 + salvageEff.hullHealOnBreak).toFixed(2)),
+      );
       expect(isNormalized2dp(state.hp)).toBe(true);
 
       // 2. Seed R19 IEEE-754 noise before tide_clear repair: 15.099999999999985 + 10 -> exact 25.1!
@@ -1425,10 +1477,18 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
   });
 
-  describe('10. [C4-S5 · P1] 熔芯泄爆 (overheat_blast) fixed 65% armor shred', () => {
-    it('uses fixed 65% overheatBlastArmorShred (+ activeTideArmorShredBonus) without adding turret baseArmorShred', () => {
+  describe('10. [C4-S5 · P1] 熔芯泄爆 (overheat_blast) fixed SSOT armor shred', () => {
+    it('uses fixed SSOT overheatBlastArmorShred (+ activeTideArmorShredBonus) without adding turret baseArmorShred', () => {
       const blastEff = getCardEffect('chassis-overheat-blast', 'overheat_blast');
-      expect(blastEff.armorShred).toBe(0.65);
+      const blastShred = blastEff.armorShred;
+      expect(blastEff.damage).toBeGreaterThan(0);
+      expect(blastShred).toBeGreaterThan(0);
+      expect(blastShred).toBeLessThan(1);
+      const slagEff = getFieldTuningEffect('tuning-slag-coating', 'armor_penetration');
+      expect(slagEff.armorShredBonus).toBeGreaterThan(0);
+      const wagerEff = getCardEffect('tide-blood-surge', 'tide_rush_wager');
+      expect(wagerEff.cleanClearNextTideArmorShredBonus).toBeGreaterThan(0);
+      const armoredHp = Math.max(500, Math.ceil(blastEff.damage * 2));
 
       const triggerBlastOnArmored = (
         turretId: 'ridgebreaker' | 'ashrain',
@@ -1459,8 +1519,8 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
           x: 105, // off center lane so trigger shot aimed at TURRET_X misses it
           y: DEFENSE_LINE_Y - 100,
           radius: 20,
-          hp: 500,
-          maxHp: 500,
+          hp: armoredHp,
+          maxHp: armoredHp,
           armor: 100,
           hardness: 0,
         });
@@ -1474,32 +1534,48 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         expect(blastHit).toBeDefined();
         return {
           damage: blastHit!.damage,
-          hpLost: 500 - armored.hp,
+          hpLost: armoredHp - armored.hp,
           baseArmorShred: state.cardMods.baseArmorShred,
         };
       };
 
-      // ridgebreaker has baseArmorShred = 0.68 (+ 2 slag stacks = 0.78); ashrain has 0.38.
-      // Old bug added baseArmorShred onto 0.65, clamping BOTH turrets to 100% shred (full 132 dmg).
-      const ridge = triggerBlastOnArmored('ridgebreaker', 6001, { slagStacks: 2 });
+      // ridgebreaker baseArmorShred + 2x tuning-slag-coating strictly exceeds ashrain baseArmorShred.
+      // Old bug added baseArmorShred onto overheatBlastArmorShred, inflating blast damage on high-shred turrets.
+      const slagStacks = 2;
+      const ridge = triggerBlastOnArmored('ridgebreaker', 6001, { slagStacks });
       const ash = triggerBlastOnArmored('ashrain', 6002);
-      expect(ridge.baseArmorShred).toBeCloseTo(0.78, 4);
-      expect(ash.baseArmorShred).toBeCloseTo(0.38, 4);
+      const expectedRidgeBaseShred = Math.min(
+        1,
+        TURRET_BY_ID.ridgebreaker.stats.armorShred + slagStacks * slagEff.armorShredBonus,
+      );
+      const expectedAshBaseShred = Math.min(1, TURRET_BY_ID.ashrain.stats.armorShred);
+      expect(ridge.baseArmorShred).toBeCloseTo(expectedRidgeBaseShred, 4);
+      expect(ash.baseArmorShred).toBeCloseTo(expectedAshBaseShred, 4);
+      expect(ridge.baseArmorShred).toBeGreaterThan(ash.baseArmorShred);
 
-      const expectedEffArmor65 = 100 * (1 - 0.65); // 35
-      const expectedDmg65 =
-        blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedEffArmor65));
-      expect(ridge.damage).toBeCloseTo(expectedDmg65, 3);
-      expect(ash.damage).toBeCloseTo(expectedDmg65, 3);
+      const expectedEffArmor = 100 * (1 - blastShred);
+      const expectedDmg =
+        blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedEffArmor));
+      expect(ridge.damage).toBeCloseTo(expectedDmg, 3);
+      expect(ash.damage).toBeCloseTo(expectedDmg, 3);
       expect(ridge.damage).toBeCloseTo(ash.damage, 6);
-      expect(ridge.damage).toBeLessThan(blastEff.damage - 10);
+      const buggyAdditiveEffArmor = 100 * (1 - Math.min(1, blastShred + ridge.baseArmorShred));
+      const buggyAdditiveDmg =
+        blastEff.damage *
+        (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + buggyAdditiveEffArmor));
+      expect(ridge.damage).toBeLessThan(buggyAdditiveDmg);
+      expect(ridge.damage).toBeLessThan(blastEff.damage);
 
-      // Active tide overdrive shred (+0.30 from tide-blood-surge) STILL stacks onto 0.65 -> 0.95!
-      const overdrive = triggerBlastOnArmored('ridgebreaker', 6003, { activeTideShred: 0.3 });
-      const expectedEffArmor95 = 100 * (1 - 0.95); // 5
-      const expectedDmg95 =
-        blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedEffArmor95));
-      expect(overdrive.damage).toBeCloseTo(expectedDmg95, 3);
+      // Active tide overdrive shred (tide-blood-surge) STILL stacks onto blastShred (clamped <= 1.0)!
+      const activeTideShred = wagerEff.cleanClearNextTideArmorShredBonus;
+      const overdrive = triggerBlastOnArmored('ridgebreaker', 6003, { activeTideShred });
+      const expectedOverdriveShred = Math.min(1, blastShred + activeTideShred);
+      const expectedOverdriveEffArmor = 100 * (1 - expectedOverdriveShred);
+      const expectedOverdriveDmg =
+        blastEff.damage *
+        (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedOverdriveEffArmor));
+      expect(overdrive.damage).toBeCloseTo(expectedOverdriveDmg, 3);
+      expect(overdrive.damage).toBeGreaterThan(ridge.damage);
     });
   });
 
@@ -2663,7 +2739,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
-      // Golden hashes synced after Batch 2B (poolCardIds 35 -> 40) and 2477f4bf D4 (#29 1.20/0.15/0.84 -> 1.12/0.10/0.80 on ridgebreaker; cinderlob/tidereel exclude #29 and stay bit-identical!)
+      // Golden hashes synced after Batch 2B (poolCardIds 35 -> 40) and 7e5e8190 F2/F3/F4/F6 (#21 1.12/+18%, #22 0.74/+4%, #29 1.05/+5%/1.12x, #35 0.55/1.15x)
       const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
       const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
       expect(r1.appliedCount).toBe(9);
@@ -2673,7 +2749,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('0ec29ca8');
+      expect(r1.hash).toBe('62acdc35');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2681,7 +2757,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const c2 = runBatch1All10Scenario('cinderlob', 34052);
       expect(c1.eventTypes.mortar_detonate ?? 0).toBeGreaterThan(0);
       expect(c1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
-      expect(c1.hash).toBe('f9917ce1');
+      expect(c1.hash).toBe('b31e5e25');
       expect(c2.hash).toBe(c1.hash);
       expect(c2.eventLog).toEqual(c1.eventLog);
 
@@ -2689,7 +2765,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const t2 = runBatch1All10Scenario('tidereel', 34053);
       expect(t1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
       expect(t1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
-      expect(t1.hash).toBe('94c4771f');
+      expect(t1.hash).toBe('e31986c0');
       expect(t2.hash).toBe(t1.hash);
       expect(t2.eventLog).toEqual(t1.eventLog);
 
@@ -2709,7 +2785,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('0ec29ca8');
+      expect(afterThrow.hash).toBe('62acdc35');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
@@ -3611,8 +3687,27 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     it('[R35-D3] does not burn ventBarrierGrantsInTide when cooling down at full barrier (+0 shield), preserves armed reset, and still grants once barrier is chipped', () => {
       const eff = getCardEffect('survival-emergency-purge-shield', 'manual_vent_barrier');
       expect(eff.maxGrantsPerTide).toBe(1);
-      expect(eff.maxBarrier).toBe(36);
-      expect(eff.barrierGrant).toBe(20);
+      expect(eff.maxBarrier).toBeGreaterThan(0);
+      expect(eff.barrierGrant).toBeGreaterThan(0);
+      const ventCoolTicks = Math.max(20, Math.ceil(eff.minPeakHeat + 5 - eff.coolTargetHeat) + 2);
+      const chip1 = Math.max(
+        1,
+        Math.min(15, Math.floor(Math.min(eff.maxBarrier, eff.barrierGrant) * 0.75)),
+      );
+      const chip2 = Math.max(
+        1,
+        Math.min(12, Math.floor(Math.min(eff.maxBarrier, eff.barrierGrant) * 0.6)),
+      );
+      const expectedAfterChip1 = Number((eff.maxBarrier - chip1).toFixed(2));
+      const expectedAfterRefill1 = Math.min(
+        eff.maxBarrier,
+        Number((expectedAfterChip1 + eff.barrierGrant).toFixed(2)),
+      );
+      const expectedAfterChip2 = Number((eff.maxBarrier - chip2).toFixed(2));
+      const expectedAfterRefill2 = Math.min(
+        eff.maxBarrier,
+        Number((expectedAfterChip2 + eff.barrierGrant).toFixed(2)),
+      );
 
       const state = createSimState(35301, {
         totalTides: 3,
@@ -3646,7 +3741,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
         expect(state.cardMods.ventBarrierArmed).toBe(true);
 
-        for (let t = 0; t < 20; t += 1) {
+        for (let t = 0; t < ventCoolTicks; t += 1) {
           stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
         }
         expect(state.cardMods.ventBarrierArmed).toBe(false);
@@ -3654,7 +3749,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         expect(state.cardMods.ventBarrierGrantsInTide).toBe(0);
       }
 
-      // Now an enemy spitter chips 15 damage off the barrier (36 -> 21), hull remains untouched (100)
+      // Now an enemy spitter chips chip1 damage off the barrier, hull remains untouched (100)
       const spitter = makeTestAsher({
         id: 35310,
         kind: 'ember-spitter',
@@ -3666,42 +3761,42 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         stopRange: 240,
         rangedAttackIntervalTicks: 600,
         rangedCooldownTicks: 1,
-        contactDamage: 15,
+        contactDamage: chip1,
       });
       state.ashers.push(spitter);
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // 21
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterChip1);
       expect(state.hp).toBe(100);
 
-      // Next manual vent MUST grant shield immediately (21 + 20 -> clamped to 36) and consume 1 grant charge!
+      // Next manual vent MUST grant shield immediately (clamped to maxBarrier) and consume 1 grant charge!
       state.turret.heat = eff.minPeakHeat - 20;
       state.turret.fireCooldown = 0;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(true);
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
       expect(state.cardMods.ventBarrierArmed).toBe(false);
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 36
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterRefill1);
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
 
       // Second chip in same tide -> maxGrantsPerTide (1) MUST block another grant!
       spitter.rangedCooldownTicks = 1;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // 21
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterChip1);
 
       state.turret.heat = eff.minPeakHeat - 20;
       state.turret.fireCooldown = 0;
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(false);
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 15); // still 21
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterChip1);
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
 
       // Mid-cool chip on Tide 2: start Tide 2 at full barrier, arm at peak heat while full,
-      // get chipped BEFORE cooling completes -> cool-down finishes and immediately grants +20 clamped to maxBar!
+      // get chipped BEFORE cooling completes -> cool-down finishes and immediately grants barrierGrant clamped to maxBarrier!
       beginTide(state, 2, []);
       state.cardMods.ventBarrierHp = eff.maxBarrier;
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(0);
@@ -3711,7 +3806,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
       expect(state.cardMods.ventBarrierArmed).toBe(true);
 
-      // Chip barrier while heat is still above coolTargetHeat (48)
+      // Chip barrier while heat is still above coolTargetHeat
       const midCoolSpitter = makeTestAsher({
         id: 35311,
         kind: 'ember-spitter',
@@ -3723,18 +3818,18 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         stopRange: 240,
         rangedAttackIntervalTicks: 600,
         rangedCooldownTicks: 1,
-        contactDamage: 12,
+        contactDamage: chip2,
       });
       state.ashers.push(midCoolSpitter);
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier - 12); // 24
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterChip2);
       expect(state.cardMods.ventBarrierArmed).toBe(true);
 
-      for (let t = 0; t < 20; t += 1) {
+      for (let t = 0; t < ventCoolTicks; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
       expect(state.cardMods.ventBarrierArmed).toBe(false);
-      expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier); // 24 + 20 -> 36
+      expect(state.cardMods.ventBarrierHp).toBe(expectedAfterRefill2);
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
     });
   });
@@ -3929,23 +4024,41 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(blastState.turret.heat).toBe(100);
     });
 
-    it('[tide-sys 21:25 #16 / dev-cards@04f7efb] resolves cleared-tide manual_vent_barrier under pre-upgrade ventBarrierMax before applying upgrade (preserves #16 +20 with additive #50 +16, blocks cap-leak, preserves rollback & maxHeat>0 guard)', () => {
+    it('[tide-sys 21:25 #16 / dev-cards@04f7efb] resolves cleared-tide manual_vent_barrier under pre-upgrade ventBarrierMax before applying upgrade (preserves #16 grant with additive #50 start shield, blocks cap-leak, preserves rollback & maxHeat>0 guard)', () => {
       const purgeEff = getCardEffect('survival-emergency-purge-shield', 'manual_vent_barrier');
       const canonicalPurge = CARD_BY_ID['survival-emergency-purge-shield']!;
+      expect(purgeEff.maxBarrier).toBeGreaterThan(0);
+      expect(purgeEff.barrierGrant).toBeGreaterThan(0);
       const bulwarkCard = EXPANSION_UPGRADE_CARDS.find(
         (c) => c.id === 'survival-kinetic-bulwark-slam',
       )!;
-      const bulwarkEff = bulwarkCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
-      const bulwarkStartShield =
-        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 12;
-      expect(bulwarkStartShield).toBe(12);
+      const bulwarkEff = bulwarkCard.ruleHook.effects.find(
+        (
+          e,
+        ): e is Extract<
+          (typeof bulwarkCard.ruleHook.effects)[number],
+          { readonly kind: 'kinetic_bulwark_slam' }
+        > => e.kind === 'kinetic_bulwark_slam',
+      );
+      expect(bulwarkEff).toBeDefined();
+      const bulwarkStartShield = bulwarkEff!.tideStartShield;
+      const bulwarkMinMaxBarrier = bulwarkEff!.minMaxBarrier;
+      expect(bulwarkStartShield).toBeGreaterThan(0);
+      expect(bulwarkMinMaxBarrier).toBeGreaterThan(0);
+      const expectedCombinedMax = Math.max(purgeEff.maxBarrier, bulwarkMinMaxBarrier);
+      const expectedClearedGrant = Math.min(purgeEff.maxBarrier, purgeEff.barrierGrant);
+      const expectedZeroBarrier = Math.min(
+        expectedCombinedMax,
+        Number((expectedClearedGrant + bulwarkStartShield).toFixed(2)),
+      );
+      const expectedFullBarrier = Math.min(
+        expectedCombinedMax,
+        Number((purgeEff.maxBarrier + bulwarkStartShield).toFixed(2)),
+      );
 
-      // A. Picking canonical #50 破罩反震壁 (+16 additive draft bonus, maxBarrier: 48) while #16 is armed:
-      //    Cleared-tide cool-down resolves FIRST under cleared tide's ventBarrierMax (36), BEFORE prePickBarrierHp
+      // A. Picking canonical #50 破罩反震壁 while #16 is armed:
+      //    Cleared-tide cool-down resolves FIRST under cleared tide's ventBarrierMax, BEFORE prePickBarrierHp
       //    is captured for 04f7efb's additive newlyDraftedBarrierBonus!
-      //    - Armed at 0/36: cleared-tide #16 grants 0 -> 20, prePickBarrierHp captures 20 (NOT 0!),
-      //      then #50 adds +16 post-beginTide -> exact 36!
-      //    - Armed at 36/36: cleared-tide #16 stays capped at 36 pre-draft, then #50 adds +16 clamped to 48 -> exact 48!
       const runBulwarkPick = (initialBarrierHp: number, seed: number) => {
         const state = createSimState(seed, {
           totalTides: 5,
@@ -3995,33 +4108,34 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const bulwarkZeroR1 = runBulwarkPick(0, 17201);
       const bulwarkZeroR2 = runBulwarkPick(0, 17201);
       expect(bulwarkZeroR1.tide).toBe(4);
-      // 20 (cleared-tide #16) + 12 (newly drafted #50) = exact 32 (proves prePickBarrierHp does NOT wipe #16's 20!)
-      expect(bulwarkZeroR1.ventBarrierHp).toBe(purgeEff.barrierGrant + bulwarkStartShield);
-      expect(bulwarkZeroR1.ventBarrierHp).toBe(32);
-      expect(bulwarkZeroR1.ventBarrierMax).toBe(48);
+      // Cleared-tide #16 grant + newly drafted #50 start shield (proves prePickBarrierHp does NOT wipe #16's grant!)
+      expect(bulwarkZeroR1.ventBarrierHp).toBe(expectedZeroBarrier);
+      expect(bulwarkZeroR1.ventBarrierHp).toBeGreaterThan(bulwarkStartShield);
+      expect(bulwarkZeroR1.ventBarrierMax).toBe(expectedCombinedMax);
       expect(bulwarkZeroR1.ventBarrierArmed).toBe(false);
       expect(bulwarkZeroR2.hash).toBe(bulwarkZeroR1.hash);
       expect(bulwarkZeroR1.jsonHash).toBe(bulwarkZeroR1.hash);
 
-      // Sub-check: #16 armed at 36/36 drafting #50 stays capped at 36 pre-draft + 16 draft bonus -> exact 48
+      // Sub-check: #16 armed at full maxBarrier drafting #50 stays capped at maxBarrier pre-draft + #50 bonus clamped to combinedMax
       // (matching cards-expansion-audit-p0.test.ts)
       const bulwarkFullR1 = runBulwarkPick(purgeEff.maxBarrier, 17205);
       const bulwarkFullR2 = runBulwarkPick(purgeEff.maxBarrier, 17205);
       expect(bulwarkFullR1.tide).toBe(4);
-      expect(bulwarkFullR1.ventBarrierHp).toBe(48);
-      expect(bulwarkFullR1.ventBarrierMax).toBe(48);
+      expect(bulwarkFullR1.ventBarrierHp).toBe(expectedFullBarrier);
+      expect(bulwarkFullR1.ventBarrierMax).toBe(expectedCombinedMax);
       expect(bulwarkFullR1.ventBarrierArmed).toBe(false);
       expect(bulwarkFullR2.hash).toBe(bulwarkFullR1.hash);
       expect(bulwarkFullR1.jsonHash).toBe(bulwarkFullR1.hash);
 
-      // B. Full-barrier #16 (36/36, armed) + cap-raising upgrade (maxBarrier: 48, no draft bonus):
-      //    Cleared-tide barrier was ALREADY FULL at 36/36 -> MUST grant +0 (stay exact 36, NOT leak +12 to 48)!
+      // B. Full-barrier #16 (maxBarrier/maxBarrier, armed) + cap-raising upgrade (no draft bonus):
+      //    Cleared-tide barrier was ALREADY FULL -> MUST grant +0 (stay exact purgeEff.maxBarrier, NOT leak to raisedCap)!
+      const raisedCap = purgeEff.maxBarrier + 12;
       const capRaiseCard: UpgradeCardDef = {
         ...canonicalPurge,
         id: 'synth-cap-raise-48',
         ruleHook: {
           ...canonicalPurge.ruleHook,
-          effects: [{ ...purgeEff, barrierGrant: 0, maxBarrier: 48 }],
+          effects: [{ ...purgeEff, barrierGrant: 0, maxBarrier: raisedCap }],
         },
         draftPolicy: { ...canonicalPurge.draftPolicy, exclusiveGroup: undefined },
       };
@@ -4041,7 +4155,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       fullCapState.activeDraftKind = 'rule_card';
       fullCapState.turret.heat = 70;
       fullCapState.turret.overheated = false;
-      fullCapState.cardMods.ventBarrierHp = purgeEff.maxBarrier; // 36 (FULL!)
+      fullCapState.cardMods.ventBarrierHp = purgeEff.maxBarrier; // FULL!
       fullCapState.cardMods.ventBarrierArmed = true;
       fullCapState.cardMods.ventBarrierGrantsInTide = 0;
       fullCapState.upgradeChoices = [
@@ -4060,8 +4174,8 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         [canonicalPurge, capRaiseCard],
       );
       expect(fullCapState.tide).toBe(2);
-      expect(fullCapState.cardMods.ventBarrierMax).toBe(48);
-      expect(fullCapState.cardMods.ventBarrierHp).toBe(purgeEff.maxBarrier); // exact 36, NOT 48!
+      expect(fullCapState.cardMods.ventBarrierMax).toBe(raisedCap);
+      expect(fullCapState.cardMods.ventBarrierHp).toBe(purgeEff.maxBarrier); // exact pre-upgrade cap, NOT raisedCap!
 
       // C. Rejected upgrade (!applied) MUST cleanly roll back barrier state; maxHeat <= 0 MUST NOT grant
       const rollbackState = createSimState(17203, {
@@ -4306,8 +4420,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       return state;
     }
 
-    it('(A) triggers #17 hull heal (+3) & nearby 62% shield-strip pulse when ranged_barrage backfire shatters remaining Boss shield', () => {
+    it('(A) triggers #17 SSOT hull heal & nearby shield-strip pulse when ranged_barrage backfire shatters remaining Boss shield', () => {
       const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      const nearbyOffsetX = Math.min(100, Math.floor(eff.pulseRadius * ROAD_TO_WORLD_SCALE * 0.75));
       const runCase = (seed: number) => {
         const state = makeSalvageTestState(seed);
         expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
@@ -4317,7 +4432,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
           id: 42302,
           kind: 'slag-carapace',
           archetype: 'armored',
-          x: TURRET_X + 100,
+          x: TURRET_X + nearbyOffsetX,
           y: 460,
           radius: 16,
           speed: 0,
@@ -4363,8 +4478,8 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.interruptEvents).toBe(1);
       // Direct 100 dmg leaves shield=150 > 0, then 30% maxShield (-216) backfire drops shield to 0
       expect(r1.bossShield).toBe(0);
-      // #17 MUST heal turret 80 -> 83 and strip nearby slag-carapace by 62% (155 * 0.38 = 58.9)
-      expect(r1.hp).toBe(80 + eff.hullHealOnBreak);
+      // #17 MUST heal turret by hullHealOnBreak and strip nearby slag-carapace by nearbyShieldStripRatio
+      expect(r1.hp).toBe(Number((80 + eff.hullHealOnBreak).toFixed(2)));
       expect(r1.nearbyShield).toBeCloseTo(155 * (1 - eff.nearbyShieldStripRatio), 4);
       expect(r2.hash).toBe(r1.hash);
       expect(r1.jsonHash).toBe(r1.hash);
@@ -4430,6 +4545,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
     it('(C) triggers #17 exactly ONCE when direct bullet already broke Boss shield before ranged_barrage interrupt', () => {
       const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      const nearbyOffsetX = Math.min(100, Math.floor(eff.pulseRadius * ROAD_TO_WORLD_SCALE * 0.75));
       const state = makeSalvageTestState(42321);
       expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
 
@@ -4439,7 +4555,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         id: 42322,
         kind: 'slag-carapace',
         archetype: 'armored',
-        x: TURRET_X + 100,
+        x: TURRET_X + nearbyOffsetX,
         y: 460,
         radius: 16,
         speed: 0,
@@ -4471,29 +4587,76 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(hitEvents).toBe(1);
       expect(interruptEvents).toBe(1);
       expect(boss.shield).toBe(0);
-      // Must fire ONCE (+3 -> 83, 155 * 0.38 = 58.9), NOT twice (+6 -> 86, 22.382)
-      expect(state.hp).toBe(80 + eff.hullHealOnBreak);
+      // Must fire ONCE (+hullHealOnBreak, single stripRatio), NOT twice!
+      expect(state.hp).toBe(Number((80 + eff.hullHealOnBreak).toFixed(2)));
       expect(nearbyCarapace.shield).toBeCloseTo(155 * (1 - eff.nearbyShieldStripRatio), 4);
     });
 
     it('(D) chains salvage cleanly with bounded depth when Boss A strip interrupts Boss B backfire shield-break (zero infinite recursion)', () => {
       const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      expect(eff.nearbyShieldStripRatio).toBeGreaterThan(0);
+      expect(eff.nearbyShieldStripRatio).toBeLessThan(1);
+      expect(eff.pulseRadius).toBeGreaterThan(0);
       const state = makeSalvageTestState(42331);
       expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
 
-      // Boss A at x=150, Boss B at x=270 (120px from A -> inside A's 161.25+radius pulse),
-      // Boss C at x=390 (240px from A -> outside A's pulse; 120px from B -> inside B's pulse),
-      // nearbyCarapace at (370, 520) (228px from A -> outside A's pulse; 116.6px from B -> inside B's pulse).
-      const bossA = makeAshencrownP2(42331, { x: 150, y: 460, shield: 250, telegraphDamageTaken: 300 });
-      const bossB = makeAshencrownP2(42332, { x: 270, y: 460, shield: 300, telegraphDamageTaken: 200 });
-      const bossC = makeAshencrownP2(42333, { x: 390, y: 460, shield: 300, telegraphDamageTaken: 200 });
+      // Derive chain Boss shield & pre-accumulated telegraph damage from live SSOT nearbyShieldStripRatio
+      // so Boss A's salvage strip pushes Boss B over the 360 interrupt threshold while leaving remaining shield
+      // in (0, 216] for the 30% maxShield backfire to shatter cleanly (independent of stripRatio balance tuning).
+      const interruptThreshold = Math.round(7200 * 0.05); // 360
+      const backfireShieldDmg = Math.round(720 * 0.3); // 216
+      const bossChainShield = Math.min(
+        300,
+        Math.floor((backfireShieldDmg * 0.85) / (1 - eff.nearbyShieldStripRatio)),
+      );
+      const stripDmgOnChainBoss = bossChainShield * eff.nearbyShieldStripRatio;
+      const chainTelegraphDamage = Math.max(
+        0,
+        Math.ceil(interruptThreshold - stripDmgOnChainBoss * 0.8),
+      );
+      expect(chainTelegraphDamage).toBeLessThan(interruptThreshold);
+      expect(chainTelegraphDamage + stripDmgOnChainBoss).toBeGreaterThanOrEqual(interruptThreshold);
+      expect(bossChainShield * (1 - eff.nearbyShieldStripRatio)).toBeGreaterThan(0);
+      expect(bossChainShield * (1 - eff.nearbyShieldStripRatio)).toBeLessThanOrEqual(
+        backfireShieldDmg,
+      );
+
+      // Derive pulse spacing from live SSOT pulseRadius so Boss B is strictly inside A's pulse,
+      // while Boss C & nearBossBCarapace are strictly outside A's pulse yet strictly inside B's pulse.
+      const pulseWorldR = eff.pulseRadius * ROAD_TO_WORLD_SCALE;
+      const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-ashencrown']!, 1);
+      const bossHitReach = pulseWorldR + bossSpec.radius;
+      const bossStepX = Math.round(bossHitReach * 0.65);
+      const carapaceRadius = 16;
+      const carapaceReach = pulseWorldR + carapaceRadius;
+      const carapaceDx = Math.round(carapaceReach * 0.65);
+      const carapaceDy = Math.round(carapaceReach * 0.45);
+
+      const bossA = makeAshencrownP2(42331, {
+        x: TURRET_X - bossStepX,
+        y: 460,
+        shield: 250,
+        telegraphDamageTaken: 300,
+      });
+      const bossB = makeAshencrownP2(42332, {
+        x: TURRET_X,
+        y: 460,
+        shield: bossChainShield,
+        telegraphDamageTaken: chainTelegraphDamage,
+      });
+      const bossC = makeAshencrownP2(42333, {
+        x: TURRET_X + bossStepX,
+        y: 460,
+        shield: bossChainShield,
+        telegraphDamageTaken: chainTelegraphDamage,
+      });
       const nearBossBCarapace = makeTestAsher({
         id: 42334,
         kind: 'slag-carapace',
         archetype: 'armored',
-        x: 370,
-        y: 520,
-        radius: 16,
+        x: bossB.x + carapaceDx,
+        y: bossB.y + carapaceDy,
+        radius: carapaceRadius,
         speed: 0,
         hp: 300,
         maxHp: 300,
@@ -4523,9 +4686,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(bossA.shield).toBe(0);
       expect(bossB.shield).toBe(0);
       expect(bossC.shield).toBe(0);
-      // Boss A salvage (+3) -> strips Boss B (300 -> 114, interrupts -> backfire 0) -> Boss B chained salvage (+3, allowBossInterruptChain=false)
-      // -> strips nearBossBCarapace (100 -> 38) and Boss C (300 -> 114, interrupts -> backfire 0), depth-bounded so Boss C does NOT chain a 3rd heal.
-      expect(state.hp).toBe(80 + eff.hullHealOnBreak * 2);
+      // Boss A salvage (+hullHealOnBreak) -> strips Boss B (interrupts -> backfire 0) -> Boss B chained salvage (+hullHealOnBreak, depth=1)
+      // -> strips nearBossBCarapace and Boss C (interrupts -> backfire 0), depth-bounded so Boss C does NOT chain a 3rd heal.
+      expect(state.hp).toBe(Number((80 + eff.hullHealOnBreak * 2).toFixed(2)));
       expect(nearBossBCarapace.shield).toBeCloseTo(100 * (1 - eff.nearbyShieldStripRatio), 4);
     });
   });

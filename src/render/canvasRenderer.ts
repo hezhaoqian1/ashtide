@@ -252,8 +252,10 @@ export const CANVAS_BRIGHT_COOLDOWN_MS = 340;
 
 const THROTTLED_CRIT_SLASH_ALPHA = 0.06;
 const THROTTLED_NORMAL_BASELINE_ALPHA = 0.07;
-const THROTTLED_PARTICLE_CORE_ALPHA = 0.07;
+const THROTTLED_PARTICLE_CORE_ALPHA = 0.06;
+const THROTTLED_SHELL_SHARD_ALPHA = 0.05;
 const THROTTLED_ASH_RING_INNER_ALPHA = 0.05;
+const MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME = 8;
 const CRIT_BACKING_ALPHA = 0.88;
 const CRIT_BACKING_WIDTH_PAD_PX = 2.0;
 
@@ -1306,7 +1308,7 @@ function drawBackParticles(
   for (const p of particles) {
     if (p.kind === 'overpen_trail') {
       const isBright = strobeGate.resolveParticleBright(p.id);
-      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF; throttled <= 0.07 unbacked -> 2x |ΔL| < 0.09)
+      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF; throttled (!isBright) forces muted #8FA8BE @ <= 0.06 -> 4x |ΔL| < 0.05)
       ctx.save();
       if (isBright && safeFlashIntensity > 0) {
         ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
@@ -1317,10 +1319,9 @@ function drawBackParticles(
         ctx.lineTo(p.x2, p.y2);
         ctx.stroke();
       }
-      ctx.globalAlpha = clamp01(
-        p.alpha * (isBright ? overPenCoreAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA),
-      );
-      ctx.strokeStyle = colors.overPenTrailCore;
+      ctx.globalAlpha =
+        clamp01(p.alpha) * (isBright ? overPenCoreAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA);
+      ctx.strokeStyle = isBright ? colors.overPenTrailCore : MUTED_OVERPEN_TRAIL;
       ctx.lineWidth = Math.max(1.2, p.size * overPenCoreWidthScale);
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
@@ -1329,20 +1330,20 @@ function drawBackParticles(
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
       const isBright = strobeGate.resolveParticleBright(p.id);
-      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1; throttled <= 0.07/0.05 -> 2x |ΔL| < 0.09)
+      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1; throttled (!isBright) forces muted #B5A692 @ <= 0.06/0.05 -> 4x |ΔL| < 0.05)
       ctx.save();
-      ctx.globalAlpha = clamp01(
-        p.alpha * (isBright ? ashRingOuterAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA),
-      );
-      ctx.strokeStyle = resolveAshRingOuterColor(p.color, safeFlashIntensity, colors);
+      ctx.globalAlpha =
+        clamp01(p.alpha) * (isBright ? ashRingOuterAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA);
+      ctx.strokeStyle = isBright
+        ? resolveAshRingOuterColor(p.color, safeFlashIntensity, colors)
+        : MUTED_ASH_RING_OUTER;
       ctx.lineWidth = Math.max(1.5, 4 * p.alpha);
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(1, p.size), 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.globalAlpha = clamp01(
-        p.alpha * (isBright ? ashRingInnerAlphaScale : THROTTLED_ASH_RING_INNER_ALPHA),
-      );
+      ctx.globalAlpha =
+        clamp01(p.alpha) * (isBright ? ashRingInnerAlphaScale : THROTTLED_ASH_RING_INNER_ALPHA);
       ctx.strokeStyle = p.strokeColor;
       ctx.lineWidth = Math.max(1, 2 * p.alpha);
       ctx.beginPath();
@@ -1367,6 +1368,7 @@ function drawFrontParticles(
   const sparkHaloAlphaScale = 0.65 * safeFlashIntensity;
   ctx.save();
   ctx.lineCap = 'round';
+  let throttledHitSparkCount = 0;
 
   for (const p of particles) {
     if (p.kind === 'muzzle_flash') {
@@ -1401,6 +1403,12 @@ function drawFrontParticles(
       ctx.restore();
     } else if (p.kind === 'hit_spark') {
       const isBright = strobeGate.resolveParticleBright(p.id);
+      if (!isBright) {
+        if (throttledHitSparkCount >= MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME) {
+          continue;
+        }
+        throttledHitSparkCount += 1;
+      }
       const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
       const tx = p.x - Math.cos(p.angle) * len;
       const ty = p.y - Math.sin(p.angle) * len;
@@ -1415,11 +1423,12 @@ function drawFrontParticles(
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
       }
-      // WCAG >= 3.2:1 warm amber #D99226 @ 0.68 at Flash-OFF; throttled <= 0.07 unbacked -> 2x |ΔL| < 0.09
-      ctx.globalAlpha = clamp01(
-        p.alpha * (isBright ? sparkCoreAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA),
-      );
-      ctx.strokeStyle = resolveHitSparkColor(p.color, safeFlashIntensity, colors);
+      // WCAG >= 3.2:1 warm amber #D99226 @ 0.68 at Flash-OFF; throttled (!isBright) forces muted #D99226 @ <= 0.06 & <= 8 strokes/frame (8x-stacked |ΔL| <= 0.076 < 0.09)
+      ctx.globalAlpha =
+        clamp01(p.alpha) * (isBright ? sparkCoreAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA);
+      ctx.strokeStyle = isBright
+        ? resolveHitSparkColor(p.color, safeFlashIntensity, colors)
+        : MUTED_HIT_SPARK;
       ctx.lineWidth = coreW;
       ctx.beginPath();
       ctx.moveTo(tx, ty);
@@ -1432,10 +1441,10 @@ function drawFrontParticles(
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      // Share particleBurstOpenedThisFrame with ash_ring; throttled repeats capped <= 0.07 (2x-stacked |ΔL| <= 0.041 < 0.09)
-      ctx.globalAlpha = clamp01(p.alpha * (isBright ? 1 : THROTTLED_PARTICLE_CORE_ALPHA));
+      // Share particleBurstOpenedThisFrame with ash_ring; throttled (!isBright) forces muted rim #B5A692 @ <= 0.05 (5x-stacked fill+rim |ΔL| <= 0.076 < 0.09)
+      ctx.globalAlpha = clamp01(p.alpha) * (isBright ? 1 : THROTTLED_SHELL_SHARD_ALPHA);
       ctx.fillStyle = p.color;
-      ctx.strokeStyle = p.strokeColor;
+      ctx.strokeStyle = isBright ? p.strokeColor : MUTED_ASH_RING_OUTER;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(s * 1.1, 0);
@@ -2017,6 +2026,8 @@ function drawMinimalHud(
 }
 
 export class CanvasRenderer implements CanvasStrobeGate {
+  private _globalBrightCooldownMs = 0;
+  private _globalBrightBurstOpenedThisFrame = false;
   private _critSlashBrightCooldownMs = 0;
   private _normalBaselineBrightCooldownMs = 0;
   private _particleBrightCooldownMs = 0;
@@ -2057,6 +2068,10 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private readonly seenParticleIds = new Set<number>();
   private readonly seenMuzzleFlashIds = new Set<number>();
 
+  get globalBrightCooldownMs(): number {
+    return this._globalBrightCooldownMs;
+  }
+
   get critSlashBrightCooldownMs(): number {
     return this._critSlashBrightCooldownMs;
   }
@@ -2074,6 +2089,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
   }
 
   reset(): void {
+    this._globalBrightCooldownMs = 0;
+    this._globalBrightBurstOpenedThisFrame = false;
     this._critSlashBrightCooldownMs = 0;
     this._normalBaselineBrightCooldownMs = 0;
     this._particleBrightCooldownMs = 0;
@@ -2106,6 +2123,15 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.seenMuzzleFlashIds.clear();
   }
 
+  private consumeGlobalBrightBurst(): boolean {
+    if (this._globalBrightCooldownMs <= 0) {
+      this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
+      this._globalBrightBurstOpenedThisFrame = true;
+      return true;
+    }
+    return this._globalBrightBurstOpenedThisFrame;
+  }
+
   resolveCritSlashBright(itemId: number): boolean {
     this.seenSlashIds.add(itemId);
     for (let i = 0; i < this.slashDecisionCount; i += 1) {
@@ -2113,7 +2139,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.slashDecisionBright[i] === 1;
       }
     }
-    const isBright = this._critSlashBrightCooldownMs <= 0;
+    const isBright = this._critSlashBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._critSlashBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
     }
@@ -2138,7 +2164,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.baselineDecisionBright[i] === 1;
       }
     }
-    const isBright = this._normalBaselineBrightCooldownMs <= 0;
+    const isBright = this._normalBaselineBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._normalBaselineBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
     }
@@ -2163,7 +2189,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.particleDecisionBright[i] === 1;
       }
     }
-    const isBright = this._particleBrightCooldownMs <= 0 || this.particleBurstOpenedThisFrame;
+    const isBright =
+      (this._particleBrightCooldownMs <= 0 || this.particleBurstOpenedThisFrame) &&
+      this.consumeGlobalBrightBurst();
     if (isBright) {
       this.particleBurstOpenedThisFrame = true;
       this._particleBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
@@ -2189,7 +2217,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.muzzleFlashDecisionBright[i] === 1;
       }
     }
-    const isBright = this._muzzleFlashBrightCooldownMs <= 0;
+    const isBright = this._muzzleFlashBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._muzzleFlashBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
     }
@@ -2279,6 +2307,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
 
     if (frameDt > 0) {
+      if (this._globalBrightCooldownMs > 0) {
+        this._globalBrightCooldownMs = Math.max(0, this._globalBrightCooldownMs - frameDt);
+      }
       if (this._critSlashBrightCooldownMs > 0) {
         this._critSlashBrightCooldownMs = Math.max(0, this._critSlashBrightCooldownMs - frameDt);
       }
@@ -2400,6 +2431,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
 
     this.advanceCooldowns(snapshot, activeDamageNumbers, activeParticles, options.dtMs);
     this.particleBurstOpenedThisFrame = false;
+    this._globalBrightBurstOpenedThisFrame = false;
     this.seenSlashIds.clear();
     this.seenBaselineIds.clear();
     this.seenParticleIds.clear();
