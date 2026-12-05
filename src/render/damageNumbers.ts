@@ -678,6 +678,12 @@ export class DamageNumberPool {
   private bossSilhouetteHalfX = 0;
   private bossSilhouetteTopExtent = 0;
   private bossSilhouetteBottomExtent = 0;
+  private hasBossSilhouetteBackoffAnchor = false;
+  private bossSilhouetteBackoffAnchorX = 0;
+  private bossSilhouetteBackoffAnchorY = 0;
+  private bossSilhouetteBackoffAnchorHalfX = 0;
+  private bossSilhouetteBackoffAnchorTop = 0;
+  private bossSilhouetteBackoffAnchorBottom = 0;
 
   private static buildTierSpec(
     config: DamageNumberTierConfig,
@@ -1206,6 +1212,14 @@ export class DamageNumberPool {
       this.relocBackoffFrames.fill(0);
       this.corridorBackoffFrames.fill(0);
       this.bossSilhouetteBackoffFrames.fill(0);
+      if (this.bossSilhouetteActive) {
+        this.hasBossSilhouetteBackoffAnchor = true;
+        this.bossSilhouetteBackoffAnchorX = this.bossSilhouetteX;
+        this.bossSilhouetteBackoffAnchorY = this.bossSilhouetteY;
+        this.bossSilhouetteBackoffAnchorHalfX = this.bossSilhouetteHalfX;
+        this.bossSilhouetteBackoffAnchorTop = this.bossSilhouetteTopExtent;
+        this.bossSilhouetteBackoffAnchorBottom = this.bossSilhouetteBottomExtent;
+      }
       this.hasFrameSyncOrigin.fill(0);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
@@ -1336,19 +1350,32 @@ export class DamageNumberPool {
     this.bossSilhouetteTopExtent = nextTopExtent;
     this.bossSilhouetteBottomExtent = nextBottomExtent;
 
-    const moveDx = x - prevBossX;
-    const moveDy = y - prevBossY;
-    const halfXDelta = nextHalfX - prevBossHalfX;
-    const topDelta = nextTopExtent - prevBossTopExtent;
-    const botDelta = nextBottomExtent - prevBossBottomExtent;
-    if (
-      wasActive &&
-      (moveDx * moveDx + moveDy * moveDy > BOSS_SILHOUETTE_MOVE_RESET_PX_SQ ||
+    if (!wasActive || !this.hasBossSilhouetteBackoffAnchor) {
+      this.hasBossSilhouetteBackoffAnchor = true;
+      this.bossSilhouetteBackoffAnchorX = x;
+      this.bossSilhouetteBackoffAnchorY = y;
+      this.bossSilhouetteBackoffAnchorHalfX = nextHalfX;
+      this.bossSilhouetteBackoffAnchorTop = nextTopExtent;
+      this.bossSilhouetteBackoffAnchorBottom = nextBottomExtent;
+    } else {
+      const moveDx = x - this.bossSilhouetteBackoffAnchorX;
+      const moveDy = y - this.bossSilhouetteBackoffAnchorY;
+      const halfXDelta = nextHalfX - this.bossSilhouetteBackoffAnchorHalfX;
+      const topDelta = nextTopExtent - this.bossSilhouetteBackoffAnchorTop;
+      const botDelta = nextBottomExtent - this.bossSilhouetteBackoffAnchorBottom;
+      if (
+        moveDx * moveDx + moveDy * moveDy > BOSS_SILHOUETTE_MOVE_RESET_PX_SQ ||
         (halfXDelta < 0 ? -halfXDelta : halfXDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX ||
         (topDelta < 0 ? -topDelta : topDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX ||
-        (botDelta < 0 ? -botDelta : botDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX)
-    ) {
-      this.bossSilhouetteBackoffFrames.fill(0);
+        (botDelta < 0 ? -botDelta : botDelta) > BOSS_SILHOUETTE_MOVE_RESET_PX
+      ) {
+        this.bossSilhouetteBackoffFrames.fill(0);
+        this.bossSilhouetteBackoffAnchorX = x;
+        this.bossSilhouetteBackoffAnchorY = y;
+        this.bossSilhouetteBackoffAnchorHalfX = nextHalfX;
+        this.bossSilhouetteBackoffAnchorTop = nextTopExtent;
+        this.bossSilhouetteBackoffAnchorBottom = nextBottomExtent;
+      }
     }
 
     const paddedHalfX = nextHalfX + BOSS_CROWN_CLAMP_PAD_PX;
@@ -1444,6 +1471,12 @@ export class DamageNumberPool {
     this.bossSilhouetteHalfX = 0;
     this.bossSilhouetteTopExtent = 0;
     this.bossSilhouetteBottomExtent = 0;
+    this.hasBossSilhouetteBackoffAnchor = false;
+    this.bossSilhouetteBackoffAnchorX = 0;
+    this.bossSilhouetteBackoffAnchorY = 0;
+    this.bossSilhouetteBackoffAnchorHalfX = 0;
+    this.bossSilhouetteBackoffAnchorTop = 0;
+    this.bossSilhouetteBackoffAnchorBottom = 0;
     this.bossSilhouetteBackoffFrames.fill(0);
     if (this.hasActiveSlot()) {
       this.collisionsDirty = true;
@@ -1853,6 +1886,14 @@ export class DamageNumberPool {
       this.relocBackoffFrames = new Uint8Array(nextCapacity);
       this.corridorBackoffFrames = new Uint8Array(nextCapacity);
       this.bossSilhouetteBackoffFrames = new Uint8Array(nextCapacity);
+      if (this.bossSilhouetteActive) {
+        this.hasBossSilhouetteBackoffAnchor = true;
+        this.bossSilhouetteBackoffAnchorX = this.bossSilhouetteX;
+        this.bossSilhouetteBackoffAnchorY = this.bossSilhouetteY;
+        this.bossSilhouetteBackoffAnchorHalfX = this.bossSilhouetteHalfX;
+        this.bossSilhouetteBackoffAnchorTop = this.bossSilhouetteTopExtent;
+        this.bossSilhouetteBackoffAnchorBottom = this.bossSilhouetteBottomExtent;
+      }
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -8238,6 +8279,12 @@ export class DamageNumberPool {
     this.bossSilhouetteHalfX = 0;
     this.bossSilhouetteTopExtent = 0;
     this.bossSilhouetteBottomExtent = 0;
+    this.hasBossSilhouetteBackoffAnchor = false;
+    this.bossSilhouetteBackoffAnchorX = 0;
+    this.bossSilhouetteBackoffAnchorY = 0;
+    this.bossSilhouetteBackoffAnchorHalfX = 0;
+    this.bossSilhouetteBackoffAnchorTop = 0;
+    this.bossSilhouetteBackoffAnchorBottom = 0;
     this.relocatedThisFrame.fill(0);
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);

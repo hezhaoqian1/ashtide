@@ -1919,7 +1919,7 @@ describe('Playtest Harness Regression Suite', () => {
       };
     }
 
-    it('stops at renderedFrames >= maxFrames in normal mode, caches canvas rect, emits RMB holdFire (never LMB), and deduplicates frame-60 heap samples', () => {
+    it('stops at measuredFrames >= maxFrames in normal mode, caches canvas rect, emits RMB holdFire (never LMB), and deduplicates measured-frame-60 heap samples', () => {
       const box = createHarnessSandbox({
         mode: 'normal',
         turretId: 'mawbore',
@@ -1964,11 +1964,11 @@ describe('Playtest Harness Regression Suite', () => {
       const result = box.getResult();
       expect(result.finished).toBe(true);
       expect(result.outcome).toBe('timeout');
-      // C3-2: normal mode stops at renderedFrames >= cfg.maxFrames (60), with 5 warmup + 55 measured
-      expect(result.renderedFrames).toBe(60);
+      // C3-2 / R45-2: normal mode stops at measuredFrames >= cfg.maxFrames (60), with 5 warmup + 60 measured = 65 rendered
+      expect(result.renderedFrames).toBe(65);
       expect(result.warmupFrames).toBe(5);
-      expect(result.measuredFrames).toBe(55);
-      expect(result.frameWorkMs).toHaveLength(55);
+      expect(result.measuredFrames).toBe(60);
+      expect(result.frameWorkMs).toHaveLength(60);
 
       // C2-3: booted notification emitted on frame 0
       expect(box.notifications[0]?.['type']).toBe('booted');
@@ -14087,6 +14087,228 @@ describe('Playtest Harness Regression Suite', () => {
           baseCtx,
         ),
       ).toBe(1);
+    });
+  });
+
+  describe('35. R45 Post-2794031 Audit Regression Tests (R45-1)', () => {
+    it('[R45-1] eliminates #21 gearshift-surge 0-shot bounce stripping (em.gearshiftSurgeOriginTier === 4) across all 6 turrets in real 1-tick-lag stepSim', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      for (const turretId of ['ashrain', 'cinderlob', 'ridgebreaker', 'mawbore', 'tidereel', 'ashlance'] as const) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]!);
+        const sim = createSimState(20261129, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 10;
+        expect(applyUpgradeCard(sim, 'chassis-gearshift-surge', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        const cards = ['chassis-gearshift-surge'];
+
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], 420);
+        target.hp = 5_000_000;
+        target.maxHp = 5_000_000;
+        target.shield = 0;
+        target.maxShield = 0;
+        target.speed = 0;
+
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let surgesTriggered = 0;
+        let strippedCount = 0;
+        let wasStripped = false;
+
+        for (let t = 0; t < 2400; t += 1) {
+          const ashers = [
+            makeAsher({
+              id: target.id,
+              kind: target.kind,
+              simX: target.x,
+              simY: target.y,
+              hp: target.hp,
+              maxHp: target.maxHp,
+              shield: target.shield,
+              radius: target.radius,
+            }),
+          ];
+          const aim = bot.decideAim('tactical', turretId, ashers, cards);
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: sim.tide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: aim.hasEngageable,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
+              ashers,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          const tierToApply = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+
+          const wasOh = sim.turret.overheated;
+          const prevActive = sim.expansionMods?.gearshiftSurgeActive === true;
+          const prevOrigin = sim.expansionMods?.gearshiftSurgeOriginTier ?? -1;
+          const prevShotsUsed = sim.expansionMods?.gearshiftSurgeShotsUsed ?? 0;
+          const prevCooldown = sim.expansionMods?.gearshiftCooldownTicks ?? 0;
+          const bounceBackThisTick =
+            prevActive &&
+            prevCooldown > 0 &&
+            prevShotsUsed === 0 &&
+            prevOrigin >= 0 &&
+            prevOrigin <= 3 &&
+            tierToApply !== sim.turret.throttleTier &&
+            tierToApply === prevOrigin;
+          stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !dec.holdFire && !aim.holdFire && aim.hasEngageable,
+            throttleTier: tierToApply,
+          });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+          const nowActive = sim.expansionMods?.gearshiftSurgeActive === true;
+          if (!prevActive && nowActive) surgesTriggered += 1;
+          const isStrippedNow = bounceBackThisTick || sim.expansionMods?.gearshiftSurgeOriginTier === 4;
+          if (!wasStripped && isStrippedNow) strippedCount += 1;
+          wasStripped = isStrippedNow;
+        }
+        expect(overheats, `${turretId} + #21 must stay 0 overheats`).toBe(0);
+        expect(surgesTriggered, `${turretId} + #21 must proactively trigger gearshift surges`).toBeGreaterThanOrEqual(5);
+        expect(strippedCount, `${turretId} + #21 must never 0-shot bounce back to origin tier (originTier===4)`).toBe(0);
+      }
+
+      // Also verify #21 + #22 (chassis-redline-governor, overheatLimit=0.90) across all 3 #22-eligible turrets
+      // (ashrain, tidereel, ashlance) AND >48t Tier-0 flare pause on cinderlob never strip origin tier
+      // (both pre-shot bounceBackThisTick and post-stepSim originTier===4).
+      for (const scenario of [
+        { turretId: 'ashrain' as const, cards: ['chassis-gearshift-surge', 'chassis-redline-governor'], withFlare: false },
+        { turretId: 'tidereel' as const, cards: ['chassis-gearshift-surge', 'chassis-redline-governor'], withFlare: false },
+        { turretId: 'ashlance' as const, cards: ['chassis-gearshift-surge', 'chassis-redline-governor'], withFlare: false },
+        { turretId: 'cinderlob' as const, cards: ['chassis-gearshift-surge'], withFlare: true },
+      ]) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[scenario.turretId]!);
+        const sim = createSimState(20261129, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 10;
+        for (const cId of scenario.cards) {
+          expect(applyUpgradeCard(sim, cId, ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        }
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], 420);
+        target.hp = 5_000_000;
+        target.maxHp = 5_000_000;
+        target.shield = 0;
+        target.maxShield = 0;
+        target.speed = 0;
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let surgesTriggered = 0;
+        let strippedCount = 0;
+        let wasStripped = false;
+        for (let t = 0; t < 1800; t += 1) {
+          // Periodic 54t Boss heat_flare window forces 1->0 mid-reload & holds fire past 48t
+          const flareActive = scenario.withFlare && t % 300 >= 120 && t % 300 < 174;
+          const ashers = [
+            makeAsher({
+              id: target.id,
+              kind: target.kind,
+              simX: target.x,
+              simY: target.y,
+              hp: target.hp,
+              maxHp: target.maxHp,
+              shield: target.shield,
+              radius: target.radius,
+              isBoss: flareActive,
+              telegraphKind: flareActive ? 'heat_flare' : null,
+            }),
+          ];
+          const aim = bot.decideAim('tactical', scenario.turretId, ashers, scenario.cards);
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            scenario.turretId,
+            {
+              tick: sim.tick,
+              tide: sim.tide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: aim.hasEngageable,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
+              ashers,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            scenario.cards,
+          );
+          const tierToApply = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+          const wasOh = sim.turret.overheated;
+          const prevActive = sim.expansionMods?.gearshiftSurgeActive === true;
+          const prevOrigin = sim.expansionMods?.gearshiftSurgeOriginTier ?? -1;
+          const prevShotsUsed = sim.expansionMods?.gearshiftSurgeShotsUsed ?? 0;
+          const prevCooldown = sim.expansionMods?.gearshiftCooldownTicks ?? 0;
+          const bounceBackThisTick =
+            prevActive &&
+            prevCooldown > 0 &&
+            prevShotsUsed === 0 &&
+            prevOrigin >= 0 &&
+            prevOrigin <= 3 &&
+            tierToApply !== sim.turret.throttleTier &&
+            tierToApply === prevOrigin;
+          stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !dec.holdFire && !aim.holdFire && aim.hasEngageable,
+            throttleTier: tierToApply,
+          });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+          const nowActive = sim.expansionMods?.gearshiftSurgeActive === true;
+          if (!prevActive && nowActive) surgesTriggered += 1;
+          const isStrippedNow = bounceBackThisTick || sim.expansionMods?.gearshiftSurgeOriginTier === 4;
+          if (!wasStripped && isStrippedNow) strippedCount += 1;
+          wasStripped = isStrippedNow;
+        }
+        expect(overheats, `${scenario.turretId} (${scenario.cards.join('+')}) must stay 0 overheats`).toBe(0);
+        expect(surgesTriggered, `${scenario.turretId} must trigger surges`).toBeGreaterThanOrEqual(4);
+        expect(strippedCount, `${scenario.turretId} (${scenario.cards.join('+')}, flare=${scenario.withFlare}) must have 0 strips`).toBe(0);
+      }
     });
   });
 });

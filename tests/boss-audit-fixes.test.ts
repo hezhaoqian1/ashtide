@@ -2362,16 +2362,24 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(rearDragger.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - rearDragger.radius + 1e-6);
 
     for (let t = 0; t < 54; t += 1) {
+      // [R32-1] Interrupt tick (t=0) clears every overlapped unit >= 0.85*sumR while keeping ember-spitters <= stopY (325);
+      // on subsequent stagger ticks, upward-displaced spitters re-march toward the saturated y=325 row around the Boss
+      // and must maintain >= 0.75*sumR separation (strictly above the 0.65*sumR mover-vs-stationary floor).
+      const minClearRatio = t === 0 ? 0.85 : 0.75;
       for (const other of crowdedState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
+        if (t === 0 && other.kind === 'ember-spitter') {
+          expect(other.y).toBeLessThanOrEqual(325 + 1e-6);
+        }
         const dist = Math.hypot(other.x - cBoss.x, other.y - cBoss.y);
-        expect(dist).toBeGreaterThanOrEqual((cBoss.radius + other.radius) * 0.85 - 1e-6);
+        expect(dist).toBeGreaterThanOrEqual((cBoss.radius + other.radius) * minClearRatio - 1e-6);
       }
       stepSim(crowdedState, IDLE_INPUT);
     }
 
-    // Case C: Packed spitter row at y=325 + same-tick knockback > 0 on center spitter BEFORE Boss charge_interrupt
-    // Downward-cleared spitter (y > 325) must NOT be snapped back inside the Boss by applySafeKnockbackBatch
+    // Case C: Packed spitter row at y=325 with center melee unit + same-tick knockback > 0 BEFORE Boss charge_interrupt.
+    // Downward-cleared melee unit (y > 325, <= belowMaxY) must NOT be snapped back inside the Boss by applySafeKnockbackBatch,
+    // while flanking ember-spitters at stopY=325 stay <= stopY ([R32-1]).
     const kbState = createSimState(1213, {
       maxHp: 2000,
       enableUpgrades: false,
@@ -2388,24 +2396,33 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     kbBoss.telegraphDamageTaken = 0;
     kbBoss.vy = 0;
 
-    let centerSpitterId = -1;
+    let centerUnitId = -1;
     for (let x = ROAD_LEFT + 16; x <= ROAD_RIGHT - 16; x += 28) {
-      const sp = spawnAsherFromSpec(
-        kbState,
-        { ...spitterSpec, stopRange: wallStopRange, maxHp: 500 },
-        x,
-        [],
-        325,
-      );
-      sp.vy = 0;
       if (Math.abs(x - TURRET_X) <= 14) {
-        centerSpitterId = sp.id;
+        const meleeCenter = spawnAsherFromSpec(
+          kbState,
+          { ...makeDataAsherSpec('ash-dragger'), maxHp: 500, speed: 0 },
+          TURRET_X,
+          [],
+          325,
+        );
+        meleeCenter.vy = 0;
+        centerUnitId = meleeCenter.id;
+      } else {
+        const sp = spawnAsherFromSpec(
+          kbState,
+          { ...spitterSpec, stopRange: wallStopRange, maxHp: 500 },
+          x,
+          [],
+          325,
+        );
+        sp.vy = 0;
       }
     }
-    expect(centerSpitterId).toBeGreaterThan(0);
+    expect(centerUnitId).toBeGreaterThan(0);
 
-    // Proj A hits center spitter FIRST with knockback=4 (queuing originalY=325);
-    // Proj B hits Boss SECOND triggering charge_interrupt onto y=325 -> center spitter cleared downward to belowY.
+    // Proj A hits center melee unit FIRST with knockback=4 (queuing originalY=325);
+    // Proj B hits Boss SECOND triggering charge_interrupt onto y=325 -> center melee unit cleared downward to rawBelowY (<= belowMaxY).
     const kbProjAId = kbState.nextEntityId++;
     kbState.projectiles.push({
       id: kbProjAId,
@@ -2416,7 +2433,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       prevX: TURRET_X,
       prevY: 342,
       vx: 0,
-      vy: -1200, // sweeps 342 -> 322, hits center spitter only (Boss top edge is 396.25 - 49 = 347.25)
+      vy: -1200, // sweeps 342 -> 322, hits center unit only (Boss top edge is 396.25 - 49 = 347.25)
       radius: 4,
       damage: 10,
       baseDamage: 10,
@@ -2456,11 +2473,18 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     stepSim(kbState, IDLE_INPUT);
     expect(kbBoss.y).toBeCloseTo(325, 4);
     expect(kbBoss.chargeInterruptStaggerTicks).toBe(54);
+    const centerCleared = kbState.ashers.find((a) => a.id === centerUnitId);
+    expect(centerCleared).toBeDefined();
+    expect(centerCleared!.y).toBeGreaterThan(360); // stayed downward-cleared after applySafeKnockbackBatch
     for (let t = 0; t < 54; t += 1) {
+      const minClearRatio = t === 0 ? 0.85 : 0.75;
       for (const other of kbState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
+        if (t === 0 && other.kind === 'ember-spitter') {
+          expect(other.y).toBeLessThanOrEqual(325 + 1e-6);
+        }
         const dist = Math.hypot(other.x - kbBoss.x, other.y - kbBoss.y);
-        expect(dist).toBeGreaterThanOrEqual((kbBoss.radius + other.radius) * 0.85 - 1e-6);
+        expect(dist).toBeGreaterThanOrEqual((kbBoss.radius + other.radius) * minClearRatio - 1e-6);
       }
       stepSim(kbState, IDLE_INPUT);
     }

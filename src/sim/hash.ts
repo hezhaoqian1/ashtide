@@ -184,6 +184,10 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     h = hashFloat64(h, p.spec.unshieldedHardness ?? -1);
     h = hashBool(h, p.spec.shieldBlocksPierce === true);
+    if (p.spec.eliteAffix !== undefined) {
+      h = hashInt32(h, 0x2c02);
+      h = hashString(h, p.spec.eliteAffix);
+    }
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -285,6 +289,10 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
     }
     h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
+    if (a.eliteAffix !== undefined) {
+      h = hashInt32(h, 0x2c01);
+      h = hashString(h, a.eliteAffix);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);

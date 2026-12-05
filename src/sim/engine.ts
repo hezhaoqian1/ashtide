@@ -79,7 +79,9 @@ import {
   getThrottleTierSpec,
   isInRedlineZone,
 } from './constants.ts';
+import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
 import {
+  MAX_TOTAL_ASHERS,
   SCORCH_HEXER_STOP_TOLERANCE_PX,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
@@ -2352,18 +2354,13 @@ function maybeTriggerAsherEnrage(asher: Asher): void {
   }
 }
 
-function spawnSplitOffspring(
+function spawnOffspringUnits(
   state: SimState,
   parent: Asher,
+  childId: string,
+  count: number,
   events: SimEvent[],
 ): number {
-  const childId = parent.splitIntoId;
-  const baseCount = Math.max(0, Math.trunc(sanitizeFinite(parent.splitCount ?? 0, 0, 0, 12)));
-  const extraOffspring = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(state.cardMods.splitterExtraOffspring, 0, 0, 12)),
-  );
-  const count = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
   if (!childId || count <= 0) {
     return 0;
   }
@@ -2695,6 +2692,60 @@ function spawnSplitOffspring(
   state.tideState.spawnedCount += count;
   updateTideProgress(state);
   return count;
+}
+
+function spawnSplitOffspring(
+  state: SimState,
+  parent: Asher,
+  events: SimEvent[],
+): number {
+  const childId = parent.splitIntoId;
+  const baseCount = Math.max(0, Math.trunc(sanitizeFinite(parent.splitCount ?? 0, 0, 0, 12)));
+  const extraOffspring = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(state.cardMods.splitterExtraOffspring, 0, 0, 12)),
+  );
+  const count = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
+  if (!childId || count <= 0) {
+    return 0;
+  }
+  return spawnOffspringUnits(state, parent, childId, count, events);
+}
+
+function spawnFissionAffixOffspring(
+  state: SimState,
+  parent: Asher,
+  events: SimEvent[],
+  alreadySplitCount: number,
+): number {
+  if (parent.isBoss || parent.eliteAffix !== 'fission') {
+    return 0;
+  }
+  const affix = ASHLING_ELITE_AFFIX_BY_ID.fission;
+  const childId = affix.deathSpawnId;
+  const requested = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(affix.deathSpawnCount ?? 0, 0, 0, 12)),
+  );
+  if (!childId || requested <= 0) {
+    return 0;
+  }
+  const splitCapRemaining = Math.max(0, 24 - Math.max(0, alreadySplitCount));
+  if (splitCapRemaining <= 0) {
+    return 0;
+  }
+  let liveAshers = 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    if (state.ashers[i]!.hp > 0) {
+      liveAshers += 1;
+    }
+  }
+  const room = Math.max(0, MAX_TOTAL_ASHERS - liveAshers);
+  const count = Math.min(requested, splitCapRemaining, room);
+  if (count <= 0) {
+    return 0;
+  }
+  return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
 function computeEffectiveHardness(target: Asher): number {
@@ -3205,7 +3256,8 @@ function applyDamageToAsher(
       isBoss: asher.isBoss,
       isSplit:
         asher.archetype === 'splitter' ||
-        (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0),
+        (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) ||
+        (!asher.isBoss && asher.eliteAffix === 'fission'),
       reward: earnedReward,
     });
 
@@ -3227,6 +3279,7 @@ function applyDamageToAsher(
           other.shield = 0;
           other.splitCount = 0;
           other.splitIntoId = undefined;
+          other.eliteAffix = undefined;
           notifyAsherDiedForSplitGrid(other, otherWasAlive, state.ashers.length);
         }
       }
@@ -3437,8 +3490,12 @@ function applyDamageToAsher(
       }
     }
 
+    let splitSpawned = 0;
     if (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) {
-      spawnSplitOffspring(state, asher, events);
+      splitSpawned = spawnSplitOffspring(state, asher, events);
+    }
+    if (asher.eliteAffix === 'fission') {
+      spawnFissionAffixOffspring(state, asher, events, splitSpawned);
     }
   }
 }
@@ -4471,31 +4528,63 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
       const stopY = hasStopRange ? defenseLineY - other.stopRange! : defenseLineY - r;
       const wallMaxY = Math.max(minY, defenseLineY - r);
       const maxY = isHeatRanged ? Math.max(minY, Math.min(wallMaxY, stopY)) : wallMaxY;
+      let belowMaxY = Math.max(minY, Math.min(maxY, defenseLineY - Math.max(r + 24, 56)));
+      if (hasStopRange) {
+        belowMaxY = Math.min(belowMaxY, Math.max(other.y, stopY));
+      }
       const origX = other.x;
       const origY = other.y;
       const baseY = clamp(other.y, minY, maxY);
       const bossClearDist = (boss.radius + r) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
       const bossClearY = boss.radius + r + 4;
-      const belowY = clamp(boss.y + bossClearY, minY, maxY);
-      const aboveY = clamp(boss.y - bossClearY, minY, maxY);
-      const preferBelow = (!isHeatRanged && hasStopRange) || other.y >= boss.y;
+      const rawAboveY = boss.y - bossClearY;
+      const rawAboveY32 = boss.y - bossClearY - 32;
+      const rawAboveY64 = boss.y - bossClearY - 64;
+      const rawBelowY = boss.y + bossClearY;
+      const rawBelowY32 = boss.y + bossClearY + 32;
+      const rawBelowY64 = boss.y + bossClearY + 64;
+      const preferBelow = other.y >= boss.y && rawBelowY <= belowMaxY;
 
       chargeClearRowsScratch.length = 0;
       pushUniqueClearRow(chargeClearRowsScratch, baseY);
       if (preferBelow) {
-        pushUniqueClearRow(chargeClearRowsScratch, belowY);
-        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY);
+        }
+        if (rawAboveY >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY32);
+        }
+        if (rawAboveY32 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+        if (rawBelowY64 >= minY && rawBelowY64 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY64);
+        }
+        if (rawAboveY64 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY64, minY, maxY));
+        }
       } else {
-        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
-        pushUniqueClearRow(chargeClearRowsScratch, belowY);
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
+        if (rawAboveY >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY);
+        }
+        if (rawAboveY32 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY32);
+        }
+        if (rawAboveY64 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY64, minY, maxY));
+        }
+        if (rawBelowY64 >= minY && rawBelowY64 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY64);
+        }
       }
 
       let placedX = clampRoadX(other.x, r, roadLeft, roadRight);
@@ -4998,7 +5087,7 @@ function fireTurretVolley(
       0,
       1,
     );
-  } else if (hotThreshold < 100 && shotHeatPct > hotThreshold) {
+  } else if (hotThreshold < 100 && shotHeatPct > hotThreshold + 1e-6) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
   }
   if (expansionShotModsScratch.extraArmorShred > 0) {
@@ -15781,7 +15870,8 @@ function resolveEnemyAttackOnTurret(
     // (preserving the ember-spitter zero-event invariant in rule-cards-batch2.test.ts).
     if (
       attacker.selfDestructOnAttack === true ||
-      (attackKind === 'spit' && attacker.kind === 'scorch-hexer')
+      (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
+      (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
     ) {
       events.push({
         type: 'turret_hit',
@@ -15843,6 +15933,7 @@ function resolveEnemyAttackOnTurret(
     (safeRawDamage === 0 && isMeleeBreach) ||
     attacker.selfDestructOnAttack === true ||
     (attacker.turretHeatOnHit ?? 0) > 0 ||
+    (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake') ||
     attackKind === 'spit'
   ) {
     events.push({
@@ -16120,7 +16211,18 @@ function stepAshersAndBreaches(
               effectiveBreachMult === 1
                 ? asher.contactDamage
                 : round2(asher.contactDamage * effectiveBreachMult);
-            const heatOnHit = sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000);
+            const affixBreachHeatBonus =
+              !asher.isBoss && asher.eliteAffix === 'scorch-wake'
+                ? sanitizeFinite(
+                    ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].breachHeatBonus ?? 0,
+                    0,
+                    0,
+                    1_000_000,
+                  )
+                : 0;
+            const heatOnHit =
+              sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000) +
+              affixBreachHeatBonus;
             const evLenBeforeAttack = events.length;
             const attackResult = resolveEnemyAttackOnTurret(
               state,

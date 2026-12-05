@@ -77,6 +77,7 @@ export interface TidebringerPhaseTransitionPending {
 export const DEFAULT_INTERRUPT_STAGGER_TICKS = 27;
 
 const tidebringerScratch: Asher[] = [];
+const tetherEscortScratch: Asher[] = [];
 const summonOffsetsScratch: number[] = [];
 const summonOccupiedScratch: Asher[] = [];
 const summonCandidateRowsScratch: number[] = [];
@@ -577,8 +578,17 @@ export function spawnTidebringerSummons(
   }
 
   boss.summonedInPhaseCount = alreadySummoned + count;
+  let newlyTetheredCount = 0;
   if ((boss.shieldTetherReduction ?? 0) > 0) {
-    boss.activeTetherCount = countLiveShieldTethers(state, boss);
+    const prevTetherCount = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(boss.activeTetherCount ?? 0, 0, 0, 16)),
+    );
+    const nextTetherCount = countLiveShieldTethers(state, boss);
+    boss.activeTetherCount = nextTetherCount;
+    if (prevTetherCount === 0 && nextTetherCount > 0) {
+      newlyTetheredCount = nextTetherCount;
+    }
   }
   state.tideState.totalToSpawn += count;
   state.tideState.spawnedCount += count;
@@ -595,6 +605,20 @@ export function spawnTidebringerSummons(
     y: boss.y,
     value: count,
   });
+
+  if (newlyTetheredCount > 0) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: boss.id,
+      kind: boss.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: boss.x,
+      y: boss.y,
+      value: newlyTetheredCount,
+    });
+  }
 
   return count;
 }
@@ -688,23 +712,31 @@ function clearOverlappedAshersAfterBossRecoil(
       const stopY = hasStopRange ? defenseLineY - other.stopRange! : defenseLineY - r;
       const wallMaxY = Math.max(minY, defenseLineY - r);
       const maxY = isHeatRanged ? Math.max(minY, Math.min(wallMaxY, stopY)) : wallMaxY;
+      let belowMaxY = Math.max(minY, Math.min(maxY, defenseLineY - Math.max(r + 24, 56)));
+      if (hasStopRange) {
+        belowMaxY = Math.min(belowMaxY, Math.max(other.y, stopY));
+      }
       const baseY = clamp(other.y, minY, maxY);
       const bossClearDist = (boss.radius + r) * 0.95;
       const bossClearY = boss.radius + r + 4;
       const rawAboveY = boss.y - bossClearY;
       const rawAboveY32 = boss.y - bossClearY - 32;
-      const belowY = clamp(boss.y + bossClearY, minY, maxY);
-      const belowY32 = clamp(boss.y + bossClearY + 32, minY, maxY);
-      const preferBelow = (!isHeatRanged && hasStopRange) || other.y >= boss.y;
+      const rawBelowY = boss.y + bossClearY;
+      const rawBelowY32 = boss.y + bossClearY + 32;
+      const preferBelow = other.y >= boss.y && rawBelowY <= belowMaxY;
 
       summonCandidateRowsScratch.length = 0;
       pushUniqueRow(summonCandidateRowsScratch, baseY);
       if (preferBelow) {
-        pushUniqueRow(summonCandidateRowsScratch, belowY);
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueRow(summonCandidateRowsScratch, rawBelowY);
+        }
         if (rawAboveY >= minY) {
           pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY, minY, maxY));
         }
-        pushUniqueRow(summonCandidateRowsScratch, belowY32);
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueRow(summonCandidateRowsScratch, rawBelowY32);
+        }
         if (rawAboveY32 >= minY) {
           pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY32, minY, maxY));
         }
@@ -712,11 +744,15 @@ function clearOverlappedAshersAfterBossRecoil(
         if (rawAboveY >= minY) {
           pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY, minY, maxY));
         }
-        pushUniqueRow(summonCandidateRowsScratch, belowY);
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueRow(summonCandidateRowsScratch, rawBelowY);
+        }
         if (rawAboveY32 >= minY) {
           pushUniqueRow(summonCandidateRowsScratch, clamp(rawAboveY32, minY, maxY));
         }
-        pushUniqueRow(summonCandidateRowsScratch, belowY32);
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueRow(summonCandidateRowsScratch, rawBelowY32);
+        }
       }
 
       let placedX = clampRoadX(other.x, r, roadLeft, roadRight);
@@ -1025,8 +1061,9 @@ function ensurePhase1EntranceSummon(
     });
   }
   const resolvedPhaseSummon = resolveTidebringerPhaseSummon(asher.tidebringerId, phase);
+  let spawnedCount = 0;
   if (resolvedPhaseSummon !== undefined && resolvedPhaseSummon.onEnterCount > 0) {
-    spawnTidebringerSummons(
+    spawnedCount = spawnTidebringerSummons(
       state,
       asher,
       resolvedPhaseSummon,
@@ -1035,8 +1072,26 @@ function ensurePhase1EntranceSummon(
       helpers,
     );
   }
-  if ((asher.shieldTetherReduction ?? 0) > 0) {
-    asher.activeTetherCount = countLiveShieldTethers(state, asher);
+  if (spawnedCount === 0 && (asher.shieldTetherReduction ?? 0) > 0) {
+    const prevTetherCount = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(asher.activeTetherCount ?? 0, 0, 0, 16)),
+    );
+    const nextTetherCount = countLiveShieldTethers(state, asher);
+    asher.activeTetherCount = nextTetherCount;
+    if (prevTetherCount === 0 && nextTetherCount > 0) {
+      events.push({
+        type: 'boss_ability',
+        tick: state.tick,
+        targetId: asher.id,
+        kind: asher.kind,
+        abilityKind: 'shield_tether',
+        phase: 'trigger',
+        x: asher.x,
+        y: asher.y,
+        value: nextTetherCount,
+      });
+    }
   }
 }
 
@@ -1241,6 +1296,59 @@ function wasChargeInterruptedThisTick(
   return false;
 }
 
+function syncTidebringerShieldTetherCount(
+  state: SimState,
+  asher: Asher,
+  events: SimEvent[],
+): void {
+  const prevCount = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.activeTetherCount ?? 0, 0, 0, 16)),
+  );
+  const maxLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  let nextCount = 0;
+  if (maxLinks > 0 && tetherEscortScratch.length > 0) {
+    for (let ei = 0; ei < tetherEscortScratch.length; ei += 1) {
+      const escort = tetherEscortScratch[ei]!;
+      if (escort.hp > 0 && escort.summonerBossId === asher.id) {
+        nextCount += 1;
+        if (nextCount >= maxLinks) {
+          break;
+        }
+      }
+    }
+  }
+  asher.activeTetherCount = nextCount;
+  if (prevCount > 0 && nextCount === 0) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: 0,
+    });
+  } else if (prevCount === 0 && nextCount > 0) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: nextCount,
+    });
+  }
+}
+
 export function stepTidebringerAbilities(
   state: SimState,
   events: SimEvent[],
@@ -1251,235 +1359,120 @@ export function stepTidebringerAbilities(
   }
   const ashers = state.ashers;
   tidebringerScratch.length = 0;
-  for (let i = 0; i < ashers.length; i += 1) {
-    const a = ashers[i]!;
-    if (a.hp > 0 && a.tidebringerId !== undefined) {
-      tidebringerScratch.push(a);
+  tetherEscortScratch.length = 0;
+  try {
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp <= 0) {
+        continue;
+      }
+      if (a.tidebringerId !== undefined) {
+        tidebringerScratch.push(a);
+      } else if (!a.isBoss && a.summonerBossId !== undefined && a.y + a.radius > TOP_ENGAGE_Y) {
+        tetherEscortScratch.push(a);
+      }
     }
-  }
-  if (tidebringerScratch.length === 0) {
-    return;
-  }
-
-  for (let i = 0; i < tidebringerScratch.length; i += 1) {
-    const asher = tidebringerScratch[i]!;
-    if (asher.hp <= 0 || asher.tidebringerId === undefined) {
-      continue;
-    }
-
-    if (
-      (asher.phaseTransitionTicks ?? 0) > 0 ||
-      (asher.chargeInterruptStaggerTicks ?? 0) > 0
-    ) {
-      asher.vx = 0;
-      asher.vy = 0;
-      continue;
+    if (tidebringerScratch.length === 0) {
+      return;
     }
 
-    if (isBossEntering(asher)) {
-      asher.vx = 0;
-      asher.vy = Math.max(
-        MIN_BOSS_ENTRANCE_SPEED,
-        sanitizeFinite(asher.speed, 0, 0, 5_000) * BOSS_ENTRANCE_SPEED_MULT,
-      );
-      continue;
-    }
+    for (let i = 0; i < tidebringerScratch.length; i += 1) {
+      const asher = tidebringerScratch[i]!;
+      if (asher.hp <= 0 || asher.tidebringerId === undefined) {
+        continue;
+      }
 
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-    const phase = def?.phases[asher.formIndex - 1];
-    if (phase === undefined) {
-      continue;
-    }
+      if ((asher.phaseTransitionTicks ?? 0) > 0) {
+        asher.vx = 0;
+        asher.vy = 0;
+        continue;
+      }
 
-    // Trigger Phase 1 onEnterCount summons once right after entrance completes
-    if (asher.formIndex === 1 && asher.phase1SummonTriggered !== true) {
-      ensurePhase1EntranceSummon(state, asher, phase, events, callbacks.summonHelpers);
-    } else if ((asher.shieldTetherReduction ?? 0) > 0) {
-      asher.activeTetherCount = countLiveShieldTethers(state, asher);
-    }
+      if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
+        asher.vx = 0;
+        asher.vy = 0;
+        // [R32-2] Stagger is a non-invulnerable punish interval; keep shield tether count in sync
+        // so escorts breaching the defense line never leave stale tether damage reduction on the Boss.
+        if (
+          !isBossEntering(asher) &&
+          (asher.shieldTetherReduction ?? 0) > 0 &&
+          (asher.formIndex !== 1 || asher.phase1SummonTriggered === true)
+        ) {
+          syncTidebringerShieldTetherCount(state, asher, events);
+        }
+        continue;
+      }
 
-    // Periodic escort summoning
-    const resolvedSummon = resolveTidebringerPhaseSummon(def.id, phase);
-    if (
-      resolvedSummon !== undefined &&
-      resolvedSummon.periodicCount > 0 &&
-      (asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons
-    ) {
-      const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
-      asher.summonCooldownTicks = nextSummonCd;
-      if (nextSummonCd <= 0) {
-        spawnTidebringerSummons(
-          state,
-          asher,
-          resolvedSummon,
-          resolvedSummon.periodicCount,
-          events,
-          callbacks.summonHelpers,
+      if (isBossEntering(asher)) {
+        asher.vx = 0;
+        asher.vy = Math.max(
+          MIN_BOSS_ENTRANCE_SPEED,
+          sanitizeFinite(asher.speed, 0, 0, 5_000) * BOSS_ENTRANCE_SPEED_MULT,
         );
-        if ((asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons) {
-          asher.summonCooldownTicks = Math.max(
-            1,
-            Math.round(resolvedSummon.intervalSec * TICK_RATE),
-          );
-        } else {
-          asher.summonCooldownTicks = 0;
-        }
+        continue;
       }
-    }
 
-    // Brief stagger pause on the exact tick a charge_interrupt fires (no invulnerability)
-    if (wasChargeInterruptedThisTick(events, state.tick, asher.id)) {
-      asher.vy = 0;
-      continue;
-    }
-
-    // Phase-specific pressure mechanic
-    const pressure = phase.pressure;
-    if (pressure?.kind === 'heat_flare') {
-      asher.vy = asher.speed;
-      if (asher.telegraphKind === 'heat_flare') {
-        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
-        asher.telegraphTicksLeft = nextTele;
-        if (nextTele <= 0) {
-          asher.telegraphKind = null;
-          asher.telegraphTicksLeft = 0;
-          asher.telegraphTotalTicks = 0;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          asher.pressureCooldownTicks = Math.max(
-            1,
-            Math.round(pressure.intervalSec * TICK_RATE),
-          );
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'heat_flare',
-            phase: 'trigger',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.turretHeatAdd,
-          });
-          callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
-          if (state.hp <= 0) {
-            break;
-          }
-        }
-      } else {
-        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
-        asher.pressureCooldownTicks = nextCd;
-        if (nextCd <= 0) {
-          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
-          asher.telegraphKind = 'heat_flare';
-          asher.telegraphTicksLeft = totalTicks;
-          asher.telegraphTotalTicks = totalTicks;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'heat_flare',
-            phase: 'telegraph',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.turretHeatAdd,
-          });
-        }
+      const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      const phase = def?.phases[asher.formIndex - 1];
+      if (phase === undefined) {
+        continue;
       }
-    } else if (pressure?.kind === 'lunge_surge') {
-      if ((asher.surgeTicksLeft ?? 0) > 0) {
-        asher.kbResist = pressure.surgeKnockbackResist;
-        asher.vy = asher.speed * pressure.speedMultiplier;
-        const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
-        asher.surgeTicksLeft = nextSurge;
-        if (nextSurge <= 0) {
-          asher.kbResist = phase.knockbackResist;
-          asher.pressureCooldownTicks = Math.max(
-            1,
-            Math.round(pressure.intervalSec * TICK_RATE),
+
+      // Trigger Phase 1 onEnterCount summons once right after entrance completes
+      if (asher.formIndex === 1 && asher.phase1SummonTriggered !== true) {
+        ensurePhase1EntranceSummon(state, asher, phase, events, callbacks.summonHelpers);
+      } else if ((asher.shieldTetherReduction ?? 0) > 0) {
+        syncTidebringerShieldTetherCount(state, asher, events);
+      }
+
+      // Periodic escort summoning
+      const resolvedSummon = resolveTidebringerPhaseSummon(def.id, phase);
+      if (
+        resolvedSummon !== undefined &&
+        resolvedSummon.periodicCount > 0 &&
+        (asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons
+      ) {
+        const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
+        asher.summonCooldownTicks = nextSummonCd;
+        if (nextSummonCd <= 0) {
+          spawnTidebringerSummons(
+            state,
+            asher,
+            resolvedSummon,
+            resolvedSummon.periodicCount,
+            events,
+            callbacks.summonHelpers,
           );
-        }
-      } else if (asher.telegraphKind === 'lunge_surge') {
-        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
-        asher.telegraphTicksLeft = nextTele;
-        if (nextTele <= 0) {
-          asher.telegraphKind = null;
-          asher.telegraphTicksLeft = 0;
-          asher.telegraphTotalTicks = 0;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
-          asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
-          asher.kbResist = pressure.surgeKnockbackResist;
-          asher.vy = asher.speed * pressure.speedMultiplier;
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'lunge_surge',
-            phase: 'trigger',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.speedMultiplier,
-          });
-          if (asher.surgeTicksLeft <= 0) {
-            asher.kbResist = phase.knockbackResist;
-            asher.pressureCooldownTicks = Math.max(
+          if ((asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons) {
+            asher.summonCooldownTicks = Math.max(
               1,
-              Math.round(pressure.intervalSec * TICK_RATE),
+              Math.round(resolvedSummon.intervalSec * TICK_RATE),
             );
+          } else {
+            asher.summonCooldownTicks = 0;
           }
-        } else {
-          asher.vy = 0;
-          asher.kbResist = phase.knockbackResist;
-        }
-      } else {
-        asher.kbResist = phase.knockbackResist;
-        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
-        asher.pressureCooldownTicks = nextCd;
-        if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
-          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
-          asher.telegraphKind = 'lunge_surge';
-          asher.telegraphTicksLeft = totalTicks;
-          asher.telegraphTotalTicks = totalTicks;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          asher.vy = 0;
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'lunge_surge',
-            phase: 'telegraph',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.speedMultiplier,
-          });
-        } else {
-          asher.vy = asher.speed;
         }
       }
-    } else if (pressure?.kind === 'ranged_barrage') {
-      asher.vy = asher.speed;
-      const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
-      if (asher.telegraphKind === 'ranged_barrage') {
-        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
-        asher.telegraphTicksLeft = nextTele;
-        if (nextTele <= 0) {
-          asher.telegraphKind = null;
-          asher.telegraphTicksLeft = 0;
-          asher.telegraphTotalTicks = 0;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          if (
-            ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
-            state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
-          ) {
+
+      // Brief stagger pause on the exact tick a charge_interrupt fires (no invulnerability)
+      if (wasChargeInterruptedThisTick(events, state.tick, asher.id)) {
+        asher.vy = 0;
+        continue;
+      }
+
+      // Phase-specific pressure mechanic
+      const pressure = phase.pressure;
+      if (pressure?.kind === 'heat_flare') {
+        asher.vy = asher.speed;
+        if (asher.telegraphKind === 'heat_flare') {
+          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          asher.telegraphTicksLeft = nextTele;
+          if (nextTele <= 0) {
+            asher.telegraphKind = null;
+            asher.telegraphTicksLeft = 0;
+            asher.telegraphTotalTicks = 0;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
             asher.pressureCooldownTicks = Math.max(
               1,
               Math.round(pressure.intervalSec * TICK_RATE),
@@ -1489,60 +1482,196 @@ export function stepTidebringerAbilities(
               tick: state.tick,
               targetId: asher.id,
               kind: asher.kind,
-              abilityKind: 'ranged_barrage',
+              abilityKind: 'heat_flare',
               phase: 'trigger',
+              x: asher.x,
+              y: asher.y,
+              value: pressure.turretHeatAdd,
+            });
+            callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
+            if (state.hp <= 0) {
+              break;
+            }
+          }
+        } else {
+          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          asher.pressureCooldownTicks = nextCd;
+          if (nextCd <= 0) {
+            const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+            asher.telegraphKind = 'heat_flare';
+            asher.telegraphTicksLeft = totalTicks;
+            asher.telegraphTotalTicks = totalTicks;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
+            events.push({
+              type: 'boss_ability',
+              tick: state.tick,
+              targetId: asher.id,
+              kind: asher.kind,
+              abilityKind: 'heat_flare',
+              phase: 'telegraph',
+              x: asher.x,
+              y: asher.y,
+              value: pressure.turretHeatAdd,
+            });
+          }
+        }
+      } else if (pressure?.kind === 'lunge_surge') {
+        if ((asher.surgeTicksLeft ?? 0) > 0) {
+          asher.kbResist = pressure.surgeKnockbackResist;
+          asher.vy = asher.speed * pressure.speedMultiplier;
+          const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
+          asher.surgeTicksLeft = nextSurge;
+          if (nextSurge <= 0) {
+            asher.kbResist = phase.knockbackResist;
+            asher.pressureCooldownTicks = Math.max(
+              1,
+              Math.round(pressure.intervalSec * TICK_RATE),
+            );
+          }
+        } else if (asher.telegraphKind === 'lunge_surge') {
+          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          asher.telegraphTicksLeft = nextTele;
+          if (nextTele <= 0) {
+            asher.telegraphKind = null;
+            asher.telegraphTicksLeft = 0;
+            asher.telegraphTotalTicks = 0;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
+            const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
+            asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
+            asher.kbResist = pressure.surgeKnockbackResist;
+            asher.vy = asher.speed * pressure.speedMultiplier;
+            events.push({
+              type: 'boss_ability',
+              tick: state.tick,
+              targetId: asher.id,
+              kind: asher.kind,
+              abilityKind: 'lunge_surge',
+              phase: 'trigger',
+              x: asher.x,
+              y: asher.y,
+              value: pressure.speedMultiplier,
+            });
+            if (asher.surgeTicksLeft <= 0) {
+              asher.kbResist = phase.knockbackResist;
+              asher.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+            }
+          } else {
+            asher.vy = 0;
+            asher.kbResist = phase.knockbackResist;
+          }
+        } else {
+          asher.kbResist = phase.knockbackResist;
+          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          asher.pressureCooldownTicks = nextCd;
+          if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
+            const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+            asher.telegraphKind = 'lunge_surge';
+            asher.telegraphTicksLeft = totalTicks;
+            asher.telegraphTotalTicks = totalTicks;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
+            asher.vy = 0;
+            events.push({
+              type: 'boss_ability',
+              tick: state.tick,
+              targetId: asher.id,
+              kind: asher.kind,
+              abilityKind: 'lunge_surge',
+              phase: 'telegraph',
+              x: asher.x,
+              y: asher.y,
+              value: pressure.speedMultiplier,
+            });
+          } else {
+            asher.vy = asher.speed;
+          }
+        }
+      } else if (pressure?.kind === 'ranged_barrage') {
+        asher.vy = asher.speed;
+        const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
+        if (asher.telegraphKind === 'ranged_barrage') {
+          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          asher.telegraphTicksLeft = nextTele;
+          if (nextTele <= 0) {
+            asher.telegraphKind = null;
+            asher.telegraphTicksLeft = 0;
+            asher.telegraphTotalTicks = 0;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
+            if (
+              ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
+              state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
+            ) {
+              asher.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+              events.push({
+                type: 'boss_ability',
+                tick: state.tick,
+                targetId: asher.id,
+                kind: asher.kind,
+                abilityKind: 'ranged_barrage',
+                phase: 'trigger',
+                x: asher.x,
+                y: asher.y,
+                value: pressure.projectileCount,
+              });
+              callbacks.applyRangedBarrageDamage(
+                state,
+                asher,
+                pressure.projectileCount * pressure.damagePerHit,
+                events,
+                pressure.projectileCount,
+              );
+              if (state.hp <= 0) {
+                break;
+              }
+            } else {
+              asher.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.telegraphSec * TICK_RATE),
+              );
+            }
+          }
+        } else {
+          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          asher.pressureCooldownTicks = nextCd;
+          if (
+            nextCd <= 0 &&
+            ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
+            state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
+          ) {
+            const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+            asher.telegraphKind = 'ranged_barrage';
+            asher.telegraphTicksLeft = totalTicks;
+            asher.telegraphTotalTicks = totalTicks;
+            asher.telegraphDamageTaken = 0;
+            asher.telegraphShieldDamageTaken = 0;
+            events.push({
+              type: 'boss_ability',
+              tick: state.tick,
+              targetId: asher.id,
+              kind: asher.kind,
+              abilityKind: 'ranged_barrage',
+              phase: 'telegraph',
               x: asher.x,
               y: asher.y,
               value: pressure.projectileCount,
             });
-            callbacks.applyRangedBarrageDamage(
-              state,
-              asher,
-              pressure.projectileCount * pressure.damagePerHit,
-              events,
-              pressure.projectileCount,
-            );
-            if (state.hp <= 0) {
-              break;
-            }
-          } else {
-            asher.pressureCooldownTicks = Math.max(
-              1,
-              Math.round(pressure.telegraphSec * TICK_RATE),
-            );
           }
         }
       } else {
-        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
-        asher.pressureCooldownTicks = nextCd;
-        if (
-          nextCd <= 0 &&
-          ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
-          state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
-        ) {
-          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
-          asher.telegraphKind = 'ranged_barrage';
-          asher.telegraphTicksLeft = totalTicks;
-          asher.telegraphTotalTicks = totalTicks;
-          asher.telegraphDamageTaken = 0;
-          asher.telegraphShieldDamageTaken = 0;
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'ranged_barrage',
-            phase: 'telegraph',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.projectileCount,
-          });
-        }
+        asher.vy = asher.speed;
       }
-    } else {
-      asher.vy = asher.speed;
     }
+  } finally {
+    tidebringerScratch.length = 0;
+    tetherEscortScratch.length = 0;
   }
-
-  tidebringerScratch.length = 0;
 }

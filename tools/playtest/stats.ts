@@ -155,6 +155,34 @@ function hasValidChromeFlags(
   );
 }
 
+function hasValidViewportBacking(
+  viewport: PlaytestRunReport['environment']['viewport'] | null | undefined,
+): boolean {
+  if (viewport === null || viewport === undefined) {
+    return false;
+  }
+  return (
+    typeof viewport.width === 'number' &&
+    Number.isFinite(viewport.width) &&
+    viewport.width > 0 &&
+    typeof viewport.height === 'number' &&
+    Number.isFinite(viewport.height) &&
+    viewport.height > 0 &&
+    typeof viewport.dpr === 'number' &&
+    Number.isFinite(viewport.dpr) &&
+    viewport.dpr > 0 &&
+    typeof viewport.backingWidth === 'number' &&
+    Number.isFinite(viewport.backingWidth) &&
+    viewport.backingWidth > 0 &&
+    typeof viewport.backingHeight === 'number' &&
+    Number.isFinite(viewport.backingHeight) &&
+    viewport.backingHeight > 0 &&
+    typeof viewport.textResolution === 'number' &&
+    Number.isFinite(viewport.textResolution) &&
+    viewport.textResolution > 0
+  );
+}
+
 /**
  * Normalizes Chrome launch flags for cross-run comparability checks:
  * - Preserves all rendering, VSync, window, and pacing flags verbatim (via JSON array serialization to avoid whitespace ambiguity)
@@ -325,6 +353,44 @@ export function evaluateComparableMultiRunSpread(
     ) {
       issues.push(
         `run[${i}]: performance.hitstopFrozenFrames=${String(r.performance.hitstopFrozenFrames)} (must be 0 when noHitstop=true)`,
+      );
+    }
+    if (r.gameplay.policy !== r.policy || r.environment.policy !== r.policy) {
+      issues.push(
+        `run[${i}]: policy desync report=${r.policy} gameplay=${r.gameplay.policy} environment=${r.environment.policy}`,
+      );
+    }
+    if (!hasValidViewportBacking(r.environment.viewport)) {
+      issues.push(
+        `run[${i}]: environment.viewport backing/textResolution must be finite positive numbers (${String(r.environment.viewport?.backingWidth)}x${String(r.environment.viewport?.backingHeight)}@t${String(r.environment.viewport?.textResolution)})`,
+      );
+    }
+    if (
+      r.mode === 'stress' &&
+      r.performance.combatFrameWorkMs.count !== r.performance.measuredFrames
+    ) {
+      issues.push(
+        `run[${i}]: performance.combatFrameWorkMs.count=${String(r.performance.combatFrameWorkMs.count)} (must equal measuredFrames=${String(r.performance.measuredFrames)} in stress mode)`,
+      );
+    }
+    if (
+      r.environment.screenshotsEnabled === false &&
+      (r.screenshots.length > 0 ||
+        !Number.isFinite(r.performance.screenshotPauseMs) ||
+        r.performance.screenshotPauseMs !== 0)
+    ) {
+      issues.push(
+        `run[${i}]: screenshotsEnabled=false but found screenshots=${r.screenshots.length}, screenshotPauseMs=${String(r.performance.screenshotPauseMs)}`,
+      );
+    }
+    if (
+      typeof r.environment.timerResolutionMs !== 'number' ||
+      !Number.isFinite(r.environment.timerResolutionMs) ||
+      r.environment.timerResolutionMs <= 0 ||
+      (r.environment.crossOriginIsolated === true && r.environment.timerResolutionMs >= 0.05)
+    ) {
+      issues.push(
+        `run[${i}]: environment.timerResolutionMs=${String(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${String(r.environment.crossOriginIsolated)}`,
       );
     }
   }
@@ -1031,11 +1097,17 @@ export function evaluatePolicyPairGate(
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
     provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
   }
-  if (d.policy !== 'dumb' || dumbReport.policy !== 'dumb') {
-    provenanceIssues.push(`dumbReport.policy=${d.policy}`);
+  if (d.policy !== 'dumb' || dumbReport.policy !== 'dumb' || dumbReport.environment.policy !== 'dumb') {
+    provenanceIssues.push(`dumbReport.policy=${d.policy}/${dumbReport.policy}/${dumbReport.environment.policy}`);
   }
-  if (t.policy !== 'tactical' || tacticalReport.policy !== 'tactical') {
-    provenanceIssues.push(`tacticalReport.policy=${t.policy}`);
+  if (
+    t.policy !== 'tactical' ||
+    tacticalReport.policy !== 'tactical' ||
+    tacticalReport.environment.policy !== 'tactical'
+  ) {
+    provenanceIssues.push(
+      `tacticalReport.policy=${t.policy}/${tacticalReport.policy}/${tacticalReport.environment.policy}`,
+    );
   }
   if (d.outcome === 'timeout' || t.outcome === 'timeout') {
     provenanceIssues.push(`outcome=(${d.outcome}, ${t.outcome})`);
@@ -1158,6 +1230,8 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
   }
   if (
+    !hasValidViewportBacking(dumbReport.environment.viewport) ||
+    !hasValidViewportBacking(tacticalReport.environment.viewport) ||
     dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
     dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
     dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr ||
@@ -1165,8 +1239,10 @@ export function evaluatePolicyPairGate(
     dumbReport.environment.viewport.backingHeight !== tacticalReport.environment.viewport.backingHeight ||
     dumbReport.environment.viewport.textResolution !== tacticalReport.environment.viewport.textResolution
   ) {
+    const dv = dumbReport.environment.viewport;
+    const tv = tacticalReport.environment.viewport;
     provenanceIssues.push(
-      `viewport=(${dumbReport.environment.viewport.width}x${dumbReport.environment.viewport.height}@${dumbReport.environment.viewport.dpr}x[${String(dumbReport.environment.viewport.backingWidth)}x${String(dumbReport.environment.viewport.backingHeight)}@t${String(dumbReport.environment.viewport.textResolution)}], ${tacticalReport.environment.viewport.width}x${tacticalReport.environment.viewport.height}@${tacticalReport.environment.viewport.dpr}x[${String(tacticalReport.environment.viewport.backingWidth)}x${String(tacticalReport.environment.viewport.backingHeight)}@t${String(tacticalReport.environment.viewport.textResolution)}])`,
+      `viewport=(${String(dv?.width)}x${String(dv?.height)}@${String(dv?.dpr)}x[${String(dv?.backingWidth)}x${String(dv?.backingHeight)}@t${String(dv?.textResolution)}], ${String(tv?.width)}x${String(tv?.height)}@${String(tv?.dpr)}x[${String(tv?.backingWidth)}x${String(tv?.backingHeight)}@t${String(tv?.textResolution)}])`,
     );
   }
   if (dumbReport.environment.pace !== tacticalReport.environment.pace) {

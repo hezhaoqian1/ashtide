@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -28,6 +29,7 @@ import {
   stepTideSpawner,
   turretDefToCreateSimOptions,
   type AsherSpec,
+  type BossAbilityEvent,
   type HitEvent,
   type OverheatBlastEvent,
   type SimInput,
@@ -3949,5 +3951,204 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
         `R58-D3 road-clamped seed=${seed}: kiln-ram at x=${ram.x.toFixed(2)} got minPairRatio=${minPairRatio.toFixed(4)}`,
       ).toBeGreaterThanOrEqual(0.70);
     }
+  });
+
+  it('[R32-1 · P1] resolveChargeInterruptPushbackClearance enforces belowMaxY near defenseLineY, never pushes non-heat ember-spitter past max(other.y, stopY), preserves scorch-hexer invariants, and stays bit-identical across twin runs', () => {
+    const breachfangInterrupt =
+      TIDEBRINGER_BY_ID['tidebringer-breachfang']!.phases[0]!.chargeInterrupt!;
+    const interruptPushWorld = breachfangInterrupt.pushbackRoadUnits * ROAD_TO_WORLD_SCALE;
+    const bossSpecBase = { ...makeWardenSpec(15), speed: 0 };
+
+    const setupInterruptScenario = (
+      seed: number,
+      postBossY: number,
+      pushbackPx = interruptPushWorld,
+    ) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1000,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 250,
+          critChance: 0,
+          fireRate: 20,
+          projectileSpeed: 2400,
+          spreadRad: 0,
+          knockback: 0,
+          maxHeat: 1000,
+          heatPerShot: 0,
+        },
+        tideProvider: makeStaticFormationTide([]),
+      });
+      const boss = spawnAsherFromSpec(
+        state,
+        bossSpecBase,
+        TURRET_X,
+        [],
+        postBossY + pushbackPx,
+      );
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.vy = 0;
+      boss.shield = 0;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 60;
+      boss.chargeInterruptPushbackPx = pushbackPx;
+      boss.telegraphDamageTaken = Math.max(
+        0,
+        Math.ceil(boss.maxHp * breachfangInterrupt.damageThresholdRatio) - 50,
+      );
+      return { state, boss };
+    };
+
+    const packRowFlankers = (state: ReturnType<typeof createSimState>, rowY: number) => {
+      const flankXs = [72, 100, 128, 156, 184, 212, 328, 356, 384, 412, 440, 468];
+      for (const fx of flankXs) {
+        const blocker = spawnAsherFromSpec(
+          state,
+          { ...makeDataAsherSpec('slag-carapace', 1), speed: 0 },
+          fx,
+          [],
+          rowY,
+        );
+        blocker.vy = 0;
+      }
+    };
+
+    const triggerInterrupt = (
+      state: ReturnType<typeof createSimState>,
+      boss: ReturnType<typeof spawnAsherFromSpec>,
+    ): boolean => {
+      for (let t = 0; t < 25; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+        if (
+          evs.some(
+            (e): e is BossAbilityEvent =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'charge_interrupt' &&
+              e.phase === 'trigger' &&
+              e.targetId === boss.id,
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // 1. Near-wall melee mob: postBossY=752, melee dragger (r=12) at y=756 (>= boss.y).
+    //    rawBelowY = 752 + 48 + 12 + 4 = 816 > belowMaxY = 820 - max(12+24, 56) = 764.
+    //    Before fix, clamp(816, minY, 808) pushed the melee dragger right onto defenseLineY - r (808)!
+    const runMeleeTrial = (seed: number) => {
+      const { state, boss } = setupInterruptScenario(seed, 752, 50);
+      const melee = spawnAsherFromSpec(
+        state,
+        { ...makeDataAsherSpec('ash-dragger', 1), speed: 0 },
+        TURRET_X,
+        [],
+        756,
+      );
+      melee.vy = 0;
+      packRowFlankers(state, 756);
+      const interrupted = triggerInterrupt(state, boss);
+      return {
+        interrupted,
+        bossX: boss.x,
+        bossY: boss.y,
+        bossR: boss.radius,
+        meleeX: melee.x,
+        meleeY: melee.y,
+        meleeR: melee.radius,
+        hash: hashSimState(state),
+      };
+    };
+
+    const meleeA = runMeleeTrial(3201);
+    const meleeB = runMeleeTrial(3201);
+    expect(meleeA.interrupted).toBe(true);
+    expect(meleeA.hash).toBe(meleeB.hash);
+    const meleeBelowMaxY = DEFENSE_LINE_Y - Math.max(meleeA.meleeR + 24, 56); // 764
+    expect(
+      meleeA.meleeY,
+      `near-wall charge_interrupt must respect belowMaxY=${meleeBelowMaxY} (got y=${meleeA.meleeY.toFixed(2)}, defenseLineY-r=${DEFENSE_LINE_Y - meleeA.meleeR})`,
+    ).toBeLessThanOrEqual(meleeBelowMaxY);
+    expect(DEFENSE_LINE_Y - meleeA.meleeY).toBeGreaterThanOrEqual(
+      Math.max(meleeA.meleeR + 24, 56),
+    );
+    expect(
+      Math.hypot(meleeA.meleeX - meleeA.bossX, meleeA.meleeY - meleeA.bossY),
+    ).toBeGreaterThanOrEqual((meleeA.bossR + meleeA.meleeR) * 0.95 - 1e-6);
+
+    // 2. Non-heat ranged ember-spitter at stopY (and past stopY): must NEVER exceed max(other.y, stopY)
+    const spitterSpec = { ...makeDataAsherSpec('ember-spitter', 1), speed: 0 };
+    const spitterStopY = DEFENSE_LINE_Y - spitterSpec.stopRange!;
+    const runSpitterTrial = (seed: number, origY: number, postBossY: number) => {
+      const { state, boss } = setupInterruptScenario(seed, postBossY);
+      const spitter = spawnAsherFromSpec(state, spitterSpec, TURRET_X, [], origY);
+      spitter.vy = 0;
+      spitter.rangedCooldownTicks = 9999;
+      packRowFlankers(state, origY);
+      const interrupted = triggerInterrupt(state, boss);
+      return {
+        interrupted,
+        bossX: boss.x,
+        bossY: boss.y,
+        bossR: boss.radius,
+        spitterX: spitter.x,
+        spitterY: spitter.y,
+        spitterR: spitter.radius,
+        hash: hashSimState(state),
+      };
+    };
+
+    // 2a. ember-spitter sitting AT stopY with postBossY = stopY + 6 (above boss -> old (!isHeatRanged && hasStopRange) pushed it downward past stopY!)
+    const spitterAtStopA = runSpitterTrial(3202, spitterStopY, spitterStopY + 6);
+    const spitterAtStopB = runSpitterTrial(3202, spitterStopY, spitterStopY + 6);
+    expect(spitterAtStopA.interrupted).toBe(true);
+    expect(spitterAtStopA.hash).toBe(spitterAtStopB.hash);
+    expect(
+      spitterAtStopA.spitterY,
+      `ember-spitter at stopY=${spitterStopY} must never be pushed past max(other.y, stopY)=${spitterStopY} (got ${spitterAtStopA.spitterY.toFixed(2)})`,
+    ).toBeLessThanOrEqual(spitterStopY + 1e-6);
+    expect(spitterAtStopA.spitterY).toBeLessThan(spitterStopY - 1);
+
+    // 2b. ember-spitter already past stopY (origY = stopY + 40) with postBossY = origY: must never exceed max(origY, stopY)
+    const pastOrigY = spitterStopY + 40;
+    const spitterPastA = runSpitterTrial(3203, pastOrigY, pastOrigY);
+    const spitterPastB = runSpitterTrial(3203, pastOrigY, pastOrigY);
+    expect(spitterPastA.interrupted).toBe(true);
+    expect(spitterPastA.hash).toBe(spitterPastB.hash);
+    expect(
+      spitterPastA.spitterY,
+      `ember-spitter past stopY must never exceed max(origY, stopY)=${pastOrigY} (got ${spitterPastA.spitterY.toFixed(2)})`,
+    ).toBeLessThanOrEqual(pastOrigY + 1e-6);
+
+    // 3. Heat-ranged scorch-hexer invariants (<= stopY & rangedCooldownTicks >= 39) remain intact + deterministic
+    const hexerSpec = { ...makeDataAsherSpec('scorch-hexer', 1), speed: 0 };
+    const hexerStopY = DEFENSE_LINE_Y - hexerSpec.stopRange!;
+    const runHexerTrial = (seed: number) => {
+      const { state, boss } = setupInterruptScenario(seed, hexerStopY);
+      const hexer = spawnAsherFromSpec(state, hexerSpec, TURRET_X, [], hexerStopY);
+      hexer.vy = 0;
+      hexer.rangedCooldownTicks = 5;
+      packRowFlankers(state, hexerStopY);
+      const interrupted = triggerInterrupt(state, boss);
+      return {
+        interrupted,
+        hexerY: hexer.y,
+        cooldown: hexer.rangedCooldownTicks ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    const hexerA = runHexerTrial(3204);
+    const hexerB = runHexerTrial(3204);
+    expect(hexerA.interrupted).toBe(true);
+    expect(hexerA.hash).toBe(hexerB.hash);
+    expect(hexerA.hexerY).toBeLessThanOrEqual(hexerStopY + 1e-6);
+    expect(hexerA.hexerY).toBeLessThan(hexerStopY - 1);
+    expect(hexerA.cooldown).toBeGreaterThanOrEqual(39);
   });
 });
