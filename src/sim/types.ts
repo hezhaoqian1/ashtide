@@ -420,6 +420,8 @@ export interface BurnZone {
   remainingTicks: number;
   maxTicks: number;
   createdAtTick?: number;
+  /** True when zone.dps already includes (1 + tuningDamageBonus) so #37 avoids tuningMult^2 double-scaling. */
+  dpsIncludesTuning?: boolean;
 }
 
 export interface PainShackleLink {
@@ -738,17 +740,39 @@ export interface ExpansionCardModifiers {
   bulwarkAbsorbedAccum: number;
   bulwarkRebuiltInTide: number;
   hasFurnaceOverpressure: boolean; furnaceStacks: number; furnaceHeatAccum: number; furnaceIdleTicks: number;
-  furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number; hasVacuumSlipstream: boolean;
+  furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number;
+  furnaceHeatPerStack?: number; furnaceMaxStacks?: number; furnaceIdleResetTicks?: number;
+  furnaceDirectDamageBonusPerStack?: number; furnaceBlastRadiusRoadUnits?: number;
+  furnaceBlastDamagePerStack?: number; furnaceBlastDamageCap?: number;
+  furnaceBlastArmorShred?: number; furnaceTier3SpreadAddDeg?: number;
+  hasVacuumSlipstream: boolean;
+  vacuumMinDistinctHits?: number; vacuumLaneDurationTicks?: number; vacuumLaneWidthRoadUnits?: number;
+  vacuumMaxActiveLanes?: number; vacuumPullSpeedRoadUnitsPerSec?: number;
+  vacuumBossInLaneDamageBonus?: number; vacuumKnockbackMult?: number;
   hasResonanceCrater: boolean; resonanceAnchorX: number; resonanceAnchorY: number; resonanceAnchorStacks: number;
   resonanceAnchorExpireTick: number; resonanceCooldownTicks: number; resonanceMatchedVolleyId: number;
   /** Bounded (<=16) flat zero-GC ring of volley IDs that already matched the #38 anchor. */
   resonanceMatchedVolleyIds: number[];
   resonancePendingVolleyId: number; resonancePendingX: number; resonancePendingY: number;
+  resonanceAnchorRadiusRoadUnits?: number; resonanceAnchorDurationTicks?: number;
+  resonanceRequiredStacks?: number; resonanceMaxStacksPerVolley?: number; resonanceCooldownResetTicks?: number;
+  resonanceCraterRadiusRoadUnits?: number; resonanceDamageScalePerStack?: number; resonanceMaxDamageCap?: number;
+  resonanceArmorShred?: number; resonanceKnockbackRoadUnits?: number; resonanceOffAnchorDamageMult?: number;
   hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
   capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
   /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
   capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
+  capacitorHitsRequired?: number; capacitorMaxHitsPerVolley?: number; capacitorCooldownResetTicks?: number;
+  capacitorChainRadiusRoadUnits?: number; capacitorMaxHops?: number; capacitorBaseDamage?: number;
+  capacitorBaseDamageScale?: number; capacitorCritConversionScale?: number; capacitorDamageCap?: number;
+  capacitorArmorShred?: number; capacitorStunDurationTicks?: number; capacitorStunImmunityTicks?: number;
   hasSlagMineStake: boolean; slagMineSpawnCooldownTicks: number; slagMineLastFireTick: number;
+  slagMineSpawnIntervalTicks?: number; slagMineActiveFireSpanTicks?: number; slagMineArmingDelayTicks?: number;
+  slagMineStakeLifetimeTicks?: number; slagMineMaxActiveStakes?: number; slagMineProximityTriggerRoadUnits?: number;
+  slagMineProximityDamage?: number; slagMineProximityBlastRoadUnits?: number; slagMineProximityArmorShred?: number;
+  slagMineEmpoweredDamage?: number; slagMineEmpoweredBlastRoadUnits?: number; slagMineEmpoweredArmorShred?: number;
+  slagMineEmpoweredKnockbackRoadUnits?: number; slagMineBurnRadiusRoadUnits?: number;
+  slagMineBurnDurationTicks?: number; slagMineBurnDps?: number; slagMineDirectDamageMult?: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];

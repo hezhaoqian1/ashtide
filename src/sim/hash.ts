@@ -49,6 +49,10 @@ const hashTaggedInt = (h: number, tag: number, v: number, def = 0): number =>
   v !== def ? hashInt32(hashInt32(h, tag), v) : h;
 const hashTaggedFloat = (h: number, tag: number, v: number, def = 0): number =>
   v !== def ? hashFloat64(hashInt32(h, tag), v) : h;
+const hashOptInt = (h: number, tag: number, v: number | undefined): number =>
+  v !== undefined ? hashInt32(hashInt32(h, tag), v) : h;
+const hashOptFloat = (h: number, tag: number, v: number | undefined): number =>
+  v !== undefined ? hashFloat64(hashInt32(h, tag), v) : h;
 
 export function hashSimState(state: SimState): string {
   let h = FNV_OFFSET_BASIS;
@@ -390,6 +394,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, z.remainingTicks);
     h = hashInt32(h, z.maxTicks);
     h = hashInt32(h, z.createdAtTick ?? 0);
+    h = hashTaggedBool(h, 0x2b7f, z.dpsIncludesTuning === true);
   }
 
   const deployables = state.deployables ?? [];
@@ -800,6 +805,63 @@ export function hashSimState(state: SimState): string {
       for (let i = 0; i < em.capacitorVolleyHits.length; i += 1) h = hashInt32(h, em.capacitorVolleyHits[i] ?? 0);
     }
     h = hashTaggedInt(hashTaggedInt(hashTaggedBool(h, 0x2b16, em.hasSlagMineStake === true), 0x2b17, em.slagMineSpawnCooldownTicks ?? 0), 0x2b18, em.slagMineLastFireTick ?? -1, -1);
+    // Batch 2B config overrides (conditionally hashed ONLY when present; zero impact on baseline/Batch 1/2A hashes)
+    h = hashOptFloat(h, 0x2b20, em.furnaceHeatPerStack);
+    h = hashOptInt(h, 0x2b21, em.furnaceMaxStacks);
+    h = hashOptInt(h, 0x2b22, em.furnaceIdleResetTicks);
+    h = hashOptFloat(h, 0x2b23, em.furnaceDirectDamageBonusPerStack);
+    h = hashOptFloat(h, 0x2b24, em.furnaceBlastRadiusRoadUnits);
+    h = hashOptFloat(h, 0x2b25, em.furnaceBlastDamagePerStack);
+    h = hashOptFloat(h, 0x2b26, em.furnaceBlastDamageCap);
+    h = hashOptFloat(h, 0x2b27, em.furnaceBlastArmorShred);
+    h = hashOptFloat(h, 0x2b28, em.furnaceTier3SpreadAddDeg);
+    h = hashOptInt(h, 0x2b29, em.vacuumMinDistinctHits);
+    h = hashOptInt(h, 0x2b2a, em.vacuumLaneDurationTicks);
+    h = hashOptFloat(h, 0x2b2b, em.vacuumLaneWidthRoadUnits);
+    h = hashOptInt(h, 0x2b2c, em.vacuumMaxActiveLanes);
+    h = hashOptFloat(h, 0x2b2d, em.vacuumPullSpeedRoadUnitsPerSec);
+    h = hashOptFloat(h, 0x2b2e, em.vacuumBossInLaneDamageBonus);
+    h = hashOptFloat(h, 0x2b2f, em.vacuumKnockbackMult);
+    h = hashOptFloat(h, 0x2b30, em.resonanceAnchorRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b31, em.resonanceAnchorDurationTicks);
+    h = hashOptInt(h, 0x2b32, em.resonanceRequiredStacks);
+    h = hashOptInt(h, 0x2b33, em.resonanceMaxStacksPerVolley);
+    h = hashOptInt(h, 0x2b34, em.resonanceCooldownResetTicks);
+    h = hashOptFloat(h, 0x2b35, em.resonanceCraterRadiusRoadUnits);
+    h = hashOptFloat(h, 0x2b36, em.resonanceDamageScalePerStack);
+    h = hashOptFloat(h, 0x2b37, em.resonanceMaxDamageCap);
+    h = hashOptFloat(h, 0x2b38, em.resonanceArmorShred);
+    h = hashOptFloat(h, 0x2b39, em.resonanceKnockbackRoadUnits);
+    h = hashOptFloat(h, 0x2b3a, em.resonanceOffAnchorDamageMult);
+    h = hashOptInt(h, 0x2b3b, em.capacitorHitsRequired);
+    h = hashOptInt(h, 0x2b3c, em.capacitorMaxHitsPerVolley);
+    h = hashOptInt(h, 0x2b3d, em.capacitorCooldownResetTicks);
+    h = hashOptFloat(h, 0x2b3e, em.capacitorChainRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b3f, em.capacitorMaxHops);
+    h = hashOptFloat(h, 0x2b40, em.capacitorBaseDamage);
+    h = hashOptFloat(h, 0x2b41, em.capacitorBaseDamageScale);
+    h = hashOptFloat(h, 0x2b42, em.capacitorCritConversionScale);
+    h = hashOptFloat(h, 0x2b43, em.capacitorDamageCap);
+    h = hashOptFloat(h, 0x2b44, em.capacitorArmorShred);
+    h = hashOptInt(h, 0x2b45, em.capacitorStunDurationTicks);
+    h = hashOptInt(h, 0x2b46, em.capacitorStunImmunityTicks);
+    h = hashOptInt(h, 0x2b47, em.slagMineSpawnIntervalTicks);
+    h = hashOptInt(h, 0x2b48, em.slagMineActiveFireSpanTicks);
+    h = hashOptInt(h, 0x2b49, em.slagMineArmingDelayTicks);
+    h = hashOptInt(h, 0x2b4a, em.slagMineStakeLifetimeTicks);
+    h = hashOptInt(h, 0x2b4b, em.slagMineMaxActiveStakes);
+    h = hashOptFloat(h, 0x2b4c, em.slagMineProximityTriggerRoadUnits);
+    h = hashOptFloat(h, 0x2b4d, em.slagMineProximityDamage);
+    h = hashOptFloat(h, 0x2b4e, em.slagMineProximityBlastRoadUnits);
+    h = hashOptFloat(h, 0x2b4f, em.slagMineProximityArmorShred);
+    h = hashOptFloat(h, 0x2b50, em.slagMineEmpoweredDamage);
+    h = hashOptFloat(h, 0x2b51, em.slagMineEmpoweredBlastRoadUnits);
+    h = hashOptFloat(h, 0x2b52, em.slagMineEmpoweredArmorShred);
+    h = hashOptFloat(h, 0x2b53, em.slagMineEmpoweredKnockbackRoadUnits);
+    h = hashOptFloat(h, 0x2b54, em.slagMineBurnRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b55, em.slagMineBurnDurationTicks);
+    h = hashOptFloat(h, 0x2b56, em.slagMineBurnDps);
+    h = hashOptFloat(h, 0x2b57, em.slagMineDirectDamageMult);
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);

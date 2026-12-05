@@ -2089,14 +2089,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(sawBulwarkSlam).toBe(true);
     expect(bulwarkCounts.get('survival-kinetic-bulwark-slam')).toBe(1);
 
-    // #50 synergy awareness with #49 Aegis Discharge in draft selection
-    const bulwarkDraftState = makeBotTestState('ashrain', ['survival-aegis-discharge']);
+    // #50 synergy awareness with #16 Emergency Purge Shield in draft selection (#49/#50 now share exclusiveGroup: 'barrier_engine')
+    const bulwarkDraftState = makeBotTestState('ashrain', ['survival-emergency-purge-shield']);
     const bulwarkChoices: readonly UpgradeChoiceView[] = [
       {
-        id: 'chassis-cold-bore-chamber',
-        name: '冷膛首弹',
-        category: '炮体改造',
-        summary: '冷膛增伤',
+        id: 'ballistics-ricochet-edge',
+        name: '跳弹折刃',
+        category: '弹道',
+        summary: '命中折射跳弹',
         kind: 'rule_card',
       },
       {
