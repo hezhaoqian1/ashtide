@@ -646,6 +646,7 @@ interface SceneInternals {
   capacitorStrikeBrightCooldownMs: number;
   slagMineBlastBrightCooldownMs: number;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+  resetExpansionFxPools: () => void;
   computeEffectiveNetHeatPerSec: () => number;
   renderWorld: (renderAlpha?: number) => void;
   renderHud: () => void;
@@ -4146,6 +4147,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.worldGfx.triangles.length).toBeGreaterThan(baseWorldTris + 40);
 
       // 2. Transient pools + 340ms (<= 2.94 Hz) bright-flash gate + strict highway clipping
+      // [R59-D2]: pre-aged #30 vacuumLanes above now arms the shared 340ms expansion bright cooldown,
+      // so reset expansion cooldowns before verifying Batch 2B's independent first-burst onset.
+      s.resetExpansionFxPools();
       const batch2bEvents: SimEvent[] = [
         { type: 'furnace_blast', tick: 121, x: ROAD_LEFT + 8, y: 300, radiusPx: 90, stacks: 5, damage: 180, hitCount: 3 },
         { type: 'resonance_crater', tick: 121, x: ROAD_RIGHT - 8, y: TOP_ENGAGE_Y + 10, radiusPx: 79, damage: 110, hitCount: 2 },

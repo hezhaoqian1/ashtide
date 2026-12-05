@@ -1215,8 +1215,8 @@ describe('R59-D1 Canvas Unified Closure ([R59-D1], [R58-F3], [R57-F3], [R57-F4],
           contrastSurfaces,
         );
 
-        // Head ops (everything after the streak foreground)
-        const headOps = projOps.filter((op) => op.order > streakFg!.order);
+        // Head ops (all non-streak projectile ops; Pass-1 head backing precedes Pass-2 foregrounds)
+        const headOps = projOps.filter((op) => op !== streakBk && op !== streakFg);
         const headBks = headOps.filter((op) => op.color === DARK_BACKING_CSS);
         const headFgs = headOps.filter((op) => op.color !== DARK_BACKING_CSS);
         expect(headBks.length, `${proj.id}[${tierLabel}]: head #0D1015 dark backing present`).toBeGreaterThanOrEqual(1);

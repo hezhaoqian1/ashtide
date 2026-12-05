@@ -395,7 +395,7 @@ export class FeedbackPipeline {
           if (flashVisible && this.muzzleFlashCooldownMs <= 0 && hitFlashAllowsBright) {
             this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
             this.muzzleFlashCooldownMs = MUZZLE_FLASH_COOLDOWN_MS;
-            this.hitFlash.notifyExternalBrightBurst(MUZZLE_FLASH_COOLDOWN_MS);
+            this.hitFlash.notifyExternalBrightBurst(MUZZLE_FLASH_COOLDOWN_MS, true);
           }
           const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
           this.pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));

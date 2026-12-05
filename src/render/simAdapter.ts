@@ -1157,6 +1157,10 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     mergedAnchors.set(id, anchor);
   };
   const pushSnapshotSlot = (simState: SimState): void => {
+    if (currSlot.populated && simState.tick === lastContextTick) {
+      fillAdapterContextSlot(currSlot, simState);
+      return;
+    }
     fillAdapterContextSlot(spareSlot, simState);
     const recycled = prevSlot;
     prevSlot = currSlot;
@@ -1177,56 +1181,76 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
         }
         return [];
       }
+      let needsKinds = false;
+      let needsAnchors = false;
+      for (let i = 0; i < simEvents.length; i += 1) {
+        const ev = simEvents[i]!;
+        if (ev.type === 'kill') {
+          needsKinds = true;
+          if (needsAnchors) {
+            break;
+          }
+        } else if (ev.type === 'hit') {
+          needsAnchors = true;
+          if (needsKinds) {
+            break;
+          }
+        }
+      }
       const hasFresh = simSnapshot !== undefined;
       if (hasFresh) {
         fillAdapterContextSlot(spareSlot, simSnapshot);
       }
       try {
-        if (mergedKinds.size > 0) {
+        if (needsKinds && mergedKinds.size > 0) {
           mergedKinds.clear();
         }
-        if (mergedAnchors.size > 0) {
+        if (needsAnchors && mergedAnchors.size > 0) {
           mergedAnchors.clear();
         }
-        if (prevSlot.populated) {
-          if (prevSlot.enemyKinds.size > 0) {
-            prevSlot.enemyKinds.forEach(copyKind);
-          }
-          if (prevSlot.enemyAnchors.size > 0) {
-            prevSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        if (currSlot.populated) {
-          if (currSlot.enemyKinds.size > 0) {
-            currSlot.enemyKinds.forEach(copyKind);
-          }
-          if (currSlot.enemyAnchors.size > 0) {
-            currSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        if (hasFresh) {
-          if (spareSlot.enemyKinds.size > 0) {
-            spareSlot.enemyKinds.forEach(copyKind);
-          }
-          if (spareSlot.enemyAnchors.size > 0) {
-            spareSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
-        let killAnchorCursor = 0;
-        for (let i = 0; i < simEvents.length; i += 1) {
-          const ev = simEvents[i]!;
-          if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
-            let anchorSlot = killAnchorPool[killAnchorCursor];
-            if (anchorSlot === undefined) {
-              anchorSlot = { x: 0, y: 0, radius: 0 };
-              killAnchorPool.push(anchorSlot);
+        if (needsKinds || needsAnchors) {
+          if (prevSlot.populated) {
+            if (needsKinds && prevSlot.enemyKinds.size > 0) {
+              prevSlot.enemyKinds.forEach(copyKind);
             }
-            anchorSlot.x = ev.x;
-            anchorSlot.y = ev.y;
-            anchorSlot.radius = ev.radius;
-            mergedAnchors.set(ev.targetId, anchorSlot);
-            killAnchorCursor += 1;
+            if (needsAnchors && prevSlot.enemyAnchors.size > 0) {
+              prevSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (currSlot.populated) {
+            if (needsKinds && currSlot.enemyKinds.size > 0) {
+              currSlot.enemyKinds.forEach(copyKind);
+            }
+            if (needsAnchors && currSlot.enemyAnchors.size > 0) {
+              currSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (hasFresh) {
+            if (needsKinds && spareSlot.enemyKinds.size > 0) {
+              spareSlot.enemyKinds.forEach(copyKind);
+            }
+            if (needsAnchors && spareSlot.enemyAnchors.size > 0) {
+              spareSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (needsAnchors) {
+            // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+            let killAnchorCursor = 0;
+            for (let i = 0; i < simEvents.length; i += 1) {
+              const ev = simEvents[i]!;
+              if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+                let anchorSlot = killAnchorPool[killAnchorCursor];
+                if (anchorSlot === undefined) {
+                  anchorSlot = { x: 0, y: 0, radius: 0 };
+                  killAnchorPool.push(anchorSlot);
+                }
+                anchorSlot.x = ev.x;
+                anchorSlot.y = ev.y;
+                anchorSlot.radius = ev.radius;
+                mergedAnchors.set(ev.targetId, anchorSlot);
+                killAnchorCursor += 1;
+              }
+            }
           }
         }
         const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
@@ -1238,16 +1262,22 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedCtx.maxHeat = baseSlot.maxHeat;
           mergedCtx.tide = baseSlot.tide;
           mergedCtx.totalTides = baseSlot.totalTides;
-          mergedCtx.enemyKinds = mergedKinds;
-          mergedCtx.enemyAnchors = mergedAnchors;
+          mergedCtx.enemyKinds = needsKinds ? mergedKinds : undefined;
+          mergedCtx.enemyAnchors = needsAnchors ? mergedAnchors : undefined;
           ctx = mergedCtx;
         }
         if (hasFresh) {
-          const recycled = prevSlot;
-          prevSlot = currSlot;
-          currSlot = spareSlot;
-          spareSlot = recycled;
-          lastContextTick = simSnapshot.tick;
+          if (currSlot.populated && simSnapshot.tick === lastContextTick) {
+            const oldCurr = currSlot;
+            currSlot = spareSlot;
+            spareSlot = oldCurr;
+          } else {
+            const recycled = prevSlot;
+            prevSlot = currSlot;
+            currSlot = spareSlot;
+            spareSlot = recycled;
+            lastContextTick = simSnapshot.tick;
+          }
         }
         return adaptSimEventsToRenderEvents(simEvents, ctx);
       } finally {
