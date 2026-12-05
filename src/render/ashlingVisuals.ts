@@ -1937,14 +1937,44 @@ function drawRingFast(
     );
     return;
   }
-  g.lineStyle(width, color, alpha);
-  g.beginPath();
-  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  let prevInX = cx + table[0]! * innerR;
+  let prevInY = cy + table[1]! * innerR;
+  let prevOutX = cx + table[0]! * outerR;
+  let prevOutY = cy + table[1]! * outerR;
+  const firstInX = prevInX;
+  const firstInY = prevInY;
+  const firstOutX = prevOutX;
+  const firstOutY = prevOutY;
+  g.fillStyle(color, alpha);
   for (let i = 1; i < count; i += 1) {
-    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+    const ux = table[i * 2]!;
+    const uy = table[i * 2 + 1]!;
+    const inX = cx + ux * innerR;
+    const inY = cy + uy * innerR;
+    const outX = cx + ux * outerR;
+    const outY = cy + uy * outerR;
+    g.beginPath();
+    g.moveTo(prevInX, prevInY);
+    g.lineTo(prevOutX, prevOutY);
+    g.lineTo(outX, outY);
+    g.lineTo(inX, inY);
+    g.closePath?.();
+    g.fillPath?.();
+    prevInX = inX;
+    prevInY = inY;
+    prevOutX = outX;
+    prevOutY = outY;
   }
+  g.beginPath();
+  g.moveTo(prevInX, prevInY);
+  g.lineTo(prevOutX, prevOutY);
+  g.lineTo(firstOutX, firstOutY);
+  g.lineTo(firstInX, firstInY);
   g.closePath?.();
-  g.strokePath();
+  g.fillPath?.();
 }
 
 function fillDiskFast(
@@ -3044,19 +3074,31 @@ export class AshlingShieldShatterPool {
         : SHIELD_SHATTER_DARK_STEEL_COLOR;
       const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
 
-      // 1. Crisp shield-shatter impact ring (<= 240ms)
+      // 1. Crisp shield-shatter impact ring (<= 240ms) with bright-only Pass-1 0x0d1015 dark contour backing
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
         const ringAlpha = ringPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
+          const ringWidth = 2.6 - 0.8 * ringT;
           drawRingFast(
             g,
             slot.x,
             slot.y + slot.radius * 0.1,
             slot.ringRadius,
             SHATTER_RING_UNIT_16,
-            2.6 - 0.8 * ringT,
+            ringWidth + 2.2,
+            0x0d1015,
+            0.86 * ringFade,
+            clipBounds,
+          );
+          drawRingFast(
+            g,
+            slot.x,
+            slot.y + slot.radius * 0.1,
+            slot.ringRadius,
+            SHATTER_RING_UNIT_16,
+            ringWidth,
             edgeColor,
             ringAlpha,
             clipBounds,
@@ -3814,22 +3856,64 @@ export class AshlingAuraCollapsePool {
       const ringPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
       const shardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
 
-      // 1. Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
+      const ringWidth = 2.8 - 1.0 * lifeT;
+      const radialLen = slot.shardHalfSize * 1.45;
+      const perpHalf = slot.shardHalfSize * 0.62;
+
+      // Pass 1 (bright-only): 0x0d1015 dark contour backing behind collapsing hex ring & 6 vertex diamond shards
+      // (!bright stays 100% single-pass unbacked so WCAG 2.3.1 |ΔL| <= 0.085 remains strictly intact)
+      if (slot.bright) {
+        const backAlpha = 0.86 * fade;
+        drawRingFast(
+          g,
+          slot.x,
+          slot.y,
+          slot.ringRadius,
+          HEX_UNIT_6,
+          ringWidth + 2.2,
+          0x0d1015,
+          backAlpha,
+          clipBounds,
+        );
+        const backRadialLen = radialLen + 2.6;
+        const backPerpHalf = perpHalf + 1.4;
+        g.fillStyle(0x0d1015, backAlpha);
+        for (let k = 0; k < 6; k += 1) {
+          const ux = HEX_UNIT_6[k * 2]!;
+          const uy = HEX_UNIT_6[k * 2 + 1]!;
+          const sx = slot.x + ux * slot.shardRadius;
+          const sy = slot.y + uy * slot.shardRadius;
+          const px = -uy * backPerpHalf;
+          const py = ux * backPerpHalf;
+          fillQuadFast(
+            g,
+            sx - ux * backRadialLen,
+            sy - uy * backRadialLen,
+            sx + px,
+            sy + py,
+            sx + ux * backRadialLen,
+            sy + uy * backRadialLen,
+            sx - px,
+            sy - py,
+            clipBounds,
+          );
+        }
+      }
+
+      // Pass 2: Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
       drawRingFast(
         g,
         slot.x,
         slot.y,
         slot.ringRadius,
         HEX_UNIT_6,
-        2.8 - 1.0 * lifeT,
+        ringWidth,
         ringColor,
         ringPeakAlpha * fade,
         clipBounds,
       );
 
-      // 2. Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
-      const radialLen = slot.shardHalfSize * 1.45;
-      const perpHalf = slot.shardHalfSize * 0.62;
+      // Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
       g.fillStyle(shardColor, shardPeakAlpha * fade);
       for (let k = 0; k < 6; k += 1) {
         const ux = HEX_UNIT_6[k * 2]!;
