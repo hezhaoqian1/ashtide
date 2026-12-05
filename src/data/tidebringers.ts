@@ -432,6 +432,11 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,
       },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.045,
+        staggerSec: 0.85,
+        pushbackRoadUnits: 85,
+      },
       ruleOverride: {
         kind: 'redline_brinkmanship',
         label: '红线死斗',
