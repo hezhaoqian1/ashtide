@@ -3787,6 +3787,18 @@ export function drawConcussionShockRing(
         bs = emitRadialRibbonFast(g, x, y, startAngle, flankStartR, curR, 0, flankW + 2.0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
         bs = emitRadialRibbonFast(g, x, y, endAngle, flankStartR, curR, flankW + 2.0, 0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
         emitRadialRibbonFast(g, x, y, opts.angle, curR * 0.22, curR * 0.90, (spineW + 2.0) * 0.5, (spineW + 2.0) * 0.5, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+      } else {
+        const cosL = Math.cos(startAngle);
+        const sinL = Math.sin(startAngle);
+        const cosR = Math.cos(endAngle);
+        const sinR = Math.sin(endAngle);
+        let backFlankSegs = 0;
+        backFlankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, backFlankSegs, x + cosL * flankStartR, y + sinL * flankStartR, x + cosL * curR, y + sinL * curR, hasClip, loX, hiX, loY, hiY);
+        backFlankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, backFlankSegs, x + cosR * flankStartR, y + sinR * flankStartR, x + cosR * curR, y + sinR * curR, hasClip, loX, hiX, loY, hiY);
+        strokeScratchSegs(g, MARKER_SEG_SCRATCH, backFlankSegs, flankW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+        const cosC = Math.cos(opts.angle);
+        const sinC = Math.sin(opts.angle);
+        drawSegmentQuadFast(g, x + cosC * (curR * 0.22), y + sinC * (curR * 0.22), x + cosC * (curR * 0.90), y + sinC * (curR * 0.90), spineW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
       }
     }
 
@@ -3856,7 +3868,6 @@ export function drawConcussionShockRing(
       let flankSegs = 0;
       flankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, flankSegs, x + cosL * flankStartR, y + sinL * flankStartR, x + cosL * curR, y + sinL * curR, hasClip, loX, hiX, loY, hiY);
       flankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, flankSegs, x + cosR * flankStartR, y + sinR * flankStartR, x + cosR * curR, y + sinR * curR, hasClip, loX, hiX, loY, hiY);
-      if (isBright) strokeScratchSegs(g, MARKER_SEG_SCRATCH, flankSegs, flankW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
       strokeScratchSegs(g, MARKER_SEG_SCRATCH, flankSegs, flankW, outerColor, flankAlpha, opts.clipBounds);
     }
 
@@ -3900,7 +3911,6 @@ export function drawConcussionShockRing(
     } else {
       const cosC = Math.cos(opts.angle);
       const sinC = Math.sin(opts.angle);
-      if (isBright) drawSegmentQuadFast(g, x + cosC * (curR * 0.22), y + sinC * (curR * 0.22), x + cosC * (curR * 0.90), y + sinC * (curR * 0.90), spineW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
       drawSegmentQuadFast(
         g,
         x + cosC * (curR * 0.22),
@@ -4445,6 +4455,26 @@ export function drawQuenchCryoCone(
     bs = emitRadialRibbonFast(g, originX, originY, angle, nearR, curRange * 0.94, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
     bs = emitRadialRibbonFast(g, originX, originY, angle - innerOffset, curRange * 0.18, curRange * 0.80, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
     emitRadialRibbonFast(g, originX, originY, angle + innerOffset, curRange * 0.18, curRange * 0.80, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+  } else {
+    const cosL = Math.cos(startAngle);
+    const sinL = Math.sin(startAngle);
+    const cosR = Math.cos(endAngle);
+    const sinR = Math.sin(endAngle);
+    let backRailSegs = 0;
+    backRailSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, backRailSegs, originX + cosL * nearR, originY + sinL * nearR, originX + cosL * curRange, originY + sinL * curRange, hasClip, loX, hiX, loY, hiY);
+    backRailSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, backRailSegs, originX + cosR * nearR, originY + sinR * nearR, originX + cosR * curRange, originY + sinR * curRange, hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, backRailSegs, railW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+    const cosC = Math.cos(angle);
+    const sinC = Math.sin(angle);
+    const cosIL = Math.cos(angle - innerOffset);
+    const sinIL = Math.sin(angle - innerOffset);
+    const cosIR = Math.cos(angle + innerOffset);
+    const sinIR = Math.sin(angle + innerOffset);
+    let backJetSegs = 0;
+    backJetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, backJetSegs, originX + cosC * nearR, originY + sinC * nearR, originX + cosC * (curRange * 0.94), originY + sinC * (curRange * 0.94), hasClip, loX, hiX, loY, hiY);
+    backJetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, backJetSegs, originX + cosIL * (curRange * 0.18), originY + sinIL * (curRange * 0.18), originX + cosIL * (curRange * 0.80), originY + sinIL * (curRange * 0.80), hasClip, loX, hiX, loY, hiY);
+    backJetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, backJetSegs, originX + cosIR * (curRange * 0.18), originY + sinIR * (curRange * 0.18), originX + cosIR * (curRange * 0.80), originY + sinIR * (curRange * 0.80), hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, backJetSegs, jetW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
   }
   drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, leadArcW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
   const midBackW = Math.min(midArcW + 2.0, Math.max(0.5, (curRange - midFrontR) * 2));
@@ -4544,7 +4574,6 @@ export function drawQuenchCryoCone(
       loY,
       hiY,
     );
-    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW, frostColor, railAlpha, opts.clipBounds);
   }
 
@@ -4689,7 +4718,6 @@ export function drawQuenchCryoCone(
       loY,
       hiY,
     );
-    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, jetSegs, jetW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, jetSegs, jetW, coreColor, jetAlpha, opts.clipBounds);
   }
 
@@ -4840,6 +4868,29 @@ export function drawFuelAirDetonation(
         const a = phase + i * streakStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0);
         bs = emitRadialRibbonFast(g, cx, cy, a, streakInnerR, outerR * ((i & 1) === 0 ? 0.98 : 0.90), hbs, hbs, a - Math.PI * 0.12, a + Math.PI * 0.12, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
       }
+    } else {
+      let backStreakSegs = 0;
+      for (let i = 0; i < 6; i += 1) {
+        const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
+        const a = phase + i * streakStep + jitter;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
+        backStreakSegs = appendClippedSeg(
+          BATCH2A_SEG_SCRATCH,
+          backStreakSegs,
+          cx + ca * streakInnerR,
+          cy + sa * streakInnerR,
+          cx + ca * streakOuterR,
+          cy + sa * streakOuterR,
+          hasClip,
+          loX,
+          hiX,
+          loY,
+          hiY,
+        );
+      }
+      strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, backStreakSegs, streakW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     }
   }
   drawArcOutlineFast(
@@ -4921,7 +4972,6 @@ export function drawFuelAirDetonation(
         hiY,
       );
     }
-    if (isBright) strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, streakSegs, streakW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, streakSegs, streakW, innerGlowColor, streakAlpha, opts.clipBounds);
   }
 }
@@ -5219,6 +5269,27 @@ export function drawBulwarkSlamRing(
     for (let i = 0; i < 5; i += 1) {
       bs = emitRadialRibbonFast(g, originX, originY, BULWARK_STRUT_ANGLES[i]!, strutInnerR, leadR * BULWARK_STRUT_SPEC[i * 3 + 2]!, hbs, hbs, -Math.PI, 0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
     }
+  } else {
+    let backStrutSegs = 0;
+    for (let i = 0; i < 5; i += 1) {
+      const ca = BULWARK_STRUT_SPEC[i * 3]!;
+      const sa = BULWARK_STRUT_SPEC[i * 3 + 1]!;
+      const rOuter = leadR * BULWARK_STRUT_SPEC[i * 3 + 2]!;
+      backStrutSegs = appendClippedSeg(
+        BATCH2A_SEG_SCRATCH,
+        backStrutSegs,
+        originX + ca * strutInnerR,
+        originY + sa * strutInnerR,
+        originX + ca * rOuter,
+        originY + sa * rOuter,
+        hasClip,
+        loX,
+        hiX,
+        loY,
+        hiY,
+      );
+    }
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, backStrutSegs, strutW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
   }
 
   // 1. Thick leading upward semicircular impact arc (-PI..0) + crisp gold impact rim
@@ -5315,7 +5386,6 @@ export function drawBulwarkSlamRing(
         hiY,
       );
     }
-    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strutSegs, strutW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strutSegs, strutW, goldColor, strutAlpha, opts.clipBounds);
   }
 }

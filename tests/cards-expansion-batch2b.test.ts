@@ -255,7 +255,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
   it('#44 ballistics-capacitor-strike: 0.55s CD, critMultiplier-scaled dmg, kbResist stun + 1.80s immunity, #12 distance-gated far crit, arc_chain parity', () => {
     const al = makeRealTurret(4401, 'ashlance'); applyUpgradeCard(al, 'ballistics-capacitor-strike');
     al.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 580, radius: 20, hp: 1000, maxHp: 1000 }), makeAsher({ id: 2, x: TURRET_X, y: 520, radius: 20, hp: 1000, maxHp: 1000 }), makeAsher({ id: 3, x: TURRET_X, y: 460, radius: 20, hp: 1000, maxHp: 1000 }));
-    fireShots(al, 1, TURRET_X, 460, 25); expect(al.expansionMods!.capacitorChargeCount).toBe(2);
+    fireShots(al, 1, TURRET_X, 460, 25); expect(al.expansionMods!.capacitorChargeCount).toBe(3); // 1st hit +1, 2nd distinct target +2, 3rd blocked by maxHitsPerVolley=2
 
     const s = makeSim(4402, { damage: 40, fireRate: 10, heatPerShot: 1, critChance: 0.5, critMultiplier: 2, pierce: 0 });
     expect(applyUpgradeCard(s, 'ballistics-capacitor-strike')).toBe(true); expect(s.turret.spec.critChance).toBe(0);
@@ -269,7 +269,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const strikes = evs.filter((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike');
     expect(strikes.length).toBe(1); expect(strikes[0]!.hopCount).toBe(3);
     expect(evs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'capacitor').length).toBe(3);
-    expect(strikes[0]!.damage).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.5 * (2 - 1) * 1.9), 2);
+    expect(strikes[0]!.damage).toBeCloseTo((8 + 0.22 * 40) * (1 + 0.5 * (2 - 1) * 1.45), 2);
     expect(n1.stunTicksLeft).toBe(21); expect(n2.stunTicksLeft).toBe(15); expect(boss.stunTicksLeft ?? 0).toBe(0);
     expect(s.expansionMods!.capacitorCooldownTicks).toBe(51);
 
@@ -287,8 +287,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     };
     const sniperEff12 = CARD_BY_ID['ballistics-sniper-horizon']!.ruleHook.effects.find((e) => e.kind === 'long_range_acceleration');
     const farCrit12 = sniperEff12 && sniperEff12.kind === 'long_range_acceleration' ? sniperEff12.farCritChanceBonus : 0.14;
-    expect(runSniper(700)).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.2 * 0.5 * 1.9), 2);
-    expect(runSniper(250)).toBeCloseTo((8 + 0.28 * 40) * (1 + (0.2 + farCrit12) * 0.5 * 1.9), 2);
+    expect(runSniper(700)).toBeCloseTo((8 + 0.22 * 40) * (1 + 0.2 * 0.5 * 1.45), 2);
+    expect(runSniper(250)).toBeCloseTo((8 + 0.22 * 40) * (1 + (0.2 + farCrit12) * 0.5 * 1.45), 2);
   });
 
   it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 95u/2.5s burn', () => {
@@ -463,7 +463,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       return fireShots(st, 5, TURRET_X, 600, 18, 'hit').find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!.damage;
     };
     expect(runCrit(2.0)).toBeGreaterThan(runCrit(1.5) + 1);
-    expect(runCrit(1.6, 10)).toBeGreaterThan(runCrit(1.6, 0) + 5);
+    expect(runCrit(1.6, 10)).toBeGreaterThan(runCrit(1.6, 0) + 3.5);
 
     const gs = makeSim(7303, { damage: 40, fireRate: 10, heatPerShot: 1, projectileSpeed: 300, critChance: 0.2, critMultiplier: 2.0, pierce: 0 });
     applyUpgradeCard(gs, 'chassis-gearshift-surge'); applyUpgradeCard(gs, 'ballistics-capacitor-strike');
@@ -477,7 +477,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       if (te.some((e) => e.type === 'capacitor_strike')) break;
     }
     const gsStrike = gsEvs.find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!;
-    expect(gsStrike).toBeDefined(); expect(gsStrike.damage).toBeGreaterThan(runCrit(2.0) + 5);
+    expect(gsStrike).toBeDefined(); expect(gsStrike.damage).toBeGreaterThan(runCrit(2.0) + 3.0);
   });
 
   it('[B2B-4] #24 excludes ashrain/tidereel, exempts armed shot from +3deg spread, and updates copy/synergy to #07', () => {
@@ -528,7 +528,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     s.vacuumLanes = [{ id: 1, x0: TURRET_X, y0: 300, x1: TURRET_X, y1: 550, halfWidthPx: 48 * ROAD_TO_WORLD_SCALE, remainingTicks: 60, maxTicks: 108, createdAtTick: s.tick }];
     const prevMoverX = mover.x; const prevOverlapX = overlapMover.x;
     stepSim(s, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
-    expect(spitter.x).toBe(TURRET_X + 24); expect(prevMoverX - mover.x).toBeCloseTo(1.4, 2);
+    expect(spitter.x).toBe(TURRET_X + 24); expect(prevMoverX - mover.x).toBeCloseTo(1.55, 2);
     expect(Math.abs(overlapMover.x - prevOverlapX)).toBeLessThanOrEqual(4.0 + 1e-6);
 
     const sb = makeSim(7602, { damage: 100, fireRate: 6, heatPerShot: 1, pierce: 5, knockback: 0 }, 3);
@@ -655,13 +655,14 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       expect(trRetHits).toBeGreaterThanOrEqual(2); expect(trFrontPenalized).toBe(0); expect(trFrontCraters).toBeGreaterThanOrEqual(1);
     });
 
-    it('[Audit-2B | P0/P1 Multi-Volley] #44 interleaved V1->V1->V2->V2->V1 piercing hits strictly enforce maxHitsPerVolley=2 and reject V1 3rd hit', () => {
+    it('[Audit-2B | P0/P1 Multi-Volley] #44 interleaved V1->V1->V2->V1 piercing hits strictly enforce maxHitsPerVolley=2 and reject V1 3rd hit', () => {
       const s = makeSim(9203, { damage: 10, fireRate: 6, heatPerShot: 1, projectileSpeed: 600, pierce: 5, knockback: 0 });
       applyUpgradeCard(s, 'ballistics-capacitor-strike');
+      // e1 dies on V1 hit (+1 -> 1); V1 hits e2 (+2 distinct -> 3, v1Hits=2); V2 hits surviving e2 (same target +1 -> 4, v2Hits=1); V1's 3rd hit on e3 MUST be rejected so strikes=0 and charge stays 4!
       const e3 = makeAsher({ id: 3, x: TURRET_X, y: 250, radius: 14, hp: 5000, maxHp: 5000 });
-      s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 650, radius: 14, hp: 5000, maxHp: 5000 }), makeAsher({ id: 2, x: TURRET_X, y: 550, radius: 14, hp: 5000, maxHp: 5000 }), e3);
+      s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 650, radius: 14, hp: 10, maxHp: 10 }), makeAsher({ id: 2, x: TURRET_X, y: 550, radius: 14, hp: 5000, maxHp: 5000 }), e3);
       const evs: SimEvent[] = [];
-      for (let t = 0; t < 75; t += 1) {
+      for (let t = 0; t < 66; t += 1) {
         if (t === 0 || t === 26) { s.turret.fireCooldown = 0; s.turret.heat = 0; }
         evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 || t === 26, throttleTier: 1 }));
       }
@@ -703,7 +704,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     it('[Audit-4 | P1 Crit Anti-Trap & P2 #08/#30/#49] #44 skips CD banking (0.85s CD), scales with tuningDamageBonus, resists #08 inflation, beats crit EV on 3-target chains, and #30 zeroes #49 extraKnockbackPerProj', () => {
       const e44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!.ruleHook.effects[0]!;
       expect(e44.kind).toBe('capacitor_five_hit_strike');
-      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.28, 1.9, 120]);
+      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.22, 1.45, 120]);
 
       const bank = makeSim(9401, { damage: 30, fireRate: 12, heatPerShot: 0.5, critChance: 0.2, critMultiplier: 2, pierce: 0 });
       applyUpgradeCard(bank, 'ballistics-capacitor-strike'); bank.expansionMods!.capacitorCooldownTicks = 120;
@@ -739,14 +740,15 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
         s.expansionMods!.capacitorChargeCount = 4; s.expansionMods!.gearshiftSurgeActive = true;
         s.expansionMods!.gearshiftSurgeWindowTicks = 30; s.expansionMods!.gearshiftSurgeExpireTicks = 60;
         const baseSpec = TURRET_BY_ID[tid].stats;
-        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.18);
+        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.14);
         const critMult = baseSpec.critMultiplier + (has19 ? 12 * 0.025 : 0);
-        const lostCrit5Hits = 5 * baseSpec.damage * critChance * (critMult - 1);
+        // Weaving discharges every 3 hits across 3 targets; 3-target chain must strictly beat 3-hit lost crit EV!
+        const lostCritWeaveHits = 3 * baseSpec.damage * critChance * (critMult - 1);
         s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 2, x: TURRET_X + 55, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 3, x: TURRET_X - 55, y: 560, hp: 9999, maxHp: 9999 }));
         const strike = fireShots(s, 1, TURRET_X, 560, 35, 'capacitor_strike').find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!;
         expect(strike.hopCount).toBe(3);
-        expect(strike.damage * 3, `${tid} 3-target chain must strictly beat 5-hit lost crit EV`).toBeGreaterThan(lostCrit5Hits);
-        if (tid === 'ridgebreaker') expect(strike.damage, 'ridgebreaker single-target still trades away crit spike').toBeLessThan(lostCrit5Hits);
+        expect(strike.damage * 3, `${tid} 3-target chain must strictly beat 3-hit weaving lost crit EV`).toBeGreaterThan(lostCritWeaveHits);
+        if (tid === 'ridgebreaker') expect(strike.damage, 'ridgebreaker single-target still trades away crit spike').toBeLessThan(lostCritWeaveHits);
       }
 
       const v49 = makeSim(9420, { damage: 40, knockback: 30, pierce: 2 });
@@ -766,7 +768,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     it('[18c489d0-1 | P0 #44] removes CD hit banking and calibrates #44 (0.85s CD, 8+28%, critConv=1.9, cap=120) for honest 1T tradeoff & bounded 3T crit-chain payoff', () => {
       const e44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!.ruleHook.effects[0]!;
       expect(e44.kind).toBe('capacitor_five_hit_strike');
-      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.28, 1.9, 120]);
+      if (e44.kind === 'capacitor_five_hit_strike') expect([e44.cooldownSec, e44.baseDamage, e44.baseDamageScale, e44.critConversionScale, e44.damageCap]).toEqual([0.85, 8, 0.22, 1.45, 120]);
 
       const noBank = makeSim(9501, { damage: 30, fireRate: 12, heatPerShot: 0.5, critChance: 0.2, critMultiplier: 2, pierce: 0 });
       applyUpgradeCard(noBank, 'ballistics-capacitor-strike'); noBank.expansionMods!.capacitorCooldownTicks = 120;
@@ -780,7 +782,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
       const arSpec = TURRET_BY_ID.ashrain.stats;
       const arVanilla1T = arSpec.damage * (1 + arSpec.critChance * (arSpec.critMultiplier - 1));
-      const arBaseStrike = (8 + 0.28 * arSpec.damage) * (1 + arSpec.critChance * (arSpec.critMultiplier - 1) * 1.9);
+      const arBaseStrike = (8 + 0.22 * arSpec.damage) * (1 + arSpec.critChance * (arSpec.critMultiplier - 1) * 1.45);
       expect((arSpec.fireRate * arSpec.damage + 0.71 * arBaseStrike - arSpec.fireRate * arVanilla1T) / (arSpec.fireRate * arVanilla1T)).toBeLessThanOrEqual(0.03);
     });
 

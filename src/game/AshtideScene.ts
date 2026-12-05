@@ -2469,6 +2469,28 @@ export function computeBossRingBackingAlpha(ringAlpha: number): number {
     : BOSS_RING_BACKING_ALPHA * (ringAlpha / 0.4);
 }
 
+/**
+ * [Commit #70B / R33-6b · P2] Zero-GC pure calculator for the exact physical center Y
+ * terminus of a Boss `lunge_surge` rush, clamped strictly to `defenseLineY - bossRadius`
+ * with full finite-value sanitization.
+ */
+export function computeBossLungeTerminusY(
+  bossY: number,
+  bossRadius: number,
+  bossSpeed: number,
+  speedMultiplier: number,
+  durationSec: number,
+  defenseLineY: number,
+): number {
+  const safeDefY = Number.isFinite(defenseLineY) ? defenseLineY : DEFENSE_LINE_Y;
+  const safeRadius = Number.isFinite(bossRadius) && bossRadius > 0 ? bossRadius : 0;
+  const safeBossY = Number.isFinite(bossY) ? bossY : 0;
+  const safeSpeed = Number.isFinite(bossSpeed) && bossSpeed > 0 ? bossSpeed : 0;
+  const safeMult = Number.isFinite(speedMultiplier) && speedMultiplier > 0 ? speedMultiplier : 0;
+  const safeDur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  return Math.min(safeDefY - safeRadius, safeBossY + safeSpeed * safeMult * safeDur);
+}
+
 function drawBackedBossRingFast(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -17260,6 +17282,9 @@ export class AshtideScene extends Phaser.Scene {
       return '热浪预警：注意控温防过热';
     }
     if (pressureKind === 'lunge_surge') {
+      if (kind === 'tidebringer-breachfang' && Math.trunc(toForm) >= 3) {
+        return '终段高压冲锋：突进+31%·集火破招致僵直';
+      }
       return phaseDef?.chargeInterrupt !== undefined
         ? '蓄力冲锋：集火破招致僵直'
         : '蓄力冲锋：集火可中断蓄力';
@@ -23048,6 +23073,191 @@ export class AshtideScene extends Phaser.Scene {
           drawnLinks += 1;
           if (drawnLinks >= maxLinks) {
             break;
+          }
+        }
+      }
+    }
+
+    // 3. [Commit #70B / R33-6b · P2] Boss lunge_surge ground danger zone, flanking rails & exact physical terminus intercept bar
+    // (100% pure fillRect via fillClippedRectFast, zero path/circle strokes, zero 60Hz GC, clipped inside [roadLeft+2, roadRight-2] & <= defenseLineY)
+    const lungeTeleTotal = asher.telegraphTotalTicks ?? 0;
+    if (
+      asher.telegraphKind === 'lunge_surge' &&
+      lungeTeleTotal > 0 &&
+      (asher.telegraphTicksLeft ?? 0) > 0 &&
+      !isBossEntering(asher) &&
+      (asher.phaseTransitionTicks ?? 0) <= 0 &&
+      (asher.chargeInterruptStaggerTicks ?? 0) <= 0
+    ) {
+      const roadMinX = this.sim.world.roadLeft + 2;
+      const roadMaxX = this.sim.world.roadRight - 2;
+      const lungeDefY = Number.isFinite(this.sim.world.defenseLineY)
+        ? this.sim.world.defenseLineY
+        : DEFENSE_LINE_Y;
+      const lungeClip = this.bossStaggerClipScratch;
+      lungeClip.minX = roadMinX;
+      lungeClip.maxX = roadMaxX;
+      lungeClip.minY = this.bossLawBadgeVisible
+        ? 131
+        : this.bossBarBoundsApplied
+          ? 110
+          : TOP_ENGAGE_Y;
+      lungeClip.maxY = Math.min(DEFENSE_LINE_Y, lungeDefY);
+
+      const isBreachfangP3 =
+        (asher.tidebringerId === 'tidebringer-breachfang' ||
+          asher.kind === 'tidebringer-breachfang') &&
+        asher.formIndex >= 3;
+      const tbId =
+        asher.tidebringerId !== undefined &&
+        Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
+          ? asher.tidebringerId
+          : Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.kind)
+            ? (asher.kind as TidebringerId)
+            : undefined;
+      const tbDef = tbId !== undefined ? TIDEBRINGER_BY_ID[tbId] : undefined;
+      const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
+      const phaseDef = tbDef?.phases[phaseIdx];
+      const lungePressure = phaseDef?.pressure?.kind === 'lunge_surge' ? phaseDef.pressure : undefined;
+      const bossPhysRadius = Number.isFinite(asher.radius) && asher.radius > 0 ? asher.radius : r;
+      const bossSpeed =
+        Number.isFinite(asher.speed) && asher.speed > 0
+          ? asher.speed
+          : (phaseDef?.speed ?? 36);
+      const lungeSpeedMult = lungePressure?.speedMultiplier ?? 2.2;
+      const lungeDurationSec = lungePressure?.durationSec ?? 0.9;
+      const terminusCenterY = computeBossLungeTerminusY(
+        cy,
+        bossPhysRadius,
+        bossSpeed,
+        lungeSpeedMult,
+        lungeDurationSec,
+        lungeDefY,
+      );
+      const wallLimitY = lungeDefY - bossPhysRadius;
+      const isWallDanger = terminusCenterY >= wallLimitY - 0.5;
+      const terminusFrontY = Math.min(lungeClip.maxY, terminusCenterY + bossPhysRadius);
+
+      if (terminusFrontY > lungeClip.minY + 1) {
+        const lungeFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+        const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / lungeTeleTotal, 0, 1);
+        const laneHalfW = Math.max(bossPhysRadius, r * 0.92);
+        const laneLeft = clamp(cx - laneHalfW, roadMinX + 2, roadMaxX - 18);
+        const laneRight = clamp(cx + laneHalfW, laneLeft + 16, roadMaxX - 2);
+        const laneW = laneRight - laneLeft;
+        const barBackH = 4.5;
+        const barLineH = 2.2;
+        const barBackY = terminusFrontY - barBackH;
+        const barLineY = barBackY + (barBackH - barLineH) * 0.5;
+        const zoneTopY = Math.max(lungeClip.minY, Math.min(cy, barBackY));
+        const zoneH = terminusFrontY - zoneTopY;
+        const railH = barBackY - zoneTopY;
+
+        // Subtle translucent road danger wash under Boss & escorts
+        if (zoneH > 1) {
+          const washColor = isBreachfangP3 ? 0xfb7185 : 0xf97316;
+          const washAlpha = isBreachfangP3
+            ? flashVisible
+              ? 0.1 + 0.06 * teleProgress + 0.03 * lungeFlashIntensity
+              : 0.08 + 0.05 * teleProgress
+            : flashVisible
+              ? 0.08 + 0.05 * teleProgress + 0.03 * lungeFlashIntensity
+              : 0.07 + 0.04 * teleProgress;
+          g.fillStyle(washColor, washAlpha);
+          fillClippedRectFast(g, laneLeft, zoneTopY, laneW, zoneH, lungeClip);
+        }
+
+        // Flanking edge rails: P1/others single orange rail; T15 P3 high-pressure dark-backed crimson double rails
+        // (WCAG >= 4.5:1 across all backed surfaces including #bc8025 yellow road stripe, strictly monotonic across 8 Flash tiers)
+        const railColor = isBreachfangP3
+          ? flashVisible
+            ? lerpColor(0xe8677a, 0xfb7185, lungeFlashIntensity)
+            : 0xe8677a
+          : flashVisible
+            ? lerpColor(0xf97316, 0xfb923c, lungeFlashIntensity)
+            : 0xe87a3e;
+        const railAlpha = isBreachfangP3
+          ? flashVisible
+            ? 0.945 + 0.05 * lungeFlashIntensity
+            : 0.94
+          : flashVisible
+            ? 0.92 + 0.07 * lungeFlashIntensity
+            : 0.9;
+
+        if (railH > 2) {
+          if (isBreachfangP3) {
+            // Left & right dark backing strips (8.6px each) + twin outer (2.2px) & inner (1.8px) crimson rails
+            g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA);
+            fillClippedRectFast(g, laneLeft - 1.2, zoneTopY, 8.6, railH, lungeClip);
+            fillClippedRectFast(g, laneRight - 7.4, zoneTopY, 8.6, railH, lungeClip);
+            g.fillStyle(railColor, railAlpha);
+            fillClippedRectFast(g, laneLeft, zoneTopY, 2.2, railH, lungeClip);
+            fillClippedRectFast(g, laneLeft + 4.4, zoneTopY, 1.8, railH, lungeClip);
+            fillClippedRectFast(g, laneRight - 2.2, zoneTopY, 2.2, railH, lungeClip);
+            fillClippedRectFast(g, laneRight - 6.2, zoneTopY, 1.8, railH, lungeClip);
+          } else {
+            // Left & right dark backing strips (4.2px each) + single 2.0px orange edge rail per side
+            g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA);
+            fillClippedRectFast(g, laneLeft - 1.0, zoneTopY, 4.2, railH, lungeClip);
+            fillClippedRectFast(g, laneRight - 3.2, zoneTopY, 4.2, railH, lungeClip);
+            g.fillStyle(railColor, railAlpha);
+            fillClippedRectFast(g, laneLeft + 0.1, zoneTopY, 2.0, railH, lungeClip);
+            fillClippedRectFast(g, laneRight - 2.1, zoneTopY, 2.0, railH, lungeClip);
+          }
+        }
+
+        // Exact physical charge terminus intercept bar:
+        // Pass 1: 0x0d1015 @ 0.85 dark backing horizontal bar (h = 4.5px) + left/right dark-backed end-posts
+        const barLeft = Math.max(roadMinX, laneLeft - 2);
+        const barRight = Math.min(roadMaxX, laneRight + 2);
+        const barW = barRight - barLeft;
+        const postBackW = 5.4;
+        const postFillW = 2.6;
+        const postBackH = isWallDanger ? 14 : 10;
+        const postFillH = isWallDanger ? 10 : 6.4;
+        const postBackY = terminusFrontY - postBackH;
+        const postFillY = postBackY + (postBackH - postFillH) * 0.5;
+        const leftPostX = Math.max(roadMinX, barLeft);
+        const rightPostX = Math.min(roadMaxX - postBackW, barRight - postBackW);
+
+        g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA);
+        fillClippedRectFast(g, barLeft, barBackY, barW, barBackH, lungeClip);
+        fillClippedRectFast(g, leftPostX, postBackY, postBackW, postBackH, lungeClip);
+        fillClippedRectFast(g, rightPostX, postBackY, postBackW, postBackH, lungeClip);
+
+        // Pass 2: High-contrast 2.2px terminus intercept line + bright end-post cores
+        // Escalates to higher-alert wall-impact crimson-flare (plus inner warning bar) when terminus reaches defenseLineY - bossRadius
+        const terminusColor = isWallDanger
+          ? flashVisible
+            ? lerpColor(0xfb7185, 0xfecdd3, lungeFlashIntensity)
+            : 0xfb7185
+          : railColor;
+        const terminusAlpha = isWallDanger
+          ? flashVisible
+            ? 0.93 + 0.06 * lungeFlashIntensity
+            : 0.92
+          : railAlpha;
+
+        g.fillStyle(terminusColor, terminusAlpha);
+        fillClippedRectFast(g, barLeft + 1, barLineY, Math.max(2, barW - 2), barLineH, lungeClip);
+        fillClippedRectFast(g, leftPostX + 1.4, postFillY, postFillW, postFillH, lungeClip);
+        fillClippedRectFast(g, rightPostX + 1.4, postFillY, postFillW, postFillH, lungeClip);
+
+        if (isWallDanger) {
+          const alertBarW = Math.max(8, barW - 16);
+          const alertBackY = barBackY - 4.5;
+          if (alertBackY >= lungeClip.minY) {
+            g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA);
+            fillClippedRectFast(g, barLeft + 8, alertBackY, alertBarW, 3.6, lungeClip);
+            g.fillStyle(terminusColor, terminusAlpha);
+            fillClippedRectFast(
+              g,
+              barLeft + 9,
+              alertBackY + 1.0,
+              Math.max(4, alertBarW - 2),
+              1.6,
+              lungeClip,
+            );
           }
         }
       }
@@ -31338,7 +31548,11 @@ export class AshtideScene extends Phaser.Scene {
         (activeBoss.telegraphTicksLeft ?? 0) > 0
       ) {
         if (activeBoss.telegraphKind === 'lunge_surge') {
-          telegraphTagCode = 1;
+          const isBreachfangP3Lunge =
+            (activeBoss.tidebringerId === 'tidebringer-breachfang' ||
+              activeBoss.kind === 'tidebringer-breachfang') &&
+            activeBoss.formIndex >= 3;
+          telegraphTagCode = isBreachfangP3Lunge ? 6 : 1;
         } else if (activeBoss.telegraphKind === 'ranged_barrage') {
           telegraphTagCode = this.isMeaningfulBarrageBackfireShield(activeBoss) ? 2 : 3;
         } else if (activeBoss.telegraphKind === 'heat_flare') {
@@ -31378,21 +31592,30 @@ export class AshtideScene extends Phaser.Scene {
             ? flashVisible
               ? lerpColor(0xf97316, 0xfb923c, flashIntensity)
               : 0xd97706
-            : telegraphTagCode === 2
+            : telegraphTagCode === 6
               ? flashVisible
-                ? lerpColor(0x38bdf8, 0x7dd3fc, flashIntensity)
-                : 0x3b9ec7
-              : telegraphTagCode === 3
+                ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
+                : 0xe8677a
+              : telegraphTagCode === 2
                 ? flashVisible
-                  ? lerpColor(0xfbbf24, 0xfde047, flashIntensity)
-                  : 0xd99226
-                : flashVisible
-                  ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
-                  : 0xe8677a;
+                  ? lerpColor(0x38bdf8, 0x7dd3fc, flashIntensity)
+                  : 0x3b9ec7
+                : telegraphTagCode === 3
+                  ? flashVisible
+                    ? lerpColor(0xfbbf24, 0xfde047, flashIntensity)
+                    : 0xd99226
+                  : flashVisible
+                    ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
+                    : 0xe8677a;
         const teleFillAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
         g.fillStyle(teleFillColor, teleFillAlpha);
         g.fillRect(bx, by + bh - 3, Math.max(2, bw * teleProgress), 3);
-        if (telegraphTagCode === 1 || telegraphTagCode === 2 || telegraphTagCode === 3) {
+        if (
+          telegraphTagCode === 1 ||
+          telegraphTagCode === 2 ||
+          telegraphTagCode === 3 ||
+          telegraphTagCode === 6
+        ) {
           const hudInterruptRatio = this.resolveBossTelegraphInterruptRatio(activeBoss);
           if (hudInterruptRatio > 0.01) {
             const hudInterruptColor =
@@ -31563,13 +31786,15 @@ export class AshtideScene extends Phaser.Scene {
           ? '[破招僵直]'
           : telegraphTagCode === 1
             ? '[蓄力可断]'
-            : telegraphTagCode === 2
-              ? '[可反噬盾]'
-              : telegraphTagCode === 3
-                ? '[齐射可断]'
-                : telegraphTagCode === 4
-                  ? '[热浪控温]'
-                  : '';
+            : telegraphTagCode === 6
+              ? '[高压可断]'
+              : telegraphTagCode === 2
+                ? '[可反噬盾]'
+                : telegraphTagCode === 3
+                  ? '[齐射可断]'
+                  : telegraphTagCode === 4
+                    ? '[热浪控温]'
+                    : '';
         const baseText =
           shieldCeil > 0
             ? `${hpCeil} / ${maxHpCeil}  [盾 ${shieldCeil}]`
@@ -31620,7 +31845,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? flashVisible
                     ? '#fde68a'
                     : '#dbc26b'
-                  : hpColorState === 4
+                  : hpColorState === 4 || hpColorState === 6
                     ? flashVisible
                       ? '#fecdd3'
                       : '#de9fa8'

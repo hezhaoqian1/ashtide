@@ -766,6 +766,7 @@ export interface ExpansionCardModifiers {
   hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
   capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
   capacitorDecayTicks?: number;
+  capacitorLastTargetId?: number;
   /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
   capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
   capacitorHitsRequired?: number; capacitorMaxHitsPerVolley?: number; capacitorCooldownResetTicks?: number;
