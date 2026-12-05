@@ -29457,13 +29457,15 @@ export class AshtideScene extends Phaser.Scene {
           1,
           maxShots,
         );
+        const surgeOffensive = gsEm.gearshiftSurgeOriginTier !== 4;
         const surgeCyan = gsFlashVisible
           ? lerpColor(0x22b8cf, 0x38e8ff, gsFlashScale)
           : 0x22b8cf;
         const surgeGold = gsFlashVisible
           ? lerpColor(0xd9a438, 0xfde047, gsFlashScale)
           : 0xd9a438;
-        const surgeAlpha = 0.88 + 0.12 * gsFlashScale;
+        const surgeMutedCyan = 0x3b8ea5;
+        const surgeAlpha = surgeOffensive ? 0.88 + 0.12 * gsFlashScale : 0.72;
 
         // Vertical surge-shot stack beside '+' button
         g.fillStyle(0x141820, 0.94);
@@ -29476,7 +29478,10 @@ export class AshtideScene extends Phaser.Scene {
           const lit = s < litTicks;
           const ty = barY + barH - 2 - (s + 1) * tickH - s * tickGap;
           if (lit) {
-            g.fillStyle(s === litTicks - 1 ? surgeGold : surgeCyan, surgeAlpha);
+            g.fillStyle(
+              surgeOffensive ? (s === litTicks - 1 ? surgeGold : surgeCyan) : surgeMutedCyan,
+              surgeAlpha,
+            );
             g.fillRect(barX + 0.8, ty, barW - 1.6, tickH);
           } else {
             // Recessed 0x334155 socket + lifted 0x7c8a9e @ 0.82 readable pip face (WCAG >= 3.4:1 over #141820)
@@ -29487,11 +29492,13 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
 
-        // Bright cyan-gold accent cap bar above throttle badge
-        g.fillStyle(surgeCyan, surgeAlpha);
+        // Bright cyan-gold accent cap bar above throttle badge (muted cyan vent-only bar when sentinel 4 stripped offense)
+        g.fillStyle(surgeOffensive ? surgeCyan : surgeMutedCyan, surgeAlpha);
         g.fillRect(capX, capY, capW, capH);
-        g.fillStyle(surgeGold, surgeAlpha);
-        g.fillRect(capX + 10, capY + 0.5, capW - 20, capH - 1);
+        if (surgeOffensive) {
+          g.fillStyle(surgeGold, surgeAlpha);
+          g.fillRect(capX + 10, capY + 0.5, capW - 20, capH - 1);
+        }
       } else if (staleActive) {
         const staleCrimson = gsFlashVisible
           ? lerpColor(0xd94832, 0xff6840, gsFlashScale)

@@ -509,6 +509,7 @@ interface MutableDamageApplication {
   isRicochetShot?: boolean;
   isHighThrottleShot?: boolean;
   armorShredMult?: number;
+  volleyId?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -527,6 +528,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     isRicochetShot: undefined,
     isHighThrottleShot: undefined,
     armorShredMult: undefined,
+    volleyId: undefined,
   };
 }
 const damageAppScratch: readonly [
@@ -1969,6 +1971,7 @@ interface DamageApplication {
   readonly isRicochetShot?: boolean;
   readonly isHighThrottleShot?: boolean;
   readonly armorShredMult?: number;
+  readonly volleyId?: number;
 }
 
 const expansionImmediateKbPool: MutableKnockbackCandidate[] = [];
@@ -3319,6 +3322,7 @@ function applyDamageToAsher(
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
       params.isCrit,
       params.isRicochetShot === true,
+      params.volleyId ?? 0,
     );
 
     const shrapnelDepth = Math.max(0, Math.trunc(params.shrapnelDepth ?? 0));
@@ -4776,6 +4780,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.isRicochetShot = undefined;
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
+        app.volleyId = undefined;
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
@@ -4858,7 +4863,11 @@ function syncTurretThrottleDerived(turret: TurretState, state?: SimState): void 
     1,
   );
   const bonus = sanitizeFinite(turret.redlineDamageBonus, REDLINE_DAMAGE_BONUS, 0, 10);
-  const suppressRedline = state?.expansionMods?.hasFurnaceOverpressure === true && tier === 3;
+  const suppressRedline =
+    state?.expansionMods?.hasFurnaceOverpressure === true &&
+    (tier === 3 ||
+      (state.expansionMods.furnaceOverpressureArmed === true &&
+        (state.expansionMods.furnaceStacks ?? 0) > 0));
   turret.throttleTier = tier;
   turret.throttleLabel = tierSpec.label;
   turret.redlineMinRatio = minRatio;
@@ -5164,6 +5173,7 @@ function fireTurretVolley(
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
   const shotVolleyId =
+    state.expansionMods?.hasOverkillConcussion === true ||
     state.expansionMods?.hasPainShackle === true ||
     state.expansionMods?.hasResonanceCrater === true ||
     state.expansionMods?.hasCapacitorStrike === true
@@ -6372,6 +6382,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.isRicochetShot = undefined;
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
+        app.volleyId = undefined;
         applyDamageToAsher(state, asher, app, events);
         if (asher.hp <= 0) {
           anyAsherKilled = true;
@@ -6520,6 +6531,7 @@ function applyProjectileHitDamage(
   isRicochetShot?: boolean,
   isHighThrottleShot?: boolean,
   armorShredMult?: number,
+  volleyId?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -6537,6 +6549,7 @@ function applyProjectileHitDamage(
   app.isRicochetShot = isRicochetShot;
   app.isHighThrottleShot = isHighThrottleShot;
   app.armorShredMult = armorShredMult;
+  app.volleyId = volleyId;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
   applyDamageToAsher(state, asher, app, events, projHitAppliedScratch);
@@ -7173,6 +7186,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isMortarRicochet,
           isMortarHighThrottle,
           projArmorShredMult,
+          proj.volleyId,
         );
         onMainHitAsherExpansion(
           state,
@@ -7456,6 +7470,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 isBladeHighThrottle,
                 projArmorShredMult,
+                proj.volleyId,
               );
               onMainHitAsherExpansion(
                 state,
@@ -7694,6 +7709,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               isHoverRicochet,
               isHoverHighThrottle,
               projArmorShredMult,
+              proj.volleyId,
             );
             onMainHitAsherExpansion(
               state,
@@ -7897,6 +7913,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 isBladeHighThrottle,
                 projArmorShredMult,
+                proj.volleyId,
               );
               onMainHitAsherExpansion(
                 state,
@@ -8221,6 +8238,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isLinearRicochet,
           isLinearHighThrottle,
           linearArmorShredMult,
+          isDeployableShot ? undefined : proj.volleyId,
         );
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -15501,6 +15519,7 @@ function applyCounterSalvoImpact(
   app.isRicochetShot = undefined;
   app.isHighThrottleShot = undefined;
   app.armorShredMult = undefined;
+  app.volleyId = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
 
   if (
@@ -15904,7 +15923,7 @@ function resolveEnemyAttackOnTurret(
     cm.ventBarrierHp = Math.max(0, round2(prevBarrier - barrierAbsorbed));
     remainingDmg = Math.max(0, round2(remainingDmg - barrierAbsorbed));
   }
-  if (remainingDmg > 0) {
+  if (remainingDmg > 0 && prevBarrier <= 0) {
     const unshieldedMult = getUnshieldedIncomingDamageMultExpansion(state);
     if (unshieldedMult !== 1) {
       remainingDmg = round2(remainingDmg * unshieldedMult);

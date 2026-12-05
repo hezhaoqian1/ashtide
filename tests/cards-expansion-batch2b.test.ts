@@ -166,13 +166,14 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
     const tr = makeRealTurret(3002, 'tidereel'); tr.turret.spec = { ...tr.turret.spec, spreadRad: 0, heatSpreadRad: 0 };
     applyUpgradeCard(tr, 'ballistics-vacuum-slipstream');
-    tr.ashers.push(makeAsher({ id: 31, x: TURRET_X, y: 560, radius: 26, hp: 1000, maxHp: 1000 }), makeAsher({ id: 32, x: TURRET_X, y: 470, radius: 26, hp: 1000, maxHp: 1000 }));
+    // 1 single enemy hit twice (outbound + return) must NOT double-count as 2 distinct hits (minDistinctHits=2)!
+    tr.ashers.push(makeAsher({ id: 31, x: TURRET_X, y: 500, radius: 26, hp: 1000, maxHp: 1000 }));
     let trHits = 0;
     for (let t = 0; t < 110; t += 1) {
       trHits += stepSim(tr, { aimX: TURRET_X, aimY: 420, holdFire: t === 0, throttleTier: 1 }).filter((e) => e.type === 'hit').length;
       expect(tr.vacuumLanes?.length ?? 0).toBe(0);
     }
-    expect(trHits).toBeGreaterThanOrEqual(3);
+    expect(trHits).toBeGreaterThanOrEqual(2);
 
     const tr3 = makeRealTurret(3003, 'tidereel'); tr3.turret.spec = { ...tr3.turret.spec, spreadRad: 0, heatSpreadRad: 0 };
     applyUpgradeCard(tr3, 'ballistics-vacuum-slipstream');
@@ -294,7 +295,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const s = makeSim(5701, { damage: 25, fireRate: 6, heatPerShot: 1, projectileSpeed: 500, pierce: 0, burnDurationSec: 0 }, 3);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(false);
     expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake')).toBe(true);
-    expect(s.turret.spec.projectileSpeed).toBeCloseTo(400, 2);
+    expect(s.turret.spec.projectileSpeed).toBeCloseTo(440, 2);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(true);
 
     const mortar = makeRealTurret(5702, 'cinderlob');
@@ -315,7 +316,9 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const proxTarget = makeAsher({ id: 1, x: stake.x + 20, y: stake.y, hp: 300, maxHp: 300 }); s.ashers.push(proxTarget);
     const pDet = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 }).filter((e): e is SlagMineDetonateEvent => e.type === 'slag_mine_detonate');
     expect(pDet.length).toBe(1); expect(pDet[0]!.empowered).toBe(false); expect(pDet[0]!.damage).toBe(28); expect(pDet[0]!.eventSpan).toBe(1);
-    expect(300 - proxTarget.hp).toBeCloseTo(28, 1); expect(s.burnZones.length).toBe(0);
+    expect(300 - proxTarget.hp).toBeCloseTo(28, 1); expect(s.burnZones.length).toBe(1);
+    expect(s.burnZones[0]!.maxTicks).toBe(75); expect(s.burnZones[0]!.radius).toBeCloseTo(70 * ROAD_TO_WORLD_SCALE, 3);
+    s.burnZones.length = 0;
 
     const full = makeSim(5703, { damage: 25, fireRate: 6, heatPerShot: 1, pierce: 0 }, 3); applyUpgradeCard(full, 'ballistics-slag-mine-stake');
     for (let i = 0; i < MAX_DEPLOYABLES; i += 1) full.deployables.push({ id: 700 + i, kind: 'arc_pylon', x: 100 + i * 50, y: 400, radius: 18, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 90, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 1, side: 0 });
@@ -407,7 +410,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     applyUpgradeCard(s, 'ballistics-slag-mine-stake');
     const directTarget = makeAsher({ id: 1, x: TURRET_X - 100, y: 500, hp: 500, maxHp: 500 });
     s.ashers.push(directTarget); fireShots(s, 1, directTarget.x, directTarget.y, 40, 'hit');
-    expect(500 - directTarget.hp).toBeCloseTo(94, 1);
+    expect(500 - directTarget.hp).toBeCloseTo(96, 1);
 
     s.deployables.push(
       { id: 801, kind: 'slag_mine_stake', x: TURRET_X, y: 560, radius: 14, permanent: false, remainingTicks: 600, maxTicks: 1080, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: s.tick - 10, side: 0 },
@@ -428,10 +431,10 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(sp.deployables.some((d) => d.id === 812)).toBe(true);
 
     const cm = makeRealTurret(7203, 'cinderlob', 3); cm.turret.spec = { ...cm.turret.spec, spreadRad: 0, heatSpreadRad: 0, critChance: 0 };
-    applyUpgradeCard(cm, 'ballistics-slag-mine-stake'); applyUpgradeCard(cm, 'ballistics-scorch-fuel-air');
+    applyUpgradeCard(cm, 'ballistics-scorch-fuel-air'); cm.expansionMods!.hasSlagMineStake = true;
     cm.burnZones.push({ id: 901, x: TURRET_X, y: 450, radius: 52.5, dps: 14, armorShred: 0.5, remainingTicks: 100, maxTicks: 100, createdAtTick: -50 });
-    cm.deployables.push({ id: 902, kind: 'slag_mine_stake', x: TURRET_X + 10, y: 450, radius: 14, permanent: false, remainingTicks: 600, maxTicks: 1080, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: -50, side: 0 });
-    cm.ashers.push(makeAsher({ id: 3, x: TURRET_X, y: 450, hp: 1000, maxHp: 1000 }));
+    cm.deployables.push({ id: 902, kind: 'slag_mine_stake', x: TURRET_X + 12, y: 450, radius: 14, permanent: false, remainingTicks: 600, maxTicks: 1080, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: -50, side: 0 });
+    cm.ashers.push(makeAsher({ id: 3, x: TURRET_X - 42, y: 450, hp: 1000, maxHp: 1000 }));
     const mEvs = fireShots(cm, 1, TURRET_X, 450, 50, 'mortar_detonate');
     expect([mEvs.some((e) => e.type === 'fuel_air_blast'), mEvs.some((e) => e.type === 'slag_mine_detonate'), cm.burnZones.length]).toEqual([true, true, 0]);
 
