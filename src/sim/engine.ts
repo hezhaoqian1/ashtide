@@ -7151,6 +7151,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                       : {}),
                     hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
+                    ...(proj.knockback !== undefined && proj.knockback > 0
+                      ? { knockback: proj.knockback }
+                      : {}),
                   };
                   spawnedRicochetsScratch[spawnedRicochetCount] = childProj;
                   spawnedRicochetCount += 1;
