@@ -5,6 +5,7 @@ import type {
   TidebringerRuleOverride,
   TidebringerSummonDef,
 } from '../data/types.ts';
+import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -760,6 +761,8 @@ function clearOverlappedAshersAfterBossRecoil(
       if (hasStopRange) {
         belowMaxY = Math.min(belowMaxY, Math.max(other.y, stopY));
       }
+      const origX = other.x;
+      const origY = other.y;
       const baseY = clamp(other.y, minY, maxY);
       const bossClearDist = (boss.radius + r) * 0.95;
       const bossClearY = boss.radius + r + 4;
@@ -872,6 +875,17 @@ function clearOverlappedAshersAfterBossRecoil(
 
       other.x = placedX;
       other.y = placedY;
+      if (
+        isHeatRanged &&
+        (placedY < stopY - 1e-6 ||
+          Math.abs(placedX - origX) > 1e-3 ||
+          Math.abs(placedY - origY) > 1e-3)
+      ) {
+        other.rangedCooldownTicks = clampRangedReentryCooldown(
+          other.rangedCooldownTicks ?? other.rangedAttackIntervalTicks!,
+          other.rangedAttackIntervalTicks!,
+        );
+      }
       const occupiedIdx = summonOccupiedScratch.length;
       summonOccupiedScratch.push(other);
       helpers.recordPlacedAsher?.(occupiedIdx, other);
