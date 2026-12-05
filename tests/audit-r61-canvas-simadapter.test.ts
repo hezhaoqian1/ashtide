@@ -884,16 +884,27 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
   it('[R61-D1 · P1] renders dark-backed (#0D1015@0.85), Flash-monotonic, WCAG >= 3.05:1 bastion shield arc for #8/#10/#12 when shield > 0 without touching #7/#9/#11', () => {
     const surfaces = buildAuditSurfaces(true);
 
-    const isFrontShieldArc = (op: SpyOp, r: number): boolean =>
-      op.op === 'stroke' &&
-      op.arcs.some(
-        (a) =>
-          Math.abs(a[0]) < 1e-3 &&
-          Math.abs(a[1]) < 1e-3 &&
-          Math.abs(a[2] - (r + 5)) < 0.25 &&
-          a[3] < -1.0 &&
-          a[4] > 1.0,
+    const expectedBastionShieldR = (r: number, species?: string): number =>
+      species === 'kiln-ram'
+        ? Math.max(r + 5, r * 1.48)
+        : species === 'scorch-hexer'
+          ? Math.max(r + 5, r * 1.56)
+          : r + 6;
+
+    const isFrontShieldArc = (op: SpyOp, r: number, species?: string): boolean => {
+      const targetR = species !== undefined ? expectedBastionShieldR(r, species) : undefined;
+      return (
+        op.op === 'stroke' &&
+        op.arcs.some(
+          (a) =>
+            Math.abs(a[0]) < 1e-3 &&
+            Math.abs(a[1]) < 1e-3 &&
+            (targetR !== undefined ? Math.abs(a[2] - targetR) < 0.25 : a[2] >= r + 4.5) &&
+            a[3] < -1.0 &&
+            a[4] > 1.0,
+        )
       );
+    };
 
     const bastionTargets: ReadonlyArray<{
       readonly species: 'scorch-hexer' | 'flare-skitter' | 'kiln-ram';
@@ -926,7 +937,7 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
         accessibility: { flashEnabled: true, flashIntensity: 1, shakeEnabled: false, shakeIntensity: 0 },
       });
       const unshieldedArcs = renderEnemyOps(unshielded, pipeOn).enemyOps.filter((op) =>
-        isFrontShieldArc(op, unshielded.radius),
+        isFrontShieldArc(op, unshielded.radius, target.species),
       );
       expect(unshieldedArcs, `${target.species} shield=0 has no shield arc`).toHaveLength(0);
 
@@ -943,7 +954,7 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
           },
         });
         const shieldArcs = renderEnemyOps(shielded, pipe).enemyOps.filter((op) =>
-          isFrontShieldArc(op, shielded.radius),
+          isFrontShieldArc(op, shielded.radius, target.species),
         );
         expect(
           shieldArcs,
