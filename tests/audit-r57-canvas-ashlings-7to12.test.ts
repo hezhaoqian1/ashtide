@@ -558,9 +558,9 @@ describe('R57 Canvas Ashlings #7..#12 — simAdapter & contracts', () => {
       ).toBe(expectedArchetype);
     }
 
-    // Boss & split overrides stay authoritative
+    // Boss override stays authoritative; explicit species outranks fission isSplit ([R61-D4])
     expect(mapKillEnemyKind('ash-warder', true, false)).toBe('boss');
-    expect(mapKillEnemyKind('slag-aegis', false, true)).toBe('splitter');
+    expect(mapKillEnemyKind('slag-aegis', false, true)).toBe('armored');
     expect(mapKillEnemyKind('tidebringer-ashencrown', false, false)).toBe('boss');
   });
 
