@@ -9104,14 +9104,23 @@ describe('Playtest Harness Regression Suite', () => {
       expect(playtestMd).not.toMatch(/\bzombie\b/i);
       expect(playtestMd).not.toContain('僵尸');
 
-      // Validate documented pool ratio X/Y is well-formed (X = Y - gatedCards) without breaking cross-team card batch merges
-      const poolMatch = playtestMd.match(/`(\d+)\/(\d+)`\s*实时卡池/);
-      expect(poolMatch, 'docs/PLAYTEST.md must document an explicit X/Y live card pool ratio').not.toBeNull();
-      const docDefault = Number(poolMatch![1]);
-      const docTotal = Number(poolMatch![2]);
-      expect(docTotal - docDefault).toBe(META_GATED_CARD_IDS.size);
-      expect(docTotal).toBeGreaterThanOrEqual(20);
-      expect(docTotal).toBeLessThanOrEqual(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      // Validate ALL documented pool ratio X/Y declarations are well-formed (X = Y - gatedCards) and mutually consistent
+      const poolMatches = [...playtestMd.matchAll(/`(\d+)\/(\d+)`\s*实时卡池/g)];
+      expect(poolMatches.length, 'docs/PLAYTEST.md must document an explicit X/Y live card pool ratio').toBeGreaterThanOrEqual(1);
+      let firstPoolKey: string | null = null;
+      for (const poolMatch of poolMatches) {
+        const docDefault = Number(poolMatch[1]);
+        const docTotal = Number(poolMatch[2]);
+        expect(docTotal - docDefault, `invalid unlockAllCards=false delta in ${poolMatch[0]}`).toBe(META_GATED_CARD_IDS.size);
+        expect(docTotal).toBeGreaterThanOrEqual(20);
+        expect(docTotal).toBeLessThanOrEqual(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+        const poolKey = `${docDefault}/${docTotal}`;
+        if (firstPoolKey === null) {
+          firstPoolKey = poolKey;
+        } else {
+          expect(poolKey, `conflicting pool ratios in docs/PLAYTEST.md: ${poolKey} vs ${firstPoolKey}`).toBe(firstPoolKey);
+        }
+      }
 
       const imageMatches = [...playtestMd.matchAll(/!\[[^\]]*\]\((\.\.\/tools\/playtest\/screens\/[^)]+\.png)\)/g)];
       expect(imageMatches.length).toBeGreaterThanOrEqual(6);
@@ -10484,7 +10493,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2] verifies all 18 BotCardConstants defaults 1:1 plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 0.1s fuse / #30 1.12x heat, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
+    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2] verifies all 18 BotCardConstants defaults 1:1 plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveConsts = readLiveBotCardConstants();
       // (a) Exact 18-field SSOT parity check (catches drift on every injected constant including #57 fuse, #30 heat, #23 cooldown/recovery, kill-vent, cooling-fins, trifurcate, feed-servo, FR scales, #37)
@@ -12227,7 +12236,7 @@ describe('Playtest Harness Regression Suite', () => {
           'cinderlob',
           [
             { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
@@ -12342,20 +12351,20 @@ describe('Playtest Harness Regression Suite', () => {
           'mawbore',
           [
             { id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
       ).toBe(1);
 
-      // #38 resonance-crater: 5 on excluded mawbore/ashrain, moderated 56 on cinderlob (> 40 blood-surge when 0 tax)
+      // #38 resonance-crater: 5 (excluded) on mawbore/ashrain/cinderlob; moderated low score on eligible turrets (no anchor discipline)
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'mawbore',
           [
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
@@ -12365,19 +12374,19 @@ describe('Playtest Harness Regression Suite', () => {
           'tactical',
           'ridgebreaker',
           [
-            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
-      ).toBe(1);
+      ).toBe(0);
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'cinderlob',
           [
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
@@ -12390,7 +12399,7 @@ describe('Playtest Harness Regression Suite', () => {
           'cinderlob',
           [
             { id: 'ballistics-capacitor-strike', name: '蓄荷五击雷', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
@@ -12407,13 +12416,13 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
 
-      // #57 slag-mine-stake: 5 (excluded) on cinderlob, 68 - directTaxPenalty on others (pure rule_card pool)
+      // #57 slag-mine-stake: 5 (excluded) on cinderlob, 56 - directTaxPenalty on mawbore, 42 - directTaxPenalty on others (pure rule_card pool)
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'ashrain',
           [
-            { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
             { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
           ],
           ctx,
@@ -13001,14 +13010,14 @@ describe('Playtest Harness Regression Suite', () => {
           `${turretId} with 3 direct-tax cards owned must reject penalized #43 pain-shackle in a pure rule_card draft`,
         ).toBe(2);
       }
-      // Excluded mawbore rejects #43 pain-shackle (score 5 < 10 overheat-blast) even with 0 owned tax cards
+      // Excluded mawbore rejects #43 pain-shackle (score 5 < 10 recoil-bulwark) even with 0 owned tax cards
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'mawbore',
           [
             { id: 'ballistics-pain-shackle', name: '痛觉铁链', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           baseCtx,
         ),
@@ -13656,51 +13665,44 @@ describe('Playtest Harness Regression Suite', () => {
       expect(customH).toBeCloseTo(baseH * 1.25, 4);
     });
 
-    it('[R43-3] aligns all 5 Batch 2B excludedTurrets with SSOT, adds #38 to directTax, penalizes #30 heat-stacking on ashlance, and lowers #24 zero-overheat trap score', () => {
+    it('[R43-3 / R44-3] aligns ALL 40/40 implemented cards excludedTurrets with SSOT, adds #38/#31 to directTax, penalizes #30 heat-stacking on ashlance, and lowers #24 zero-overheat trap score', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const ctx = { hp: 114, maxHp: 114, tide: 10, appliedCardIds: [] as string[] };
 
-      // (1) Every Batch 2B card must lose to 10-point sentinel on EVERY SSOT excludedTurret
-      const batch2bIds = [
-        'chassis-furnace-overpressure',
-        'ballistics-vacuum-slipstream',
-        'ballistics-resonance-crater',
-        'ballistics-capacitor-strike',
-        'ballistics-slag-mine-stake',
-      ] as const;
-      for (const cardId of batch2bIds) {
-        const def = EXPANSION_CARD_BY_ID[cardId];
-        expect(def, `SSOT missing ${cardId}`).toBeDefined();
-        const excluded = def!.draftPolicy.excludedTurrets ?? [];
+      // (1) Every implemented card (40/40) must lose to universally-eligible 10-point sentinel (survival-recoil-bulwark)
+      // on EVERY SSOT excludedTurret (closes R44-3: 14 cards / 34 pairs across first 35 cards + Batch 2B)
+      for (const def of ALL_IMPLEMENTED_UPGRADE_CARDS) {
+        const excluded = def.draftPolicy.excludedTurrets ?? [];
         for (const tid of excluded) {
           expect(
             bot.selectUpgradeChoiceIndex(
               'tactical',
               tid,
               [
-                { id: cardId, name: def!.name, kind: 'rule_card' },
-                { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+                { id: def.id, name: def.name, kind: 'rule_card' },
+                { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
               ],
               ctx,
             ),
-            `${cardId} must be rejected (5 < 10) on SSOT excluded turret ${tid}`,
+            `${def.id} must be rejected (5 < 10) on SSOT excluded turret ${tid}`,
           ).toBe(1);
         }
       }
 
-      // (2) #38 resonance-crater is a direct-damage-tax card on eligible turret (ridgebreaker):
-      // beats 10-pt sentinel when clean (50 > 10), but rejected on 4th tax (50 - 48 = 2 < 24) in pure rule_card pool
+      // (2) #38 resonance-crater on eligible ridgebreaker: beats 10-pt sentinel when clean (28 > 10),
+      // loses to non-tax rule card tide-blood-surge (28 < 40) due to high off-anchor tax without anchor discipline,
+      // and drops further on 3rd/4th tax stack
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'ridgebreaker',
           [
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
-            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
           ],
           ctx,
         ),
-        'clean ridgebreaker must recognize #38 resonance-crater as eligible (50 > 10)',
+        'clean ridgebreaker must recognize #38 resonance-crater as eligible (28 > 10)',
       ).toBe(0);
       expect(
         bot.selectUpgradeChoiceIndex(
@@ -13710,16 +13712,24 @@ describe('Playtest Harness Regression Suite', () => {
             { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
             { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
           ],
+          ctx,
+        ),
+        'ridgebreaker without anchor discipline must rank #38 resonance-crater (28) below non-tax tide-blood-surge (40)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'ballistics-resonance-crater', name: '同点共振坑', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '后坐稳盾', kind: 'rule_card' },
+          ],
           {
             ...ctx,
-            appliedCardIds: [
-              'ballistics-arc-conductor',
-              'ballistics-arc-pylon-beacon',
-              'ballistics-gravity-tether',
-            ],
+            appliedCardIds: ['ballistics-arc-conductor', 'ballistics-gravity-tether'],
           },
         ),
-        'ridgebreaker owning 3 tax cards must reject #38 resonance-crater in pure rule_card draft',
+        'ridgebreaker owning 2+ tax cards must drop #38 resonance-crater (max(8, 28-22)=8) below 10-pt sentinel',
       ).toBe(1);
 
       // (3) #30 vacuum-slipstream on ashlance: rejected when already owning heat-pressure card (#03 adrenaline)
@@ -13749,11 +13759,15 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(1);
     });
 
-    it('[R43-5] verifies real createSimState + applyUpgradeCard + stepSim zero-overheat integration across all 5 Batch 2B cards', () => {
+    it('[R43-5 / R44-4] verifies real createSimState + applyUpgradeCard + decideAim + 1-tick lag stepSim zero-overheat & mechanism-trigger integration across all 5 Batch 2B cards', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const scenarios: readonly {
-        readonly turretId: 'ashrain' | 'ashlance' | 'ridgebreaker' | 'tidereel' | 'cinderlob';
+        readonly turretId: 'ashrain' | 'ashlance' | 'ridgebreaker' | 'tidereel';
         readonly cards: readonly string[];
+        readonly expectVacuumLane?: boolean;
+        readonly expectCapacitorStrike?: boolean;
+        readonly expectSlagStake?: boolean;
+        readonly expectResonanceCrater?: boolean;
       }[] = [
         { turretId: 'ashlance', cards: ['chassis-furnace-overpressure'] },
         {
@@ -13764,10 +13778,26 @@ describe('Playtest Harness Regression Suite', () => {
             'chassis-shoulder-autocannon',
             'chassis-kill-vent',
           ],
+          expectVacuumLane: true,
         },
-        { turretId: 'ridgebreaker', cards: ['ballistics-resonance-crater', 'ballistics-slag-mine-stake'] },
-        { turretId: 'tidereel', cards: ['ballistics-capacitor-strike', 'ballistics-vacuum-slipstream'] },
-        { turretId: 'ashrain', cards: ['ballistics-capacitor-strike', 'ballistics-slag-mine-stake'] },
+        {
+          turretId: 'ridgebreaker',
+          cards: ['ballistics-resonance-crater', 'ballistics-slag-mine-stake'],
+          expectSlagStake: true,
+          expectResonanceCrater: true,
+        },
+        {
+          turretId: 'tidereel',
+          cards: ['ballistics-capacitor-strike', 'ballistics-vacuum-slipstream'],
+          expectVacuumLane: true,
+          expectCapacitorStrike: true,
+        },
+        {
+          turretId: 'ashrain',
+          cards: ['ballistics-capacitor-strike', 'ballistics-slag-mine-stake'],
+          expectCapacitorStrike: true,
+          expectSlagStake: true,
+        },
       ];
 
       for (const sc of scenarios) {
@@ -13785,27 +13815,49 @@ describe('Playtest Harness Regression Suite', () => {
             `${sc.turretId} must apply Batch 2B card ${cid} at tide 10`,
           ).toBe(true);
         }
-        const dummy = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], 380);
-        dummy.hp = 5_000_000;
-        dummy.maxHp = 5_000_000;
-        dummy.speed = 0;
+        // Spawn a 3-target staggered piercing column so #30 vacuum-slipstream (>=3 distinct hits),
+        // #38 resonance-crater, #44 capacitor-strike, and #57 slag-mine-stake genuinely trigger under bot.decideAim()
+        const columnYs = [250, 340, 430] as const;
+        const targets = columnYs.map((y) => {
+          const a = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], y);
+          a.hp = 5_000_000;
+          a.maxHp = 5_000_000;
+          a.shield = 0;
+          a.maxShield = 0;
+          a.speed = 6;
+          return a;
+        });
 
         const ctrl = bot.createControllerState();
         let overheats = 0;
         let shots = 0;
+        let vacuumLanesSeen = 0;
+        let capacitorProcs = 0;
+        let stakesSeen = 0;
+        let resonanceProcs = 0;
+        // Mirror real browser 1-tick keyboard throttle lag cleanly by queueing action (zero 2-tick ping-pong)
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+
         for (let t = 0; t < 1200; t += 1) {
-          const ashers = [
+          for (let j = 0; j < targets.length; j += 1) {
+            const tgt = targets[j]!;
+            if (tgt.y > 580) {
+              tgt.y = columnYs[j]!;
+            }
+          }
+          const ashers = targets.map((a) =>
             makeAsher({
-              id: dummy.id,
-              kind: dummy.kind,
-              simX: dummy.x,
-              simY: dummy.y,
-              hp: dummy.hp,
-              maxHp: dummy.maxHp,
-              shield: dummy.shield,
-              radius: dummy.radius,
+              id: a.id,
+              kind: a.kind,
+              simX: a.x,
+              simY: a.y,
+              hp: a.hp,
+              maxHp: a.maxHp,
+              shield: a.shield,
+              radius: a.radius,
             }),
-          ];
+          );
+          const aim = bot.decideAim('tactical', sc.turretId, ashers, sc.cards);
           const dec = bot.decideThrottleAction(
             'tactical',
             sc.turretId,
@@ -13815,9 +13867,9 @@ describe('Playtest Harness Regression Suite', () => {
               hitstopMs: 0,
               hp: sim.hp,
               maxHp: sim.maxHp,
-              hasEngageable: true,
-              aimX: dummy.x,
-              aimY: dummy.y,
+              hasEngageable: aim.hasEngageable,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
               ashers,
               turret: {
                 heat: sim.turret.heat,
@@ -13830,28 +13882,183 @@ describe('Playtest Harness Regression Suite', () => {
             ctrl,
             sc.cards,
           );
-          const nextTier =
-            dec.action === 'up'
+          const tierToApply = (
+            pendingAction === 'up'
               ? Math.min(3, sim.turret.throttleTier + 1)
-              : dec.action === 'down'
+              : pendingAction === 'down'
                 ? Math.max(0, sim.turret.throttleTier - 1)
-                : sim.turret.throttleTier;
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+
           const wasOh = sim.turret.overheated;
           const evs = stepSim(sim, {
-            aimX: dummy.x,
-            aimY: dummy.y,
-            holdFire: !dec.holdFire,
-            throttleTier: nextTier as 0 | 1 | 2 | 3,
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !dec.holdFire && !aim.holdFire && aim.hasEngageable,
+            throttleTier: tierToApply,
           });
           if (!wasOh && sim.turret.overheated) overheats += 1;
           if (evs.some((e) => e.type === 'fire')) shots += 1;
+          if ((sim.vacuumLanes?.length ?? 0) > 0) vacuumLanesSeen += 1;
+          if (evs.some((e) => e.type === 'capacitor_strike')) capacitorProcs += 1;
+          if (evs.some((e) => e.type === 'resonance_crater')) resonanceProcs += 1;
+          if (sim.deployables?.some((d) => d.kind === 'slag_mine_stake')) stakesSeen += 1;
         }
+        const totalDamageDealt = targets.reduce((acc, a) => acc + (5_000_000 - a.hp), 0);
         expect(overheats, `Batch 2B real-sim ${sc.turretId}+[${sc.cards.join(',')}] must stay 0 overheats`).toBe(0);
         expect(shots, `Batch 2B real-sim ${sc.turretId}+[${sc.cards.join(',')}] must fire actively`).toBeGreaterThan(20);
-        expect(dummy.hp, `Batch 2B real-sim ${sc.turretId}+[${sc.cards.join(',')}] must deal real damage`).toBeLessThan(
-          5_000_000,
-        );
+        expect(totalDamageDealt, `Batch 2B real-sim ${sc.turretId}+[${sc.cards.join(',')}] must deal real damage`).toBeGreaterThan(100);
+        if (sc.expectVacuumLane) {
+          expect(vacuumLanesSeen, `${sc.turretId} must trigger #30 vacuum lanes under decideAim`).toBeGreaterThan(0);
+        }
+        if (sc.expectCapacitorStrike) {
+          expect(capacitorProcs, `${sc.turretId} must trigger #44 capacitor_strike`).toBeGreaterThan(0);
+        }
+        if (sc.expectSlagStake) {
+          expect(stakesSeen, `${sc.turretId} must deploy #57 slag_mine_stake`).toBeGreaterThan(0);
+        }
+        if (sc.expectResonanceCrater) {
+          expect(resonanceProcs, `${sc.turretId} must trigger #38 resonance_crater`).toBeGreaterThan(0);
+        }
       }
+    });
+  });
+
+  describe('34. R44 4-Category Strict Audit Regression Tests (R44-2..R44-3)', () => {
+    const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+    const baseCtx = { hp: 114, maxHp: 114, tide: 10, appliedCardIds: [] as string[] };
+
+    it('[R44-2] enforces bidirectional #30 vacuum-slipstream heat-stack guard on ashlance and includes #43 pain-shackle', () => {
+      // (1) Owning #43 pain-shackle (1.12x active heat) must block ashlance from stacking #30 vacuum-slipstream
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+          ],
+          { ...baseCtx, appliedCardIds: ['ballistics-pain-shackle'] },
+        ),
+        'ashlance owning #43 pain-shackle must reject #30 vacuum-slipstream vs tide-blood-surge',
+      ).toBe(1);
+
+      // (2) Reverse order: owning #30 first must block ashlance from stacking #22, #55, #43, and #02+heat
+      for (const heatCard of [
+        { id: 'chassis-redline-governor', name: '红线稳压阀', kind: 'rule_card' as const },
+        { id: 'chassis-shoulder-autocannon', name: '路肩自律哨炮', kind: 'rule_card' as const },
+        { id: 'ballistics-pain-shackle', name: '痛觉铁链', kind: 'rule_card' as const },
+      ]) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashlance',
+            [heatCard, { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' }],
+            { ...baseCtx, appliedCardIds: ['ballistics-vacuum-slipstream'] },
+          ),
+          `ashlance owning #30 must reject stacking ${heatCard.id} vs tide-blood-surge`,
+        ).toBe(1);
+      }
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+          ],
+          { ...baseCtx, appliedCardIds: ['ballistics-vacuum-slipstream', 'survival-redline-adrenaline'] },
+        ),
+        'ashlance owning #30 + #03 must reject stacking #02 kill-vent vs tide-blood-surge',
+      ).toBe(1);
+
+      // (2b) Monotonic multi-conflict guard: owning BOTH #23 quench (18) and #30 vacuum (34) must keep #22 at 18 (< 32 glass-bounty)
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'chassis-redline-governor', name: '红线稳压阀', kind: 'rule_card' },
+            { id: 'tide-glass-bounty', name: '脆壳悬赏', kind: 'rule_card' },
+          ],
+          { ...baseCtx, appliedCardIds: ['chassis-quench-discharge', 'ballistics-vacuum-slipstream'] },
+        ),
+        'ashlance owning #23 quench + #30 vacuum must keep #22 redline-governor at 18 (< 32 glass-bounty)',
+      ).toBe(1);
+
+      // (3) Clean ashlance / tidereel with 0 heat cards still pick #30 over tide-blood-surge
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+            { id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'tidereel',
+          [
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+            { id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+      ).toBe(1);
+    });
+
+    it('[R44-3] counts #31 ballistics-casing-bypass in directTaxCount and moderates #57 slag-mine-stake passive value', () => {
+      // Owning #31 + 2 other direct-tax cards triggers 3-tax (-48) penalty on 4th tax card (e.g. #41 arc-conductor: 84-48=36 < 40)
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'ballistics-arc-conductor', name: '导弧磁锚', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+          ],
+          {
+            ...baseCtx,
+            appliedCardIds: [
+              'ballistics-casing-bypass',
+              'ballistics-gravity-tether',
+              'ballistics-overkill-concussion',
+            ],
+          },
+        ),
+        '#31 casing-bypass must count toward directTaxCount so 4th tax card loses to tide-blood-surge',
+      ).toBe(1);
+
+      // #57 slag-mine-stake moderated below survival-aegis-discharge (64) on non-mawbore turrets (no manual shootable-mine telemetry)
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+            { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+        'ridgebreaker without stake-detonation aim must rank #57 (42) below survival-aegis-discharge (64)',
+      ).toBe(1);
+      // mawbore wide-scatter passive value remains above tide-armor-salvage-bounty (52)
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'mawbore',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '碎甲充能赏金', kind: 'rule_card' },
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+      ).toBe(1);
     });
   });
 });

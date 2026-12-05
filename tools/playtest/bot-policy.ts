@@ -2889,9 +2889,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
     const ownsCasingBypass = hasCard(owned, 'ballistics-casing-bypass');
     const ownsArmorSalvage = hasCard(owned, 'tide-armor-salvage-bounty');
-    // [R32-3 / B2A-1 / R33-3 / R42-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
-    // include sniper-horizon (0.66x close-range Boss tax) and shrapnel-deathburst (0.84x heavy/shielded tax) and apply
-    // strong progressive penalties (-22 at 2 owned, -48 at 3+ owned) so 4th tax cards lose in pure rule_card pools.
+    const ownsVacuumSlipstream = hasCard(owned, 'ballistics-vacuum-slipstream');
+    // [R44-2] Count heat-pressure cards (including #43 pain-shackle 1.12x active heat) for bidirectional #30 guard
+    let ashlanceHeatPressureCount = 0;
+    if (hasCard(owned, 'survival-redline-adrenaline')) ashlanceHeatPressureCount += 1;
+    if (ownsRedlineGov) ashlanceHeatPressureCount += 1;
+    if (ownsKillVent) ashlanceHeatPressureCount += 1;
+    if (hasCard(owned, 'chassis-shoulder-autocannon')) ashlanceHeatPressureCount += 1;
+    if (hasCard(owned, 'ballistics-pain-shackle')) ashlanceHeatPressureCount += 1;
+    // [R32-3 / B2A-1 / R33-3 / R42-3 / R44-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
+    // include sniper-horizon (0.66x close-range Boss tax), shrapnel-deathburst (0.84x heavy/shielded tax),
+    // and casing-bypass (0.94x unshielded regular-asher tax) and apply strong progressive penalties (-22 at 2 owned, -48 at 3+ owned).
     const isDirectDamageTaxCard = (cardId: string): boolean =>
       cardId === 'ballistics-sniper-horizon' ||
       cardId === 'ballistics-shrapnel-deathburst' ||
@@ -2903,6 +2911,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       cardId === 'ballistics-ember-detonator' ||
       cardId === 'ballistics-arc-pylon-beacon' ||
       cardId === 'ballistics-gravity-tether' ||
+      cardId === 'ballistics-casing-bypass' ||
       cardId === 'ballistics-pain-shackle' ||
       cardId === 'survival-aegis-discharge' ||
       cardId === 'survival-kinetic-bulwark-slam' ||
@@ -2925,14 +2934,29 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'chassis-kill-vent': {
         const base =
           turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
-        // [R28-D1.4 / R35-6] Avoid pairing kill-vent (-34% passive cooling) with cold-bore-chamber
-        return ownsColdBore ? base - 45 : base;
+        // [R28-D1.4 / R35-6 / R44-2] Monotonic worst-conflict penalty across cold-bore (-45) and ashlance #30 heat-stack (36)
+        const coldScore = ownsColdBore ? base - 45 : base;
+        if (turretId === 'ashlance' && ownsVacuumSlipstream && ashlanceHeatPressureCount >= 1) {
+          return Math.min(36, coldScore);
+        }
+        return coldScore;
       }
       case 'ballistics-trifurcate-prism': {
+        if (
+          turretId === 'ashrain' ||
+          turretId === 'cinderlob' ||
+          turretId === 'mawbore' ||
+          turretId === 'tidereel'
+        ) {
+          return 5;
+        }
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
         return ownsSniperHorizon ? base - 25 : base;
       }
       case 'ballistics-ricochet-edge':
+        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance') {
+          return 5;
+        }
         return (
           (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
             ? 76
@@ -2946,6 +2970,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             : 80) - directTaxPenalty
         );
       case 'chassis-overheat-blast':
+        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
@@ -2962,13 +2987,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           turretId === 'cinderlob' ||
           turretId === 'ridgebreaker' ||
           turretId === 'ashlance' ||
-          turretId === 'tidereel' ||
-          turretId === 'mawbore'
+          turretId === 'tidereel'
         ) {
+          return 5;
+        }
+        if (turretId === 'mawbore') {
           return 10;
         }
         return 68;
       case 'ballistics-shrapnel-deathburst':
+        if (turretId === 'cinderlob') return 5;
         return 74 - directTaxPenalty;
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
@@ -2977,8 +3005,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3 / R42-3] Avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry
-        // trifurcate-prism on cinderlob, ridgebreaker, and single-target Redline railgun ashlance.
+        // [R25-1.3 / R32-3 / R42-3 / R44-3] Excluded on ashrain/mawbore/tidereel; avoid inflating Boss/heavy HP (+15%)
+        // and locking out corridor_geometry trifurcate-prism on cinderlob, ridgebreaker, and single-target ashlance.
+        if (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel') {
+          return 5;
+        }
         if (turretId === 'cinderlob') {
           return 18;
         }
@@ -2991,14 +3022,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsCasingBypass) return 14;
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
       case 'tide-split-harvest':
-        return turretId === 'ashrain' || turretId === 'cinderlob' || turretId === 'mawbore'
-          ? 72
-          : 42;
+        if (turretId === 'ridgebreaker' || turretId === 'mawbore') return 5;
+        return turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
       case 'chassis-alternating-barrels':
+        if (turretId === 'ashrain' || turretId === 'ridgebreaker') return 5;
         // [R25-1.3] Without odd/even shot parity targeting, strips 50% shred/knockback on slow heavy cannons
-        return turretId === 'cinderlob' || turretId === 'ridgebreaker' || turretId === 'ashlance'
-          ? 34
-          : 48;
+        return turretId === 'cinderlob' || turretId === 'ashlance' ? 34 : 48;
       case 'survival-reactive-counterbarrage':
         if (turretId === 'ashrain' || turretId === 'tidereel') return 5;
         if (turretId === 'ashlance') return 18;
@@ -3009,23 +3038,42 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'tide-blood-surge':
         return 40;
       case 'survival-redline-adrenaline':
+        if (turretId === 'mawbore') return 5;
         return 38;
       case 'tide-glass-bounty':
+        if (turretId === 'ridgebreaker') return 5;
         return 32;
       case 'chassis-cold-bore-chamber':
         return ownsKillVent || ownsRedlineGov ? 2 : 8;
-      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7)
+      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3)
       case 'chassis-redline-governor':
-        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat); conflicts with cold-bore & quench dump
-        return ownsColdBore || ownsQuench ? 18 : 86;
+        if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
+          return 5;
+        }
+        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat);
+        // keep stronger cold-bore / quench anti-synergy (18) strictly before ashlance #30 guard (34) for monotonic stacking.
+        if (ownsColdBore || ownsQuench) {
+          return 18;
+        }
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return 34;
+        }
+        return 86;
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
+        if (turretId === 'cinderlob' || turretId === 'ashrain' || turretId === 'mawbore') {
+          return 5;
+        }
         return (turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74) - directTaxPenalty;
       case 'ballistics-guardrail-bankshot':
+        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashrain') {
+          return 5;
+        }
         // [R32-3] Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
         return Math.max(5, 14 - directTaxPenalty);
       case 'ballistics-overkill-concussion':
+        if (turretId === 'ashrain' || turretId === 'cinderlob') return 5;
         return (
           (turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'tidereel'
             ? 82
@@ -3039,11 +3087,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'survival-aegis-discharge':
         return (hpRatio < 0.75 ? 80 : 64) - directTaxPenalty;
       case 'chassis-shoulder-autocannon':
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return 34;
+        }
         // Tactical bot cruises Tier 0 for 25-50% of combat, maximizing cover-fire uptime
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3)
       case 'chassis-quench-discharge': {
         // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
         // keep low on Redline-core turrets (ashlance/ashrain/tidereel) so it does not cripple Redline or lock #22.
@@ -3053,28 +3104,34 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         return ownsPurgeShield ? 44 : 68;
       }
-      case 'ballistics-casing-bypass':
-        // [R33-3 / R34-1D / R36-5 / R41-A3] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
-        // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce),
-        // armored/shielded/Boss hits avoid tax while all unshielded regular ashers pay 0.94x regardless of tier/pierce.
-        if (ownsArmorSalvage) return 14;
-        return turretId === 'ashlance' || turretId === 'ridgebreaker'
-          ? 78
-          : turretId === 'tidereel'
-            ? 70
-            : 48;
+      case 'ballistics-casing-bypass': {
+        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3] Excluded on cinderlob; mutual anti-synergy with #17;
+        // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce).
+        if (turretId === 'cinderlob') return 5;
+        const base =
+          turretId === 'ashlance' || turretId === 'ridgebreaker'
+            ? 78
+            : turretId === 'tidereel'
+              ? 70
+              : 48;
+        const taxAdjusted = base - directTaxPenalty;
+        return ownsArmorSalvage ? Math.min(14, taxAdjusted) : taxAdjusted;
+      }
       case 'ballistics-scorch-fuel-air':
-        // [R34-1E] Non-cinderlob turrets only see #37 via #36, whose burn zone requires a 30t hold-fire pause the bot never takes
+        // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        // [b8aa912 / R42-3] Excluded on mawbore, cinderlob, and ridgebreaker; keep penalized below non-tax rule cards at 3+ tax
+        // [b8aa912 / R42-3 / R44-2] Excluded on mawbore, cinderlob, and ridgebreaker; avoid stacking 1.12x heat onto #30 on ashlance
         if (turretId === 'mawbore' || turretId === 'cinderlob' || turretId === 'ridgebreaker') {
           return 5;
+        }
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return Math.max(8, 34 - directTaxPenalty);
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
-      // Batch 2B expansion cards ([R43-3] aligned with live SSOT excludedTurrets, #38 directTax & #30 heat-stack guard)
+      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3] aligned with live SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
       case 'chassis-furnace-overpressure':
         if (
           turretId === 'cinderlob' ||
@@ -3090,28 +3147,25 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (turretId !== 'ashlance' && turretId !== 'tidereel') {
           return 5;
         }
-        let heatStackCount = 0;
-        if (hasCard(owned, 'survival-redline-adrenaline')) heatStackCount += 1;
-        if (ownsRedlineGov) heatStackCount += 1;
-        if (ownsKillVent) heatStackCount += 1;
-        if (hasCard(owned, 'chassis-shoulder-autocannon')) heatStackCount += 1;
-        if (turretId === 'ashlance' && heatStackCount >= 1) {
+        if (turretId === 'ashlance' && ashlanceHeatPressureCount >= 1) {
           return 34;
         }
-        if (turretId === 'tidereel' && heatStackCount >= 2) {
+        if (turretId === 'tidereel' && ashlanceHeatPressureCount >= 2) {
           return 36;
         }
         return 72;
       }
       case 'ballistics-resonance-crater':
+        // [R44-3] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
         if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
-        return 50 - directTaxPenalty;
+        return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-capacitor-strike':
         if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
+        // [R44-3] Without deployable-stake telemetry to manually empower mines (82 dmg + burn), passive proximity value is moderate
         if (turretId === 'cinderlob') return 5;
-        return 68 - directTaxPenalty;
+        return (turretId === 'mawbore' ? 56 : 42) - directTaxPenalty;
       default:
         return 50;
     }
