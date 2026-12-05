@@ -1795,15 +1795,25 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
 
     expect(s.sim.tide).toBe(6);
     expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    // Hold cooling (right-click) so hands-free auto-fire does not snipe slag-aegis #1 in the
+    // upper emergence zone (which legitimately fires the Commit 7 onSpeciesEngaged early-kill
+    // fallback) before it clears ASHLING_DEBUT_CLEAR_Y, matching the T8/T11/T12/T13 debut tests.
+    s.pointerDownRight = true;
 
     // Advance Tide 6 until first slag-aegis fully clears below ASHLING_DEBUT_CLEAR_Y (124)
     let emergedAtTick = -1;
     let firstAegisYOnTrigger = Number.NEGATIVE_INFINITY;
     for (let tick = 1; tick <= 600; tick += 1) {
       scene.update(tick * 17, FIXED_DT_MS);
-      const aegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+      const aegis = s.sim.ashers
+        .filter((a) => a.kind === 'slag-aegis' && a.hp > 0)
+        .sort((a, b) => b.y - a.y)[0];
       const bannerActive = s.ashlingDebutBanner.getViewState().active;
-      if (aegis === undefined || aegis.y - aegis.radius < ASHLING_DEBUT_CLEAR_Y) {
+      if (
+        aegis === undefined ||
+        aegis.y - aegis.radius < ASHLING_DEBUT_CLEAR_Y ||
+        s.bannerTimerMs > 0
+      ) {
         expect(bannerActive).toBe(false);
       } else {
         expect(bannerActive).toBe(true);
@@ -1820,11 +1830,14 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     for (let step = 1; step <= 120; step += 1) {
       scene.update((emergedAtTick + step) * 17, FIXED_DT_MS);
     }
-    const advancingAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+    const advancingAegis = s.sim.ashers
+      .filter((a) => a.kind === 'slag-aegis' && a.hp > 0)
+      .sort((a, b) => b.y - a.y)[0];
     expect(advancingAegis).toBeDefined();
     expect(advancingAegis!.y).toBeGreaterThan(160);
     expect(advancingAegis!.y).toBeLessThan(320);
     expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    s.pointerDownRight = false;
 
     // Routine toast suppression while debut banner is active (prove real active routine banner gets suppressed)
     const onboardingProbe = s as unknown as {

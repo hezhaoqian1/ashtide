@@ -3021,6 +3021,59 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     );
   });
 
+  it('[Sys-5B-P2] cold_bore_burst (#07) does not falsely trigger hot penalty at IEEE-754 exact boundary (55/100)*100 and triggers strictly above', () => {
+    // Sanity-check the IEEE-754 overshoot we are guarding against
+    expect((55 / 100) * 100).toBeGreaterThan(55);
+    expect((28 / 100) * 100).toBeGreaterThan(28);
+
+    const eff = getCardEffect('chassis-cold-bore-chamber', 'cold_bore_burst');
+    const fireAtBoundary = (heat: number, maxHeat: number, coldThreshold: number, hotThreshold: number) => {
+      const state = createSimState(5502, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 100,
+          critChance: 0,
+          projectileSpeed: 1200,
+          maxHeat,
+          heatPerShot: 0,
+          coolRate: 0,
+        },
+        tideProvider: makeCustomTideProvider(
+          { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, armor: 0, speed: 0 },
+          { count: 1, startDelayTicks: 0, spawnIntervalTicks: 1, laneX: [270] },
+        ),
+      });
+      expect(applyUpgradeCard(state, 'chassis-cold-bore-chamber')).toBe(true);
+      state.cardMods.coldBoreColdThreshold = coldThreshold;
+      state.cardMods.coldBoreHotThreshold = hotThreshold;
+      stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+      state.ashers[0]!.x = 270;
+      state.ashers[0]!.y = 440;
+      state.turret.heat = heat;
+      state.turret.fireCooldown = 0;
+      state.turret.overheated = false;
+      let hit: HitEvent | undefined;
+      for (let t = 0; t < 40 && !hit; t += 1) {
+        const evs = stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
+        hit = evs.find((e): e is HitEvent => e.type === 'hit');
+      }
+      expect(hit).toBeDefined();
+      return hit!.damage;
+    };
+
+    // Exact hotThreshold boundary at IEEE-754 non-exact ratio (55 / 100) * 100 = 55.00000000000001:
+    // MUST stay neutral (1.0x = 100), NOT falsely trigger hotDamageMultiplier!
+    expect(fireAtBoundary(55, 100, 28, 55)).toBeCloseTo(100, 3);
+    // Strictly above hotThreshold (55.01 > 55 + 1e-6): MUST trigger hot penalty!
+    expect(fireAtBoundary(55.01, 100, 28, 55)).toBeCloseTo(100 * eff.hotDamageMultiplier, 3);
+
+    // Symmetric coldThreshold boundary at IEEE-754 non-exact ratio (28 / 100) * 100 = 28.000000000000004:
+    // MUST grant cold bonus (<= 28 + 1e-6), while 28.01 drops to neutral (1.0x)!
+    expect(fireAtBoundary(28, 100, 28, 55)).toBeCloseTo(100 * eff.coldDamageMultiplier, 3);
+    expect(fireAtBoundary(28.01, 100, 28, 55)).toBeCloseTo(100, 3);
+  });
+
   it('executes ballistics-shrapnel-deathburst (碎壳殉爆): healthy >60% direct penalty (bypassed by ricochet), 30% maxHp AoE with 45% shred, strict 2-layer chain cap, and kill-vent synergy', () => {
     const eff = getCardEffect('ballistics-shrapnel-deathburst', 'corpse_shrapnel_burst');
     const worldRadius = eff.radius * ROAD_TO_WORLD_SCALE; // 73.5 px

@@ -4471,31 +4471,63 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
       const stopY = hasStopRange ? defenseLineY - other.stopRange! : defenseLineY - r;
       const wallMaxY = Math.max(minY, defenseLineY - r);
       const maxY = isHeatRanged ? Math.max(minY, Math.min(wallMaxY, stopY)) : wallMaxY;
+      let belowMaxY = Math.max(minY, Math.min(maxY, defenseLineY - Math.max(r + 24, 56)));
+      if (hasStopRange) {
+        belowMaxY = Math.min(belowMaxY, Math.max(other.y, stopY));
+      }
       const origX = other.x;
       const origY = other.y;
       const baseY = clamp(other.y, minY, maxY);
       const bossClearDist = (boss.radius + r) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
       const bossClearY = boss.radius + r + 4;
-      const belowY = clamp(boss.y + bossClearY, minY, maxY);
-      const aboveY = clamp(boss.y - bossClearY, minY, maxY);
-      const preferBelow = (!isHeatRanged && hasStopRange) || other.y >= boss.y;
+      const rawAboveY = boss.y - bossClearY;
+      const rawAboveY32 = boss.y - bossClearY - 32;
+      const rawAboveY64 = boss.y - bossClearY - 64;
+      const rawBelowY = boss.y + bossClearY;
+      const rawBelowY32 = boss.y + bossClearY + 32;
+      const rawBelowY64 = boss.y + bossClearY + 64;
+      const preferBelow = other.y >= boss.y && rawBelowY <= belowMaxY;
 
       chargeClearRowsScratch.length = 0;
       pushUniqueClearRow(chargeClearRowsScratch, baseY);
       if (preferBelow) {
-        pushUniqueClearRow(chargeClearRowsScratch, belowY);
-        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY);
+        }
+        if (rawAboveY >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY32);
+        }
+        if (rawAboveY32 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+        if (rawBelowY64 >= minY && rawBelowY64 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY64);
+        }
+        if (rawAboveY64 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY64, minY, maxY));
+        }
       } else {
-        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
-        pushUniqueClearRow(chargeClearRowsScratch, belowY);
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
-        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
+        if (rawAboveY >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY, minY, maxY));
+        }
+        if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY);
+        }
+        if (rawAboveY32 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY32, minY, maxY));
+        }
+        if (rawBelowY32 >= minY && rawBelowY32 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY32);
+        }
+        if (rawAboveY64 >= minY) {
+          pushUniqueClearRow(chargeClearRowsScratch, clamp(rawAboveY64, minY, maxY));
+        }
+        if (rawBelowY64 >= minY && rawBelowY64 <= belowMaxY) {
+          pushUniqueClearRow(chargeClearRowsScratch, rawBelowY64);
+        }
       }
 
       let placedX = clampRoadX(other.x, r, roadLeft, roadRight);
@@ -4998,7 +5030,7 @@ function fireTurretVolley(
       0,
       1,
     );
-  } else if (hotThreshold < 100 && shotHeatPct > hotThreshold) {
+  } else if (hotThreshold < 100 && shotHeatPct > hotThreshold + 1e-6) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
   }
   if (expansionShotModsScratch.extraArmorShred > 0) {
