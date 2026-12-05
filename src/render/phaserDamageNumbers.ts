@@ -73,6 +73,7 @@ interface PooledMainText {
   readonly obj: Phaser.GameObjects.Text;
   readonly stylePayload: Phaser.Types.GameObjects.Text.TextStyle;
   boundItemId: number | null;
+  seenGen: number;
   text: string;
   lastTier: TierIndex;
   lastFontSizePx: number;
@@ -97,6 +98,7 @@ interface PooledCritBadge {
   readonly obj: CritBadgeDisplayObj;
   readonly isBakedImage: boolean;
   boundItemId: number | null;
+  seenGen: number;
   appliedResolution: number;
   visible: boolean;
   lastX: number;
@@ -320,13 +322,12 @@ export class PhaserDamageNumberRenderer {
   private readonly critBadges: PooledCritBadge[];
   private readonly mainSlotById = new Map<number, number>();
   private readonly badgeSlotById = new Map<number, number>();
-  private readonly seenIds = new Set<number>();
-  private readonly seenCritIds = new Set<number>();
-  private readonly seenSlashIds = new Set<number>();
   private readonly slashDecisionIds: Float64Array;
   private readonly slashDecisionBright: Uint8Array;
+  private readonly slashDecisionSeenGen: Uint32Array;
   private slashDecisionCount = 0;
   private slashDecisionCursor = 0;
+  private renderFrameGen = 0;
   private critSlashBrightCdMs = 0;
   private normalBaselineBrightCdMs = 0;
   private lastSceneTimeNow = Number.NaN;
@@ -358,6 +359,7 @@ export class PhaserDamageNumberRenderer {
     const slashDecisionCap = Math.max(64, this.capacity * 2);
     this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
     this.slashDecisionBright = new Uint8Array(slashDecisionCap);
+    this.slashDecisionSeenGen = new Uint32Array(slashDecisionCap);
     this.textResolution = Math.max(
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
@@ -419,6 +421,7 @@ export class PhaserDamageNumberRenderer {
         obj: mainObj,
         stylePayload: slotStylePayload,
         boundItemId: null,
+        seenGen: 0,
         text: '',
         lastTier: 0,
         lastFontSizePx: 26,
@@ -447,6 +450,7 @@ export class PhaserDamageNumberRenderer {
           obj: badgeImg,
           isBakedImage: true,
           boundItemId: null,
+          seenGen: 0,
           appliedResolution: this.textResolution,
           visible: false,
           lastX: Number.NaN,
@@ -481,6 +485,7 @@ export class PhaserDamageNumberRenderer {
           obj: badgeObj,
           isBakedImage: false,
           boundItemId: null,
+          seenGen: 0,
           appliedResolution: this.textResolution,
           visible: false,
           lastX: Number.NaN,
@@ -625,6 +630,7 @@ export class PhaserDamageNumberRenderer {
       return null;
     }
     chosen.boundItemId = itemId;
+    chosen.seenGen = this.renderFrameGen;
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
       const willRedraw =
@@ -652,6 +658,7 @@ export class PhaserDamageNumberRenderer {
       const candidate = this.critBadges[i];
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
+        candidate.seenGen = this.renderFrameGen;
         this.badgeSlotById.set(itemId, i);
         this.syncBadgeResolution(candidate);
         return candidate;
@@ -815,9 +822,25 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  private markSlashDecisionSeen(itemId: number, frameGen: number): void {
+    const count = this.slashDecisionCount;
+    if (count === 0) {
+      return;
+    }
+    const ids = this.slashDecisionIds;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === itemId) {
+        this.slashDecisionSeenGen[i] = frameGen;
+        return;
+      }
+    }
+  }
+
   private resolveCritSlashBright(itemId: number): boolean {
+    const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.slashDecisionCount; i += 1) {
       if (this.slashDecisionIds[i] === itemId) {
+        this.slashDecisionSeenGen[i] = frameGen;
         return this.slashDecisionBright[i] === 1;
       }
     }
@@ -836,6 +859,7 @@ export class PhaserDamageNumberRenderer {
     }
     this.slashDecisionIds[writeIdx] = itemId;
     this.slashDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.slashDecisionSeenGen[writeIdx] = frameGen;
     return isBright;
   }
 
@@ -1122,22 +1146,50 @@ export class PhaserDamageNumberRenderer {
       return;
     }
 
-    // Advance independent >= 340ms bright refractory cooldowns (explicit dtMs -> scene.time.now -> surviving item ageMs delta)
-    const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
-    let sceneDt = 0;
-    if (typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow)) {
-      if (Number.isFinite(this.lastSceneTimeNow)) {
-        sceneDt = Math.max(0, sceneTimeNow - this.lastSceneTimeNow);
+    this.renderFrameGen = (this.renderFrameGen + 1) >>> 0;
+    if (this.renderFrameGen === 0) {
+      this.renderFrameGen = 1;
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const slot = this.mainTexts[i];
+        if (slot) {
+          slot.seenGen = 0;
+        }
       }
-      this.lastSceneTimeNow = sceneTimeNow;
+      for (let i = 0; i < this.critBadges.length; i += 1) {
+        const badge = this.critBadges[i];
+        if (badge) {
+          badge.seenGen = 0;
+        }
+      }
+      this.slashDecisionSeenGen.fill(0);
+    }
+    const frameGen = this.renderFrameGen;
+
+    // Advance independent >= 340ms bright refractory cooldowns (explicit dtMs -> monotonic scene.time.now -> surviving item ageMs delta)
+    const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
+    const hasFiniteSceneTime = typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow);
+    const hasLastSceneTime = Number.isFinite(this.lastSceneTimeNow);
+    const isBackwardsSceneClock =
+      hasFiniteSceneTime && hasLastSceneTime && sceneTimeNow < this.lastSceneTimeNow;
+    let sceneDt = 0;
+    if (hasFiniteSceneTime) {
+      if (hasLastSceneTime) {
+        if (sceneTimeNow > this.lastSceneTimeNow) {
+          sceneDt = sceneTimeNow - this.lastSceneTimeNow;
+          this.lastSceneTimeNow = sceneTimeNow;
+        }
+      } else {
+        this.lastSceneTimeNow = sceneTimeNow;
+      }
     }
 
     let frameDt = 0;
-    if (dtMs !== undefined && Number.isFinite(dtMs)) {
+    if (dtMs !== undefined) {
+      // Authoritative explicit dtMs: zero/negative/non-finite fail closed with NO scene.time.now or ageMs fallthrough
       frameDt = sanitizeDtMs(dtMs);
     } else if (sceneDt > 0) {
       frameDt = sceneDt;
-    } else if (this.mainSlotById.size > 0) {
+    } else if (!isBackwardsSceneClock && this.mainSlotById.size > 0) {
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item) {
@@ -1173,7 +1225,6 @@ export class PhaserDamageNumberRenderer {
     const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
     this.baseGfx.clear();
     this.critGfx.clear();
-    this.seenSlashIds.clear();
 
     // Render immediate frame-0 crit X-slashes during the freeze/flash beat before plates burst
     // (gated by >= 340ms bright refractory cooldown; active bright slashes finish uninterrupted)
@@ -1182,31 +1233,45 @@ export class PhaserDamageNumberRenderer {
       if (!slash) {
         continue;
       }
-      this.seenSlashIds.add(slash.id);
       const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
-      if (slashAlpha > 0.01 && this.resolveCritSlashBright(slash.id)) {
-        this.drawCritImpactSlash(
-          finiteOr(slash.originX, 0),
-          finiteOr(slash.originY, 0),
-          finiteOr(slash.targetX, 0),
-          finiteOr(slash.targetY, 0),
-          slashAlpha,
-          safeFlashIntensity,
-        );
+      if (slashAlpha > 0.01) {
+        if (this.resolveCritSlashBright(slash.id)) {
+          this.drawCritImpactSlash(
+            finiteOr(slash.originX, 0),
+            finiteOr(slash.originY, 0),
+            finiteOr(slash.targetX, 0),
+            finiteOr(slash.targetY, 0),
+            slashAlpha,
+            safeFlashIntensity,
+          );
+        }
+      } else {
+        this.markSlashDecisionSeen(slash.id, frameGen);
       }
     }
 
-    // Pass 1: release only slots whose bound item id expired (or left crit tier for badges)
-    this.seenIds.clear();
-    this.seenCritIds.clear();
+    // Pass 1: stamp seenGen on surviving slots/badges/slashes and release expired ones (zero Set GC)
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
-      if (item) {
-        this.seenIds.add(item.id);
-        if (item.tier === 'crit') {
-          this.seenCritIds.add(item.id);
-          this.seenSlashIds.add(item.id);
+      if (!item) {
+        continue;
+      }
+      const mainIdx = this.mainSlotById.get(item.id);
+      if (mainIdx !== undefined) {
+        const existingSlot = this.mainTexts[mainIdx];
+        if (existingSlot) {
+          existingSlot.seenGen = frameGen;
         }
+      }
+      if (item.tier === 'crit') {
+        const badgeIdx = this.badgeSlotById.get(item.id);
+        if (badgeIdx !== undefined) {
+          const existingBadge = this.critBadges[badgeIdx];
+          if (existingBadge) {
+            existingBadge.seenGen = frameGen;
+          }
+        }
+        this.markSlashDecisionSeen(item.id, frameGen);
       }
     }
 
@@ -1217,8 +1282,9 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
         const id = slot.boundItemId;
-        if (id !== null && !this.seenIds.has(id)) {
+        if (id !== null && slot.seenGen !== frameGen) {
           slot.boundItemId = null;
+          slot.seenGen = 0;
           slot.lastAgeMs = Number.NaN;
           slot.brightBaseline = false;
           slot.baselineEvaluated = false;
@@ -1238,8 +1304,9 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
         const id = badge.boundItemId;
-        if (id !== null && !this.seenCritIds.has(id)) {
+        if (id !== null && badge.seenGen !== frameGen) {
           badge.boundItemId = null;
+          badge.seenGen = 0;
           if (badge.visible) {
             badge.obj.setVisible(false);
             badge.visible = false;
@@ -1347,17 +1414,18 @@ export class PhaserDamageNumberRenderer {
     // Prune expired crit slash decisions in-place (zero allocations) so tracked IDs stay bounded to active crits
     let k = 0;
     while (k < this.slashDecisionCount) {
-      const trackedId = this.slashDecisionIds[k]!;
-      if (this.seenSlashIds.has(trackedId)) {
+      if (this.slashDecisionSeenGen[k] === frameGen) {
         k += 1;
       } else {
         this.slashDecisionCount -= 1;
         if (k < this.slashDecisionCount) {
           this.slashDecisionIds[k] = this.slashDecisionIds[this.slashDecisionCount]!;
           this.slashDecisionBright[k] = this.slashDecisionBright[this.slashDecisionCount]!;
+          this.slashDecisionSeenGen[k] = this.slashDecisionSeenGen[this.slashDecisionCount]!;
         }
         this.slashDecisionIds[this.slashDecisionCount] = -1;
         this.slashDecisionBright[this.slashDecisionCount] = 0;
+        this.slashDecisionSeenGen[this.slashDecisionCount] = 0;
       }
     }
   }
@@ -1371,13 +1439,12 @@ export class PhaserDamageNumberRenderer {
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
     this.lastSceneTimeNow = Number.NaN;
+    this.renderFrameGen = 0;
     this.slashDecisionIds.fill(-1);
     this.slashDecisionBright.fill(0);
+    this.slashDecisionSeenGen.fill(0);
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
-    this.seenIds.clear();
-    this.seenCritIds.clear();
-    this.seenSlashIds.clear();
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     for (let i = 0; i < this.mainTexts.length; i += 1) {
@@ -1386,6 +1453,7 @@ export class PhaserDamageNumberRenderer {
         continue;
       }
       slot.boundItemId = null;
+      slot.seenGen = 0;
       slot.lastAgeMs = Number.NaN;
       slot.brightBaseline = false;
       slot.baselineEvaluated = false;
@@ -1400,6 +1468,7 @@ export class PhaserDamageNumberRenderer {
         continue;
       }
       badge.boundItemId = null;
+      badge.seenGen = 0;
       if (badge.visible) {
         badge.obj.setVisible(false);
         badge.visible = false;
@@ -1427,15 +1496,14 @@ export class PhaserDamageNumberRenderer {
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
     this.lastSceneTimeNow = Number.NaN;
+    this.renderFrameGen = 0;
     this.slashDecisionIds.fill(-1);
     this.slashDecisionBright.fill(0);
+    this.slashDecisionSeenGen.fill(0);
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
-    this.seenIds.clear();
-    this.seenCritIds.clear();
-    this.seenSlashIds.clear();
     this.metricsCacheByTier[0].clear();
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();
