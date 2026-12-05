@@ -35,15 +35,18 @@ import {
   TOUCH_SLOP_PX,
   TOUCH_UPGRADE_TAP_MAX_MOVE_PX,
   TouchInputTracker,
+  computeThrottleCycleDelta,
   computeTouchAimPoint,
   createTouchAimFingerScratch,
   createTouchPointerMoveScratch,
   detectInitialTouchMode,
+  getTouchThrottleBadgeHitRect,
   getTouchThrottleHitRects,
   hitTestRectWithSlop,
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
+  hitTestTouchThrottleBadge,
   hitTestTouchThrottleControl,
   isInBottomBarBand,
   isTouchTapWithinThreshold,
@@ -134,7 +137,10 @@ describe('OnboardingFlowController', () => {
     expect(throttleDesktop.aimGuideOffset).toBe(0);
     expect(throttleDesktop.promptText).not.toBe(throttleTouch.promptText);
     expect(throttleDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toBe('轻点档位或-/+换档 · 红线 +45%伤');
     expect(throttleTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toContain('档位');
+    expect(throttleTouch.promptText).toContain('-/+');
 
     // Toast fades out cleanly after ONBOARDING_CONFIRM_STEP_MS
     ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
@@ -3076,6 +3082,128 @@ describe('Mobile viewport & pure-module contracts', () => {
     });
     const cssHeight = TOUCH_COOL_PAD_HIT_RECT.h * (mobileViewport.displayHeight / WORLD_HEIGHT);
     expect(cssHeight).toBeGreaterThanOrEqual(38.5);
+  });
+
+  it('Wave-21B: getTouchThrottleBadgeHitRect and hitTestTouchThrottleBadge provide centered non-overlapping touch hit-testing with strict >=2px dead-zones', () => {
+    // Desktop mouse mode returns exact layout.badge
+    const mouseBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, false);
+    expect(mouseBadge).toEqual(DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge);
+    expect(hitTestTouchThrottleBadge(311, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(290, 917, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(332, 949, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(311, 916, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(311, 950, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+
+    // Touch mode: strict >= 2px clearance from down (240..298) and up (324..376), expanded vertically by TOUCH_SLOP_PX (907..959)
+    const throttleRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    const touchBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    expect(touchBadge).toEqual({ x: 300, y: 907, w: 22, h: 52 });
+    expect(touchBadge.x).toBeGreaterThanOrEqual(throttleRects.down.x + throttleRects.down.w + 2);
+    expect(touchBadge.x + touchBadge.w).toBeLessThanOrEqual(throttleRects.up.x - 2);
+    expect(touchBadge.y).toBe(throttleRects.down.y);
+    expect(touchBadge.h).toBe(throttleRects.down.h);
+    expect(touchBadge.y).toBeGreaterThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(touchBadge.y + touchBadge.h).toBeLessThanOrEqual(WORLD_HEIGHT);
+
+    // Locked invariant: hitTestTouchThrottleControl stays null at badge center (311, 930) while badge hits cleanly
+    expect(
+      hitTestTouchThrottleControl(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBeNull();
+    expect(hitTestTouchThrottleBadge(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(311, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(300, 907, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(322, 959, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+
+    // Strict 2px dead-zones at x=299 and x=323 return null/false for ALL throttle hit-testers
+    expect(hitTestTouchThrottleControl(299, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(299, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    expect(hitTestTouchThrottleControl(323, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(323, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+
+    // Exhaustive integer grid scan: ZERO overlap between down/up and badge across entire throttle strip
+    for (let x = 235; x <= 395; x += 1) {
+      for (let y = 900; y <= 960; y += 1) {
+        const ctrl = hitTestTouchThrottleControl(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        const badge = hitTestTouchThrottleBadge(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        expect(ctrl !== null && badge, `overlap at (${x}, ${y})`).toBe(false);
+      }
+    }
+
+    // Edge cases: NaN/Infinity coords, invalid badge rect, squeezed layout (right <= left), missing flanks, world clamping
+    expect(hitTestTouchThrottleBadge(Number.NaN, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(
+      false,
+    );
+    expect(
+      hitTestTouchThrottleBadge(311, Number.POSITIVE_INFINITY, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBe(false);
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+          badge: { x: 290, y: 917, w: 0, h: 32 },
+          up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+        },
+        true,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+          badge: { x: Number.NaN, y: 917, w: 42, h: 32 },
+          up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+        },
+        false,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: { x: 260, y: 917, w: 45, h: 32 },
+          badge: { x: 306, y: 917, w: 8, h: 32 },
+          up: { x: 315, y: 917, w: 45, h: 32 },
+        },
+        true,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: { x: 0, y: 0, w: 0, h: 0 },
+          badge: { x: 290, y: 952, w: 42, h: 8 },
+          up: { x: 0, y: 0, w: 0, h: 0 },
+        },
+        true,
+      ),
+    ).toEqual({ x: 290, y: 942, w: 42, h: 18 });
+  });
+
+  it('Wave-21B: computeThrottleCycleDelta implements full 4-tier 0->1->2->3->0 cycling and sanitizes edge inputs', () => {
+    expect(computeThrottleCycleDelta(0)).toBe(1); // 省热 -> 标准
+    expect(computeThrottleCycleDelta(1)).toBe(1); // 标准 -> 急射
+    expect(computeThrottleCycleDelta(2)).toBe(1); // 急射 -> 超频
+    expect(computeThrottleCycleDelta(3)).toBe(-3); // 超频 -> 省热
+
+    // Closed-loop 4-tap cycle from default tier 1
+    let tier = 1;
+    const visited: number[] = [tier];
+    for (let i = 0; i < 4; i += 1) {
+      tier += computeThrottleCycleDelta(tier);
+      visited.push(tier);
+    }
+    expect(visited).toEqual([1, 2, 3, 0, 1]);
+
+    // Out-of-range, fractional, signed-zero, and non-finite inputs sanitize safely
+    expect(computeThrottleCycleDelta(-5)).toBe(1);
+    expect(computeThrottleCycleDelta(-0)).toBe(1);
+    expect(computeThrottleCycleDelta(2.9)).toBe(1);
+    expect(computeThrottleCycleDelta(3.1)).toBe(-3);
+    expect(computeThrottleCycleDelta(99)).toBe(-3);
+    expect(computeThrottleCycleDelta(Number.NaN)).toBe(1);
+    expect(computeThrottleCycleDelta(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(computeThrottleCycleDelta(Number.NEGATIVE_INFINITY)).toBe(1);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

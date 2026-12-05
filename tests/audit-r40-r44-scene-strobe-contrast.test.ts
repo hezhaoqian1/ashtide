@@ -980,7 +980,8 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
     expect(fxGfx.triangles.some((t) => t.color === 0x5ee0bd || t.color === 0x99f6e4), 'zero muzzleTeal on !bright').toBe(false);
     const outerTris = fxGfx.triangles.filter((t) => t.color === 0x38d9c4);
     expect(outerTris.length, 'single 20-seg outerTeal ring = 40 tris').toBe(40);
-    expect(outerTris[0]!.alpha).toBeCloseTo(0.26, 5);
+    // [R60-F1] stricter throttled outerAlphaBase cap (0.26 -> 0.14 * expansionThrottledInv)
+    expect(outerTris[0]!.alpha).toBeCloseTo(0.14, 5);
 
     const raster = measureMaxRasterDeltaL(outerTris, turretStrobeBgs, 0.5);
     expect(raster.maxLayers, 'zero overlapping rings on throttled shield_discharge').toBe(1);

@@ -1144,7 +1144,7 @@ describe('R41-D1 Closure: AshtideScene P0 Strobe & Live Wiring Audit (6 Groups)'
     expect(fxGfx.strokePathCalls).toBe(0);
     const outerTris = fxGfx.triangles.filter((t) => t.color === 0x38d9c4);
     expect(outerTris.length).toBe(40);
-    expect(outerTris[0]!.alpha).toBeCloseTo(0.26, 5);
+    expect(outerTris[0]!.alpha).toBeCloseTo(0.14, 5);
     expect(fxGfx.triangles.some((t) => t.color === 0xeab34c || t.color === 0xfde047)).toBe(false);
 
     const raster = measureMaxRasterDeltaL(outerTris, allAuditBgs, 0.75);

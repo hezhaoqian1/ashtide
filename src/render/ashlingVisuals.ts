@@ -3107,17 +3107,44 @@ export class AshlingShieldShatterPool {
       }
 
       // 2. Four flying carapace/barricade plate fragments, batched by color pass
-      //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
+      //    (4 fillStyle switches per burst instead of 16, preserving exact painter's order:
+      //     Pass-0 0x0d1015 dark contour covering +1.9px outer bevel -> Pass-1 dark plate -> Pass-2 mid plate -> Pass-3 bright bevel)
       if (shardFade <= 0.02) {
         continue;
       }
       const steelAlpha = 0.92 * shardFade;
       const edgeAlpha = edgePeakAlpha * shardFade;
+      const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
 
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+      }
+
+      // Pass 0 (bright-only): all 4 dark 0x0d1015 contour backing quads covering both plate & +1.9px outer bevel strip
+      g.fillStyle(0x0d1015, shardBackAlpha);
+      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+        const shard = slot.shards[s]!;
+        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+        const tx = -sin;
+        const ty = cos;
+        const bhl = shard.halfLen + 1.2;
+        const bInner = -(shard.halfThick + 1.0);
+        const bOuter = shard.halfThick + 3.1;
+        fillQuadFast(
+          g,
+          shard.x - tx * bhl + cos * bInner,
+          shard.y - ty * bhl + sin * bInner,
+          shard.x + tx * bhl + cos * bInner,
+          shard.y + ty * bhl + sin * bInner,
+          shard.x + tx * bhl + cos * bOuter,
+          shard.y + ty * bhl + sin * bOuter,
+          shard.x - tx * bhl + cos * bOuter,
+          shard.y - ty * bhl + sin * bOuter,
+          clipBounds,
+        );
       }
 
       // Pass 1: all 4 dark outer backing plates

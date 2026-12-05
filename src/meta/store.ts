@@ -22,7 +22,9 @@ import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
+  canRetryMirrorOverFutureBackup,
   createDefaultMetaSaveData,
+  ensureFutureBackupArchived,
   getBrowserMetaStorage,
   inspectExternalMetaSave,
   isFutureMetaSaveRaw,
@@ -31,6 +33,7 @@ import {
   loadMetaSaveWithRaw,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
+  readMetaSaveFutureBackupRaw,
   readMetaSaveRawPair,
   readMetaSaveRawTriple,
   salvageCorruptedMetaSavePair,
@@ -167,6 +170,7 @@ export class MetaProgressionStore {
   private externalFutureVersion: number | null = null;
   private pendingStorageHeal = false;
   private pendingBackupMirrorRaw: string | null = null;
+  private pendingFutureArchiveRaw: string | null = null;
   private stateRevision = 0;
   private readonly listeners = new Set<MetaStoreListener>();
 
@@ -226,6 +230,16 @@ export class MetaProgressionStore {
       primaryRaw !== null
         ? primaryRaw
         : null;
+    this.pendingFutureArchiveRaw =
+      this.pendingBackupMirrorRaw !== null &&
+      loaded.status === 'ok' &&
+      backupRaw !== null &&
+      !isFutureMetaSaveRaw(this.pendingBackupMirrorRaw) &&
+      isValidChecksummedEnvelopeRaw(this.pendingBackupMirrorRaw) &&
+      isFutureMetaSaveRaw(backupRaw) &&
+      isValidChecksummedEnvelopeRaw(backupRaw)
+        ? backupRaw
+        : null;
   }
 
   public isReadOnly(): boolean {
@@ -268,6 +282,98 @@ export class MetaProgressionStore {
     return sync.synced;
   }
 
+  private isBackupProtectedFromMirror(targetRaw: string, rawBackup: string | null): boolean {
+    if (rawBackup === null) {
+      return false;
+    }
+    if (isFutureMetaSaveRaw(rawBackup)) {
+      if (this.storage === null) {
+        return true;
+      }
+      if (isFutureMetaSaveRaw(targetRaw)) {
+        return !canRetryMirrorOverFutureBackup(targetRaw, rawBackup);
+      }
+      if (!isValidChecksummedEnvelopeRaw(targetRaw)) {
+        return true;
+      }
+      const futureRead = readMetaSaveFutureBackupRaw(this.storage);
+      return !futureRead.ok || futureRead.value !== rawBackup;
+    }
+    return isValidChecksummedEnvelopeRaw(rawBackup) && !isValidChecksummedEnvelopeRaw(targetRaw);
+  }
+
+  private tryMirrorBackupRaw(
+    targetRaw: string,
+    rawBackup: string | null,
+    commitImmediately: boolean,
+  ): boolean {
+    if (this.storage === null) {
+      return false;
+    }
+
+    if (rawBackup === targetRaw) {
+      this.lastSyncedBackupRaw = rawBackup;
+      this.pendingBackupMirrorRaw = null;
+      this.pendingFutureArchiveRaw = null;
+      this.lastSaveResult = { ok: true };
+      if (commitImmediately) {
+        this.commitSyncedStateOnly();
+      }
+      return true;
+    }
+
+    if (this.isBackupProtectedFromMirror(targetRaw, rawBackup)) {
+      if (
+        rawBackup === null ||
+        rawBackup !== this.pendingFutureArchiveRaw ||
+        isFutureMetaSaveRaw(targetRaw) ||
+        !isValidChecksummedEnvelopeRaw(targetRaw)
+      ) {
+        return false;
+      }
+      const archiveResult = ensureFutureBackupArchived(this.storage, rawBackup);
+      if (!archiveResult.ok) {
+        const nextError =
+          archiveResult.error ?? this.lastSaveResult.error ?? 'backup_write_failed';
+        if (this.lastSaveResult.error !== nextError) {
+          this.lastSaveResult = {
+            ok: false,
+            error: nextError,
+            primarySaved: true,
+            backupSaved: false,
+          };
+        }
+        return false;
+      }
+      if (archiveResult.archived) {
+        this.pendingFutureArchiveRaw = null;
+      }
+    }
+
+    const writeResult = writeMetaSaveBackupRaw(this.storage, targetRaw);
+    if (writeResult.ok) {
+      this.lastSyncedBackupRaw = targetRaw;
+      this.pendingBackupMirrorRaw = null;
+      this.pendingFutureArchiveRaw = null;
+      this.lastSaveResult = { ok: true };
+      if (commitImmediately) {
+        this.commitSyncedStateOnly();
+      }
+      return true;
+    }
+
+    const nextError = writeResult.error ?? this.lastSaveResult.error ?? 'backup_write_failed';
+    if (this.lastSaveResult.error !== nextError) {
+      this.lastSaveResult = {
+        ok: false,
+        error: nextError,
+        primarySaved: true,
+        backupSaved: false,
+      };
+    }
+    return false;
+  }
+
   /**
    * Explicitly retries healing a previously failed `.bak` mirror write
    * (`primarySaved: true, backupSaved: false`) without impacting idle O(1)
@@ -275,7 +381,7 @@ export class MetaProgressionStore {
    *
    * Returns `true` when `.bak` is healed (or confirmed mirrored) or when an
    * external primary update changed state/save status; returns `false` otherwise.
-   * Never throws and never clobbers a protected future-schema `.bak` save.
+   * Never throws and never clobbers an un-archived future-schema `.bak` save.
    */
   public retryBackupMirror(): boolean {
     const targetRaw = this.pendingBackupMirrorRaw;
@@ -303,45 +409,43 @@ export class MetaProgressionStore {
     const rawBackup = rawPair.backupRaw;
     if (rawPrimary !== targetRaw) {
       const prevRevision = this.stateRevision;
-      const synced = this.syncFromStorage();
-      return synced || this.stateRevision !== prevRevision;
+      const sync = this.syncExternalStorage();
+      let attemptedFlush = false;
+      let flushedStatusChanged = false;
+      if (
+        sync.storageError === undefined &&
+        (this.pendingMutations.length > 0 || this.pendingStorageHeal)
+      ) {
+        attemptedFlush = true;
+        flushedStatusChanged = this.flushPendingOrHealedState().saveStatusChanged;
+      }
+      let mirrored = false;
+      const nextTargetRaw = this.pendingBackupMirrorRaw;
+      if (
+        !attemptedFlush &&
+        sync.storageError === undefined &&
+        !this.readOnly &&
+        this.readError === null &&
+        !this.lastSaveResult.ok &&
+        this.lastSaveResult.primarySaved === true &&
+        this.lastSaveResult.backupSaved === false &&
+        nextTargetRaw !== null &&
+        this.externalFutureVersion === null &&
+        this.pendingMutations.length === 0 &&
+        !this.pendingStorageHeal
+      ) {
+        const latestPair = readMetaSaveRawPair(this.storage);
+        if (latestPair.ok && latestPair.primaryRaw === nextTargetRaw) {
+          mirrored = this.tryMirrorBackupRaw(nextTargetRaw, latestPair.backupRaw, false);
+        }
+      }
+      if (sync.synced || sync.saveStatusChanged === true || flushedStatusChanged || mirrored) {
+        this.commitSyncedStateOnly();
+      }
+      return sync.synced || mirrored || this.stateRevision !== prevRevision;
     }
 
-    if (rawBackup === targetRaw) {
-      this.lastSyncedBackupRaw = rawBackup;
-      this.pendingBackupMirrorRaw = null;
-      this.lastSaveResult = { ok: true };
-      this.commitSyncedStateOnly();
-      return true;
-    }
-
-    if (
-      rawBackup !== null &&
-      (isFutureMetaSaveRaw(rawBackup) ||
-        (isValidChecksummedEnvelopeRaw(rawBackup) && !isValidChecksummedEnvelopeRaw(targetRaw)))
-    ) {
-      return false;
-    }
-
-    const writeResult = writeMetaSaveBackupRaw(this.storage, targetRaw);
-    if (writeResult.ok) {
-      this.lastSyncedBackupRaw = targetRaw;
-      this.pendingBackupMirrorRaw = null;
-      this.lastSaveResult = { ok: true };
-      this.commitSyncedStateOnly();
-      return true;
-    }
-
-    const nextError = writeResult.error ?? this.lastSaveResult.error ?? 'backup_write_failed';
-    if (this.lastSaveResult.error !== nextError) {
-      this.lastSaveResult = {
-        ok: false,
-        error: nextError,
-        primarySaved: true,
-        backupSaved: false,
-      };
-    }
-    return false;
+    return this.tryMirrorBackupRaw(targetRaw, rawBackup, true);
   }
 
   public getCatalogSnapshot(): MetaCatalogSnapshot {
@@ -756,6 +860,7 @@ export class MetaProgressionStore {
     this.externalFutureVersion = null;
     this.pendingStorageHeal = false;
     this.pendingBackupMirrorRaw = null;
+    this.pendingFutureArchiveRaw = null;
     this.lastSyncedState = cloneMetaSaveData(this.state);
     this.pendingMutations = [];
     this.loadStatus = 'fresh';
@@ -1223,6 +1328,7 @@ export class MetaProgressionStore {
         (inspected.status === 'ok' && rawPrimary !== null && rawPrimary !== rawBackup));
     this.pendingStorageHeal = needsStorageHeal;
     this.pendingBackupMirrorRaw = null;
+    this.pendingFutureArchiveRaw = null;
 
     if (!this.readOnly && this.pendingMutations.length === 0 && !needsStorageHeal) {
       this.lastSaveResult = { ok: true };
@@ -1264,6 +1370,7 @@ export class MetaProgressionStore {
       this.pendingStorageHeal = false;
       this.pendingBackupMirrorRaw =
         !result.ok && result.primarySaved === true && result.backupSaved === false ? encoded : null;
+      this.pendingFutureArchiveRaw = null;
     }
     return {
       saveStatusChanged:
@@ -1318,6 +1425,7 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = null;
         this.lastSyncedBackupRaw = null;
         this.pendingBackupMirrorRaw = null;
+        this.pendingFutureArchiveRaw = null;
         const wasPendingStorageHeal = this.pendingStorageHeal;
         this.pendingStorageHeal = false;
         let clearedFutureConflict = false;
@@ -1351,6 +1459,7 @@ export class MetaProgressionStore {
         this.externalFutureVersion = inspected.version;
         this.pendingStorageHeal = false;
         this.pendingBackupMirrorRaw = null;
+        this.pendingFutureArchiveRaw = null;
         if (!this.readOnly) {
           this.lastSaveResult = {
             ok: false,
@@ -1370,6 +1479,7 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         this.pendingBackupMirrorRaw = null;
+        this.pendingFutureArchiveRaw = null;
         let clearedFutureConflict = false;
         if (this.externalFutureVersion !== null) {
           this.externalFutureVersion = null;
@@ -1445,6 +1555,9 @@ export class MetaProgressionStore {
           this.lastSaveResult.backupSaved === false
             ? rawPrimary
             : null;
+        if (this.pendingBackupMirrorRaw === null || rawBackup !== this.pendingFutureArchiveRaw) {
+          this.pendingFutureArchiveRaw = null;
+        }
         if (inspected.status === 'ok') {
           this.loadStatus = 'ok';
         } else if (this.loadStatus === 'fresh') {
@@ -1575,6 +1688,7 @@ export class MetaProgressionStore {
       this.pendingStorageHeal = false;
       this.pendingBackupMirrorRaw =
         !result.ok && result.primarySaved === true && result.backupSaved === false ? encoded : null;
+      this.pendingFutureArchiveRaw = null;
     } else if (pendingOp !== undefined) {
       this.recordPendingMutation(pendingOp);
     }

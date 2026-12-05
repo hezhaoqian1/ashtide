@@ -646,6 +646,7 @@ interface SceneInternals {
   capacitorStrikeBrightCooldownMs: number;
   slagMineBlastBrightCooldownMs: number;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+  resetExpansionFxPools: () => void;
   computeEffectiveNetHeatPerSec: () => number;
   renderWorld: (renderAlpha?: number) => void;
   renderHud: () => void;
@@ -1015,18 +1016,27 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         ...expInt.sim.appliedUpgrades.filter((id) => id in EXPANSION_CARD_BY_ID),
         ...expRolled.map((c) => c.id),
       ]);
+      const appliedExpSet = new Set(expInt.sim.appliedUpgrades);
       const appliedExclusiveGroups = new Set(
         expInt.sim.appliedUpgrades
           .map((id) => EXPANSION_CARD_BY_ID[id]?.draftPolicy.exclusiveGroup)
           .filter((g): g is string => g !== undefined),
       );
+      const appliedConflictIds = new Set<string>();
+      for (const id of expInt.sim.appliedUpgrades) {
+        for (const cid of EXPANSION_CARD_BY_ID[id]?.draftPolicy.conflictsWithCardIds ?? []) {
+          appliedConflictIds.add(cid);
+        }
+      }
       const expectedExpForAshlance = EXPANSION_IMPLEMENTED_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
           (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
-          (expInt.sim.appliedUpgrades.includes(c.id) ||
-            c.draftPolicy.exclusiveGroup === undefined ||
-            !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
+          (appliedExpSet.has(c.id) ||
+            ((c.draftPolicy.exclusiveGroup === undefined ||
+              !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
+              !appliedConflictIds.has(c.id) &&
+              !(c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedExpSet.has(cid)))),
       );
       expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
@@ -4137,6 +4147,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.worldGfx.triangles.length).toBeGreaterThan(baseWorldTris + 40);
 
       // 2. Transient pools + 340ms (<= 2.94 Hz) bright-flash gate + strict highway clipping
+      // [R59-D2]: pre-aged #30 vacuumLanes above now arms the shared 340ms expansion bright cooldown,
+      // so reset expansion cooldowns before verifying Batch 2B's independent first-burst onset.
+      s.resetExpansionFxPools();
       const batch2bEvents: SimEvent[] = [
         { type: 'furnace_blast', tick: 121, x: ROAD_LEFT + 8, y: 300, radiusPx: 90, stacks: 5, damage: 180, hitCount: 3 },
         { type: 'resonance_crater', tick: 121, x: ROAD_RIGHT - 8, y: TOP_ENGAGE_Y + 10, radiusPx: 79, damage: 110, hitCount: 2 },

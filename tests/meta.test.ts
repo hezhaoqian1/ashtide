@@ -20,6 +20,7 @@ import {
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   calculateRunAshSettlement,
+  canRetryMirrorOverFutureBackup,
   canonicalStringify,
   computeMetaChecksum,
   computeMetaMilestones,
@@ -3213,13 +3214,18 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       return names.length > 0 ? `不适${names.join('/')}` : '';
     };
 
+    const coldBoreExclTag = formatExpectedExclTag(
+      CARD_BY_ID['chassis-cold-bore-chamber']?.draftPolicy.excludedTurrets,
+    );
     const glassExclTag = formatExpectedExclTag(
       CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets,
     );
     expect(glassExclTag).toContain('不适断脊');
 
     const expectedLockedSubtext: Readonly<Record<string, string>> = {
-      'chassis-cold-bore-chamber': '65灰 · 冷枪首弹增伤',
+      'chassis-cold-bore-chamber': coldBoreExclTag
+        ? `65灰 · ${coldBoreExclTag} · 冷枪首弹增伤`
+        : '65灰 · 冷枪首弹增伤',
       'survival-recoil-bulwark': '75灰 · 停火缓慢修墙',
       'ballistics-shrapnel-deathburst': '85灰 · 不适余烬 · 击杀溅射爆炸',
       'tide-glass-bounty': `95灰 · ${glassExclTag} · 脆皮高回报`,
@@ -3268,6 +3274,20 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         expect(measure11px(unlockedText)).toBeLessThanOrEqual(ARMORY_CARD_TILE_MAX_WIDTH_PX);
       }
     }
+
+    // Prospective #07 exclusion check: adding 'cinderlob' still renders cleanly within 214px with 0 ellipsis
+    const coldBoreWithCinderlobExcl = formatArmoryCardTileSubtext({
+      id: 'chassis-cold-bore-chamber',
+      cost: 65,
+      unlocked: false,
+      summary: CARD_BY_ID['chassis-cold-bore-chamber']!.ruleHook.ruleChangeSummary,
+      excludedTurrets: ['cinderlob'],
+    });
+    expect(coldBoreWithCinderlobExcl).toBe('65灰 · 不适余烬 · 冷枪首弹增伤');
+    expect(coldBoreWithCinderlobExcl).not.toContain('…');
+    expect(measure11px(coldBoreWithCinderlobExcl)).toBeLessThanOrEqual(
+      ARMORY_CARD_TILE_MAX_WIDTH_PX,
+    );
 
     // 2 exclusions still fit concise tag; 3+ exclusions omit tag cleanly without overflow
     const twoExcl = formatArmoryCardTileSubtext({
@@ -6203,7 +6223,7 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
     expect(v99BakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(v99NoSchemaEnvStr);
   });
 
-  it('DEFECT-3b: recognizes canonical CARD_BY_ID cards on migration and clears leaked primary entries before falling back to unlockedCards', () => {
+  it('DEFECT-3b / Wave-20D R64-D4 ①: recognizes canonical CARD_BY_ID cards on migration and symmetrically unions known/canonical + forward-compatible extra cards across unlockedCardIds and unlockedCards', () => {
     // 1. Un-enveloped save with valid implemented non-meta-gated CARD_BY_ID cards -> status 'migrated' preserving both
     const canonicalCardsRaw = {
       unlockedCards: ['chassis-charge-capacitor', 'survival-emergency-purge-shield'],
@@ -6241,15 +6261,19 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       'survival-emergency-purge-shield',
     );
 
-    // 2. Hybrid { unlockedCardIds: ['old-removed-card'], unlockedCards: ['tide-glass-bounty'] }
-    //    salvages 'tide-glass-bounty' WITHOUT leaking 'old-removed-card'
+    // 2. Hybrid { unlockedCardIds: ['old-removed-card', '!!!bad!!!'], unlockedCards: ['tide-glass-bounty'] }
+    //    salvages 'tide-glass-bounty' ahead of forward-compatible extra 'old-removed-card' while stripping malformed IDs
     const hybridRaw = {
-      unlockedCardIds: ['old-removed-card'],
+      unlockedCardIds: ['old-removed-card', '!!!bad!!!'],
       unlockedCards: ['tide-glass-bounty'],
     };
     const sanitizedHybrid = migrateAndSanitizeMetaSave(hybridRaw);
     expect(sanitizedHybrid.unlockedCardIds).toContain('tide-glass-bounty');
-    expect(sanitizedHybrid.unlockedCardIds).not.toContain('old-removed-card');
+    expect(sanitizedHybrid.unlockedCardIds).toContain('old-removed-card');
+    expect(sanitizedHybrid.unlockedCardIds).not.toContain('!!!bad!!!');
+    expect(sanitizedHybrid.unlockedCardIds.indexOf('tide-glass-bounty')).toBeLessThan(
+      sanitizedHybrid.unlockedCardIds.indexOf('old-removed-card'),
+    );
     expect(sanitizedHybrid.onboarding.completed).toBe(true);
 
     const hybridStorage = createMemoryStorage({
@@ -6258,19 +6282,30 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
     const loadedHybrid = loadMetaSave(hybridStorage);
     expect(loadedHybrid.status).toBe('migrated');
     expect(loadedHybrid.data.unlockedCardIds).toContain('tide-glass-bounty');
-    expect(loadedHybrid.data.unlockedCardIds).not.toContain('old-removed-card');
+    expect(loadedHybrid.data.unlockedCardIds).toContain('old-removed-card');
+    expect(loadedHybrid.data.unlockedCardIds).not.toContain('!!!bad!!!');
     expect(loadedHybrid.data.onboarding.completed).toBe(true);
 
-    // 2b. Primary unlockedCardIds: ['v99-quantum-card'] is preserved when legacy unlockedCards is null, [], or ['legacy-junk']
-    for (const legacyFallback of [null, [], ['legacy-junk']] as const) {
+    // 2b. Primary unlockedCardIds: ['v99-quantum-card'] is preserved first when legacy unlockedCards is null, [], malformed, or extra
+    for (const legacyFallback of [null, [], ['!!!bad!!!']] as const) {
       const preservedPrimaryExtra = migrateAndSanitizeMetaSave({
         ash: 100,
         unlockedCardIds: ['v99-quantum-card'],
         unlockedCards: legacyFallback,
       });
       expect(preservedPrimaryExtra.unlockedCardIds).toContain('v99-quantum-card');
-      expect(preservedPrimaryExtra.unlockedCardIds).not.toContain('legacy-junk');
+      expect(preservedPrimaryExtra.unlockedCardIds).not.toContain('!!!bad!!!');
     }
+    const unionPrimaryAndLegacyExtras = migrateAndSanitizeMetaSave({
+      ash: 100,
+      unlockedCardIds: ['v99-quantum-card'],
+      unlockedCards: ['v99-legacy-extra'],
+    });
+    expect(unionPrimaryAndLegacyExtras.unlockedCardIds).toContain('v99-quantum-card');
+    expect(unionPrimaryAndLegacyExtras.unlockedCardIds).toContain('v99-legacy-extra');
+    expect(unionPrimaryAndLegacyExtras.unlockedCardIds.indexOf('v99-quantum-card')).toBeLessThan(
+      unionPrimaryAndLegacyExtras.unlockedCardIds.indexOf('v99-legacy-extra'),
+    );
 
     // 2c. When primary unlockedCardIds yields no extras at all (null/[]), fallback extra cards are still retained
     const fallbackExtraOnly = migrateAndSanitizeMetaSave({
@@ -13216,6 +13251,982 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(healedPrimary).not.toBeNull();
       expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healedPrimary);
       expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+    }
+  });
+
+  it('Wave-20D R64-D4 ① [P1]: hybrid legacy saves symmetrically union known, canonical, and forward-compatible extra cards across unlockedCardIds + unlockedCards even when unlockedCardIds has no known cards', () => {
+    // 1a. unlockedCardIds has only forward-compatible extra card (anyKnownCard === false) + unlockedCards has known meta card & extra card
+    const hybridExtraPlusKnown = {
+      unlockedCardIds: ['future-expansion-card-a'],
+      unlockedCards: ['chassis-cold-bore-chamber', 'future-expansion-card-b'],
+    };
+    const sanitizedA = migrateAndSanitizeMetaSave(hybridExtraPlusKnown);
+    expect(sanitizedA.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(sanitizedA.unlockedCardIds).toContain('future-expansion-card-a');
+    expect(sanitizedA.unlockedCardIds).toContain('future-expansion-card-b');
+    expect(sanitizedA.unlockedCardIds.indexOf('chassis-cold-bore-chamber')).toBeLessThan(
+      sanitizedA.unlockedCardIds.indexOf('future-expansion-card-a'),
+    );
+    expect(sanitizedA.unlockedCardIds.indexOf('future-expansion-card-a')).toBeLessThan(
+      sanitizedA.unlockedCardIds.indexOf('future-expansion-card-b'),
+    );
+    expect(sanitizedA.onboarding.completed).toBe(true);
+
+    const loadedA = loadMetaSave(
+      createMemoryStorage({ [META_SAVE_KEY]: JSON.stringify(hybridExtraPlusKnown) }),
+    );
+    expect(loadedA.status).toBe('migrated');
+    expect(loadedA.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(loadedA.data.unlockedCardIds).toContain('future-expansion-card-a');
+    expect(loadedA.data.unlockedCardIds).toContain('future-expansion-card-b');
+    expect(loadedA.data.onboarding.completed).toBe(true);
+
+    // 1b. Extra-only in both unlockedCardIds and unlockedCards with ash -> symmetric primary-first union & deduplication
+    const hybridExtrasBoth = {
+      ash: 100,
+      unlockedCardIds: ['future-expansion-card-a', 'future-shared'],
+      unlockedCards: ['future-shared', 'future-expansion-card-b'],
+    };
+    const sanitizedB = migrateAndSanitizeMetaSave(hybridExtrasBoth);
+    expect(sanitizedB.unlockedCardIds).toContain('future-expansion-card-a');
+    expect(sanitizedB.unlockedCardIds).toContain('future-shared');
+    expect(sanitizedB.unlockedCardIds).toContain('future-expansion-card-b');
+    expect(sanitizedB.unlockedCardIds.filter((id) => id === 'future-shared')).toHaveLength(1);
+    expect(sanitizedB.unlockedCardIds.indexOf('future-expansion-card-a')).toBeLessThan(
+      sanitizedB.unlockedCardIds.indexOf('future-shared'),
+    );
+    expect(sanitizedB.unlockedCardIds.indexOf('future-shared')).toBeLessThan(
+      sanitizedB.unlockedCardIds.indexOf('future-expansion-card-b'),
+    );
+
+    const loadedB = loadMetaSave(
+      createMemoryStorage({ [META_SAVE_KEY]: JSON.stringify(hybridExtrasBoth) }),
+    );
+    expect(loadedB.status).toBe('migrated');
+    expect(loadedB.data.unlockedCardIds).toContain('future-expansion-card-a');
+    expect(loadedB.data.unlockedCardIds).toContain('future-expansion-card-b');
+
+    // 1c. Canonical non-meta card in unlockedCards + extras in both -> canonical precedes primary extra precedes legacy extra, no false onboarding skip
+    const hybridCanonicalPlusExtras = {
+      unlockedCardIds: ['future-expansion-card-a'],
+      unlockedCards: ['chassis-charge-capacitor', 'future-expansion-card-b'],
+    };
+    const sanitizedC = migrateAndSanitizeMetaSave(hybridCanonicalPlusExtras);
+    expect(sanitizedC.unlockedCardIds).toContain('chassis-charge-capacitor');
+    expect(sanitizedC.unlockedCardIds).toContain('future-expansion-card-a');
+    expect(sanitizedC.unlockedCardIds).toContain('future-expansion-card-b');
+    expect(sanitizedC.unlockedCardIds.indexOf('chassis-charge-capacitor')).toBeLessThan(
+      sanitizedC.unlockedCardIds.indexOf('future-expansion-card-a'),
+    );
+    expect(sanitizedC.unlockedCardIds.indexOf('future-expansion-card-a')).toBeLessThan(
+      sanitizedC.unlockedCardIds.indexOf('future-expansion-card-b'),
+    );
+    expect(sanitizedC.onboarding.completed).toBe(false);
+
+    // 1d. 300 bloated extras in unlockedCardIds (anyKnownCard === false) + known/canonical in unlockedCards -> respects MAX_UNLOCKED_CARDS cap & strict priority
+    const primaryBloatedExtras: string[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      primaryBloatedExtras.push(`primary-extra-${String(i).padStart(3, '0')}`);
+    }
+    const capped = migrateAndSanitizeMetaSave({
+      unlockedCardIds: primaryBloatedExtras,
+      unlockedCards: [
+        'chassis-cold-bore-chamber',
+        'survival-emergency-purge-shield',
+        'legacy-extra-overflow',
+      ],
+    });
+    expect(capped.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    expect(capped.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(capped.unlockedCardIds).toContain('survival-emergency-purge-shield');
+    expect(capped.unlockedCardIds).toContain('primary-extra-000');
+    expect(capped.unlockedCardIds).not.toContain('legacy-extra-overflow');
+    expect(capped.unlockedCardIds.indexOf('chassis-cold-bore-chamber')).toBeLessThan(
+      capped.unlockedCardIds.indexOf('survival-emergency-purge-shield'),
+    );
+    expect(capped.unlockedCardIds.indexOf('survival-emergency-purge-shield')).toBeLessThan(
+      capped.unlockedCardIds.indexOf('primary-extra-000'),
+    );
+
+    // 1e. Unknown-only hybrid with no other valid fields still rejects as repaired_corrupt (salvagedAnyField === false)
+    const unknownOnlyLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          unlockedCardIds: ['unknown-primary'],
+          unlockedCards: ['unknown-legacy'],
+        }),
+      }),
+    );
+    expect(unknownOnlyLoaded.status).toBe('repaired_corrupt');
+    expect(unknownOnlyLoaded.data.onboarding.completed).toBe(false);
+    expect(unknownOnlyLoaded.data.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+  });
+
+  it('Wave-20D R64-D4 ②a [P1]: retryBackupMirror() unblocks archived future .bak deadlock when META_SAVE_FUTURE_BACKUP_KEY already holds verbatim rawBackup, with 0 extra reads on normal .bak', () => {
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, totalAshEarned: 999 }),
+      schemaVersion: 99,
+      futureRelics: ['prism-of-v99'],
+    };
+    const v99BakRaw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 2a. Boot with v2 primary + enveloped v99 .bak: archiving v99 into META_SAVE_FUTURE_BACKUP_KEY succeeds,
+    //     then .bak overwrite fails quota -> retryBackupMirror() unblocks and heals .bak cleanly once writable
+    {
+      const v2Raw = JSON.stringify(
+        createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 210, totalAshEarned: 210 })),
+      );
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v99BakRaw,
+      });
+      let blockBak = true;
+      let getCalls = 0;
+      let setCalls = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          getCalls += 1;
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getState().ash).toBe(210);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBefore = store.getRevision();
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_KEY)).toBe(v2Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+
+      // Fast-path no-op after heal
+      getCalls = 0;
+      setCalls = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(getCalls).toBe(0);
+      expect(setCalls).toBe(0);
+
+      // O(1) idle syncFromStorage()
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+    }
+
+    // 2b. Live settleRun archives future v99 .bak -> primary writes v2 -> .bak fails quota -> retryBackupMirror() heals .bak
+    {
+      const backing = createMemoryStorage();
+      let blockBak = false;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      store.settleRun({ outcome: 'defeat', finalTide: 2, kills: 10 });
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      // External writer puts v99 in .bak, then quota blocks .bak while future.bak & primary remain writable
+      backing.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+      blockBak = true;
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 25 });
+      const settledPrimary = backing.getItem(META_SAVE_KEY);
+      expect(settledPrimary).not.toBeNull();
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(settledPrimary);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+    }
+
+    // 2c. Guard: mismatched future.bak OR SecurityError reading future.bak keeps future .bak protected,
+    //     and normal v2 .bak triggers 0 reads of META_SAVE_FUTURE_BACKUP_KEY
+    {
+      const otherV99Payload = { ...v99Payload, ash: 1234, totalAshEarned: 1234 };
+      const otherV99Raw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(otherV99Payload),
+        payload: otherV99Payload,
+      });
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      let throwFutureRead = false;
+      let futureKeyReads = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            futureKeyReads += 1;
+            if (throwFutureRead) {
+              throw new DOMException('Future archive locked', 'SecurityError');
+            }
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+      blockBak = false;
+
+      // Mismatched future.bak -> protected
+      backing.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, otherV99Raw);
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // SecurityError reading future.bak -> protected without throwing
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v99BakRaw);
+      throwFutureRead = true;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      throwFutureRead = false;
+
+      // Normal v2 .bak -> 0 reads of META_SAVE_FUTURE_BACKUP_KEY
+      const olderV2Raw = JSON.stringify(
+        createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 1, totalAshEarned: 1 })),
+      );
+      backing.setItem(META_SAVE_BACKUP_KEY, olderV2Raw);
+      futureKeyReads = 0;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(futureKeyReads).toBe(0);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backing.getItem(META_SAVE_KEY));
+    }
+  });
+
+  it('Wave-20D R64-D4 ②b [P1]: retryBackupMirror() mirrors newly synced cross-tab primary to stale/null .bak in a single call while preserving un-archived future .bak protection', () => {
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, totalAshEarned: 999 }),
+      schemaVersion: 99,
+      futureRelics: ['prism-of-v99'],
+    };
+    const v99BakRaw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 2d. Cross-tab primary update with null or stale .bak before retryBackupMirror() ->
+    //     syncs state AND mirrors the newly synced primary to .bak in ONE single retryBackupMirror() call
+    for (const staleBackupMode of ['null', 'stale-primary'] as const) {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      let getCalls = 0;
+      let setCalls = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => {
+          getCalls += 1;
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      tabA.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+      const encodedA = backing.getItem(META_SAVE_KEY)!;
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+      expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+
+      // Tab B writes newer valid v2 primary while .bak stays null or stale encodedA
+      const encodedB = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 320,
+            totalAshEarned: 320,
+            stats: { runsCompleted: 4, victories: 1, bestTide: 12, totalKills: 260 },
+          }),
+        ),
+      );
+      backing.setItem(META_SAVE_KEY, encodedB);
+      if (staleBackupMode === 'null') {
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else {
+        backing.setItem(META_SAVE_BACKUP_KEY, encodedA);
+      }
+      blockBak = false;
+
+      const observedResults: boolean[] = [];
+      tabA.subscribe(() => {
+        observedResults.push(tabA.getLastSaveResult().ok);
+      });
+      const revBefore = tabA.getRevision();
+
+      expect(tabA.retryBackupMirror(), `mode=${staleBackupMode}`).toBe(true);
+      expect(tabA.getState().ash).toBe(320);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedB);
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(tabA.getRevision()).toBe(revBefore + 1);
+      expect(observedResults).toEqual([true]);
+
+      // Subsequent retry is O(1) no-op
+      getCalls = 0;
+      setCalls = 0;
+      expect(tabA.retryBackupMirror()).toBe(false);
+      expect(getCalls).toBe(0);
+      expect(setCalls).toBe(0);
+    }
+
+    // 2e. Cross-tab primary update edge cases: still-blocked quota, un-archived v99 .bak, and archived v99 .bak
+    {
+      const encodedB = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 410,
+            totalAshEarned: 410,
+            stats: { runsCompleted: 5, victories: 1, bestTide: 14, totalKills: 310 },
+          }),
+        ),
+      );
+
+      // 2e-i: .bak still throws quota during cross-tab retry -> syncs state, updates error, then heals once quota clears
+      const qBacking = createMemoryStorage();
+      let qBlockBak = true;
+      let qErrMsg = 'QuotaExceededError: cross-tab attempt 1';
+      const qTabA = new MetaProgressionStore({
+        getItem: (k) => qBacking.getItem(k),
+        setItem: (k, v) => {
+          if (qBlockBak && k === META_SAVE_BACKUP_KEY) {
+            const err = new Error(qErrMsg);
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+          qBacking.setItem(k, v);
+        },
+        removeItem: (k) => qBacking.removeItem(k),
+      });
+      qTabA.settleRun({ outcome: 'defeat', finalTide: 2, kills: 10 });
+      qBacking.setItem(META_SAVE_KEY, encodedB);
+      qBacking.removeItem(META_SAVE_BACKUP_KEY);
+      qErrMsg = 'QuotaExceededError: cross-tab attempt 2';
+
+      expect(qTabA.retryBackupMirror()).toBe(true);
+      expect(qTabA.getState().ash).toBe(410);
+      expect(qTabA.getLastSaveResult().ok).toBe(false);
+      expect(qTabA.getLastSaveResult().error).toContain('cross-tab attempt 2');
+      expect(qBacking.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      qBlockBak = false;
+      expect(qTabA.retryBackupMirror()).toBe(true);
+      expect(qTabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(qBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedB);
+
+      // 2e-ii: un-archived v99 .bak stays protected during cross-tab primary update
+      const unarchBacking = createMemoryStorage();
+      let unarchBlockBak = true;
+      let unarchBakWrites = 0;
+      const unarchTabA = new MetaProgressionStore({
+        getItem: (k) => unarchBacking.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            unarchBakWrites += 1;
+            if (unarchBlockBak) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+          }
+          unarchBacking.setItem(k, v);
+        },
+        removeItem: (k) => unarchBacking.removeItem(k),
+      });
+      unarchTabA.settleRun({ outcome: 'defeat', finalTide: 2, kills: 10 });
+      unarchBlockBak = false;
+      unarchBacking.setItem(META_SAVE_KEY, encodedB);
+      unarchBacking.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+      unarchBakWrites = 0;
+
+      expect(unarchTabA.retryBackupMirror()).toBe(true);
+      expect(unarchTabA.getState().ash).toBe(410);
+      expect(unarchBakWrites).toBe(0);
+      expect(unarchBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(unarchTabA.getLastSaveResult().ok).toBe(false);
+
+      // 2e-iii: once v99BakRaw IS verbatim archived in META_SAVE_FUTURE_BACKUP_KEY, cross-tab retry heals .bak in one call
+      unarchBacking.setItem(META_SAVE_FUTURE_BACKUP_KEY, v99BakRaw);
+      expect(unarchTabA.retryBackupMirror()).toBe(true);
+      expect(unarchBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedB);
+      expect(unarchBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(unarchTabA.getLastSaveResult()).toEqual({ ok: true });
+    }
+  });
+
+  it('Wave-21C R5 BUG-1b [P1]: retryBackupMirror() unblocks higher-precedence future v4 primary over older future v3 .bak while preserving lower/un-enveloped future guards', () => {
+    const v3Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 333, totalAshEarned: 333 }),
+      schemaVersion: 3,
+      v3Relic: 'old-v3-relic',
+    };
+    const v3EnvRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3Payload),
+      payload: v3Payload,
+    });
+    const v3NewerPayload = {
+      ...migrateAndSanitizeMetaSave({ ash: 388, totalAshEarned: 388 }),
+      schemaVersion: 3,
+      v3Relic: 'newer-v3-relic',
+    };
+    const v3NewerEnvRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3NewerPayload),
+      payload: v3NewerPayload,
+    });
+    const v4Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 4444, totalAshEarned: 4444 }),
+      schemaVersion: 4,
+      v4Relic: 'keep-v4-verbatim',
+    };
+    const v4EnvRaw = JSON.stringify({
+      v: 4,
+      checksum: computeMetaChecksum(v4Payload),
+      payload: v4Payload,
+    });
+    const v3RawObj = JSON.stringify({
+      schemaVersion: 3,
+      ash: 311,
+      totalAshEarned: 311,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      v3RawTag: 'old-raw-v3',
+    });
+    const v4RawObj = JSON.stringify({
+      schemaVersion: 4,
+      ash: 411,
+      totalAshEarned: 411,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      v4RawTag: 'newer-raw-v4',
+    });
+
+    // 1. Repro B: valid checksummed v4 primary + older v3 .bak + boot .bak QuotaExceededError ->
+    //    retryBackupMirror() MUST unblock and mirror v4 verbatim to .bak with 0 future.bak reads!
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v4EnvRaw,
+        [META_SAVE_BACKUP_KEY]: v3EnvRaw,
+      });
+      let blockBak = true;
+      let futureKeyReads = 0;
+      let getCalls = 0;
+      let setCalls = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          getCalls += 1;
+          if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            futureKeyReads += 1;
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(4444);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRaw);
+
+      blockBak = false;
+      futureKeyReads = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBefore = store.getRevision();
+
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_KEY)).toBe(v4EnvRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v4EnvRaw);
+      expect(futureKeyReads).toBe(0);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+
+      // Subsequent retryBackupMirror() is O(1) fast-path no-op (0 reads, 0 writes)
+      getCalls = 0;
+      setCalls = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(getCalls).toBe(0);
+      expect(setCalls).toBe(0);
+
+      // Idle syncFromStorage() is O(1) with 0 JSON.parse
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+    }
+
+    // 2. Same-version newer future v3 env primary over stale v3 env .bak -> allowed after boot quota clears
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v3NewerEnvRaw,
+        [META_SAVE_BACKUP_KEY]: v3EnvRaw,
+      });
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3NewerEnvRaw);
+    }
+
+    // 3. Un-enveloped v4 raw primary over un-enveloped v3 raw .bak -> allowed (matches shouldMirrorFutureToBackup)
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v4RawObj,
+        [META_SAVE_BACKUP_KEY]: v3RawObj,
+      });
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v4RawObj);
+    }
+
+    // 4. Guard: un-enveloped v4 raw primary MUST NEVER clobber valid checksummed v3 envelope .bak (0 writes!)
+    {
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v4RawObj });
+      let blockBak = true;
+      let writesAfterBoot = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            writesAfterBoot += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v3EnvRaw);
+      writesAfterBoot = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writesAfterBoot).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+    }
+
+    // 5. Guard: lower enveloped v3 primary MUST NEVER clobber higher enveloped v4 .bak (0 writes!)
+    {
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3EnvRaw });
+      let blockBak = true;
+      let writesAfterBoot = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            writesAfterBoot += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v4EnvRaw);
+      writesAfterBoot = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writesAfterBoot).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v4EnvRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+    }
+
+    // 6. Guard: lower un-enveloped v3 raw primary MUST NEVER clobber higher un-enveloped v4 raw .bak (0 writes!)
+    {
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v3RawObj });
+      let blockBak = true;
+      let writesAfterBoot = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            writesAfterBoot += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v4RawObj);
+      writesAfterBoot = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writesAfterBoot).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v4RawObj);
+      expect(store.getLastSaveResult().ok).toBe(false);
+    }
+
+    // 7. Pure helper canRetryMirrorOverFutureBackup() exact precedence matrix
+    const v2EnvRaw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 })),
+    );
+    expect(canRetryMirrorOverFutureBackup(v4EnvRaw, v3EnvRaw)).toBe(true);
+    expect(canRetryMirrorOverFutureBackup(v3NewerEnvRaw, v3EnvRaw)).toBe(true);
+    expect(canRetryMirrorOverFutureBackup(v4RawObj, v3RawObj)).toBe(true);
+    expect(canRetryMirrorOverFutureBackup(v3EnvRaw, v4RawObj)).toBe(true);
+    expect(canRetryMirrorOverFutureBackup(v4RawObj, v3EnvRaw)).toBe(false);
+    expect(canRetryMirrorOverFutureBackup(v3EnvRaw, v4EnvRaw)).toBe(false);
+    expect(canRetryMirrorOverFutureBackup(v3RawObj, v4RawObj)).toBe(false);
+    expect(canRetryMirrorOverFutureBackup(v2EnvRaw, v3EnvRaw)).toBe(false);
+  });
+
+  it('Wave-21C R66-D2 ① [P1]: boot META_SAVE_FUTURE_BACKUP_KEY archive QuotaExceededError recovers via retryBackupMirror() (archiving v99 verbatim & healing .bak) while keeping external planted v99 .bak strictly 0-write protected', () => {
+    const v2Raw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 260, totalAshEarned: 260 })),
+    );
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, totalAshEarned: 999 }),
+      schemaVersion: 99,
+      futureRelics: ['prism-of-v99'],
+    };
+    const v99BakRaw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+    const otherV99Payload = {
+      ...v99Payload,
+      ash: 1999,
+      totalAshEarned: 1999,
+      futureRelics: ['other-v99-relic'],
+    };
+    const otherV99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(otherV99Payload),
+      payload: otherV99Payload,
+    });
+    const v100Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 10000, totalAshEarned: 10000 }),
+      schemaVersion: 100,
+      futureRelics: ['crown-of-v100'],
+    };
+    const v100Raw = JSON.stringify({
+      v: 100,
+      checksum: computeMetaChecksum(v100Payload),
+      payload: v100Payload,
+    });
+
+    // 1. Boot archive QuotaExceededError -> still-blocked retry keeps 0 .bak writes -> quota recovery archives v99 verbatim & heals .bak
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v99BakRaw,
+      });
+      let blockFutureArchive = true;
+      let getCalls = 0;
+      let setCalls = 0;
+      let bakWrites = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          getCalls += 1;
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (k === META_SAVE_FUTURE_BACKUP_KEY && blockFutureArchive) {
+            throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+          }
+          if (k === META_SAVE_BACKUP_KEY) {
+            bakWrites += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(260);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+
+      // Still failing archive quota -> returns false cleanly with 0 .bak writes
+      bakWrites = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(bakWrites).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+      // Quota clears -> archives v99 verbatim into future.bak AND mirrors v2 to .bak in ONE call!
+      blockFutureArchive = false;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBefore = store.getRevision();
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(v2Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+
+      // Fast-path no-op after heal (0 reads, 0 writes)
+      getCalls = 0;
+      setCalls = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(getCalls).toBe(0);
+      expect(setCalls).toBe(0);
+
+      // Idle syncFromStorage() stays O(1) with 0 JSON.parse
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+    }
+
+    // 2. Two-stage partial fault: boot archive fails -> archive recovers while .bak still fails -> .bak recovers
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v99BakRaw,
+      });
+      let blockFutureArchive = true;
+      let blockBak = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_FUTURE_BACKUP_KEY && blockFutureArchive) {
+            throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+          }
+          if (k === META_SAVE_BACKUP_KEY && blockBak) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockFutureArchive = false;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
+    }
+
+    // 3. Strictly higher-precedence v100 already in future.bak -> NEVER downgrades future.bak, still heals .bak cleanly (even across two-stage .bak quota fault!)
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v99BakRaw,
+      });
+      let blockFutureArchive = true;
+      let blockBak = true;
+      let futureWrites = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            futureWrites += 1;
+            if (blockFutureArchive) {
+              throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+            }
+          }
+          if (k === META_SAVE_BACKUP_KEY && blockBak) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockFutureArchive = false;
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v100Raw);
+      futureWrites = 0;
+
+      // .bak still fails quota -> must NOT downgrade v100 and keeps pendingFutureArchiveRaw armed for next retry
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(futureWrites).toBe(0);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+
+      // .bak becomes writable -> heals .bak to v2 with 0 writes to future.bak (preserving v100!)
+      blockBak = false;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(futureWrites).toBe(0);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+    }
+
+    // 4. Equal-precedence DIFFERENT v99 already in future.bak -> refuses to clobber either v99 (0 writes!)
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v99BakRaw,
+      });
+      let blockFutureArchive = true;
+      let writesAfterBoot = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_FUTURE_BACKUP_KEY && blockFutureArchive) {
+            throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockFutureArchive) {
+            writesAfterBoot += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      blockFutureArchive = false;
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, otherV99Raw);
+      writesAfterBoot = 0;
+
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writesAfterBoot).toBe(0);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(otherV99Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+    }
+
+    // 5. Non-boot externally planted v99 .bak (pendingFutureArchiveRaw === null) stays strictly 0-write protected!
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      let writesAfterRecovery = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY && blockBak) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            writesAfterRecovery += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+      writesAfterRecovery = 0;
+
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writesAfterRecovery).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      expect(store.getLastSaveResult().ok).toBe(false);
     }
   });
 });

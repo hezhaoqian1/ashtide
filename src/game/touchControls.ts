@@ -526,6 +526,83 @@ export function hitTestTouchThrottleControl(
 }
 
 /**
+ * Computes the exact or touch-expanded hit rectangle for the bottom-bar center throttle tier badge.
+ * In touch mode, expands vertically by TOUCH_SLOP_PX (matching [-] / [+]) while enforcing a strict
+ * >= 2px horizontal dead-zone clearance from getTouchThrottleHitRects(layout, true, rightGuardX).
+ */
+export function getTouchThrottleBadgeHitRect(
+  layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  isTouch = false,
+  rightGuardX: number = TOUCH_AUDIO_PILL_LEFT_X,
+): TouchRect {
+  if (!isValidRect(layout.badge)) {
+    return EMPTY_RECT;
+  }
+  if (!isTouch) {
+    return layout.badge;
+  }
+
+  const throttleRects = getTouchThrottleHitRects(layout, true, rightGuardX);
+  const rawLeft = isValidRect(throttleRects.down)
+    ? Math.max(
+        layout.badge.x,
+        throttleRects.down.x + throttleRects.down.w + TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X,
+      )
+    : layout.badge.x;
+  const rawRight = isValidRect(throttleRects.up)
+    ? Math.min(
+        layout.badge.x + layout.badge.w,
+        throttleRects.up.x - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X,
+      )
+    : layout.badge.x + layout.badge.w;
+
+  const left = Math.max(0, rawLeft);
+  const right = Math.min(WORLD_WIDTH, rawRight);
+  const top = Math.max(0, layout.badge.y - TOUCH_SLOP_PX);
+  const bottom = Math.min(WORLD_HEIGHT, layout.badge.y + layout.badge.h + TOUCH_SLOP_PX);
+  if (right <= left || bottom <= top) {
+    return EMPTY_RECT;
+  }
+
+  return {
+    x: left,
+    y: top,
+    w: right - left,
+    h: bottom - top,
+  };
+}
+
+/**
+ * Hit-tests the center throttle tier badge using exact layout.badge for mouse (`isTouch = false`)
+ * and the dead-zone-guarded expanded touch rect when `isTouch = true`.
+ */
+export function hitTestTouchThrottleBadge(
+  px: number,
+  py: number,
+  layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  isTouch = false,
+  rightGuardX: number = TOUCH_AUDIO_PILL_LEFT_X,
+): boolean {
+  if (!Number.isFinite(px) || !Number.isFinite(py)) {
+    return false;
+  }
+  return pointInRect(px, py, getTouchThrottleBadgeHitRect(layout, isTouch, rightGuardX));
+}
+
+/**
+ * Computes the 4-tier one-tap cycle delta for the bottom-bar center throttle badge:
+ * 0 (省热) -> 1 (标准) -> 2 (急射) -> 3 (超频) -> 0 (省热).
+ * Non-finite inputs sanitize to default tier 1 (标准) and return +1 (标准 -> 急射).
+ */
+export function computeThrottleCycleDelta(currentTier: number): -3 | 1 {
+  if (!Number.isFinite(currentTier)) {
+    return 1;
+  }
+  const tier = Math.trunc(currentTier);
+  return tier >= 3 ? -3 : 1;
+}
+
+/**
  * Returns true if pointer travel between down and up stays within the tap threshold
  * so accidental swipes do not confirm upgrade cards on touch screens.
  */

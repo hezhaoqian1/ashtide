@@ -47,6 +47,7 @@ const SUPPRESSED_NON_FLASH_CUE_ALPHA_CAP = 0.11;
 const SCENE_WHITE_DRAW_CUTOFF = 0.01;
 const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 const MAX_ENTRY_POOL_SIZE = 256;
+const BURST_TIME_EPS_MS = 1e-6;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -68,7 +69,9 @@ export class HitFlashController {
   // from staggered temporal bright onset rate (>= RAPID_HIT_WINDOW_MS = 340ms => <= 2.94 Hz).
   private lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
   private lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
   private _brightBurstGeneration = 0;
+  private _globalBrightBurstGeneration = 0;
   private currentBurstBrightCount = 0;
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
@@ -149,7 +152,10 @@ export class HitFlashController {
       if (otherBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
         hordeBrightSaturated = true;
       } else if (this.clockMs === this.lastGlobalBrightBurstMs) {
-        if (this.currentBurstBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+        if (
+          this.currentBurstBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES ||
+          this.externalBurstLockedAtMs === this.clockMs
+        ) {
           hordeBrightSaturated = true;
         }
       } else if (
@@ -173,6 +179,7 @@ export class HitFlashController {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
       if (opensNewGlobalBurst) {
         this.lastGlobalBrightBurstMs = this.clockMs;
+        this._globalBrightBurstGeneration = (this._globalBrightBurstGeneration + 1) >>> 0;
         this.currentBurstBrightCount = 1;
       } else {
         this.currentBurstBrightCount += 1;
@@ -324,13 +331,19 @@ export class HitFlashController {
     this.lastBrightFlashMs.clear();
     this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
     this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
     this._brightBurstGeneration = 0;
+    this._globalBrightBurstGeneration = 0;
     this.currentBurstBrightCount = 0;
     this.clockMs = 0;
   }
 
   get brightBurstGeneration(): number {
     return this._brightBurstGeneration;
+  }
+
+  get globalBrightBurstGeneration(): number {
+    return this._globalBrightBurstGeneration;
   }
 
   get globalBrightCooldownRemainingMs(): number {
@@ -350,10 +363,23 @@ export class HitFlashController {
   }
 
   get isBrightBurstActiveThisTick(): boolean {
-    return this.clockMs === this.lastGlobalBrightBurstMs;
+    return (
+      this.clockMs === this.lastGlobalBrightBurstMs &&
+      this.externalBurstLockedAtMs !== this.clockMs
+    );
   }
 
-  notifyExternalBrightBurst(cooldownMs = RAPID_HIT_WINDOW_MS): void {
+  get isGlobalBurstLocked(): boolean {
+    return (
+      Number.isFinite(this.lastGlobalBrightBurstMs) &&
+      this.externalBurstLockedAtMs === this.lastGlobalBrightBurstMs
+    );
+  }
+
+  notifyExternalBrightBurst(
+    cooldownMs = RAPID_HIT_WINDOW_MS,
+    allowSameTickCoBurst = false,
+  ): void {
     const remaining = Number.isFinite(cooldownMs)
       ? Math.max(0, Math.min(RAPID_HIT_WINDOW_MS, cooldownMs))
       : 0;
@@ -361,9 +387,21 @@ export class HitFlashController {
       return;
     }
     const burstMs = this.clockMs - (RAPID_HIT_WINDOW_MS - remaining);
-    if (burstMs > this.lastGlobalBrightBurstMs) {
+    if (burstMs > this.lastGlobalBrightBurstMs + BURST_TIME_EPS_MS) {
       this.lastGlobalBrightBurstMs = burstMs;
-      this.currentBurstBrightCount = 0;
+      this._globalBrightBurstGeneration = (this._globalBrightBurstGeneration + 1) >>> 0;
+      if (allowSameTickCoBurst) {
+        this.currentBurstBrightCount = 0;
+      } else {
+        this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+        this.externalBurstLockedAtMs = burstMs;
+      }
+    } else if (
+      !allowSameTickCoBurst &&
+      Math.abs(burstMs - this.lastGlobalBrightBurstMs) <= BURST_TIME_EPS_MS
+    ) {
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      this.externalBurstLockedAtMs = this.lastGlobalBrightBurstMs;
     }
   }
 

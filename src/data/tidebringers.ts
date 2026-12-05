@@ -83,10 +83,15 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 4.5,
-        telegraphSec: 0.75,
+        telegraphSec: 1.0,
         durationSec: 1.1,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.95,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.06,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 70,
       },
     },
   ],
@@ -321,8 +326,8 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
  * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
  *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
- *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage and continuous fissure-husk reinforcements.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges.
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage (exposing its core during telegraph: hardness 0.38 -> 0.12, shieldDR 0.24 -> 0.06) and continuous fissure-husk reinforcements.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges with explicit chargeInterrupt (4.5% / 0.85s / 85u).
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',

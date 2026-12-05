@@ -75,24 +75,24 @@ const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
 const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
 const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 28;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 22;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
-const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 210;
+const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
 const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
 const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
 
 export const EXPANSION_BOT_FALLBACK_DEFAULTS = {
-  redlineGovHeatMult: 0.76,
-  aegisTideStartShield: 24,
+  redlineGovHeatMult: 0.88,
+  aegisTideStartShield: 14,
   aegisHitsPerShieldRefill: 2,
   aegisShieldRefillAmount: 4,
   aegisEmpoweredWindowSec: 0.4,
   shoulderTurretDamage: 10,
   shoulderHeatPerCharge: 10,
-  shoulderRangeRoadUnits: 360,
+  shoulderRangeRoadUnits: 400,
   pylonHeatThreshold: 125,
   pylonRelayMaxTargets: 3,
 } as const;
@@ -642,7 +642,7 @@ function computeGuardrailBankAim(
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
   if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.25;
+    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.12;
     if (totalDist > specRange * bankedRangeMult - 12) {
       return null;
     }
@@ -2257,7 +2257,7 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-pain-shackle':
-      // Zero-centered across 4 eligible turrets (excludedTurrets: cinderlob, ridgebreaker; 2 < 0.40 vs 2 >= 0.40)
+      // Zero-centered across 3 eligible turrets (excludedTurrets: cinderlob, ridgebreaker, mawbore)
       affinity += stats.armorShred < 0.4 ? 0.25 : -0.25;
       break;
     case 'survival-kinetic-bulwark-slam':
@@ -2295,15 +2295,15 @@ function scoreRuleCardTurretAffinity(
       break;
     }
     case 'ballistics-slag-mine-stake': {
-      // Differentiated by turret fit & burn synergy (#37); cinderlob excluded (2477f4bf #5)
+      // Calibrated for buffed 3.5s cadence, 36/98 blast & 18 DPS burn (offsets summon base 0.35-0.60); cinderlob excluded
       let slagAff =
         turretDef.id === 'ashrain' || turretDef.id === 'tidereel'
-          ? 0.45
+          ? 0.95
           : turretDef.id === 'ashlance'
-            ? 0.3
-            : 0.15;
+            ? 0.75
+            : 0.55;
       if (state.expansionMods?.hasScorchFuelAir === true) {
-        slagAff += 0.35;
+        slagAff += 0.45;
       }
       affinity += slagAff;
       break;

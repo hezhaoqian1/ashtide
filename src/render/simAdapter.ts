@@ -538,20 +538,27 @@ function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
   };
 }
 
-// [R63-D5] Direct-mapped power-of-two ring cache keyed by numeric ID (replaces index-keyed
-// ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS to eliminate 100% cache miss
-// when FIFO front-pop shifts active entity arrays left).
-const ID_STR_CACHE_SIZE = 1024;
-const ID_STR_CACHE_MASK = ID_STR_CACHE_SIZE - 1;
-const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SIZE).fill(-1);
-const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SIZE).fill('');
+// [R63-D5][R66-D1] Fixed-size 4-way set-associative numeric ID string cache (1024 sets x 4 ways = 4096 slots;
+// replaces index-keyed ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS and eliminates
+// Stress-200 mod-1024 thrashing between live enemy IDs and projectile IDs).
+const ID_STR_CACHE_SETS = 1024;
+const ID_STR_CACHE_SET_MASK = ID_STR_CACHE_SETS - 1;
+const ID_STR_CACHE_WAYS = 4;
+const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SETS * ID_STR_CACHE_WAYS).fill(-1);
+const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SETS * ID_STR_CACHE_WAYS).fill('');
+const ID_STR_CACHE_NEXT_WAY = new Uint8Array(ID_STR_CACHE_SETS);
 
 function resolveCachedNumericIdString(id: number): string {
   if ((id | 0) === id && id >= 0) {
-    const slotIdx = id & ID_STR_CACHE_MASK;
-    if (ID_STR_CACHE_KEYS[slotIdx] === id) {
-      return ID_STR_CACHE_VALS[slotIdx]!;
-    }
+    const setIdx = id & ID_STR_CACHE_SET_MASK;
+    const base = setIdx << 2;
+    if (ID_STR_CACHE_KEYS[base] === id) return ID_STR_CACHE_VALS[base]!;
+    if (ID_STR_CACHE_KEYS[base + 1] === id) return ID_STR_CACHE_VALS[base + 1]!;
+    if (ID_STR_CACHE_KEYS[base + 2] === id) return ID_STR_CACHE_VALS[base + 2]!;
+    if (ID_STR_CACHE_KEYS[base + 3] === id) return ID_STR_CACHE_VALS[base + 3]!;
+    const way = ID_STR_CACHE_NEXT_WAY[setIdx]!;
+    ID_STR_CACHE_NEXT_WAY[setIdx] = (way + 1) & 3;
+    const slotIdx = base + way;
     const str = String(id);
     ID_STR_CACHE_KEYS[slotIdx] = id;
     ID_STR_CACHE_VALS[slotIdx] = str;
@@ -942,7 +949,7 @@ export function adaptSimEventsToRenderEvents(
           }
           out.push({
             type: 'hit',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             x: ev.x,
             y: ev.y,
             damage: ev.damage,
@@ -978,7 +985,7 @@ export function adaptSimEventsToRenderEvents(
             lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
           out.push({
             type: 'kill',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: mappedKind,
             x: ev.x,
             y: ev.y,
@@ -1071,7 +1078,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_spawn':
           out.push({
             type: 'boss_spawn',
-            targetId: String(ev.bossId),
+            targetId: resolveCachedNumericIdString(ev.bossId),
             x: ev.x,
             y: ev.y,
             tide: ctx?.tide ?? 5,
@@ -1080,7 +1087,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_phase_change':
           out.push({
             type: 'boss_phase_change',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             name: ev.name,
             fromForm: ev.fromForm,
@@ -1092,7 +1099,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_ability':
           out.push({
             type: 'boss_ability',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             abilityKind: ev.abilityKind,
             phase: ev.phase,
@@ -1101,6 +1108,9 @@ export function adaptSimEventsToRenderEvents(
             value: ev.value,
             ...(ev.backfireShieldDamage !== undefined
               ? { backfireShieldDamage: ev.backfireShieldDamage }
+              : {}),
+            ...(ev.counterplayBreak !== undefined
+              ? { counterplayBreak: ev.counterplayBreak }
               : {}),
           });
           break;
@@ -1157,6 +1167,10 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     mergedAnchors.set(id, anchor);
   };
   const pushSnapshotSlot = (simState: SimState): void => {
+    if (currSlot.populated && simState.tick === lastContextTick) {
+      fillAdapterContextSlot(currSlot, simState);
+      return;
+    }
     fillAdapterContextSlot(spareSlot, simState);
     const recycled = prevSlot;
     prevSlot = currSlot;
@@ -1177,56 +1191,76 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
         }
         return [];
       }
+      let needsKinds = false;
+      let needsAnchors = false;
+      for (let i = 0; i < simEvents.length; i += 1) {
+        const ev = simEvents[i]!;
+        if (ev.type === 'kill') {
+          needsKinds = true;
+          if (needsAnchors) {
+            break;
+          }
+        } else if (ev.type === 'hit') {
+          needsAnchors = true;
+          if (needsKinds) {
+            break;
+          }
+        }
+      }
       const hasFresh = simSnapshot !== undefined;
       if (hasFresh) {
         fillAdapterContextSlot(spareSlot, simSnapshot);
       }
       try {
-        if (mergedKinds.size > 0) {
+        if (needsKinds && mergedKinds.size > 0) {
           mergedKinds.clear();
         }
-        if (mergedAnchors.size > 0) {
+        if (needsAnchors && mergedAnchors.size > 0) {
           mergedAnchors.clear();
         }
-        if (prevSlot.populated) {
-          if (prevSlot.enemyKinds.size > 0) {
-            prevSlot.enemyKinds.forEach(copyKind);
-          }
-          if (prevSlot.enemyAnchors.size > 0) {
-            prevSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        if (currSlot.populated) {
-          if (currSlot.enemyKinds.size > 0) {
-            currSlot.enemyKinds.forEach(copyKind);
-          }
-          if (currSlot.enemyAnchors.size > 0) {
-            currSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        if (hasFresh) {
-          if (spareSlot.enemyKinds.size > 0) {
-            spareSlot.enemyKinds.forEach(copyKind);
-          }
-          if (spareSlot.enemyAnchors.size > 0) {
-            spareSlot.enemyAnchors.forEach(copyAnchor);
-          }
-        }
-        // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
-        let killAnchorCursor = 0;
-        for (let i = 0; i < simEvents.length; i += 1) {
-          const ev = simEvents[i]!;
-          if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
-            let anchorSlot = killAnchorPool[killAnchorCursor];
-            if (anchorSlot === undefined) {
-              anchorSlot = { x: 0, y: 0, radius: 0 };
-              killAnchorPool.push(anchorSlot);
+        if (needsKinds || needsAnchors) {
+          if (prevSlot.populated) {
+            if (needsKinds && prevSlot.enemyKinds.size > 0) {
+              prevSlot.enemyKinds.forEach(copyKind);
             }
-            anchorSlot.x = ev.x;
-            anchorSlot.y = ev.y;
-            anchorSlot.radius = ev.radius;
-            mergedAnchors.set(ev.targetId, anchorSlot);
-            killAnchorCursor += 1;
+            if (needsAnchors && prevSlot.enemyAnchors.size > 0) {
+              prevSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (currSlot.populated) {
+            if (needsKinds && currSlot.enemyKinds.size > 0) {
+              currSlot.enemyKinds.forEach(copyKind);
+            }
+            if (needsAnchors && currSlot.enemyAnchors.size > 0) {
+              currSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (hasFresh) {
+            if (needsKinds && spareSlot.enemyKinds.size > 0) {
+              spareSlot.enemyKinds.forEach(copyKind);
+            }
+            if (needsAnchors && spareSlot.enemyAnchors.size > 0) {
+              spareSlot.enemyAnchors.forEach(copyAnchor);
+            }
+          }
+          if (needsAnchors) {
+            // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+            let killAnchorCursor = 0;
+            for (let i = 0; i < simEvents.length; i += 1) {
+              const ev = simEvents[i]!;
+              if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+                let anchorSlot = killAnchorPool[killAnchorCursor];
+                if (anchorSlot === undefined) {
+                  anchorSlot = { x: 0, y: 0, radius: 0 };
+                  killAnchorPool.push(anchorSlot);
+                }
+                anchorSlot.x = ev.x;
+                anchorSlot.y = ev.y;
+                anchorSlot.radius = ev.radius;
+                mergedAnchors.set(ev.targetId, anchorSlot);
+                killAnchorCursor += 1;
+              }
+            }
           }
         }
         const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
@@ -1238,16 +1272,22 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedCtx.maxHeat = baseSlot.maxHeat;
           mergedCtx.tide = baseSlot.tide;
           mergedCtx.totalTides = baseSlot.totalTides;
-          mergedCtx.enemyKinds = mergedKinds;
-          mergedCtx.enemyAnchors = mergedAnchors;
+          mergedCtx.enemyKinds = needsKinds ? mergedKinds : undefined;
+          mergedCtx.enemyAnchors = needsAnchors ? mergedAnchors : undefined;
           ctx = mergedCtx;
         }
         if (hasFresh) {
-          const recycled = prevSlot;
-          prevSlot = currSlot;
-          currSlot = spareSlot;
-          spareSlot = recycled;
-          lastContextTick = simSnapshot.tick;
+          if (currSlot.populated && simSnapshot.tick === lastContextTick) {
+            const oldCurr = currSlot;
+            currSlot = spareSlot;
+            spareSlot = oldCurr;
+          } else {
+            const recycled = prevSlot;
+            prevSlot = currSlot;
+            currSlot = spareSlot;
+            spareSlot = recycled;
+            lastContextTick = simSnapshot.tick;
+          }
         }
         return adaptSimEventsToRenderEvents(simEvents, ctx);
       } finally {

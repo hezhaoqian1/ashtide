@@ -129,7 +129,7 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(resolveTidebringerPhaseInterruptThresholdRatio(bfDef.phases[0]!)).toBeCloseTo(0.06, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(bfDef.phases[2]!)).toBeCloseTo(0.07, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[1]!)).toBe(0);
-    expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[2]!)).toBe(0);
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[2]!)).toBeCloseTo(0.06, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBeCloseTo(0.045, 6);
 
     // 2. Veilcaster P2 live barrage interrupt at 4.4% maxHp damage -> genuine 30% shield backfire + 27t stagger!
@@ -202,8 +202,26 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(veilP2Boss.shield).toBe(p3FullShield - hitDmgP3 - expectedP3Backfire);
     expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
 
-    // 4. Ironspine P3 (phaseCi === undefined) receives 27t default stagger,
-    //    while Ashencrown P3 (Commit #68 explicit phaseCi 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!
+    // 4. Synthetic non-phaseCi lunge_surge boss receives 27t default stagger,
+    //    while T5 Ironspine P3 (Commit #74B 0.75s), Ashencrown P3 (Commit #68 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!
+    const synthFallbackBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(5), TURRET_X, [], 420);
+    synthFallbackBoss.entranceComplete = true;
+    synthFallbackBoss.tidebringerId = undefined;
+    synthFallbackBoss.phaseTransitionTicks = 0;
+    synthFallbackBoss.telegraphKind = 'lunge_surge';
+    synthFallbackBoss.telegraphTicksLeft = 30;
+    synthFallbackBoss.telegraphTotalTicks = 45;
+    expect(
+      maybeTriggerTidebringerChargeInterrupt(
+        stateP2,
+        synthFallbackBoss,
+        0,
+        Math.ceil(synthFallbackBoss.maxHp * 0.12),
+        [],
+      ),
+    ).toBe(true);
+    expect(synthFallbackBoss.chargeInterruptStaggerTicks).toBe(27);
+
     const ironBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(5), TURRET_X, [], 420);
     ironBoss.entranceComplete = true;
     transitionTidebringerPhase(stateP2, ironBoss, ironDef, ironDef.phases[2]!, [], {
@@ -213,11 +231,11 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     ironBoss.phaseTransitionTicks = 0;
     ironBoss.telegraphKind = 'lunge_surge';
     ironBoss.telegraphTicksLeft = 30;
-    ironBoss.telegraphTotalTicks = 45;
+    ironBoss.telegraphTotalTicks = 60;
     expect(
-      maybeTriggerTidebringerChargeInterrupt(stateP2, ironBoss, 0, Math.ceil(ironBoss.maxHp * 0.12), []),
+      maybeTriggerTidebringerChargeInterrupt(stateP2, ironBoss, 0, Math.ceil(ironBoss.maxHp * 0.06), []),
     ).toBe(true);
-    expect(ironBoss.chargeInterruptStaggerTicks).toBe(27);
+    expect(ironBoss.chargeInterruptStaggerTicks).toBe(Math.round(0.75 * TICK_RATE));
 
     const ashBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(20), TURRET_X, [], 420);
     ashBoss.entranceComplete = true;
@@ -807,7 +825,7 @@ describe('Commit #63: T5 Ironspine P3 lunge_surge Opening Lead', () => {
     }
     expect(sawEarlyTelegraph).toBe(true);
     expect(sawInterrupt).toBe(true);
-    expect(intrBoss.chargeInterruptStaggerTicks).toBe(DEFAULT_INTERRUPT_STAGGER_TICKS);
+    expect(intrBoss.chargeInterruptStaggerTicks).toBe(Math.round(0.75 * TICK_RATE));
     expect(intrBoss.pressureCooldownTicks).toBe(expectedP3Full);
 
     // 4. Twin-run determinism + JSON round-trip parity across Tide 5 Ironspine P3 lunge_surge battle
@@ -1836,5 +1854,71 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
       hypotSpy.mockRestore();
       sqrtSpy.mockRestore();
     }
+  });
+
+  it('[Commit #74B / R35-C5-1 & R35-C2-3] grants T5 Ironspine P3 explicit chargeInterrupt (1.0s telegraph, 6% dmg, 0.75s stagger, 70u pushback) and aligns fallback lunge_surge threshold ratio to 0.1', () => {
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const p3 = ironDef.phases[2]!;
+    expect(p3.pressure?.kind).toBe('lunge_surge');
+    if (p3.pressure?.kind === 'lunge_surge') {
+      expect(p3.pressure.telegraphSec).toBe(1.0);
+    }
+    expect(p3.chargeInterrupt).toEqual({
+      damageThresholdRatio: 0.06,
+      staggerSec: 0.75,
+      pushbackRoadUnits: 70,
+    });
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(p3)).toBeCloseTo(0.06, 6);
+
+    // [R35-C2-3] Any synthetic lunge_surge phase without explicit chargeInterrupt exports 0.1 matching runtime fallback
+    expect(
+      resolveTidebringerPhaseInterruptThresholdRatio({
+        chargeInterrupt: undefined,
+        ruleOverride: undefined,
+        pressure: {
+          kind: 'lunge_surge',
+          intervalSec: 4.5,
+          telegraphSec: 0.9,
+          durationSec: 1.0,
+          speedMultiplier: 2.0,
+          surgeKnockbackResist: 0.9,
+        },
+      }),
+    ).toBeCloseTo(0.1, 6);
+    // Non-interruptible phases (heat_flare / escort_bulwark) stay 0
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[0]!)).toBe(0);
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[1]!)).toBe(0);
+
+    // Live T5 Ironspine P3 interrupt: 6% of 560 = 34 dmg triggers 45t (0.75s) stagger + 70u (52.5px) pushback
+    const state = createSimState(7451, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 420);
+    boss.entranceComplete = true;
+    transitionTidebringerPhase(state, boss, ironDef, p3, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    expect(boss.chargeInterruptThresholdRatio).toBeCloseTo(0.06, 6);
+    expect(boss.chargeInterruptPushbackPx).toBeCloseTo(70 * ROAD_TO_WORLD_SCALE, 6);
+
+    boss.phaseTransitionTicks = 0;
+    boss.shield = 0;
+    boss.y = 420;
+    boss.telegraphKind = 'lunge_surge';
+    boss.telegraphTicksLeft = 40;
+    boss.telegraphTotalTicks = 60;
+    boss.telegraphDamageTaken = 0;
+
+    const evs: SimEvent[] = [];
+    // 33 dmg < ceil(560 * 0.06) = 34 -> does NOT interrupt yet
+    expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 33, evs)).toBe(false);
+    // +1 dmg (= 34 total) -> interrupts with 45t stagger & 52.5px pushback!
+    expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 1, evs)).toBe(true);
+    expect(boss.chargeInterruptStaggerTicks).toBe(Math.round(0.75 * TICK_RATE));
+    expect(boss.y).toBeCloseTo(420 - 70 * ROAD_TO_WORLD_SCALE, 4);
   });
 });

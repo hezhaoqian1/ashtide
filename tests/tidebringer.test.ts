@@ -562,8 +562,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
 
     expect(teleTick).toBeGreaterThan(0);
-    expect(triggerTick - teleTick).toBe(Math.round(0.75 * TICK_RATE)); // 45 ticks
-    expect(telegraphPauseTicks).toBe(45);
+    expect(triggerTick - teleTick).toBe(Math.round(1.0 * TICK_RATE)); // 60 ticks (Commit #74B R35-C5-1)
+    expect(telegraphPauseTicks).toBe(60);
     expect(surgeSpeedTicks).toBe(Math.round(1.1 * TICK_RATE)); // 66 ticks
     expect(kbResistDuringSurge).toBe(0.95);
     expect(boss.kbResist).toBe(0.75); // Restored after surge
