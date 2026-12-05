@@ -68,6 +68,7 @@ export interface DraftAuditReport {
   readonly maxCardOffers: number;
   readonly maxToMinOfferRatio: number;
   readonly categorySkewRatio: number;
+  readonly maxSlotCategorySkewRatio: number;
   readonly deadBurnSourceOffers: number;
   readonly conflictOffers: number;
   readonly zeroOfferCardIds: readonly string[];
@@ -116,6 +117,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   let totalCardSlotsOffered = 0;
   let deadBurnSourceOffers = 0;
   let conflictOffers = 0;
+  const slotCategoryCounts = new Map<CardCategory, [number, number, number]>();
 
   const fingerprintParts: string[] = [
     `draft-audit-v1|offers=${offersPerTurret}|seed=${Math.trunc(baseSeed)}|turrets=${data.turrets.length}|cards=${auditCards.length}`,
@@ -208,6 +210,16 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
       if (offer.choices.length === DEFAULT_OFFER_COUNT) {
         totalThreeChoice += 1;
         turretThreeChoice += 1;
+
+        for (let s = 0; s < DEFAULT_OFFER_COUNT; s++) {
+          const cat = offer.choices[s]!.category;
+          let slotCounts = slotCategoryCounts.get(cat);
+          if (slotCounts === undefined) {
+            slotCounts = [0, 0, 0];
+            slotCategoryCounts.set(cat, slotCounts);
+          }
+          slotCounts[s as 0 | 1 | 2] += 1;
+        }
 
         totalBudgetSpreadSum += offer.budgetSpread;
         turretBudgetSpreadSum += offer.budgetSpread;
@@ -321,6 +333,17 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
           ? Number.POSITIVE_INFINITY
           : 0;
 
+  let maxSlotCategorySkewRatio = 0;
+  for (const counts of slotCategoryCounts.values()) {
+    const minSlot = Math.min(counts[0], counts[1], counts[2]);
+    const maxSlot = Math.max(counts[0], counts[1], counts[2]);
+    if (maxSlot === 0) continue;
+    const ratio = minSlot > 0 ? maxSlot / minSlot : Number.POSITIVE_INFINITY;
+    if (ratio > maxSlotCategorySkewRatio) {
+      maxSlotCategorySkewRatio = ratio;
+    }
+  }
+
   return {
     offersPerTurret,
     totalOffers,
@@ -337,6 +360,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     maxCardOffers,
     maxToMinOfferRatio,
     categorySkewRatio,
+    maxSlotCategorySkewRatio,
     deadBurnSourceOffers,
     conflictOffers,
     zeroOfferCardIds,
@@ -365,7 +389,7 @@ export function formatDraftAuditMarkdown(report: DraftAuditReport, elapsedMs?: n
     `- **Offer Diversity**: distinctCategories >= 2: **${fmtPct(report.distinctCategoriesGe2Rate)}** | distinctRuleTargets >= 2: **${fmtPct(report.distinctRuleTargetsGe2Rate)}** (target >= 95.0%)`,
   );
   lines.push(
-    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
+    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, slot skew = **${report.maxSlotCategorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
   );
   lines.push('');
   lines.push('### Per-Turret Draft Quality');
