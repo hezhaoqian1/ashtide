@@ -7039,18 +7039,43 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('[D1.3] bot-policy models all 6 expansion ashlings (speeds, scorch-hexer park, kiln-ram enrage) and prioritizes expansion specials', () => {
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'slag-aegis', simY: 200 }), [])).toBeCloseTo(37.5, 4);
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 200 }), [])).toBeCloseTo(86.25, 4);
+      const expWorldSpeed = (id: string): number =>
+        EXPANSION_ASHLING_BY_ID[id]!.speed * ROAD_TO_WORLD_SCALE;
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'slag-aegis', simY: 200 }), [])).toBeCloseTo(
+        expWorldSpeed('slag-aegis'),
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 200 }), [])).toBeCloseTo(
+        expWorldSpeed('scorch-hexer'),
+        4,
+      );
       expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 420 }), [])).toBe(0);
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'ash-warder', simY: 200 }), [])).toBeCloseTo(28.5, 4);
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'flare-skitter', simY: 200 }), [])).toBeCloseTo(84.0, 4);
-      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'cinder-brood', simY: 200 }), [])).toBeCloseTo(33.0, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'ash-warder', simY: 200 }), [])).toBeCloseTo(
+        expWorldSpeed('ash-warder'),
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'flare-skitter', simY: 200 }), [])).toBeCloseTo(
+        expWorldSpeed('flare-skitter'),
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'cinder-brood', simY: 200 }), [])).toBeCloseTo(
+        expWorldSpeed('cinder-brood'),
+        4,
+      );
+      const kilnHp = EXPANSION_ASHLING_BY_ID['kiln-ram']!.hp;
+      const kilnWorldSpeed = expWorldSpeed('kiln-ram');
       expect(
-        bot.estimateAsherWorldSpeed(makeAsher({ kind: 'kiln-ram', simY: 200, hp: 200, maxHp: 260 }), []),
-      ).toBeCloseTo(19.5, 4);
+        bot.estimateAsherWorldSpeed(
+          makeAsher({ kind: 'kiln-ram', simY: 200, hp: kilnHp * 0.8, maxHp: kilnHp }),
+          [],
+        ),
+      ).toBeCloseTo(kilnWorldSpeed, 4);
       expect(
-        bot.estimateAsherWorldSpeed(makeAsher({ kind: 'kiln-ram', simY: 200, hp: 130, maxHp: 260 }), []),
-      ).toBeCloseTo(42.9, 4);
+        bot.estimateAsherWorldSpeed(
+          makeAsher({ kind: 'kiln-ram', simY: 200, hp: kilnHp * 0.5, maxHp: kilnHp }),
+          [],
+        ),
+      ).toBeCloseTo(kilnWorldSpeed * 2.2, 4);
 
       const closerDragger = makeAsher({ id: 1, kind: 'ash-dragger', simX: 180, simY: 460 });
       const hexer = makeAsher({ id: 2, kind: 'scorch-hexer', simX: 360, simY: 380 });
@@ -7077,7 +7102,10 @@ describe('Playtest Harness Regression Suite', () => {
       expect(bot.decideAim('tactical', 'ashrain', [skitterFar, skitterCloser], []).aimX).toBeCloseTo(380, 1);
 
       const soloSkitter = makeAsher({ id: 6, kind: 'flare-skitter', simX: 270, simY: 300 });
-      expect(bot.decideAim('tactical', 'cinderlob', [soloSkitter], []).aimY).toBeCloseTo(342, 1);
+      expect(bot.decideAim('tactical', 'cinderlob', [soloSkitter], []).aimY).toBeCloseTo(
+        300 + expWorldSpeed('flare-skitter') * 0.5,
+        1,
+      );
 
       // [R42-6a / R42-2] Also cover #11 cinder-brood & enraged #12 kiln-ram decideAim priorities
       const brood = makeAsher({

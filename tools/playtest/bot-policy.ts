@@ -557,13 +557,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = 28.5; // 38 * 0.75
           break;
         case 'flare-skitter':
-          speed = 84; // 112 * 0.75
+          speed = 88.5; // 118 * 0.75 (Commit 33 SSOT)
           break;
         case 'cinder-brood':
-          speed = 33; // 44 * 0.75
+          speed = 40.5; // 54 * 0.75 (Commit 33 SSOT)
           break;
         case 'kiln-ram':
-          speed = isKilnRamEnraged(a) ? 42.9 : 19.5; // 26 * 0.75 (2.2x enraged = 57.2 * 0.75 = 42.9)
+          speed = isKilnRamEnraged(a) ? 52.8 : 24; // 32 * 0.75 (2.2x enraged = 70.4 * 0.75 = 52.8, Commit 33 SSOT)
           break;
         default:
           speed = 34.5;
@@ -1036,7 +1036,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       predX.push(px);
       predY.push(py);
 
-      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 84 px/s, +10 heat suicide) gets strong urgency
+      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 88.5 px/s, +10 heat suicide) gets strong urgency
       // and requires direct-center targeting so mortar heat spread never misses by splitting midpoint behind Boss.
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
       isUrgentSkitterFlags.push(isUrgentSkitter);
