@@ -16700,7 +16700,7 @@ export function stepSim(
         : 0;
     const newlyDraftedBulwarkBonus =
       !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
-        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 12, 12, 0, 1_000_000)
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000)
         : 0;
     const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
     if (newlyDraftedBarrierBonus > 0) {

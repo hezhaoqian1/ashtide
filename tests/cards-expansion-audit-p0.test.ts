@@ -19,6 +19,7 @@ import {
   applyUpgradeCard,
   countEligibleUpgrades,
   createDefaultCardModifiers,
+  createDefaultExpansionCardModifiers,
   createSimState,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -721,6 +722,7 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
       expect(card.ruleHook.ruleChangeSummary.length, `${card.id} <= 192`).toBeLessThanOrEqual(192);
     }
     const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+    expect(engineSrc).toContain('bulwarkTideStartShield ?? 10');
     expect(engineSrc).not.toContain('bulwarkTideStartShield ?? 16');
   });
 
@@ -4262,6 +4264,13 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
       weaveStrikes += evs.filter((e) => e.type === 'capacitor_strike').length;
     }
     expect(weaveStrikes, '3 distinct targets (1+2+2=5) must trigger lightning in 3 hits').toBe(1);
+    // [R1-P1] Post-strike MUST reset capacitorLastTargetId = 0 so next cycle 1st hit on a lone Boss grants +1 (5 hits), NOT +2 (4 hits)!
+    expect(sWeave.expansionMods!.capacitorLastTargetId, 'strike trigger must clear capacitorLastTargetId to 0').toBe(0);
+    sWeave.expansionMods!.capacitorCooldownTicks = 0;
+    sWeave.ashers = [makeTestAsher({ id: 970519, x: TURRET_X, y: 680, hp: 5000, maxHp: 5000, radius: 18, speed: 0, vy: 0, isBoss: true })];
+    sWeave.turret.fireCooldown = 0;
+    stepAndCollect(sWeave, 30, (t) => ({ aimX: TURRET_X, aimY: 680, holdFire: t === 0 }));
+    expect(sWeave.expansionMods!.capacitorChargeCount, 'post-strike 1st hit on a new lone Boss must grant +1, not +2').toBe(1);
 
     // 2. Repeatedly hitting the SAME single target gives +1 per hit -> 3 hits = 3/5 (not yet triggered!)
     const sSame = createSimState(97052, {
@@ -4284,7 +4293,14 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     sSame.expansionMods!.capacitorLastTargetId = 970522;
     expect(hashSimState(sSame)).not.toBe(hBefore);
     sSame.expansionMods!.capacitorLastTargetId = 970521;
-    expect(hashSimState(createSimState(97050, { enableUpgrades: false, includeExpansionCards: false }))).toBe(baseHash);
+    // Decay to 0 must also clear capacitorLastTargetId to 0 (and match 0-state hash!)
+    stepAndCollect(sSame, 260, { aimX: TURRET_X, aimY: 680, holdFire: false });
+    expect(sSame.expansionMods!.capacitorChargeCount).toBe(0);
+    expect(sSame.expansionMods!.capacitorLastTargetId).toBe(0);
+    // Baseline 20-card state with default ExpansionCardModifiers (capacitorLastTargetId=0) must keep identical hash
+    const hBaseCmp = createSimState(97050, { enableUpgrades: false, includeExpansionCards: false });
+    hBaseCmp.expansionMods = createDefaultExpansionCardModifiers();
+    expect(hashSimState(hBaseCmp)).toBe(baseHash);
   });
 
   it('[SPOT-06 + R21 | P2] #21 detailSummary includes 降档 & trims crit 0.18->0.14, #43+#01 normalizes volley-lock split damage, and #22 excludes #07 cold-bore-chamber', () => {

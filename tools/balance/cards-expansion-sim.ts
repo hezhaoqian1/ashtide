@@ -1931,7 +1931,7 @@ export function chooseExpansionBotInput(
   } else if (hasAegis) {
     // High shield -> aggressive 2/3 tier discharge (0.40s empowered window);
     // low shield -> dip to Tier 0 forging ONLY when battlefield threat is safely above danger zone (maxEnemyY < 540).
-    const shieldCost = em?.aegisShieldCostPerTrigger ?? 6;
+    const shieldCost = em?.aegisShieldCostPerTrigger ?? 4;
     const tideStartShield =
       em?.aegisTideStartShield ?? EXPANSION_BOT_FALLBACK_DEFAULTS.aegisTideStartShield;
     const hitsPerRefill =

@@ -259,7 +259,7 @@ export function getUnshieldedIncomingDamageMultExpansion(state: SimState): numbe
   if (state.cardMods.ventBarrierHp > 0) {
     return 1;
   }
-  return sanitizeFinite(em.aegisUnshieldedIncomingMult ?? 1.22, 1.22, 1, 10);
+  return sanitizeFinite(em.aegisUnshieldedIncomingMult ?? 1.16, 1.16, 1, 10);
 }
 
 export const EXPANSION_MAX_BURN_ZONES = 16;
@@ -1152,7 +1152,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.surgeDamageMultiplier, 1.12, 0.1, 10),
       );
       em.gearshiftBonusCritChance = round4(
-        clamp(sanitizeFinite(effect.bonusCritChance, 0.18, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.bonusCritChance, 0.14, 0, 1), 0, 1),
       );
       em.gearshiftStaleThresholdTicks = Math.max(
         1,
@@ -1385,7 +1385,7 @@ export function applyExpansionCardEffect(
       );
       em.aegisForgedInTide = 0;
       em.aegisShieldCostPerTrigger = round2(
-        sanitizeFinite(effect.shieldCostPerTrigger, 6, 0.1, 1_000_000),
+        sanitizeFinite(effect.shieldCostPerTrigger, 4, 0.1, 1_000_000),
       );
       em.aegisDischargeIntervalTicks = Math.max(
         1,
@@ -1405,7 +1405,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.empoweredDamageMultiplier, 1.32, 0.1, 10),
       );
       em.aegisUnempoweredDirectMult = round4(
-        sanitizeFinite(effect.unempoweredDirectDamageMultiplier, 0.92, 0.05, 10),
+        sanitizeFinite(effect.unempoweredDirectDamageMultiplier, 0.95, 0.05, 10),
       );
       em.aegisEmpoweredArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.empoweredArmorShredBonus, 0.18, 0, 1), 0, 1),
@@ -1414,7 +1414,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.empoweredKnockbackBonusRoadUnits, 15, 0, 10_000),
       );
       em.aegisUnshieldedIncomingMult = round4(
-        sanitizeFinite(effect.unshieldedIncomingDamageMultiplier, 1.22, 1, 10),
+        sanitizeFinite(effect.unshieldedIncomingDamageMultiplier, 1.16, 1, 10),
       );
       em.aegisHitCounter = em.aegisHitCounter ?? 0;
       em.aegisForgeCooldownTicks = 0;
@@ -1606,10 +1606,10 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
       );
       em.fuelAirRemainingBurnRatio = round4(
-        sanitizeFinite(effect.remainingBurnDamageRatio, 2.15, 0, 100),
+        sanitizeFinite(effect.remainingBurnDamageRatio, 1.85, 0, 100),
       );
       em.fuelAirFlatBonusDamage = round2(
-        sanitizeFinite(effect.flatBonusDamage, 42, 0, 1_000_000),
+        sanitizeFinite(effect.flatBonusDamage, 28, 0, 1_000_000),
       );
       em.fuelAirMinDamageCap = round2(
         sanitizeFinite(effect.minDamageCap, 130, 1, 1_000_000),
@@ -1693,7 +1693,7 @@ export function applyExpansionCardEffect(
       em.hasBulwarkSlam = true;
       const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 48, 1, 1_000_000));
       em.bulwarkMinMaxBarrier = minMax;
-      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 12, 0, 1_000_000));
+      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 10, 0, 1_000_000));
       em.bulwarkTideStartShield = tideStart;
       em.bulwarkAbsorbThreshold = round2(
         sanitizeFinite(effect.absorbTriggerThreshold, 14, 0.1, 1_000_000),
@@ -1955,7 +1955,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.bulwarkRebuiltInTide = 0;
     const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 48, 48, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-    const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 12, 12, 0, 1_000_000);
+    const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
     const retentionCap = getCrossTideBarrierRetentionCap(state);
     cm.ventBarrierHp = Math.min(
@@ -2372,7 +2372,7 @@ export function onThrottleChangeExpansion(
           (em.gearshiftWindowDurationTicks ?? 48) - (em.gearshiftSurgeWindowTicks ?? 0) < 18))
     ) {
       // Sentinel 4 = flicked back to camped origin tier (0 shots fired in any direction, or downshifted & fired <= 1 shot then flicked back up within < 0.30s):
-      // strip offensive damage (+12%) & crit (+18%) payoff while keeping defensive 0.65x heat discount intact for vent cycles.
+      // strip offensive damage (+12%) & crit (+14%) payoff while keeping defensive 0.65x heat discount intact for vent cycles.
       em.gearshiftSurgeOriginTier = 4;
     }
   }
@@ -2680,7 +2680,7 @@ export function computeExpansionShotMods(
       out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult ?? 0.65, 0.65, 0.05, 10);
       if (em.gearshiftSurgeOriginTier !== 4) {
         out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult ?? 1.12, 1.12, 0.1, 10);
-        out.bonusCritChance += clamp(em.gearshiftBonusCritChance ?? 0.18, 0, 1);
+        out.bonusCritChance += clamp(em.gearshiftBonusCritChance ?? 0.14, 0, 1);
       }
       const nextUsed = shotsUsed + 1;
       em.gearshiftSurgeShotsUsed = nextUsed;
@@ -2776,10 +2776,10 @@ export function computeExpansionShotMods(
     out.heatMult *= sanitizeFinite(em.shackleActiveHeatMult ?? 1.12, 1.12, 1, 10);
   }
 
-  // #49 蓄盾重轰: Tier 0 forges shield on hits; Tier 2/3 spends 6 shield to open 0.40s (1-4 shots) empower span (1.32x);
-  // unempowered main shots (Tier 0, Tier 1, or Tier 2/3 without active span/discharge) deal 0.92x direct damage (burn unaffected).
+  // #49 蓄盾重轰: Tier 0 forges shield on hits; Tier 2/3 spends 4 shield to open 0.40s (1-4 shots) empower span (1.32x);
+  // unempowered main shots (Tier 0, Tier 1, or Tier 2/3 without active span/discharge) deal 0.95x direct damage (burn unaffected).
   if (em.hasAegisDischarge === true) {
-    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult ?? 0.92, 0.92, 0.05, 10);
+    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult ?? 0.95, 0.95, 0.05, 10);
     const applyAegisEmpower = (): void => {
       out.isShieldEmpowered = true;
       out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult ?? 1.32, 1.32, 0.1, 10);
@@ -2815,7 +2815,7 @@ export function computeExpansionShotMods(
         }
         applyAegisEmpower();
       } else {
-        const cost = sanitizeFinite(em.aegisShieldCostPerTrigger ?? 6, 6, 0.1, 1_000_000);
+        const cost = sanitizeFinite(em.aegisShieldCostPerTrigger ?? 4, 4, 0.1, 1_000_000);
         if (
           cm.ventBarrierHp >= cost - 1e-9 &&
           (em.aegisDischargeCooldownTicks ?? 0) <= 0
@@ -4128,7 +4128,8 @@ function detonateFuelAirBurnZone(
       ? remainingTotalBurn / tuningMult
       : remainingTotalBurn;
   // [SPOT-03] Scale flatBonus by remaining zone life fraction & cap relative to remaining burn so dying/micro zones cannot explode 254x
-  const lifeFrac = zone.maxTicks > 0 ? clamp(zone.remainingTicks / zone.maxTicks, 0, 1) : 1;
+  const lifeFrac =
+    zone.maxTicks > 0 ? clamp(sanitizeFinite(zone.remainingTicks / zone.maxTicks, 1, 0, 1), 0, 1) : 1;
   const scaledFlat = Math.min(flatBonus * lifeFrac, preTuningRemainingBurn * 2.5);
   const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + scaledFlat, damageCap) * tuningMult;
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
@@ -6327,7 +6328,7 @@ export function computeVacuumBossDamageMult(
   if (
     em?.hasVacuumSlipstream !== true ||
     isRicochetShot ||
-    (!asher.isBoss && piercedBeforeHit < 1) ||
+    (!asher.isBoss && !(piercedBeforeHit >= 1)) ||
     !Array.isArray(lanes) ||
     lanes.length === 0
   ) {
@@ -6715,6 +6716,7 @@ function handleCapacitorStrikeHit(
   }
   em.capacitorChargeCount = 0;
   em.capacitorDecayTicks = 0;
+  em.capacitorLastTargetId = 0;
   em.capacitorCooldownTicks = Math.max(1, Math.trunc(em.capacitorCooldownResetTicks ?? Math.round(CAPACITOR_CFG.cooldownSec * TICK_RATE)));
   const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
