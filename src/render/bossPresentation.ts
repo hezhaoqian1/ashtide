@@ -1287,9 +1287,6 @@ export class BossPresentationController {
   ): void {
     const bar = this.barState;
     const flashVisible = flashEnabled && flashIntensity > 0;
-    const consumeExplicitShift = this.explicitShiftLatch;
-    this.explicitShiftLatch = false;
-    bar.justShiftedPhase = consumeExplicitShift;
 
     if (bossAlive && activeBoss !== null) {
       const hpMax = Math.max(1, sanitizeFinite(activeBoss.maxHp, 1));
@@ -1305,10 +1302,11 @@ export class BossPresentationController {
       const tbId = activeBoss.tidebringerId;
       this.updateCachedIdentity(activeBoss.name, tbId);
 
+      const isNewBoss = this.trackedBossId !== activeBoss.id;
+      let consumeExplicitShift = false;
       let shiftedThisTick = false;
 
-      if (this.trackedBossId !== activeBoss.id) {
-        const hadPreviousDifferentBoss = this.trackedBossId !== null;
+      if (isNewBoss) {
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
         this.killDrainMsLeft = 0;
@@ -1318,15 +1316,20 @@ export class BossPresentationController {
         this.hpTrailRatio = hpRatio;
         this.hpTrailHoldMs = 0;
 
-        if (hadPreviousDifferentBoss) {
-          this.lastTriggeredPhaseForm = 1;
-          this.phaseFlashRemainingMs = 0;
-          this.phaseCalloutRemainingMs = 0;
-          this.phaseCalloutTextCache = '';
-          this.shatteredNotchRatio = null;
-          this.shatteredNotchRemainingMs = 0;
-        }
+        // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
+        this.explicitShiftLatch = false;
+        bar.justShiftedPhase = false;
+        this.lastTriggeredPhaseForm = formIndex;
+        this.phaseFlashRemainingMs = 0;
+        this.phaseCalloutRemainingMs = 0;
+        this.phaseCalloutTextCache = '';
+        this.shatteredNotchRatio = null;
+        this.shatteredNotchRemainingMs = 0;
       } else {
+        consumeExplicitShift = this.explicitShiftLatch;
+        this.explicitShiftLatch = false;
+        bar.justShiftedPhase = consumeExplicitShift;
+
         this.hadAliveBoss = true;
         this.killDrainMsLeft = 0;
         this.lastBossTidebringerId = tbId;
@@ -1401,6 +1404,8 @@ export class BossPresentationController {
     }
 
     // Boss defeated or absent: perform brief 350ms drain-out if a Boss was just killed.
+    this.explicitShiftLatch = false;
+    bar.justShiftedPhase = false;
     if (this.hadAliveBoss) {
       this.hadAliveBoss = false;
       this.killDrainMsLeft = BOSS_BAR_KILL_DRAIN_MS;
@@ -1468,7 +1473,10 @@ export class BossPresentationController {
       }
 
       this.trackedBossId = null;
+      this.walkInCompletedBossId = null;
+      this.lastBossFormIndex = 1;
       this.lastTriggeredPhaseForm = 1;
+      this.explicitShiftLatch = false;
       this.lastBossTidebringerId = undefined;
       this.shatteredNotchRatio = null;
       this.shatteredNotchRemainingMs = 0;

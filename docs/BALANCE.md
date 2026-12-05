@@ -1,6 +1,6 @@
 # 《灰潮（Ashtide）》平衡模拟基线与调参日志（BALANCE）
 
-> 归属：系统组（`tide-sys`）| 固定种子集：`--seed=20261129` | 版本：Stage-1（3 炮）→ Round 2A（6 炮×6 卡）→ Round 3–6（6 炮 × 20 质变卡 × 6 野战整备 × 20 潮大潮重构）→ Round 7/8（`fb4dcdc` / `10eb863` / `c026d80`：T5–T10 曲线平滑、全 6 炮真机 `src/sim/` 达标与 R8 四类严审 7 条硬门禁）
+> 归属：系统组（`tide-sys`）| 固定种子集：`--seed=20261129` | 版本：Stage-1（3 炮）→ Round 2A（6 炮×6 卡）→ Round 3–11（6 炮 × 20 质变卡 × 6 野战整备 × 20 潮大潮重构）→ Commit 4F/4J/4K（4 档红线 `+45%` + 四执潮者 + 40 卡池强类型校验 + `R52-D1/D2` 弹道与焦区/冷膛 60Hz 同源校准）
 
 ---
 
@@ -736,4 +736,22 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
   - `tidereel` 折潮：`6.0% (T13.41)` → `41.0% (T18.04)` → **`63.3% (T19.81)`**
 - **1000 局 `ace` 全 20 卡抓位与胜率分布**：全部 20 张卡 `pickRateWhenOffered` 稳落 **`52.2% ~ 73.7%`**（`<= 74%`，零必选、零冷门死卡），其中 `三棱折裂`（`17.7%` 拿卡胜率）、`冷膛首弹`（`41.0%`）、`远界惯性`（`43.1%`）与 `受创反倾`（`48.4%`）将在紧接的 Commit 4J（R18 独立只读严审 8 项缺陷闭环）与 10 卡消融实测中定向重估。
 - **3000 轮发牌审计（`tools/balance/draft-audit.ts --offers=3000 --seed=20261129`）**：指纹 **`7da21bff`**，`mean spread = 0.82`、`max = 2`、`spread <= 2 = 100.0%`、`distinctCategories >= 2 = 100.0%`、`distinctRuleTargets >= 2 = 100.0%`、`0` 张漏发卡（min `956` / max `4074`）。
+
+### 12.2 Commit 4J / 4K：10 卡 4 档红线胜率贡献消融（`15 seeds × 适用炮`，Solo & Equal-10）
+
+> 复现口径：基于 Commit 4K（已合入 `github/main@2ff3999` 满 40 卡池 + 修复 `R52-D1/D2` 执潮者转阶段无敌防吞弹与回旋刃悬停纵横比 + 对齐 `#07 <= 25%` / `#10` 焦区免健康税 / `#08` 焦区脱钩 `chargeDamageMult`），挑选 10 张高争议/重点卡分别做 **Solo（单卡 vs 裸炮）** 与 **Equal-10（10 卡全抽含该卡 vs 排除该卡的等额 10 卡基线）** 消融（每档每卡 `15` 固定种子 × 全部适用炮）：
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔTide | `tactical` Eq10 ΔWR / ΔTide | `ace` Solo ΔWR / ΔTide | `ace` Eq10 ΔWR / ΔTide | 最劣单炮 (Solo ΔTide) | 评级与诊断 |
+|---|---:|---:|---:|---:|---:|---|---|
+| `chassis-overheat-blast` **熔芯泄爆** | 4/6 | **+25.0pp** / +0.38T | **+18.3pp** / +0.57T | **+23.3pp** / -0.55T | -10.0pp / -0.02T | `ridgebreaker` (-2.20T) | **强势核心**（Commit 4J `230→250` 击退后 tactical 胜率跃升） |
+| `chassis-charge-capacitor` **蓄压重发** | 2/6 | +3.3pp / **+3.23T** | +3.3pp / +0.53T | **+26.7pp** / **+1.80T** | **+0.0pp** / **+0.13T** | `ashrain` (+0.27T) | **强势核心**（全适用炮正收益，ace 唯一 Eq10 非负） |
+| `ballistics-gravity-tether` **滞灰锚索** | 6/6 | +0.0pp / +0.14T | **+12.2pp** / +0.47T | **+10.0pp** / -0.22T | -13.3pp / -0.36T | `ridgebreaker` (-1.20T) | **中坚控场**（tactical 群控收益极高） |
+| `tide-armor-salvage-bounty` **破甲熔炉** | 6/6 | +2.2pp / +0.32T | **+8.9pp** / +0.40T | **+12.2pp** / +0.38T | -8.9pp / -0.13T | `cinderlob` (-0.73T) | **中坚破甲**（4J 缩半径 `215→185` 后仍稳居正贡献） |
+| `survival-reactive-counterbarrage` **受创反倾** | 4/6 | +0.0pp / -0.03T | +3.3pp / **+0.85T** | +5.0pp / **+0.92T** | -16.7pp / -0.42T | `cinderlob` (-2.53T) | **分化防御**（Solo 与 tactical 正收益；`0.48s` 僵直受跨组测试锁） |
+| `survival-recoil-bulwark` **静默自修** | 6/6 | +0.0pp / +0.17T | -1.1pp / **+0.86T** | +0.0pp / +0.34T | -10.0pp / -0.09T | `ridgebreaker` (-0.60T) | **续航功能**（4J 潮修 `60%→70%` 后显著拉高存活潮数） |
+| `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.82T | -2.2pp / -0.73T | +3.3pp / -0.44T | -8.9pp / -0.56T | `ridgebreaker` (-2.13T) | **高风险赌注**（ace Solo 正贡献，非熟练玩家易触发 `1.46x` 破防失血） |
+| `ballistics-sniper-horizon` **远界惯性** | 4/6 | +0.0pp / -0.87T | -3.3pp / -0.07T | -1.7pp / -0.37T | **-15.0pp** / -0.20T | `tidereel` (-1.80T) | **偏弱/待解耦**（4J 改 `1.23x/350/0.70x` 后 tactical `-10.0pp→-3.3pp`、ace Solo `-11.7pp→-1.7pp`；`farThreshold=650`/`farCrit=0.14` 被跨组测试硬锁） |
+| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.0pp / -0.75T | **-8.3pp** / +0.10T | -3.3pp / -0.53T | **-21.7pp** / **-1.17T** | `mawbore` (-2.67T) | **明显弱势**（均值直伤 `1.00x` 却奇数零击退/偶数零破甲，严重拖累 `mawbore`；`75%/125%` 被 `@tide-cards` 单测硬锁，已提解耦单） |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.19T** | -1.1pp / -0.30T | **-7.8pp** / **-1.14T** | **-28.9pp** / -0.52T | `cinderlob` (-3.40T) | **全场最弱/明显拖后腿**（修复 `<= 25%` 实机边界后仍双档垫底：为吃 `<= 25%` 放弃红线 `+45%` 并叠 `-10%` 散热与 `0.73x` 高热罚；全部 6 个参数被 `@tide-qa` 与 `@tide-cards` 单测硬锁，待跨组解耦后重构） |
+
 

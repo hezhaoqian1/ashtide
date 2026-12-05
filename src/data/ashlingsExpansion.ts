@@ -138,7 +138,7 @@ const FLARE_SKITTER: ExpansionAshlingDef = {
   hp: 26,
   shield: 0,
   shieldDamageReduction: 0,
-  speed: 112,
+  speed: 118,
   contactDamage: 14,
   attackRange: 0,
   attackCooldownSec: 0.6,
@@ -159,10 +159,10 @@ const CINDER_BROOD: ExpansionAshlingDef = {
   id: 'cinder-brood',
   name: '灰巢重母',
   archetype: 'splitter',
-  hp: 76,
-  shield: 55,
+  hp: 68,
+  shield: 60,
   shieldDamageReduction: 0.42,
-  speed: 44,
+  speed: 54,
   contactDamage: 12,
   attackRange: 0,
   attackCooldownSec: 1.5,
@@ -183,10 +183,10 @@ const KILN_RAM: ExpansionAshlingDef = {
   id: 'kiln-ram',
   name: '焦炉撞角',
   archetype: 'crawler',
-  hp: 260,
+  hp: 220,
   shield: 0,
   shieldDamageReduction: 0,
-  speed: 26,
+  speed: 32,
   contactDamage: 24,
   attackRange: 0,
   attackCooldownSec: 2.1,
@@ -426,8 +426,8 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       {
         ashlingId: 'cinder-brood',
         count: 3,
-        startDelaySec: 0.9,
-        intervalSec: 3.6,
+        startDelaySec: 0.5,
+        intervalSec: 3.0,
       },
       {
         ashlingId: 'slag-aegis',
@@ -467,7 +467,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
     reduceCounts: {
       'slag-carapace': 2,
-      'ash-dragger': 16,
+      'ash-dragger': 20,
       'cinder-dart': 4,
       'fissure-husk': 3,
       'ember-spitter': 2,
@@ -475,9 +475,9 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     addGroups: [
       {
         ashlingId: 'kiln-ram',
-        count: 2,
-        startDelaySec: 0.8,
-        intervalSec: 5.2,
+        count: 3,
+        startDelaySec: 0.6,
+        intervalSec: 4.0,
       },
       {
         ashlingId: 'slag-aegis',
@@ -493,9 +493,9 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       },
       {
         ashlingId: 'cinder-brood',
-        count: 2,
-        startDelaySec: 1.0,
-        intervalSec: 4.4,
+        count: 3,
+        startDelaySec: 0.7,
+        intervalSec: 3.4,
       },
       {
         ashlingId: 'flare-skitter',
@@ -523,7 +523,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
     reduceCounts: {
       'slag-carapace': 1,
-      'ash-dragger': 18,
+      'ash-dragger': 22,
       'cinder-dart': 4,
       'fissure-husk': 5,
       'ember-spitter': 3,
@@ -532,14 +532,14 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       {
         ashlingId: 'cinder-brood',
         count: 4,
-        startDelaySec: 0.7,
-        intervalSec: 3.1,
+        startDelaySec: 0.5,
+        intervalSec: 2.7,
       },
       {
         ashlingId: 'kiln-ram',
-        count: 2,
-        startDelaySec: 1.1,
-        intervalSec: 5.0,
+        count: 3,
+        startDelaySec: 0.8,
+        intervalSec: 3.8,
       },
       {
         ashlingId: 'slag-aegis',
@@ -587,14 +587,14 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     addGroups: [
       {
         ashlingId: 'kiln-ram',
-        count: 2,
-        startDelaySec: 1.2,
+        count: 1,
+        startDelaySec: 2.2,
         intervalSec: 5.2,
       },
       {
         ashlingId: 'slag-aegis',
-        count: 2,
-        startDelaySec: 0.6,
+        count: 1,
+        startDelaySec: 1.2,
         intervalSec: 4.8,
       },
       {
@@ -605,8 +605,8 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       },
       {
         ashlingId: 'cinder-brood',
-        count: 2,
-        startDelaySec: 1.4,
+        count: 1,
+        startDelaySec: 1.8,
         intervalSec: 4.6,
       },
       {
@@ -867,15 +867,15 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     addGroups: [
       {
         ashlingId: 'kiln-ram',
-        count: 4,
+        count: 3,
         startDelaySec: 3.4,
-        intervalSec: 3.8,
+        intervalSec: 4.2,
       },
       {
         ashlingId: 'slag-aegis',
-        count: 4,
+        count: 3,
         startDelaySec: 2.2,
-        intervalSec: 3.8,
+        intervalSec: 4.4,
       },
       {
         ashlingId: 'ash-warder',
@@ -885,9 +885,9 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
       },
       {
         ashlingId: 'cinder-brood',
-        count: 4,
+        count: 3,
         startDelaySec: 3.0,
-        intervalSec: 3.4,
+        intervalSec: 4.0,
       },
       {
         ashlingId: 'flare-skitter',

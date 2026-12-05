@@ -305,6 +305,7 @@ export interface Asher {
   lastPainShackleSourceTick?: number;
   stunTicksLeft?: number;
   lastStunAppliedTick?: number;
+  offscreenStaged?: boolean;
 }
 
 export interface Projectile {

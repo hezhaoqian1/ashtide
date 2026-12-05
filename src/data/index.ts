@@ -32,6 +32,9 @@ export type {
   CardEffect,
   RuleHook,
   DraftPolicy,
+  DraftableCardDef,
+  DraftCategoryBalanceMode,
+  CardEligibilityContext,
   UpgradeCardDef,
   AshlingArchetype,
   AshlingDef,
@@ -62,6 +65,8 @@ export { TURRETS, TURRET_BY_ID } from './turrets.ts';
 export { UPGRADE_CARDS, CARD_BY_ID } from './cards.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from './tunings.ts';
 export {
+  canDraftCard,
+  hasBuildBurnSource,
   filterEligibleCards,
   generateDraftOffer,
   getTideDraftKind,

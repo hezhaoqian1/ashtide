@@ -43,6 +43,7 @@ import {
 } from '../src/render/bossPresentation';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
+import { DEFAULT_INTERRUPT_STAGGER_TICKS } from '../src/sim/tidebringer';
 import {
   CLIMAX_VICTORY_SUBTITLE_TEXT,
   CLIMAX_VICTORY_TITLE_TEXT,
@@ -285,6 +286,8 @@ class AuditMockText {
   public y: number;
   public visible = true;
   public alpha = 1;
+  public scaleX = 1;
+  public scaleY = 1;
   public style = { color: '#ffffff', resolution: 2 };
   public context = { measureText: (s: string) => ({ width: s.length * 8 }) };
 
@@ -324,7 +327,9 @@ class AuditMockText {
     this.style.color = c;
     return this;
   }
-  public setScale(): this {
+  public setScale(x = 1, y = x): this {
+    this.scaleX = x;
+    this.scaleY = y;
     return this;
   }
   public setRotation(): this {
@@ -11227,13 +11232,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.bossLawSweepBright).toBe(true);
       expect(internals.bossLawSweepLawKind).toBe(3);
 
-      // Law exit (Boss dies -> !liveLawActive) clears all 4 fields cleanly
+      // Law exit (Boss dies -> !liveLawActive) clears active sweep while preserving anti-strobe bright cooldown ([R29-R3])
       s.sim.ashers = [];
       s.updateVisualEffects(16, 16, 0);
       expect(internals.bossLawSweepMs).toBe(0);
-      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(324);
       expect(internals.bossLawSweepBright).toBe(false);
       expect(internals.bossLawSweepLawKind).toBe(1);
+      // Cooldown continues draining monotonically to 0 even with bossLawSweepMs === 0
+      s.updateVisualEffects(324, 324, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
 
       // startNewRun() clears all 4 fields cleanly
       internals.bossLawSweepMs = 300;
@@ -12344,6 +12352,1425 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           }
         }
       }
+    });
+  });
+
+  describe('Commit #59: Top Boss HP Bar Semantic Counterplay Text Color, Live Telegraph/Interrupt Sub-Track & Shared Interrupt Ratio SSOT', () => {
+    const parseCssHex = (css: string): number => parseInt(css.replace('#', ''), 16);
+
+    const renderHudFrame = (
+      s: SceneAccess,
+      tide: number,
+      boss: Asher,
+      flashEnabled: boolean,
+      flashIntensity: number,
+    ): void => {
+      s.sim.phase = 'combat';
+      s.sim.tide = tide;
+      s.sim.ashers = [boss];
+      s.accessibility = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled,
+        flashIntensity,
+      };
+      s.bossPresentation.update(
+        { tide, tideTick: 300, pendingSpawns: [], activeBoss: boss, visualTimeMs: 600 },
+        16,
+        s.accessibility,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+    };
+
+    it('1. extracts shared zero-GC resolveBossTelegraphInterruptRatio(asher) matching damageRatio / shieldBreakRatio formulas and world-space Charge-Interrupt Arc SSOT', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossTelegraphInterruptRatio: (asher: Asher) => number;
+      };
+
+      // Non-interruptible telegraphs always return 0
+      const flareBoss = makeAshencrownAsher({
+        id: 5901,
+        formIndex: 1,
+        hp: 2400,
+        maxHp: 2400,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 54,
+        telegraphDamageTaken: 500,
+      });
+      expect(internals.resolveBossTelegraphInterruptRatio(flareBoss)).toBe(0);
+
+      const idleBoss = makeIronspineAsher({
+        id: 5902,
+        formIndex: 1,
+        hp: 560,
+        maxHp: 560,
+        telegraphKind: undefined,
+        telegraphDamageTaken: 200,
+      });
+      expect(internals.resolveBossTelegraphInterruptRatio(idleBoss)).toBe(0);
+
+      // T15 Breachfang F1 fallback threshold (0.06 -> 90 HP on 1500 maxHp) & F3 fallback threshold (0.07 -> 105 HP)
+      const bfF1 = makeBreachfangAsher({
+        id: 5903,
+        formIndex: 1,
+        hp: 1500,
+        maxHp: 1500,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptThresholdRatio: undefined,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 40,
+        telegraphTotalTicks: 69,
+        telegraphDamageTaken: 45,
+        telegraphShieldDamageTaken: 0,
+      });
+      expect(internals.resolveBossTelegraphInterruptRatio(bfF1)).toBeCloseTo(45 / (1500 * 0.06), 6);
+
+      const bfF3 = makeBreachfangAsher({
+        id: 5904,
+        formIndex: 3,
+        hp: 1500,
+        maxHp: 1500,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptThresholdRatio: undefined,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 40,
+        telegraphTotalTicks: 69,
+        telegraphDamageTaken: 52.5,
+        telegraphShieldDamageTaken: 0,
+      });
+      expect(internals.resolveBossTelegraphInterruptRatio(bfF3)).toBeCloseTo(52.5 / (1500 * 0.07), 6);
+
+      // Explicit threshold + clamping to [0, 1]
+      bfF3.chargeInterruptThresholdRatio = 0.08;
+      bfF3.telegraphDamageTaken = 999;
+      expect(internals.resolveBossTelegraphInterruptRatio(bfF3)).toBe(1);
+      bfF3.telegraphDamageTaken = -15;
+      expect(internals.resolveBossTelegraphInterruptRatio(bfF3)).toBe(0);
+
+      // T10 Veilcaster shielded ranged_barrage: returns Math.max(damageRatio, shieldBreakRatio)
+      const veilShielded = makeVeilcasterAsher({
+        id: 5905,
+        formIndex: 2,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 40,
+        maxShield: 100,
+        chargeInterruptThresholdRatio: 0.1,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        telegraphDamageTaken: 10, // damageRatio = 0.10
+        telegraphShieldDamageTaken: 60, // totalTelegraphShield = 100 >= minMeaningfulShield(20) -> shieldBreakRatio = 0.60
+      });
+      expect(internals.resolveBossTelegraphInterruptRatio(veilShielded)).toBeCloseTo(0.6, 6);
+
+      // Trivial shield below minMeaningfulShield = max(10, thresholdHp * 0.2) = 20 falls back to damageRatio
+      veilShielded.shield = 5;
+      veilShielded.telegraphShieldDamageTaken = 10; // total = 15 < 20
+      expect(internals.resolveBossTelegraphInterruptRatio(veilShielded)).toBeCloseTo(0.1, 6);
+
+      // World-space Semicircular Charge-Interrupt Arc uses resolveBossTelegraphInterruptRatio SSOT (zero strokePath)
+      const ratioSpy = vi.spyOn(internals, 'resolveBossTelegraphInterruptRatio');
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bfF1, 270, 320, 1, 'elite');
+      expect(ratioSpy).toHaveBeenCalledWith(bfF1);
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      ratioSpy.mockRestore();
+    });
+
+    it('2. applies WCAG AAA (>= 8.0:1) monotonic semantic counterplay colors to bossBarHpLabel with integer dirty-key caching and clean resets', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        lastBossBarHpColorKey: number;
+        resetBossHudCache: () => void;
+        startNewRun: () => void;
+      };
+
+      const boss = makeAshencrownAsher({
+        id: 5910,
+        formIndex: 3,
+        hp: 3600,
+        maxHp: 4800,
+        shield: 320,
+        maxShield: 480,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: 0,
+        telegraphKind: undefined,
+        telegraphTicksLeft: 0,
+        telegraphTotalTicks: 0,
+      });
+
+      const cases: ReadonlyArray<{
+        label: string;
+        stateCode: number;
+        offHex: string;
+        onHex: string;
+        configure: () => void;
+      }> = [
+        {
+          label: 'default (state 0)',
+          stateCode: 0,
+          offHex: '#f4efe6',
+          onHex: '#f4efe6',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 0;
+            boss.telegraphKind = undefined;
+            boss.telegraphTicksLeft = 0;
+            boss.telegraphTotalTicks = 0;
+          },
+        },
+        {
+          label: 'lunge_surge [蓄力可断] (state 1)',
+          stateCode: 1,
+          offHex: '#e2b687',
+          onHex: '#fed7aa',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 0;
+            boss.telegraphKind = 'lunge_surge';
+            boss.telegraphTicksLeft = 36;
+            boss.telegraphTotalTicks = 60;
+          },
+        },
+        {
+          label: 'shielded ranged_barrage [可反噬盾] (state 2)',
+          stateCode: 2,
+          offHex: '#8ec5df',
+          onHex: '#bae6fd',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 0;
+            boss.shield = 320;
+            boss.telegraphKind = 'ranged_barrage';
+            boss.telegraphTicksLeft = 36;
+            boss.telegraphTotalTicks = 60;
+          },
+        },
+        {
+          label: 'unshielded ranged_barrage [齐射可断] (state 3)',
+          stateCode: 3,
+          offHex: '#dbc26b',
+          onHex: '#fde68a',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 0;
+            boss.shield = 0;
+            boss.telegraphKind = 'ranged_barrage';
+            boss.telegraphTicksLeft = 36;
+            boss.telegraphTotalTicks = 60;
+          },
+        },
+        {
+          label: 'heat_flare [热浪控温] (state 4)',
+          stateCode: 4,
+          offHex: '#de9fa8',
+          onHex: '#fecdd3',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 0;
+            boss.telegraphKind = 'heat_flare';
+            boss.telegraphTicksLeft = 36;
+            boss.telegraphTotalTicks = 54;
+          },
+        },
+        {
+          label: 'interruptStaggered [破招僵直] (state 5)',
+          stateCode: 5,
+          offHex: '#dec85e',
+          onHex: '#fef08a',
+          configure: () => {
+            boss.entranceComplete = true;
+            boss.chargeInterruptStaggerTicks = 30;
+            boss.telegraphKind = 'lunge_surge';
+            boss.telegraphTicksLeft = 20;
+            boss.telegraphTotalTicks = 60;
+          },
+        },
+      ];
+
+      for (const c of cases) {
+        c.configure();
+
+        // Flash-OFF
+        renderHudFrame(s, 20, boss, false, 0);
+        expect(s.bossBarHpLabel.style.color, `${c.label} Flash-OFF color`).toBe(c.offHex);
+        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-OFF key`).toBe((c.stateCode << 1) | 0);
+        const offCr = wcagContrastRatio(parseCssHex(c.offHex), 0x0b0e14);
+        expect(offCr, `${c.label} Flash-OFF WCAG AAA >= 8.0:1`).toBeGreaterThanOrEqual(8.0);
+
+        // Flash-ON
+        renderHudFrame(s, 20, boss, true, 1);
+        expect(s.bossBarHpLabel.style.color, `${c.label} Flash-ON color`).toBe(c.onHex);
+        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-ON key`).toBe((c.stateCode << 1) | 1);
+        const onCr = wcagContrastRatio(parseCssHex(c.onHex), 0x0b0e14);
+        expect(onCr, `${c.label} Flash-ON WCAG AAA >= 8.0:1`).toBeGreaterThanOrEqual(8.0);
+
+        // Strict Flash-OFF < Flash-ON luminance monotonicity for active states 1..5
+        if (c.stateCode >= 1) {
+          expect(
+            relativeLuminance(parseCssHex(c.offHex)),
+            `${c.label}: L(Flash-OFF) < L(Flash-ON)`,
+          ).toBeLessThan(relativeLuminance(parseCssHex(c.onHex)));
+        }
+      }
+
+      // Zero redundant setColor across 60 steady frames while telegraph ticks down
+      boss.chargeInterruptStaggerTicks = 0;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 50;
+      boss.telegraphTotalTicks = 60;
+      renderHudFrame(s, 20, boss, true, 1);
+      const setColorSpy = vi.spyOn(s.bossBarHpLabel, 'setColor');
+      for (let f = 0; f < 60; f += 1) {
+        boss.telegraphTicksLeft = Math.max(1, 50 - (f % 30));
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+      }
+      expect(setColorSpy).toHaveBeenCalledTimes(0);
+      setColorSpy.mockRestore();
+
+      // Clean reset back to #f4efe6 when telegraph ends & when entering
+      boss.telegraphTicksLeft = 0;
+      renderHudFrame(s, 20, boss, true, 1);
+      expect(s.bossBarHpLabel.style.color).toBe('#f4efe6');
+      expect(internals.lastBossBarHpColorKey).toBe(1);
+
+      boss.telegraphTicksLeft = 30;
+      boss.entranceComplete = false;
+      boss.y = 90;
+      renderHudFrame(s, 20, boss, true, 1);
+      expect(s.bossBarHpLabel.style.color).toBe('#f4efe6');
+      expect(internals.lastBossBarHpColorKey).toBe(1);
+
+      // Clean cache reset to -1 on resetBossHudCache() & startNewRun()
+      boss.entranceComplete = true;
+      boss.y = 260;
+      renderHudFrame(s, 20, boss, true, 1);
+      expect(internals.lastBossBarHpColorKey).toBe((1 << 1) | 1);
+      internals.resetBossHudCache();
+      expect(internals.lastBossBarHpColorKey).toBe(-1);
+
+      renderHudFrame(s, 20, boss, true, 1);
+      expect(internals.lastBossBarHpColorKey).toBe((1 << 1) | 1);
+      internals.startNewRun();
+      expect(internals.lastBossBarHpColorKey).toBe(-1);
+    });
+
+    it('3. renders live 4px counterplay telegraph & 2px interrupt sub-track before phase notches with monotonic 8-tier Flash (WCAG >= 4.5:1), exact ratio widths, and clean entering/stagger suppression', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossTelegraphInterruptRatio: (asher: Asher) => number;
+      };
+      const flashTiers = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.05 },
+        { flashEnabled: true, flashIntensity: 0.1 },
+        { flashEnabled: true, flashIntensity: 0.25 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 0.75 },
+        { flashEnabled: true, flashIntensity: 0.9 },
+        { flashEnabled: true, flashIntensity: 1.0 },
+      ] as const;
+
+      const telegraphCases: ReadonlyArray<{
+        label: string;
+        tide: number;
+        tagCode: 1 | 2 | 3 | 4;
+        makeBoss: () => Asher;
+        expectOverlay: boolean;
+      }> = [
+        {
+          label: 'T15 Breachfang lunge_surge (damageRatio)',
+          tide: 15,
+          tagCode: 1,
+          makeBoss: () =>
+            makeBreachfangAsher({
+              id: 5921,
+              formIndex: 1,
+              hp: 1200,
+              maxHp: 1500,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              chargeInterruptThresholdRatio: 0.06, // thresholdHp = 90
+              telegraphKind: 'lunge_surge',
+              telegraphTicksLeft: 24,
+              telegraphTotalTicks: 60, // teleProgress = 0.60
+              telegraphDamageTaken: 54, // damageRatio = 0.60
+              telegraphShieldDamageTaken: 0,
+            }),
+          expectOverlay: true,
+        },
+        {
+          label: 'T10 Veilcaster shielded ranged_barrage (shieldBreakRatio)',
+          tide: 10,
+          tagCode: 2,
+          makeBoss: () =>
+            makeVeilcasterAsher({
+              id: 5922,
+              formIndex: 2,
+              hp: 900,
+              maxHp: 1000,
+              shield: 45,
+              maxShield: 100,
+              entranceComplete: true,
+              chargeInterruptThresholdRatio: 0.1,
+              telegraphKind: 'ranged_barrage',
+              telegraphTicksLeft: 18,
+              telegraphTotalTicks: 60, // teleProgress = 0.70
+              telegraphDamageTaken: 0,
+              telegraphShieldDamageTaken: 55, // shieldBreakRatio = 55 / 100 = 0.55
+            }),
+          expectOverlay: true,
+        },
+        {
+          label: 'T10 Veilcaster unshielded ranged_barrage (damageRatio)',
+          tide: 10,
+          tagCode: 3,
+          makeBoss: () =>
+            makeVeilcasterAsher({
+              id: 5923,
+              formIndex: 2,
+              hp: 900,
+              maxHp: 1000,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              chargeInterruptThresholdRatio: 0.1, // thresholdHp = 100
+              telegraphKind: 'ranged_barrage',
+              telegraphTicksLeft: 30,
+              telegraphTotalTicks: 60, // teleProgress = 0.50
+              telegraphDamageTaken: 42, // damageRatio = 0.42
+              telegraphShieldDamageTaken: 0,
+            }),
+          expectOverlay: true,
+        },
+        {
+          label: 'T20 Ashencrown heat_flare (non-interruptible)',
+          tide: 20,
+          tagCode: 4,
+          makeBoss: () =>
+            makeAshencrownAsher({
+              id: 5924,
+              formIndex: 1,
+              hp: 2200,
+              maxHp: 2400,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              telegraphKind: 'heat_flare',
+              telegraphTicksLeft: 27,
+              telegraphTotalTicks: 54, // teleProgress = 0.50
+              telegraphDamageTaken: 120,
+              telegraphShieldDamageTaken: 0,
+            }),
+          expectOverlay: false,
+        },
+      ];
+
+      for (const tc of telegraphCases) {
+        let prevCastLum = -1;
+        let prevOverlayLum = -1;
+
+        for (const tier of flashTiers) {
+          const boss = tc.makeBoss();
+          renderHudFrame(s, tc.tide, boss, tier.flashEnabled, tier.flashIntensity);
+          expect(s.hudGfx.strokePathCount, `${tc.label}: zero strokePath`).toBe(0);
+          expect(s.hudGfx.strokeRectCount, `${tc.label}: zero strokeRect`).toBe(0);
+
+          const bar = s.bossPresentation.getState().bar;
+          expect(bar.panelY, `${tc.label}: panelY fixed at 66`).toBe(66);
+          expect(bar.panelY + bar.panelHeight, `${tc.label}: panel bottom fixed at 108`).toBe(108);
+          const bx = bar.x;
+          const by = bar.panelY + 24;
+          const bw = bar.width;
+          const bh = 12;
+          const subTrackY = by + bh - 4;
+          const fillY = by + bh - 3;
+
+          // Backdrop (4px, 0x0b0e14) + top divider (1px, 0x06080c)
+          const backdropIdx = s.hudGfx.ops.findIndex(
+            (o) =>
+              o.op === 'rect' &&
+              o.color === 0x0b0e14 &&
+              o.x === bx &&
+              o.y === subTrackY &&
+              o.w === bw &&
+              o.h === 4,
+          );
+          expect(backdropIdx, `${tc.label} tier=${tier.flashIntensity}: 4px backdrop present`).toBeGreaterThanOrEqual(0);
+
+          const dividerIdx = s.hudGfx.ops.findIndex(
+            (o, idx) =>
+              idx > backdropIdx &&
+              o.op === 'rect' &&
+              o.color === 0x06080c &&
+              o.x === bx &&
+              o.y === subTrackY &&
+              o.w === bw &&
+              o.h === 1,
+          );
+          expect(dividerIdx, `${tc.label} tier=${tier.flashIntensity}: 1px top divider present`).toBeGreaterThan(backdropIdx);
+
+          // Left-to-right 3px telegraph cast fill
+          const teleProgress = 1 - (boss.telegraphTicksLeft ?? 0) / Math.max(1, boss.telegraphTotalTicks ?? 1);
+          const expectedCastW = Math.max(2, bw * teleProgress);
+          const castIdx = s.hudGfx.ops.findIndex(
+            (o, idx) =>
+              idx > dividerIdx &&
+              o.op === 'rect' &&
+              o.x === bx &&
+              o.y === fillY &&
+              o.h === 3,
+          );
+          expect(castIdx, `${tc.label} tier=${tier.flashIntensity}: 3px cast fill present`).toBeGreaterThan(dividerIdx);
+          const castOp = s.hudGfx.ops[castIdx]!;
+          expect(castOp.w ?? 0, `${tc.label}: cast fill width matches teleProgress`).toBeCloseTo(expectedCastW, 3);
+
+          const castBlended = blendOverBg(castOp.color, castOp.alpha, 0x0b0e14);
+          const castCr = wcagContrastRatio(castBlended, 0x0b0e14);
+          const castLum = relativeLuminance(castBlended);
+          expect(castCr, `${tc.label} tier=${tier.flashIntensity}: cast fill CR >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
+          expect(castLum, `${tc.label} tier=${tier.flashIntensity}: cast fill 8-tier monotonic`).toBeGreaterThan(prevCastLum);
+          prevCastLum = castLum;
+
+          // 2px interrupt-break overlay for interruptible telegraphs (1|2|3), never for heat_flare (4)
+          const overlayIdx = s.hudGfx.ops.findIndex(
+            (o, idx) =>
+              idx > castIdx &&
+              o.op === 'rect' &&
+              o.x === bx &&
+              o.y === fillY &&
+              o.h === 2,
+          );
+          if (tc.expectOverlay) {
+            expect(overlayIdx, `${tc.label} tier=${tier.flashIntensity}: 2px interrupt overlay present`).toBeGreaterThan(castIdx);
+            const overlayOp = s.hudGfx.ops[overlayIdx]!;
+            const expectedRatio = internals.resolveBossTelegraphInterruptRatio(boss);
+            expect(overlayOp.w ?? 0, `${tc.label}: interrupt overlay width matches SSOT ratio`).toBeCloseTo(
+              Math.max(2, bw * expectedRatio),
+              3,
+            );
+            const overlayBlended = blendOverBg(overlayOp.color, overlayOp.alpha, 0x0b0e14);
+            const overlayCr = wcagContrastRatio(overlayBlended, 0x0b0e14);
+            const overlayLum = relativeLuminance(overlayBlended);
+            expect(overlayCr, `${tc.label} tier=${tier.flashIntensity}: overlay CR >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
+            expect(overlayLum, `${tc.label} tier=${tier.flashIntensity}: overlay brighter than cast fill`).toBeGreaterThan(castLum);
+            expect(overlayLum, `${tc.label} tier=${tier.flashIntensity}: overlay 8-tier monotonic`).toBeGreaterThan(prevOverlayLum);
+            prevOverlayLum = overlayLum;
+          } else {
+            expect(overlayIdx, `${tc.label}: no interrupt overlay for heat_flare`).toBe(-1);
+          }
+
+          // Carved phase notches (0x06080c, h = 16, w = 3) MUST be drawn AFTER sub-track & overlay
+          const notchIndices = s.hudGfx.ops
+            .map((o, idx) => ({ o, idx }))
+            .filter(({ o }) => o.op === 'rect' && o.color === 0x06080c && o.h === 16 && o.w === 3)
+            .map(({ idx }) => idx);
+          expect(notchIndices.length, `${tc.label}: 2 carved phase notches present`).toBe(2);
+          const lastSubTrackIdx = overlayIdx >= 0 ? overlayIdx : castIdx;
+          for (const nIdx of notchIndices) {
+            expect(nIdx, `${tc.label}: carved phase notch drawn AFTER sub-track`).toBeGreaterThan(lastSubTrackIdx);
+          }
+        }
+      }
+
+      // Zero interrupt progress (<= 0.01) omits the 2px interrupt overlay while keeping the 3px cast fill
+      const zeroDmgBf = makeBreachfangAsher({
+        id: 5925,
+        formIndex: 1,
+        hp: 1500,
+        maxHp: 1500,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        telegraphDamageTaken: 0,
+        telegraphShieldDamageTaken: 0,
+      });
+      renderHudFrame(s, 15, zeroDmgBf, true, 1);
+      const barZero = s.bossPresentation.getState().bar;
+      const fillYZero = barZero.panelY + 24 + 12 - 3;
+      expect(s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero && o.h === 3)).toBe(true);
+      expect(s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero && o.h === 2)).toBe(false);
+
+      // Suppression 1: suppressed completely during isBossEntering
+      zeroDmgBf.entranceComplete = false;
+      zeroDmgBf.y = 90;
+      zeroDmgBf.telegraphDamageTaken = 50;
+      renderHudFrame(s, 15, zeroDmgBf, true, 1);
+      expect(
+        s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero - 1 && o.h === 4),
+        'entering Boss suppresses telegraph sub-track backdrop',
+      ).toBe(false);
+      expect(
+        s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero && (o.h === 3 || o.h === 2)),
+        'entering Boss suppresses telegraph cast fill & interrupt overlay',
+      ).toBe(false);
+
+      // Suppression 2: yields cleanly to stagger sub-track when interruptStaggered activates
+      zeroDmgBf.entranceComplete = true;
+      zeroDmgBf.y = 300;
+      zeroDmgBf.chargeInterruptStaggerTicks = 30;
+      renderHudFrame(s, 15, zeroDmgBf, true, 1);
+      const staggerRects = s.hudGfx.ops.filter(
+        (o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero && o.h === 3,
+      );
+      expect(staggerRects.length, 'strictly 1 stagger 3px strip drawn when interruptStaggered').toBe(1);
+      expect(staggerRects[0]!.color, 'stagger strip uses canonical golden 0xfbbf24').toBe(0xfbbf24);
+      expect(
+        s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === barZero.x && o.y === fillYZero && o.h === 2),
+        'no 2px interrupt overlay drawn during interruptStaggered',
+      ).toBe(false);
+    });
+  });
+
+  describe('Commit #61: R29-Render Audit Fixes ([R29-R1], [R29-R2], [R29-R3], [R29-R4])', () => {
+    it('1. [R29-R1] gates world-space Boss telegraphs + Charge-Interrupt Arc on entering/morphing/staggered/expired ticks and unifies Boss HUD clip across tether halos, stagger arc, chevrons & painShackles', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        drawTetherAnchorHalo: (
+          g: AuditMockGraphics,
+          asher: Asher,
+          drawX: number,
+          drawY: number,
+          flashVisible: boolean,
+        ) => void;
+        lastBossBarTelegraphTagCode: number;
+      };
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 1A. World-space Boss telegraph & Charge-Interrupt Arc MUST NOT render when entering, morphing, staggered, or expired
+      const suppressedStates: ReadonlyArray<{
+        label: string;
+        patch: Partial<Asher>;
+      }> = [
+        {
+          label: 'isBossEntering (entranceComplete=false, y=110)',
+          patch: { entranceComplete: false, y: 110, telegraphTicksLeft: 30, telegraphTotalTicks: 60 },
+        },
+        {
+          label: 'phaseTransitionTicks > 0 (morph shield active)',
+          patch: { entranceComplete: true, y: 260, phaseTransitionTicks: 18, telegraphTicksLeft: 30, telegraphTotalTicks: 60 },
+        },
+        {
+          label: 'chargeInterruptStaggerTicks > 0 (interrupt stagger active)',
+          patch: { entranceComplete: true, y: 260, chargeInterruptStaggerTicks: 24, telegraphTicksLeft: 30, telegraphTotalTicks: 60 },
+        },
+        {
+          label: 'expired telegraphTicksLeft === 0 with residual telegraphKind & telegraphTotalTicks > 0',
+          patch: { entranceComplete: true, y: 260, telegraphTicksLeft: 0, telegraphTotalTicks: 60 },
+        },
+      ];
+
+      for (const sc of suppressedStates) {
+        const baseline = makeVeilcasterAsher({
+          id: 6101,
+          formIndex: 2,
+          x: 270,
+          y: sc.patch.y ?? 260,
+          shield: 120,
+          maxShield: 120,
+          activeTetherCount: 0,
+          shieldTetherReduction: 0,
+          entranceComplete: sc.patch.entranceComplete ?? true,
+          phaseTransitionTicks: sc.patch.phaseTransitionTicks ?? 0,
+          chargeInterruptStaggerTicks: sc.patch.chargeInterruptStaggerTicks ?? 0,
+          telegraphKind: null,
+          telegraphTicksLeft: 0,
+          telegraphTotalTicks: 0,
+          telegraphDamageTaken: 40,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, baseline, baseline.x, baseline.y, 1, 'elite');
+        const baseTriCount = s.worldGfx.ops.length;
+
+        const withStaleTele = makeVeilcasterAsher({
+          ...baseline,
+          telegraphKind: 'ranged_barrage',
+          ...sc.patch,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, withStaleTele, withStaleTele.x, withStaleTele.y, 1, 'elite');
+        expect(
+          s.worldGfx.ops.length,
+          `[R29-R1] ${sc.label}: world-space ranged_barrage sightlines & interrupt arc strictly suppressed`,
+        ).toBe(baseTriCount);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+
+        // HUD drawBossHudAndWarning must ALSO suppress telegraph tag/sub-track in all 4 states
+        s.sim.phase = 'combat';
+        s.sim.tide = 10;
+        s.sim.ashers = [withStaleTele];
+        s.bossPresentation.update(
+          { tide: 10, tideTick: 300, pendingSpawns: [], activeBoss: withStaleTele, visualTimeMs: 600 },
+          16,
+          s.accessibility,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        expect(
+          internals.lastBossBarTelegraphTagCode,
+          `[R29-R1] ${sc.label}: HUD telegraphTagCode suppressed to 0`,
+        ).toBe(0);
+      }
+
+      // 1B. drawTetherAnchorHalo clips escort halo (r + 6.5) strictly below Boss HP Bar (>= 110) and Live Law Badge (>= 131)
+      const topEscort = makeTetheredHusk(6102, 6101, 220, 129); // minY = 108 + 19 + 2 = 129 -> r+6.5 halo reaches y=103.5 < 110!
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = false;
+      s.worldGfx.clear();
+      internals.drawTetherAnchorHalo(s.worldGfx, topEscort, topEscort.x, topEscort.y, true);
+      expect(s.worldGfx.ops.length).toBeGreaterThan(8);
+      for (const op of s.worldGfx.ops) {
+        if (op.op === 'tri') {
+          expect(
+            Math.min(op.y!, op.y1!, op.y2!),
+            '[R29-R1] tether anchor halo clips >= 110 under Top Boss HP Bar',
+          ).toBeGreaterThanOrEqual(110 - 1e-4);
+        }
+      }
+
+      internals.bossLawBadgeVisible = true;
+      s.worldGfx.clear();
+      internals.drawTetherAnchorHalo(s.worldGfx, topEscort, topEscort.x, topEscort.y, true);
+      expect(s.worldGfx.ops.length).toBeGreaterThan(8);
+      for (const op of s.worldGfx.ops) {
+        if (op.op === 'tri') {
+          expect(
+            Math.min(op.y!, op.y1!, op.y2!),
+            '[R29-R1] tether anchor halo clips >= 131 under Live Law Badge',
+          ).toBeGreaterThanOrEqual(131 - 1e-4);
+        }
+      }
+
+      // 1C. drawAsher stagger arc respects TOP_ENGAGE_Y when non-Boss & HUD inactive, 110 under Boss bar, 131 under Law badge
+      const nonBossStagger: Asher = {
+        ...makeBreachfangAsher({
+          id: 6103,
+          x: 270,
+          y: 157,
+          radius: 49,
+          shield: 0,
+          maxShield: 0,
+          chargeInterruptStaggerTicks: 40,
+        }),
+        isBoss: false,
+      };
+      internals.bossBarBoundsApplied = false;
+      internals.bossLawBadgeVisible = false;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, nonBossStagger, 270, 157, 1, 'elite');
+      const staggerAbove110 = s.worldGfx.ops.some(
+        (o) =>
+          o.op === 'tri' &&
+          (o.color === 0x0b0e14 || o.color === 0xfbbf24) &&
+          Math.min(o.y!, o.y1!, o.y2!) < 108 &&
+          Math.min(o.y!, o.y1!, o.y2!) >= TOP_ENGAGE_Y - 1e-4,
+      );
+      expect(
+        staggerAbove110,
+        '[R29-R1] stagger arc uses TOP_ENGAGE_Y (not hardcoded 110) when Boss HUD is inactive on non-Boss',
+      ).toBe(true);
+
+      // 1D. heat_flare danger chevrons & lunge_surge chevrons (WebGL + Canvas2D) clip to Boss HUD minY (110/131)
+      for (const fastWebGL of [true, false] as const) {
+        const scMode = attachSceneMocks(new AshtideScene(), fastWebGL);
+        const modeInt = scMode as unknown as {
+          bossBarBoundsApplied: boolean;
+          bossLawBadgeVisible: boolean;
+        };
+        scMode.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        scMode.sim.phase = 'combat';
+        scMode.sim.turret.heat = 95;
+        scMode.sim.turret.overheated = false;
+        modeInt.bossBarBoundsApplied = true;
+        modeInt.bossLawBadgeVisible = true;
+
+        // Place Boss high enough that heat_flare chevrons (cy + dangerRingR + 10 = cy + 97) straddle y=131
+        const highFlare = makeAshencrownAsher({
+          id: 6104,
+          formIndex: 1,
+          x: 270,
+          y: 36,
+          radius: 51,
+          shield: 0,
+          maxShield: 0,
+          entranceComplete: true,
+          telegraphKind: 'heat_flare',
+          telegraphTicksLeft: 30,
+          telegraphTotalTicks: 54,
+        });
+        scMode.worldGfx.clear();
+        scMode.drawAsher(scMode.worldGfx, highFlare, highFlare.x, highFlare.y, 1, 'elite');
+        for (const op of scMode.worldGfx.ops) {
+          if (op.op === 'tri' && op.color === 0xffb4be) {
+            expect(
+              Math.min(op.y!, op.y1!, op.y2!),
+              `[R29-R1] fast=${fastWebGL} heat_flare danger chevrons clip >= 131`,
+            ).toBeGreaterThanOrEqual(131 - 1e-4);
+          }
+        }
+
+        // lunge_surge chevrons straddling y=131 (cy + interruptArcR + 18 = cy + 96 -> topY = 126 < 131 when cy=38)
+        const highLunge = makeBreachfangAsher({
+          id: 6105,
+          formIndex: 3,
+          x: 270,
+          y: 38,
+          radius: 49,
+          shield: 0,
+          maxShield: 0,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 30,
+          telegraphTotalTicks: 60,
+        });
+        scMode.worldGfx.clear();
+        scMode.drawAsher(scMode.worldGfx, highLunge, highLunge.x, highLunge.y, 1, 'elite');
+        if (fastWebGL) {
+          for (const op of scMode.worldGfx.ops) {
+            if (op.op === 'tri') {
+              expect(
+                Math.min(op.y!, op.y1!, op.y2!),
+                '[R29-R1] WebGL lunge_surge chevrons clip >= 131 under Law Badge',
+              ).toBeGreaterThanOrEqual(131 - 1e-4);
+            }
+          }
+        } else {
+          expect(scMode.worldGfx.pathYs.length).toBeGreaterThan(0);
+          for (const py of scMode.worldGfx.pathYs) {
+            expect(
+              py,
+              '[R29-R1] Canvas2D lunge_surge chevrons clip >= 131 under Law Badge',
+            ).toBeGreaterThanOrEqual(131 - 1e-4);
+          }
+        }
+      }
+
+      // 1E. Boss-linked #43 painShackles clip strictly below Boss HP Bar (>= 110) and Live Law Badge (>= 131)
+      const shackleBoss = makeAshencrownAsher({
+        id: 6106,
+        formIndex: 1,
+        x: 270,
+        y: 165,
+        entranceComplete: true,
+      });
+      const highGrunt = makeTetheredHusk(6107, 6106, 170, 95); // y=95 is above 110 & 131 but engageable (95+19=114 > 74)
+      s.sim.phase = 'combat';
+      s.sim.tide = 20;
+      s.sim.ashers = [shackleBoss, highGrunt];
+      s.sim.painShackles = [
+        { id: 6108, aId: shackleBoss.id, bId: highGrunt.id, remainingTicks: 120, maxTicks: 180 },
+      ];
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const shackleTris = s.fxGfx.ops.filter((o) => o.op === 'tri');
+      expect(shackleTris.length, '[R29-R1] Boss-linked painShackle drew clipped geometry').toBeGreaterThan(4);
+      for (const tri of shackleTris) {
+        expect(
+          Math.min(tri.y!, tri.y1!, tri.y2!),
+          '[R29-R1] Boss-linked #43 painShackle clips >= 131 under Live Law Badge',
+        ).toBeGreaterThanOrEqual(131 - 1e-4);
+      }
+      s.sim.painShackles = [];
+    });
+
+    it('2. [R29-R2] counts Roman numerals as 1.0em, compacts/scales extreme Boss HP bar strings to fit strictly inside [nameRight+4, formLeft-4], and unifies meaningful shield-backfire parity between HUD & world arc', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        lastBossBarAvailW: number;
+        lastBossBarHpScale: number;
+        lastBossBarTelegraphTagCode: number;
+        isMeaningfulBarrageBackfireShield: (asher: Asher) => boolean;
+        resetBossHudCache: () => void;
+      };
+
+      const measureWithRomanPx = (text: string, fontSize: number): number => {
+        let units = 0;
+        for (let i = 0; i < text.length; i += 1) {
+          const code = text.charCodeAt(i);
+          units +=
+            (code >= 0x3000 && code <= 0x9fff) ||
+            (code >= 0xff00 && code <= 0xffef) ||
+            (code >= 0x2160 && code <= 0x216f)
+              ? 1
+              : 0.58;
+        }
+        return units * fontSize;
+      };
+
+      const renderBar = (tide: number, boss: Asher): void => {
+        s.sim.phase = 'combat';
+        s.sim.tide = tide;
+        s.sim.ashers = [boss];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.bossPresentation.update(
+          { tide, tideTick: 300, pendingSpawns: [], activeBoss: boss, visualTimeMs: 600 },
+          16,
+          s.accessibility,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+      };
+
+      // 2A. T20 extreme long case: 5-digit HP + 4-digit shield + tether + [可反噬盾] with Roman 'Ⅲ 三律·红线死斗' compacts cleanly & never overlaps
+      const extremeT20 = makeAshencrownAsher({
+        id: 6120,
+        formIndex: 3,
+        hp: 12800,
+        maxHp: 12800,
+        shield: 1280,
+        maxShield: 1280,
+        shieldTetherReduction: 0.45,
+        shieldTetherMaxLinks: 2,
+        activeTetherCount: 2,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+      });
+      renderBar(20, extremeT20);
+      const nameRight20 = 62 + measureWithRomanPx(s.bossBarNameLabel.text, 12);
+      const formLeft20 = 478 - measureWithRomanPx(s.bossBarFormLabel.text, 11);
+      const availW20 = Math.max(80, formLeft20 - nameRight20 - 8);
+      expect(internals.lastBossBarAvailW).toBeCloseTo(availW20, 2);
+      // Roman 'Ⅲ' counted as 1.0em shifts center slightly left vs old 0.58em estimate
+      expect(s.bossBarHpLabel.x).toBe(Math.round((nameRight20 + formLeft20) * 0.5));
+      expect(s.bossBarHpLabel.text).toBe('12800/12800 盾1280 织盾×2 [可反噬盾]');
+      const compactW20 = measureWithRomanPx(s.bossBarHpLabel.text, 11) * s.bossBarHpLabel.scaleX;
+      expect(compactW20).toBeLessThanOrEqual(availW20 + 0.5);
+      expect(s.bossBarHpLabel.x - compactW20 * 0.5).toBeGreaterThanOrEqual(nameRight20 + 3.5);
+      expect(s.bossBarHpLabel.x + compactW20 * 0.5).toBeLessThanOrEqual(formLeft20 - 3.5);
+
+      // 2B. Ultra-long case exceeding availW even after compaction -> scales smoothly within [0.72, 1] and resets cleanly on normal text / resetBossHudCache
+      extremeT20.hp = 9999999;
+      extremeT20.maxHp = 9999999;
+      extremeT20.shield = 999999;
+      extremeT20.maxShield = 999999;
+      renderBar(20, extremeT20);
+      const ultraRawW = measureWithRomanPx(s.bossBarHpLabel.text, 11);
+      expect(ultraRawW).toBeGreaterThan(availW20);
+      expect(s.bossBarHpLabel.scaleX).toBeLessThan(1);
+      expect(s.bossBarHpLabel.scaleX).toBeGreaterThanOrEqual(0.72);
+      expect(internals.lastBossBarHpScale).toBeCloseTo(s.bossBarHpLabel.scaleX, 4);
+      const scaledW = ultraRawW * s.bossBarHpLabel.scaleX;
+      expect(scaledW).toBeLessThanOrEqual(availW20 + 0.5);
+
+      // Returning to normal HP restores scaleX cleanly back to 1
+      extremeT20.hp = 500;
+      extremeT20.maxHp = 500;
+      extremeT20.shield = 0;
+      extremeT20.maxShield = 0;
+      extremeT20.activeTetherCount = 0;
+      extremeT20.telegraphKind = null;
+      extremeT20.telegraphTicksLeft = 0;
+      renderBar(20, extremeT20);
+      expect(s.bossBarHpLabel.scaleX).toBe(1);
+      expect(internals.lastBossBarHpScale).toBe(1);
+
+      // And resetBossHudCache restores scale even when called while shrunk
+      extremeT20.hp = 9999999;
+      extremeT20.maxHp = 9999999;
+      extremeT20.shield = 999999;
+      extremeT20.maxShield = 999999;
+      extremeT20.activeTetherCount = 2;
+      extremeT20.telegraphKind = 'ranged_barrage';
+      extremeT20.telegraphTicksLeft = 30;
+      extremeT20.telegraphTotalTicks = 60;
+      renderBar(20, extremeT20);
+      expect(s.bossBarHpLabel.scaleX).toBeLessThan(1);
+      internals.resetBossHudCache();
+      expect(internals.lastBossBarHpScale).toBe(1);
+      expect(s.bossBarHpLabel.scaleX).toBe(1);
+
+      // 2C. Meaningful shield-backfire parity between drawBossHudAndWarning and drawAsher world-space arc
+      const veil = makeVeilcasterAsher({
+        id: 6121,
+        formIndex: 2,
+        x: 270,
+        y: 360,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 5, // thresholdHp=100, minMeaningfulShield=20 -> trivial shield 5 < 20!
+        maxShield: 100,
+        escortAuraRadius: 0,
+        activeTetherCount: 0,
+        shieldTetherReduction: 0,
+        chargeInterruptThresholdRatio: 0.1,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        telegraphDamageTaken: 20,
+        telegraphShieldDamageTaken: 0,
+      });
+      const expectedArcR = computeBossVisualRadius(veil.radius) + 24;
+      const isAtInterruptArcBand = (o: DrawRecord): boolean => {
+        if (o.op !== 'tri' || o.x === undefined || o.y === undefined) return false;
+        const d = Math.hypot(o.x - veil.x, o.y - veil.y);
+        return o.y > veil.y + 30 && d >= expectedArcR - 10 && d <= expectedArcR + 10;
+      };
+      expect(internals.isMeaningfulBarrageBackfireShield(veil)).toBe(false);
+      renderBar(10, veil);
+      expect(internals.lastBossBarTelegraphTagCode, 'trivial shield shows [齐射可断] (3), NOT [可反噬盾] (2)').toBe(3);
+      expect(s.bossBarHpLabel.text).toContain('[齐射可断]');
+      expect(s.bossBarHpLabel.text).not.toContain('[可反噬盾]');
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veil, veil.x, veil.y, 1, 'elite', true);
+      const trivialSteelTris = s.worldGfx.ops.filter(
+        (o) => isAtInterruptArcBand(o) && o.color === 0x94a3b8,
+      );
+      const trivialCyanTris = s.worldGfx.ops.filter(
+        (o) => isAtInterruptArcBand(o) && (o.color === 0x7dd3fc || o.color === 0x5cc2e2),
+      );
+      expect(trivialSteelTris.length, 'trivial shield world arc uses neutral steel rim').toBeGreaterThanOrEqual(16);
+      expect(trivialCyanTris.length, 'trivial shield world arc suppresses cyan backfire rim').toBe(0);
+
+      // Cumulative shield + telegraphShieldDamageTaken = 5 + 15 = 20 >= minMeaningfulShield(20) -> BOTH HUD & world arc flip to backfire!
+      veil.telegraphShieldDamageTaken = 15;
+      expect(internals.isMeaningfulBarrageBackfireShield(veil)).toBe(true);
+      renderBar(10, veil);
+      expect(internals.lastBossBarTelegraphTagCode, 'meaningful cumulative shield shows [可反噬盾] (2)').toBe(2);
+      expect(s.bossBarHpLabel.text).toContain('[可反噬盾]');
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, veil, veil.x, veil.y, 1, 'elite', true);
+      const meaningfulCyanTris = s.worldGfx.ops.filter(
+        (o) => isAtInterruptArcBand(o) && o.color === 0x7dd3fc,
+      );
+      expect(meaningfulCyanTris.length, 'meaningful cumulative shield world arc uses cyan backfire rim').toBeGreaterThanOrEqual(16);
+    });
+
+    it('3. [R29-R3] clears residual BossPresentation phase/walk-in state across kill-drain & new Boss spawn, resets bossBarBoundsApplied in resetBossHudCache, and preserves law-sweep 340ms anti-strobe cooldown across !lawBadgeActive gaps', () => {
+      // 3A. BossPresentationController: kill-drain completion + stale onPhaseChange NEVER bleeds onto Boss B frame 0
+      const ctrl = new BossPresentationController();
+      const bossA = makeBossSnapshot({ id: 6131, hp: 560, maxHp: 560, formIndex: 1, y: 200 });
+      ctrl.update(makePresInput({ tide: 5, tideTick: 200, activeBoss: bossA }), 16, DEFAULT_ACCESSIBILITY);
+      ctrl.onPhaseChange(1, 2, DEFAULT_ACCESSIBILITY, 'tidebringer-ironspine');
+      ctrl.update(
+        makePresInput({ tide: 5, tideTick: 210, activeBoss: { ...bossA, hp: 300, formIndex: 2 } }),
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      // Boss A dies -> complete 350ms kill-drain (trackedBossId -> null)
+      ctrl.update(makePresInput({ tide: 5, tideTick: 220, activeBoss: null }), 16, DEFAULT_ACCESSIBILITY);
+      const drained = ctrl.update(makePresInput({ tide: 5, tideTick: 250, activeBoss: null }), 400, DEFAULT_ACCESSIBILITY);
+      expect(drained.bar.visible).toBe(false);
+
+      // Late/stale onPhaseChange fires while trackedBossId === null before Boss B spawns on the same tide
+      ctrl.onPhaseChange(1, 2, DEFAULT_ACCESSIBILITY, 'tidebringer-ironspine');
+      const bossB = makeBossSnapshot({
+        id: 6132,
+        name: '灰幕铸潮者',
+        tidebringerId: 'tidebringer-veilcaster',
+        hp: 900,
+        maxHp: 900,
+        formIndex: 1,
+        y: 40,
+      });
+      const bossBFrame0 = ctrl.update(
+        makePresInput({ tide: 5, tideTick: 260, activeBoss: bossB }),
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      expect(bossBFrame0.bar.justShiftedPhase, 'stale latch after kill-drain must NOT bleed onto Boss B frame 0').toBe(false);
+      expect(bossBFrame0.bar.phaseFlashAlpha, 'stale phase flash must NOT bleed onto Boss B frame 0').toBe(0);
+      expect(bossBFrame0.bar.phaseCalloutAlpha, 'stale phase callout must NOT bleed onto Boss B frame 0').toBe(0);
+      expect(bossBFrame0.bar.shatteredNotchRatio, 'stale shattered notch must NOT bleed onto Boss B frame 0').toBeNull();
+      expect(bossBFrame0.warning.warningActive, 'Boss B gets fresh walk-in warning').toBe(true);
+
+      // Direct Boss B -> Boss C replacement with pending onPhaseChange ALSO clears frame 0 cleanly
+      ctrl.onPhaseChange(1, 2, DEFAULT_ACCESSIBILITY, 'tidebringer-veilcaster');
+      const bossC = makeBossSnapshot({ id: 6133, hp: 1200, maxHp: 1200, formIndex: 1, y: 200 });
+      const bossCFrame0 = ctrl.update(
+        makePresInput({ tide: 5, tideTick: 270, activeBoss: bossC }),
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      expect(bossCFrame0.bar.justShiftedPhase, 'Boss B->C direct replacement clears explicitShiftLatch').toBe(false);
+      expect(bossCFrame0.bar.phaseFlashAlpha).toBe(0);
+      expect(bossCFrame0.bar.phaseCalloutAlpha).toBe(0);
+      expect(bossCFrame0.bar.shatteredNotchRatio).toBeNull();
+
+      // 3B. resetBossHudCache() resets bossBarBoundsApplied, lastBossBarHpScale, and lastBossBarHpTextUpdateMs
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        lastBossBarHpScale: number;
+        lastBossBarHpTextUpdateMs: number;
+        bossLawSweepMs: number;
+        bossLawSweepBrightCooldownMs: number;
+        bossLawSweepBright: boolean;
+        resetBossHudCache: () => void;
+      };
+      internals.bossBarBoundsApplied = true;
+      internals.lastBossBarHpScale = 0.8;
+      internals.lastBossBarHpTextUpdateMs = 1234;
+      internals.resetBossHudCache();
+      expect(internals.bossBarBoundsApplied).toBe(false);
+      expect(internals.lastBossBarHpScale).toBe(1);
+      expect(internals.lastBossBarHpTextUpdateMs).toBe(-1);
+
+      // 3C. Law-sweep anti-strobe 340ms cooldown is PRESERVED across brief !lawBadgeActive gaps (no strobe bypass!)
+      s.sim.tide = 20;
+      const ashen = makeAshencrownAsher({ id: 6134, formIndex: 1, x: 270, y: 260, entranceComplete: true });
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(16, 16, 0);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 700,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 1,
+        },
+      ]);
+      expect(internals.bossLawSweepBright).toBe(true);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(340);
+
+      // Brief !lawBadgeActive gap (e.g., boss momentarily absent / drawBossHudAndWarning non-law frame)
+      s.sim.ashers = [];
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(internals.bossLawSweepMs, 'active sweep clears during !lawBadgeActive').toBe(0);
+      expect(internals.bossLawSweepBright, 'active bright flag clears during !lawBadgeActive').toBe(false);
+      expect(
+        internals.bossLawSweepBrightCooldownMs,
+        '[R29-R3] 340ms anti-strobe cooldown MUST be preserved & drained monotonically across !lawBadgeActive gap',
+      ).toBe(324);
+
+      // Law re-engages 32ms later (still well inside 340ms window!) -> MUST stay throttled (bright=false)!
+      ashen.formIndex = 2;
+      s.sim.ashers = [ashen];
+      s.updateVisualEffects(32, 32, 0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(292);
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 703,
+          targetId: ashen.id,
+          kind: ashen.kind,
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: ashen.x,
+          y: ashen.y,
+          value: 2,
+        },
+      ]);
+      expect(internals.bossLawSweepMs).toBe(480);
+      expect(
+        internals.bossLawSweepBright,
+        '[R29-R3] re-trigger within 340ms after brief !lawBadgeActive gap stays throttled (bright=false)',
+      ).toBe(false);
+
+      // Cooldown still drains cleanly to 0 even when bossLawSweepMs === 0
+      s.sim.ashers = [];
+      s.updateVisualEffects(300, 300, 0);
+      expect(internals.bossLawSweepMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+    });
+
+    it('4. [R29-R4] throttles 60Hz routine Boss HP text re-uploads (<=16/sec) with instant semantic bypass and eliminates redundant Pass 1/3 250-Asher scans via activeBossScratch', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        visualTimeMs: number;
+        activeBossScratch: Asher[];
+        lastBossBarHpTextUpdateMs: number;
+      };
+
+      // 4A. 250-Asher zero-Boss frame: Pass 1 & Pass 3 must NOT rescan all 250 ashers (only Pass 0 + Pass 2 = 2 scans, not 4!)
+      const horde: Asher[] = [];
+      for (let i = 0; i < 250; i += 1) {
+        horde.push({
+          id: 7000 + i,
+          kind: 'ash-crawler',
+          name: '灰爬者',
+          archetype: 'crawler',
+          x: 80 + ((i * 37) % 380),
+          y: 160 + ((i * 23) % 580),
+          vx: 0,
+          vy: 18,
+          speed: 18,
+          radius: 12,
+          hp: 40,
+          maxHp: 40,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.2,
+          contactDamage: 5,
+          reward: 4,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      let indexedReads = 0;
+      const proxiedHorde = new Proxy(horde, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            indexedReads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      s.sim.phase = 'combat';
+      s.sim.ashers = proxiedHorde;
+      s.worldGfx.clear();
+      s.renderWorld(1);
+      // Eliminates Pass 1 (250) + Pass 3 (250) + Law 2 rule override (250) redundant scans: drops from 2001 reads down to 1251 reads (-750 reads/frame!)
+      expect(
+        indexedReads,
+        '[R29-R4] Pass 1 & Pass 3 skip 250-Asher scans when activeBossScratch is used',
+      ).toBeLessThanOrEqual(1300);
+      expect(
+        internals.activeBossScratch.length,
+        '[R29-R4] activeBossScratch cleared after renderWorld (no stale refs)',
+      ).toBe(0);
+
+      // Living Boss walking in above TOP_ENGAGE_Y (y=24, r=38 -> y+r=62 <= 74) is STILL collected & rendered in Pass 1/3
+      const walkInBoss = makeIronspineAsher({ id: 6140, x: 270, y: 24, radius: 38, entranceComplete: false });
+      s.sim.ashers = [walkInBoss, ...horde.slice(0, 10)];
+      s.worldGfx.clear();
+      s.renderWorld(1);
+      expect(internals.activeBossScratch.length).toBe(0);
+      expect(s.bossInputScratch.activeBoss).toBe(walkInBoss);
+
+      // 4B. 60Hz continuous damage throttles routine Boss HP text re-uploads to <=16/sec while bar fill stays 60Hz, and semantic changes bypass immediately
+      const boss = makeAshencrownAsher({
+        id: 6141,
+        formIndex: 2,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 400,
+        maxShield: 400,
+        entranceComplete: true,
+        telegraphKind: null,
+        telegraphTicksLeft: 0,
+        telegraphTotalTicks: 0,
+      });
+      s.sim.tide = 20;
+      s.sim.ashers = [boss];
+      internals.visualTimeMs = 1000;
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 300, pendingSpawns: [], activeBoss: boss, visualTimeMs: 1000 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+
+      const setTextSpy = vi.spyOn(s.bossBarHpLabel, 'setText');
+      for (let frame = 1; frame <= 60; frame += 1) {
+        internals.visualTimeMs = 1000 + frame * (1000 / 60);
+        boss.hp = Math.max(100, 5000 - frame * 10);
+        s.bossPresentation.update(
+          { tide: 20, tideTick: 300 + frame, pendingSpawns: [], activeBoss: boss, visualTimeMs: internals.visualTimeMs },
+          1000 / 60,
+          DEFAULT_ACCESSIBILITY,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+      }
+      expect(
+        setTextSpy.mock.calls.length,
+        '[R29-R4] 60Hz continuous Boss damage throttles HP label setText from 60/sec to <= 16/sec',
+      ).toBeLessThanOrEqual(16);
+      expect(setTextSpy.mock.calls.length).toBeGreaterThanOrEqual(12);
+
+      // Semantic bypass 1: telegraph start 16ms after last update MUST update text IMMEDIATELY
+      setTextSpy.mockClear();
+      internals.visualTimeMs = internals.lastBossBarHpTextUpdateMs + 16;
+      boss.telegraphKind = 'ranged_barrage';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 60;
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(setTextSpy).toHaveBeenCalledTimes(1);
+      expect(s.bossBarHpLabel.text).toContain('[可反噬盾]');
+
+      // Semantic bypass 2: shield break (>0 -> 0) 16ms later MUST update text IMMEDIATELY
+      setTextSpy.mockClear();
+      internals.visualTimeMs = internals.lastBossBarHpTextUpdateMs + 16;
+      boss.shield = 0;
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 370, pendingSpawns: [], activeBoss: boss, visualTimeMs: internals.visualTimeMs },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(setTextSpy).toHaveBeenCalledTimes(1);
+      expect(s.bossBarHpLabel.text).toContain('[齐射可断]');
+
+      // Semantic bypass 3: HP hitting 0 (death) 16ms later MUST update text IMMEDIATELY
+      setTextSpy.mockClear();
+      internals.visualTimeMs = internals.lastBossBarHpTextUpdateMs + 16;
+      boss.hp = 0;
+      s.sim.ashers = [];
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 371, pendingSpawns: [], activeBoss: null, visualTimeMs: internals.visualTimeMs },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(setTextSpy).toHaveBeenCalledTimes(1);
+      expect(s.bossBarHpLabel.text).toBe('0 / 5000');
+      setTextSpy.mockRestore();
+    });
+  });
+
+  describe('Commit #62: [R30-P2-1] resolveBossStaggerRatio SSOT alignment with DEFAULT_INTERRUPT_STAGGER_TICKS (27)', () => {
+    it('[R30-P2-1] non-phaseCi Boss interrupts (Veilcaster P2/P3, Ironspine P3, Ashencrown P2/P3) start at 100% full stagger bar/ratio at DEFAULT_INTERRUPT_STAGGER_TICKS (27) while preserving Breachfang 54t/45t', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossStaggerRatio: (asher: Asher) => number;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+      };
+
+      const nonPhaseCiCases = [
+        {
+          label: 'T10 Veilcaster P2',
+          tide: 10,
+          boss: makeVeilcasterAsher({
+            id: 6201,
+            formIndex: 2,
+            hp: 900,
+            maxHp: 1500,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T10 Veilcaster P3',
+          tide: 10,
+          boss: makeVeilcasterAsher({
+            id: 6202,
+            formIndex: 3,
+            hp: 400,
+            maxHp: 1500,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T5 Ironspine P3',
+          tide: 5,
+          boss: makeIronspineAsher({
+            id: 6203,
+            formIndex: 3,
+            hp: 160,
+            maxHp: 560,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T20 Ashencrown P2',
+          tide: 20,
+          boss: makeAshencrownAsher({
+            id: 6204,
+            formIndex: 2,
+            hp: 4200,
+            maxHp: 7200,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T20 Ashencrown P3',
+          tide: 20,
+          boss: makeAshencrownAsher({
+            id: 6205,
+            formIndex: 3,
+            hp: 2000,
+            maxHp: 7200,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+      ];
+
+      for (const tc of nonPhaseCiCases) {
+        expect(
+          internals.resolveBossStaggerRatio(tc.boss),
+          `${tc.label} tick-0 stagger ratio must be 1.0 (not 27/54 = 0.5)`,
+        ).toBeCloseTo(1, 6);
+
+        // Verify Top Boss HP Bar 3px golden stagger drain bar spans full trough width at tick 0
+        s.sim.phase = 'combat';
+        s.sim.tide = tc.tide;
+        s.sim.ashers = [tc.boss];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.bossPresentation.update(
+          { tide: tc.tide, tideTick: 300, pendingSpawns: [], activeBoss: tc.boss, visualTimeMs: 600 },
+          16,
+          s.accessibility,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const staggerBarRect = s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0xfbbf24 &&
+            o.h === 3 &&
+            (o.y ?? 0) >= 88 &&
+            (o.y ?? 0) <= 104,
+        );
+        expect(staggerBarRect, `${tc.label} draws 3px golden stagger sub-track`).toBeDefined();
+        expect(
+          staggerBarRect!.w,
+          `${tc.label} golden stagger sub-track starts at 100% trough width (416px)`,
+        ).toBeCloseTo(s.bossPresentation.getState().bar.width, 1);
+
+        // Mid-drain (half of 27 ticks -> ~0.481)
+        tc.boss.chargeInterruptStaggerTicks = Math.floor(DEFAULT_INTERRUPT_STAGGER_TICKS / 2);
+        expect(internals.resolveBossStaggerRatio(tc.boss)).toBeCloseTo(
+          Math.floor(DEFAULT_INTERRUPT_STAGGER_TICKS / 2) / DEFAULT_INTERRUPT_STAGGER_TICKS,
+          6,
+        );
+      }
+
+      // Preserve explicit phase.chargeInterrupt.staggerSec denominators for T15 Breachfang P1 & P3 from SSOT
+      const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+      const bfP1Total = Math.round(bfDef.phases[0]!.chargeInterrupt!.staggerSec * 60);
+      const bfP3Total = Math.round(bfDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const bfP1 = makeBreachfangAsher({
+        id: 6206,
+        formIndex: 1,
+        chargeInterruptStaggerTicks: Math.floor(bfP1Total / 2),
+      });
+      expect(internals.resolveBossStaggerRatio(bfP1), 'Breachfang P1 half stagger').toBeCloseTo(
+        Math.floor(bfP1Total / 2) / bfP1Total,
+        6,
+      );
+      const bfP3 = makeBreachfangAsher({
+        id: 6207,
+        formIndex: 3,
+        chargeInterruptStaggerTicks: bfP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
     });
   });
 });
