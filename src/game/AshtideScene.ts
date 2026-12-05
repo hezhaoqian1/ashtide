@@ -21450,12 +21450,15 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled && Number.isFinite(rawAsherFlash) && rawAsherFlash > 0;
     const asherFlashIntensity = flashVisible ? clamp(rawAsherFlash, 0, 1) : 0;
     const hasFastTri = typeof g.fillTriangle === 'function';
+    const bossBarState = this.bossPresentation.getState().bar;
+    const bossBarHudActive =
+      this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
     const overlayClip = this.asherOverlayClipScratch;
     overlayClip.minX = ROAD_LEFT;
     overlayClip.maxX = ROAD_RIGHT;
     overlayClip.minY = this.bossLawBadgeVisible
       ? 130
-      : this.bossBarBoundsApplied
+      : bossBarHudActive
         ? 109
         : TOP_ENGAGE_Y;
     overlayClip.maxY = DEFENSE_LINE_Y;
@@ -22162,7 +22165,7 @@ export class AshtideScene extends Phaser.Scene {
       if (shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
         const barSafeTopY = this.bossLawBadgeVisible
           ? 131
-          : this.bossBarBoundsApplied
+          : bossBarHudActive
             ? 110
             : TOP_BAR_SAFE_Y;
         const barLayout = computeAsherBarLayout(
@@ -22294,7 +22297,7 @@ export class AshtideScene extends Phaser.Scene {
       const wakeHasShield = asher.maxShield > 0 && asher.shield > 0;
       const wakeBarSafeTopY = this.bossLawBadgeVisible
         ? 131
-        : this.bossBarBoundsApplied
+        : bossBarHudActive
           ? 110
           : TOP_BAR_SAFE_Y;
       const wakeBelowOffset =
@@ -22321,7 +22324,7 @@ export class AshtideScene extends Phaser.Scene {
         ? this.barLayoutScratch.topEdge - 7.5
         : cy - r - 12;
       const wakeClip =
-        this.bossBarBoundsApplied || this.bossLawBadgeVisible
+        bossBarHudActive || this.bossLawBadgeVisible
           ? this.enrageWakeClipScratch
           : overlayClip;
       if (wakeClip !== overlayClip) {
@@ -24647,7 +24650,7 @@ export class AshtideScene extends Phaser.Scene {
     const hasShield = asher.maxShield > 0 && asher.shield > 0;
     const barSafeTopY = this.bossLawBadgeVisible
       ? 131
-      : this.bossBarBoundsApplied
+      : bossBarHudActive
         ? 110
         : TOP_BAR_SAFE_Y;
     const barLayout = computeAsherBarLayout(

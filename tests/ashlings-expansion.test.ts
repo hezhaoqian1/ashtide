@@ -19047,12 +19047,27 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       }
     });
 
-    it('27.2 [Defect 4b] #15 Reactive Counterbarrage preserves full -2 heat refund on cold turret (heat=0/1) for #10 flare-skitter & #8 scorch-hexer, keeps warm parity (heat=20 -> 28), and skips refund while overheated', () => {
+    it('27.2 [Defect 4b] #15 Reactive Counterbarrage preserves full heatRefundOnHit from UPGRADE_CARDS SSOT on cold turret (heat=0/1) for #10 flare-skitter & #8 scorch-hexer, keeps warm parity, and skips refund while overheated', () => {
       const skitterSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['flare-skitter']!);
       const hexerSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['scorch-hexer']!);
       const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
       const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
       expect(counterCard).toBeDefined();
+      const counterEffect = counterCard.ruleHook.effects.find(
+        (
+          e,
+        ): e is Extract<
+          (typeof counterCard.ruleHook.effects)[number],
+          { kind: 'hit_triggered_counter_salvo' }
+        > => e.kind === 'hit_triggered_counter_salvo',
+      )!;
+      expect(counterEffect).toBeDefined();
+      const heatRefund = counterEffect.heatRefundOnHit;
+      expect(heatRefund).toBeGreaterThan(0);
+      const skitterHeat = skitterSpec.turretHeatOnHit!;
+      const hexerHeat = hexerSpec.turretHeatOnHit!;
+      expect(skitterHeat).toBeGreaterThan(heatRefund);
+      expect(hexerHeat).toBeGreaterThan(heatRefund);
 
       const runSkitterCase = (seed: number, initHeat: number, overheated = false) => {
         const sim = createSimState(seed, {
@@ -19079,6 +19094,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           ]),
         });
         expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
+        expect(sim.cardMods.counterSalvoHeatRefund).toBeCloseTo(heatRefund, 5);
         stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
         const skitter = sim.ashers.find((a) => a.kind === 'flare-skitter')!;
         const target = sim.ashers.find((a) => a.kind === 'ash-dragger')!;
@@ -19112,6 +19128,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           ]),
         });
         expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
+        expect(sim.cardMods.counterSalvoHeatRefund).toBeCloseTo(heatRefund, 5);
         stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
         const hexer = sim.ashers.find((a) => a.kind === 'scorch-hexer')!;
         expect(hexer).toBeDefined();
@@ -19125,27 +19142,27 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         return { sim, evs, hexer };
       };
 
-      // A. Cold turret (heat = 0) + #10 flare-skitter (+10 heat) -> 8 (full -2 refund preserved!)
+      // A. Cold turret (heat = 0) + #10 flare-skitter (+10 heat) -> full -heatRefund preserved!
       const skitterCold0 = runSkitterCase(27042, 0);
       expect(skitterCold0.sim.hp).toBe(500 - 14);
-      expect(skitterCold0.sim.turret.heat).toBeCloseTo(8, 5);
+      expect(skitterCold0.sim.turret.heat).toBeCloseTo(skitterHeat - heatRefund, 5);
       expect(skitterCold0.evs.some((e) => e.type === 'hit' && e.targetId === skitterCold0.target.id)).toBe(true);
 
-      // B. Cold turret (heat = 0) + #8 scorch-hexer (+9 heat) -> 7 (full -2 refund preserved!)
+      // B. Cold turret (heat = 0) + #8 scorch-hexer (+9 heat) -> full -heatRefund preserved!
       const hexerCold0 = runHexerCase(27043, 0);
       expect(hexerCold0.sim.hp).toBe(500 - 3);
-      expect(hexerCold0.sim.turret.heat).toBeCloseTo(7, 5);
+      expect(hexerCold0.sim.turret.heat).toBeCloseTo(hexerHeat - heatRefund, 5);
       expect(hexerCold0.evs.some((e) => e.type === 'hit' && e.targetId === hexerCold0.hexer.id)).toBe(true);
 
-      // C. Partially warm turret (heat = 1) + #10 (+10 heat) -> 9; + #8 (+9 heat) -> 8
+      // C. Partially warm turret (heat = 1) + #10 / #8 -> full refund preserved without underflow clamp loss
       const skitterCold1 = runSkitterCase(27044, 1);
-      expect(skitterCold1.sim.turret.heat).toBeCloseTo(9, 5);
+      expect(skitterCold1.sim.turret.heat).toBeCloseTo(1 + skitterHeat - heatRefund, 5);
       const hexerCold1 = runHexerCase(27045, 1);
-      expect(hexerCold1.sim.turret.heat).toBeCloseTo(8, 5);
+      expect(hexerCold1.sim.turret.heat).toBeCloseTo(1 + hexerHeat - heatRefund, 5);
 
-      // D. Warm turret (heat = 20) + #10 (+10 heat) -> exact parity 28 (20 - 2 + 10)
+      // D. Warm turret (heat = 20) + #10 -> exact parity (20 - heatRefund + skitterHeat)
       const skitterWarm20 = runSkitterCase(27046, 20);
-      expect(skitterWarm20.sim.turret.heat).toBeCloseTo(28, 5);
+      expect(skitterWarm20.sim.turret.heat).toBeCloseTo(20 - heatRefund + skitterHeat, 5);
 
       // E. Overheated turret does NOT refund heat (stays overheated at initial heat)
       const skitterOverheated = runSkitterCase(27047, 60, true);
@@ -26078,16 +26095,21 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(t14Ram.count).toBe(3);
       expect(t14Ram.intervalSec).toBeLessThanOrEqual(4.0);
 
-      // T17-T19 total non-boss EHP strictly below pre-Commit-33 baseline (13970 / 14843 / 16208)
-      const preT17to19 = { 17: 13970, 18: 14843, 19: 16208 } as const;
-      for (const tideNum of [17, 18, 19] as const) {
+      // T16-T19 total non-boss EHP strictly below pre-Commit-33 baseline (11428 / 13970 / 14843 / 16208)
+      const preT16to19 = { 16: 11428, 17: 13970, 18: 14843, 19: 16208 } as const;
+      for (const tideNum of [16, 17, 18, 19] as const) {
         const tideDef = TIDES[tideNum - 1]!;
         const resolved = resolveExpansionTideSpawnGroups(tideNum, tideDef.groups);
         const postEhp = calcGroupsEhp(resolved, tideDef.hpScale);
         expect(postEhp, `T${tideNum} EHP must not inflate vs pre-Commit-33`).toBeLessThan(
-          preT17to19[tideNum],
+          preT16to19[tideNum],
         );
       }
+      const t16PostEhp = calcGroupsEhp(
+        resolveExpansionTideSpawnGroups(16, TIDES[15]!.groups),
+        TIDES[15]!.hpScale,
+      );
+      expect(Math.round(t16PostEhp)).toBe(11258);
 
       // 4. Every rule in EXPANSION_TIDE_REPLACEMENTS satisfies Set(introducedIds) === Set(addGroups)
       for (const [key, rule] of Object.entries(EXPANSION_TIDE_REPLACEMENTS)) {
@@ -26158,6 +26180,23 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         introducedIds: ['scorch-hexer'],
         reduceCounts: { 'ember-spitter': 2 },
         addGroups: [{ ashlingId: 'scorch-hexer', count: 2, startDelaySec: 1.4, intervalSec: 2.2 }],
+      });
+      // T11 schedule zero-mutation (bit-identical)
+      expect(EXPANSION_TIDE_REPLACEMENTS[11]).toEqual({
+        tideNumber: 11,
+        introducedIds: ['flare-skitter', 'slag-aegis', 'ash-warder', 'scorch-hexer'],
+        reduceCounts: {
+          'cinder-dart': 8,
+          'ash-dragger': 8,
+          'slag-carapace': 2,
+          'ember-spitter': 2,
+        },
+        addGroups: [
+          { ashlingId: 'flare-skitter', count: 5, startDelaySec: 1.2, intervalSec: 1.35 },
+          { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+          { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.0, intervalSec: 4.4 },
+          { ashlingId: 'scorch-hexer', count: 2, startDelaySec: 1.4, intervalSec: 1.8 },
+        ],
       });
     });
 
@@ -26246,6 +26285,23 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(contrastRatioHex(wt.color, wt.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.01);
             expect(contrastRatioHex(wt.color, wt.alpha, 0x333845)).toBeGreaterThanOrEqual(3.01);
           }
+
+          // A3: Overhead-HP-bar transition boundary rows (y=145 flips HP bar overhead at topEdge=110.5 -> wake above HP bar 100% clipped <110; y=152 straddles 110 -> all wake triMinY >= 110)
+          const ram145 = makeEnragedRam(145);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram145, 270, 145, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(getWakeTris(s.worldGfx, 145, 18)).toHaveLength(0);
+
+          const ram152 = makeEnragedRam(152);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram152, 270, 152, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const wake152Boss = getWakeTris(s.worldGfx, 152, 18);
+          expect(wake152Boss.length).toBeGreaterThan(0);
+          for (const wt of wake152Boss) {
+            expect(Math.min(wt.y0, wt.y1, wt.y2)).toBeGreaterThanOrEqual(110 - 1e-6);
+          }
         }
 
         // B. Ashencrown Law Badge active (bossLawBadgeVisible=true -> minY = 131)
@@ -26279,6 +26335,85 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(contrastRatioHex(wt.color, wt.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.01);
             expect(contrastRatioHex(wt.color, wt.alpha, 0x333845)).toBeGreaterThanOrEqual(3.01);
           }
+
+          // B3: Overhead-HP-bar transition boundary rows (y=166 flips HP bar overhead at topEdge=131.5 -> wake above HP bar 100% clipped <131; y=173 straddles 131 -> all wake triMinY >= 131)
+          const ram166 = makeEnragedRam(166);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram166, 270, 166, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(getWakeTris(s.worldGfx, 166, 18)).toHaveLength(0);
+
+          const ram173 = makeEnragedRam(173);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram173, 270, 173, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const wake173Law = getWakeTris(s.worldGfx, 173, 18);
+          expect(wake173Law.length).toBeGreaterThan(0);
+          for (const wt of wake173Law) {
+            expect(Math.min(wt.y0, wt.y1, wt.y2)).toBeGreaterThanOrEqual(131 - 1e-6);
+          }
+        }
+
+        // B4. [Review c5aee3ea P1] Boss-bar kill-drain / unsynced-flag case:
+        //     bossBarBoundsApplied = false, bossLawBadgeVisible = false, while bossPresentation.getState().bar is visible & draining (alpha = 0.5 > 0.01)
+        const barState = s.bossPresentation.getState().bar as unknown as {
+          visible: boolean;
+          alpha: number;
+        };
+        const prevBarVisible = barState.visible;
+        const prevBarAlpha = barState.alpha;
+        try {
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          barState.visible = true;
+          barState.alpha = 0.5;
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+
+          // Full-detail y = 115: 0 wake tris (<110) AND overhead HP bar flips below hull (>= 110, zero rects y < 110)
+          const ram115Drain = makeEnragedRam(115);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram115Drain, 270, 115, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(getWakeTris(s.worldGfx, 115, 18)).toHaveLength(0);
+          const barRects115 = s.worldGfx.rects.filter((rc) => rc.w >= 36 && rc.h >= 4 && rc.h <= 10);
+          expect(barRects115.length).toBeGreaterThan(0);
+          for (const rc of barRects115) {
+            expect(
+              rc.y,
+              `kill-drain full-detail HP bar rect y=${rc.y} must flip below hull (>= 110)`,
+            ).toBeGreaterThanOrEqual(110);
+          }
+
+          // swarm_lod renderY = 115 (y=150 >= SWARM_LOD_HP_BAR_MIN_Y): HP bar also flips below hull (>= 110, zero rects y < 110)
+          const ramLodDrain = makeEnragedRam(150);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ramLodDrain, 270, 115, 80, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const lodBarRects115 = s.worldGfx.rects.filter((rc) => rc.w >= 28 && rc.h >= 4 && rc.h <= 8);
+          expect(lodBarRects115.length).toBeGreaterThan(0);
+          for (const rc of lodBarRects115) {
+            expect(
+              rc.y,
+              `kill-drain swarm_lod HP bar rect y=${rc.y} must flip below hull (>= 110)`,
+            ).toBeGreaterThanOrEqual(110);
+          }
+
+          // Boundary row y = 144 under kill-drain: visible wake tris emitted, EVERY vertex >= 110
+          const ram144Drain = makeEnragedRam(144);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram144Drain, 270, 144, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const wake144Drain = getWakeTris(s.worldGfx, 144, 18);
+          expect(wake144Drain.length).toBeGreaterThan(0);
+          for (const wt of wake144Drain) {
+            expect(
+              Math.min(wt.y0, wt.y1, wt.y2),
+              'kill-drain y=144 wake triMinY must be >= 110',
+            ).toBeGreaterThanOrEqual(110 - 1e-6);
+          }
+        } finally {
+          barState.visible = prevBarVisible;
+          barState.alpha = prevBarAlpha;
         }
 
         // C. Non-Boss tide (bossBarBoundsApplied=false, bossLawBadgeVisible=false -> minY stays TOP_ENGAGE_Y = 74)
