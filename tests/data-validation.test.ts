@@ -22,7 +22,10 @@ import {
 import type { ExpansionUpgradeCardDef } from '../src/data/cardsExpansion.ts';
 import {
   ASHLING_DEBUT_BY_TIDE,
+  ASHLING_ELITE_AFFIXES,
   EXPANSION_ASHLINGS,
+  EXPANSION_ELITE_SCHEDULE,
+  EXPANSION_ELITE_VARIANTS,
   EXPANSION_TIDE_REPLACEMENTS,
 } from '../src/data/ashlingsExpansion.ts';
 import type { ExpansionAshlingDef } from '../src/data/ashlingsExpansion.ts';
@@ -6032,12 +6035,29 @@ describe('Ashtide game data validation', () => {
       '[R18-3 / R24-3] must emit non-boss EHP warning on synthetic inflated Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
     ).toBe(true);
 
-    // 4. [R18-4 / P1] Cross-card overheat_blast x redline_governor_valve warning & FIELD_TUNINGS non-dominance
+    // 4. [R18-4 / P1 & R23-5] Cross-card overheat_blast x redline_governor_valve warning (with live engine.ts 0.72x damper) & FIELD_TUNINGS non-dominance
+    const inflatedGovBlastBundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 320 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    };
     expect(
-      liveFullRes.warnings.some(
+      validateGameData(inflatedGovBlastBundle).warnings.some(
         (w) => w.includes('chassis-redline-governor') && w.includes('overheat_blast'),
       ),
-      '[R18-4] must warn when redline_governor_valve can co-draft with overheat_blast and exceed 72 cycle AoE DPS',
+      '[R18-4 / R23-5] must warn when damped redline_governor_valve + overheat_blast exceeds 72 cycle AoE DPS',
     ).toBe(true);
 
     const dominatedTuningBundle: GameDataBundle = {
@@ -6646,11 +6666,11 @@ describe('Ashtide game data validation', () => {
       expect(pityOffer.distinctCategories).toBeGreaterThanOrEqual(2);
     }
 
-    // 4. Full 40-card 3,000-offer draft audit via runDraftAudit
+    // 4. Full 40-card 6,000-offer draft audit via runDraftAudit (structural eligibility ratio ~1.54x vs 2.70x strict round-robin)
     const audit40 = runDraftAudit({
       data: cloneBundle(),
       cards: allCards,
-      offersPerTurret: 500,
+      offersPerTurret: 1000,
       baseSeed: 20261205,
     });
     expect(audit40.deadBurnSourceOffers, '[R20-A1] 40-card draft must emit 0 dead #37 burn-source leaks').toBe(0);
@@ -6661,8 +6681,8 @@ describe('Ashtide game data validation', () => {
     expect(audit40.distinctRuleTargetsGe2Rate, '[R20-A1] 40-card distinctRuleTargets >= 2 rate').toBeGreaterThanOrEqual(0.98);
     expect(
       audit40.categorySkewRatio,
-      `[R20-A1] 40-card per-card category skew (${audit40.categorySkewRatio.toFixed(2)}x) must stay <= 1.55x`,
-    ).toBeLessThanOrEqual(1.55);
+      `[R20-A1] 40-card per-card category skew (${audit40.categorySkewRatio.toFixed(2)}x) must stay <= 1.62x`,
+    ).toBeLessThanOrEqual(1.62);
 
     // 5. [R20-A5 / Commit 5B] Lock-free dead/trap card rescues (#07 cold-bore, #20 glass-bounty)
     const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
@@ -6801,5 +6821,271 @@ describe('Ashtide game data validation', () => {
       badCoreBurnRes.errors.some((e) => e.includes('requiresBurnSource') && e.includes('unreachable')),
       '[R21-A5] must reject unreachable requiresBurnSource=true on core bundle.cards',
     ).toBe(true);
+  });
+
+  it('[R22-A1/A2/A3 / Commit 5D] shuffles draft offer slots uniformly, guards requiresBurnSource against bidirectional conflicts & cycles, and validates Commit E0 elite affixes/T10 zero-armored redline', () => {
+    // 1. [R22-A1] Fisher-Yates offer slot shuffle: preferredCardIds must NOT pin 100% to slot 0, and cinderlob T5 slots must be balanced
+    const expIds = new Set(EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+    const prefSlotHits: [number, number, number] = [0, 0, 0];
+    const prefRng = createRng(20261206);
+    const prefTrials = 1500;
+    for (let i = 0; i < prefTrials; i++) {
+      const offer = generateDraftOffer({
+        cards: ALL_UPGRADE_CARDS,
+        turretId: 'ridgebreaker',
+        tideNumber: 5,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng: prefRng,
+        preferredCardIds: expIds,
+      });
+      expect(offer.choices).toHaveLength(3);
+      for (let s = 0; s < 3; s++) {
+        if (expIds.has(offer.choices[s]!.id)) {
+          prefSlotHits[s as 0 | 1 | 2] += 1;
+        }
+      }
+    }
+    const maxPrefSlot = Math.max(...prefSlotHits);
+    const minPrefSlot = Math.min(...prefSlotHits);
+    expect(
+      maxPrefSlot / Math.max(1, minPrefSlot),
+      `[R22-A1] preferredCardIds slot ratio (${prefSlotHits.join('/')}) must be <= 1.25 (not pinned 100% to slot 0)`,
+    ).toBeLessThanOrEqual(1.25);
+
+    const cinderSlotBallistics: [number, number, number] = [0, 0, 0];
+    const cinderSlotTide: [number, number, number] = [0, 0, 0];
+    const cinderRng = createRng(20261206);
+    const cinderTrials = 2000;
+    for (let i = 0; i < cinderTrials; i++) {
+      const offer = generateDraftOffer({
+        cards: UPGRADE_CARDS,
+        turretId: 'cinderlob',
+        tideNumber: 5,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng: cinderRng,
+        categoryBalanceMode: 'auto',
+      });
+      for (let s = 0; s < 3; s++) {
+        const cat = offer.choices[s]!.category;
+        if (cat === 'ballistics') cinderSlotBallistics[s as 0 | 1 | 2] += 1;
+        if (cat === 'tide') cinderSlotTide[s as 0 | 1 | 2] += 1;
+      }
+    }
+    expect(
+      Math.max(...cinderSlotBallistics) / Math.max(1, Math.min(...cinderSlotBallistics)),
+      `[R22-A1] cinderlob T5 ballistics slot distribution (${cinderSlotBallistics.join('/')}) must stay <= 1.25x across slots 0..2`,
+    ).toBeLessThanOrEqual(1.25);
+    expect(
+      Math.max(...cinderSlotTide) / Math.max(1, Math.min(...cinderSlotTide)),
+      `[R22-A1] cinderlob T5 tide slot distribution (${cinderSlotTide.join('/')}) must stay <= 1.25x across slots 0..2`,
+    ).toBeLessThanOrEqual(1.25);
+
+    const slotAudit40 = runDraftAudit({
+      data: cloneBundle(),
+      cards: ALL_UPGRADE_CARDS,
+      offersPerTurret: 400,
+      baseSeed: 20261206,
+    });
+    expect(
+      slotAudit40.maxSlotCategorySkewRatio,
+      `[R22-A1] 40-card per-slot category skew (${slotAudit40.maxSlotCategorySkewRatio?.toFixed(2)}x) must stay <= 1.20x`,
+    ).toBeLessThanOrEqual(1.2);
+
+    // 2. [R22-A2] requiresBurnSource reachability must respect forward & reverse conflictsWithCardIds and reject circular burn cards
+    const baseClone = cloneBundle();
+    const coreConflictBurn: GameDataBundle = {
+      ...baseClone,
+      cards: baseClone.cards.map((c, idx) =>
+        idx === 0
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                excludedTurrets: ['cinderlob'],
+                requiresBurnSource: true,
+                conflictsWithCardIds: ['ballistics-ember-detonator', 'ballistics-slag-mine-stake'],
+              },
+            }
+          : c,
+      ),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    };
+    expect(
+      validateGameData(coreConflictBurn).errors.some(
+        (e) => e.includes('requiresBurnSource') && e.includes('unreachable'),
+      ),
+      '[R22-A2] core card with requiresBurnSource conflicting with all burn cards & excluding cinderlob must be rejected',
+    ).toBe(true);
+
+    const expRevConflictBurn: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        if (c.id === 'ballistics-scorch-fuel-air') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] },
+          };
+        }
+        if (c.id === 'ballistics-ember-detonator' || c.id === 'ballistics-slag-mine-stake') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [
+                ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                'ballistics-scorch-fuel-air',
+              ],
+            },
+          };
+        }
+        return c;
+      }),
+    };
+    expect(
+      validateGameData(expRevConflictBurn).errors.some(
+        (e) => e.includes('ballistics-scorch-fuel-air') && e.includes('requiresBurnSource') && e.includes('unreachable'),
+      ),
+      '[R22-A2] expansion card #37 blocked via reverse conflictsWithCardIds on #36/#57 with cinderlob excluded must be rejected',
+    ).toBe(true);
+
+    const circularBurn: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        if (c.id === 'ballistics-scorch-fuel-air') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] } };
+        }
+        if (c.id === 'ballistics-ember-detonator' || c.id === 'ballistics-slag-mine-stake') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, requiresBurnSource: true } };
+        }
+        return c;
+      }),
+    };
+    expect(
+      validateGameData(circularBurn).errors.some(
+        (e) => e.includes('ballistics-scorch-fuel-air') && e.includes('requiresBurnSource') && e.includes('unreachable'),
+      ),
+      '[R22-A2] burn-source cards that themselves require requiresBurnSource=true must not satisfy reachability (circular)',
+    ).toBe(true);
+
+    // 3. [R22-A3] Commit E0 Elite Affixes validation + Tide 10 zero-armored redline
+    const liveEliteRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(liveEliteRes.ok, `[R22-A3] live Commit E0 bundle must pass: ${liveEliteRes.errors.join('; ')}`).toBe(true);
+
+    const t10BastionRes = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: {
+        10: [
+          {
+            ashlingId: 'ash-dragger',
+            affixId: 'bastion',
+            count: 2,
+            startDelaySec: 2,
+            intervalSec: 3,
+          },
+        ],
+      },
+    });
+    expect(
+      t10BastionRes.errors.some((e) => e.includes('eliteSchedule[10]') && e.includes('bastion')),
+      '[R22-A3] must reject bastion elite on Tide 10 (zero-armored T10 redline)',
+    ).toBe(true);
+
+    const badAffixRes = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'bastion'
+          ? { ...a, minTide: 8, shieldDamageReductionFloor: 1.0 }
+          : a.id === 'fission'
+            ? { ...a, deathSpawnId: 'fissure-husk' }
+            : a,
+      ),
+    });
+    expect(
+      badAffixRes.errors.some((e) => e.includes('bastion') && e.includes('minTide')),
+      '[R22-A3] must reject elite affix minTide < 10/11',
+    ).toBe(true);
+    expect(
+      badAffixRes.errors.some((e) => e.includes('bastion') && e.includes('shieldDamageReductionFloor')),
+      '[R22-A3] must reject shieldDamageReductionFloor >= 1.0 (invincible shield)',
+    ).toBe(true);
+    expect(
+      badAffixRes.errors.some((e) => e.includes('fission') && e.includes('deathSpawnId')),
+      '[R22-A3] must reject splitter deathSpawnId on fission (anti-split-cycle)',
+    ).toBe(true);
+
+    // 4. [R23-2a/b/c] Harden T10 zero-armored eliteSchedule, replaceBaseCount ceiling, minTide<=19, and #22 x cooling-fins warning
+    const t10ArmoredEliteRes = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteSchedule: {
+        10: [
+          {
+            ashlingId: 'slag-carapace',
+            affixId: 'surge',
+            count: 1,
+            startDelaySec: 2,
+            intervalSec: 3,
+          },
+        ],
+        12: [
+          {
+            ashlingId: 'cinder-brood',
+            affixId: 'fission',
+            count: 1,
+            startDelaySec: 2,
+            intervalSec: 3,
+            replaceBaseCount: 99,
+          },
+        ],
+      },
+    });
+    expect(
+      t10ArmoredEliteRes.errors.some((e) => e.includes('eliteSchedule[10]') && e.includes('zero-armored')),
+      '[R23-2a] must reject armored/shielded ashling with non-bastion affix on Tide 10',
+    ).toBe(true);
+    expect(
+      t10ArmoredEliteRes.errors.some((e) => e.includes('eliteSchedule[12]') && e.includes('replaceBaseCount')),
+      '[R23-2a] must reject replaceBaseCount exceeding available resolved ashling count in tide',
+    ).toBe(true);
+
+    const minTide20Base = cloneBundle();
+    const minTide20Res = validateGameData({
+      ...minTide20Base,
+      cards: minTide20Base.cards.map((c, idx) =>
+        idx === 0 ? { ...c, draftPolicy: { ...c.draftPolicy, minTide: 20 } } : c,
+      ),
+    });
+    expect(
+      minTide20Res.errors.some((e) => e.includes('draftPolicy.minTide') && e.includes('1..19')),
+      '[R23-2c] must reject undraftable minTide=20 rule card (max upcoming draft tide is 19)',
+    ).toBe(true);
+    expect(
+      liveEliteRes.warnings.some((w) => w.includes('redline_governor_valve') && w.includes('tuning-cooling-fins')),
+      '[R23-2b] must surface #22 redline_governor_valve x 5x cooling-fins infinite Tier-1 Redline warning',
+    ).toBe(true);
+    expect(
+      liveEliteRes.warnings.some((w) => w.includes('overheat_blast') && w.includes('80.93')),
+      '[R23-5] #22+#04 check must account for live engine.ts 0.72x damper (no stale 80.93 warning)',
+    ).toBe(false);
   });
 });

@@ -1016,18 +1016,27 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         ...expInt.sim.appliedUpgrades.filter((id) => id in EXPANSION_CARD_BY_ID),
         ...expRolled.map((c) => c.id),
       ]);
+      const appliedExpSet = new Set(expInt.sim.appliedUpgrades);
       const appliedExclusiveGroups = new Set(
         expInt.sim.appliedUpgrades
           .map((id) => EXPANSION_CARD_BY_ID[id]?.draftPolicy.exclusiveGroup)
           .filter((g): g is string => g !== undefined),
       );
+      const appliedConflictIds = new Set<string>();
+      for (const id of expInt.sim.appliedUpgrades) {
+        for (const cid of EXPANSION_CARD_BY_ID[id]?.draftPolicy.conflictsWithCardIds ?? []) {
+          appliedConflictIds.add(cid);
+        }
+      }
       const expectedExpForAshlance = EXPANSION_IMPLEMENTED_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
           (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
-          (expInt.sim.appliedUpgrades.includes(c.id) ||
-            c.draftPolicy.exclusiveGroup === undefined ||
-            !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
+          (appliedExpSet.has(c.id) ||
+            ((c.draftPolicy.exclusiveGroup === undefined ||
+              !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
+              !appliedConflictIds.has(c.id) &&
+              !(c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedExpSet.has(cid)))),
       );
       expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
@@ -3404,7 +3413,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(litVerticalTicks).toHaveLength(1);
       expect(unlitVerticalTicks).toHaveLength(3);
 
-      // [AUD-02] Sentinel 4 (stripped vent-only surge): MUST render muted cyan vent-only bar with ZERO gold offensive pips/cap
+      // [AUD-02 + R63-D6c] Sentinel 4 (stripped vent-only surge): MUST render muted cyan vent-only bar with ZERO gold offensive pips/cap
+      // and MUST draw 0x141820 @ 0.94 dark backing behind the cap bar BEFORE the 0x3b8ea5 @ 0.72 cap fill (WCAG >= 3.05:1, zero strokePath)
       em.gearshiftSurgeActive = true;
       em.gearshiftSurgeOriginTier = 4;
       em.gearshiftSurgeExpireTicks = 180;
@@ -3417,6 +3427,15 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const ventOnlyRects = cueZoneRects();
       expect(ventOnlyRects.some((r) => r.color === 0xd9a438 || r.color === 0xfde047)).toBe(false);
       expect(ventOnlyRects.some((r) => r.color === 0x3b8ea5)).toBe(true);
+      const capRects = s.hudGfx.rects.filter((r) => r.x >= 289 && r.x <= 333 && r.y >= 909 && r.y <= 916);
+      const capBackIdx = capRects.findIndex(
+        (r) => r.color === 0x141820 && Math.abs(r.alpha - 0.94) < 1e-6 && r.x <= 290 && r.x + r.w >= 332 && r.y <= 911.5 && r.y + r.h >= 914.5,
+      );
+      const capMutedIdx = capRects.findIndex(
+        (r) => r.color === 0x3b8ea5 && Math.abs(r.alpha - 0.72) < 1e-6 && r.x === 290 && r.y === 911.5 && r.w === 42 && r.h === 3,
+      );
+      expect(capBackIdx, '[R63-D6c] #21 muted cap bar must have 0x141820 @ 0.94 dark backing').toBeGreaterThanOrEqual(0);
+      expect(capMutedIdx, '[R63-D6c] #21 muted cap bar must render 0x3b8ea5 @ 0.72 at exact cap rect').toBeGreaterThan(capBackIdx);
       em.gearshiftSurgeOriginTier = -1;
 
       // Stale tax active -> crimson-orange accent bar

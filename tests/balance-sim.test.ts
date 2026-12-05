@@ -3035,7 +3035,7 @@ describe('Headless balance simulator', () => {
       // and mawbore + charge-capacitor + counterbarrage must not 100% auto-win ace
       for (const partnerId of ['ballistics-shrapnel-deathburst', 'survival-reactive-counterbarrage']) {
         let pWins = 0;
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 30; i++) {
           const r = simulateRun({
             data: DATA,
             turretId: 'ridgebreaker',
@@ -3048,7 +3048,7 @@ describe('Headless balance simulator', () => {
             pWins += 1;
           }
         }
-        expect(pWins / 10, `ridgebreaker trifurcate + ${partnerId}`).toBeLessThan(0.8);
+        expect(pWins / 30, `ridgebreaker trifurcate + ${partnerId}`).toBeLessThan(0.8);
       }
       let mawChargeCounterWins = 0;
       for (let i = 0; i < 15; i++) {
@@ -4014,7 +4014,7 @@ describe('Headless balance simulator', () => {
       expect(barrageRes.telemetry.hullDamageTaken).toBeGreaterThanOrEqual(20);
       expect(barrageRes.telemetry.counterSalvoHits).toBeGreaterThanOrEqual(1);
 
-      // 2. Phase 1 reaches wall (x = 0, stopRange = 0), then drops below 70% HP into Phase 2 (stopRange = 440): MUST keep melee attacking at wall!
+      // 2. [R57-D3] Phase 1 reaches wall (x = 0, stopRange = 0), then drops below 70% HP into Phase 2 (stopRange = 440): MUST recoil off wall to standoff x=220 and cease melee!
       const gentleChipper: TurretDef = {
         ...ridgeBase,
         stats: { ...ridgeBase.stats, fireRate: 0.25, damage: 200, knockback: 0, critChance: 0 },
@@ -4066,9 +4066,9 @@ describe('Headless balance simulator', () => {
         profile: 'novice',
         enableDraft: false,
       });
-      // Boss sits at wall (x=0), enters P2 after 2 shots (~4s, ~60 dmg), and MUST keep attacking to destroy the 100-HP turret instead of freezing!
-      expect(wallRes.won).toBe(false);
-      expect(wallRes.remainingHp).toBe(0);
+      // Mirror src/sim/tidebringer.ts:937-947 & engine.ts:16200: Boss enters P2 (stopRange=440) -> recoils to x=220 and stops wall melee until P3 (stopRange=0)!
+      expect(wallRes.won).toBe(true);
+      expect(wallRes.remainingHp).toBeGreaterThan(0);
 
       // 3. Lead-prediction regression: cinderlob ace MUST hit a Tidebringer that entered Phase 2 (stopRange=440) while already closer at x=200 (never clamp aim backwards to 440!)
       const closeP2Tb: TidebringerDef = {
@@ -4243,7 +4243,7 @@ describe('Headless balance simulator', () => {
       // Before fix: isHeatVenting cleared at 60%, prematurely clearing isManualVenting before heat reached coolTargetHeat (48%)!
       expect(ventRes.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
 
-      // 3. [HIGH-3] Phase 1->2 wall-transition Tidebringer at x=0 (stopRange=440) MUST break hold-fire / trigger attackingNow & imminent melee!
+      // 3. [HIGH-3] Phase 1->2 wall-parked Tidebringer at x=0 (stopRange=0) MUST break hold-fire / trigger attackingNow & imminent melee!
       const wallBoss = {
         ...ironspine,
         spawnDelaySec: 0,
@@ -4252,7 +4252,7 @@ describe('Headless balance simulator', () => {
         attackCooldownSec: 0.5,
         phases: [
           { ...ironspine.phases[0], hpThresholdRatio: 1, speed: 40000, stopRange: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
-          { ...ironspine.phases[1], hpThresholdRatio: 0.9, speed: 10, stopRange: 440, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...ironspine.phases[1], hpThresholdRatio: 0.9, speed: 10, stopRange: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
           { ...ironspine.phases[2], hpThresholdRatio: 0.05, speed: 10, stopRange: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
         ] as const,
       };
@@ -6895,6 +6895,524 @@ describe('Headless balance simulator', () => {
         withOutOfRangeCounter.telemetry.shotsFired,
         `[R21-A6a] #15 with 0 counter shots fired must NOT stagger normal fire (${withOutOfRangeCounter.telemetry.shotsFired} vs baseline ${baseNoCounter.telemetry.shotsFired})`,
       ).toBe(baseNoCounter.telemetry.shotsFired);
+    });
+
+    it('[R22-A4/A6 & R57-D3 / Commit 5D] enforces 0.04 barrage threshold, 0.45s default stagger, P1->P2 wall recoil, Ironspine P3 0.35x lead, T20 P2 exposed core, and #07 hotThreshold +1e-6', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const ironspine = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-ironspine')!;
+      const veilcaster = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-veilcaster')!;
+      const ashencrown = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-ashencrown')!;
+      const chokeBase = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const inlineChoke: UpgradeCardDef = {
+        ...chokeBase,
+        ruleHook: {
+          ...chokeBase.ruleHook,
+          effects: [{ kind: 'corridor_chokepoint_compression', spawnWidthMultiplier: 0.001, enemyHpMultiplier: 1 }],
+        },
+      };
+      const cardsWithInline = UPGRADE_CARDS.map((c) => (c.id === inlineChoke.id ? inlineChoke : c));
+      const mkBossTide = (tideNumber: number, label: string): TideDef => ({
+        tideNumber,
+        label,
+        phase: 'endgame',
+        isEliteTide: true,
+        hpScale: 1,
+        groups: [],
+      });
+
+      // 1. [R57-D3 / A4-1] Non-law ranged_barrage uses BARRAGE_INTERRUPT_THRESHOLD_RATIO (0.04) + 30% shield backfire
+      const runBarrageThresholdProbe = (shotDmg: number) => {
+        const tb: TidebringerDef = {
+          ...veilcaster,
+          tideNumber: 10,
+          spawnDelaySec: 0,
+          baseHp: 1000,
+          contactDamage: 1,
+          attackCooldownSec: 99,
+          phases: [
+            {
+              ...veilcaster.phases[1],
+              phaseIndex: 1,
+              hpThresholdRatio: 1,
+              transitionStaggerSec: 0,
+              speed: 40000,
+              stopRange: 500,
+              shieldGrantRatio: 0.075, // shield = 75
+              shieldDamageReduction: 0,
+              summon: undefined,
+              shieldTether: undefined,
+              chargeInterrupt: undefined,
+              ruleOverride: undefined,
+              pressure: {
+                kind: 'ranged_barrage',
+                intervalSec: 0.01,
+                telegraphSec: 0.5,
+                projectileCount: 1,
+                damagePerHit: 80,
+                range: 1000,
+              },
+            },
+            { ...veilcaster.phases[1], hpThresholdRatio: 0.05, summon: undefined, pressure: undefined },
+            { ...veilcaster.phases[2], hpThresholdRatio: 0.01, summon: undefined, pressure: undefined },
+          ] as const,
+        };
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: shotDmg,
+            fireRate: 0.001, // 1 shot only on tick 0? Wait: telegraph starts at t=0.05 -> fire at t=0.15 via delay!
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            range: 700,
+          },
+          hull: { maxHp: 60, tideClearRepair: 0 },
+        };
+        // Wait: spawnDelaySec=0.05 & fireRate=4 fires 1 shot at t=0.10 while telegraphing, then turret dies if not interrupted!
+        // Cleaner: boss starts at x=1000, speed=10000 (arrives at x=500 on tick 0, telegraph starts tick 1 t=0.05, fires barrage at t=0.55).
+        // Turret fires at t=0 (range=700: boss already at 500 -> hits at t=0 before telegraph; second shot at fireRate=4 fires at t=0.25 DURING telegraph!).
+        // Use shotDmg/2 per shot? Better: boss starts with attackRange=500, spawnDelaySec=0, telegraphSec=0.40, intervalSec=0.01:
+        // Tick 0: boss spawns at x=1000 -> moves to 500 -> pressureTimer=0.01 -> enters telegraph? No: pressureTimer starts at intervalSec*0.35 = 0.0035 -> tick 0 decrements to <=0 -> enters telegraph ON TICK 0 BEFORE Step 6 turret fires!
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            tides: [mkBossTide(10, '第10潮·R57-D3齐射4%打断验真')],
+            tidebringers: [tb],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [inlineChoke.id, 'tide-armor-salvage-bounty'],
+          enableDraft: false,
+        });
+      };
+      const barrageInt55 = runBarrageThresholdProbe(55); // 5.5% >= 4% (40), < 10% (100): interrupts & 23 backfire shatters remaining 20 shield!
+      expect(
+        barrageInt55.telemetry.armorSalvagePulses,
+        '[R57-D3] 55 dmg (5.5% >= 4% BARRAGE_INTERRUPT_THRESHOLD_RATIO) must interrupt non-law ranged_barrage and trigger 30% shield backfire break',
+      ).toBe(1);
+      const barrageNoInt35 = runBarrageThresholdProbe(35); // 3.5% < 4% (40): must NOT interrupt!
+      expect(
+        barrageNoInt35.telemetry.armorSalvagePulses,
+        '[R57-D3] negative control: 35 dmg (3.5% < 4%) must NOT interrupt ranged_barrage',
+      ).toBe(0);
+      expect(barrageNoInt35.telemetry.hullDamageTaken).toBeGreaterThanOrEqual(80);
+
+      // 2. [R57-D3 / A4-2] Default 0.45s (DEFAULT_INTERRUPT_STAGGER_TICKS=27) non-invulnerable stagger when chargeInterrupt === undefined
+      const runDefaultStaggerProbe = (shotDmg: number, fireRate = 0.001) => {
+        const tb: TidebringerDef = {
+          ...ironspine,
+          tideNumber: 5,
+          spawnDelaySec: 0,
+          baseHp: 1000,
+          contactDamage: 500,
+          attackCooldownSec: 0.1,
+          phases: [
+            {
+              ...ironspine.phases[2],
+              phaseIndex: 1,
+              hpThresholdRatio: 1,
+              transitionStaggerSec: 0,
+              speed: 2000,
+              stopRange: 0,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              chargeInterrupt: undefined,
+              pressure: {
+                kind: 'lunge_surge',
+                intervalSec: 0.05,
+                telegraphSec: 0.05,
+                durationSec: 10,
+                speedMultiplier: 1,
+                surgeKnockbackResist: 0.95,
+              },
+            },
+            { ...ironspine.phases[1], hpThresholdRatio: 0.05, summon: undefined, pressure: undefined },
+            { ...ironspine.phases[2], hpThresholdRatio: 0.01, summon: undefined, pressure: undefined },
+          ] as const,
+        };
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: shotDmg,
+            fireRate,
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            range: 1000,
+          },
+          hull: { maxHp: 100, tideClearRepair: 0 },
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            tides: [mkBossTide(5, '第5潮·R57-D3默认0.45s僵直验真')],
+            tidebringers: [tb],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [inlineChoke.id],
+          enableDraft: false,
+        });
+      };
+      // Boss spawns at x=1000, speed=200; intervalSec=0.05 -> enters telegraph on tick 0 (t=0.00, telegraph=0.15s).
+      // Shot 1 at t=0.00 hits for 120 (>= 10% = 100) -> interrupts & applies 0.45s default stagger (net +0.30s..+0.40s halt vs 0.15s telegraph)!
+      const staggerInt = runDefaultStaggerProbe(120);
+      const staggerNoInt = runDefaultStaggerProbe(1);
+      const staggerIntDur = staggerInt.tideStats[0]?.durationSec ?? 0;
+      const staggerNoIntDur = staggerNoInt.tideStats[0]?.durationSec ?? 0;
+      expect(
+        staggerIntDur - staggerNoIntDur,
+        `[R57-D3] interrupting non-ci boss must apply 0.45s default stagger (delta=${(staggerIntDur - staggerNoIntDur).toFixed(2)}s)`,
+      ).toBeGreaterThanOrEqual(0.25);
+      // Non-invulnerability during default stagger: fast fireRate=5 deals follow-up shots during the 0.45s stagger window and kills the 1000-HP boss!
+      const staggerNonInvuln = runDefaultStaggerProbe(350, 5);
+      expect(staggerNonInvuln.won, '[R57-D3] default interrupt stagger must NOT be invulnerable').toBe(true);
+
+      // 3. [R57-D3 / A4-3] P1->P2 wall recoil (Ironspine bodyRadius=38 -> wallClearRoad=96u, P2 stopRange=440 -> safeStandoffRoad=220u)
+      const runWallRecoilProbe = (turretRange: number, p1StopRange: number) => {
+        const tb: TidebringerDef = {
+          ...ironspine,
+          tideNumber: 5,
+          spawnDelaySec: 0,
+          baseHp: 1000,
+          contactDamage: 10,
+          attackCooldownSec: 5,
+          phases: [
+            {
+              ...ironspine.phases[0],
+              hpThresholdRatio: 1,
+              speed: 40000,
+              stopRange: p1StopRange,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: undefined,
+            },
+            {
+              ...ironspine.phases[1],
+              hpThresholdRatio: 0.7,
+              transitionStaggerSec: 0,
+              stopRange: 440,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: undefined,
+            },
+            {
+              ...ironspine.phases[2],
+              hpThresholdRatio: 0.05,
+              transitionStaggerSec: 0,
+              stopRange: 0,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: undefined,
+            },
+          ] as const,
+        };
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: 400,
+            fireRate: 5,
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            range: turretRange,
+          },
+          hull: { maxHp: 100, tideClearRepair: 0 },
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            tides: [mkBossTide(5, '第5潮·R57-D3贴壁回弹验真')],
+            tidebringers: [tb],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [inlineChoke.id],
+          enableDraft: false,
+        });
+      };
+      // P1 at wall (x=0): Shot 1 pushes into P2 -> recoils to x=220 > range=200 -> turret loses lock (shotsFired=1) and stops taking P2 melee!
+      const recoilOutOfRange = runWallRecoilProbe(200, 0);
+      expect(
+        recoilOutOfRange.telemetry.shotsFired,
+        '[R57-D3] wall-parked Boss entering P2 (stopRange=440) must recoil to x=220 (> range=200), so shotsFired === 1',
+      ).toBe(1);
+      expect(recoilOutOfRange.telemetry.hullDamageTaken).toBeLessThanOrEqual(20);
+      // Same recoil with range=230 >= 220: turret keeps hitting at x=220 and kills Boss!
+      const recoilInRange = runWallRecoilProbe(230, 0);
+      expect(recoilInRange.won, '[R57-D3] range=230 must still reach Boss after wall recoil to x=220').toBe(true);
+      // Negative control: P1 stopRange=200 (>= wallClearRoad=96) -> NO recoil on P2 transition -> range=205 still kills Boss!
+      const noRecoilClear = runWallRecoilProbe(205, 200);
+      expect(noRecoilClear.won, '[R57-D3] Boss already clear of wall (x=200 >= 96u) must NOT recoil').toBe(true);
+
+      // 4. [Boss #63 / A4-4] T5 Ironspine P3 lunge_surge 0.35x opening lead (1.575s vs 4.5s)
+      const runIronspineLeadProbe = (bossId: TidebringerDef['id']) => {
+        const tb: TidebringerDef = {
+          ...ironspine,
+          id: bossId,
+          tideNumber: 5,
+          spawnDelaySec: 0,
+          baseHp: 1000,
+          contactDamage: 500,
+          attackCooldownSec: 0.1,
+          phases: [
+            {
+              ...ironspine.phases[0],
+              hpThresholdRatio: 1,
+              speed: 40000,
+              stopRange: 260,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: undefined,
+            },
+            {
+              ...ironspine.phases[1],
+              hpThresholdRatio: 0.9,
+              transitionStaggerSec: 0,
+              speed: 1,
+              stopRange: 260,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: undefined,
+            },
+            {
+              ...ironspine.phases[2],
+              hpThresholdRatio: 0.8,
+              transitionStaggerSec: 0,
+              speed: 50,
+              stopRange: 0,
+              shieldGrantRatio: 0,
+              summon: undefined,
+              pressure: {
+                kind: 'lunge_surge',
+                intervalSec: 4.5,
+                telegraphSec: 0.75,
+                durationSec: 1.1,
+                speedMultiplier: 2.2,
+                surgeKnockbackResist: 0.95,
+              },
+            },
+          ] as const,
+        };
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: 250,
+            fireRate: 20, // 2 shots (t=0 -> P2 clamped 900, t=0.05 -> P3 clamped 800), then stops via range=255 < 260? Wait: use damage=250, fireRate=0.01? Need 2 shots to cross P1->P2->P3!
+            // Cleaner: heatPerShot=50, coolPerSec=0, overheatLockSec=20 (fires 2 shots at t=0 & t=0.05 -> enters P3 at x=260, then overheats for 20s!).
+            heatPerShot: 50,
+            coolPerSec: 0,
+            overheatLockSec: 20,
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            range: 400,
+          },
+          hull: { maxHp: 100, tideClearRepair: 0 },
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            tides: [mkBossTide(5, '第5潮·Boss63铁脊P3开态前压验真')],
+            tidebringers: [tb],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [inlineChoke.id],
+          enableDraft: false,
+        });
+      };
+      const ironLeadRes = runIronspineLeadProbe('tidebringer-ironspine');
+      const ctrlLeadRes = runIronspineLeadProbe('tidebringer-veilcaster');
+      const ironLeadDur = ironLeadRes.tideStats[0]?.durationSec ?? 0;
+      const ctrlLeadDur = ctrlLeadRes.tideStats[0]?.durationSec ?? 0;
+      expect(
+        ctrlLeadDur - ironLeadDur,
+        `[Boss #63] Ironspine P3 lunge_surge 0.35x opening lead must reach wall >= 0.40s faster than 1.0x control (ctrl=${ctrlLeadDur.toFixed(2)}s vs iron=${ironLeadDur.toFixed(2)}s)`,
+      ).toBeGreaterThanOrEqual(0.4);
+
+      // 5. [Boss #68 / A4-5] T20 Ashencrown P2 ranged_barrage exposed core (shieldDamageReduction 0.24 -> 0.06 during telegraph)
+      // Shield = 80, base DR = 0.24 (at 0% shred: normal takes 85*(1-0.24)=64.6 < 80 shield survives; exposed core DR=0.06 takes 85*(1-0.06)=79.9 -> with 86 dmg: normal=65.36 < 80, exposed=80.84 >= 80 shatters shield -> triggers #17 armorSalvagePulses!)
+      const runExposedCoreProbe = (bossId: TidebringerDef['id']) => {
+        const tb: TidebringerDef = {
+          ...ashencrown,
+          id: bossId,
+          tideNumber: 20,
+          spawnDelaySec: 0,
+          baseHp: 2000, // 3% interrupt threshold = 60 -> wait: use baseHp=5000 so 3%=150 > 86 dmg (no backfire interrupt! Pure shield DR test!)
+          contactDamage: 1,
+          attackCooldownSec: 99,
+          phases: [
+            {
+              ...ashencrown.phases[1],
+              phaseIndex: 1,
+              hpThresholdRatio: 1,
+              transitionStaggerSec: 0,
+              speed: 40000,
+              stopRange: 340,
+              shieldGrantRatio: 0.016, // 5000 * 0.016 = 80 shield
+              shieldDamageReduction: 0.24,
+              summon: undefined,
+              chargeInterrupt: undefined,
+              pressure: {
+                kind: 'ranged_barrage',
+                intervalSec: 0.01,
+                telegraphSec: 1.25,
+                projectileCount: 1,
+                damagePerHit: 500,
+                range: 1000,
+              },
+            },
+            { ...ashencrown.phases[1], hpThresholdRatio: 0.05, summon: undefined, pressure: undefined },
+            { ...ashencrown.phases[2], hpThresholdRatio: 0.01, summon: undefined, pressure: undefined },
+          ] as const,
+        };
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: 86,
+            armorShred: 0,
+            fireRate: 0.001, // 1 shot on tick 0 during barrage telegraph!
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            range: 700,
+          },
+          hull: { maxHp: 100, tideClearRepair: 0 },
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            tides: [mkBossTide(20, '第20潮·Boss68终烬P2露核验真')],
+            tidebringers: [{ ...tb, baseHp: 5000 }],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [inlineChoke.id, 'tide-armor-salvage-bounty'],
+          enableDraft: false,
+        });
+      };
+      const exposedRes = runExposedCoreProbe('tidebringer-ashencrown');
+      const unexposedCtrl = runExposedCoreProbe('tidebringer-veilcaster');
+      expect(
+        exposedRes.telemetry.armorSalvagePulses,
+        '[Boss #68] Ashencrown P2 barrage telegraph must drop shield DR 0.24 -> 0.06 so 86 dmg shatters 80 shield (80.84 >= 80)',
+      ).toBe(1);
+      expect(
+        unexposedCtrl.telemetry.armorSalvagePulses,
+        '[Boss #68] negative control: non-Ashencrown keeps 0.24 shield DR so 86 dmg deals 65.36 < 80 (shield survives)',
+      ).toBe(0);
+
+      // 6. [R22-A6] #07 hotThreshold + 1e-6 IEEE-754 parity (sim.ts:4849 vs src/sim/engine.ts:5099):
+      // With hotThreshold=55 (or 54 with 5x cooling-fins heatCap=120 -> 64.8/120*100 = 54.000000000000014):
+      // Use hotThreshold=55 custom card & heatPerShot=55 (coolPerSec=0): Shot 1 (heat=0 -> 146 dmg), Shot 2 (heat=55 -> (55/100)*100 = 55.00000000000001):
+      // FIXED (> 55 + 1e-6): Shot 2 deals neutral 100 dmg (total 246 >= 245 -> kills in 2 shots!).
+      // BUGGY (> 55): Shot 2 deals 74 dmg (total 220 < 245 -> takes 3 shots!).
+      const hot55Card: UpgradeCardDef = {
+        ...UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!,
+        ruleHook: {
+          ...UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!.ruleHook,
+          effects: [
+            {
+              kind: 'cold_bore_burst',
+              coldThreshold: 25,
+              coldDamageMultiplier: 1.46,
+              coldArmorShredBonus: 0.18,
+              hotThreshold: 55,
+              hotDamageMultiplier: 0.74,
+              passiveCoolMultiplier: 0.9,
+            },
+          ],
+        },
+      };
+      const hot55Turret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 100,
+          fireRate: 20,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 55,
+          coolPerSec: 0,
+          overheatLockSec: 1,
+          range: 700,
+        },
+        hull: { maxHp: 150, tideClearRepair: 0 },
+      };
+      const hot55Target: AshlingDef = {
+        ...spitterBase,
+        hp: 245,
+        shield: 0,
+        speed: 20000,
+        attackRange: 500,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 99,
+      };
+      const hot55Res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? hot55Turret : t)),
+          cards: cardsWithInline.map((c) => (c.id === hot55Card.id ? hot55Card : c)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? hot55Target : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R22-A6高热55边界容差验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: [inlineChoke.id, hot55Card.id],
+        enableDraft: false,
+      });
+      expect(hot55Res.won).toBe(true);
+      expect(
+        hot55Res.telemetry.shotsFired,
+        '[R22-A6] exact 55% IEEE-754 boundary ((55/100)*100=55.00000000000001) must deal neutral 100 dmg (2 shots = 246 >= 245), not 74 dmg (3 shots)',
+      ).toBe(2);
     });
   });
 });

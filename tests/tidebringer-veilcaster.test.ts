@@ -66,6 +66,7 @@ import {
   type TurretHitEvent,
   type TurretSpec,
 } from '../src/sim/index.ts';
+import { notifySummonedEscortKilled } from '../src/sim/tidebringer.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
 
 function makeVeilcasterSoloTide(
@@ -1921,5 +1922,194 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     const hashesRT = runTetherBreakScenario(true);
     expect(hashesA).toEqual(hashesB);
     expect(hashesRT).toEqual(hashesA);
+  });
+
+  it('13. [R35-C2-2] invokes optional onBossShieldBroken hook in notifySummonedEscortKilled strictly when single-link or full-break tether backfire shatters remaining Boss shield', () => {
+    function setupTwoLinkBoss(seed: number, shield: number, maxShield = 300): {
+      state: SimState;
+      boss: Asher;
+      escorts: Asher[];
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.x = TURRET_X;
+      boss.y = 300;
+      boss.speed = 0;
+      boss.vy = 0;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const escorts = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+      expect(escorts.length).toBe(2);
+      boss.maxShield = maxShield;
+      boss.shield = shield;
+      boss.activeTetherCount = 2;
+      boss.phaseTransitionTicks = 0;
+      return { state, boss, escorts };
+    }
+
+    function pushEscortKillEvent(state: SimState, escort: Asher, events: SimEvent[]): void {
+      events.push({
+        type: 'kill',
+        tick: state.tick,
+        targetId: escort.id,
+        kind: escort.kind,
+        x: escort.x,
+        y: escort.y,
+        radius: escort.radius,
+        angle: -Math.PI / 2,
+        overkillDamage: 5,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: escort.reward,
+      });
+    }
+
+    // 13A. Single-link kill (2 -> 1) that shatters remaining shield (25 <= 10% of 300 = 30): invokes hook exactly once
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74101, 25, 300);
+      const events: SimEvent[] = [];
+      escorts[0]!.hp = 0;
+      pushEscortKillEvent(state, escorts[0]!, events);
+      const brokenCalls: Array<{ bossId: number; shieldAtCall: number; tetherCountAtCall: number }> = [];
+      notifySummonedEscortKilled(state, escorts[0]!, events, (cbState, cbBoss, cbEvents) => {
+        expect(cbState).toBe(state);
+        expect(cbBoss).toBe(boss);
+        expect(cbEvents).toBe(events);
+        brokenCalls.push({
+          bossId: cbBoss.id,
+          shieldAtCall: cbBoss.shield,
+          tetherCountAtCall: cbBoss.activeTetherCount ?? -1,
+        });
+      });
+      expect(boss.shield).toBe(0);
+      expect(boss.activeTetherCount).toBe(1);
+      expect(brokenCalls).toEqual([{ bossId: boss.id, shieldAtCall: 0, tetherCountAtCall: 1 }]);
+    }
+
+    // 13B. Full-break kill (1 -> 0) that shatters remaining shield (60 <= 25% of 300 = 75): invokes hook exactly once after shield_tether event
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74102, 60, 300);
+      state.ashers = [boss, escorts[0]!];
+      boss.activeTetherCount = 1;
+      const events: SimEvent[] = [];
+      escorts[0]!.hp = 0;
+      pushEscortKillEvent(state, escorts[0]!, events);
+      const brokenCalls: Array<{ shieldAtCall: number; hadTetherEventAlready: boolean; staggerAtCall: number }> = [];
+      notifySummonedEscortKilled(state, escorts[0]!, events, (cbState, cbBoss, cbEvents) => {
+        expect(cbState).toBe(state);
+        expect(cbBoss).toBe(boss);
+        expect(cbEvents).toBe(events);
+        const hasTetherEv = cbEvents.some(
+          (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.phase === 'trigger',
+        );
+        brokenCalls.push({
+          shieldAtCall: cbBoss.shield,
+          hadTetherEventAlready: hasTetherEv,
+          staggerAtCall: cbBoss.chargeInterruptStaggerTicks ?? 0,
+        });
+      });
+      expect(boss.shield).toBe(0);
+      expect(boss.activeTetherCount).toBe(0);
+      expect(boss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(brokenCalls).toEqual([
+        {
+          shieldAtCall: 0,
+          hadTetherEventAlready: true,
+          staggerAtCall: TETHER_BREAK_STAGGER_TICKS,
+        },
+      ]);
+      const tetherEv = events.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.phase === 'trigger',
+      );
+      expect(tetherEv?.backfireShieldDamage).toBe(60);
+    }
+
+    // 13C. Negative guard: boss.shield === 0 already (both 2->1 and 1->0) MUST NOT invoke hook
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74103, 0, 300);
+      let calls = 0;
+      const evs1: SimEvent[] = [];
+      escorts[0]!.hp = 0;
+      pushEscortKillEvent(state, escorts[0]!, evs1);
+      notifySummonedEscortKilled(state, escorts[0]!, evs1, () => {
+        calls += 1;
+      });
+      expect(boss.activeTetherCount).toBe(1);
+      expect(calls).toBe(0);
+
+      const evs2: SimEvent[] = [];
+      escorts[1]!.hp = 0;
+      pushEscortKillEvent(state, escorts[1]!, evs2);
+      notifySummonedEscortKilled(state, escorts[1]!, evs2, () => {
+        calls += 1;
+      });
+      expect(boss.activeTetherCount).toBe(0);
+      expect(calls).toBe(0);
+    }
+
+    // 13D. Negative guard: shield survives backfire (boss.shield > 0 after both 2->1 and 1->0) MUST NOT invoke hook
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74104, 200, 300);
+      let calls = 0;
+      const evs1: SimEvent[] = [];
+      escorts[0]!.hp = 0;
+      pushEscortKillEvent(state, escorts[0]!, evs1);
+      notifySummonedEscortKilled(state, escorts[0]!, evs1, () => {
+        calls += 1;
+      });
+      expect(boss.shield).toBe(170); // 200 - 30
+      expect(calls).toBe(0);
+
+      const evs2: SimEvent[] = [];
+      escorts[1]!.hp = 0;
+      pushEscortKillEvent(state, escorts[1]!, evs2);
+      notifySummonedEscortKilled(state, escorts[1]!, evs2, () => {
+        calls += 1;
+      });
+      expect(boss.shield).toBe(95); // 170 - 75
+      expect(calls).toBe(0);
+    }
+
+    // 13E. Negative guard: escort breached/unlinked without player kill (no matching kill event) MUST NOT invoke hook
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74105, 10, 300);
+      let calls = 0;
+      const evs1: SimEvent[] = [];
+      escorts[0]!.hp = 0; // no kill event -> breach / non-player loss
+      notifySummonedEscortKilled(state, escorts[0]!, evs1, () => {
+        calls += 1;
+      });
+      expect(boss.activeTetherCount).toBe(1);
+      expect(boss.shield).toBe(10);
+      expect(calls).toBe(0);
+
+      const evs2: SimEvent[] = [];
+      escorts[1]!.hp = 0; // no kill event -> breach / non-player loss
+      notifySummonedEscortKilled(state, escorts[1]!, evs2, () => {
+        calls += 1;
+      });
+      expect(boss.activeTetherCount).toBe(0);
+      expect(boss.shield).toBe(10);
+      expect(calls).toBe(0);
+    }
+
+    // 13F. Backward-compatibility: omitting 4th parameter works identically with zero errors
+    {
+      const { state, boss, escorts } = setupTwoLinkBoss(74106, 20, 300);
+      const evs: SimEvent[] = [];
+      escorts[0]!.hp = 0;
+      pushEscortKillEvent(state, escorts[0]!, evs);
+      notifySummonedEscortKilled(state, escorts[0]!, evs);
+      expect(boss.shield).toBe(0);
+      expect(boss.activeTetherCount).toBe(1);
+    }
   });
 });

@@ -42,6 +42,7 @@ export const ROAD_TO_WORLD_SCALE = 0.75;
 export const RICOCHET_SEARCH_SCALE = 1.15;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
+export const BLADE_MAX_FLANK_ARC = 24;
 export const TOP_ENGAGE_Y = 74;
 export const BOSS_ENGAGE_Y = 148;
 export const BOSS_ENTRANCE_SPEED_MULT = 1.9;

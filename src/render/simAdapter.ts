@@ -538,10 +538,30 @@ function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
   };
 }
 
+// [R63-D5] Direct-mapped power-of-two ring cache keyed by numeric ID (replaces index-keyed
+// ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS to eliminate 100% cache miss
+// when FIFO front-pop shifts active entity arrays left).
+const ID_STR_CACHE_SIZE = 1024;
+const ID_STR_CACHE_MASK = ID_STR_CACHE_SIZE - 1;
+const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SIZE).fill(-1);
+const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SIZE).fill('');
+
+function resolveCachedNumericIdString(id: number): string {
+  if ((id | 0) === id && id >= 0) {
+    const slotIdx = id & ID_STR_CACHE_MASK;
+    if (ID_STR_CACHE_KEYS[slotIdx] === id) {
+      return ID_STR_CACHE_VALS[slotIdx]!;
+    }
+    const str = String(id);
+    ID_STR_CACHE_KEYS[slotIdx] = id;
+    ID_STR_CACHE_VALS[slotIdx] = str;
+    return str;
+  }
+  return String(id);
+}
+
 const ENEMY_SNAPSHOT_POOL: MutableRenderAsherSnapshot[] = [];
 const ENEMY_SNAPSHOT_VIEW: MutableRenderAsherSnapshot[] = [];
-const ENEMY_SLOT_LAST_NUMERIC_IDS: number[] = [];
-const ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS: Array<number | undefined> = [];
 const LAW_TELEGRAPH_POOL: AshencrownLawTelegraphState[] = [];
 const LAW_TELEGRAPH_INPUT_SCRATCH: MutableAshencrownLawTelegraphInput = {
   tidebringerId: undefined,
@@ -556,7 +576,6 @@ const LAW_TELEGRAPH_INPUT_SCRATCH: MutableAshencrownLawTelegraphInput = {
 };
 const PROJECTILE_SNAPSHOT_POOL: MutableRenderProjectileSnapshot[] = [];
 const PROJECTILE_SNAPSHOT_VIEW: MutableRenderProjectileSnapshot[] = [];
-const PROJECTILE_SLOT_LAST_NUMERIC_IDS: number[] = [];
 
 const SNAPSHOT_ROAD_SCRATCH: MutableRenderRoadBounds = {
   left: 0,
@@ -610,8 +629,6 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   const defenseLineY = state.world.defenseLineY;
   while (ENEMY_SNAPSHOT_POOL.length < asherCount) {
     ENEMY_SNAPSHOT_POOL.push(createEnemySnapshotSlot());
-    ENEMY_SLOT_LAST_NUMERIC_IDS.push(Number.NaN);
-    ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS.push(Number.NaN);
   }
   ENEMY_SNAPSHOT_VIEW.length = asherCount;
   let lawTelegraphPoolCursor = 0;
@@ -685,10 +702,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     }
     const deathTier = tbDef !== undefined ? (tbDef.deathTier ?? 'standard') : undefined;
 
-    if (ENEMY_SLOT_LAST_NUMERIC_IDS[i] !== asher.id) {
-      ENEMY_SLOT_LAST_NUMERIC_IDS[i] = asher.id;
-      slot.id = String(asher.id);
-    }
+    slot.id = resolveCachedNumericIdString(asher.id);
     slot.kind = mapEnemyArchetype(asher.archetype, asher.isBoss);
     slot.species = asher.kind;
     slot.x = asher.x;
@@ -723,11 +737,10 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.phaseTransitionActive =
       phaseTransitionActive || asher.isBoss ? phaseTransitionActive : undefined;
     slot.entranceActive = entranceActive || asher.isBoss ? entranceActive : undefined;
-    if (ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS[i] !== asher.summonerBossId) {
-      ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS[i] = asher.summonerBossId;
-      slot.summonerBossId =
-        asher.summonerBossId !== undefined ? String(asher.summonerBossId) : undefined;
-    }
+    slot.summonerBossId =
+      asher.summonerBossId !== undefined
+        ? resolveCachedNumericIdString(asher.summonerBossId)
+        : undefined;
     slot.shieldTetherActive = shieldTetherActive || asher.isBoss ? shieldTetherActive : undefined;
     slot.shieldTetherCount = shieldTetherActive || asher.isBoss ? shieldTetherCount : undefined;
     slot.activeRuleOverride = asher.isBoss ? activeRuleOverride : undefined;
@@ -744,17 +757,13 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   const projCount = state.projectiles.length;
   while (PROJECTILE_SNAPSHOT_POOL.length < projCount) {
     PROJECTILE_SNAPSHOT_POOL.push(createProjectileSnapshotSlot());
-    PROJECTILE_SLOT_LAST_NUMERIC_IDS.push(Number.NaN);
   }
   PROJECTILE_SNAPSHOT_VIEW.length = projCount;
 
   for (let i = 0; i < projCount; i += 1) {
     const proj = state.projectiles[i]!;
     const pSlot = PROJECTILE_SNAPSHOT_POOL[i]!;
-    if (PROJECTILE_SLOT_LAST_NUMERIC_IDS[i] !== proj.id) {
-      PROJECTILE_SLOT_LAST_NUMERIC_IDS[i] = proj.id;
-      pSlot.id = String(proj.id);
-    }
+    pSlot.id = resolveCachedNumericIdString(proj.id);
     pSlot.weaponId = mapWeaponKind(proj.weaponId);
     pSlot.x = proj.x;
     pSlot.y = proj.y;
@@ -933,7 +942,7 @@ export function adaptSimEventsToRenderEvents(
           }
           out.push({
             type: 'hit',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             x: ev.x,
             y: ev.y,
             damage: ev.damage,
@@ -969,7 +978,7 @@ export function adaptSimEventsToRenderEvents(
             lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
           out.push({
             type: 'kill',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: mappedKind,
             x: ev.x,
             y: ev.y,
@@ -1062,7 +1071,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_spawn':
           out.push({
             type: 'boss_spawn',
-            targetId: String(ev.bossId),
+            targetId: resolveCachedNumericIdString(ev.bossId),
             x: ev.x,
             y: ev.y,
             tide: ctx?.tide ?? 5,
@@ -1071,7 +1080,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_phase_change':
           out.push({
             type: 'boss_phase_change',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             name: ev.name,
             fromForm: ev.fromForm,
@@ -1083,7 +1092,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_ability':
           out.push({
             type: 'boss_ability',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             abilityKind: ev.abilityKind,
             phase: ev.phase,

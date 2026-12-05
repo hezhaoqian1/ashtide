@@ -19461,10 +19461,14 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       for (const expId of EXPANSION_ASHLING_IDS) {
         expect(sumByKind(t13Resolved, expId), `T13 includes ${expId}`).toBeGreaterThan(0);
       }
+      // getDefaultTideConfig(13) wires kiln-ram with hpScale 1.32 (round(220 * 1.32) = 290);
+      // Commit E5 promotes 1 of 3 via 1:1 replaceBaseCount -> 2 regular + 1 scorch-wake elite = 3 total
       const t13Config = getDefaultTideConfig(13);
-      const t13SimRam = t13Config.groups.find((g) => g.spec.id === 'kiln-ram');
+      const t13SimRamGroups = t13Config.groups.filter((g) => g.spec.id === 'kiln-ram');
+      expect(t13SimRamGroups.reduce((acc, g) => acc + g.count, 0)).toBe(3);
+      const t13SimRam = t13SimRamGroups.find((g) => g.spec.eliteAffix === undefined);
       expect(t13SimRam).toBeDefined();
-      expect(t13SimRam!.count).toBe(3);
+      expect(t13SimRam!.count).toBe(2);
       expect(t13SimRam!.spec.maxHp).toBe(Math.round(220 * 1.32)); // hpScale 1.32
       expect(t13SimRam!.spec.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
 
@@ -33495,6 +33499,2193 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(s.worldGfx.rects.some((rc) => rc.w >= 36 && rc.h >= 6)).toBe(false);
         }
       } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('44. Commit E4 — #9 ash-warder「疾袭灰幕护卫」(surge)', () => {
+    const SCHEDULED_E4_TIDES = [12, 14, 17, 18] as const;
+    const UNTOUCHED_E4_TIDES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 19, 20] as const;
+
+    it('44.1 Registry lookup, originality, 1:1 replaceBaseCount conservation on T12/T14/T17/T18 alongside E1/E2, zero #9 surge on other tides, zero elites on T1-T10/T15/T20 & validateGameData 0 errors / 0 new warnings', () => {
+      // 1. Registry & lookup contract (#9 ash-warder-surge registered cleanly alongside E1 + E2)
+      const variant = EXPANSION_ELITE_VARIANT_BY_ID['ash-warder-surge'];
+      expect(
+        variant,
+        'ash-warder-surge must be registered in EXPANSION_ELITE_VARIANT_BY_ID',
+      ).toBeDefined();
+      expect(EXPANSION_ELITE_VARIANTS.includes(variant!)).toBe(true);
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['cinder-brood-fission']).toBeDefined();
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['slag-aegis-bastion']).toBeDefined();
+      expect(variant).toMatchObject({
+        id: 'ash-warder-surge',
+        baseAshlingId: 'ash-warder',
+        affixId: 'surge',
+        name: '疾袭灰幕护卫',
+        debutTide: 12,
+      });
+      expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
+      expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 12)).toBe(true);
+
+      // 2. Concise tactical cue & originality (zero forbidden terms, distinct from all Tidebringers & 12 base species)
+      const cue = variant!.cue ?? '';
+      expect(cue.trim().length).toBeGreaterThanOrEqual(8);
+      expect(cue.trim().length).toBeLessThanOrEqual(28);
+      expect(cue).toContain('22%');
+      expect(cue).toContain('32%');
+      expect(cue).toContain('先狙断幕');
+      const originalityPattern = new RegExp(
+        [
+          '\u50f5\u5c38',
+          '\u4e27\u5c38',
+          '\u6ce2\u6b21',
+          `(?<![a-z])(?:${'zom' + 'bie'}s?|${'pl' + 'ant'}s?|${'ze' + 'rg'}s?|${'wa' + 've'}s?|${'bo' + 'ss'}(?:es)?)(?![a-z])`,
+        ].join('|'),
+        'iu',
+      );
+      expect(originalityPattern.test(variant!.name)).toBe(false);
+      expect(originalityPattern.test(cue)).toBe(false);
+      expect(TIDEBRINGERS.some((tb) => tb.name === variant!.name)).toBe(false);
+      const baseAshlingNames = new Set([
+        ...ASHLINGS.map((a) => a.name),
+        ...EXPANSION_ASHLINGS.map((a) => a.name),
+      ]);
+      expect(baseAshlingNames.has(variant!.name)).toBe(false);
+
+      // 3. Scheduled tides strictly T12/T14/T17/T18 with exact 1:1 replaceBaseCount: 1 & slot stagger
+      const scheduledWarderTides = Object.entries(EXPANSION_ELITE_SCHEDULE)
+        .filter(([, entries]) => entries.some((e) => e.ashlingId === 'ash-warder'))
+        .map(([k]) => Number(k))
+        .sort((a, b) => a - b);
+      expect(scheduledWarderTides).toEqual([...SCHEDULED_E4_TIDES]);
+
+      const expectedSchedule: Readonly<
+        Record<
+          (typeof SCHEDULED_E4_TIDES)[number],
+          {
+            readonly totalWarder: number;
+            readonly regularWarder: number;
+            readonly eliteWarder: number;
+            readonly startDelaySec: number;
+            readonly intervalSec: number;
+          }
+        >
+      > = {
+        12: { totalWarder: 2, regularWarder: 1, eliteWarder: 1, startDelaySec: 5.5, intervalSec: 4.4 },
+        14: { totalWarder: 2, regularWarder: 1, eliteWarder: 1, startDelaySec: 6.1, intervalSec: 4.8 },
+        17: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 9.6, intervalSec: 4.2 },
+        18: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 9.3, intervalSec: 4.1 },
+      };
+
+      for (const tide of SCHEDULED_E4_TIDES) {
+        const exp = expectedSchedule[tide];
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+        const warderEntries = entries.filter(
+          (e) => e.ashlingId === 'ash-warder' && e.affixId === 'surge',
+        );
+        expect(warderEntries, `Tide ${tide} must schedule exactly 1 ash-warder surge entry`).toHaveLength(1);
+        const entry = warderEntries[0]!;
+        expect(entry.count).toBe(1);
+        expect(entry.replaceBaseCount).toBe(1);
+        expect(entry.startDelaySec).toBeCloseTo(exp.startDelaySec, 6);
+        expect(entry.intervalSec).toBeCloseTo(exp.intervalSec, 6);
+
+        const baseTide = TIDES.find((t) => t.tideNumber === tide)!;
+        const preEliteGroups = resolveExpansionTideSpawnGroups(tide, baseTide.groups);
+        const preEliteTotal = preEliteGroups.reduce((acc, g) => acc + g.count, 0);
+        const baseWarderGroup = preEliteGroups.find((g) => g.ashlingId === 'ash-warder')!;
+        expect(baseWarderGroup).toBeDefined();
+        expect(baseWarderGroup.count).toBe(exp.totalWarder);
+        expect(
+          entry.startDelaySec - baseWarderGroup.startDelaySec,
+          `Tide ${tide} elite #9 startDelaySec must stagger cleanly behind base #9`,
+        ).toBeGreaterThanOrEqual(4.0);
+
+        const cfg = getDefaultTideConfig(tide);
+        const nonTidebringerGroups = cfg.groups.filter((g) => !g.spec.isBoss);
+        const postEliteTotal = nonTidebringerGroups.reduce((acc, g) => acc + g.count, 0);
+        expect(postEliteTotal, `Tide ${tide} must preserve exact total raw count (zero unit bloat)`).toBe(
+          preEliteTotal,
+        );
+
+        const regularWarderCount = nonTidebringerGroups
+          .filter((g) => g.spec.id === 'ash-warder' && g.spec.eliteAffix === undefined)
+          .reduce((acc, g) => acc + g.count, 0);
+        const surgeWarderGroups = nonTidebringerGroups.filter(
+          (g) => g.spec.id === 'ash-warder' && g.spec.eliteAffix === 'surge',
+        );
+        const eliteWarderCount = surgeWarderGroups.reduce((acc, g) => acc + g.count, 0);
+        expect(regularWarderCount).toBe(exp.regularWarder);
+        expect(eliteWarderCount).toBe(exp.eliteWarder);
+        expect(regularWarderCount + eliteWarderCount).toBe(exp.totalWarder);
+        expect(surgeWarderGroups).toHaveLength(1);
+
+        const sg = surgeWarderGroups[0]!;
+        expect(sg.startDelayTicks).toBe(Math.round(exp.startDelaySec * 60));
+        expect(sg.spawnIntervalTicks).toBe(Math.round(exp.intervalSec * 60));
+
+        const baseSpec = makeDataAsherSpec('ash-warder', baseTide.hpScale);
+        expect(sg.spec.name).toBe(`疾袭·${baseSpec.name}`);
+        expect(sg.spec.eliteAffix).toBe('surge');
+        expect(sg.spec.maxHp).toBe(Math.round(baseSpec.maxHp * 1.1));
+        expect(sg.spec.maxShield).toBe(baseSpec.maxShield);
+        expect(sg.spec.speed).toBe(Number((baseSpec.speed * 1.22).toFixed(2)));
+        expect(sg.spec.speed).toBeCloseTo(34.77, 4);
+        expect(sg.spec.kbResist).toBeCloseTo(0.4, 6);
+        expect(sg.spec.shieldDamageReduction).toBeCloseTo(0.38, 6);
+        expect(sg.spec.hardness).toBeCloseTo(0.62, 6);
+        expect(sg.spec.radius).toBe(20);
+        expect(sg.spec.bulwarkAura).toEqual({
+          radius: Number((135 * ROAD_TO_WORLD_SCALE).toFixed(4)),
+          damageReduction: 0.32,
+        });
+      }
+
+      // E1 + E2 co-existence check on shared tides (T12: E1+E4, T14: E1+E2+E4, T17: E2+E4)
+      expect(
+        (EXPANSION_ELITE_SCHEDULE[12] ?? []).some(
+          (e) => e.ashlingId === 'cinder-brood' && e.affixId === 'fission',
+        ),
+      ).toBe(true);
+      expect(
+        (EXPANSION_ELITE_SCHEDULE[14] ?? []).some(
+          (e) => e.ashlingId === 'cinder-brood' && e.affixId === 'fission',
+        ),
+      ).toBe(true);
+      expect(
+        (EXPANSION_ELITE_SCHEDULE[14] ?? []).some(
+          (e) => e.ashlingId === 'slag-aegis' && e.affixId === 'bastion',
+        ),
+      ).toBe(true);
+      expect(
+        (EXPANSION_ELITE_SCHEDULE[17] ?? []).some(
+          (e) => e.ashlingId === 'slag-aegis' && e.affixId === 'bastion',
+        ),
+      ).toBe(true);
+
+      // 4. Untouched tides: ZERO #9 surge; T1-T10, T15, T20 strictly 0 elites (preserving T20 golden hash 01ae6b67)
+      for (const tide of UNTOUCHED_E4_TIDES) {
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+        expect(
+          entries.filter((e) => e.ashlingId === 'ash-warder'),
+          `Tide ${tide} must have zero ash-warder elite schedule entries`,
+        ).toHaveLength(0);
+        const cfg = getDefaultTideConfig(tide);
+        expect(
+          cfg.groups.filter((g) => g.spec.id === 'ash-warder' && g.spec.eliteAffix !== undefined),
+        ).toHaveLength(0);
+        if (tide <= 10 || tide === 15 || tide === 20) {
+          expect(EXPANSION_ELITE_SCHEDULE[tide]).toBeUndefined();
+          expect(cfg.groups.filter((g) => g.spec.eliteAffix !== undefined)).toHaveLength(0);
+        }
+      }
+
+      // 5. validateGameData returns 0 errors & 0 new warnings
+      const validation = validateGameData({
+        turrets: TURRETS,
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: TIDES,
+        tunings: FIELD_TUNINGS,
+        tidebringers: TIDEBRINGERS,
+        expansionCards: EXPANSION_UPGRADE_CARDS,
+        cardVisualMeta: CARD_VISUAL_META_BY_ID,
+        expansionAshlings: EXPANSION_ASHLINGS,
+        ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+        expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      });
+      expect(validation.ok).toBe(true);
+      expect(validation.errors).toEqual([]);
+      expect(
+        validation.warnings.filter(
+          (w) =>
+            w.includes('expansionTideReplacements') ||
+            w.includes('ash-warder') ||
+            w.includes('ash-warder-surge') ||
+            w.includes('EHP'),
+        ),
+      ).toEqual([]);
+    });
+
+    it('44.2 Live T12 & T18 spawn contrast, exact surge scaling & real gameplay counterplay (1.22x faster advance wrapping frontline allies into 32% DR aura, snipe-to-collapse AshlingAuraCollapsePool, T20 Law-2 / solo #9 / Tidebringer escort_bulwark invariants)', () => {
+      // 1. Live natural Tide 12 & Tide 18 spawns verify base vs surge #9 stats & zero spawn-stacking
+      for (const tide of [12, 18] as const) {
+        const hpScale = getTideHpScale(tide);
+        const baseSpec = makeDataAsherSpec('ash-warder', hpScale);
+        const st = createSimState(44200 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        const spawnSteps = tide === 12 ? 390 : 620;
+        for (let t = 0; t < spawnSteps; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const liveSurgeWarders = st.ashers.filter(
+          (a) => a.kind === 'ash-warder' && a.eliteAffix === 'surge',
+        );
+        const liveBaseWarders = st.ashers.filter(
+          (a) => a.kind === 'ash-warder' && a.eliteAffix === undefined,
+        );
+        expect(liveSurgeWarders, `Tide ${tide} must spawn 1 live ash-warder-surge`).toHaveLength(1);
+        expect(
+          liveBaseWarders.length,
+          `Tide ${tide} must contrast with live base ash-warder`,
+        ).toBeGreaterThanOrEqual(tide === 12 ? 1 : 2);
+
+        const elite = liveSurgeWarders[0]!;
+        const expectedHp = Math.round(baseSpec.maxHp * 1.1);
+        const expectedSpeed = Number((baseSpec.speed * 1.22).toFixed(2));
+        expect(elite.maxHp).toBe(expectedHp);
+        expect(elite.maxShield).toBe(baseSpec.maxShield);
+        expect(elite.speed).toBe(expectedSpeed);
+        expect(elite.speed / baseSpec.speed).toBeCloseTo(1.22, 4);
+        // Non-downgrading kbResist (0.40 >= 0.35 floor), intact 38% shield DR & 135 road-unit (101.25px) / 32% DR Bulwark aura
+        expect(elite.kbResist).toBeCloseTo(0.4, 6);
+        expect(elite.shieldDamageReduction).toBeCloseTo(0.38, 6);
+        expect(elite.hardness).toBeCloseTo(0.62, 6);
+        expect(elite.radius).toBe(20);
+        expect(elite.bulwarkAura).toEqual({
+          radius: 101.25,
+          damageReduction: 0.32,
+        });
+        expect(elite.x).toBeGreaterThanOrEqual(ROAD_LEFT + elite.radius - 1e-6);
+        expect(elite.x).toBeLessThanOrEqual(ROAD_RIGHT - elite.radius + 1e-6);
+
+        for (const base of liveBaseWarders) {
+          const dist = Math.hypot(elite.x - base.x, elite.y - base.y);
+          expect(dist, `Tide ${tide} elite #9 vs base #9 separation`).toBeGreaterThanOrEqual(
+            (elite.radius + base.radius) * 0.9,
+          );
+        }
+      }
+
+      const t12BaseWarderSpec = makeDataAsherSpec('ash-warder', getTideHpScale(12));
+      const t12SurgeWarderSpec = getDefaultTideConfig(12).groups.find(
+        (g) => g.spec.id === 'ash-warder' && g.spec.eliteAffix === 'surge',
+      )!.spec;
+      const t12RamSpec = makeDataAsherSpec('kiln-ram', getTideHpScale(12));
+      const t12DraggerSpec = makeDataAsherSpec('ash-dragger', getTideHpScale(12));
+
+      const makeExactSandbox = (seed: number, damage = 100, tide = 12): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage,
+            pierce: 0,
+            fireRate: 12,
+            knockback: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            coolRate: 60,
+            projectileSpeed: 24_000,
+          },
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        return st;
+      };
+
+      const fireOneExactHit = (st: SimState, target: Asher): number => {
+        const hpBefore = target.hp;
+        let shotFired = false;
+        for (let t = 0; t < 20 && target.hp === hpBefore; t += 1) {
+          const canFireNow = !shotFired && st.turret.fireCooldown <= 0;
+          const prevProjLen = st.projectiles.length;
+          stepSim(st, { aimX: target.x, aimY: target.y, holdFire: canFireNow });
+          if (canFireNow && (st.projectiles.length > prevProjLen || target.hp < hpBefore)) {
+            shotFired = true;
+          }
+        }
+        return hpBefore - target.hp;
+      };
+
+      // 2a. Real counterplay proof (NOT a stat sponge!):
+      //     Free-march distance is strictly 1.22x base #9, catching a frontline #12 kiln-ram strictly earlier
+      //     and keeping pace with mid-speed #1 ash-dragger (34.5 px/s) that outruns base #9 (28.5 px/s)!
+      const raceBase = makeExactSandbox(44210);
+      const raceSurge = makeExactSandbox(44210);
+      const runnerBase = spawnAsherFromSpec(raceBase, t12BaseWarderSpec, TURRET_X, [], 160);
+      const runnerSurge = spawnAsherFromSpec(raceSurge, t12SurgeWarderSpec, TURRET_X, [], 160);
+      for (let t = 0; t < 120; t += 1) {
+        stepSim(raceBase, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(raceSurge, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const distBase = runnerBase.y - 160;
+      const distSurge = runnerSurge.y - 160;
+      expect(distBase).toBeCloseTo(28.5 * 2, 2);
+      expect(distSurge).toBeCloseTo(34.77 * 2, 2);
+      expect(distSurge / distBase).toBeCloseTo(1.22, 4);
+
+      // Catch-up escort proof vs calm #12 kiln-ram (speed 24 px/s) starting 160px ahead (outside 101.25px aura):
+      // After 400 ticks (6.67s), surge #9 closes gap to ~88px <= 101.25px (32% DR active -> 68 dmg),
+      // while base #9 is still ~130px behind > 101.25px (0% DR -> full 100 dmg)!
+      const escortBaseSt = makeExactSandbox(44211, 100, 12);
+      const escortSurgeSt = makeExactSandbox(44211, 100, 12);
+      const baseEscortWarder = spawnAsherFromSpec(escortBaseSt, t12BaseWarderSpec, TURRET_X - 35, [], 160);
+      const baseEscortRam = spawnAsherFromSpec(
+        escortBaseSt,
+        { ...t12RamSpec, maxHp: 500, maxShield: 0, hardness: 0 },
+        TURRET_X + 10,
+        [],
+        320,
+      );
+      const surgeEscortWarder = spawnAsherFromSpec(escortSurgeSt, t12SurgeWarderSpec, TURRET_X - 35, [], 160);
+      const surgeEscortRam = spawnAsherFromSpec(
+        escortSurgeSt,
+        { ...t12RamSpec, maxHp: 500, maxShield: 0, hardness: 0 },
+        TURRET_X + 10,
+        [],
+        320,
+      );
+      for (let t = 0; t < 400; t += 1) {
+        stepSim(escortBaseSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(escortSurgeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      const gapBaseRam = Math.hypot(baseEscortRam.x - baseEscortWarder.x, baseEscortRam.y - baseEscortWarder.y);
+      const gapSurgeRam = Math.hypot(
+        surgeEscortRam.x - surgeEscortWarder.x,
+        surgeEscortRam.y - surgeEscortWarder.y,
+      );
+      expect(gapSurgeRam, 'surge #9 must wrap frontline kiln-ram inside 101.25px aura').toBeLessThanOrEqual(
+        101.25,
+      );
+      expect(gapBaseRam, 'base #9 must still lag outside 101.25px aura at same tick').toBeGreaterThan(101.25);
+      expect(fireOneExactHit(escortSurgeSt, surgeEscortRam)).toBeCloseTo(68, 4);
+      expect(fireOneExactHit(escortBaseSt, baseEscortRam)).toBeCloseTo(100, 4);
+
+      // Mid-speed frontline retention vs #1 ash-dragger (34.5 px/s):
+      // Starting 85px ahead inside the aura, base #9 (28.5) falls behind (>101.25px -> loses DR),
+      // while surge #9 (34.77 > 34.5) keeps pace and sustains 32% DR coverage!
+      const packBaseSt = makeExactSandbox(44212, 100, 12);
+      const packSurgeSt = makeExactSandbox(44212, 100, 12);
+      const packBaseWarder = spawnAsherFromSpec(packBaseSt, t12BaseWarderSpec, TURRET_X - 24, [], 180);
+      const packBaseDragger = spawnAsherFromSpec(
+        packBaseSt,
+        { ...t12DraggerSpec, maxHp: 500, maxShield: 0, hardness: 0 },
+        TURRET_X + 16,
+        [],
+        265,
+      );
+      const packSurgeWarder = spawnAsherFromSpec(packSurgeSt, t12SurgeWarderSpec, TURRET_X - 24, [], 180);
+      const packSurgeDragger = spawnAsherFromSpec(
+        packSurgeSt,
+        { ...t12DraggerSpec, maxHp: 500, maxShield: 0, hardness: 0 },
+        TURRET_X + 16,
+        [],
+        265,
+      );
+      for (let t = 0; t < 240; t += 1) {
+        stepSim(packBaseSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(packSurgeSt, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(
+        Math.hypot(packSurgeDragger.x - packSurgeWarder.x, packSurgeDragger.y - packSurgeWarder.y),
+        'surge #9 (34.77 px/s) must keep pace with mid-speed ash-dragger (34.5 px/s)',
+      ).toBeLessThanOrEqual(101.25);
+      expect(
+        Math.hypot(packBaseDragger.x - packBaseWarder.x, packBaseDragger.y - packBaseWarder.y),
+        'base #9 (28.5 px/s) must fall behind mid-speed ash-dragger (34.5 px/s)',
+      ).toBeGreaterThan(101.25);
+      expect(fireOneExactHit(packSurgeSt, packSurgeDragger)).toBeCloseTo(68, 4);
+      expect(fireOneExactHit(packBaseSt, packBaseDragger)).toBeCloseTo(100, 4);
+
+      // 2b. Snipe-to-collapse counterplay (`先狙断幕`) + live AshtideScene AshlingAuraCollapsePool burst:
+      //     Killing ash-warder-surge triggers inward-collapsing teal hex ring and drops escorted ally DR 32% -> 0%!
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim = createSimState(44213, {
+          totalTides: 2,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: makePrecisionTurret({ damage: 100, pierce: 0, knockback: 0, projectileSpeed: 24_000 }),
+          tideProvider: makeSoloTide([], 12),
+        });
+        s.sim.phase = 'combat';
+        s.sim.tide = 12;
+        s.sim.tideState.pendingSpawns = [];
+        s.sim.ashers = [];
+        const liveSurge = spawnAsherFromSpec(
+          s.sim,
+          { ...t12SurgeWarderSpec, maxHp: 60, maxShield: 0, speed: 0 },
+          TURRET_X - 45,
+          [],
+          340,
+        );
+        liveSurge.vy = 0;
+        const escortedDragger = spawnAsherFromSpec(
+          s.sim,
+          { ...t12DraggerSpec, maxHp: 500, maxShield: 0, hardness: 0, speed: 0 },
+          TURRET_X + 10,
+          [],
+          360,
+        );
+        escortedDragger.vy = 0;
+
+        // Before snipe: escorted ally inside surge #9 aura receives 32% DR -> 68 dmg
+        expect(fireOneExactHit(s.sim, escortedDragger)).toBeCloseTo(68, 4);
+
+        // Snipe ash-warder-surge via AshtideScene.update -> triggers AshlingAuraCollapsePool
+        s.aimX = liveSurge.x;
+        s.aimY = liveSurge.y;
+        s.pointerDownLeft = true;
+        let collapseTriggered = false;
+        for (let step = 0; step < 15; step += 1) {
+          scene.update(60 + step * 17, FIXED_DT_MS);
+          if (s.ashlingAuraCollapsePool.getActiveCount() > 0) {
+            collapseTriggered = true;
+            break;
+          }
+        }
+        s.pointerDownLeft = false;
+        expect(collapseTriggered, 'killing ash-warder-surge must trigger AshlingAuraCollapsePool').toBe(true);
+        expect(s.ashlingAuraCollapsePool.getActiveCount()).toBe(1);
+        expect(s.sim.ashers.some((a) => a.id === liveSurge.id && a.hp > 0)).toBe(false);
+
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(24);
+
+        // Immediately after snipe: escorted ally takes full 100 dmg (0% DR — aura collapsed!)
+        expect(fireOneExactHit(s.sim, escortedDragger)).toBeCloseTo(100, 4);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // 2c. T20 Law-2 / solo #9 / Tidebringer escort_bulwark invariants remain 100% intact on ash-warder-surge
+      const runAuraExclusionProbe = (
+        seed: number,
+        mode: 't20-law2-solo-surge' | 't10-veilcaster-solo-surge' | 'paired-surge-and-base',
+      ): number => {
+        const tide = mode === 't10-veilcaster-solo-surge' ? 10 : 20;
+        const st = makeExactSandbox(seed, 100, tide);
+        if (mode === 't20-law2-solo-surge') {
+          const crown = spawnAsherFromSpec(st, { ...makeWardenSpec(20), speed: 0 }, ROAD_LEFT + 60, [], 140);
+          crown.entranceComplete = true;
+          crown.formIndex = 2;
+          crown.hp = crown.maxHp * 0.55;
+          crown.vy = 0;
+          crown.phaseTransitionTicks = 0;
+        } else if (mode === 't10-veilcaster-solo-surge') {
+          const veil = spawnAsherFromSpec(st, { ...makeWardenSpec(10), speed: 0 }, TURRET_X, [], 340);
+          veil.entranceComplete = true;
+          veil.formIndex = 1;
+          veil.vy = 0;
+          veil.phaseTransitionTicks = 0;
+        }
+        const victim = spawnAsherFromSpec(
+          st,
+          { ...t12SurgeWarderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+          TURRET_X,
+          [],
+          380,
+        );
+        victim.vy = 0;
+        if (mode === 'paired-surge-and-base') {
+          const partner = spawnAsherFromSpec(
+            st,
+            { ...t12BaseWarderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            TURRET_X + 60,
+            [],
+            380,
+          );
+          partner.vy = 0;
+        }
+        return fireOneExactHit(st, victim);
+      };
+
+      expect(
+        runAuraExclusionProbe(44221, 't20-law2-solo-surge'),
+        'solo ash-warder-surge must receive 0% T20 Ashencrown Law-2 DR (full 100 dmg)',
+      ).toBeCloseTo(100, 4);
+      expect(
+        runAuraExclusionProbe(44222, 't10-veilcaster-solo-surge'),
+        'solo ash-warder-surge must receive 0% Tidebringer escort_bulwark DR (full 100 dmg)',
+      ).toBeCloseTo(100, 4);
+      expect(
+        runAuraExclusionProbe(44223, 'paired-surge-and-base'),
+        'paired surge #9 + base #9 must keep non-stacking 32% mutual Bulwark DR (68 dmg)',
+      ).toBeCloseTo(68, 4);
+    });
+
+    it('44.3 Twin-replay determinism, mid-combat JSON save/load round-trip & crowd pathing (0 stalls, 0 <0.55 crushes, 0 <0.65 spitter penetrations, 0 OOB) on live T12 & T18', () => {
+      const runLiveTide = (targetTide: 12 | 18, seed: number): void => {
+        const makeState = () =>
+          createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 800,
+            turretSpec: {
+              ...DEFAULT_TURRET_SPEC,
+              damage: 58,
+              fireRate: 10,
+              projectileSpeed: 2200,
+              spreadRad: 0,
+              critChance: 0,
+              pierce: 0,
+              knockback: 0,
+              heatPerShot: 0,
+              coolRate: 60,
+            },
+            tideProvider: () => ({
+              ...getDefaultTideConfig(targetTide),
+              tide: 1,
+              intermissionTicks: 0,
+            }),
+          });
+
+        const sA = makeState();
+        const sB = makeState();
+        let restored: SimState | null = null;
+        expect(hashSimState(sB)).toBe(hashSimState(sA));
+
+        const seenSurgeIds = new Set<number>();
+        const killedSurgeIds = new Set<number>();
+        const prevYById = new Map<number, number>();
+        const stallStreakById = new Map<number, number>();
+        let maxStallStreak = 0;
+        let worstStallInfo = '';
+        let minMoveRatio = Number.POSITIVE_INFINITY;
+        let worstMoveInfo = '';
+        let minSpitterRatio = Number.POSITIVE_INFINITY;
+        let worstSpitterInfo = '';
+        let oobViolations = 0;
+        let worstOobInfo = '';
+
+        for (let t = 0; t < 3800 && sA.phase === 'combat'; t += 1) {
+          const preAliveSurgeIds = new Set<number>();
+          prevYById.clear();
+          for (const a of sA.ashers) {
+            if (a.hp > 0) {
+              prevYById.set(a.id, a.y);
+              if (a.kind === 'ash-warder' && a.eliteAffix === 'surge') {
+                seenSurgeIds.add(a.id);
+                preAliveSurgeIds.add(a.id);
+              }
+            }
+          }
+
+          // Capture mid-combat JSON save/load snapshot as soon as live ash-warder-surge enters engage zone
+          if (restored === null) {
+            const liveSurge = sA.ashers.find(
+              (a) =>
+                a.hp > 0 &&
+                a.kind === 'ash-warder' &&
+                a.eliteAffix === 'surge' &&
+                a.y + a.radius > TOP_ENGAGE_Y,
+            );
+            if (liveSurge !== undefined) {
+              const midHash = hashSimState(sA);
+              expect(hashSimState(sB), `T${targetTide} twin hash at surge arrival`).toBe(midHash);
+              restored = JSON.parse(JSON.stringify(sA)) as SimState;
+              expect(hashSimState(restored), `T${targetTide} JSON restore hash`).toBe(midHash);
+              const restoredSurge = restored.ashers.find((a) => a.id === liveSurge.id);
+              expect(restoredSurge).toBeDefined();
+              expect(restoredSurge!.eliteAffix).toBe('surge');
+              expect(restoredSurge!.speed).toBeCloseTo(34.77, 4);
+              expect(restoredSurge!.kbResist).toBeCloseTo(0.4, 6);
+              expect(restoredSurge!.shield).toBe(liveSurge.shield);
+              expect(restoredSurge!.maxShield).toBe(liveSurge.maxShield);
+              expect(restoredSurge!.bulwarkAura).toEqual({
+                radius: 101.25,
+                damageReduction: 0.32,
+              });
+            }
+          }
+
+          // Smart precision targeting: prioritize engaged ash-warder-surge (after snapshot) else deepest engageable enemy
+          const engageable = sA.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          const surgeTarget =
+            restored !== null
+              ? engageable.find(
+                  (a) => a.kind === 'ash-warder' && a.eliteAffix === 'surge' && a.y > TOP_ENGAGE_Y + 35,
+                )
+              : undefined;
+          const deepestTarget =
+            engageable.length > 0
+              ? engageable.reduce((best, cur) => (cur.y > best.y ? cur : best), engageable[0]!)
+              : null;
+          const target = surgeTarget ?? deepestTarget;
+          const input = {
+            aimX: target ? target.x : TURRET_X,
+            aimY: target ? target.y : 240,
+            holdFire: target !== null,
+          };
+
+          const evsA = stepSim(sA, input);
+          stepSim(sB, input);
+          if (restored !== null) {
+            stepSim(restored, input);
+          }
+
+          for (const ev of evsA) {
+            if (ev.type === 'kill' && preAliveSurgeIds.has(ev.targetId)) {
+              killedSurgeIds.add(ev.targetId);
+              expect(ev.kind).toBe('ash-warder');
+            }
+          }
+
+          for (const a of sA.ashers) {
+            if (a.hp <= 0) continue;
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              a.x < ROAD_LEFT - 1e-6 ||
+              a.x > ROAD_RIGHT + 1e-6 ||
+              a.y > DEFENSE_LINE_Y + 1
+            ) {
+              oobViolations += 1;
+              worstOobInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) x=${a.x} y=${a.y}`;
+            }
+            const prevY = prevYById.get(a.id);
+            if (
+              prevY !== undefined &&
+              a.archetype !== 'spitter' &&
+              a.speed > 0 &&
+              a.y < DEFENSE_LINE_Y - a.radius - 2
+            ) {
+              if (a.y - prevY <= 1e-4) {
+                const nextStreak = (stallStreakById.get(a.id) ?? 0) + 1;
+                stallStreakById.set(a.id, nextStreak);
+                if (nextStreak > maxStallStreak) {
+                  maxStallStreak = nextStreak;
+                  worstStallInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) y=${a.y.toFixed(2)} streak=${nextStreak}`;
+                }
+              } else {
+                stallStreakById.set(a.id, 0);
+              }
+            }
+          }
+
+          const onScreenMoving = sA.ashers.filter(
+            (a) => a.hp > 0 && a.vy > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+          );
+          for (let i = 0; i < onScreenMoving.length; i += 1) {
+            const a = onScreenMoving[i]!;
+            for (let j = i + 1; j < onScreenMoving.length; j += 1) {
+              const b = onScreenMoving[j]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minMoveRatio) {
+                minMoveRatio = ratio;
+                worstMoveInfo = `T${targetTide} t=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+          const haltedSpitters = sA.ashers.filter(
+            (sp) => sp.hp > 0 && sp.archetype === 'spitter' && sp.vy === 0 && sp.y + sp.radius > TOP_ENGAGE_Y,
+          );
+          for (const m of onScreenMoving) {
+            for (const sp of haltedSpitters) {
+              const ratio = Math.hypot(m.x - sp.x, m.y - sp.y) / (m.radius + sp.radius);
+              if (ratio < minSpitterRatio) {
+                minSpitterRatio = ratio;
+                worstSpitterInfo = `T${targetTide} t=${t} mover=${m.id}(${m.kind}) spitter=${sp.id} ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+        }
+
+        const finalHashA = hashSimState(sA);
+        expect(sA.phase, `T${targetTide} must reach clean victory`).toBe('victory');
+        expect(sB.phase).toBe('victory');
+        expect(restored, `T${targetTide} must capture mid-combat JSON snapshot with live surge #9`).not.toBeNull();
+        expect(restored!.phase).toBe('victory');
+        expect(hashSimState(sB), `T${targetTide} twin replay must be bit-identical`).toBe(finalHashA);
+        expect(
+          hashSimState(restored!),
+          `T${targetTide} JSON save/load continuation must be bit-identical`,
+        ).toBe(finalHashA);
+        expect(seenSurgeIds.size, `T${targetTide} spawned ash-warder-surge count`).toBe(1);
+        expect(killedSurgeIds.size, `T${targetTide} killed ash-warder-surge count`).toBe(1);
+        expect(oobViolations, `T${targetTide} OOB: ${worstOobInfo}`).toBe(0);
+        expect(maxStallStreak, `T${targetTide} stall: ${worstStallInfo}`).toBeLessThan(60);
+        expect(minMoveRatio, `T${targetTide} <0.55 crush: ${worstMoveInfo}`).toBeGreaterThanOrEqual(0.55);
+        expect(minSpitterRatio, `T${targetTide} <0.65 spitter pen: ${worstSpitterInfo}`).toBeGreaterThanOrEqual(0.65);
+      };
+
+      runLiveTide(12, 20261204);
+      runLiveTide(18, 20261804);
+    });
+
+    it('44.4 Visual & render contract on live #9 ash-warder-surge: drawAshlingEliteAffixSigil (0xfb7185 Flash-ON / 0xe05d72 Flash-OFF steady), 0 strokePath, 0 exact 2D SAT overlap vs #9 diamond hull / wing antennas / emerald-teal shield arc / HP+shield bars / elite brackets, plus AshtideScene.drawAsher swarm_lod & Top-HUD 110/131 clipping', () => {
+      // Capture real live spawned T12 & T18 ash-warder-surge entities
+      const captureLiveSurgeWarder = (tide: 12 | 18): Asher => {
+        const st = createSimState(44400 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        const steps = tide === 12 ? 480 : 720;
+        for (let t = 0; t < steps; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const live = st.ashers.find(
+          (a) => a.hp > 0 && a.kind === 'ash-warder' && a.eliteAffix === 'surge',
+        );
+        expect(live, `Tide ${tide} must yield live ash-warder-surge sample`).toBeDefined();
+        return structuredClone(live!);
+      };
+
+      const liveSamples = [captureLiveSurgeWarder(12), captureLiveSurgeWarder(18)] as const;
+
+      type Pt2 = readonly [number, number];
+      const satOverlap = (polyA: readonly Pt2[], polyB: readonly Pt2[]): boolean => {
+        for (const poly of [polyA, polyB]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const a = poly[i]!;
+            const b = poly[(i + 1) % poly.length]!;
+            const nx = -(b[1] - a[1]);
+            const ny = b[0] - a[0];
+            if (nx * nx + ny * ny < 1e-12) continue;
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const v of polyA) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const v of polyB) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const rectPoly = (x: number, y: number, w: number, h: number): Pt2[] => [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+      const segQuad = (x0: number, y0: number, x1: number, y1: number, w: number): Pt2[] => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        const nx = (-dy / len) * (w * 0.5);
+        const ny = (dx / len) * (w * 0.5);
+        return [
+          [x0 + nx, y0 + ny],
+          [x1 + nx, y1 + ny],
+          [x1 - nx, y1 - ny],
+          [x0 - nx, y0 - ny],
+        ];
+      };
+
+      const buildAshWarderObstaclesAt = (cx: number, cy: number, r: number): Array<readonly [string, Pt2[]]> => {
+        const obs: Array<readonly [string, Pt2[]]> = [];
+        // 1. Overhead HP bar + flush 4px emerald-teal shield bar (barW = max(36, 20*2.25) = 45)
+        const barW = Math.max(36, r * 2.25);
+        const barY = cy - r - 15;
+        const shY = barY - 4 - 2.5;
+        obs.push(['WARDER_HP_BAR', rectPoly(cx - barW / 2 - 1.5, barY - 1.5, barW + 3, 9)]);
+        obs.push(['WARDER_SHIELD_BAR', rectPoly(cx - barW / 2 - 2.5, shY - 2, barW + 5, 7)]);
+
+        // 2. #9 8-vert convex CW diamond hull (outer stroke rim rs = r + 2, tested across ±max sway 0.12r)
+        const rs = r + 2;
+        const hullSway = rs * 0.12;
+        for (const swaySign of [-1, 1] as const) {
+          const sw = swaySign * hullSway;
+          obs.push([
+            `WARDER_DIAMOND_HULL_${swaySign > 0 ? 'POS' : 'NEG'}`,
+            [
+              [cx, cy - rs * 0.94],
+              [cx + rs * 0.62, cy - rs * 0.66],
+              [cx + rs * 0.94, cy - rs * 0.12 + sw],
+              [cx + rs * 0.72, cy + rs * 0.56],
+              [cx, cy + rs * 1.12],
+              [cx - rs * 0.72, cy + rs * 0.56],
+              [cx - rs * 0.94, cy - rs * 0.12 - sw],
+              [cx - rs * 0.62, cy - rs * 0.66],
+            ],
+          ]);
+        }
+
+        // 3. Twin lateral wing antenna fin backings & tip emitter diamonds (tested across ±max wingSway 0.08r)
+        const wingSway = r * 0.08;
+        const tipR = Math.min(r * 0.2, Math.max(2.2, r * 0.13));
+        const tipBackR = tipR + 1.4;
+        for (const swaySign of [-1, 1] as const) {
+          const sw = swaySign * wingSway;
+          obs.push([
+            'WARDER_WING_R',
+            [
+              [cx + r * 0.78, cy - r * 0.36 + sw],
+              [cx + r * 1.26 + 2.4, cy - r * 0.22 - 1.2 + sw],
+              [cx + r * 1.16 + 2.4, cy + r * 0.26 + 1.4 + sw],
+              [cx + r * 0.72, cy + r * 0.32 + sw],
+            ],
+          ]);
+          obs.push([
+            'WARDER_WING_L',
+            [
+              [cx - r * 0.78, cy - r * 0.36 - sw],
+              [cx - r * 0.72, cy + r * 0.32 - sw],
+              [cx - r * 1.16 - 2.4, cy + r * 0.26 + 1.4 - sw],
+              [cx - r * 1.26 - 2.4, cy - r * 0.22 - 1.2 - sw],
+            ],
+          ]);
+          for (const side of [-1, 1] as const) {
+            const tx = cx + side * r * 1.24;
+            const ty = cy - r * 0.04 + side * sw;
+            obs.push([
+              'WARDER_TIP_BACKING',
+              [
+                [tx, ty - tipBackR],
+                [tx + tipBackR, ty],
+                [tx, ty + tipBackR],
+                [tx - tipBackR, ty],
+              ],
+            ]);
+          }
+        }
+
+        // 4. Emerald-teal frontal shield arc (r + 5, w = 4.6)
+        for (let i = 0; i < 6; i += 1) {
+          const a0 = 0.2 * Math.PI + (0.6 * Math.PI * i) / 6;
+          const a1 = 0.2 * Math.PI + (0.6 * Math.PI * (i + 1)) / 6;
+          obs.push([
+            'WARDER_SHIELD_ARC',
+            segQuad(
+              cx + Math.cos(a0) * (r + 5),
+              cy + r * 0.08 + Math.sin(a0) * (r + 5),
+              cx + Math.cos(a1) * (r + 5),
+              cy + r * 0.08 + Math.sin(a1) * (r + 5),
+              4.6,
+            ),
+          ]);
+        }
+
+        // 5. Elite brackets & top chevron
+        const ringR = r * 1.18;
+        const b = ringR * 0.96;
+        const arm = Math.max(5, ringR * 0.34);
+        for (const side of [-1, 1] as const) {
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b + arm, cx + side * b, cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b, cx + side * (b - arm), cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b - arm, cx + side * b, cy + b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b, cx + side * (b - arm), cy + b, 3.8)]);
+        }
+        obs.push(['ELITE_CHEV_L', segQuad(cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8)]);
+        obs.push(['ELITE_CHEV_R', segQuad(cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8)]);
+        return obs;
+      };
+
+      const roadClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      const sigilGfx = new RecordingWebGLGraphics();
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        for (const liveSample of liveSamples) {
+          expect(liveSample.kind).toBe('ash-warder');
+          expect(liveSample.eliteAffix).toBe('surge');
+          expect(liveSample.radius).toBe(20);
+          const cx = 270;
+          const cy = 360;
+          const r = liveSample.radius;
+          const warderObstacles = buildAshWarderObstaclesAt(cx, cy, r);
+
+          // Direct drawAshlingEliteAffixSigil check: Flash-ON (0xfb7185) & Flash-OFF steady (0xe05d72)
+          for (const [fOn, fInt, expectedHex] of [
+            [true, 1.0, 0xfb7185],
+            [false, 0, 0xe05d72],
+          ] as const) {
+            sigilGfx.clear();
+            drawAshlingEliteAffixSigil(sigilGfx, cx, cy, r, 'surge', fOn, fInt, 167, roadClip);
+            expect(sigilGfx.strokePathCount).toBe(0);
+            const backTris = sigilGfx.triangles.filter((t) => t.color === ASHLING_ELITE_BACKING_HEX);
+            const fgTris = sigilGfx.triangles.filter((t) => t.color === expectedHex);
+            expect(backTris, `surge backing tris (flash=${fOn})`).toHaveLength(8);
+            expect(fgTris, `surge rose-crimson tris (flash=${fOn})`).toHaveLength(8);
+            expect(sigilGfx.triangles.findIndex((t) => t.color === expectedHex)).toBe(8);
+
+            // Flash-OFF steady time-invariance check
+            if (!fOn) {
+              const snap0 = structuredClone(sigilGfx.triangles);
+              sigilGfx.clear();
+              drawAshlingEliteAffixSigil(sigilGfx, cx, cy, r, 'surge', false, 0, 500, roadClip);
+              expect(sigilGfx.triangles).toEqual(snap0);
+            }
+
+            for (const tri of sigilGfx.triangles) {
+              expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(roadClip.minX - 1e-6);
+              expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(roadClip.maxX + 1e-6);
+              expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(roadClip.minY - 1e-6);
+              expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(roadClip.maxY + 1e-6);
+              const triPoly: Pt2[] = [
+                [tri.x0, tri.y0],
+                [tri.x1, tri.y1],
+                [tri.x2, tri.y2],
+              ];
+              for (const [obsName, obsPoly] of warderObstacles) {
+                expect(
+                  satOverlap(triPoly, obsPoly),
+                  `live #9 surge sigil must not overlap ${obsName}`,
+                ).toBe(false);
+              }
+            }
+          }
+
+          // Full AshtideScene.drawAsher render under elite (full bars + sigil) & swarm_lod (Commit 35C LOD parity: sigil preserved)
+          for (const [fOn, fInt, expectedHex, expectedTeal] of [
+            [true, 1.0, 0xfb7185, ASH_WARDER_FLASH_TEAL_HEX],
+            [false, 0, 0xe05d72, ASH_WARDER_STEADY_TEAL_HEX],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            for (const shieldVal of [liveSample.maxShield, 0] as const) {
+              const unit: Asher = { ...liveSample, x: cx, y: cy, shield: shieldVal };
+              s.worldGfx.clear();
+              s.drawAsher(s.worldGfx, unit, cx, cy, 80, 'elite');
+              expect(s.worldGfx.strokePathCount).toBe(0);
+              const surgeTris = s.worldGfx.triangles.filter((t) => t.color === expectedHex);
+              expect(
+                surgeTris,
+                `#9 ash-warder-surge (shield=${shieldVal}, flash=${fOn}, elite) must emit 8 rose-crimson chevron tris`,
+              ).toHaveLength(8);
+              // Contrasts sharply against #9 emerald-teal detail/shield palette
+              expect(
+                s.worldGfx.triangles.some((t) => t.color === expectedTeal),
+                `#9 ash-warder-surge must retain emerald-teal overlay palette (${expectedTeal.toString(16)})`,
+              ).toBe(true);
+              expect(expectedHex).not.toBe(expectedTeal);
+              // Full-width elite HP bar (barW = 45, h = 6) rendered under elite LOD
+              const expectedBarW = Math.max(36, r * 2.25);
+              expect(
+                s.worldGfx.rects.some((rc) => Math.abs(rc.w - expectedBarW) < 1e-6 && rc.h === 6),
+                `#9 ash-warder-surge must render ${expectedBarW}px HP bar under elite LOD`,
+              ).toBe(true);
+              if (shieldVal > 0) {
+                expect(
+                  s.worldGfx.rects.some(
+                    (rc) =>
+                      Math.abs(rc.w - expectedBarW) < 1e-6 &&
+                      rc.h === 4 &&
+                      rc.color === ASH_WARDER_FLASH_TEAL_HEX,
+                  ),
+                  '#9 ash-warder-surge must render emerald-teal 4px shield bar while shielded',
+                ).toBe(true);
+              }
+              // Under swarm_lod (Commit 35C LOD budget), rose-crimson chevron sigil stays rendered with 0 strokePath
+              s.worldGfx.clear();
+              s.drawAsher(s.worldGfx, unit, cx, cy, 80, 'swarm_lod');
+              expect(s.worldGfx.strokePathCount).toBe(0);
+              expect(s.worldGfx.triangles.filter((t) => t.color === expectedHex)).toHaveLength(8);
+            }
+          }
+        }
+
+        // Top-HUD safe clipping (>= 110 without law badge / >= 131 with law badge) on live #9 ash-warder-surge
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const clipUnit = liveSamples[0];
+        for (const [lawVis, minY, straddleY] of [
+          [false, 110, 128],
+          [true, 131, 149],
+        ] as const) {
+          s.bossBarBoundsApplied = true;
+          s.bossLawBadgeVisible = lawVis;
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, { ...clipUnit, x: 270, y: straddleY }, 270, straddleY, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const surgeTris = s.worldGfx.triangles.filter((t) => t.color === 0xfb7185);
+          expect(surgeTris.length).toBeGreaterThan(0);
+          for (const stTri of surgeTris) {
+            expect(Math.min(stTri.y0, stTri.y1, stTri.y2)).toBeGreaterThanOrEqual(minY - 1e-6);
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('45. Commit E5 — #12 kiln-ram「灼尾窑锤」(scorch-wake)', () => {
+    const SCHEDULED_E5_TIDES = [13, 16, 18, 19] as const;
+    const UNTOUCHED_E5_TIDES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 20] as const;
+
+    it('45.1 Registry lookup, originality, E1/E2/E3 intact, 1:1 replaceBaseCount conservation on T13/T16/T18/T19, zero elites on T1-T10/T15/T20, T1 golden hash & validateGameData clean', () => {
+      // 1. Registry & lookup contract: E1/E2/E3 remain 100% intact alongside new E5 kiln-ram-scorch-wake
+      expect(EXPANSION_ELITE_VARIANTS.length).toBeGreaterThanOrEqual(4);
+      for (const existingId of [
+        'cinder-brood-fission',
+        'slag-aegis-bastion',
+        'flare-skitter-surge',
+      ] as const) {
+        const existing = EXPANSION_ELITE_VARIANT_BY_ID[existingId];
+        expect(existing, `existing variant ${existingId} must remain intact`).toBeDefined();
+        expect(EXPANSION_ELITE_VARIANTS).toContain(existing);
+      }
+
+      const variant = EXPANSION_ELITE_VARIANT_BY_ID['kiln-ram-scorch-wake'];
+      expect(variant, 'kiln-ram-scorch-wake must be registered in EXPANSION_ELITE_VARIANT_BY_ID').toBeDefined();
+      expect(EXPANSION_ELITE_VARIANTS).toContain(variant);
+      expect(variant).toEqual({
+        id: 'kiln-ram-scorch-wake',
+        baseAshlingId: 'kiln-ram',
+        affixId: 'scorch-wake',
+        name: '灼尾窑锤',
+        debutTide: 13,
+        cue: '半血2.2×狂暴冲线 · 触线+5炮热，集火收尾禁近身',
+      });
+      expect(variant!.debutTide).toBe(EXPANSION_ASHLING_BY_ID['kiln-ram']!.debutTide);
+      expect(variant!.debutTide).toBeGreaterThanOrEqual(
+        ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].minTide,
+      );
+      expect(isEliteAffixAllowedOnTide('scorch-wake', 9)).toBe(false);
+      expect(isEliteAffixAllowedOnTide('scorch-wake', 13)).toBe(true);
+
+      const cue = variant!.cue ?? '';
+      expect(cue.trim().length).toBeGreaterThanOrEqual(8);
+      expect(cue.trim().length).toBeLessThanOrEqual(28);
+
+      // 2. Originality & forbidden-term guard across all registered elite variants
+      const originalityPattern = new RegExp(
+        [
+          '\u50f5\u5c38',
+          '\u4e27\u5c38',
+          '\u6ce2\u6b21',
+          `(?<![a-z])(?:${'zom' + 'bie'}s?|${'pl' + 'ant'}s?|${'ze' + 'rg'}s?|${'wa' + 've'}s?|${'bo' + 'ss'}(?:es)?)(?![a-z])`,
+        ].join('|'),
+        'iu',
+      );
+      const tidebringerNames = new Set(TIDEBRINGERS.map((tb) => tb.name));
+      const baseAshlingNames = new Set([
+        ...ASHLINGS.map((a) => a.name),
+        ...EXPANSION_ASHLINGS.map((a) => a.name),
+      ]);
+      const seenVariantIds = new Set<string>();
+      const seenVariantNames = new Set<string>();
+      for (const v of EXPANSION_ELITE_VARIANTS) {
+        expect(seenVariantIds.has(v.id)).toBe(false);
+        expect(seenVariantNames.has(v.name)).toBe(false);
+        seenVariantIds.add(v.id);
+        seenVariantNames.add(v.name);
+        expect(EXPANSION_ELITE_VARIANT_BY_ID[v.id]).toBe(v);
+        expect(resolveAshlingDefById(v.baseAshlingId)).toBeDefined();
+        expect(isValidEliteAffixId(v.affixId)).toBe(true);
+        expect(v.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_DEBUT_TIDE);
+        expect(originalityPattern.test(v.id)).toBe(false);
+        expect(originalityPattern.test(v.name)).toBe(false);
+        expect(originalityPattern.test(v.cue ?? '')).toBe(false);
+        expect(tidebringerNames.has(v.name)).toBe(false);
+        expect(baseAshlingNames.has(v.name)).toBe(false);
+      }
+
+      // 3. T1-T10, T15 & T20 strictly ZERO elite mutation (preserving audit-r29-perf T20 golden hash 01ae6b67) + T1 golden hash 7fba545d
+      for (const zeroEliteTide of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20] as const) {
+        expect(
+          EXPANSION_ELITE_SCHEDULE[zeroEliteTide],
+          `T${zeroEliteTide} schedule must remain undefined`,
+        ).toBeUndefined();
+        const cfg = getDefaultTideConfig(zeroEliteTide);
+        expect(
+          cfg.groups.every((g) => g.spec.eliteAffix === undefined),
+          `T${zeroEliteTide} must have 0 elite groups`,
+        ).toBe(true);
+      }
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1)).toBe('7fba545d');
+
+      // 4. Cleanly scoped #12 kiln-ram schedule & 1:1 replaceBaseCount conservation on T13/T16/T18/T19
+      const expectedRamSchedule: ReadonlyArray<{
+        readonly tide: number;
+        readonly totalRam: number;
+        readonly regularRam: number;
+        readonly eliteRam: number;
+        readonly startDelaySec: number;
+        readonly intervalSec: number;
+      }> = [
+        { tide: 13, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 8.6, intervalSec: 4.0 },
+        { tide: 16, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 9.4, intervalSec: 4.2 },
+        { tide: 18, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 8.6, intervalSec: 3.9 },
+        { tide: 19, totalRam: 4, regularRam: 3, eliteRam: 1, startDelaySec: 11.3, intervalSec: 3.5 },
+      ];
+      const scheduledRamTides = Object.entries(EXPANSION_ELITE_SCHEDULE)
+        .filter(([, entries]) => entries.some((entry) => entry.ashlingId === 'kiln-ram'))
+        .map(([tide]) => Number(tide))
+        .sort((a, b) => a - b);
+      expect(scheduledRamTides).toEqual([...SCHEDULED_E5_TIDES]);
+
+      const expectedByTide = new Map(expectedRamSchedule.map((e) => [e.tide, e]));
+      for (let tide = 13; tide <= 20; tide += 1) {
+        const tideDef = TIDES[tide - 1]!;
+        const preEliteGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
+        const preTotalRaw = preEliteGroups.reduce((acc, g) => acc + g.count, 0);
+        const preRamTotal = preEliteGroups
+          .filter((g) => g.ashlingId === 'kiln-ram')
+          .reduce((acc, g) => acc + g.count, 0);
+
+        const cfg = getDefaultTideConfig(tide);
+        const nonWardenGroups = cfg.groups.filter((g) => !g.spec.isBoss);
+        const postTotalRaw = nonWardenGroups.reduce((acc, g) => acc + g.count, 0);
+        const ramGroups = nonWardenGroups.filter((g) => g.spec.id === 'kiln-ram');
+        const regularRam = ramGroups
+          .filter((g) => g.spec.eliteAffix === undefined)
+          .reduce((acc, g) => acc + g.count, 0);
+        const scorchRamGroups = ramGroups.filter((g) => g.spec.eliteAffix === 'scorch-wake');
+        const eliteRam = scorchRamGroups.reduce((acc, g) => acc + g.count, 0);
+
+        // ZERO extra unit bloat: 1:1 replacement preserves both total #12 count AND total raw tide count
+        expect(regularRam + eliteRam, `T${tide} #12 total conserved`).toBe(preRamTotal);
+        expect(postTotalRaw, `T${tide} total raw conserved alongside E1/E2/E3`).toBe(preTotalRaw);
+        for (const rg of ramGroups.filter((g) => g.spec.eliteAffix !== undefined)) {
+          expect(rg.spec.eliteAffix).toBe('scorch-wake');
+        }
+
+        const expected = expectedByTide.get(tide);
+        if (expected === undefined) {
+          expect(eliteRam, `T${tide} unscheduled #12 -> 0 scorch-wake elites`).toBe(0);
+          expect(regularRam).toBe(preRamTotal);
+        } else {
+          const scheduleEntries = (EXPANSION_ELITE_SCHEDULE[tide] ?? []).filter(
+            (e) => e.ashlingId === 'kiln-ram' && e.affixId === 'scorch-wake',
+          );
+          expect(scheduleEntries, `T${tide} must schedule exactly 1 kiln-ram scorch-wake entry`).toHaveLength(1);
+          expect(scheduleEntries[0]!.count).toBe(1);
+          expect(scheduleEntries[0]!.replaceBaseCount).toBe(1);
+          expect(scheduleEntries[0]!.startDelaySec).toBeCloseTo(expected.startDelaySec, 6);
+          expect(scheduleEntries[0]!.intervalSec).toBeCloseTo(expected.intervalSec, 6);
+
+          expect(preRamTotal).toBe(expected.totalRam);
+          expect(regularRam, `T${tide} regular #12`).toBe(expected.regularRam);
+          expect(eliteRam, `T${tide} scorch-wake #12`).toBe(expected.eliteRam);
+          expect(scorchRamGroups).toHaveLength(1);
+          const sg = scorchRamGroups[0]!;
+          expect(sg.startDelayTicks).toBe(Math.round(expected.startDelaySec * 60));
+          expect(sg.spawnIntervalTicks).toBe(Math.round(expected.intervalSec * 60));
+
+          const baseRamSpec = makeDataAsherSpec('kiln-ram', tideDef.hpScale);
+          expect(sg.spec.eliteAffix).toBe('scorch-wake');
+          expect(sg.spec.name).toBe(`灼尾·${baseRamSpec.name}`);
+          expect(sg.spec.maxHp).toBe(Math.round(baseRamSpec.maxHp * 1.15));
+          expect(sg.spec.maxShield).toBe(0);
+          expect(sg.spec.speed).toBe(baseRamSpec.speed);
+          expect(sg.spec.speed / ROAD_TO_WORLD_SCALE).toBeCloseTo(32, 4);
+          expect(sg.spec.hardness).toBeCloseTo(0.8, 6);
+          expect(sg.spec.kbResist).toBeCloseTo(0.92, 6);
+          expect(sg.spec.contactDamage).toBe(24);
+          expect(sg.spec.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
+          expect(sg.spec.radius).toBe(18);
+          expect(sg.spec.stopRange ?? 0).toBe(0);
+          expect(sg.spec.turretHeatOnHit).toBeUndefined();
+        }
+      }
+
+      // 5. All untouched tides have ZERO #12 kiln-ram scorch-wake entries or groups
+      for (const tide of UNTOUCHED_E5_TIDES) {
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+        expect(
+          entries.filter((e) => e.ashlingId === 'kiln-ram' && e.affixId === 'scorch-wake'),
+          `T${tide} must have 0 kiln-ram scorch-wake schedule entries`,
+        ).toHaveLength(0);
+        const cfg = getDefaultTideConfig(tide);
+        expect(
+          cfg.groups.filter((g) => g.spec.id === 'kiln-ram' && g.spec.eliteAffix === 'scorch-wake'),
+          `T${tide} must have 0 kiln-ram scorch-wake groups`,
+        ).toHaveLength(0);
+      }
+
+      // 6. Coexistence check: E1/E2/E3 remain fully intact on T13, T16, T18, T19
+      const countEliteOnTide = (tide: number, id: string, affix: AshlingEliteAffixId): number =>
+        getDefaultTideConfig(tide)
+          .groups.filter((g) => !g.spec.isBoss && g.spec.id === id && g.spec.eliteAffix === affix)
+          .reduce((acc, g) => acc + g.count, 0);
+      expect(countEliteOnTide(13, 'flare-skitter', 'surge')).toBe(1);
+      expect(countEliteOnTide(13, 'kiln-ram', 'scorch-wake')).toBe(1);
+      expect(countEliteOnTide(16, 'cinder-brood', 'fission')).toBe(1);
+      expect(countEliteOnTide(16, 'flare-skitter', 'surge')).toBe(2);
+      expect(countEliteOnTide(16, 'kiln-ram', 'scorch-wake')).toBe(1);
+      expect(countEliteOnTide(18, 'flare-skitter', 'surge')).toBe(2);
+      expect(countEliteOnTide(18, 'kiln-ram', 'scorch-wake')).toBe(1);
+      expect(countEliteOnTide(19, 'cinder-brood', 'fission')).toBe(2);
+      expect(countEliteOnTide(19, 'slag-aegis', 'bastion')).toBe(1);
+      expect(countEliteOnTide(19, 'kiln-ram', 'scorch-wake')).toBe(1);
+
+      // 7. validateGameData returns 0 errors & 0 new warnings
+      const validation = validateGameData({
+        turrets: TURRETS,
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: TIDES,
+        tunings: FIELD_TUNINGS,
+        tidebringers: TIDEBRINGERS,
+        expansionCards: EXPANSION_UPGRADE_CARDS,
+        cardVisualMeta: CARD_VISUAL_META_BY_ID,
+        expansionAshlings: EXPANSION_ASHLINGS,
+        ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+        expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      });
+      expect(validation.ok).toBe(true);
+      expect(validation.errors).toEqual([]);
+      expect(
+        validation.warnings.filter(
+          (w) =>
+            w.includes('expansionTideReplacements') ||
+            w.includes('expansionAshling') ||
+            w.includes('kiln-ram') ||
+            w.includes('scorch-wake') ||
+            w.includes('EHP'),
+        ),
+      ).toEqual([]);
+    });
+
+    it('45.2 Live T13 & T19 spawn contrast, exact scorch-wake scaling, and real gameplay counterplay (+5 heat breach vs base +0, Commit 35C heat-spike VFX/SFX, #14 Aegis full block, <=50% HP 2.2x enrage surge & 0.92 KB resist)', () => {
+      // 1. Live natural Tide 13 & Tide 19 spawns verify base vs scorch-wake #12 stats & non-stacking separation
+      for (const tide of [13, 19] as const) {
+        const hpScale = getTideHpScale(tide);
+        const baseSpec = makeDataAsherSpec('kiln-ram', hpScale);
+        const st = createSimState(45200 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        // T13 scorch-wake #12 spawns at 8.6s (tick 516); T19 spawns at 11.3s (tick 678)
+        const spawnSteps = tide === 13 ? 560 : 720;
+        for (let t = 0; t < spawnSteps; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const liveEliteRams = st.ashers.filter(
+          (a) => a.kind === 'kiln-ram' && a.eliteAffix === 'scorch-wake',
+        );
+        const liveBaseRams = st.ashers.filter(
+          (a) => a.kind === 'kiln-ram' && a.eliteAffix === undefined,
+        );
+        expect(liveEliteRams, `Tide ${tide} must spawn 1 live kiln-ram-scorch-wake`).toHaveLength(1);
+        expect(
+          liveBaseRams.length,
+          `Tide ${tide} must contrast with live base kiln-ram`,
+        ).toBe(tide === 13 ? 2 : 3);
+
+        const elite = liveEliteRams[0]!;
+        expect(elite.maxHp).toBe(Math.round(baseSpec.maxHp * 1.15));
+        expect(elite.maxShield).toBe(0);
+        expect(elite.speed).toBe(baseSpec.speed);
+        expect(elite.hardness).toBeCloseTo(0.8, 6);
+        expect(elite.kbResist).toBeCloseTo(0.92, 6);
+        expect(elite.contactDamage).toBe(24);
+        expect(elite.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
+        expect(elite.enraged).toBe(false);
+        expect(elite.radius).toBe(18);
+        expect(elite.x).toBeGreaterThanOrEqual(ROAD_LEFT + elite.radius - 1e-6);
+        expect(elite.x).toBeLessThanOrEqual(ROAD_RIGHT - elite.radius + 1e-6);
+
+        for (const base of liveBaseRams) {
+          const dist = Math.hypot(elite.x - base.x, elite.y - base.y);
+          expect(dist, `Tide ${tide} elite #12 vs base #12 separation`).toBeGreaterThanOrEqual(
+            (elite.radius + base.radius) * 0.9,
+          );
+        }
+      }
+
+      // 2. Real counterplay proof (NOT a stat sponge!):
+      //    (a) Unblocked defense-line breach: base #12 deals 24 dmg + 0 heat vs scorch-wake #12 deals 24 dmg + 5 heat
+      //    (b) Scorch-wake #12 breach triggers Commit 35C 43.4 heat-spike detonation VFX (hasHeatSpike=true) + playVolatileDetonate() SFX
+      //    (c) #14 Aegis blocks BOTH 24 hull damage AND +5 turret heat AND suppresses heat-spike VFX/SFX completely
+      //    (d) <=50% HP enrage still triggers exact single-fire 2.2x speed surge (24 -> 52.8 px/s) with intact 0.92 KB resist
+      const t13Cfg = getDefaultTideConfig(13);
+      const t13BaseRamSpec = t13Cfg.groups.find(
+        (g) => g.spec.id === 'kiln-ram' && g.spec.eliteAffix === undefined,
+      )!.spec;
+      const t13ScorchRamSpec = t13Cfg.groups.find(
+        (g) => g.spec.id === 'kiln-ram' && g.spec.eliteAffix === 'scorch-wake',
+      )!.spec;
+      const bystanderSpec = { ...makeDataAsherSpec('ash-dragger', 1), maxHp: 500, speed: 0 };
+
+      const runBreachProbe = (
+        spec: typeof t13BaseRamSpec,
+        seed: number,
+        initialHeat: number,
+        equipAegis: boolean,
+      ) => {
+        const sim = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+          tideProvider: makeSoloTide(
+            [
+              { spec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+              {
+                spec: bystanderSpec,
+                count: 1,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: [TURRET_X + 120],
+              },
+            ],
+            13,
+          ),
+        });
+        if (equipAegis) {
+          const aegisCard = UPGRADE_CARDS.find((c) =>
+            c.ruleHook.effects.some((eff) => eff.kind === 'regenerating_aegis_plate'),
+          )!;
+          expect(aegisCard).toBeDefined();
+          expect(applyUpgradeCard(sim, aegisCard.id)).toBe(true);
+        }
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const ram = sim.ashers.find((a) => a.kind === 'kiln-ram')!;
+        expect(ram).toBeDefined();
+        ram.x = TURRET_X;
+        ram.y = DEFENSE_LINE_Y - 0.2;
+        sim.turret.heat = initialHeat;
+        const hpBeforeBreach = sim.hp;
+        const preSnapshot = structuredClone(ram);
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const hitEv = evs.find(
+          (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === ram.id,
+        );
+        const overheatEv = evs.find((e): e is OverheatEvent => e.type === 'overheat');
+        return {
+          sim,
+          ram,
+          preSnapshot,
+          evs,
+          hitEv,
+          overheatEv,
+          hullLost: hpBeforeBreach - sim.hp,
+          heatAdded: sim.turret.heat - initialHeat,
+        };
+      };
+
+      // (a) Unblocked base #12 vs scorch-wake #12 breach
+      const baseBreach = runBreachProbe(t13BaseRamSpec, 45210, 30, false);
+      expect(baseBreach.hitEv).toBeDefined();
+      expect(baseBreach.hitEv!.attackKind).toBe('breach');
+      expect(baseBreach.hitEv!.damage).toBe(24);
+      expect(baseBreach.hullLost).toBe(24);
+      expect(baseBreach.heatAdded).toBe(0);
+
+      const scorchBreach = runBreachProbe(t13ScorchRamSpec, 45211, 30, false);
+      expect(scorchBreach.hitEv).toBeDefined();
+      expect(scorchBreach.hitEv!.attackKind).toBe('breach');
+      expect(scorchBreach.hitEv!.damage).toBe(24);
+      expect(scorchBreach.hitEv!.blockedByAegis).toBeUndefined();
+      expect(scorchBreach.hullLost).toBe(24);
+      expect(scorchBreach.heatAdded).toBe(5);
+      expect(scorchBreach.sim.turret.heat).toBe(35);
+
+      // Scorch-wake +5 breach heat can push a hot barrel (96 -> 100) into Overheat lock!
+      const overheatBreach = runBreachProbe(t13ScorchRamSpec, 45212, 96, false);
+      expect(overheatBreach.hullLost).toBe(24);
+      expect(overheatBreach.sim.turret.heat).toBe(100);
+      expect(overheatBreach.sim.turret.overheated).toBe(true);
+      expect(overheatBreach.overheatEv).toBeDefined();
+
+      // (c) #14 Aegis blocks BOTH 24 hull damage AND +5 turret heat cleanly
+      const aegisBreach = runBreachProbe(t13ScorchRamSpec, 45213, 30, true);
+      expect(aegisBreach.hitEv).toBeDefined();
+      expect(aegisBreach.hitEv!.attackKind).toBe('breach');
+      expect(aegisBreach.hitEv!.damage).toBe(0);
+      expect(aegisBreach.hitEv!.blockedByAegis).toBe(true);
+      expect(aegisBreach.hullLost).toBe(0);
+      expect(aegisBreach.heatAdded).toBe(0);
+      expect(aegisBreach.sim.turret.heat).toBe(30);
+
+      // (b) Commit 35C 43.4 AshtideScene breach heat-spike detonation VFX + playVolatileDetonate() SFX
+      //     Unblocked #12 kiln-ram-scorch-wake breach emits hasHeatSpike=true + playVolatileDetonate() (1x)
+      //     while #14 Aegis blocked breach stays 100% silent (0 VFX, 0 SFX)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        capturePreStepAsherSnapshots: () => void;
+        consumeSimEvents: (events: readonly SimEvent[], overheatedBeforeTick?: boolean) => boolean;
+      };
+      try {
+        s.sim.tide = 13;
+        s.sim.phase = 'combat';
+        s.sim.hp = 500;
+        s.sim.maxHp = 500;
+        s.sim.turret.heat = 30;
+        s.sim.turret.overheated = false;
+        s.sim.ashers.length = 0;
+
+        let volatileSfxCount = 0;
+        let skitterSfxCount = 0;
+        s.soundEngine.playVolatileDetonate = () => {
+          volatileSfxCount += 1;
+        };
+        s.soundEngine.playFlareSkitterDetonate = () => {
+          skitterSfxCount += 1;
+        };
+
+        // Unblocked #12 scorch-wake breach -> heat-spike VFX (hasHeatSpike=true) + playVolatileDetonate() SFX
+        s.sim.ashers.push(structuredClone(scorchBreach.preSnapshot));
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers.length = 0;
+        s.sim.hp = scorchBreach.sim.hp;
+        s.sim.turret.heat = scorchBreach.sim.turret.heat;
+        s.hordeSpecialFx.reset();
+        volatileSfxCount = 0;
+        skitterSfxCount = 0;
+        s.consumeSimEvents([scorchBreach.hitEv!]);
+        const activeDets = s.hordeSpecialFx.getActiveVolatileDetonationsView();
+        expect(activeDets.length).toBeGreaterThan(0);
+        expect(activeDets.some((d) => d.hasHeatSpike)).toBe(true);
+        expect(volatileSfxCount).toBe(1);
+        expect(skitterSfxCount).toBe(0);
+
+        // #14 Aegis blocked #12 scorch-wake breach -> 0 heat-spike VFX, 0 playVolatileDetonate() SFX
+        s.sim.hp = 500;
+        s.sim.turret.heat = 30;
+        s.sim.ashers.length = 0;
+        s.sim.ashers.push(structuredClone(aegisBreach.preSnapshot));
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers.length = 0;
+        s.hordeSpecialFx.reset();
+        volatileSfxCount = 0;
+        skitterSfxCount = 0;
+        s.consumeSimEvents([aegisBreach.hitEv!]);
+        expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(0);
+        expect(volatileSfxCount).toBe(0);
+        expect(skitterSfxCount).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // (d) Enrage <= 50% HP on kiln-ram-scorch-wake triggers exact single-fire 2.2x speed surge + intact 0.92 KB resist
+      //     T13 scorch-wake #12 has 334 HP (50% = 167 HP), calm speed = 24 px/s -> enraged = 52.8 px/s
+      const enrageSim = createSimState(45214, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: makePrecisionTurret({
+          damage: 100,
+          knockback: 100,
+          fireRate: 60,
+          projectileSpeed: 24_000,
+        }),
+        tideProvider: makeSoloTide(
+          [
+            {
+              spec: t13ScorchRamSpec,
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ],
+          13,
+        ),
+      });
+      stepSim(enrageSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const enrageRam = enrageSim.ashers[0]!;
+      expect(enrageRam.kind).toBe('kiln-ram');
+      expect(enrageRam.eliteAffix).toBe('scorch-wake');
+      expect(enrageRam.maxHp).toBe(334);
+      expect(enrageRam.speed).toBeCloseTo(24, 4);
+      expect(enrageRam.enraged).toBe(false);
+      enrageRam.x = TURRET_X;
+      enrageRam.y = 420;
+
+      // Shot 1 (100 dmg -> 234 / 334 = 70.1% > 50%): stays calm, KB moves only ~100 * (1 - 0.92) = 8px
+      const yBeforeShot1 = enrageRam.y;
+      let hit1: HitEvent | undefined;
+      for (let t = 0; t < 10 && !hit1; t += 1) {
+        const evs = stepSim(enrageSim, { aimX: TURRET_X, aimY: enrageRam.y, holdFire: t === 0 });
+        hit1 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === enrageRam.id);
+      }
+      expect(hit1).toBeDefined();
+      expect(enrageRam.hp).toBe(234);
+      expect(enrageRam.enraged).toBe(false);
+      expect(enrageRam.speed).toBeCloseTo(24, 4);
+      // 1 tick movement at 24px/s is +0.4px, minus 8.0px knockback => net displacement ~7.6px
+      expect(yBeforeShot1 - enrageRam.y).toBeGreaterThan(6.5);
+      expect(yBeforeShot1 - enrageRam.y).toBeLessThan(9.0);
+
+      // Shot 2 (100 dmg -> 134 / 334 = 40.1% <= 50%): triggers exact 2.2x speed surge (24 -> 52.8 px/s)!
+      let hit2: HitEvent | undefined;
+      for (let t = 0; t < 10 && !hit2; t += 1) {
+        const evs = stepSim(enrageSim, { aimX: TURRET_X, aimY: enrageRam.y, holdFire: t === 0 });
+        hit2 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === enrageRam.id);
+      }
+      expect(hit2).toBeDefined();
+      expect(enrageRam.hp).toBe(134);
+      expect(enrageRam.enraged).toBe(true);
+      expect(enrageRam.speed).toBeCloseTo(52.8, 4);
+
+      // Shot 3 (100 dmg -> 34 / 334 = 10.2%): single-fire enrage MUST NOT stack a second 2.2x multiplier!
+      let hit3: HitEvent | undefined;
+      for (let t = 0; t < 10 && !hit3; t += 1) {
+        const evs = stepSim(enrageSim, { aimX: TURRET_X, aimY: enrageRam.y, holdFire: t === 0 });
+        hit3 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === enrageRam.id);
+      }
+      expect(hit3).toBeDefined();
+      expect(enrageRam.hp).toBe(34);
+      expect(enrageRam.enraged).toBe(true);
+      expect(enrageRam.speed).toBeCloseTo(52.8, 4);
+    });
+
+    it('45.3 Twin-replay determinism, mid-combat JSON save/load round-trip, and full crowd pathing on live T13 & T19 (including enraged 2.2x kiln-ram-scorch-wake: 0 stalls, 0 <0.55 crushes, 0 <0.65 spitter penetrations, 0 OOB)', () => {
+      const runLiveTide = (targetTide: 13 | 19, seed: number) => {
+        const hpScale = getTideHpScale(targetTide);
+        const baseRamSpec = makeDataAsherSpec('kiln-ram', hpScale);
+        const expectedEliteHp = Math.round(baseRamSpec.maxHp * 1.15);
+
+        const makeState = () =>
+          createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 600,
+            turretSpec: {
+              ...DEFAULT_TURRET_SPEC,
+              damage: 55,
+              fireRate: 10,
+              projectileSpeed: 2200,
+              spreadRad: 0,
+              critChance: 0,
+              pierce: 0,
+              knockback: 0,
+              heatPerShot: 0,
+              coolRate: 60,
+            },
+            tideProvider: () => ({
+              ...getDefaultTideConfig(targetTide),
+              tide: 1,
+              intermissionTicks: 0,
+            }),
+          });
+
+        const sA = makeState();
+        const sB = makeState();
+        expect(hashSimState(sB)).toBe(hashSimState(sA));
+
+        let restored: SimState | null = null;
+        let saveCheckpointVerified = false;
+        const seenScorchRamIds = new Set<number>();
+        const seenRegularRamIds = new Set<number>();
+        let enragedScorchRamSeen = false;
+        let enragedHoldTicks = 0;
+
+        const prevYById = new Map<number, number>();
+        const stallStreakById = new Map<number, number>();
+        let maxStallStreak = 0;
+        let worstStallInfo = '';
+        let minMoveRatio = Number.POSITIVE_INFINITY;
+        let worstMoveInfo = '';
+        let minSpitterRatio = Number.POSITIVE_INFINITY;
+        let worstSpitterInfo = '';
+        let oobViolations = 0;
+        let worstOobInfo = '';
+
+        for (let t = 0; t < 4200 && sA.phase === 'combat'; t += 1) {
+          prevYById.clear();
+          let activeScorchRam: Asher | undefined;
+          for (const a of sA.ashers) {
+            if (a.hp <= 0) continue;
+            prevYById.set(a.id, a.y);
+            if (a.kind === 'kiln-ram') {
+              if (a.eliteAffix === 'scorch-wake') {
+                seenScorchRamIds.add(a.id);
+                expect(a.maxHp).toBe(expectedEliteHp);
+                expect(a.baseHardness ?? a.hardness).toBeCloseTo(0.8, 6);
+                expect(a.kbResist).toBeCloseTo(0.92, 6);
+                expect(a.contactDamage).toBe(24);
+                activeScorchRam = a;
+                if (a.enraged === true) {
+                  enragedScorchRamSeen = true;
+                  expect(a.speed).toBeCloseTo(52.8, 3);
+                }
+              } else {
+                seenRegularRamIds.add(a.id);
+              }
+            }
+          }
+
+          // Mid-combat JSON save/load round-trip right while live enraged kiln-ram-scorch-wake is rushing down highway
+          if (
+            !saveCheckpointVerified &&
+            activeScorchRam !== undefined &&
+            activeScorchRam.enraged === true
+          ) {
+            const midHash = hashSimState(sA);
+            expect(hashSimState(sB)).toBe(midHash);
+            restored = JSON.parse(JSON.stringify(sA)) as SimState;
+            expect(hashSimState(restored)).toBe(midHash);
+            const restoredRam = restored.ashers.find((a) => a.id === activeScorchRam!.id);
+            expect(restoredRam).toBeDefined();
+            expect(restoredRam!.eliteAffix).toBe('scorch-wake');
+            expect(restoredRam!.enraged).toBe(true);
+            expect(restoredRam!.speed).toBeCloseTo(52.8, 3);
+            expect(restoredRam!.baseHardness ?? restoredRam!.hardness).toBeCloseTo(0.8, 6);
+            expect(restoredRam!.kbResist).toBeCloseTo(0.92, 6);
+            saveCheckpointVerified = true;
+          }
+
+          // Smart targeting: wound kiln-ram-scorch-wake below 50% HP once inside engage zone, let it charge enraged for 24 ticks through crowd, then finish off
+          const engageable = sA.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          let target: Asher | null = null;
+          if (
+            activeScorchRam !== undefined &&
+            activeScorchRam.y > TOP_ENGAGE_Y + 40 &&
+            (!activeScorchRam.enraged || enragedHoldTicks >= 24 || activeScorchRam.y > 580)
+          ) {
+            target = activeScorchRam;
+          } else {
+            if (activeScorchRam !== undefined && activeScorchRam.enraged) {
+              enragedHoldTicks += 1;
+            }
+            const others = engageable.filter((a) => a.id !== activeScorchRam?.id);
+            const pool = others.length > 0 ? others : engageable;
+            target =
+              pool.length > 0
+                ? pool.reduce((best, cur) => (cur.y > best.y ? cur : best), pool[0]!)
+                : null;
+          }
+
+          const input = {
+            aimX: target ? target.x : TURRET_X,
+            aimY: target ? target.y : 240,
+            holdFire: target !== null,
+          };
+
+          stepSim(sA, input);
+          stepSim(sB, input);
+          if (restored !== null) {
+            stepSim(restored, input);
+          }
+
+          // Crowd physics invariants: 0 OOB, 0 stalls, 0 <0.55 crushes, 0 <0.65 spitter penetrations
+          for (const a of sA.ashers) {
+            if (a.hp <= 0) continue;
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              a.x < ROAD_LEFT - 1e-6 ||
+              a.x > ROAD_RIGHT + 1e-6 ||
+              a.y > DEFENSE_LINE_Y + 1
+            ) {
+              oobViolations += 1;
+              worstOobInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) x=${a.x} y=${a.y}`;
+            }
+            const prevY = prevYById.get(a.id);
+            if (
+              prevY !== undefined &&
+              a.archetype !== 'spitter' &&
+              a.speed > 0 &&
+              a.y < DEFENSE_LINE_Y - a.radius - 2
+            ) {
+              if (a.y - prevY <= 1e-4) {
+                const nextStreak = (stallStreakById.get(a.id) ?? 0) + 1;
+                stallStreakById.set(a.id, nextStreak);
+                if (nextStreak > maxStallStreak) {
+                  maxStallStreak = nextStreak;
+                  worstStallInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) y=${a.y.toFixed(2)} streak=${nextStreak}`;
+                }
+              } else {
+                stallStreakById.set(a.id, 0);
+              }
+            }
+          }
+
+          const onScreenMoving = sA.ashers.filter(
+            (a) => a.hp > 0 && a.vy > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+          );
+          for (let i = 0; i < onScreenMoving.length; i += 1) {
+            const a = onScreenMoving[i]!;
+            for (let j = i + 1; j < onScreenMoving.length; j += 1) {
+              const b = onScreenMoving[j]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minMoveRatio) {
+                minMoveRatio = ratio;
+                worstMoveInfo = `T${targetTide} t=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+          const haltedSpitters = sA.ashers.filter(
+            (sp) =>
+              sp.hp > 0 &&
+              sp.archetype === 'spitter' &&
+              sp.vy === 0 &&
+              sp.y + sp.radius > TOP_ENGAGE_Y,
+          );
+          for (const m of onScreenMoving) {
+            for (const sp of haltedSpitters) {
+              const ratio = Math.hypot(m.x - sp.x, m.y - sp.y) / (m.radius + sp.radius);
+              if (ratio < minSpitterRatio) {
+                minSpitterRatio = ratio;
+                worstSpitterInfo = `T${targetTide} t=${t} mover=${m.id}(${m.kind}) spitter=${sp.id} ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+        }
+
+        const finalHashA = hashSimState(sA);
+        expect(sA.phase, `T${targetTide} must reach clean victory`).toBe('victory');
+        expect(sB.phase).toBe('victory');
+        expect(hashSimState(sB), `T${targetTide} twin replay must be bit-identical`).toBe(finalHashA);
+        expect(saveCheckpointVerified, `T${targetTide} mid-combat enraged save checkpoint must fire`).toBe(true);
+        expect(restored).not.toBeNull();
+        expect(
+          hashSimState(restored!),
+          `T${targetTide} mid-combat JSON save/load continuation must be bit-identical`,
+        ).toBe(finalHashA);
+        expect(seenScorchRamIds.size, `T${targetTide} spawned scorch-wake #12 count`).toBe(1);
+        expect(seenRegularRamIds.size, `T${targetTide} spawned regular #12 count`).toBe(
+          targetTide === 13 ? 2 : 3,
+        );
+        expect(enragedScorchRamSeen, `T${targetTide} enraged 2.2x kiln-ram-scorch-wake observed live`).toBe(true);
+        expect(enragedHoldTicks, `T${targetTide} enraged kiln-ram-scorch-wake pathed through crowd`).toBeGreaterThanOrEqual(20);
+        expect(oobViolations, `T${targetTide} OOB: ${worstOobInfo}`).toBe(0);
+        expect(maxStallStreak, `T${targetTide} stall: ${worstStallInfo}`).toBeLessThan(60);
+        expect(minMoveRatio, `T${targetTide} <0.55 crush: ${worstMoveInfo}`).toBeGreaterThanOrEqual(0.55);
+        expect(minSpitterRatio, `T${targetTide} <0.65 spitter pen: ${worstSpitterInfo}`).toBeGreaterThanOrEqual(0.65);
+      };
+
+      runLiveTide(13, 20261305);
+      runLiveTide(19, 20261905);
+    });
+
+    it('45.4 Visual & render contract on live #12 kiln-ram-scorch-wake (calm & enraged): beveled-miter >=1.0px backing, 0xfba83c / 0xd99226, 0 strokePath, 0 exact 2D SAT overlap vs hull/prow/HP-bar/enrage-wake/brackets, elite & swarm_lod & Top-HUD 110/131 clipping', () => {
+      type Pt2 = readonly [number, number];
+      const satOverlap = (polyA: readonly Pt2[], polyB: readonly Pt2[]): boolean => {
+        for (const poly of [polyA, polyB]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const a = poly[i]!;
+            const b = poly[(i + 1) % poly.length]!;
+            const nx = -(b[1] - a[1]);
+            const ny = b[0] - a[0];
+            if (nx * nx + ny * ny < 1e-12) continue;
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const v of polyA) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const v of polyB) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const convexHull = (pts: readonly Pt2[]): Pt2[] => {
+        const sorted = [...pts].sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+        const cross = (o: Pt2, a: Pt2, b: Pt2) =>
+          (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        const lower: Pt2[] = [];
+        for (const p of sorted) {
+          while (
+            lower.length >= 2 &&
+            cross(lower[lower.length - 2]!, lower[lower.length - 1]!, p) <= 1e-9
+          ) {
+            lower.pop();
+          }
+          lower.push(p);
+        }
+        const upper: Pt2[] = [];
+        for (let i = sorted.length - 1; i >= 0; i -= 1) {
+          const p = sorted[i]!;
+          while (
+            upper.length >= 2 &&
+            cross(upper[upper.length - 2]!, upper[upper.length - 1]!, p) <= 1e-9
+          ) {
+            upper.pop();
+          }
+          upper.push(p);
+        }
+        lower.pop();
+        upper.pop();
+        return lower.concat(upper);
+      };
+      const minInwardMargin = (innerPts: readonly Pt2[], outerHull: readonly Pt2[]): number => {
+        let area2 = 0;
+        for (let i = 0; i < outerHull.length; i += 1) {
+          const a = outerHull[i]!;
+          const b = outerHull[(i + 1) % outerHull.length]!;
+          area2 += a[0] * b[1] - b[0] * a[1];
+        }
+        const sign = area2 > 0 ? 1 : -1;
+        let minD = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < outerHull.length; i += 1) {
+          const a = outerHull[i]!;
+          const b = outerHull[(i + 1) % outerHull.length]!;
+          const ex = b[0] - a[0];
+          const ey = b[1] - a[1];
+          const len = Math.hypot(ex, ey);
+          if (len < 1e-9) continue;
+          const nx = (ey * sign) / len;
+          const ny = (-ex * sign) / len;
+          for (const v of innerPts) {
+            const d = (a[0] - v[0]) * nx + (a[1] - v[1]) * ny;
+            if (d < minD) minD = d;
+          }
+        }
+        return minD;
+      };
+      const rectPoly = (x: number, y: number, w: number, h: number): Pt2[] => [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+      const segQuad = (x0: number, y0: number, x1: number, y1: number, w: number): Pt2[] => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        const nx = (-dy / len) * (w * 0.5);
+        const ny = (dx / len) * (w * 0.5);
+        return [
+          [x0 + nx, y0 + ny],
+          [x1 + nx, y1 + ny],
+          [x1 - nx, y1 - ny],
+          [x0 - nx, y0 - ny],
+        ];
+      };
+      const triToPoly = (t: {
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }): Pt2[] => [
+        [t.x0, t.y0],
+        [t.x1, t.y1],
+        [t.x2, t.y2],
+      ];
+
+      const t13ScorchRamSpec = getDefaultTideConfig(13).groups.find(
+        (g) => g.spec.id === 'kiln-ram' && g.spec.eliteAffix === 'scorch-wake',
+      )!.spec;
+      const r = t13ScorchRamSpec.radius;
+      expect(r).toBe(18);
+      const cx = 270;
+      const cy = 360;
+      const roadClip = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+
+      const makeKilnRamUnit = (
+        enraged: boolean,
+        withAffix: boolean,
+        y = cy,
+      ): Asher => ({
+        id: 45401,
+        kind: 'kiln-ram',
+        name: withAffix ? t13ScorchRamSpec.name : '焦炉撞角',
+        archetype: 'crawler',
+        x: cx,
+        y,
+        vx: 0,
+        vy: enraged ? 52.8 : 24,
+        radius: r,
+        hp: enraged ? Math.floor(t13ScorchRamSpec.maxHp * 0.4) : t13ScorchRamSpec.maxHp,
+        maxHp: t13ScorchRamSpec.maxHp,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.8,
+        kbResist: 0.92,
+        speed: enraged ? 52.8 : 24,
+        contactDamage: 24,
+        reward: t13ScorchRamSpec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+        enraged,
+        ...(withAffix ? { eliteAffix: 'scorch-wake' as const } : {}),
+      });
+
+      // Build exhaustive #12 kiln-ram obstacle polygons (hull + prow/detail overlay + HP bar + enraged speed wake + brackets)
+      const buildKilnRamObstacles = (enraged: boolean): Array<readonly [string, Pt2[]]> => {
+        const obs: Array<readonly [string, Pt2[]]> = [];
+        // 1. Hull outer contour (KILN_RAM_HULL_UNIT_8 scaled by r + 2.4 for stroke & dark outline)
+        const rs = r + 2.4;
+        const hullPts: Pt2[] = [];
+        for (let i = 0; i < KILN_RAM_HULL_UNIT_8.length; i += 2) {
+          hullPts.push([
+            cx + KILN_RAM_HULL_UNIT_8[i]! * rs,
+            cy + KILN_RAM_HULL_UNIT_8[i + 1]! * rs,
+          ]);
+        }
+        obs.push(['KILN_RAM_HULL', hullPts]);
+
+        // 2. Actual drawKilnRamDetailOverlay triangles (prow + cheek gussets + grate + vents)
+        const overlayGfx = new RecordingWebGLGraphics();
+        drawKilnRamDetailOverlay(
+          overlayGfx,
+          makeKilnRamUnit(enraged, true),
+          cx,
+          cy,
+          r,
+          0,
+          true,
+          1,
+          167,
+          roadClip,
+        );
+        expect(overlayGfx.strokePathCount).toBe(0);
+        expect(
+          overlayGfx.triangles.some(
+            (t) =>
+              t.color === KILN_RAM_PROW_BACK_HEX ||
+              t.color === KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX ||
+              t.color === KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX,
+          ),
+        ).toBe(true);
+        for (let i = 0; i < overlayGfx.triangles.length; i += 1) {
+          obs.push([`KILN_RAM_OVERLAY_${i}`, triToPoly(overlayGfx.triangles[i]!)]);
+        }
+
+        // 3. Overhead HP bar (barW = max(36, r * 2.25))
+        const barW = Math.max(36, r * 2.25);
+        const barTopEdge = cy - r - 16.5;
+        obs.push(['HP_BAR', rectPoly(cx - barW / 2 - 1.5, barTopEdge, barW + 3, 9)]);
+
+        // 4. Enraged twin speed-wake chevrons trailing above HP bar
+        if (enraged) {
+          const wakeSpan = r * 0.68;
+          const wakeBaseY = barTopEdge - 7.5;
+          for (let w = 0; w < 2; w += 1) {
+            const wy = wakeBaseY - w * 9;
+            const wScale = w === 0 ? 1 : 0.76;
+            const wThick = w === 0 ? 2.2 : 1.8;
+            obs.push([
+              `ENRAGE_WAKE_L_${w}`,
+              segQuad(cx - wakeSpan * wScale, wy - 5.5, cx, wy + 2.5, wThick),
+            ]);
+            obs.push([
+              `ENRAGE_WAKE_R_${w}`,
+              segQuad(cx, wy + 2.5, cx + wakeSpan * wScale, wy - 5.5, wThick),
+            ]);
+          }
+        }
+
+        // 5. Generic elite bracket & top chevron corridor
+        const ringR = r * 1.18;
+        const b = ringR * 0.96;
+        const arm = Math.max(5, ringR * 0.34);
+        for (const side of [-1, 1]) {
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b + arm, cx + side * b, cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b, cx + side * (b - arm), cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b - arm, cx + side * b, cy + b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b, cx + side * (b - arm), cy + b, 3.8)]);
+        }
+        obs.push(['ELITE_CHEV_L', segQuad(cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8)]);
+        obs.push(['ELITE_CHEV_R', segQuad(cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8)]);
+        return obs;
+      };
+
+      // A. Direct drawAshlingEliteAffixSigil check on r=18 for Flash-ON (0xfba83c) & Flash-OFF steady (0xd99226)
+      const sigilGfx = new RecordingWebGLGraphics();
+      const calmObstacles = buildKilnRamObstacles(false);
+      const enragedObstacles = buildKilnRamObstacles(true);
+
+      for (const [fOn, fInt, expectedHex] of [
+        [true, 1.0, 0xfba83c],
+        [false, 0, 0xd99226],
+      ] as const) {
+        sigilGfx.clear();
+        drawAshlingEliteAffixSigil(sigilGfx, cx, cy, r, 'scorch-wake', fOn, fInt, 167, roadClip);
+        expect(sigilGfx.strokePathCount).toBe(0);
+        expect(sigilGfx.fillStyleCallCount).toBeLessThanOrEqual(2);
+
+        const backTris = sigilGfx.triangles.filter((t) => t.color === ASHLING_ELITE_BACKING_HEX);
+        const fgTris = sigilGfx.triangles.filter((t) => t.color === expectedHex);
+        expect(fgTris).toHaveLength(4); // 2 outer flanks x (primary + secondary flame-fang)
+        expect(backTris.length).toBeGreaterThanOrEqual(4);
+        // Pass-1 dark backing strictly precedes Pass-2 foreground flame-fangs
+        expect(sigilGfx.triangles.findIndex((t) => t.color === expectedHex)).toBe(backTris.length);
+
+        // Beveled-miter backing margin >= 1.0px on ALL 3 edges/vertices of every flame-fang triangle
+        for (let fIdx = 0; fIdx < fgTris.length; fIdx += 1) {
+          const fg = fgTris[fIdx]!;
+          const fgPts = triToPoly(fg);
+          const fgSide = (fg.x0 + fg.x1 + fg.x2) / 3 < cx ? -1 : 1;
+          const sideBackTris = backTris.filter(
+            (bt) => ((bt.x0 + bt.x1 + bt.x2) / 3 < cx ? -1 : 1) === fgSide,
+          );
+          const fangGroups: Array<typeof sideBackTris> = [];
+          for (const bt of sideBackTris) {
+            const last = fangGroups[fangGroups.length - 1];
+            if (
+              last !== undefined &&
+              Math.abs(last[0]!.x0 - bt.x0) < 1e-6 &&
+              Math.abs(last[0]!.y0 - bt.y0) < 1e-6
+            ) {
+              last.push(bt);
+            } else {
+              fangGroups.push([bt]);
+            }
+          }
+          expect(fangGroups).toHaveLength(2);
+          const fangBackPts: Pt2[] = [];
+          for (const bt of fangGroups[fIdx % 2]!) {
+            fangBackPts.push([bt.x0, bt.y0], [bt.x1, bt.y1], [bt.x2, bt.y2]);
+          }
+          const margin = minInwardMargin(fgPts, convexHull(fangBackPts));
+          expect(
+            margin,
+            `#12 scorch-wake flash=${fOn} fang#${fIdx} beveled-miter backing (${margin.toFixed(3)}px) must be >= 1.0px`,
+          ).toBeGreaterThanOrEqual(1.0);
+        }
+
+        // Exact 2D SAT 0-overlap against BOTH calm & enraged #12 kiln-ram obstacles
+        for (const [stateLabel, obstacles] of [
+          ['calm', calmObstacles],
+          ['enraged', enragedObstacles],
+        ] as const) {
+          for (const tri of sigilGfx.triangles) {
+            const tp = triToPoly(tri);
+            for (const [obsName, obsPoly] of obstacles) {
+              expect(
+                satOverlap(tp, obsPoly),
+                `#12 ${stateLabel} scorch-wake sigil (flash=${fOn}) overlapped ${obsName}`,
+              ).toBe(false);
+            }
+          }
+        }
+      }
+
+      // B. Full AshtideScene.drawAsher integration on calm & enraged #12 kiln-ram-scorch-wake
+      //    in BOTH elite & swarm_lod, Flash-ON (0xfba83c) & Flash-OFF (0xd99226), plus Top-HUD 110/131 clip
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.visualTimeMs = 167;
+
+        const isOuterShoulderTri = (
+          tr: { x0: number; x1: number; x2: number },
+          centerX: number,
+        ): boolean =>
+          Math.min(Math.abs(tr.x0 - centerX), Math.abs(tr.x1 - centerX), Math.abs(tr.x2 - centerX)) >=
+          r * 1.25;
+
+        for (const [fOn, fInt, expectedHex] of [
+          [true, 1.0, 0xfba83c],
+          [false, 0, 0xd99226],
+        ] as const) {
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          for (const enraged of [false, true] as const) {
+            for (const lod of ['elite', 'swarm_lod'] as const) {
+              const baseUnit = makeKilnRamUnit(enraged, false, cy);
+              const eliteUnit = makeKilnRamUnit(enraged, true, cy);
+              const stride = Math.sin(s.visualTimeMs * 0.011 + eliteUnit.id * 1.7) * 1.8;
+              const drawCx = cx + stride * 0.38;
+
+              s.worldGfx.clear();
+              s.drawAsher(s.worldGfx, baseUnit, cx, cy, 80, lod);
+              const baseTriCount = s.worldGfx.triangles.length;
+              const baseOuterTris = s.worldGfx.triangles.filter((tr) => isOuterShoulderTri(tr, drawCx));
+              expect(baseOuterTris).toHaveLength(0);
+
+              s.worldGfx.clear();
+              s.drawAsher(s.worldGfx, eliteUnit, cx, cy, 80, lod);
+              expect(s.worldGfx.strokePathCount).toBe(0);
+              expect(s.worldGfx.triangles.length).toBeGreaterThanOrEqual(baseTriCount + 8);
+              const outerFgTris = s.worldGfx.triangles.filter(
+                (tr) => tr.color === expectedHex && isOuterShoulderTri(tr, drawCx),
+              );
+              const outerBackTris = s.worldGfx.triangles.filter(
+                (tr) => tr.color === ASHLING_ELITE_BACKING_HEX && isOuterShoulderTri(tr, drawCx),
+              );
+              expect(
+                outerFgTris,
+                `#12 kiln-ram-scorch-wake (enraged=${enraged}, flash=${fOn}, lod=${lod}) emits 4 outer flame-fang tris`,
+              ).toHaveLength(4);
+              expect(
+                outerBackTris.length,
+                `#12 kiln-ram-scorch-wake (enraged=${enraged}, flash=${fOn}, lod=${lod}) emits beveled-miter dark backing`,
+              ).toBeGreaterThanOrEqual(4);
+            }
+          }
+        }
+
+        // C. Tidebringer Top-HUD safe clipping (>= 110 / >= 131) on both calm & enraged #12 kiln-ram-scorch-wake
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        for (const enraged of [false, true] as const) {
+          for (const [lawVis, minY, straddleY] of [
+            [false, 110, 128],
+            [true, 131, 149],
+          ] as const) {
+            s.bossBarBoundsApplied = true;
+            s.bossLawBadgeVisible = lawVis;
+            const unit = makeKilnRamUnit(enraged, true, straddleY);
+            const stride = Math.sin(s.visualTimeMs * 0.011 + unit.id * 1.7) * 1.8;
+            const drawCx = cx + stride * 0.38;
+
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, unit, cx, straddleY, 1, 'elite');
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            const outerSigilTris = s.worldGfx.triangles.filter(
+              (tr) =>
+                (tr.color === 0xfba83c || tr.color === ASHLING_ELITE_BACKING_HEX) &&
+                isOuterShoulderTri(tr, drawCx),
+            );
+            expect(
+              outerSigilTris.length,
+              `#12 scorch-wake (enraged=${enraged}, minY=${minY}) emits clipped outer sigil tris`,
+            ).toBeGreaterThan(0);
+            for (const st of outerSigilTris) {
+              expect(Math.min(st.y0, st.y1, st.y2)).toBeGreaterThanOrEqual(minY - 1e-6);
+            }
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
         s.events.emit('shutdown');
       }
     });
