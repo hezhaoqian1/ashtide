@@ -284,11 +284,13 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       sn.ashers.push(makeAsher({ id: 1, x: TURRET_X, y, hp: 2000, maxHp: 2000 }));
       return fireShots(sn, 5, TURRET_X, y, 50, 'hit').find((e): e is CapacitorStrikeEvent => e.type === 'capacitor_strike')!.damage;
     };
+    const sniperEff12 = CARD_BY_ID['ballistics-sniper-horizon']!.ruleHook.effects.find((e) => e.kind === 'long_range_acceleration');
+    const farCrit12 = sniperEff12 && sniperEff12.kind === 'long_range_acceleration' ? sniperEff12.farCritChanceBonus : 0.14;
     expect(runSniper(700)).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.2 * 0.5 * 1.9), 2);
-    expect(runSniper(250)).toBeCloseTo((8 + 0.28 * 40) * (1 + 0.34 * 0.5 * 1.9), 2);
+    expect(runSniper(250)).toBeCloseTo((8 + 0.28 * 40) * (1 + (0.2 + farCrit12) * 0.5 * 1.9), 2);
   });
 
-  it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 70u/1.5s burn', () => {
+  it('#57 ballistics-slag-mine-stake: excludes cinderlob, unlocks #37 draft gate natively, lateral offset prevents auto-detonate, excludes #05 ricochet, never evicts arc_pylon, 28 prox / 82 emp + 95u/2.5s burn', () => {
     const s = makeSim(5701, { damage: 25, fireRate: 6, heatPerShot: 1, projectileSpeed: 500, pierce: 0, burnDurationSec: 0 }, 3);
     expect(rollUpgradeChoices(s, 40).some((c) => c.id === 'ballistics-scorch-fuel-air')).toBe(false);
     expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake')).toBe(true);
@@ -327,8 +329,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const eDet = fireShots(s, 1, TURRET_X, 450, 45, 'slag_mine_detonate').filter((e): e is SlagMineDetonateEvent => e.type === 'slag_mine_detonate');
     expect(eDet.length).toBe(1); expect(eDet[0]!.empowered).toBe(true); expect(eDet[0]!.damage).toBe(82); expect(eDet[0]!.eventSpan).toBe(eDet[0]!.hitCount); expect(eDet[0]!.eventSpan).toBeGreaterThanOrEqual(1);
     expect(500 - empTarget.hp).toBeCloseTo(82, 1); expect(empTarget.y).toBeLessThan(450);
-    expect(s.burnZones.length).toBe(1); expect(s.burnZones[0]!.dps).toBe(12); expect(s.burnZones[0]!.maxTicks).toBe(90);
-    expect(s.burnZones[0]!.radius).toBeCloseTo(70 * ROAD_TO_WORLD_SCALE, 3);
+    expect(s.burnZones.length).toBe(1); expect(s.burnZones[0]!.dps).toBe(12); expect(s.burnZones[0]!.maxTicks).toBe(150);
+    expect(s.burnZones[0]!.radius).toBeCloseTo(95 * ROAD_TO_WORLD_SCALE, 3);
 
     for (let t = 0; t < 16; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 450, holdFire: false, throttleTier: 1 });
     empTarget.x = TURRET_X; empTarget.y = 450;
@@ -365,7 +367,13 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     stunProbe.ashers[0]!.stunTicksLeft = 10; expect(hashSimState(stunProbe)).not.toBe(stunBase);
 
     const stress = makeSim(9903, { damage: 45, fireRate: 6, heatPerShot: 8, coolRate: 35, pierce: 4 }, 5);
-    for (const c of EXPANSION_UPGRADE_CARDS) expect(applyUpgradeCard(stress, c.id)).toBe(true);
+    const seenGroups = new Set<string>();
+    for (const c of EXPANSION_UPGRADE_CARDS) {
+      const grp = c.draftPolicy.exclusiveGroup;
+      const expected = grp !== undefined && seenGroups.has(grp) ? false : true;
+      expect(applyUpgradeCard(stress, c.id)).toBe(expected);
+      if (expected && grp !== undefined) seenGroups.add(grp);
+    }
     for (let i = 0; i < 200; i += 1) stress.ashers.push(makeAsher({ id: 2000 + i, x: 95 + (i % 5) * 85, y: 180 + Math.floor(i / 5) * 12, hp: 240, maxHp: 240, speed: 12, vy: 12 }));
     for (let t = 0; t < 480; t += 1) {
       stepSim(stress, { aimX: ROAD_LEFT + ((t * 17) % (ROAD_RIGHT - ROAD_LEFT)), aimY: 260 + ((t * 11) % 380), holdFire: t % 120 < 80, throttleTier: ((Math.floor(t / 70) % 3) + 1) as 1 | 2 | 3 });
@@ -394,7 +402,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     expect(dragger.y).toBeGreaterThan(frozenY);
   });
 
-  it('[B2B-2] #57 caps 1 stake/proj & consumes pierce/0-pierce shot, honors #37 mortar !triggeredFuelAir, clamps 70u/1.5s burn, 28 prox & 0.94x direct', () => {
+  it('[B2B-2] #57 caps 1 stake/proj & consumes pierce/0-pierce shot, honors #37 mortar !triggeredFuelAir, clamps 95u/2.5s burn, 28 prox & 0.94x direct', () => {
     const s = makeSim(7201, { damage: 100, fireRate: 6, heatPerShot: 1, pierce: 0, knockback: 0 }, 3);
     applyUpgradeCard(s, 'ballistics-slag-mine-stake');
     const directTarget = makeAsher({ id: 1, x: TURRET_X - 100, y: 500, hp: 500, maxHp: 500 });
@@ -407,8 +415,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     );
     const behind = makeAsher({ id: 2, x: TURRET_X, y: 300, hp: 500, maxHp: 500 }); s.ashers.push(behind);
     const dets = fireShots(s, 1, TURRET_X, 300, 50).filter((e): e is SlagMineDetonateEvent => e.type === 'slag_mine_detonate');
-    expect([dets.length, dets[0]!.deployableId, s.deployables.some((d) => d.id === 802), behind.hp, s.burnZones.length, s.burnZones[0]!.maxTicks]).toEqual([1, 801, true, 500, 1, 90]);
-    expect(s.burnZones[0]!.radius).toBeCloseTo(70 * ROAD_TO_WORLD_SCALE, 3);
+    expect([dets.length, dets[0]!.deployableId, s.deployables.some((d) => d.id === 802), behind.hp, s.burnZones.length, s.burnZones[0]!.maxTicks]).toEqual([1, 801, true, 500, 1, 150]);
+    expect(s.burnZones[0]!.radius).toBeCloseTo(95 * ROAD_TO_WORLD_SCALE, 3);
 
     const sp = makeSim(7202, { damage: 50, fireRate: 6, heatPerShot: 1, pierce: 3, knockback: 0 }, 3);
     applyUpgradeCard(sp, 'ballistics-slag-mine-stake');

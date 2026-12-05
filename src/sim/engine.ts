@@ -24,6 +24,7 @@ import {
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getGlobalKnockbackMultExpansion,
+  getOverheatCoolRateMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
   isShieldBreakSuppressedExpansion,
   onAsherKilledExpansion,
@@ -1701,12 +1702,13 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
     0,
     1,
   );
-  const overheatCoolRate = sanitizeFinite(
-    turret.spec.overheatCoolRate,
-    DEFAULT_TURRET_SPEC.overheatCoolRate,
-    0,
-    1_000_000,
-  );
+  const overheatCoolRate =
+    sanitizeFinite(
+      turret.spec.overheatCoolRate,
+      DEFAULT_TURRET_SPEC.overheatCoolRate,
+      0,
+      1_000_000,
+    ) * getOverheatCoolRateMultExpansion(state);
   const baseCoolSec =
     overheatCoolRate > 0 ? (maxHeat * Math.max(0, 1 - unlockRatio)) / overheatCoolRate : 0;
   const extraLockSec = sanitizeFinite(state.cardMods.overheatExtraLockSec, 0, 0, 1_000);
@@ -1719,7 +1721,11 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
   cm.ventBarrierArmed = false;
-  if (cm.hasManualVentBarrier) {
+  if (
+    cm.hasManualVentBarrier ||
+    state.expansionMods?.hasAegisDischarge === true ||
+    state.expansionMods?.hasBulwarkSlam === true
+  ) {
     cm.ventBarrierHp = 0;
   }
   onEnterOverheatExpansion(state);
@@ -1822,12 +1828,13 @@ function applyKillHeatVent(
     1,
   );
   const unlockThreshold = maxHeat * unlockRatio;
-  const overheatCoolRate = sanitizeFinite(
-    turret.spec.overheatCoolRate,
-    DEFAULT_TURRET_SPEC.overheatCoolRate,
-    0,
-    1_000_000,
-  );
+  const overheatCoolRate =
+    sanitizeFinite(
+      turret.spec.overheatCoolRate,
+      DEFAULT_TURRET_SPEC.overheatCoolRate,
+      0,
+      1_000_000,
+    ) * getOverheatCoolRateMultExpansion(state);
   let extraLockTicks = Math.max(
     0,
     Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
@@ -5557,12 +5564,13 @@ function stepTurret(
         turret.overheatExtraLockTicks = extraLockTicks - 1;
       } else {
         turret.overheatExtraLockTicks = 0;
-        const overheatCoolRate = sanitizeFinite(
-          spec.overheatCoolRate,
-          DEFAULT_TURRET_SPEC.overheatCoolRate,
-          0,
-          1_000_000,
-        );
+        const overheatCoolRate =
+          sanitizeFinite(
+            spec.overheatCoolRate,
+            DEFAULT_TURRET_SPEC.overheatCoolRate,
+            0,
+            1_000_000,
+          ) * getOverheatCoolRateMultExpansion(state);
         turret.heat = Math.max(0, currentHeat - overheatCoolRate * coolMult * FIXED_DT);
         const unlockThreshold =
           maxHeat *
@@ -7235,6 +7243,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           remainingTicks: burnDurTicks,
           maxTicks: burnDurTicks,
           createdAtTick: state.tick,
+          ...(state.expansionMods !== undefined ? { dpsIncludesTuning: true } : {}),
         });
       }
 

@@ -1041,8 +1041,22 @@ export function runSingleBossEncounter(
             }
           } else if (ev.abilityKind === 'shield_tether') {
             if (ev.value === 0 && tetherBreakSec === null) {
-              const startTick = firstTetherActiveTick ?? ev.tick;
-              tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              let phaseUnlinkedThisTick = false;
+              for (let j = 0; j < events.length; j += 1) {
+                const other = events[j]!;
+                if (
+                  other.type === 'boss_phase_change' &&
+                  other.targetId === ev.targetId &&
+                  other.tick === ev.tick
+                ) {
+                  phaseUnlinkedThisTick = true;
+                  break;
+                }
+              }
+              if (!phaseUnlinkedThisTick) {
+                const startTick = firstTetherActiveTick ?? ev.tick;
+                tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              }
             } else if (ev.value > 0 && firstTetherActiveTick === null) {
               firstTetherActiveTick = ev.tick;
             }
