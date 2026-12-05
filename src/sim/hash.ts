@@ -867,7 +867,8 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
   if (Array.isArray(lastOfferedRuleCardIds)) {
     for (let i = 0; i < lastOfferedRuleCardIds.length; i += 1) {
-      h = hashString(h, lastOfferedRuleCardIds[i] ?? '');
+      const lastId = lastOfferedRuleCardIds[i];
+      h = hashString(h, typeof lastId === 'string' ? lastId : '');
     }
   }
   h = hashInt32(h, em?.consecutiveNoExpansionDrafts ?? 0);
@@ -875,15 +876,25 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, Array.isArray(poolCardIds) ? poolCardIds.length : 0);
   if (Array.isArray(poolCardIds)) {
     for (let i = 0; i < poolCardIds.length; i += 1) {
-      h = hashString(h, poolCardIds[i] ?? '');
+      const poolCardId = poolCardIds[i];
+      h = hashString(h, typeof poolCardId === 'string' ? poolCardId : '');
     }
   }
 
   h = hashString(h, state.activeDraftKind ?? '');
 
+  if (Array.isArray(state.recentOfferedCardIds) && state.recentOfferedCardIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x44524631), state.recentOfferedCardIds.length);
+    for (let i = 0; i < state.recentOfferedCardIds.length; i += 1) {
+      const recentId = state.recentOfferedCardIds[i];
+      h = hashString(h, typeof recentId === 'string' ? recentId : '');
+    }
+  }
+
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-    h = hashString(h, state.appliedUpgrades[i]!);
+    const appliedId = state.appliedUpgrades[i];
+    h = hashString(h, typeof appliedId === 'string' ? appliedId : '');
   }
 
   const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();

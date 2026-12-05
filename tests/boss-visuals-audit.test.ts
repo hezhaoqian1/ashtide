@@ -16,6 +16,7 @@ import {
   CLIMAX_OUTRO_BANNER_SUBTITLE,
   CLIMAX_OUTRO_BANNER_TITLE,
   CLIMAX_OUTRO_CREST_BOUNDS,
+  CLIMAX_OUTRO_DAWN_STEADY_HEX,
   CLIMAX_OUTRO_DETONATION_END_MS,
   CLIMAX_OUTRO_TOTAL_MS,
   ClimaxVictoryOutroController,
@@ -43,7 +44,11 @@ import {
 } from '../src/render/bossPresentation';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
-import { DEFAULT_INTERRUPT_STAGGER_TICKS } from '../src/sim/tidebringer';
+import { createSimState } from '../src/sim/engine';
+import {
+  DEFAULT_INTERRUPT_STAGGER_TICKS,
+  maybeTriggerTidebringerChargeInterrupt,
+} from '../src/sim/tidebringer';
 import {
   CLIMAX_VICTORY_SUBTITLE_TEXT,
   CLIMAX_VICTORY_TITLE_TEXT,
@@ -518,7 +523,12 @@ interface SceneAccess {
   capturePreStepAsherSnapshots: () => void;
   findActiveLivingBoss: () => Asher | null;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
-  updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+  updateVisualEffects: (
+    rawDtMs: number,
+    effDtMs: number,
+    frozenDtMs: number,
+    strobeCooldownDtMs?: number,
+  ) => void;
   renderWorld: (alpha?: number) => void;
   drawBossGroundLayer: (
     g: unknown,
@@ -9893,8 +9903,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         telegraphKind: 'lunge_surge',
         telegraphTicksLeft: 30,
         telegraphTotalTicks: 60,
-        chargeInterruptThresholdRatio: 0.1, // threshold = 200
-        telegraphDamageTaken: 100, // 50%
+        chargeInterruptThresholdRatio: 0.06, // Breachfang P1 SSOT threshold = 120
+        telegraphDamageTaken: 60, // 50%
       });
 
       // Control @ 50%: zero near-break tip on prow arc (y > bf.y + 40)
@@ -9906,7 +9916,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       ).toBe(0);
 
       // Near-break @ 85%: white-gold tip (0xfef08a Flash-ON / 0xe5c87b Flash-OFF)
-      bf.telegraphDamageTaken = 170;
+      bf.telegraphDamageTaken = 102;
       for (const fi of [0, 1]) {
         s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
         s.worldGfx.clear();
@@ -9920,7 +9930,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
 
       // Control @ 100%: zero near-break tip on prow arc (arc full)
-      bf.telegraphDamageTaken = 200;
+      bf.telegraphDamageTaken = 120;
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, bf, bf.x, bf.y, 1, 'elite');
@@ -13771,6 +13781,459 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         chargeInterruptStaggerTicks: bfP3Total,
       });
       expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
+    });
+  });
+
+  describe('Commit #65: R31-Render/Outro Audit Fixes ([R31-R1..R4])', () => {
+    it('1. [R31-R1] aligns resolveBossEffectiveInterruptThreshold 1:1 with Sim maybeTriggerTidebringerChargeInterrupt (phaseCi precedence, finite/0.35 clamp, fallback parity)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossEffectiveInterruptThreshold: (asher: Asher) => number;
+        resolveBossTelegraphInterruptRatio: (asher: Asher) => number;
+        isMeaningfulBarrageBackfireShield: (asher: Asher) => boolean;
+      };
+
+      // 1A. Authoritative phase.chargeInterrupt takes precedence over stale/overridden/Infinity asher.chargeInterruptThresholdRatio
+      const bfP1Stale = makeBreachfangAsher({
+        id: 6501,
+        formIndex: 1,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.1,
+        telegraphDamageTaken: 30,
+      });
+      expect(
+        internals.resolveBossEffectiveInterruptThreshold(bfP1Stale),
+        'Breachfang P1 phaseCi (0.06) overrides stale 0.1 chargeInterruptThresholdRatio',
+      ).toBeCloseTo(0.06, 6);
+      expect(
+        internals.resolveBossTelegraphInterruptRatio(bfP1Stale),
+        'Breachfang P1 interrupt ratio uses 0.06 (30/60 = 0.5)',
+      ).toBeCloseTo(0.5, 6);
+
+      // Direct live Sim 1:1 proof against maybeTriggerTidebringerChargeInterrupt
+      const simState = createSimState(6501);
+      const simBfP1 = makeBreachfangAsher({
+        id: 6502,
+        formIndex: 1,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.1,
+        telegraphDamageTaken: 0,
+      });
+      const events: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(simState, simBfP1, 0, 59, events)).toBe(false);
+      expect(internals.resolveBossTelegraphInterruptRatio(simBfP1)).toBeCloseTo(59 / 60, 6);
+      expect(maybeTriggerTidebringerChargeInterrupt(simState, simBfP1, 0, 1, events)).toBe(true);
+
+      const bfP1Inf = makeBreachfangAsher({
+        id: 6503,
+        formIndex: 1,
+        hp: 1000,
+        maxHp: 1000,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: Number.POSITIVE_INFINITY,
+      });
+      expect(
+        internals.resolveBossEffectiveInterruptThreshold(bfP1Inf),
+        'Breachfang P1 ignores Infinity chargeInterruptThresholdRatio via phaseCi SSOT',
+      ).toBeCloseTo(0.06, 6);
+
+      const bfP3Stale = makeBreachfangAsher({
+        id: 6504,
+        formIndex: 3,
+        hp: 1500,
+        maxHp: 1500,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.25,
+      });
+      expect(
+        internals.resolveBossEffectiveInterruptThreshold(bfP3Stale),
+        'Breachfang P3 phaseCi (0.07) overrides stale 0.25 chargeInterruptThresholdRatio',
+      ).toBeCloseTo(0.07, 6);
+
+      // 1B. Non-phaseCi Bosses: sanitize Infinity/NaN and clamp > 0.35 to 0.35 (exact parity with sim clamp(raw, 0, 0.35))
+      const veilOverCap = makeVeilcasterAsher({
+        id: 6505,
+        formIndex: 2,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 70,
+        maxShield: 100,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.9,
+        telegraphDamageTaken: 175,
+        telegraphShieldDamageTaken: 0,
+      });
+      expect(
+        internals.resolveBossEffectiveInterruptThreshold(veilOverCap),
+        'non-phaseCi ratio > 0.35 clamps to 0.35',
+      ).toBeCloseTo(0.35, 6);
+      expect(internals.resolveBossTelegraphInterruptRatio(veilOverCap)).toBeCloseTo(0.5, 6);
+      expect(
+        internals.isMeaningfulBarrageBackfireShield(veilOverCap),
+        'thresholdHp=350 -> minMeaningfulShield=70 -> shield=70 is meaningful',
+      ).toBe(true);
+
+      const veilInf = makeVeilcasterAsher({
+        id: 6506,
+        formIndex: 2,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: Number.POSITIVE_INFINITY,
+        telegraphDamageTaken: 50,
+      });
+      expect(
+        internals.resolveBossEffectiveInterruptThreshold(veilInf),
+        'non-phaseCi Infinity falls back to 0.1 matching sim',
+      ).toBeCloseTo(0.1, 6);
+      expect(internals.resolveBossTelegraphInterruptRatio(veilInf)).toBeCloseTo(0.5, 6);
+
+      // Verify Sim agrees on Veilcaster P2 undefined/Infinity fallback (0.1 -> 100 dmg threshold)
+      const simVeilInf = makeVeilcasterAsher({
+        id: 6507,
+        formIndex: 2,
+        hp: 1000,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: Number.POSITIVE_INFINITY,
+        telegraphDamageTaken: 0,
+      });
+      expect(maybeTriggerTidebringerChargeInterrupt(simState, simVeilInf, 0, 50, events)).toBe(false);
+      expect(maybeTriggerTidebringerChargeInterrupt(simState, simVeilInf, 0, 50, events)).toBe(true);
+
+      // 1C. Live sim-stamped ratios (Veilcaster P2/P3 0.04, Ashencrown P2 0.03) and universal 0.1 fallback (Ironspine P3, Ashencrown P3)
+      const veilStamped = makeVeilcasterAsher({
+        id: 6508,
+        formIndex: 2,
+        chargeInterruptThresholdRatio: 0.04,
+      });
+      expect(internals.resolveBossEffectiveInterruptThreshold(veilStamped)).toBeCloseTo(0.04, 6);
+
+      const crownP2Stamped = makeAshencrownAsher({
+        id: 6509,
+        formIndex: 2,
+        chargeInterruptThresholdRatio: 0.03,
+      });
+      expect(internals.resolveBossEffectiveInterruptThreshold(crownP2Stamped)).toBeCloseTo(0.03, 6);
+
+      const ironP3 = makeIronspineAsher({
+        id: 6510,
+        formIndex: 3,
+        chargeInterruptThresholdRatio: 0,
+      });
+      expect(internals.resolveBossEffectiveInterruptThreshold(ironP3)).toBeCloseTo(0.1, 6);
+
+      const crownP3 = makeAshencrownAsher({
+        id: 6511,
+        formIndex: 3,
+        chargeInterruptThresholdRatio: 0,
+      });
+      expect(internals.resolveBossEffectiveInterruptThreshold(crownP3)).toBeCloseTo(0.1, 6);
+    });
+
+    it('2. [R31-R2] clamps climaxVictoryOutro.update with safeStrobeDtMs in both effDtMs > 0 and effDtMs === 0 hitstop branches', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'victory';
+
+      // 2A. effDtMs > 0 branch: huge rawDtMs (4000ms) with strobeCooldownDtMs=0 MUST NOT skip Act 1/2 into settlement
+      s.climaxVictoryOutro.start(true);
+      s.updateVisualEffects(4000, 16, 0, 0);
+      expect(s.climaxVictoryOutro.getSnapshot().elapsedMs, 'effDtMs>0 strobe freeze holds at 0ms').toBe(0);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+      // Wall-clamped strobeCooldownDtMs=50ms advances by exact 50ms despite 4000ms rawDtMs hitch
+      s.updateVisualEffects(4000, 16, 0, 50);
+      expect(s.climaxVictoryOutro.getSnapshot().elapsedMs, 'effDtMs>0 clamps to safeStrobeDtMs=50ms').toBe(50);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+      // 2B. effDtMs === 0 hitstop branch: huge rawDtMs (4000ms) with strobeCooldownDtMs=0 MUST NOT skip Act 1/2 into settlement
+      s.climaxVictoryOutro.reset();
+      s.climaxVictoryOutro.start(true);
+      s.updateVisualEffects(4000, 0, 4000, 0);
+      expect(s.climaxVictoryOutro.getSnapshot().elapsedMs, 'effDtMs===0 strobe freeze holds at 0ms').toBe(0);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+      // Wall-clamped strobeCooldownDtMs=60ms advances by exact 60ms during hitstop
+      s.updateVisualEffects(4000, 0, 4000, 60);
+      expect(s.climaxVictoryOutro.getSnapshot().elapsedMs, 'effDtMs===0 clamps to safeStrobeDtMs=60ms').toBe(60);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+      // Normal 3-arg call (strobeCooldownDtMs defaults to rawDtMs) still advances cleanly
+      s.updateVisualEffects(100, 0, 100);
+      expect(s.climaxVictoryOutro.getSnapshot().elapsedMs).toBe(160);
+    });
+
+    it('3. [R31-R3] eliminates Climax Outro stale lastFlashFactor leak across reset()/start(a11y)/[B] inactive toggle and clears bossPresentation.bar.visible on early skip', () => {
+      const offA11y: AccessibilitySettings = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: false,
+        flashIntensity: 0,
+      };
+
+      // 3A. ClimaxVictoryOutroController.reset() resets lastFlashFactor back to 1 (zero cross-run leak)
+      const ctrl = new ClimaxVictoryOutroController();
+      const baseSnap = ctrl.getSnapshot();
+      ctrl.start(true);
+      ctrl.update(2000, offA11y);
+      expect(ctrl.getSnapshot().flashFactor).toBe(0);
+      ctrl.reset();
+      expect(ctrl.getSnapshot().flashFactor, 'reset() restores lastFlashFactor to 1').toBe(1);
+      // 1-arg start(true) remains backwards-compatible
+      const compatSnap = ctrl.start(true);
+      expect(compatSnap).toBe(baseSnap);
+      expect(compatSnap.flashFactor).toBe(1);
+
+      // 3B. ClimaxVictoryOutroController.start(true, accessibility) applies Flash-OFF on frame 0 with zero GC
+      ctrl.reset();
+      const frame0OffSnap = ctrl.start(true, offA11y);
+      expect(frame0OffSnap).toBe(baseSnap);
+      expect(frame0OffSnap.flashFactor, 'start(true, offA11y) sets flashFactor=0 immediately').toBe(0);
+      expect(
+        frame0OffSnap.dawnWashColor,
+        'start(true, offA11y) uses steady dawn color on frame 0',
+      ).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+
+      // 3C. AshtideScene [B] Flash toggle syncs climaxVictoryOutro even when inactive
+      const s = attachSceneMocks(new AshtideScene(), true);
+      expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+      expect(s.climaxVictoryOutro.getSnapshot().flashFactor).toBe(1);
+      // Cycle 100% -> 50% -> OFF
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
+      s.cycleFlashAccessibility();
+      expect(s.accessibility.flashEnabled).toBe(false);
+      expect(
+        s.climaxVictoryOutro.getSnapshot().flashFactor,
+        '[B] Flash-OFF syncs climaxVictoryOutro even while inactive',
+      ).toBe(0);
+
+      // 3D. Climax run_end passes this.accessibility to climaxVictoryOutro.start(true, this.accessibility)
+      // and early skip clears bossPresentation.getState().bar.visible immediately
+      const ashen = makeAshencrownAsher({ id: 6531, formIndex: 3, hp: 100, maxHp: 4500 });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [ashen];
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 300, pendingSpawns: [], activeBoss: ashen, visualTimeMs: 1000 },
+        16,
+        s.accessibility,
+      );
+      expect(s.bossPresentation.getState().bar.visible).toBe(true);
+
+      const startSpy = vi.spyOn(s.climaxVictoryOutro, 'start');
+      s.sim.phase = 'victory';
+      s.sim.ashers = [];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 900,
+          targetId: ashen.id,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 20,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        {
+          type: 'run_end',
+          tick: 900,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 40,
+          score: 2400,
+        },
+      ]);
+      expect(startSpy).toHaveBeenCalledWith(true, s.accessibility);
+      expect(s.climaxVictoryOutro.getSnapshot().flashFactor).toBe(0);
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      expect(s.bossPresentation.getState().bar.visible, 'bar stays visible during Act 1 kill-drain before skip').toBe(true);
+      startSpy.mockRestore();
+
+      // Early skip during Act 1 (before 350ms drain completes) MUST immediately clear bossPresentation.bar.visible
+      s.endCooldownMs = 0;
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(
+        s.bossPresentation.getState().bar.visible,
+        'early skip resets bossPresentation so bar.visible is immediately false behind settlement modal',
+      ).toBe(false);
+      expect(s.bossPresentation.getState().bar.alpha).toBe(0);
+    });
+
+    it('4. [R31-R4] preserves Live Law Badge top clearance on Boss Warning toast suppression in drawBossHudAndWarning', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        syncDamageNumberTopBound: (
+          bossBarVisible: boolean,
+          bossWarningPlateBottomY?: number,
+          bossLawBadgeVisible?: boolean,
+        ) => void;
+      };
+
+      // Ashencrown Form 1 live Law 1 (thermal_suppression) + Boss HP bar visible + Warning Banner visible + active routine toast
+      const ashen = makeAshencrownAsher({
+        id: 6541,
+        formIndex: 1,
+        hp: 4500,
+        maxHp: 4500,
+        y: 260,
+        entranceComplete: true,
+      });
+      s.sim.phase = 'combat';
+      s.sim.tide = 20;
+      s.sim.ashers = [ashen];
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 240, pendingSpawns: [], activeBoss: ashen, visualTimeMs: 800 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      const presState = s.bossPresentation.getState() as {
+        warning: { warningActive: boolean; bannerAlpha: number; bannerSlideOffsetY: number };
+        bar: { visible: boolean; alpha: number };
+      };
+      presState.bar.visible = true;
+      presState.bar.alpha = 1;
+      presState.warning.warningActive = true;
+      presState.warning.bannerAlpha = 1;
+      presState.warning.bannerSlideOffsetY = 0;
+
+      s.bannerTimerMs = 1200;
+      s.bannerLabel.setVisible(true);
+
+      const syncSpy = vi.spyOn(internals, 'syncDamageNumberTopBound');
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+
+      expect(s.bannerLabel.visible, 'routine toast suppressed while Boss Warning plate owns top corridor').toBe(false);
+      expect(syncSpy).toHaveBeenCalledTimes(2);
+      const suppressionCall = syncSpy.mock.calls[1]!;
+      expect(suppressionCall[0]).toBe(true);
+      expect(suppressionCall[1]).toBe(284);
+      expect(
+        suppressionCall[2],
+        '[R31-R4] toast suppression syncDamageNumberTopBound explicitly passes activeLaw !== null (true)',
+      ).toBe(true);
+      expect(s.bossLawBadgeVisible).toBe(true);
+      syncSpy.mockRestore();
+
+      // Once warning plate fades out, damage-number top bound stays at 140 (Live Law Badge clearance, not 118)
+      presState.warning.warningActive = false;
+      presState.warning.bannerAlpha = 0;
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeVisible).toBe(true);
+      expect(s.damageNumberTopBound).toBe(140);
+    });
+
+    it('5. [R31-S3 scene parity] gates 链结全破! callout strictly to value <= 0 non-phase-transition breaks (never on value > 0 tether links)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        showBossCounterplayCallout: (
+          text: string,
+          x: number,
+          y: number,
+          colorCss: string,
+          durationMs: number,
+          kind?: string,
+        ) => void;
+      };
+      const calloutSpy = vi.spyOn(internals, 'showBossCounterplayCallout');
+
+      // Case A: tether link established / re-linked (value > 0) MUST NOT flash 链结全破!
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 120,
+          targetId: 901,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 2,
+        },
+      ]);
+      expect(calloutSpy).not.toHaveBeenCalled();
+
+      // Case B: brute-force P1->P2 forced tether break (boss_phase_change + shield_tether value=0) MUST NOT flash 链结全破!
+      s.consumeSimEvents([
+        {
+          type: 'boss_phase_change',
+          tick: 180,
+          targetId: 901,
+          kind: 'tidebringer-veilcaster',
+          name: '灰幕铸潮者',
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '灰幕压境',
+          shieldGranted: 150,
+        },
+        {
+          type: 'boss_ability',
+          tick: 180,
+          targetId: 901,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 0,
+        },
+      ]);
+      expect(calloutSpy).not.toHaveBeenCalled();
+
+      // Case C: true escort-kill tether break (value = 0, no phase change) MUST show 链结全破!
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 240,
+          targetId: 901,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 0,
+        },
+      ]);
+      expect(calloutSpy).toHaveBeenCalledTimes(1);
+      expect(calloutSpy.mock.calls[0]![0]).toBe('链结全破!');
+      calloutSpy.mockRestore();
     });
   });
 });

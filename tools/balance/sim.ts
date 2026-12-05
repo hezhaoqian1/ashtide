@@ -28,9 +28,12 @@ import type { Rng } from './rng.ts';
 import type { GameDataBundle } from './validate.ts';
 import {
   DEFAULT_THROTTLE_TIER,
+  DEFAULT_TURRET_SPEC,
   REDLINE_DAMAGE_BONUS,
   REDLINE_MAX_RATIO,
   REDLINE_MIN_RATIO,
+  RICOCHET_SEARCH_SCALE,
+  ROAD_TO_WORLD_SCALE,
   getThrottleTierSpec,
   isInRedlineZone,
 } from '../../src/sim/constants.ts';
@@ -1058,13 +1061,13 @@ function scoreCardForAi(
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.04;
+            score += 0.0;
             break;
           case 'rapid_stream':
-            score += 0.07;
+            score += 0.05;
             break;
           case 'pierce_slug':
-            score += 0.11;
+            score += 0.06;
             break;
           case 'escalating_lance':
             score += 0.15;
@@ -1134,10 +1137,10 @@ function scoreCardForAi(
       case 'charge_release_cadence':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.13;
+            score += 0.11;
             break;
           case 'breach_scatter':
-            score += 0.14;
+            score += 0.08;
             break;
           case 'pierce_slug':
             score += 0.25;
@@ -1231,13 +1234,13 @@ function scoreCardForAi(
             score += 0.02;
             break;
           case 'rapid_stream':
-            score += 0.17;
+            score += 0.15;
             break;
           case 'breach_scatter':
-            score += 0.17;
+            score += 0.12;
             break;
           case 'pierce_slug':
-            score += 0.18;
+            score += 0.13;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1355,7 +1358,7 @@ function scoreCardForAi(
       case 'manual_vent_barrier':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.17;
+            score += 0.08;
             break;
           case 'pierce_slug':
             score += 0.17;
@@ -1387,7 +1390,7 @@ function scoreCardForAi(
       case 'armor_break_salvage_surge':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.11;
+            score += 0.08;
             break;
           case 'escalating_lance':
             score += 0.16;
@@ -1445,7 +1448,7 @@ function scoreCardForAi(
       case 'splitter_frenzy_harvest':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.16;
+            score += 0.1;
             break;
           case 'delayed_mortar':
             score += 0.16;
@@ -1475,19 +1478,19 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'escalating_lance':
           case 'pierce_slug':
-            score += 0.08;
+            score += 0.03;
             break;
           case 'returning_blade':
-            score += 0.07;
+            score += 0.02;
             break;
           case 'breach_scatter':
-            score += 0.08;
+            score += 0.03;
             break;
           case 'rapid_stream':
-            score += 0.08;
+            score += 0.03;
             break;
           case 'delayed_mortar':
-            score += 0.07;
+            score += 0.02;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1521,7 +1524,7 @@ function scoreCardForAi(
     profile === 'ace'
       ? turret.delivery === 'returning_blade'
         ? 0.94
-        : 0.81
+        : 0.92
       : 0.68;
   return score + rng.range(-noise, noise);
 }
@@ -2539,6 +2542,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
   const tideStats: TideRunStats[] = [];
   const rayHitsScratch: ActiveEnemy[] = [];
   const ricochetVisitedScratch: number[] = [];
+  const projHitIdsScratch: number[] = [];
   let nextEnemyId = 1;
   let tidesCleared = 0;
   let tideReached = 1;
@@ -3173,7 +3177,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.lockSecShavedOnKill += cut;
               if (overheatLockTimer <= 1e-9) {
                 overheatLockTimer = 0;
-                heat = 0;
+                heat = effectiveHeatMax * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
                 fireCooldown = 0;
                 fireCooldownTier = throttleTier;
               }
@@ -3316,7 +3320,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
       let curX = originX;
       let curY = originY;
-      const searchR = mods.ricochetSearchRadius;
+      const searchR = mods.ricochetSearchRadius * (RICOCHET_SEARCH_SCALE / ROAD_TO_WORLD_SCALE);
       let bounced = false;
 
       for (let hop = 0; hop < mods.ricochetBounces; hop++) {
@@ -3451,7 +3455,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   ? 0.55
                   : turret.delivery === 'rapid_stream'
                     ? 0.85
-                    : 2.35
+                    : 3.4
           : turret.delivery === 'returning_blade'
             ? 1.0
             : turret.delivery === 'rapid_stream'
@@ -3954,6 +3958,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
 
           ricochetVisitedScratch.length = 0;
+          projHitIdsScratch.length = 0;
           let hitsLanded = 0;
 
           for (let idx = 0; idx < rayHitsScratch.length && hitsLanded < blade.pierce; idx++) {
@@ -3968,6 +3973,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             const h = hitsLanded;
             hitsLanded += 1;
+            projHitIdsScratch.push(hitEnemy.id);
             telemetry.returnBladeHits += 1;
             if (h >= 1) {
               telemetry.pierceBonusHits += 1;
@@ -3975,7 +3981,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const impactX = hitEnemy.x;
             const impactY = hitEnemy.y;
             applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, blade.knockback);
-            if (h === 0 && mods.hasRicochet && !blade.hasBounced) {
+            if (mods.hasRicochet && !blade.hasBounced) {
               if (
                 triggerRicochet(
                   hitEnemy,
@@ -3984,6 +3990,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   blade.returnBaseDamage,
                   blade.armorShred,
                   blade.knockback,
+                  projHitIdsScratch,
                 )
               ) {
                 blade.hasBounced = true;
@@ -4101,7 +4108,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         overheatLockTimer -= DT;
         if (overheatLockTimer <= 1e-9) {
           overheatLockTimer = 0;
-          heat = 0;
+          heat = effectiveHeatMax * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
           fireCooldown = 0;
           fireCooldownTier = throttleTier;
         }
@@ -4942,7 +4949,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback);
-                    if (h === 0 && mods.hasRicochet) {
+                    if (mods.hasRicochet && !bladeHasBounced) {
                       bladeHasBounced = triggerRicochet(
                         hitEnemy,
                         impactX,
@@ -4950,6 +4957,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         baseProjDamage,
                         shotArmorShred,
                         shotKnockback,
+                        outboundHitIds,
                       );
                     }
                   }
@@ -5028,6 +5036,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   }
 
                   ricochetVisitedScratch.length = 0;
+                  projHitIdsScratch.length = 0;
+                  let pelletHasBounced = false;
                   let hitsLanded = 0;
                   for (
                     let idx = 0;
@@ -5045,6 +5055,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const h = hitsLanded;
                     hitsLanded += 1;
+                    projHitIdsScratch.push(hitEnemy.id);
                     if (h >= 1) {
                       telemetry.pierceBonusHits += 1;
                     }
@@ -5061,14 +5072,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const pelletBaseDmg = baseProjDamage * distMult;
                     applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback);
-                    if (h === 0 && mods.hasRicochet) {
-                      triggerRicochet(
+                    if (mods.hasRicochet && !pelletHasBounced) {
+                      pelletHasBounced = triggerRicochet(
                         hitEnemy,
                         impactX,
                         impactY,
                         pelletBaseDmg,
                         shotArmorShred,
                         shotKnockback,
+                        projHitIdsScratch,
                       );
                     }
                   }
@@ -5138,6 +5150,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     ? baseProjDamage * mods.ricochetDirectDamageMult
                     : baseProjDamage;
                   ricochetVisitedScratch.length = 0;
+                  projHitIdsScratch.length = 0;
+                  let rayHasBounced = false;
                   let hitsLanded = 0;
 
                   for (
@@ -5156,6 +5170,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const h = hitsLanded;
                     hitsLanded += 1;
+                    projHitIdsScratch.push(hitEnemy.id);
                     const rampMult = 1 + Math.min(h, ASHLANCE_NATIVE_RAMP_MAX_STACKS) * damageRamp;
                     const hitBaseDmg = baseProjDamage * rampMult;
                     const hitDirectDmg = unRampedDirectDmg * rampMult;
@@ -5169,14 +5184,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback);
-                    if (h === 0 && mods.hasRicochet) {
-                      triggerRicochet(
+                    if (mods.hasRicochet && !rayHasBounced) {
+                      rayHasBounced = triggerRicochet(
                         hitEnemy,
                         impactX,
                         impactY,
-                        hitBaseDmg,
-                        hitArmorShred,
+                        baseProjDamage,
+                        shotArmorShred,
                         shotKnockback,
+                        projHitIdsScratch,
                       );
                     }
                   }

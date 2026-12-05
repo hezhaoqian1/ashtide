@@ -1169,6 +1169,7 @@ export interface SimState {
   cardMods: CardModifiers;
   expansionMods?: ExpansionCardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
+  recentOfferedCardIds?: string[];
   activeDraftKind: TideDraftKind | null;
   summary: RunSummary | null;
   nextEntityId: number;
