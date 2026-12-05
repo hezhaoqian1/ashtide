@@ -9,6 +9,12 @@ import type {
   SimPhase,
   SimState,
 } from '../sim/types';
+import {
+  createAshencrownLawTelegraphScratch,
+  fillAshencrownLawTelegraph,
+  type AshencrownLawTelegraphState,
+  type MutableAshencrownLawTelegraphInput,
+} from './bossPresentation';
 import type {
   BattlePhase,
   EnemyArchetype,
@@ -185,6 +191,7 @@ export interface RenderAsherSnapshot extends RenderEnemySnapshot {
   readonly chargeInterruptThresholdRatio?: number;
   readonly chargeInterruptStaggerTicks?: number;
   readonly activeRuleOverride?: TidebringerRuleOverride | null;
+  readonly imminentLawTelegraph?: AshencrownLawTelegraphState | null;
   readonly deathTier?: TidebringerDeathTier;
 }
 
@@ -226,6 +233,7 @@ interface MutableRenderAsherSnapshot {
   shieldTetherActive: boolean | undefined;
   shieldTetherCount: number | undefined;
   activeRuleOverride: TidebringerRuleOverride | null | undefined;
+  imminentLawTelegraph: AshencrownLawTelegraphState | null | undefined;
   deathTier: TidebringerDeathTier | undefined;
 }
 
@@ -324,6 +332,7 @@ function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
     shieldTetherActive: undefined,
     shieldTetherCount: undefined,
     activeRuleOverride: undefined,
+    imminentLawTelegraph: undefined,
     deathTier: undefined,
   };
 }
@@ -345,6 +354,18 @@ function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
 
 const ENEMY_SNAPSHOT_POOL: MutableRenderAsherSnapshot[] = [];
 const ENEMY_SNAPSHOT_VIEW: MutableRenderAsherSnapshot[] = [];
+const LAW_TELEGRAPH_POOL: AshencrownLawTelegraphState[] = [];
+const LAW_TELEGRAPH_INPUT_SCRATCH: MutableAshencrownLawTelegraphInput = {
+  tidebringerId: undefined,
+  formIndex: 1,
+  hpRatio: 1,
+  bossAlive: false,
+  isEntering: false,
+  phaseTransitionTicks: 0,
+  lawCycleTicksLeft: undefined,
+  lawCycleRemainingSec: undefined,
+  nextLawKind: null,
+};
 const PROJECTILE_SNAPSHOT_POOL: MutableRenderProjectileSnapshot[] = [];
 const PROJECTILE_SNAPSHOT_VIEW: MutableRenderProjectileSnapshot[] = [];
 
@@ -402,6 +423,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     ENEMY_SNAPSHOT_POOL.push(createEnemySnapshotSlot());
   }
   ENEMY_SNAPSHOT_VIEW.length = asherCount;
+  let lawTelegraphPoolCursor = 0;
 
   for (let i = 0; i < asherCount; i += 1) {
     const asher = state.ashers[i]!;
@@ -445,6 +467,31 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       tbDef !== undefined && !entranceActive && asher.hp > 0
         ? (tbDef.phases[asher.formIndex - 1]?.ruleOverride ?? null)
         : null;
+    let imminentLawTelegraph: AshencrownLawTelegraphState | null = null;
+    if (
+      activeRuleOverride !== null &&
+      asher.tidebringerId !== undefined &&
+      asher.maxHp > 0
+    ) {
+      if (lawTelegraphPoolCursor >= LAW_TELEGRAPH_POOL.length) {
+        LAW_TELEGRAPH_POOL.push(createAshencrownLawTelegraphScratch());
+      }
+      const teleOut = LAW_TELEGRAPH_POOL[lawTelegraphPoolCursor]!;
+      LAW_TELEGRAPH_INPUT_SCRATCH.tidebringerId = asher.tidebringerId;
+      LAW_TELEGRAPH_INPUT_SCRATCH.formIndex = asher.formIndex;
+      LAW_TELEGRAPH_INPUT_SCRATCH.hpRatio = asher.hp / asher.maxHp;
+      LAW_TELEGRAPH_INPUT_SCRATCH.bossAlive = asher.hp > 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.isEntering = entranceActive;
+      LAW_TELEGRAPH_INPUT_SCRATCH.phaseTransitionTicks = asher.phaseTransitionTicks ?? 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleTicksLeft = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleRemainingSec = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.nextLawKind = null;
+      fillAshencrownLawTelegraph(teleOut, LAW_TELEGRAPH_INPUT_SCRATCH);
+      if (teleOut.active) {
+        imminentLawTelegraph = teleOut;
+        lawTelegraphPoolCursor += 1;
+      }
+    }
     const deathTier = tbDef !== undefined ? (tbDef.deathTier ?? 'standard') : undefined;
 
     slot.id = String(asher.id);
@@ -487,6 +534,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.shieldTetherActive = shieldTetherActive || asher.isBoss ? shieldTetherActive : undefined;
     slot.shieldTetherCount = shieldTetherActive || asher.isBoss ? shieldTetherCount : undefined;
     slot.activeRuleOverride = asher.isBoss ? activeRuleOverride : undefined;
+    slot.imminentLawTelegraph = asher.isBoss ? imminentLawTelegraph : undefined;
     slot.deathTier = deathTier;
 
     ENEMY_SNAPSHOT_VIEW[i] = slot;
