@@ -1486,6 +1486,26 @@ function drawBarricadeStripFast(
           cx + reachX > maxX ||
           cy + minLocalY < minY ||
           cy + maxLocalY > maxY;
+      } else if (posTable === KILN_RAM_PROW_POS_4) {
+        // Tight AABB bounds verified over all 4 vertices & normals of KILN_RAM_PROW_POS_4:
+        // |x| <= 1.08r, y in [0.62r, 1.06r], |nx| <= 0.809, ny in [0.588, 1.000].
+        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+        const reachX = r * 1.12 + maxOff * 1.5;
+        const minLocalY = r * 0.58 - maxOff * 1.5;
+        const maxLocalY = r * 1.1 + maxOff * 1.5;
+        if (
+          cx + reachX <= minX ||
+          cx - reachX >= maxX ||
+          cy + maxLocalY <= minY ||
+          cy + minLocalY >= maxY
+        ) {
+          return;
+        }
+        useClip =
+          cx - reachX < minX ||
+          cx + reachX > maxX ||
+          cy + minLocalY < minY ||
+          cy + maxLocalY > maxY;
       } else {
         useClip = true;
       }
@@ -1559,6 +1579,19 @@ function drawBarricadeStripFast(
       const reachX = r * 1.12 + maxOff * 1.5;
       const minLocalY = r * 0.42 - maxOff * 1.5;
       const maxLocalY = r * 1.08 + maxOff * 1.5;
+      if (
+        cx + reachX <= minX ||
+        cx - reachX >= maxX ||
+        cy + maxLocalY <= minY ||
+        cy + minLocalY >= maxY
+      ) {
+        return;
+      }
+    } else if (posTable === KILN_RAM_PROW_POS_4) {
+      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+      const reachX = r * 1.12 + maxOff * 1.5;
+      const minLocalY = r * 0.58 - maxOff * 1.5;
+      const maxLocalY = r * 1.1 + maxOff * 1.5;
       if (
         cx + reachX <= minX ||
         cx - reachX >= maxX ||
@@ -2201,7 +2234,7 @@ export function drawSlagAegisDetailOverlay(
     fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
 
     // 4. Broad flat-chamfered 6-segment siege-barricade prow wall (width = 2.72r centerline, > 3.0r outer bevel)
-    // Layer 1 (8.0px forged dark-steel wall backing 0x1e293b): exact 12 tris strictly below cy + 0.5r
+    // Layer 1 (forged dark-steel wall backing 0x1e293b, extended +1.6px past 5.2px bevel outer edge): exact 12 tris strictly below cy + 0.5r
     drawBarricadeStripFast(
       g,
       cx,
@@ -2210,7 +2243,7 @@ export function drawSlagAegisDetailOverlay(
       BARRICADE_PROW_POS_7,
       BARRICADE_PROW_NORM_7,
       -4.0,
-      4.0,
+      6.8,
       0x1e293b,
       0.96,
       clipBounds,
@@ -2499,14 +2532,28 @@ export function drawScorchHexerDetailOverlay(
   const rightStackX = cx + r * 0.56 - stackW * 0.5;
   const leftStackY = cy - r * 0.88 - safeStride * 0.12;
   const rightStackY = cy - r * 0.88 + safeStride * 0.12;
+  const ventLift = 2.0 * charge;
+  const ventLipH = 2.4 + ventLift;
   g.fillStyle(0x1e1412, 1);
-  fillClippedRectFast(g, leftStackX - 1.1, leftStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);
-  fillClippedRectFast(g, rightStackX - 1.1, rightStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);
+  fillClippedRectFast(
+    g,
+    leftStackX - 1.1,
+    leftStackY - ventLift - 1.2,
+    stackW + 2.2,
+    stackH + ventLift + 2.4,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    rightStackX - 1.1,
+    rightStackY - ventLift - 1.2,
+    stackW + 2.2,
+    stackH + ventLift + 2.4,
+    clipBounds,
+  );
   g.fillStyle(0x3b231e, 0.96);
   fillClippedRectFast(g, leftStackX, leftStackY, stackW, stackH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY, stackW, stackH, clipBounds);
-  const ventLift = 2.0 * charge;
-  const ventLipH = 2.4 + ventLift;
   g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
@@ -2561,19 +2608,33 @@ export function drawScorchHexerDetailOverlay(
   g.fillStyle(coreColor, 0.92 + 0.06 * effFlash);
   fillDiskFast(g, cx, cy - r * 0.18, sacR * (0.48 + 0.12 * charge), HEX_UNIT_6, clipBounds);
 
-  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris; >= 3.05:1 float & 8-bit over 2xBulwark & 2xWarder)
+  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 backing + 12 colored tris;
+  //    Pass-1 0x0d1015 @ 0.84 dark contour lifts WCAG >= 5.35:1 over #464b56, 2xWarder ON & #bc8025)
   if (charge > 0.01) {
     const chargeRingColor =
       effFlash > 0
         ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
         : SCORCH_HEXER_STEADY_HEX;
+    const chargeRingR = r * (0.52 - 0.2 * charge);
+    const chargeRingW = 1.6 + 1.0 * charge;
     drawRingFast(
       g,
       cx,
       cy + r * 0.88,
-      r * (0.52 - 0.2 * charge),
+      chargeRingR,
       HEX_UNIT_6,
-      1.6 + 1.0 * charge,
+      chargeRingW + 2.0,
+      0x0d1015,
+      0.84,
+      clipBounds,
+    );
+    drawRingFast(
+      g,
+      cx,
+      cy + r * 0.88,
+      chargeRingR,
+      HEX_UNIT_6,
+      chargeRingW,
       chargeRingColor,
       0.92 + 0.08 * effFlash,
       clipBounds,
@@ -3079,7 +3140,7 @@ export function drawAshWarderBulwarkField(
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
-    const maxReach = auraR + dRad;
+    const maxReach = auraR + dRad + 2.4;
     if (
       cx + maxReach <= clipBounds.minX ||
       cx - maxReach >= clipBounds.maxX ||
@@ -3106,7 +3167,31 @@ export function drawAshWarderBulwarkField(
   g.fillStyle(discColor, discAlpha);
   fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
 
-  // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.05:1 float & 8-bit over 2xBulwark & 2xWarder, 32 tris)
+  // 1b. [R49-X2] Pass-1 batched dark contour backing (0x0d1015 @ 0.59, +2px ring/hex & +1.4px diamonds)
+  //     drawn strictly BEFORE colored pass-2 so dark backing never cuts across teal geometry,
+  //     lifting CR >= 3.24:1 over #464b56, 2xWarder ON & #bc8025 across all 6 flash levels.
+  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.59, clipBounds);
+  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.59, clipBounds);
+  const dBackRad = dRad + 1.4;
+  g.fillStyle(0x0d1015, 0.59);
+  for (let i = 0; i < 6; i += 1) {
+    const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
+    const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
+    fillQuadFast(
+      g,
+      vx,
+      vy - dBackRad,
+      vx + dBackRad,
+      vy,
+      vx,
+      vy + dBackRad,
+      vx - dBackRad,
+      vy,
+      clipBounds,
+    );
+  }
+
+  // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.24:1 float & 8-bit over #bc8025, 32 tris)
   const ringColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
@@ -3114,11 +3199,11 @@ export function drawAshWarderBulwarkField(
   const ringAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0, 1);
   drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 1.5, ringColor, ringAlpha, clipBounds);
 
-  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.95 => CR >= 3.10:1 float & 8-bit over 2xBulwark & 2xWarder)
+  // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.95 => CR >= 3.28:1 over #bc8025)
   const hexAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0, 1);
   drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
 
-  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.75:1 even over double-aura #333845)
+  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025)
   const diamondColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
@@ -3220,17 +3305,23 @@ export function drawAshWarderDetailOverlay(
   g.fillStyle(0x16222d, 0.96);
   fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
 
-  // 2. Twin lateral wing antenna pylons extending to ±1.28r (4 + 4 + 4 + 4 = 16 tris)
+  // 2. Twin lateral wing antenna pylons extending to ±(1.26r + 2.4) (4 fin + 4 tipBack + 4 blades + 4 conduits + 4 tips = 20 tris)
+  const tipR = Math.min(r * 0.2, Math.max(2.2, r * 0.13));
+  const tipBackR = tipR + 1.4;
+  const rightTipX = cx + r * 1.24;
+  const rightTipY = cy - r * 0.04 + wingSway;
+  const leftTipX = cx - r * 1.24;
+  const leftTipY = cy - r * 0.04 - wingSway;
   g.fillStyle(0x16222d, 0.98);
-  // Right dark-steel wing fin backing
+  // Right dark-steel wing fin backing (widened +2.4px outer to enclose 2.2px teal blade with zero overhang)
   fillQuadFast(
     g,
     cx + r * 0.78,
     cy - r * 0.36 + wingSway,
-    cx + r * 1.28,
-    cy - r * 0.22 + wingSway,
-    cx + r * 1.18,
-    cy + r * 0.26 + wingSway,
+    cx + r * 1.26 + 2.4,
+    cy - r * 0.22 - 1.2 + wingSway,
+    cx + r * 1.16 + 2.4,
+    cy + r * 0.26 + 1.4 + wingSway,
     cx + r * 0.72,
     cy + r * 0.32 + wingSway,
     clipBounds,
@@ -3242,10 +3333,35 @@ export function drawAshWarderDetailOverlay(
     cy - r * 0.36 - wingSway,
     cx - r * 0.72,
     cy + r * 0.32 - wingSway,
-    cx - r * 1.18,
-    cy + r * 0.26 - wingSway,
-    cx - r * 1.28,
-    cy - r * 0.22 - wingSway,
+    cx - r * 1.16 - 2.4,
+    cy + r * 0.26 + 1.4 - wingSway,
+    cx - r * 1.26 - 2.4,
+    cy - r * 0.22 - 1.2 - wingSway,
+    clipBounds,
+  );
+  // Pass-1 dark backing diamonds behind wing-tip emitters (0 extra fillStyle calls; total overlay 32 <= 34 tris)
+  fillQuadFast(
+    g,
+    rightTipX,
+    rightTipY - tipBackR,
+    rightTipX + tipBackR,
+    rightTipY,
+    rightTipX,
+    rightTipY + tipBackR,
+    rightTipX - tipBackR,
+    rightTipY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    leftTipX,
+    leftTipY - tipBackR,
+    leftTipX + tipBackR,
+    leftTipY,
+    leftTipX,
+    leftTipY + tipBackR,
+    leftTipX - tipBackR,
+    leftTipY,
     clipBounds,
   );
 
@@ -3298,11 +3414,6 @@ export function drawAshWarderDetailOverlay(
   );
 
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
-  const tipR = Math.min(r * 0.2, Math.max(2.2, r * 0.13));
-  const rightTipX = cx + r * 1.24;
-  const rightTipY = cy - r * 0.04 + wingSway;
-  const leftTipX = cx - r * 1.24;
-  const leftTipY = cy - r * 0.04 - wingSway;
   g.fillStyle(crystalColor, wingTealAlpha);
   fillQuadFast(
     g,
@@ -3717,7 +3828,7 @@ export function drawFlareSkitterDetailOverlay(
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
-    const maxReach = Math.max(r * 1.25, Math.max(4.0, r * 0.42) * 1.2 + 3.0);
+    const maxReach = Math.max(r * 1.25 + 2.5, Math.max(4.0, r * 0.42) * 1.2 + 3.0);
     if (
       cx + maxReach <= clipBounds.minX ||
       cx - maxReach >= clipBounds.maxX ||
@@ -3782,10 +3893,19 @@ export function drawFlareSkitterDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.64, cy - r * 0.18, r * 0.36, ribH, clipBounds);
   fillClippedRectFast(g, cx + r * 0.66, cy + r * 0.04, r * 0.36, ribH, clipBounds);
 
-  // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri housing + 2-tri vent)
+  // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri dark backing + housing + 2-tri vent)
+  const ventTipY = cy - r * (1.02 + 0.08 * effFlash);
+  g.fillStyle(0x0d1015, 0.84);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.3 - 1.2,
+    ventTipY - 1.6,
+    r * 0.6 + 2.4,
+    cy - r * 0.74 - ventTipY + 2.2,
+    clipBounds,
+  );
   g.fillStyle(0x1b1f27, 0.98);
   fillClippedRectFast(g, cx - r * 0.3, cy - r * 0.94, r * 0.6, r * 0.2, clipBounds);
-  const ventTipY = cy - r * (1.02 + 0.08 * effFlash);
   g.fillStyle(amberAccentColor, ventAlpha);
   fillQuadFast(
     g,
@@ -3949,10 +4069,10 @@ export function drawCinderBroodDetailOverlay(
       return;
     }
     // Conservative entry AABB cull dominating every primitive in drawCinderBroodDetailOverlay for all r > 0:
-    // max |dx| <= max(1.08r + 0.753*4.2, 0.54r + max(4.824, 0.335r)) <= 1.08r + 4.83,
+    // max |dx| <= max(1.08r + 0.753*5.8, 0.54r + max(4.824, 0.335r)) <= 1.08r + 4.83,
     // max -dy <= max(0.72r, 0.332r + max(4.288, 0.2948r)) <= 0.72r + 4.29,
-    // max +dy <= 1.04r + 1.017*4.2 <= 1.04r + 4.28.
-    const maxReach = r * 1.35 + 6;
+    // max +dy <= 1.04r + 1.017*5.8 <= 1.04r + 5.90.
+    const maxReach = r * 1.35 + 7;
     if (
       cx + maxReach <= clipBounds.minX ||
       cx - maxReach >= clipBounds.maxX ||
@@ -4123,7 +4243,7 @@ export function drawCinderBroodDetailOverlay(
       CINDER_BROOD_PROW_POS_5,
       CINDER_BROOD_PROW_NORM_5,
       -3.2,
-      2.6,
+      5.8,
       CINDER_BROOD_SHIELD_BACK_HEX,
       0.96,
       clipBounds,
@@ -4326,7 +4446,7 @@ export function drawKilnRamDetailOverlay(
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
-    const maxReach = r * 1.25 + 6;
+    const maxReach = r * 1.25 + 7;
     if (
       cx + maxReach <= clipBounds.minX ||
       cx - maxReach >= clipBounds.maxX ||
@@ -4383,7 +4503,7 @@ export function drawKilnRamDetailOverlay(
     KILN_RAM_PROW_POS_4,
     KILN_RAM_PROW_NORM_4,
     -3.4,
-    2.2,
+    5.4,
     KILN_RAM_PROW_BACK_HEX,
     0.98,
     clipBounds,
