@@ -2,6 +2,7 @@ import { CARD_BY_ID } from '../data/cards.ts';
 import { EXPANSION_CARD_BY_ID, type ExpansionCardEffect } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
+  BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
   clampThrottleTier,
   DEFAULT_MAX_HP,
@@ -1164,6 +1165,7 @@ export function applyExpansionCardEffect(
       em.gearshiftCooldownTicks = 0;
       em.gearshiftSurgeActive = false;
       em.gearshiftSurgeOriginTier = -1;
+      em.gearshiftSurgeStartedDownshift = false;
       em.gearshiftSurgeWindowTicks = 0;
       em.gearshiftSurgeExpireTicks = 0;
       em.gearshiftSurgeShotsUsed = 0;
@@ -1887,6 +1889,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.gearshiftCooldownTicks = 0;
     em.gearshiftSurgeActive = false;
     em.gearshiftSurgeOriginTier = -1;
+    em.gearshiftSurgeStartedDownshift = false;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.gearshiftSurgeShotsUsed = 0;
@@ -1993,6 +1996,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   if (em.hasGearshiftSurge === true) {
     em.gearshiftSurgeActive = false;
     em.gearshiftSurgeOriginTier = -1;
+    em.gearshiftSurgeStartedDownshift = false;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.gearshiftSurgeShotsUsed = 0;
@@ -2049,6 +2053,7 @@ export function onEnterOverheatExpansion(state: SimState): void {
   if (em.hasGearshiftSurge === true) {
     em.gearshiftSurgeActive = false;
     em.gearshiftSurgeOriginTier = -1;
+    em.gearshiftSurgeStartedDownshift = false;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.sameTierFiringTicks = 0;
@@ -2357,6 +2362,7 @@ export function onThrottleChangeExpansion(
       em.gearshiftCooldownTicks = em.gearshiftTriggerCooldownTicks ?? 156;
       em.gearshiftSurgeActive = true;
       em.gearshiftSurgeOriginTier = prevTier;
+      em.gearshiftSurgeStartedDownshift = nextTier < prevTier;
       em.gearshiftSurgeWindowTicks = em.gearshiftWindowDurationTicks ?? 48;
       em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
       em.gearshiftSurgeShotsUsed = 0;
@@ -2368,12 +2374,13 @@ export function onThrottleChangeExpansion(
       nextTier === em.gearshiftSurgeOriginTier &&
       ((em.gearshiftSurgeShotsUsed ?? 0) === 0 ||
         ((em.gearshiftSurgeShotsUsed ?? 0) <= 1 &&
-          nextTier > prevTier &&
+          em.gearshiftSurgeStartedDownshift === true &&
           (em.gearshiftWindowDurationTicks ?? 48) - (em.gearshiftSurgeWindowTicks ?? 0) < 18))
     ) {
-      // Sentinel 4 = flicked back to camped origin tier (0 shots fired in any direction, or downshifted & fired <= 1 shot then flicked back up within < 0.30s):
+      // Sentinel 4 = flicked back to camped origin tier (0 shots fired in any direction, or downshift-initiated surge with <= 1 shot returning to origin within < 0.30s — closes both 1->0->1 and 2-step 1->0->2->1):
       // strip offensive damage (+12%) & crit (+14%) payoff while keeping defensive 0.65x heat discount intact for vent cycles.
       em.gearshiftSurgeOriginTier = 4;
+      em.gearshiftSurgeStartedDownshift = false;
     }
   }
 
@@ -2688,6 +2695,7 @@ export function computeExpansionShotMods(
       if (nextUsed >= maxShots || (spanTicks <= 0 && nextUsed >= minShots)) {
         em.gearshiftSurgeActive = false;
         em.gearshiftSurgeOriginTier = -1;
+        em.gearshiftSurgeStartedDownshift = false;
       }
     } else if (
       (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
@@ -3212,6 +3220,7 @@ export function stepTurretPostFireExpansion(
       ) {
         em.gearshiftSurgeActive = false;
         em.gearshiftSurgeOriginTier = -1;
+        em.gearshiftSurgeStartedDownshift = false;
       }
     }
 
@@ -6462,15 +6471,88 @@ function distSqPointToSegment(px: number, py: number, x0: number, y0: number, x1
   return dx * dx + dy * dy;
 }
 
-function canProjectileReachResonanceAnchor(state: SimState, p: Projectile, ax: number, ay: number, anchorR: number): boolean {
-  const reach = anchorR + sanitizeFinite(p.radius, 5, 0, 100) + 28;
+function getMaxLiveAsherRadius(state: SimState): number {
+  let maxEnemyR = 28;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (a.hp > 0 && a.radius > maxEnemyR) {
+      maxEnemyR = sanitizeFinite(a.radius, maxEnemyR, 0, 200);
+    }
+  }
+  return maxEnemyR;
+}
+
+function canResonanceProjectileStillHit(p: Projectile, isCurrentHittingProj: boolean): boolean {
+  if (p.consumed === true) return false;
+  if (p.delivery === 'delayed_mortar') return true;
+  if (p.delivery === 'returning_blade') {
+    if (p.bladePhase === 'return') {
+      return isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
+    }
+    return true;
+  }
+  return isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
+}
+
+function canProjectileReachResonanceAnchor(
+  state: SimState,
+  p: Projectile,
+  ax: number,
+  ay: number,
+  anchorR: number,
+  maxEnemyR = 28,
+  isCurrentHittingProj = false,
+): boolean {
+  const pRadius = sanitizeFinite(p.radius, 5, 0, 100);
+  const reach = anchorR + pRadius + maxEnemyR;
   const reachSq = reach * reach;
   if (p.delivery === 'returning_blade') {
-    const apexX = p.targetX ?? p.x; const apexY = p.targetY ?? p.y;
-    if (p.bladePhase === 'outbound' && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) return true;
-    const retX = p.bladePhase === 'return' ? p.x : apexX;
-    const retY = p.bladePhase === 'return' ? p.y : apexY;
-    return distSqPointToSegment(ax, ay, retX, retY, state.turret.x, state.turret.y) <= reachSq;
+    const apexX = p.targetX ?? p.x;
+    const apexY = p.targetY ?? p.y;
+    const phase = p.bladePhase ?? 'outbound';
+    const blastR = sanitizeFinite(p.blastRadius ?? 0, 0, 0, 10_000);
+    const canHitPreReturn = isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
+    if (phase === 'outbound' && canHitPreReturn && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) {
+      return true;
+    }
+    if ((phase === 'outbound' || phase === 'hover') && canHitPreReturn) {
+      const hoverReach = anchorR + Math.max(pRadius, blastR) + maxEnemyR;
+      const hdx = ax - apexX;
+      const hdy = ay - apexY;
+      if (hdx * hdx + hdy * hdy <= hoverReach * hoverReach) return true;
+    }
+    if (phase === 'return' && !canHitPreReturn) return false;
+    const sx = phase === 'return' ? (p.returnStartX ?? apexX) : apexX;
+    const sy = phase === 'return' ? (p.returnStartY ?? apexY) : apexY;
+    const ex = state.turret.x;
+    const ey = state.turret.y;
+    const chordX = ex - sx;
+    const chordY = ey - sy;
+    const chordLen = Math.hypot(chordX, chordY);
+    const perpX = chordLen > 1e-6 ? -chordY / chordLen : 1;
+    const perpY = chordLen > 1e-6 ? chordX / chordLen : 0;
+    const flankSign = p.returnFlankSign === -1 ? -1 : 1;
+    const peakArc = flankSign * Math.min(blastR * 0.85, BLADE_MAX_FLANK_ARC);
+    const startU = phase === 'return' ? clamp(sanitizeFinite(p.returnProgress ?? 0, 0, 0, 1), 0, 1) : 0;
+    const minClampedX = state.world.roadLeft + pRadius;
+    const maxClampedX = state.world.roadRight - pRadius;
+    const arcReach = reach + 0.5;
+    const arcReachSq = arcReach * arcReach;
+    let prevQx = phase === 'return' ? p.x : sx;
+    let prevQy = phase === 'return' ? p.y : sy;
+    const segs = 8;
+    const spanU = 1 - startU;
+    for (let s = 1; s <= segs; s += 1) {
+      const u = startU + (spanU * s) / segs;
+      const arcScale = 4 * u * (1 - u);
+      const qx = clamp(sx + chordX * u + perpX * peakArc * arcScale, minClampedX, maxClampedX);
+      const qy = sy + chordY * u + perpY * peakArc * arcScale;
+      if (distSqPointToSegment(ax, ay, prevQx, prevQy, qx, qy) <= arcReachSq) return true;
+      prevQx = qx;
+      prevQy = qy;
+    }
+    return false;
   }
   const vx = p.vx; const vy = p.vy; const vSq = vx * vx + vy * vy;
   if (vSq <= 1e-9) { const dx = ax - p.x; const dy = ay - p.y; return dx * dx + dy * dy <= reachSq; }
@@ -6527,16 +6609,21 @@ function hasResonanceVolleyContinuePotential(
 ): boolean {
   if (volleyId <= 0) return false;
   const hasGeo = ax !== undefined && ay !== undefined && anchorR !== undefined;
-  if (proj !== undefined) {
+  const maxEnemyR = hasGeo ? getMaxLiveAsherRadius(state) : 28;
+  if (proj !== undefined && canResonanceProjectileStillHit(proj, true)) {
     if (proj.delivery === 'delayed_mortar') return true;
-    if (proj.delivery === 'returning_blade' || proj.pierceLeft > 0) {
-      if (!hasGeo || canProjectileReachResonanceAnchor(state, proj, ax, ay, anchorR)) return true;
-    }
+    if (!hasGeo || canProjectileReachResonanceAnchor(state, proj, ax, ay, anchorR, maxEnemyR, true)) return true;
   }
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const p = state.projectiles[i]!;
-    if (p !== proj && p.volleyId === volleyId && p.isRicochetShot !== true && p.bouncedCount === 0) {
-      if (!hasGeo || p.delivery === 'delayed_mortar' || canProjectileReachResonanceAnchor(state, p, ax, ay, anchorR)) return true;
+    if (
+      p !== proj &&
+      p.volleyId === volleyId &&
+      p.isRicochetShot !== true &&
+      p.bouncedCount === 0 &&
+      canResonanceProjectileStillHit(p, false)
+    ) {
+      if (!hasGeo || p.delivery === 'delayed_mortar' || canProjectileReachResonanceAnchor(state, p, ax, ay, anchorR, maxEnemyR, false)) return true;
     }
   }
   return false;
@@ -6598,7 +6685,11 @@ function handleResonanceCraterHit(
       if ((em.resonancePendingVolleyId ?? 0) !== volleyId && volleyId >= (em.resonancePendingVolleyId ?? 0)) {
         em.resonancePendingVolleyId = volleyId; em.resonancePendingX = hitX; em.resonancePendingY = hitY;
       }
-    } else setResonanceAnchor(state, em, hitX, hitY, volleyId, true);
+    } else if (volleyId > 0 && (em.resonancePendingVolleyId ?? 0) === volleyId) {
+      commitPendingResonanceAnchor(state, em);
+    } else {
+      setResonanceAnchor(state, em, hitX, hitY, volleyId, true);
+    }
     return;
   }
   recordResonanceMatchedVolley(em, volleyId);

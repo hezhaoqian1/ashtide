@@ -12,7 +12,10 @@ import {
   getCardVisualMeta,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { computeContrastRatio } from '../src/render/cardFaceVisuals.ts';
 import * as simModule from '../src/sim/index.ts';
+import { makeTidebringerSpec } from '../src/sim/tide.ts';
 import {
   applyExpansionConditionalDamageSoftCap,
   applyFieldTuning,
@@ -4339,5 +4342,270 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     const splitDmg = runShackle(true);
     expect(soloDmg).toBeGreaterThan(10);
     expect(splitDmg, '#43 + #01 volley-locked transfer must NOT collapse by -58%').toBeGreaterThanOrEqual(soloDmg * 0.90);
+  });
+});
+
+describe('R63 (@tide-core [03:24]) D1 / D3 / D6c Red-to-Green Fix Suite', () => {
+  it('[R63-D1a | P1] #38 resonance-crater expands enemy reachability radius to live Tidebringer Boss radius (Ashencrown r=51) without premature stack reset', () => {
+    // 1a. Live Tidebringer Boss radius (Ashencrown r=51): piercing shot grazing an off-anchor escort before hitting inside-anchor Boss must NOT prematurely reset stacks or apply 0.82x!
+    const ashenSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-ashencrown']!);
+    expect(ashenSpec.radius).toBe(51);
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    const bossSim = createSimState(98101, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 100, pierceDamageRamp: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(bossSim);
+    expect(applyUpgradeCard(bossSim, 'ballistics-resonance-crater')).toBe(true);
+    const bossEm = bossSim.expansionMods!;
+    bossEm.resonanceAnchorX = TURRET_X;
+    bossEm.resonanceAnchorY = 450;
+    bossEm.resonanceAnchorStacks = 2;
+    bossEm.resonanceAnchorExpireTick = bossSim.tick + 200;
+    // Boss center (325, 450) is 55px <= 60px (inside anchor), radius=51 -> right edge reaches x=376; aim at (373, 450) -> perp dist from anchor (270, 450) to ray ~99.9px > old reach 92px!
+    const boss = makeTestAsher({
+      id: 98111, kind: ashenSpec.id, name: ashenSpec.name, archetype: 'warden',
+      x: TURRET_X + 55, y: 450, radius: ashenSpec.radius, hp: 10_000, maxHp: 10_000,
+      shield: 0, maxShield: 0, armor: 0, hardness: 0, speed: 0, vy: 0, isBoss: true, entranceComplete: true,
+    });
+    const escortX = TURRET_X + 103 * ((TURRET_Y - 655) / (TURRET_Y - 450));
+    const escort = makeTestAsher({ id: 98112, x: escortX, y: 655, radius: 14, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    bossSim.ashers = [escort, boss];
+    const bossEvs = stepAndCollect(bossSim, 45, (t) => ({ aimX: TURRET_X + 103, aimY: 450, holdFire: t === 0, throttleTier: 1 }));
+    const bossHit = bossEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    const bossCraters = bossEvs.filter((e) => e.type === 'resonance_crater');
+    expect(bossHit, 'piercing shot must hit inside-anchor Boss after grazing escort').toBeDefined();
+    expect(bossHit!.damage, 'Boss hit inside anchor must deal full 1.0x (100), not 0.82x').toBeCloseTo(100, 1);
+    expect(bossCraters.length, 'must trigger 3rd-stack resonance_crater on Boss instead of premature reset').toBe(1);
+  });
+
+  it('[R63-D1b | P1] #38 resonance-crater models tidereel (returning_blade) apex hover blastRadius=26px and return flank-arc (BLADE_MAX_FLANK_ARC)', () => {
+    // 1b-i. tidereel (returning_blade) hover blastRadius=26px reachability:
+    // Anchor at (270, 300), inside-anchor target (r=24) at (329, 300) (dist=59<=60), apex at (378, 300) (dist to target=49 <= 26+24=50 -> hover hits!),
+    // straight segment perp dist ~106px > old reach 102.3px (60 + 14.3 + 28)!
+    const reelOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+    const hoverSim = createSimState(98102, {
+      ...reelOpts,
+      turretSpec: { ...reelOpts.turretSpec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(hoverSim);
+    expect(applyUpgradeCard(hoverSim, 'ballistics-resonance-crater')).toBe(true);
+    const hoverEm = hoverSim.expansionMods!;
+    hoverEm.resonanceAnchorX = TURRET_X;
+    hoverEm.resonanceAnchorY = 300;
+    hoverEm.resonanceAnchorStacks = 2;
+    hoverEm.resonanceAnchorExpireTick = hoverSim.tick + 240;
+    const hoverInside = makeTestAsher({ id: 98121, x: TURRET_X + 59, y: 300, radius: 24, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    const hoverBlockerX = TURRET_X + 108 * ((TURRET_Y - 580) / (TURRET_Y - 300));
+    const hoverBlocker = makeTestAsher({ id: 98122, x: hoverBlockerX, y: 580, radius: 14, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    hoverSim.ashers = [hoverBlocker, hoverInside];
+    const hoverEvs = stepAndCollect(hoverSim, 90, (t) => ({ aimX: TURRET_X + 108, aimY: 300, holdFire: t === 0, throttleTier: 1 }));
+    const hoverHit = hoverEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === hoverInside.id);
+    const hoverCraters = hoverEvs.filter((e) => e.type === 'resonance_crater');
+    expect(hoverHit, 'tidereel hover saw (blastRadius=26) must hit inside-anchor target').toBeDefined();
+    expect(hoverHit!.damage, 'hover hit inside anchor must deal full 1.0x (100), not 0.82x').toBeCloseTo(100, 1);
+    expect(hoverCraters.length, 'tidereel hover hit must trigger 3rd-stack resonance_crater').toBe(1);
+
+    // 1b-ii. tidereel (returning_blade) return flank-arc (BLADE_MAX_FLANK_ARC) reachability:
+    // Aim right of center at (370, 350) -> flankSign=-1 bows return arc RIGHT (+20.7px) to x~351.5 at y=550.
+    // Anchor at (446, 550), inside-anchor target (r=22) at (387, 550) (dist=59<=60). Straight chord dist ~113px > old reach 102.3px,
+    // but return flank arc curves directly into target (dist 35.5 <= 14.3 + 22 = 36.3)!
+    const arcSim = createSimState(98103, {
+      ...reelOpts,
+      turretSpec: { ...reelOpts.turretSpec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(arcSim);
+    expect(applyUpgradeCard(arcSim, 'ballistics-resonance-crater')).toBe(true);
+    const arcEm = arcSim.expansionMods!;
+    arcEm.resonanceAnchorX = 446;
+    arcEm.resonanceAnchorY = 550;
+    arcEm.resonanceAnchorStacks = 2;
+    arcEm.resonanceAnchorExpireTick = arcSim.tick + 240;
+    const arcInside = makeTestAsher({ id: 98131, x: 387, y: 550, radius: 22, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    const arcBlockerX = TURRET_X + 100 * ((TURRET_Y - 605) / (TURRET_Y - 350));
+    const arcBlocker = makeTestAsher({ id: 98132, x: arcBlockerX, y: 605, radius: 14, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    arcSim.ashers = [arcBlocker, arcInside];
+    const arcEvs = stepAndCollect(arcSim, 130, (t) => ({ aimX: 370, aimY: 350, holdFire: t === 0, throttleTier: 1 }));
+    const arcHit = arcEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === arcInside.id);
+    const arcCraters = arcEvs.filter((e) => e.type === 'resonance_crater');
+    expect(arcHit, 'tidereel return flank arc must hit inside-anchor target').toBeDefined();
+    expect(arcHit!.damage, 'return flank arc hit must deal full 1.4x (140), not penalized 0.82x (114.8)').toBeCloseTo(140, 1);
+    expect(arcCraters.length, 'return flank arc hit must trigger 3rd-stack resonance_crater').toBe(1);
+  });
+
+  it('[R63-D1c | P1] #38 resonance-crater skips same-tick consumed projectiles so Volley 2 promotes its anchor before same-tick Volley 3 hits', () => {
+    // 1c. Same-tick consumed projectile filtering in stepProjectilesAndDamageBody + hasResonanceVolleyContinuePotential:
+    // Volley 1 seeded anchor at (170, 500) stacks=2.
+    // On the same tick, Volley 2 has 2 off-anchor pellets aimed toward (170, 500) that BOTH hit off-anchor targets and are consumed;
+    // Volley 3 hits Volley 2's newly formed anchor (250, 580) on the VERY SAME tick!
+    // Volley 2 MUST promote its anchor so Volley 3 deals full 1.0x (100) and reaches stacks=2 (NOT 0.82x & stacks=1)!
+    const sameTickSim = createSimState(98104, {
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(sameTickSim);
+    expect(applyUpgradeCard(sameTickSim, 'ballistics-resonance-crater')).toBe(true);
+    const stEm = sameTickSim.expansionMods!;
+    stEm.resonanceAnchorX = 170;
+    stEm.resonanceAnchorY = 500;
+    stEm.resonanceAnchorStacks = 2;
+    stEm.resonanceAnchorExpireTick = sameTickSim.tick + 200;
+    stEm.resonanceMatchedVolleyId = 1;
+    stEm.resonanceMatchedVolleyIds = [1];
+    const targetB = makeTestAsher({ id: 98141, x: 250, y: 580, radius: 18, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    const targetC = makeTestAsher({ id: 98142, x: 280, y: 610, radius: 18, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    sameTickSim.ashers = [targetB, targetC];
+    sameTickSim.projectiles.push(
+      {
+        id: 98151, weaponId: 'ridgebreaker', x: 260, y: 590, prevX: 270, prevY: 600, vx: -900, vy: -900,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 2,
+      },
+      {
+        id: 98152, weaponId: 'ridgebreaker', x: 290, y: 620, prevX: 300, prevY: 630, vx: -900, vy: -900,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 2,
+      },
+      {
+        id: 98153, weaponId: 'ridgebreaker', x: 250, y: 595, prevX: 250, prevY: 610, vx: 0, vy: -1200,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 3,
+      },
+    );
+    const stEvs = stepSim(sameTickSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    const bHits = stEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === targetB.id);
+    expect(bHits.length, 'both Volley 2 P0 and Volley 3 P2 must hit targetB on the same tick').toBe(2);
+    expect(bHits[0]!.damage, 'Volley 2 off-anchor hit pays 0.82x (82)').toBeCloseTo(82, 1);
+    expect(bHits[1]!.damage, 'Volley 3 hitting Volley 2 promoted anchor must deal full 1.0x (100), not 0.82x').toBeCloseTo(100, 1);
+    expect(stEm.resonanceAnchorStacks, 'Volley 3 must advance Volley 2 anchor to stacks=2, not drop to 1').toBe(2);
+    expect(stEm.resonanceAnchorX, 'promoted anchor must stay at Pellet 1 hit targetB (250, 580)').toBeCloseTo(250, 1);
+    expect(stEm.resonancePendingVolleyId).toBe(0);
+
+    // Also verify same-tick range-expired Pellet 2 (never enters handleResonanceCraterHit) does not block Volley 3 promotion!
+    const expSim = createSimState(98105, {
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(expSim);
+    expect(applyUpgradeCard(expSim, 'ballistics-resonance-crater')).toBe(true);
+    const expEm = expSim.expansionMods!;
+    expEm.resonanceAnchorX = 170; expEm.resonanceAnchorY = 500; expEm.resonanceAnchorStacks = 2;
+    expEm.resonanceAnchorExpireTick = expSim.tick + 200;
+    expEm.resonanceMatchedVolleyId = 1; expEm.resonanceMatchedVolleyIds = [1];
+    const expB = makeTestAsher({ id: 98161, x: 320, y: 580, radius: 18, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    expSim.ashers = [expB];
+    expSim.projectiles.push(
+      {
+        id: 98171, weaponId: 'ridgebreaker', x: 320, y: 590, prevX: 320, prevY: 605, vx: 0, vy: -900,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 2,
+      },
+      {
+        id: 98172, weaponId: 'ridgebreaker', x: 170, y: 575, prevX: 170, prevY: 590, vx: 0, vy: -900,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 2, maxRange: 200, traveledDist: 195,
+      },
+      {
+        id: 98173, weaponId: 'ridgebreaker', x: 320, y: 595, prevX: 320, prevY: 610, vx: 0, vy: -1200,
+        radius: 5, damage: 100, baseDamage: 100, isCrit: false, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, volleyId: 3,
+      },
+    );
+    const expEvs = stepSim(expSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    const expBHits = expEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === expB.id);
+    expect(expBHits.length).toBe(2);
+    expect(expBHits[1]!.damage, 'Volley 3 after same-tick range-expired Pellet 2 must deal full 1.0x (100)').toBeCloseTo(100, 1);
+    expect(expEm.resonanceAnchorStacks).toBe(2);
+  });
+
+  it('[R63-D3 | P1] #21 gearshift-surge blocks 2-step flick-back bypass (1->0->[1 shot]->2->1 within <0.30s), hashes startedDownshift conditionally, and keeps paid upshift downshift allowed', () => {
+    const baseHash = hashSimState(createSimState(98200, { enableUpgrades: false, includeExpansionCards: false }));
+    const mk = (seed: number, startTier: 0 | 1 | 2 | 3 = 1) => {
+      const s = createSimState(seed, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 48, fireRate: 10, heatPerShot: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+        enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+      });
+      keepCombatOpen(s);
+      expect(applyUpgradeCard(s, 'chassis-gearshift-surge')).toBe(true);
+      s.turret.throttleTier = startTier;
+      s.ashers = [makeTestAsher({ id: seed * 10 + 1, x: TURRET_X, y: 500, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 })];
+      return s;
+    };
+
+    // 1. 2-step flick-back bypass from Tier 1: 1 -> 0 -> [1 shot] -> 2 -> 1 within < 18t (< 0.30s)
+    const s1 = mk(98201, 1);
+    stepSim(s1, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 0 }); // 1 -> 0, fires 1 shot
+    expect(s1.expansionMods!.gearshiftSurgeOriginTier).toBe(1);
+    expect(s1.expansionMods!.gearshiftSurgeShotsUsed).toBe(1);
+    // Hash sensitivity when downshift-initiated surge flag is mutated directly on identical SimState
+    expect(s1.expansionMods!.gearshiftSurgeStartedDownshift).toBe(true);
+    const hashDownActive = hashSimState(s1);
+    s1.expansionMods!.gearshiftSurgeStartedDownshift = false;
+    expect(hashSimState(s1), 'hashSimState must diverge when gearshiftSurgeStartedDownshift flips').not.toBe(hashDownActive);
+    s1.expansionMods!.gearshiftSurgeStartedDownshift = true;
+    expect(hashSimState(s1)).toBe(hashDownActive);
+
+    // Jump 0 -> 2 (0 shots fired in Tier 2), then 2 -> 1 (nextTier < prevTier, back to originTier=1 within < 18t!)
+    stepSim(s1, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    expect(s1.expansionMods!.gearshiftSurgeOriginTier, 'intermediate T2 must not stamp sentinel 4 yet').toBe(1);
+    stepSim(s1, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    expect(s1.expansionMods!.gearshiftSurgeOriginTier, '1->0->[1 shot]->2->1 within <0.30s MUST stamp sentinel 4').toBe(4);
+    s1.turret.fireCooldown = 0;
+    s1.projectiles.length = 0;
+    const heatBefore = s1.turret.heat;
+    const evs2 = stepAndCollect(s1, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
+    expect(s1.turret.heat - heatBefore, '0.65x heat vent discount stays intact').toBeCloseTo(6.5, 2);
+    const hit2 = evs2.find((e): e is HitEvent => e.type === 'hit');
+    expect(hit2, 'post-bypass shot #2 must hit').toBeDefined();
+    expect(hit2!.damage, '2-step flick-back must deal 1.0x (48.00), NOT 1.12x (53.76)').toBeCloseTo(48, 2);
+
+    // 2. Also block Tier 2 variant: 2 -> 1 -> [1 shot] -> 3 -> 2 within < 0.30s
+    const s2 = mk(98202, 2);
+    stepSim(s2, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 1 }); // 2 -> 1, 1 shot
+    stepSim(s2, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 3 }); // 1 -> 3
+    stepSim(s2, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 }); // 3 -> 2 (originTier=2)
+    expect(s2.expansionMods!.gearshiftSurgeOriginTier, '2->1->[1 shot]->3->2 within <0.30s MUST stamp sentinel 4').toBe(4);
+
+    // 3. Paid upshift 0 -> 1 -> [1 shot] -> 0 emergency downshift MUST remain allowed (NOT stripped!)
+    const s3 = mk(98203, 0);
+    stepSim(s3, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 1 }); // 0 -> 1, 1 shot
+    stepSim(s3, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 }); // 1 -> 0 emergency downshift
+    expect(s3.expansionMods!.gearshiftSurgeOriginTier, 'paid upshift 0->1->[1 shot]->0 must preserve offensive surge').toBe(0);
+
+    // 4. Baseline 20-card hash with default ExpansionCardModifiers stays 100% invariant
+    const cmpBase = createSimState(98200, { enableUpgrades: false, includeExpansionCards: false });
+    cmpBase.expansionMods = createDefaultExpansionCardModifiers();
+    expect(hashSimState(cmpBase)).toBe(baseHash);
+  });
+
+  it('[R63-D6c | P2] #21 muted cooldown HUD cap bar draws 0x141820 @ 0.94 dark backing behind 0x3b8ea5 @ 0.72 cap fill (WCAG CR >= 3.05:1)', () => {
+    const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
+    const capStart = sceneSrc.indexOf('const surgeMutedCyan = 0x3b8ea5;');
+    expect(capStart).toBeGreaterThan(0);
+    const capBlock = sceneSrc.slice(capStart, capStart + 1800);
+    const capFillIdx = capBlock.indexOf('g.fillRect(capX, capY, capW, capH);');
+    expect(capFillIdx).toBeGreaterThan(0);
+    const preCap = capBlock.slice(0, capFillIdx);
+    // Must draw 0x141820 @ 0.94 dark backing fillRect directly behind the cap bar (after the vertical tick loop, zero strokePath)
+    const afterTickLoop = preCap.slice(preCap.lastIndexOf('for (let s = 0;'));
+    expect(afterTickLoop, 'cap bar must have 0x141820 @ 0.94 dark backing before fillRect(capX, capY, capW, capH)').toMatch(
+      /fillStyle\(0x141820,\s*0\.94\)[\s\S]*fillRect\(capX/,
+    );
+    expect(afterTickLoop).not.toContain('strokePath');
+
+    // Verify WCAG contrast ratio >= 3.05:1 of 0x3b8ea5 @ 0.72 composited over #141820 dark backing
+    const blendHex = (fg: number, bg: number, a: number): number => {
+      const r = Math.round(((fg >> 16) & 0xff) * a + ((bg >> 16) & 0xff) * (1 - a));
+      const g = Math.round(((fg >> 8) & 0xff) * a + ((bg >> 8) & 0xff) * (1 - a));
+      const b = Math.round((fg & 0xff) * a + (bg & 0xff) * (1 - a));
+      return (r << 16) | (g << 8) | b;
+    };
+    const directRoadCr = computeContrastRatio(blendHex(0x3b8ea5, 0x25282f, 0.72), 0x25282f);
+    expect(directRoadCr, 'unbacked 0x3b8ea5@0.72 over #25282f fails WCAG 3.0:1 (~2.70:1)').toBeLessThan(3.0);
+    const backedCr = computeContrastRatio(blendHex(0x3b8ea5, 0x141820, 0.72), 0x141820);
+    expect(backedCr, '0x3b8ea5@0.72 over 0x141820 dark backing must achieve WCAG CR >= 3.05:1').toBeGreaterThanOrEqual(3.05);
   });
 });

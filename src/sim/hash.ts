@@ -569,6 +569,9 @@ export function hashSimState(state: SimState): string {
   if ((em?.gearshiftSurgeOriginTier ?? -1) >= 0) {
     h = hashInt32(h, em!.gearshiftSurgeOriginTier);
   }
+  if (em?.gearshiftSurgeStartedDownshift === true) {
+    h = hashInt32(h, 0x47534431);
+  }
   h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);

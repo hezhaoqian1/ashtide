@@ -48,6 +48,7 @@ import {
 import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
+  BLADE_MAX_FLANK_ARC,
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -167,7 +168,6 @@ const BOSS_PARTING_MAX_STEP_X = 2.2;
 const MORTAR_DEFENSE_LINE_MARGIN = 12;
 const BLADE_DEFENSE_LINE_MARGIN = 24;
 const BLADE_MIN_APEX_DIST = TURRET_MUZZLE_LENGTH + 24;
-const BLADE_MAX_FLANK_ARC = 24;
 
 function isValidTurretDelivery(value: unknown): value is TurretDelivery {
   return (
@@ -7350,6 +7350,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         });
       }
 
+      proj.consumed = true;
       continue;
     }
 
@@ -8035,6 +8036,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       if (!consumed) {
         projectiles[survivingWrite] = proj;
         survivingWrite += 1;
+      } else {
+        proj.consumed = true;
       }
       continue;
     }
@@ -8110,6 +8113,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     }
 
     if (skipSweep) {
+      proj.consumed = true;
       continue;
     }
 
@@ -8473,6 +8477,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     ) {
       projectiles[survivingWrite] = proj;
       survivingWrite += 1;
+    } else {
+      proj.consumed = true;
     }
   }
 
