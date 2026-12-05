@@ -1247,6 +1247,41 @@ export function computeAsherBarLayout(
   return { visible, barY, shY, topEdge, flippedBelow };
 }
 
+function computeNonBossShieldArcRadius(kind: string, r: number): number {
+  if (kind === 'kiln-ram') {
+    return r * 1.28 + 8.6;
+  }
+  if (kind === 'scorch-hexer') {
+    return r * 1.35 + 4.0;
+  }
+  return r + 5;
+}
+
+function computeAsherBelowBarOffset(
+  kind: string,
+  r: number,
+  isWarden: boolean,
+  hasShield: boolean,
+  isHeavyFrontShield: boolean,
+): number {
+  if (hasShield) {
+    if (kind === 'slag-aegis') {
+      return 13;
+    }
+    if (kind === 'cinder-brood') {
+      return 12;
+    }
+    if (!isWarden) {
+      if (isHeavyFrontShield) {
+        return Math.max(13, Math.ceil(r * 0.1 + 11.6));
+      }
+      const shieldRadius = computeNonBossShieldArcRadius(kind, r);
+      return Math.max(12, Math.ceil(shieldRadius + r * 0.08 - r + 4.5));
+    }
+  }
+  return kind === 'kiln-ram' ? 10 : 8;
+}
+
 function lerpColor(c1: number, c2: number, t: number): number {
   const k = clamp(t, 0, 1);
   const r1 = (c1 >> 16) & 0xff;
@@ -1321,6 +1356,7 @@ interface PreStepAsherSnap {
   summonerBossId: number | undefined;
   activeTetherCount: number;
   bulwarkAuraRadius: number;
+  eliteAffix: Asher['eliteAffix'];
 }
 
 const MAX_BANISHED_ASHER_PHANTOMS = 48;
@@ -6653,6 +6689,7 @@ export class AshtideScene extends Phaser.Scene {
             summonerBossId: undefined,
             activeTetherCount: a.activeTetherCount ?? 0,
             bulwarkAuraRadius: 0,
+            eliteAffix: undefined,
           };
           this.preStepAsherPool.push(bossSnap);
         } else {
@@ -6673,6 +6710,7 @@ export class AshtideScene extends Phaser.Scene {
           bossSnap.summonerBossId = undefined;
           bossSnap.activeTetherCount = a.activeTetherCount ?? 0;
           bossSnap.bulwarkAuraRadius = 0;
+          bossSnap.eliteAffix = undefined;
         }
         this.preStepAsherById.set(a.id, bossSnap);
         poolIdx += 1;
@@ -6687,6 +6725,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const isSpecialAsher =
+        a.eliteAffix !== undefined ||
         a.summonerBossId !== undefined ||
         a.splitIntoId !== undefined ||
         (a.splitCount ?? 0) > 0 ||
@@ -6735,6 +6774,7 @@ export class AshtideScene extends Phaser.Scene {
           summonerBossId: a.summonerBossId,
           activeTetherCount: 0,
           bulwarkAuraRadius,
+          eliteAffix: a.eliteAffix,
         };
         this.preStepAsherPool.push(snap);
       } else {
@@ -6755,6 +6795,7 @@ export class AshtideScene extends Phaser.Scene {
         snap.summonerBossId = a.summonerBossId;
         snap.activeTetherCount = 0;
         snap.bulwarkAuraRadius = bulwarkAuraRadius;
+        snap.eliteAffix = a.eliteAffix;
       }
       if (isSpecialAsher) {
         this.preStepAsherById.set(a.id, snap);
@@ -14486,12 +14527,14 @@ export class AshtideScene extends Phaser.Scene {
               preSnap.splitCount > 0
                 ? Math.trunc(preSnap.splitCount)
                 : 0;
-            const isSplitterKill =
+            const isNativeSplitterKill =
               ev.kind === 'fissure-husk' ||
               ev.kind === 'cinder-brood' ||
               (preSnap !== undefined &&
                 preSnap.splitIntoId !== undefined &&
                 preSnapSplitCount > 0);
+            const isFissionAffixSplitKill = !isNativeSplitterKill && ev.isSplit === true;
+            const isSplitterKill = isNativeSplitterKill || isFissionAffixSplitKill;
             if (isSplitterKill) {
               const rawExtraOffspring = this.sim.cardMods.splitterExtraOffspring;
               const extraOffspring = Number.isFinite(rawExtraOffspring)
@@ -14503,7 +14546,11 @@ export class AshtideScene extends Phaser.Scene {
                   : ev.kind === 'cinder-brood'
                     ? 2
                     : 3;
-              const splitCount: 2 | 3 = baseSplit + extraOffspring <= 2 ? 2 : 3;
+              const splitCount: 2 | 3 = isFissionAffixSplitKill
+                ? 2
+                : baseSplit + extraOffspring <= 2
+                  ? 2
+                  : 3;
               this.triggerTaggedSplitterRupture(
                 ev.x,
                 ev.y,
@@ -14666,10 +14713,18 @@ export class AshtideScene extends Phaser.Scene {
               this.considerCustomShake(2.1, breachAngle, 130);
             }
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
+            const scorchWakeBreachHeat =
+              preSnap !== undefined &&
+              preSnap.eliteAffix === 'scorch-wake' &&
+              ev.blockedByAegis !== true
+                ? 5
+                : 0;
+            const effectiveBreachHeat =
+              (preSnap !== undefined ? preSnap.turretHeatOnHit : 0) + scorchWakeBreachHeat;
             if (
               preSnap !== undefined &&
               (preSnap.selfDestructOnAttack ||
-                (preSnap.turretHeatOnHit > 0 && !killedEntities.has(ev.targetId)))
+                (effectiveBreachHeat > 0 && !killedEntities.has(ev.targetId)))
             ) {
               const detonateHeat =
                 ev.blockedByAegis === true ||
@@ -14678,7 +14733,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.sim.hp <= 0 ||
                 this.sim.phase === 'defeat'
                   ? 0
-                  : preSnap.turretHeatOnHit;
+                  : effectiveBreachHeat;
               this.hordeSpecialFx.triggerVolatileDetonation(
                 ev.sourceX,
                 ev.sourceY,
@@ -20524,6 +20579,7 @@ export class AshtideScene extends Phaser.Scene {
 
       // Draw ashers (灰者) at interpolated positions with O(1) 200-entity LOD, parting corridor & Boss walk-in
       let nearStandardGruntBudget = activeCount > 60 ? 24 : activeCount;
+      let affixedGruntEliteBudget = activeCount > 60 ? 16 : activeCount;
       // When sim physically drives Boss warning/corridor parting, render true sim positions 1:1
       // across warning, Boss walk-in, and the 4px walk-in taper so hitboxes stay exact with zero snap.
       // 3-Pass zero-allocation Boss draw order ([R29-R4] Pass 1 & 3 iterate activeBossScratch instead of rescanning all 250 ashers):
@@ -20591,10 +20647,36 @@ export class AshtideScene extends Phaser.Scene {
             asher.radius,
           );
         }
-        let lodTier: EntityLodTier =
-          !asher.isBoss && asher.eliteAffix !== undefined
-            ? 'elite'
-            : classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
+        let lodTier: EntityLodTier = classifyHordeEntityLod(
+          asher,
+          activeCount,
+          this.sim.world.defenseLineY,
+        );
+        if (!asher.isBoss && asher.eliteAffix !== undefined) {
+          const isRoutineGrunt =
+            (asher.archetype === 'crawler' || asher.archetype === 'sprinter') &&
+            asher.kind !== 'kiln-ram' &&
+            asher.kind !== 'flare-skitter' &&
+            asher.enrage === undefined &&
+            asher.enraged !== true &&
+            asher.selfDestructOnAttack !== true &&
+            asher.armor < 12;
+          if (activeCount <= 60) {
+            lodTier = 'elite';
+          } else if (isRoutineGrunt) {
+            // Cap distant affixed-grunt full 'elite' promotion at 16 per frame when >60 active,
+            // while keeping drawAshlingEliteAffixSigil visible on ALL affixed units even in swarm_lod.
+            if (affixedGruntEliteBudget > 0) {
+              affixedGruntEliteBudget -= 1;
+              lodTier = 'elite';
+            } else if (lodTier === 'elite') {
+              lodTier =
+                asher.y >= this.sim.world.defenseLineY - 220 ? 'standard' : 'swarm_lod';
+            }
+          } else if (lodTier !== 'elite') {
+            lodTier = 'elite';
+          }
+        }
         // Prevent 200-entity near-breach LOD cliff: keep at most 24 grunts full-detail when >60 active
         if (lodTier === 'standard' && activeCount > 60) {
           if (nearStandardGruntBudget > 0) {
@@ -22978,7 +23060,7 @@ export class AshtideScene extends Phaser.Scene {
     renderX = asher.x,
     renderY = asher.y,
     activeCount = this.sim.ashers.length,
-    lodTier: EntityLodTier = !asher.isBoss && asher.eliteAffix !== undefined
+    lodTier: EntityLodTier = !asher.isBoss && asher.eliteAffix !== undefined && activeCount <= 60
       ? 'elite'
       : classifyHordeEntityLod(
           asher,
@@ -22990,9 +23072,6 @@ export class AshtideScene extends Phaser.Scene {
     // Render Tidebringer Boss at >= 2.5x colossal scale (44px vs 17px normal crawler)
     const r = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
     const isWarden = asher.isBoss || asher.archetype === 'warden';
-    if (!isWarden && asher.eliteAffix !== undefined) {
-      lodTier = 'elite';
-    }
     const isIronspine = asher.kind === 'tidebringer-ironspine';
     const isVeilcaster =
       asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
@@ -23809,6 +23888,29 @@ export class AshtideScene extends Phaser.Scene {
         fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip);
       }
 
+      if (!isWarden && asher.eliteAffix !== undefined) {
+        const affixClip = this.eliteAffixClipScratch;
+        affixClip.minX = overlayClip.minX;
+        affixClip.maxX = overlayClip.maxX;
+        affixClip.minY = this.bossLawBadgeVisible
+          ? 131
+          : bossBarHudActive
+            ? 110
+            : TOP_ENGAGE_Y;
+        affixClip.maxY = overlayClip.maxY;
+        drawAshlingEliteAffixSigil(
+          g,
+          cx,
+          cy,
+          r,
+          asher.eliteAffix,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          affixClip,
+        );
+      }
+
       if (this.hitFlashController.activeCount > 0) {
         const controlledFlash = this.hitFlashController.getFlashState(
           this.getEntityIdKey(asher.id),
@@ -23985,14 +24087,15 @@ export class AshtideScene extends Phaser.Scene {
         this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : TOP_BAR_SAFE_Y,
         wakeClip.minY + 16,
       );
-      const wakeBelowOffset =
-        asher.kind === 'slag-aegis' && wakeHasShield
-          ? 13
-          : (asher.kind === 'ash-warder' || asher.kind === 'cinder-brood') && wakeHasShield
-            ? 12
-            : asher.kind === 'kiln-ram'
-              ? 10
-              : 8;
+      const wakeIsHeavyFrontShield =
+        !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
+      const wakeBelowOffset = computeAsherBelowBarOffset(
+        asher.kind,
+        r,
+        isWarden,
+        wakeHasShield,
+        wakeIsHeavyFrontShield,
+      );
       const wakeHasOverheadBar =
         shouldDrawEntityHealthBar(asher, lodTier, activeCount) &&
         computeAsherBarLayout(
@@ -26098,7 +26201,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(heavyStudColor, heavyStudAlpha);
         fillQuadFast(g, cx, studY - 3.2, cx + 3.2, studY, cx, studY + 3.2, cx - 3.2, studY, bodyClip);
       } else {
-        const shieldRadius = r + (isWarden ? 7 : 5);
+        const shieldRadius = isWarden ? r + 7 : computeNonBossShieldArcRadius(asher.kind, r);
         const shieldCy = cy + r * 0.08;
         const arcTable = isWarden ? SHIELD_ARC_UNIT_10 : SHIELD_ARC_UNIT_6;
         const isAshWarder = asher.kind === 'ash-warder';
@@ -26520,11 +26623,16 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const hasShield = asher.maxShield > 0 && asher.shield > 0;
+    const isGlassCoreHeavyShield =
+      !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
+    const shieldTopPad = hasShield && !isWarden ? 1 : 0;
     const baseBarSafeTopY = this.bossLawBadgeVisible
-      ? 131
+      ? 131 + shieldTopPad
       : bossBarHudActive
-        ? 110
-        : TOP_BAR_SAFE_Y;
+        ? 110 + shieldTopPad
+        : hasShield && !isWarden
+          ? TOP_ENGAGE_Y + 1
+          : TOP_BAR_SAFE_Y;
     const barSafeTopY = isEnragedNonBoss
       ? Math.max(baseBarSafeTopY, overlayClip.minY + 16)
       : baseBarSafeTopY;
@@ -26534,13 +26642,7 @@ export class AshtideScene extends Phaser.Scene {
       asher.isBoss,
       hasShield,
       this.barLayoutScratch,
-      asher.kind === 'slag-aegis' && hasShield
-        ? 13
-        : (asher.kind === 'ash-warder' || asher.kind === 'cinder-brood') && hasShield
-          ? 12
-          : asher.kind === 'kiln-ram'
-            ? 10
-            : 8,
+      computeAsherBelowBarOffset(asher.kind, r, isWarden, hasShield, isGlassCoreHeavyShield),
       barSafeTopY,
     );
     if (!barLayout.visible) {
@@ -26549,8 +26651,6 @@ export class AshtideScene extends Phaser.Scene {
 
     const barW = Math.max(36, r * 2.25);
     const barH = asher.isBoss ? 8 : 6;
-    const isGlassCoreHeavyShield =
-      !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
     const hpW = isGlassCoreHeavyShield ? Math.round(barW * 0.6) : barW;
     const hpX = clamp(renderX - hpW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - hpW - 2);
     const barY = barLayout.barY;
@@ -26661,7 +26761,7 @@ export class AshtideScene extends Phaser.Scene {
         : isCinderBroodShieldBar
           ? broodShieldViolet
           : 0x38bdf8;
-      if (isAshWarderShieldBar || isCinderBroodShieldBar || asher.kind === 'slag-aegis') {
+      if (!isWarden) {
         g.fillStyle(0x0d1015, 0.84);
         fillClippedRectFast(g, shX - 2.5, shY - 2, shW + 5, shH + 3, overlayClip);
       }
