@@ -296,11 +296,14 @@ const SWARM_STYLE_SLAG_AEGIS: SwarmLodVisualStyle = Object.freeze({
   isHeavyShield: true,
 });
 
+// Emerald-teal palette aligned with live #9 ash-warder (0x2dd4bf / 0xccfbf1 / 0x38a89d):
+// eyeColor 0x2dd4bf (L=0.514 <= 0.55, CR >= 7.93:1 vs #25282f, >= 4.07:1 vs #475569/#4e5460, >= 3.74:1 vs 2x WarderON);
+// accentColor 0x38a89d (L=0.313 <= 0.55, CR >= 5.10:1 vs #25282f, >= 3.78:1 @ 0.95 over 0x243442 spine on #4e5460/#bc8025/2x WarderON).
 const SWARM_STYLE_BULWARK: SwarmLodVisualStyle = Object.freeze({
-  eyeColor: 0x67e8f9,
-  eyeHighlightColor: 0xecfeff,
+  eyeColor: 0x2dd4bf,
+  eyeHighlightColor: 0xccfbf1,
   spineColor: 0x243442,
-  accentColor: 0x38bdf8,
+  accentColor: 0x38a89d,
   isSpitter: false,
   isSplitter: false,
   isMite: false,
