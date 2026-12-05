@@ -5489,6 +5489,237 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
   });
 
+  it('32b. [Wave-20A Bug 3] Recovers partial .bak QuotaExceededError via retryBackupMirror() on openArmory() and visibilitychange return, refreshing Armory save-warning overlay cleanly', () => {
+    type BackupRecoverySceneAccess = SceneTestAccess & {
+      openArmory: (inputLockMs?: number) => void;
+      isMetaSaveFailed: () => boolean;
+      renderOverlays: () => void;
+      armoryOpen: boolean;
+      metaStoreRevision: number;
+    };
+
+    const META_KEY = 'ashtide.meta.save';
+    const META_BAK_KEY = 'ashtide.meta.save.bak';
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+
+    // 1. openArmory() heals .bak once quota recovers and clears save-failed warning
+    {
+      const backing = createMemoryStorage();
+      let blockBackup = true;
+      win.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackup && k === META_BAK_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as BackupRecoverySceneAccess;
+      const store = scene.getMetaStore();
+
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 30 });
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_KEY)).not.toBeNull();
+      expect(backing.getItem(META_BAK_KEY)).toBeNull();
+      expect(s.isMetaSaveFailed()).toBe(true);
+
+      // Quota clears; idle syncFromStorage() remains O(1) without healing
+      blockBackup = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(backing.getItem(META_BAK_KEY)).toBeNull();
+
+      // Player opens Armory -> retryBackupMirror() heals .bak, clears warning, bumps metaStoreRevision
+      const revBeforeOpen = s.metaStoreRevision;
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryOpen).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_BAK_KEY)).toBe(backing.getItem(META_KEY));
+      expect(s.metaStoreRevision).toBeGreaterThan(revBeforeOpen);
+      expect(s.isMetaSaveFailed()).toBe(false);
+
+      s.events.emit('shutdown');
+    }
+
+    // 2. visibilitychange (hidden: false) heals .bak once quota recovers and refreshes overlay state
+    {
+      const docListeners = new Map<string, Set<() => void>>();
+      const mockDoc = {
+        hidden: false,
+        addEventListener: (event: string, fn: () => void) => {
+          let set = docListeners.get(event);
+          if (!set) {
+            set = new Set();
+            docListeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          docListeners.get(event)?.delete(fn);
+        },
+      };
+      (globalThis as Record<string, unknown>).document = mockDoc;
+
+      const backing = createMemoryStorage();
+      let blockBackup = true;
+      win.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackup && k === META_BAK_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as BackupRecoverySceneAccess;
+      const store = scene.getMetaStore();
+
+      store.settleRun({ outcome: 'defeat', finalTide: 5, kills: 40 });
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_BAK_KEY)).toBeNull();
+      expect(s.isMetaSaveFailed()).toBe(true);
+
+      // Quota clears while tab is hidden -> hidden=true visibilitychange must NOT heal
+      blockBackup = false;
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      expect(backing.getItem(META_BAK_KEY)).toBeNull();
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // Tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      const revBeforeReturn = s.metaStoreRevision;
+      mockDoc.hidden = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      s.renderOverlays();
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_BAK_KEY)).toBe(backing.getItem(META_KEY));
+      expect(s.metaStoreRevision).toBeGreaterThan(revBeforeReturn);
+      expect(s.isMetaSaveFailed()).toBe(false);
+
+      s.events.emit('shutdown');
+    }
+
+    // 3. [Wave-20A Red-Team R1 P2] Open Armory post-purchase .bak failure -> visibilitychange heals .bak and strips stale '⚠ 未能写入存档' suffix + Settlement breakdown restores cleanly
+    {
+      const docListeners = new Map<string, Set<() => void>>();
+      const mockDoc = {
+        hidden: false,
+        addEventListener: (event: string, fn: () => void) => {
+          let set = docListeners.get(event);
+          if (!set) {
+            set = new Set();
+            docListeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          docListeners.get(event)?.delete(fn);
+        },
+      };
+      (globalThis as Record<string, unknown>).document = mockDoc;
+
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, {
+        ...createDefaultMetaSaveData(),
+        ash: 50,
+        totalAshEarned: 50,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      let blockBackup = true;
+      win.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackup && k === META_BAK_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      type ArmoryUiSceneAccess = BackupRecoverySceneAccess & {
+        armoryHeaderAsh: { text: string; style: { color: string } };
+        armoryNoticeLabel: { text: string; style: { color: string } };
+        settlementBreakdownLabel: { text: string; visible: boolean };
+        getArmoryBonusSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+        hasSettledCurrentRun: boolean;
+        lastRunSettlement: unknown;
+      };
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as ArmoryUiSceneAccess;
+
+      // Open Armory and buy bonus Lv.1 under .bak failure -> header shows '保存失败', notice has '未能写入存档'
+      s.openArmory(0);
+      s.renderOverlays();
+      const bonus0 = s.getArmoryBonusSlotRect(0);
+      leftClick(s, bonus0.x + bonus0.w * 0.5, bonus0.y + bonus0.h * 0.5);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      expect(s.armoryNoticeLabel.text).toContain('未能写入存档');
+
+      // Quota recovers while Armory stays open -> visibilitychange return heals .bak AND strips stale warning suffix
+      blockBackup = false;
+      mockDoc.hidden = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryNoticeLabel.text).not.toContain('未能写入存档');
+      expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强');
+
+      // Settlement screen .bak failure -> visibilitychange heals .bak and restores normal Ash breakdown text
+      s.armoryOpen = false;
+      blockBackup = true;
+      s.sim.phase = 'defeat';
+      s.sim.tide = 4;
+      s.sim.kills = 35;
+      s.hasSettledCurrentRun = false;
+      s.lastRunSettlement = null;
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 500, outcome: 'defeat', finalTide: 4, kills: 35, score: 1200 },
+      ]);
+      scene.update(500, 16.67);
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      expect(s.settlementBreakdownLabel.text).toContain('存档写入失败');
+
+      blockBackup = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
+      expect(s.settlementBreakdownLabel.text).not.toContain('存档写入失败');
+      expect(s.settlementBreakdownLabel.text).toContain('潮次');
+
+      s.events.emit('shutdown');
+    }
+  });
+
   it('33. [Direction #1 Pure View-Model] computeArmoryGuidanceView covers all affordability tiers, suppressors, input sanitization, and strict CJK width & preview-button clearance', () => {
     const baseInput: ArmoryGuidanceInput = {
       affordableTurrets: 0,

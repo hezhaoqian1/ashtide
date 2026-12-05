@@ -4948,6 +4948,11 @@ export class AshtideScene extends Phaser.Scene {
         const { damageBonusRatio, coolRateBonusRatio } = store.buildSimOptions();
         this.turretShowcase.syncMetaBonuses({ damageBonusRatio, coolRateBonusRatio });
       }
+      if (store.getLastSaveResult().ok && this.armoryNotice.endsWith(ARMORY_SAVE_FAIL_SUFFIX)) {
+        const base = this.armoryNotice.slice(0, -ARMORY_SAVE_FAIL_SUFFIX.length);
+        this.armoryNotice = base.endsWith('…') ? '' : base;
+        this.resetArmoryOverlayCache();
+      }
     });
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -9861,7 +9866,9 @@ export class AshtideScene extends Phaser.Scene {
         this.resetHeldInputs();
         return;
       }
-      this.getMetaStore().syncFromStorage();
+      const store = this.getMetaStore();
+      store.syncFromStorage();
+      store.retryBackupMirror();
     };
     const handleAudioUnlock = (event?: Event): void => {
       if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
@@ -33424,7 +33431,9 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       return;
     }
-    this.getMetaStore().syncFromStorage();
+    const store = this.getMetaStore();
+    store.syncFromStorage();
+    store.retryBackupMirror();
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
         this.skipClimaxOutroToSettlement();
