@@ -6679,4 +6679,127 @@ describe('Ashtide game data validation', () => {
       expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.26);
     }
   });
+
+  it('[R21-A2/A5 / Commit 5C] enforces ownedCardIds maxStacks, turret-filtered auto category mode, and core-card conflictsWithCardIds/requiresBurnSource validation', () => {
+    // 1. [R21-A2b] evaluateCardEligibility must honor context.ownedCardIds for maxStacks and exclusiveGroup self-stacking
+    const eligWithOwnedId = filterEligibleCards(
+      UPGRADE_CARDS,
+      'ridgebreaker',
+      2,
+      new Map(),
+      new Set(),
+      { ownedCardIds: new Set(['ballistics-trifurcate-prism']) },
+    );
+    expect(
+      eligWithOwnedId.some((c) => c.id === 'ballistics-trifurcate-prism'),
+      '[R21-A2b] maxStacks=1 card present in context.ownedCardIds must be excluded even with empty ownedStacks',
+    ).toBe(false);
+
+    const stackTemplate = UPGRADE_CARDS[1]!;
+    const stackableSelf: UpgradeCardDef = {
+      ...stackTemplate,
+      id: 'r21-stackable-self',
+      draftPolicy: { minTide: 1, maxStacks: 2, powerBudget: 5, exclusiveGroup: 'r21-grp' },
+    };
+    const stackableSibling: UpgradeCardDef = {
+      ...stackTemplate,
+      id: 'r21-stackable-sibling',
+      draftPolicy: { minTide: 1, maxStacks: 2, powerBudget: 5, exclusiveGroup: 'r21-grp' },
+    };
+    const stackPool = [stackableSelf, stackableSibling];
+    expect(
+      canDraftCard(stackableSelf, stackPool, 'ridgebreaker', 2, new Map(), new Set(['r21-grp']), {
+        ownedCardIds: new Set(['r21-stackable-self']),
+      }),
+      '[R21-A2b] maxStacks=2 card owned via ownedCardIds must still self-stack in its own exclusiveGroup',
+    ).toBe(true);
+    expect(
+      canDraftCard(stackableSibling, stackPool, 'ridgebreaker', 2, new Map(), new Set(['r21-grp']), {
+        ownedCardIds: new Set(['r21-stackable-self']),
+      }),
+      '[R21-A2b] sibling card in exclusiveGroup owned via ownedCardIds must be blocked',
+    ).toBe(false);
+
+    // 2. [R21-A2a] resolveUseProportionalMode('auto') must inspect turret/tide-filtered eligible pool (cinderlob base pool is 5/5/3/1)
+    const cinderCounts = new Map<string, number>();
+    const cinderRng = createRng(20261129);
+    const cinderOffers = 1000;
+    for (let i = 0; i < cinderOffers; i++) {
+      const offer = generateDraftOffer({
+        cards: UPGRADE_CARDS,
+        turretId: 'cinderlob',
+        tideNumber: 6,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng: cinderRng,
+        categoryBalanceMode: 'auto',
+      });
+      expect(offer.budgetSpread).toBeLessThanOrEqual(2);
+      expect(offer.distinctCategories).toBeGreaterThanOrEqual(2);
+      for (const c of offer.choices) {
+        cinderCounts.set(c.id, (cinderCounts.get(c.id) ?? 0) + 1);
+      }
+    }
+    const tetherRate = (cinderCounts.get('ballistics-gravity-tether') ?? 0) / cinderOffers;
+    const minCardCount = Math.min(...cinderCounts.values());
+    const maxCardCount = Math.max(...cinderCounts.values());
+    expect(
+      tetherRate,
+      `[R21-A2a] cinderlob sole ballistics card #11 offer rate (${(tetherRate * 100).toFixed(1)}%) must stay <= 30% under turret-filtered auto proportional mode`,
+    ).toBeLessThanOrEqual(0.3);
+    expect(
+      maxCardCount / Math.max(1, minCardCount),
+      `[R21-A2a] cinderlob single-turret offer skew (${(maxCardCount / Math.max(1, minCardCount)).toFixed(2)}x) must stay <= 2.1x`,
+    ).toBeLessThanOrEqual(2.1);
+
+    // 3. [R21-A5] validateGameData must validate conflictsWithCardIds and requiresBurnSource on core bundle.cards
+    const badCoreConflicts = cloneBundle();
+    const base0 = badCoreConflicts.cards[0]!;
+    badCoreConflicts.cards = badCoreConflicts.cards.map((c, idx) =>
+      idx === 0
+        ? {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [base0.id, 'nonexistent-r21-card', 'nonexistent-r21-card'],
+            },
+          }
+        : c,
+    );
+    const badCoreConflictRes = validateGameData(badCoreConflicts);
+    expect(badCoreConflictRes.ok, '[R21-A5] must reject invalid conflictsWithCardIds on core bundle.cards').toBe(
+      false,
+    );
+    expect(
+      badCoreConflictRes.errors.some((e) => e.includes('conflictsWithCardIds') && e.includes('itself')),
+      '[R21-A5] must reject self-referential conflictsWithCardIds on core card',
+    ).toBe(true);
+    expect(
+      badCoreConflictRes.errors.some((e) => e.includes('conflictsWithCardIds') && e.includes('duplicate')),
+      '[R21-A5] must reject duplicate conflictsWithCardIds on core card',
+    ).toBe(true);
+    expect(
+      badCoreConflictRes.errors.some((e) => e.includes('conflictsWithCardIds') && e.includes('nonexistent-r21-card')),
+      '[R21-A5] must reject unknown card ID in core conflictsWithCardIds',
+    ).toBe(true);
+
+    const badCoreBurn = cloneBundle();
+    badCoreBurn.cards = badCoreBurn.cards.map((c, idx) =>
+      idx === 0
+        ? {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              excludedTurrets: ['cinderlob'],
+              requiresBurnSource: true,
+            },
+          }
+        : c,
+    );
+    const badCoreBurnRes = validateGameData(badCoreBurn);
+    expect(
+      badCoreBurnRes.errors.some((e) => e.includes('requiresBurnSource') && e.includes('unreachable')),
+      '[R21-A5] must reject unreachable requiresBurnSource=true on core bundle.cards',
+    ).toBe(true);
+  });
 });
