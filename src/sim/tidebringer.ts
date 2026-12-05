@@ -1296,6 +1296,59 @@ function wasChargeInterruptedThisTick(
   return false;
 }
 
+function syncTidebringerShieldTetherCount(
+  state: SimState,
+  asher: Asher,
+  events: SimEvent[],
+): void {
+  const prevCount = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.activeTetherCount ?? 0, 0, 0, 16)),
+  );
+  const maxLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  let nextCount = 0;
+  if (maxLinks > 0 && tetherEscortScratch.length > 0) {
+    for (let ei = 0; ei < tetherEscortScratch.length; ei += 1) {
+      const escort = tetherEscortScratch[ei]!;
+      if (escort.hp > 0 && escort.summonerBossId === asher.id) {
+        nextCount += 1;
+        if (nextCount >= maxLinks) {
+          break;
+        }
+      }
+    }
+  }
+  asher.activeTetherCount = nextCount;
+  if (prevCount > 0 && nextCount === 0) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: 0,
+    });
+  } else if (prevCount === 0 && nextCount > 0) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: nextCount,
+    });
+  }
+}
+
 export function stepTidebringerAbilities(
   state: SimState,
   events: SimEvent[],
@@ -1329,12 +1382,24 @@ export function stepTidebringerAbilities(
         continue;
       }
 
-      if (
-        (asher.phaseTransitionTicks ?? 0) > 0 ||
-        (asher.chargeInterruptStaggerTicks ?? 0) > 0
-      ) {
+      if ((asher.phaseTransitionTicks ?? 0) > 0) {
         asher.vx = 0;
         asher.vy = 0;
+        continue;
+      }
+
+      if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
+        asher.vx = 0;
+        asher.vy = 0;
+        // [R32-2] Stagger is a non-invulnerable punish interval; keep shield tether count in sync
+        // so escorts breaching the defense line never leave stale tether damage reduction on the Boss.
+        if (
+          !isBossEntering(asher) &&
+          (asher.shieldTetherReduction ?? 0) > 0 &&
+          (asher.formIndex !== 1 || asher.phase1SummonTriggered === true)
+        ) {
+          syncTidebringerShieldTetherCount(state, asher, events);
+        }
         continue;
       }
 
@@ -1357,52 +1422,7 @@ export function stepTidebringerAbilities(
       if (asher.formIndex === 1 && asher.phase1SummonTriggered !== true) {
         ensurePhase1EntranceSummon(state, asher, phase, events, callbacks.summonHelpers);
       } else if ((asher.shieldTetherReduction ?? 0) > 0) {
-        const prevCount = Math.max(
-          0,
-          Math.trunc(sanitizeFinite(asher.activeTetherCount ?? 0, 0, 0, 16)),
-        );
-        const maxLinks = Math.max(
-          0,
-          Math.trunc(sanitizeFinite(asher.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
-        );
-        let nextCount = 0;
-        if (maxLinks > 0 && tetherEscortScratch.length > 0) {
-          for (let ei = 0; ei < tetherEscortScratch.length; ei += 1) {
-            const escort = tetherEscortScratch[ei]!;
-            if (escort.hp > 0 && escort.summonerBossId === asher.id) {
-              nextCount += 1;
-              if (nextCount >= maxLinks) {
-                break;
-              }
-            }
-          }
-        }
-        asher.activeTetherCount = nextCount;
-        if (prevCount > 0 && nextCount === 0) {
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'shield_tether',
-            phase: 'trigger',
-            x: asher.x,
-            y: asher.y,
-            value: 0,
-          });
-        } else if (prevCount === 0 && nextCount > 0) {
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'shield_tether',
-            phase: 'trigger',
-            x: asher.x,
-            y: asher.y,
-            value: nextCount,
-          });
-        }
+        syncTidebringerShieldTetherCount(state, asher, events);
       }
 
       // Periodic escort summoning
