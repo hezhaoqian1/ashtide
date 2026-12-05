@@ -126,7 +126,7 @@ export type TidebringerRuleOverride =
 3. **远距齐射（`ranged_barrage`）执行规则**：
    - 当 `entranceComplete === true` 且非切态僵直时每 tick 递减冷却 `pressureCooldownTicks`（首轮按 `0.35×` 提前就绪）；冷却归零**且**执潮者距防线路距 `<= pressure.range` 时进入 `telegraphSec` 瞄准前摇（发 `boss_ability(ranged_barrage, telegraph)`，期间保持当前移动/驻停状态；其中 `stopRange === 0` 推进形态抵达 `defenseLineY - 2` 后改走近战，而 `stopRange > 0` 驻停齐射形态即使位于 `defenseLineY` 仍允许齐射以杜绝停驻死锁，见 Commit #48）。
    - 前摇结束瞬间发射 `projectileCount` 发齐射（发 `boss_ability(ranged_barrage, trigger)`），单发命中防线造成 `damagePerHit × effectiveBreachMult` 伤害；**多弹齐射面对 `剥蚀护板`（Aegis）仅抵消首弹，其余 `projectileCount - 1` 弹照常命中防线**；与 `ember-spitter` 保持统一 `hullLossInTide` 口径并触发 `turret_hit (attackKind: 'barrage')`。
-   - **通用前摇爆伤/碎盾打断回退（含 `[C4-S10]` 明确建档）**：对未显式配置 `chargeInterrupt` 的 `ranged_barrage` / `lunge_surge` 蓄力前摇（如灰幕 P2/P3 齐射、铁脊 P3 冲锋），若玩家在前摇内单轮打出 **`>= 10% maxHp` 爆伤或击碎护盾**，同样触发 `charge_interrupt`（取消本次技能、小幅震退并重置完整冷却），奖励高风险读前摇抢断。
+   - **通用前摇爆伤/碎盾打断与默认硬直（含 Commit #60 `[R29-S1]` 与 Commit #62 `[R30-P2-1]`）**：对未显式配置 `chargeInterrupt` 的蓄力前摇，齐射（`ranged_barrage`，如灰幕 P2/P3）统一采用 `BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04`（`4%` 阈值，终烬 P2 律令齐射为 `LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03`）且破招后反噬 `30%` 最大护盾，冲锋（`lunge_surge`，如铁脊 P3、终烬 P3）采用 `10% maxHp` 或有意义碎盾破招；上述非显式 `chargeInterrupt` 破招均授予 `DEFAULT_INTERRUPT_STAGGER_TICKS = 27`（`0.45s`）默认硬直并重置完整 `1.0×` 冷却，HUD/世界硬直条统一以 `27` tick 对齐满格起落。
 4. **冲锋蓄力打断（`chargeInterrupt`）执行规则**：
    - 执潮者进入 `lunge_surge` 的 `telegraphSec` 蓄力姿态（`vy = 0`）时，重置 `chargeInterruptDamageAccum = 0` 与 `chargeInterruptThreshold = maxHp × damageThresholdRatio`。
    - 前摇期间本体承受的一切有效伤害（含护盾伤害与生命伤害）累加至 `chargeInterruptDamageAccum`。
@@ -169,7 +169,7 @@ export type TidebringerRuleOverride =
 |:---:|---|---:|---:|---|---:|---|---|---|
 | **I** | **铁脊坚壁** (`1`) | `100%` / `0s` | `30` / `0` | `28%`（`157` 盾 / `48%` DR） | `0.90` / `0.85` | 无（借 T5 原生重甲与蠕潮） | `escort_bulwark`（半径 `140`，减伤 `25%`） | **规则改动**：本体顶厚甲缓步压线，并为周围 `140` 路距内原生灰者提供 `25%` 减伤护阵。<br>**玩家反制**：优先穿线或破甲打碎 `157` 盾，避免在护阵圈内浪费火力刮痧。 |
 | **II** | **裂脊召潮** (`2`) | `65%`（`364 HP`）/ `0.45s` | `24` / `440`（`y=490`） | `0%`（**露核破甲窗**） | `0.45` / `0.65` | `ash-mite`：入态 `3`，每 `6.5s` 召 `2`（上限 `7`，侧偏 `65`） | `heat_flare`（每 `5.5s` 前摇 `0.90s`，`+16` 炮热） | **规则改动**：驻停中路 `440` 并卸盾露核（硬度骤降 `0.45`），转为周期召唤疾速幼体 + 向炮台灌热 `+16`。<br>**玩家反制**：盯住热涌前摇提前留出 `>= 17%` 热量余量防过热锁死，顺手横扫侧翼幼体并趁露核期猛灌本体伤害。 |
-| **III** | **灼核碾线** (`3`) | `30%`（`168 HP`）/ `0.50s` | `48` / `0` | `14%`（`78` 盾 / `35%` DR） | `0.78` / `0.75` | 无 | `lunge_surge`（每 `4.5s` 前摇 `0.75s`，冲 `1.10s`，`2.2×` 速，`0.95` 抗击退） | **规则改动**：重新拉起熔壳并提速至 `48`，每隔 `4.5s` 蓄力 `0.75s` 后几乎免疫击退（`0.95`）以 `105.6` 路速碾向防线。<br>**玩家反制**：残血爆发竞速，切进 `70%~90%` 红线在冲锋贴线前收尾。 |
+| **III** | **灼核碾线** (`3`) | `30%`（`168 HP`）/ `0.50s` | `48` / `0` | `14%`（`78` 盾 / `35%` DR） | `0.78` / `0.75` | 无 | `lunge_surge`（每 `4.5s` / **Commit #63 首招 `0.35×` = `1.575s` 提前就绪**，前摇 `0.75s`，冲 `1.10s`，`2.2×` 速，`0.95` 抗击退；后续重置满 `4.5s`） | **规则改动**：重新拉起熔壳并提速至 `48`，入态僵直后 `1.575s`（切态后 `~2.07s`）即起手首次 `0.75s` 蓄力冲锋（几乎免疫击退 `0.95`、以 `105.6` 路速碾向防线），提前在第 5 潮现场教学 `[蓄力可断] → [破招僵直]`（`27` tick / `0.45s` 硬直）。<br>**玩家反制**：读到前摇立刻切红线爆发破盾/打断（重置满 `4.5s` 冷却并赚取硬直输出窗）或在冲锋贴线前收尾。 |
 
 - **6 炮对位要点**：`断脊`/`贯灰` 一态破盾快但二态须转火扫幼体；`骤雨`/`裂口` 二态清幼体爽快但一态需拉高档位破 `48%` 盾减伤；`余烬` 二态停驻 `440` 吃满焦区；`折潮` 去回程双段在二态停驻期收益最高。
 
@@ -417,39 +417,51 @@ export type TidebringerRuleOverride =
   - `docs/screens/20261201-t20-ashencrown-death-recede.png`（第二幕 `终烬崩解 · 灰潮退散` 金晖与碎甲退潮）
   - `docs/screens/20261201-t20-ashencrown-victory-settlement.png`（第三幕 `终烬崩落` 王冠纹章双金框胜利结算）
 
-### 7.4 12/12 全灰者与 Batch 2B 40 卡合流后实引擎 `boss-bench` 标定（`6808055`）与 `16784` 实机验收
+### 7.4 Commits #56–#63 里程碑、实引擎 `boss-bench` 最新标定（`FP=be599a23`）与 `16784` 实机验收
 
-> **实引擎基准命令**：`node --experimental-strip-types tools/balance/boss-bench.ts --tide=5,10,15,20 --runs=6 --mode=scaled`  
-> **最新采样快照**：`dev-boss@6808055`（已合入 12/12 全灰者、Batch 2B 40 卡池、`fps.smoothStep: false` 与 Commit #51–#55，含 Commit #54 `shouldBotHoldFire` 真实 `holdFire: false` 停火散热与 Manual Vent Barrier 护盾兑现），`Seed = 20261129`，6 炮 × 6 局/潮（共 `144` 局），`applyFieldTuning` 标配 `T5=+2 / T10=+4 / T15=+6 / T20=+9`（T20 另配 `8` 张规则卡），指纹 **`027d538f`**。
+> **实引擎基准命令**：`npx tsx tools/balance/boss-bench.ts --runs=6 --seed=20261129 --mode=scaled`（等效 `node --experimental-strip-types tools/balance/boss-bench.ts --tide=5,10,15,20 --runs=6 --seed=20261129 --mode=scaled`）  
+> **最新采样快照**：**Commit #63**（基于 `dev-boss@4052ecf`，已合入 `main@eca1961`［含 12/12 全灰者、Batch 2B 40 卡池、Commit 33 T15/T20 非首领 EHP 减负、`fps.smoothStep: false`］与首领组 **Commits #56–#63**），`Seed = 20261129`，6 炮 × 6 局/潮（共 `144` 局），`applyFieldTuning` 标配 `T5=+2 / T10=+4 / T15=+6 / T20=+9`（T20 另配 `8` 张规则卡），指纹 **`be599a23`**（相较 Commit #62 前序基线 `4052ecf` `FP=1714fb01`，T10/T15/T20 全项逐位一致，仅 T5 铁脊执潮者启用 P3 `lunge_surge` `0.35×` 提前起手）。
 
 | 潮次 | 执潮者 | 击杀率 (`Kill Rate`) | 清潮率 (`Tide Clear`) | 均执潮者 TTK (`Avg Boss TTK`) | 均掉血 (`Avg Hull Dmg`) | P2 / P3 到达 | 峰值并发 (`Avg/Max`) | 均齐射 (`Avg Barrages`) | 断链均值 (`Tether Break`) | 均破招 (`Avg Interrupts`) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **T5** | 铁脊执潮者 (`tidebringer-ironspine`) | `100.0%` | `100.0%` | `15.23s` | `14.2` | `100.0% / 100.0%` | `49.5 / 59` | `0.00` | `—` | `0.03` |
-| **T10** | 灰幕铸潮者 (`tidebringer-veilcaster`) | `80.6%` | `80.6%` | `26.71s` | `51.6` | `100.0% / 97.2%` | `67.9 / 83` | `1.17` | `2.10s` | `1.61` |
-| **T15** | 蚀壁冲潮者 (`tidebringer-breachfang`) | **`69.4%`** | **`69.4%`** | `47.28s` | `88.4` | `86.1% / 72.2%` | `74.0 / 88` | `0.00` | `—` | `2.42` |
-| **T20** | 终烬执潮者 (`tidebringer-ashencrown`) | **`36.1%`** | **`36.1%`** | `104.18s` | `86.8` | `47.2% / 38.9%` | `126.5 / 151` | `0.92` | `—` | `0.83` |
+| **T5** | 铁脊执潮者 (`tidebringer-ironspine`) | **`100.0%`** | **`100.0%`** | `14.89s` | **`11.7`** | `100.0% / 100.0%` | `49.5 / 59` | `0.00` | `—` | **`0.25`**（`↑8.3×` vs `0.03`） |
+| **T10** | 灰幕铸潮者 (`tidebringer-veilcaster`) | **`83.3%`** | **`83.3%`** | `27.32s` | **`40.1`** | `100.0% / 97.2%` | `67.8 / 83` | **`0.42`** | `2.10s` | **`2.64`** |
+| **T15** | 蚀壁冲潮者 (`tidebringer-breachfang`) | **`80.6%`** | **`80.6%`** | `44.42s` | **`74.3`** | `94.4% / 83.3%` | `71.2 / 84` | `0.00` | `—` | `2.42` |
+| **T20** | 终烬执潮者 (`tidebringer-ashencrown`) | **`38.9%`** | **`38.9%`** | `98.89s` | `87.6` | `50.0% / 38.9%` | `127.4 / 151` | `1.14` | `—` | `0.69` |
 
-- **Commit #54 修复前后对比（`b288965` FP `55323c39` → `6808055` FP `027d538f`）**：
-  - Commit #54 落地 `[R26-S2/S3]` `shouldBotHoldFire`，修复此前 `boss-bench` 硬编码 `holdFire: true` 引发的高热自锁死与 `survival-emergency-purge-shield` 手动泄热护盾无法兑现缺陷后，**T20 终烬执潮者击杀率与清潮率直接翻倍（`16.7% → 36.1%`）**：过线炮台由单一 `mawbore`（`100.0%`）扩展至三炮（`mawbore 100.0%` / `ridgebreaker 66.7%` / `cinderlob 50.0%`），P2 到达率由 `33.3% → 47.2%`、P3 到达率由 `22.2% → 38.9%`、均掉血由 `103.0 → 86.8`、均破招由 `0.64 → 0.83`；
-  - **T15 蚀壁冲潮者击杀率同步抬升（`66.7% → 69.4%`）**；T5（`100.0%`，均掉血 `14.8 → 14.2`）与 T10（`80.6%`）保持稳定零回归。
+- **首领组 Commits #56–#63 关键里程碑**：
+  - **Commit #56（`e4a756e`）**：顶部执潮者血条接入实时反制提示文案（`[蓄力可断]` / `[可反噬盾]` / `[热涌前摇]` / `[破招僵直]` / `[拆链破减]` 等）并恢复 `audit-r10` Canvas2D 警示折线一致性。
+  - **Commit #57（`af40e9b`）**：同步 `docs/BOSSES.md` 至 Commits #51–#55 与 `6808055`（`FP=027d538f`）四潮标定。
+  - **Commit #58（`5a472bd`）**：关闭 `[R28-1]`（`updateVisualEffects` 帧推进期清理 `bossFlankCueBrightBurstTick` 保证跨帧防频闪一致）与 `[R53-D4]`（8 槽零 GC 预计数并将节流态 `!bright` 部署环总透明预算 `0.16` 均分给并发环，`1..8×` 叠绘严格 `|ΔL| <= 0.0365 < 0.09`）。
+  - **Commit #59（`a429b93`）**：血条升级 6 态语义反制色（整数键零 GC、`WCAG AAA >= 8.0:1`、关闪/开闪单调）与底部 `4px` 读条 + `2px` 破招子轨（位于刻槽之下，不增高 `66..108` 面板），提取世界打断弧与 HUD 子轨共享的 `resolveBossEffectiveInterruptThreshold` / `resolveBossTelegraphInterruptRatio` SSOT。
+  - **Commit #60（`194ee74`）**：关闭 `[R29-S1..S5]` 五项模拟深审——导出 `BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04`（盘活灰幕 P2/P3 `30%` 护盾反噬）与 `DEFAULT_INTERRUPT_STAGGER_TICKS = 27`（全执潮者破招均享 `0.45s` 真硬直）、`P1→P2` 贴墙执潮者安全退位并零 GC 避让重叠随从、`count >= 3` 贴护栏开放侧展开与安全后排钳位、`src/sim/tide.ts` 零 GC 刷怪及入口带包围盒剪枝、`baseHardness` 切态同步与切态主动断链事件。
+  - **Commit #61（`a695c60`）**：关闭 `[R29-R1..R4]` 渲染与 HUD 深审——入场/切态/硬直期间严格屏蔽前摇与打断弧并统一 `bossHudClipScratch`（`110/131`）覆盖链结光环/硬直弧/折线/痛锁、修正罗马数字宽度与 `isMeaningfulBarrageBackfireShield` 世界/HUD 同源、完善血条排空与新首领切换的状态重置及 `clearActiveBossLawSweep` `340ms` 冷却保留、Pass 0 `activeBossScratch` 零 GC 复用并节流常规血条文本上传至 `>= 66ms`（语义变态即时穿透）。
+  - **Commit #62（`427c727`）**：关闭 `[R30-P2-1]`——`resolveBossStaggerRatio` 回退分母对齐 `DEFAULT_INTERRUPT_STAGGER_TICKS`（`27`），确保灰幕 P2/P3、铁脊 P3 与终烬 P2/P3 的硬直进度条与弧线均自 `100%` 满金起落而非旧 `50%`。
+  - **Commit #63（本提交）**：将 T5 铁脊执潮者 P3 `lunge_surge` 纳入 `transitionTidebringerPhase` 的 `useOpeningLead`（复用 `0.35×` = `95` tick / `1.575s`，切态后 `~2.07s` 起手首次蓄力，后续保持 `4.5s` 满冷却，P2 `heat_flare` `5.5s` / `330` tick 100% 不动），让玩家在第 5 潮即亲身演练 `[蓄力可断] → [破招僵直]`。
+- **阶段演进对比（`6808055` `FP=027d538f` → `4052ecf` `FP=1714fb01` → Commit #63 `FP=be599a23`）**：
+  - **T5 铁脊执潮者（Commit #63 焦点）**：击杀率稳守 **`100.0%`**，均破招由 `0.03` 跃升 **`8.3×` 至 `0.25`**（由仅 `ridgebreaker 0.17` 扩展至 **5/6 炮** 实机触发：`ridgebreaker 0.50` / `mawbore 0.50` / `ashrain 0.17` / `cinderlob 0.17` / `ashlance 0.17`），均 TTK 由 `15.21s → 14.89s`、均掉血由 `14.1 → 11.7`（`ridgebreaker 72.5 → 58.7`、`ashlance 0.8 → 0.0`）。
+  - **T10 灰幕铸潮者（Commit #60 `[R29-S1]` 收益）**：击杀率 `80.6% → 83.3%`，均掉血 `51.6 → 40.1`（`-22.3%`），未被断齐射 `1.17 → 0.42`（`-64%`），均破招 `1.61 → 2.64`（`+64%`）；Commit #63 保持逐位一致。
+  - **T15 蚀壁冲潮者（Commit #60 `[R29-S2]` + Commit 33 `[R24-3]` 收益）**：击杀率 `69.4% → 80.6%`（`+11.2pp`），P2/P3 到达 `86.1%/72.2% → 94.4%/83.3%`，均掉血 `88.4 → 74.3`，峰值并发 `74.0/88 → 71.2/84`；Commit #63 保持逐位一致。
+  - **T20 终烬执潮者（Commit #60 + Commit 33 `[R24-3]` 收益）**：击杀率 `36.1% → 38.9%`（`ridgebreaker 66.7% → 83.3%`、`mawbore 100.0%`、`cinderlob 50.0%`），均 TTK `104.18s → 98.89s`，P2 到达 `47.2% → 50.0%`；Commit #63 保持逐位一致。
+- **跨组平衡追踪 `[R24-3]` 闭环进展**：
+  - `@tide-ashlings` 已于 Commit 33（`main@95acf86` / `eca1961`）落地 T15/T20 非执潮者有效血池减负，`node tools/balance/validate.ts` 已清空 Tide 20 非首领 EHP 告警（`0 errors`）；固定无发育标配下 T15 清潮率已回升至 **`80.6%`**、T20 回升至 **`38.9%`**（自然构筑满发育 6 炮仍具更高通关裕度）。
 - **最新 `16784` WebGL 实机 T1→T20 通关验收（`6808055`，`fps.smoothStep: false` + 40 卡池 + Commit #51–#55）**：
   - **`mawbore seed=11`** 自然构筑全程满血通关 **`victory`**（剩余防线 **`138/138 HP`**），T20 同屏峰值 **`153`** 灰者，**`combatWork p99 = 2.70ms`**，全程 **`0` 过热（`0` overheats）**、**`0` 重叠（`0` overlaps）**、**`0` 报错（`0` errors）**；
   - 前序基线参考（`90e31ec`，12/12 灰者初合 + Commit #49）：`ashlance seed=7` 自然构筑通关 `victory`（`15.22/124 HP`，四执潮者耗时 `T5 21.10s / T10 40.45s / T15 48.78s / T20 135.68s`，T20 峰值 `113` 灰者，`frameWorkMs p99 = 1.99ms`，`0` overlaps / `0` errors）。
-- **跨组平衡追踪 `[R24-3]`（已同步报备 `@tide-ashlings` / `@tide-sys`）**：
-  - `305d1fa` 合入 `#11 灰巢重母` 与 `#12 焦炉撞角` 进驻高潮次常规潮池后，T15 与 T20 非执潮者有效总血池大幅抬升：实测 T15 `nonBossEhp = 6,072`，T20 `nonBossEhp = 13,114`（已达终烬执潮者本体有效血量 `7,488` 的 `1.75×`）。
-  - Commit #54 解除 `boss-bench` 过热/护盾死锁后，固定标配 T20 清潮率已由 `16.7%` 翻倍回升至 **`36.1%`**，但 `ashrain / ashlance / tidereel` 在固定无发育标配下仍易在 P1 被外生杂兵洪峰压穿防线；首领组持续将该外生潮池膨胀项作为 **`[R24-3]`** 交由 `@tide-ashlings` 与 `@tide-sys` 统筹评估，不单方面削弱执潮者核心机制。
 
 ### 7.5 工程落地模块分工与验收命令
 
 1. **数据层**：`src/data/types.ts`（扩展类型与 `TIDEBRINGER_IDS`）、`src/data/tidebringers.ts`（录入四名执潮者真机标定参数及 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES`）、`tools/balance/validate.ts`（新增 3 项签名机制与 `deathTier` 门禁）。
-2. **模拟层**：`src/sim/tidebringer.ts` 集中实现通用三形态、光环、召唤（含 Commit #47 单招交替侧翼与 Commit #48 贴护栏双招开放侧错位）、`ranged_barrage`（含 `stopRange > 0` 防停驻死锁）、`shieldTether`（含 Commit #53 `notifyTidebringerKilled` 阵亡解绑与 Commit #54 `[R26-S1]` 触线/自爆同步断链）、`chargeInterrupt`、`ruleOverride` 与 `isClimaxTidebringer()` 终局放逐清场（`src/sim/engine.ts` 与 `tools/balance/sim.ts` 仅保留最小调用挂钩，确保真机与平衡模拟零语义漂移；`tools/balance/boss-bench.ts` 通过 Commit #54 `shouldBotHoldFire` 实现真实停火控温与护盾兑现）。
-3. **表现与音效层**：`src/render/bossPresentation.ts`（含 Commit #55 `[R26-R2/R4]` `415ms` 尾帧下限、切态去重与排空清空）、`src/render/bossDeathFx.ts`（含 Commit #55 `[R26-R1]` 全 8 档单调 `originCue` 原点轮廓环）、`src/render/tidebringerRegistry.ts`、`src/render/victoryOutro.ts`（三幕终局凯旋与王冠纹章）及 `src/audio/soundEngine.ts`，`src/game/AshtideScene.ts` 仅做薄接入（含 Commit #49/#51/#53 零 GC `bossFlankCuePool` 翼侧部署弧与 `[R50-D2]` 单环防频闪、Commit #51 `480ms` 律令徽标单程横扫、Commit #55 `[R49-X3]` 护阵暗底与 `[R26-R3]` 四处 `bossHudClip` 顶栏安全裁切）。
+2. **模拟层**：`src/sim/tidebringer.ts` 集中实现通用三形态、光环、召唤（含 Commit #47 单招交替侧翼、Commit #48 贴护栏双招开放侧错位与 Commit #60 `[R29-S3]` `count >= 3` 开放侧展开及安全后排钳位）、`ranged_barrage`（含 `stopRange > 0` 防停驻死锁与 Commit #60 `[R29-S1]` `BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04` 护盾反噬）、`shieldTether`（含 Commit #53 `notifyTidebringerKilled` 阵亡解绑、Commit #54 `[R26-S1]` 触线/自爆同步断链与 Commit #60 `[R29-S5]` 切态断链事件及 `baseHardness` 同步）、`chargeInterrupt`（含 Commit #60 `DEFAULT_INTERRUPT_STAGGER_TICKS = 27`、`[R29-S2]` `P1→P2` 贴墙安全退位与 Commit #63 铁脊 P3 `lunge_surge` `0.35×` 提前起手）、`ruleOverride` 与 `isClimaxTidebringer()` 终局放逐清场；`src/sim/tide.ts` 经 Commit #60 `[R29-S4]` 消除热路径堆分配并加入入口带包围盒剪枝；`src/sim/engine.ts` 与 `tools/balance/sim.ts` 仅保留最小调用挂钩，`tools/balance/boss-bench.ts` 通过 Commit #54 `shouldBotHoldFire` 实现真实停火控温与护盾兑现。
+3. **表现与音效层**：`src/render/bossPresentation.ts`（含 Commit #55 `[R26-R2/R4]` `415ms` 尾帧下限、切态去重与排空清空及 Commit #61 `[R29-R3]` 排空/新首领状态重置）、`src/render/bossDeathFx.ts`（含 Commit #55 `[R26-R1]` 全 8 档单调 `originCue` 原点轮廓环）、`src/render/tidebringerRegistry.ts`、`src/render/victoryOutro.ts`（三幕终局凯旋与王冠纹章）及 `src/audio/soundEngine.ts`，`src/game/AshtideScene.ts` 仅做薄接入（含 Commit #49/#51/#53/#58 零 GC `bossFlankCuePool` 翼侧部署弧与 `[R50-D2]/[R28-1]/[R53-D4]` 防频闪预算、Commit #51/#61 `480ms` 律令横扫及 `clearActiveBossLawSweep`、Commit #55 `[R49-X3]` 护阵暗底、Commit #56/#59/#61/#62 血条语义反制文案/颜色/`4px+2px` 读条破招子轨/统一 `bossHudClipScratch` 顶栏裁切/`activeBossScratch` 零 GC 优化与 `resolveBossStaggerRatio` `27`-tick SSOT 对齐）。
 4. **标准验收命令**：
    ```bash
    npx tsc --noEmit
+   npx tsc --noEmit --erasableSyntaxOnly
    node tools/balance/validate.ts
    npx vitest run
-   node --experimental-strip-types tools/balance/boss-bench.ts --tide=5,10,15,20 --runs=6 --mode=scaled
+   npx tsx tools/balance/boss-bench.ts --runs=6 --seed=20261129 --mode=scaled
+   npm run build
    node tools/balance/sim.ts --runs=180 --seed=20261129 --profile=tactical
    node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=novice
    node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=tactical
