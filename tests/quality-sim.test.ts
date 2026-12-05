@@ -3848,4 +3848,106 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(r3A.minPairRatio, `R4 P1-1 Repro #3 minPairRatio: ${r3A.worstPair}`).toBeGreaterThanOrEqual(0.65);
     expect(r3A.worstDy, 'R4 P1-1 Repro #3: zero backward motion').toBeGreaterThanOrEqual(-1e-6);
   });
+
+  it('[R58-D3 Heterogeneous Fallback Pair-Ratio Ranking] prevents raw pixel clearance against small ash-mite (r=10) from beating a safe pairRatio slot beside a large unit (r=46)', () => {
+    const miteSpec = makeDataAsherSpec('ash-mite', 1);
+    const ramSpec = makeDataAsherSpec('kiln-ram', 1);
+    const largeSpec: AsherSpec = { ...makeDataAsherSpec('slag-carapace', 1), radius: 46 };
+    const miteXs = [68, 105.2, 142.4, 179.6, 216.8, 254.0, 291.2, 328.4, 365.6, 392] as const;
+
+    const runTrial = (
+      seed: number,
+    ): {
+      readonly ramX: number;
+      readonly ramY: number;
+      readonly minPairRatio: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([]),
+      });
+      expect(state.world.roadLeft).toBe(50);
+      expect(state.world.roadRight).toBe(490);
+      const entryY = -ramSpec.radius;
+      for (let i = 0; i < miteXs.length; i += 1) {
+        spawnAsherFromSpec(state, miteSpec, miteXs[i]!, [], entryY);
+      }
+      const large = spawnAsherFromSpec(state, largeSpec, 472, [], entryY);
+      large.x = 472;
+
+      const ram = spawnAsherFromSpec(state, ramSpec, null, []);
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      for (const other of state.ashers) {
+        if (other === ram) continue;
+        const ratio =
+          Math.hypot(ram.x - other.x, ram.y - other.y) / (ram.radius + other.radius);
+        if (ratio < minPairRatio) {
+          minPairRatio = ratio;
+        }
+      }
+      return {
+        ramX: ram.x,
+        ramY: ram.y,
+        minPairRatio,
+        hash: hashSimState(state),
+      };
+    };
+
+    let belowSafeCount = 0;
+    let worstRatio = Number.POSITIVE_INFINITY;
+    let worstInfo = '';
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const runA = runTrial(seed);
+      const runB = runTrial(seed);
+      expect(runA.hash, `R58-D3 seed=${seed} twin-run determinism`).toBe(runB.hash);
+      expect(runA.ramX).toBeGreaterThanOrEqual(ROAD_LEFT + ramSpec.radius - 1e-6);
+      expect(runA.ramX).toBeLessThanOrEqual(ROAD_RIGHT - ramSpec.radius + 1e-6);
+      if (runA.minPairRatio < 0.70) {
+        belowSafeCount += 1;
+      }
+      if (runA.minPairRatio < worstRatio) {
+        worstRatio = runA.minPairRatio;
+        worstInfo = `seed=${seed} x=${runA.ramX.toFixed(2)} y=${runA.ramY.toFixed(2)} minPairRatio=${runA.minPairRatio.toFixed(4)}`;
+      }
+    }
+
+    expect(
+      belowSafeCount,
+      `R58-D3: ${belowSafeCount}/30 seeds rejected safe slot and spawned < 0.70 (worst: ${worstInfo})`,
+    ).toBe(0);
+    expect(worstRatio, `R58-D3 worst minPairRatio: ${worstInfo}`).toBeGreaterThanOrEqual(0.70);
+
+    // Also verify strictly road-clamped large unit (x = ROAD_RIGHT - 46 = 444) never regresses from a safe >=0.70 slot into <0.70
+    const clampedMiteXs = [68, 105.2, 142.4, 179.6, 216.8, 254.0, 291.2, 328.4, 365.0] as const;
+    for (let seed = 101; seed <= 120; seed += 1) {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([]),
+      });
+      const entryY = -ramSpec.radius;
+      for (let i = 0; i < clampedMiteXs.length; i += 1) {
+        spawnAsherFromSpec(state, miteSpec, clampedMiteXs[i]!, [], entryY);
+      }
+      spawnAsherFromSpec(state, largeSpec, ROAD_RIGHT - largeSpec.radius, [], entryY - 10);
+      const ram = spawnAsherFromSpec(state, ramSpec, null, []);
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      for (const other of state.ashers) {
+        if (other === ram) continue;
+        const ratio =
+          Math.hypot(ram.x - other.x, ram.y - other.y) / (ram.radius + other.radius);
+        if (ratio < minPairRatio) {
+          minPairRatio = ratio;
+        }
+      }
+      expect(
+        minPairRatio,
+        `R58-D3 road-clamped seed=${seed}: kiln-ram at x=${ram.x.toFixed(2)} got minPairRatio=${minPairRatio.toFixed(4)}`,
+      ).toBeGreaterThanOrEqual(0.70);
+    }
+  });
 });

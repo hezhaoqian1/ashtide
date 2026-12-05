@@ -1058,13 +1058,17 @@ export function spawnAsherFromSpec(
               candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
             }
             let minClearance = Number.POSITIVE_INFINITY;
+            let minPairRatio = Number.POSITIVE_INFINITY;
             for (let ai = 0; ai < bandLen; ai += 1) {
               const other = entryBandAshersScratch[ai]!;
               const sumR = radius + other.radius;
               const dx = candX - other.x;
               const dy = y - other.y;
-              if (minClearance < Number.POSITIVE_INFINITY) {
-                const limit = minClearance + sumR;
+              if (
+                minClearance < Number.POSITIVE_INFINITY &&
+                minPairRatio < Number.POSITIVE_INFINITY
+              ) {
+                const limit = Math.max(minClearance + sumR, minPairRatio * sumR);
                 if (
                   limit < -1e-9 ||
                   dx > limit + 1e-9 ||
@@ -1075,13 +1079,25 @@ export function spawnAsherFromSpec(
                   continue;
                 }
               }
-              const clearance = Math.hypot(dx, dy) - sumR;
+              const dist = Math.hypot(dx, dy);
+              const clearance = dist - sumR;
               if (clearance < minClearance) {
                 minClearance = clearance;
               }
+              const pairRatio = dist / sumR;
+              if (pairRatio < minPairRatio) {
+                minPairRatio = pairRatio;
+              }
             }
-            if (minClearance > bestClearance + 1e-6) {
+            const betterSlot =
+              (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+                minPairRatio > bestMinPairRatio + 1e-6) ||
+              (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                minClearance > bestClearance + 1e-6);
+            if (betterSlot) {
               bestClearance = minClearance;
+              bestMinPairRatio = minPairRatio;
               bestX = candX;
               if (minClearance >= 0) {
                 break;

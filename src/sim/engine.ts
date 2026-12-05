@@ -3,6 +3,7 @@ import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import type {
   FieldTuningDef,
   RecoilTier,
+  TidebringerRuleOverride,
   TurretDelivery,
 } from '../data/types.ts';
 import {
@@ -133,6 +134,7 @@ import {
 } from './upgrades.ts';
 import type {
   Asher,
+  AsherSpec,
   CardModifiers,
   CreateSimOptions,
   Projectile,
@@ -334,6 +336,16 @@ let kbIntervalStartScratch = new Float64Array(512);
 let kbIntervalEndScratch = new Float64Array(512);
 const KB_BLOCKED_HALF_PX_LEN = 2048;
 const kbBlockedRadiusHalfPx = new Float64Array(KB_BLOCKED_HALF_PX_LEN);
+kbBlockedRadiusHalfPx.fill(Number.POSITIVE_INFINITY);
+const kbBlockedDirtyIndices = new Int32Array(KB_BLOCKED_HALF_PX_LEN);
+let kbBlockedDirtyCount = 0;
+
+function resetKbBlockedRadiusCache(): void {
+  for (let i = 0; i < kbBlockedDirtyCount; i += 1) {
+    kbBlockedRadiusHalfPx[kbBlockedDirtyIndices[i]!] = Number.POSITIVE_INFINITY;
+  }
+  kbBlockedDirtyCount = 0;
+}
 let statVisitedScratch = new Uint8Array(512);
 let statClusterScratch = new Int32Array(512);
 let statSortedByXScratch = new Int32Array(512);
@@ -377,6 +389,7 @@ const blastTargetsScratch: Asher[] = [];
 const blastHitIdsScratch: number[] = [];
 const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
+const salvageIdxScratch: readonly [number[], number[]] = [[], []];
 const hoverTargetsScratch: Asher[] = [];
 const burnZoneTargetsScratch: Asher[] = [];
 const overheatBlastTargetsScratch: Asher[] = [];
@@ -387,6 +400,14 @@ let reservedRayDistSqScratch = new Float64Array(64);
 let reservedRayBlocksPierceScratch = new Uint8Array(64);
 let sameTickOffspringIdsScratch = new Int32Array(64);
 let sameTickOffspringCount = 0;
+let sameTickOffspringMinId = Number.POSITIVE_INFINITY;
+let sameTickOffspringMaxId = Number.NEGATIVE_INFINITY;
+
+function resetSameTickOffspringIds(): void {
+  sameTickOffspringCount = 0;
+  sameTickOffspringMinId = Number.POSITIVE_INFINITY;
+  sameTickOffspringMaxId = Number.NEGATIVE_INFINITY;
+}
 
 function recordSameTickOffspringId(id: number): void {
   if (sameTickOffspringCount >= sameTickOffspringIdsScratch.length) {
@@ -396,9 +417,22 @@ function recordSameTickOffspringId(id: number): void {
   }
   sameTickOffspringIdsScratch[sameTickOffspringCount] = id;
   sameTickOffspringCount += 1;
+  if (id < sameTickOffspringMinId) {
+    sameTickOffspringMinId = id;
+  }
+  if (id > sameTickOffspringMaxId) {
+    sameTickOffspringMaxId = id;
+  }
 }
 
 function isSameTickOffspringId(id: number): boolean {
+  if (
+    sameTickOffspringCount === 0 ||
+    id < sameTickOffspringMinId ||
+    id > sameTickOffspringMaxId
+  ) {
+    return false;
+  }
   for (let i = 0; i < sameTickOffspringCount; i += 1) {
     if (sameTickOffspringIdsScratch[i] === id) {
       return true;
@@ -435,7 +469,13 @@ const projGridStateScratch = {
   maxAsherRadius: 0,
   gridIndexedLen: 0,
   gridEventCursor: 0,
+  shieldedCount: 0,
+  shieldedBossCount: 0,
+  hasNonStandardRadius: false,
 };
+let projGridActive = false;
+let projGridState: SimState | null = null;
+let projGridDisplaced = false;
 interface MutableSweptHitCandidate {
   asher: Asher;
   tHit: number;
@@ -505,6 +545,16 @@ const splitCandidateRowsScratch: number[] = [];
 let placementGridMaxRadius = 0;
 let placementGridActive = false;
 let placementBandRadius = -1;
+let splitSessionState: SimState | null = null;
+let splitGridBuilt = false;
+let splitGridIndexedLen = 0;
+let splitGridLiveCount = 0;
+let splitGridMaxRadius = 0;
+let splitGridMaxRadiusCount = 0;
+let splitGridNeedMaxRadiusRescan = false;
+let splitChildSpecCache: AsherSpec | null = null;
+let splitChildSpecCacheId = '';
+let splitChildSpecCacheTide = -1;
 const placementBandCacheScratch: KnockbackRowBandCache = {
   cMinY: -1,
   cMaxY: -1,
@@ -2028,6 +2078,74 @@ const PROJ_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
 const auraEmittersScratch: Asher[] = [];
 const activeRuleBossesScratch: Asher[] = [];
 let auraEmittersPrepared = false;
+let auraEmittersState: SimState | null = null;
+const stepRuleBossesScratch: Asher[] = [];
+let stepRuleBossesState: SimState | null = null;
+
+function clearStepRuleBossesCache(): void {
+  stepRuleBossesScratch.length = 0;
+  stepRuleBossesState = null;
+}
+
+function resolveActiveTidebringerRuleOverride(state: SimState): TidebringerRuleOverride | null {
+  if (stepRuleBossesState === state) {
+    return stepRuleBossesScratch.length === 0
+      ? null
+      : getActiveTidebringerRuleOverrideFromAshers(stepRuleBossesScratch);
+  }
+  if (auraEmittersPrepared && auraEmittersState === state) {
+    return activeRuleBossesScratch.length === 0
+      ? null
+      : getActiveTidebringerRuleOverrideFromAshers(activeRuleBossesScratch);
+  }
+  return getActiveTidebringerRuleOverride(state);
+}
+
+function resetSplitGridFlags(): void {
+  splitGridBuilt = false;
+  splitGridIndexedLen = 0;
+  splitGridLiveCount = 0;
+  splitGridMaxRadius = 0;
+  splitGridMaxRadiusCount = 0;
+  splitGridNeedMaxRadiusRescan = false;
+}
+
+function invalidateSplitPlacementBatch(): void {
+  if (!splitGridBuilt) {
+    return;
+  }
+  resetSplitGridFlags();
+  if (placementGridActive) {
+    endPlacementGridBatch();
+  }
+}
+
+function notifyAsherDiedForSplitGrid(
+  asher: Asher,
+  wasAliveBefore: boolean,
+  currentAsherLen: number,
+): void {
+  if (!splitGridBuilt || !wasAliveBefore) {
+    return;
+  }
+  if (currentAsherLen !== splitGridIndexedLen) {
+    splitGridNeedMaxRadiusRescan = true;
+  } else {
+    if (splitGridLiveCount > 0) {
+      splitGridLiveCount -= 1;
+    }
+    if (asher.radius === splitGridMaxRadius) {
+      splitGridMaxRadiusCount -= 1;
+      if (splitGridMaxRadiusCount <= 0) {
+        splitGridNeedMaxRadiusRescan = true;
+      }
+    }
+  }
+  resetKbBlockedRadiusCache();
+  placementBandCacheScratch.cMinY = -1;
+  placementBandCacheScratch.cMaxY = -1;
+  placementBandCacheScratch.count = 0;
+}
 
 function isPotentialAuraEmitter(asher: Asher): boolean {
   if (asher.hp <= 0 || isBossEntering(asher) || asher.y + asher.radius <= TOP_ENGAGE_Y) {
@@ -2055,32 +2173,72 @@ function collectActiveAuraEmitters(state: SimState): boolean {
   auraEmittersScratch.length = 0;
   activeRuleBossesScratch.length = 0;
   const ashers = state.ashers;
+  const needRuleBosses = stepRuleBossesState !== state;
   for (let i = 0; i < ashers.length; i += 1) {
     const other = ashers[i]!;
     if (isPotentialAuraEmitter(other)) {
       auraEmittersScratch.push(other);
     }
-    if (other.isBoss && other.hp > 0 && other.tidebringerId !== undefined) {
+    if (needRuleBosses && other.isBoss && other.hp > 0 && other.tidebringerId !== undefined) {
       activeRuleBossesScratch.push(other);
     }
   }
   auraEmittersPrepared = true;
+  auraEmittersState = state;
+  if (splitSessionState === null) {
+    splitSessionState = state;
+    resetSplitGridFlags();
+  }
   return true;
 }
 
 function releaseActiveAuraEmitters(acquired: boolean): void {
   if (acquired) {
+    if (splitSessionState === auraEmittersState) {
+      if (splitGridBuilt) {
+        resetSplitGridFlags();
+        if (placementGridActive) {
+          endPlacementGridBatch();
+        }
+      } else {
+        resetSplitGridFlags();
+      }
+      splitSessionState = null;
+    }
     auraEmittersScratch.length = 0;
     activeRuleBossesScratch.length = 0;
     auraEmittersPrepared = false;
+    auraEmittersState = null;
   }
 }
 
 function registerAuraEmitterIfActive(asher: Asher): void {
+  if (
+    stepRuleBossesState !== null &&
+    asher.isBoss &&
+    asher.hp > 0 &&
+    asher.tidebringerId !== undefined
+  ) {
+    let existsInStep = false;
+    for (let i = 0; i < stepRuleBossesScratch.length; i += 1) {
+      if (stepRuleBossesScratch[i] === asher) {
+        existsInStep = true;
+        break;
+      }
+    }
+    if (!existsInStep) {
+      stepRuleBossesScratch.push(asher);
+    }
+  }
   if (!auraEmittersPrepared) {
     return;
   }
-  if (asher.isBoss && asher.hp > 0 && asher.tidebringerId !== undefined) {
+  if (
+    stepRuleBossesState !== auraEmittersState &&
+    asher.isBoss &&
+    asher.hp > 0 &&
+    asher.tidebringerId !== undefined
+  ) {
     let exists = false;
     for (let i = 0; i < activeRuleBossesScratch.length; i += 1) {
       if (activeRuleBossesScratch[i] === asher) {
@@ -2109,17 +2267,16 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
   }
   let bestDr = 0;
   // Non-stacking global escort mitigation from Ashencrown Phase 2 ruleOverride (swarm_tempo_surge)
-  // Uses cached activeRuleBossesScratch (O(1)) whenever aura batching is active to prevent O(N^2) scans.
-  const activeLaw = auraEmittersPrepared
-    ? getActiveTidebringerRuleOverrideFromAshers(activeRuleBossesScratch)
-    : getActiveTidebringerRuleOverride(state);
+  // Uses O(1) step-scoped rule-boss cache whenever stepSim or aura batching is active.
+  const activeLaw = resolveActiveTidebringerRuleOverride(state);
   if (activeLaw?.kind === 'swarm_tempo_surge') {
     const lawDr = clamp(sanitizeFinite(activeLaw.escortDamageReduction, 0, 0, 0.5), 0, 0.5);
     if (lawDr > bestDr) {
       bestDr = lawDr;
     }
   }
-  const pool = auraEmittersPrepared ? auraEmittersScratch : state.ashers;
+  const pool =
+    auraEmittersPrepared && auraEmittersState === state ? auraEmittersScratch : state.ashers;
   const poolLen = pool.length;
   if (poolLen === 0) {
     return bestDr;
@@ -2204,109 +2361,327 @@ function spawnSplitOffspring(
     return 0;
   }
 
-  const childSpec = makeSummonedAsherSpec(childId, getTideHpScale(state.tide));
+  let childSpec: AsherSpec;
+  if (
+    stepRuleBossesState === state &&
+    splitChildSpecCache !== null &&
+    splitChildSpecCacheId === childId &&
+    splitChildSpecCacheTide === state.tide
+  ) {
+    childSpec = splitChildSpecCache;
+  } else {
+    childSpec = makeSummonedAsherSpec(childId, getTideHpScale(state.tide));
+    if (stepRuleBossesState === state) {
+      splitChildSpecCache = childSpec;
+      splitChildSpecCacheId = childId;
+      splitChildSpecCacheTide = state.tide;
+    }
+  }
+
   const minY = TOP_ENGAGE_Y + childSpec.radius + 4;
   const maxY = state.world.defenseLineY - childSpec.radius - 18;
   const baseY = clamp(parent.y, minY, maxY);
 
-  splitOccupiedScratch.length = 0;
+  const ashers = state.ashers;
+  const canReuseSplitSession = splitSessionState === state && parent.hp <= 0;
   splitCandidateRowsScratch.length = 0;
 
-  try {
-    for (let i = 0; i < state.ashers.length; i += 1) {
-      const existing = state.ashers[i]!;
-      if (existing.hp > 0 && existing.id !== parent.id) {
-        splitOccupiedScratch.push(existing);
-      }
-    }
+  const spreadStep = childSpec.radius * 2.4;
+  const localMaxOffset = Math.max(spreadStep * 2.5, 64);
+  const minX = state.world.roadLeft + childSpec.radius;
+  const maxX = state.world.roadRight - childSpec.radius;
 
-    beginPlacementGridBatch(splitOccupiedScratch, count);
-    placementBandRadius = childSpec.radius;
+  if (canReuseSplitSession) {
+    let completed = false;
+    try {
+      const preLen = ashers.length;
+      ensureGridCapacity(preLen + count);
 
-    const spreadStep = childSpec.radius * 2.4;
-    const localMaxOffset = Math.max(spreadStep * 2.5, 64);
-    const minX = state.world.roadLeft + childSpec.radius;
-    const maxX = state.world.roadRight - childSpec.radius;
-
-    for (let i = 0; i < count; i += 1) {
-      const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
-      const desiredX = clampRoadX(
-        parent.x + offsetIndex * spreadStep,
-        childSpec.radius,
-        state.world.roadLeft,
-        state.world.roadRight,
-      );
-      splitCandidateRowsScratch.length = 0;
-      splitCandidateRowsScratch.push(
-        clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
-        clamp(baseY - childSpec.radius * 2.2, minY, maxY),
-        clamp(baseY + childSpec.radius * 2.2, minY, maxY),
-      );
-
-      let spawnX = desiredX;
-      let spawnY = splitCandidateRowsScratch[0]!;
-      let placed = false;
-      // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
-      for (let pass = 0; pass < 2 && !placed; pass += 1) {
-        const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
-        for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
-          const rowY = splitCandidateRowsScratch[rIdx]!;
-          const clearX = findBestLateralXGrid(
-            desiredX,
-            rowY,
-            childSpec.radius,
-            parent.id + i + 1,
-            splitOccupiedScratch,
-            placementGridMaxRadius,
-            state.world,
-            placementBandCacheScratch,
-            maxLateralOffset,
-          );
-          if (clearX !== null) {
-            spawnX = clearX;
-            spawnY = rowY;
-            placed = true;
-            break;
+      if (!splitGridBuilt || preLen < splitGridIndexedLen) {
+        kbGridHead.fill(-1);
+        resetKbBlockedRadiusCache();
+        let liveCount = 0;
+        let maxRadius = 0;
+        let maxRadiusCount = 0;
+        for (let i = preLen - 1; i >= 0; i -= 1) {
+          const existing = ashers[i]!;
+          if (existing.hp <= 0) {
+            continue;
           }
+          liveCount += 1;
+          const r = existing.radius;
+          if (r > maxRadius) {
+            maxRadius = r;
+            maxRadiusCount = 1;
+          } else if (r === maxRadius) {
+            maxRadiusCount += 1;
+          }
+          const cell = gridCellY(existing.y) * GRID_COLS + gridCellX(existing.x);
+          kbGridNext[i] = kbGridHead[cell]!;
+          kbGridHead[cell] = i;
+        }
+        splitGridBuilt = true;
+        splitGridIndexedLen = preLen;
+        splitGridLiveCount = liveCount;
+        splitGridMaxRadius = maxRadius;
+        splitGridMaxRadiusCount = maxRadiusCount;
+        splitGridNeedMaxRadiusRescan = false;
+        placementGridMaxRadius = maxRadius;
+        placementBandCacheScratch.cMinY = -1;
+        placementBandCacheScratch.cMaxY = -1;
+        placementBandCacheScratch.count = 0;
+        placementBandRadius = childSpec.radius;
+      } else {
+        if (preLen > splitGridIndexedLen) {
+          for (let i = splitGridIndexedLen; i < preLen; i += 1) {
+            const added = ashers[i]!;
+            if (added.hp <= 0) {
+              continue;
+            }
+            splitGridLiveCount += 1;
+            const r = added.radius;
+            if (r > splitGridMaxRadius) {
+              splitGridMaxRadius = r;
+              splitGridMaxRadiusCount = 1;
+            } else if (r === splitGridMaxRadius) {
+              splitGridMaxRadiusCount += 1;
+            }
+            const cell = gridCellY(added.y) * GRID_COLS + gridCellX(added.x);
+            kbGridNext[i] = kbGridHead[cell]!;
+            kbGridHead[cell] = i;
+          }
+          splitGridIndexedLen = preLen;
+          placementBandCacheScratch.cMinY = -1;
+          placementBandCacheScratch.cMaxY = -1;
+          placementBandCacheScratch.count = 0;
+        }
+        if (splitGridNeedMaxRadiusRescan) {
+          let liveCount = 0;
+          let maxRadius = 0;
+          let maxRadiusCount = 0;
+          for (let i = 0; i < preLen; i += 1) {
+            const existing = ashers[i]!;
+            if (existing.hp <= 0) {
+              continue;
+            }
+            liveCount += 1;
+            const r = existing.radius;
+            if (r > maxRadius) {
+              maxRadius = r;
+              maxRadiusCount = 1;
+            } else if (r === maxRadius) {
+              maxRadiusCount += 1;
+            }
+          }
+          splitGridLiveCount = liveCount;
+          splitGridMaxRadius = maxRadius;
+          splitGridMaxRadiusCount = maxRadiusCount;
+          splitGridNeedMaxRadiusRescan = false;
+        }
+        placementGridMaxRadius = splitGridMaxRadius;
+        if (placementBandRadius !== childSpec.radius) {
+          placementBandCacheScratch.cMinY = -1;
+          placementBandCacheScratch.cMaxY = -1;
+          placementBandCacheScratch.count = 0;
+          placementBandRadius = childSpec.radius;
         }
       }
 
-      if (!placed) {
-        let bestMargin = Number.NEGATIVE_INFINITY;
-        for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
-          const rowY = splitCandidateRowsScratch[rIdx]!;
-          for (let step = 0; step <= 8; step += 1) {
-            const cx = minX + ((maxX - minX) * step) / 8;
-            const margin = minClearanceToGridBounded(
-              cx,
+      for (let i = 0; i < count; i += 1) {
+        const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
+        const desiredX = clampRoadX(
+          parent.x + offsetIndex * spreadStep,
+          childSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        splitCandidateRowsScratch.length = 0;
+        splitCandidateRowsScratch.push(
+          clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
+          clamp(baseY - childSpec.radius * 2.2, minY, maxY),
+          clamp(baseY + childSpec.radius * 2.2, minY, maxY),
+        );
+
+        let spawnX = desiredX;
+        let spawnY = splitCandidateRowsScratch[0]!;
+        let placed = false;
+        const liveCountForQuery = splitGridLiveCount;
+        // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
+        for (let pass = 0; pass < 2 && !placed; pass += 1) {
+          const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
+          for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+            const rowY = splitCandidateRowsScratch[rIdx]!;
+            const clearX = findBestLateralXGrid(
+              desiredX,
               rowY,
               childSpec.radius,
-              splitOccupiedScratch,
+              parent.id + i + 1,
+              ashers,
               placementGridMaxRadius,
-              bestMargin,
+              state.world,
+              placementBandCacheScratch,
+              maxLateralOffset,
+              undefined,
+              undefined,
+              liveCountForQuery,
             );
-            if (margin > bestMargin) {
-              bestMargin = margin;
-              spawnX = cx;
+            if (clearX !== null) {
+              spawnX = clearX;
               spawnY = rowY;
+              placed = true;
+              break;
             }
           }
         }
+
+        if (!placed) {
+          let bestMargin = Number.NEGATIVE_INFINITY;
+          for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+            const rowY = splitCandidateRowsScratch[rIdx]!;
+            for (let step = 0; step <= 8; step += 1) {
+              const cx = minX + ((maxX - minX) * step) / 8;
+              const margin = minClearanceToGridBounded(
+                cx,
+                rowY,
+                childSpec.radius,
+                ashers,
+                placementGridMaxRadius,
+                bestMargin,
+                liveCountForQuery,
+              );
+              if (margin > bestMargin) {
+                bestMargin = margin;
+                spawnX = cx;
+                spawnY = rowY;
+              }
+            }
+          }
+        }
+
+        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+        spawned.isOffspring = true;
+        spawned.offspringSpawnTick = state.tick;
+        recordSameTickOffspringId(spawned.id);
+        const spawnedIdx = ashers.length - 1;
+        ensureGridCapacity(ashers.length);
+        const cell = gridCellY(spawned.y) * GRID_COLS + gridCellX(spawned.x);
+        kbGridNext[spawnedIdx] = kbGridHead[cell]!;
+        kbGridHead[cell] = spawnedIdx;
+        splitGridIndexedLen = ashers.length;
+        splitGridLiveCount += 1;
+        const sr = spawned.radius;
+        if (sr > splitGridMaxRadius) {
+          splitGridMaxRadius = sr;
+          splitGridMaxRadiusCount = 1;
+        } else if (sr === splitGridMaxRadius) {
+          splitGridMaxRadiusCount += 1;
+        }
+        placementGridMaxRadius = splitGridMaxRadius;
+        placementBandCacheScratch.cMinY = -1;
+        placementBandCacheScratch.cMaxY = -1;
+        placementBandCacheScratch.count = 0;
+        registerAuraEmitterIfActive(spawned);
+      }
+      completed = true;
+    } finally {
+      splitCandidateRowsScratch.length = 0;
+      if (!completed) {
+        invalidateSplitPlacementBatch();
+      }
+    }
+  } else {
+    splitOccupiedScratch.length = 0;
+    try {
+      for (let i = 0; i < ashers.length; i += 1) {
+        const existing = ashers[i]!;
+        if (existing.hp > 0 && existing.id !== parent.id) {
+          splitOccupiedScratch.push(existing);
+        }
       }
 
-      const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
-      spawned.isOffspring = true;
-      spawned.offspringSpawnTick = state.tick;
-      recordSameTickOffspringId(spawned.id);
-      const occupiedIdx = splitOccupiedScratch.length;
-      splitOccupiedScratch.push(spawned);
-      recordPlacedAsherInGrid(occupiedIdx, spawned);
-      registerAuraEmitterIfActive(spawned);
+      beginPlacementGridBatch(splitOccupiedScratch, count);
+      placementBandRadius = childSpec.radius;
+
+      for (let i = 0; i < count; i += 1) {
+        const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
+        const desiredX = clampRoadX(
+          parent.x + offsetIndex * spreadStep,
+          childSpec.radius,
+          state.world.roadLeft,
+          state.world.roadRight,
+        );
+        splitCandidateRowsScratch.length = 0;
+        splitCandidateRowsScratch.push(
+          clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
+          clamp(baseY - childSpec.radius * 2.2, minY, maxY),
+          clamp(baseY + childSpec.radius * 2.2, minY, maxY),
+        );
+
+        let spawnX = desiredX;
+        let spawnY = splitCandidateRowsScratch[0]!;
+        let placed = false;
+        // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
+        for (let pass = 0; pass < 2 && !placed; pass += 1) {
+          const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
+          for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+            const rowY = splitCandidateRowsScratch[rIdx]!;
+            const clearX = findBestLateralXGrid(
+              desiredX,
+              rowY,
+              childSpec.radius,
+              parent.id + i + 1,
+              splitOccupiedScratch,
+              placementGridMaxRadius,
+              state.world,
+              placementBandCacheScratch,
+              maxLateralOffset,
+            );
+            if (clearX !== null) {
+              spawnX = clearX;
+              spawnY = rowY;
+              placed = true;
+              break;
+            }
+          }
+        }
+
+        if (!placed) {
+          let bestMargin = Number.NEGATIVE_INFINITY;
+          for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+            const rowY = splitCandidateRowsScratch[rIdx]!;
+            for (let step = 0; step <= 8; step += 1) {
+              const cx = minX + ((maxX - minX) * step) / 8;
+              const margin = minClearanceToGridBounded(
+                cx,
+                rowY,
+                childSpec.radius,
+                splitOccupiedScratch,
+                placementGridMaxRadius,
+                bestMargin,
+              );
+              if (margin > bestMargin) {
+                bestMargin = margin;
+                spawnX = cx;
+                spawnY = rowY;
+              }
+            }
+          }
+        }
+
+        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+        spawned.isOffspring = true;
+        spawned.offspringSpawnTick = state.tick;
+        recordSameTickOffspringId(spawned.id);
+        const occupiedIdx = splitOccupiedScratch.length;
+        splitOccupiedScratch.push(spawned);
+        recordPlacedAsherInGrid(occupiedIdx, spawned);
+        registerAuraEmitterIfActive(spawned);
+      }
+    } finally {
+      endPlacementGridBatch();
+      splitOccupiedScratch.length = 0;
+      splitCandidateRowsScratch.length = 0;
     }
-  } finally {
-    endPlacementGridBatch();
-    splitOccupiedScratch.length = 0;
-    splitCandidateRowsScratch.length = 0;
   }
 
   state.tideState.totalToSpawn += count;
@@ -2340,39 +2715,231 @@ function triggerArmorBreakSalvage(
   if (pulseRadiusRoad > 0 && stripRatio > 0) {
     const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
     const ashers = state.ashers;
-    for (let m = 0; m < ashers.length; m += 1) {
+    const asherLen = ashers.length;
+    const sourceId = sourceAsher.id;
+    const srcX = sourceAsher.x;
+    const srcY = sourceAsher.y;
+    const currentTick = state.tick;
+    const keepShieldFactor = 1 - stripRatio;
+    const canUseProjGrid =
+      projGridActive &&
+      projGridState === state &&
+      !projGridDisplaced &&
+      !projGridStateScratch.hasNonStandardRadius &&
+      depth <= 1 &&
+      asherLen >= projGridStateScratch.gridIndexedLen &&
+      Number.isFinite(srcX) &&
+      Number.isFinite(srcY);
+
+    let linearStart = 0;
+    if (canUseProjGrid) {
+      const indexedLen = projGridStateScratch.gridIndexedLen;
+      if (projGridStateScratch.shieldedCount === 0 && asherLen === indexedLen) {
+        return;
+      }
+      if (projGridStateScratch.shieldedBossCount === 0 && asherLen === indexedLen) {
+        // Fast path: no shielded Boss exists, so shield stripping has no cross-entity side effects
+        // or event emissions and can execute directly in-place over matching spatial grid cells.
+        const pad = pulseWorldR + projGridStateScratch.maxAsherRadius;
+        const cMinX = gridCellX(srcX - pad);
+        const cMaxX = gridCellX(srcX + pad);
+        const cMinY = gridCellY(srcY - pad);
+        const cMaxY = gridCellY(srcY + pad);
+        for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+          const rowOffset = cy * GRID_COLS;
+          for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+            let idx = gridHead[rowOffset + cx]!;
+            while (idx !== -1) {
+              const other = ashers[idx]!;
+              if (other.shield > 0 && other.hp > 0 && other.id !== sourceId) {
+                const otherRadius = other.radius;
+                const hitReach = pulseWorldR + otherRadius;
+                const dx = other.x - srcX;
+                if (dx >= -hitReach && dx <= hitReach) {
+                  const dy = other.y - srcY;
+                  if (
+                    dy >= -hitReach &&
+                    dy <= hitReach &&
+                    dx * dx + dy * dy <= hitReach * hitReach &&
+                    other.y + otherRadius > TOP_ENGAGE_Y &&
+                    !isAsherProtectedFromDamage(other, currentTick)
+                  ) {
+                    other.shield = Math.max(0, other.shield * keepShieldFactor);
+                    if (other.tidebringerId === undefined) {
+                      other.hardness = computeEffectiveHardness(other);
+                    }
+                  }
+                }
+              }
+              idx = gridNext[idx]!;
+            }
+          }
+        }
+        return;
+      }
+      const hitIndices = salvageIdxScratch[depth]!;
+      hitIndices.length = 0;
+      linearStart = -1;
+      try {
+        if (projGridStateScratch.shieldedCount > 0) {
+          const pad = pulseWorldR + projGridStateScratch.maxAsherRadius;
+          const cMinX = gridCellX(srcX - pad);
+          const cMaxX = gridCellX(srcX + pad);
+          const cMinY = gridCellY(srcY - pad);
+          const cMaxY = gridCellY(srcY + pad);
+          for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+            const rowOffset = cy * GRID_COLS;
+            for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+              let idx = gridHead[rowOffset + cx]!;
+              while (idx !== -1) {
+                const other = ashers[idx]!;
+                if (other.shield > 0 && other.hp > 0 && other.id !== sourceId) {
+                  const otherRadius = other.radius;
+                  const hitReach = pulseWorldR + otherRadius;
+                  const dx = other.x - srcX;
+                  if (dx >= -hitReach && dx <= hitReach) {
+                    const dy = other.y - srcY;
+                    if (
+                      dy >= -hitReach &&
+                      dy <= hitReach &&
+                      dx * dx + dy * dy <= hitReach * hitReach &&
+                      other.y + otherRadius > TOP_ENGAGE_Y &&
+                      !isAsherProtectedFromDamage(other, currentTick)
+                    ) {
+                      hitIndices.push(idx);
+                    }
+                  }
+                }
+                idx = gridNext[idx]!;
+              }
+            }
+          }
+        }
+        if (asherLen > indexedLen) {
+          for (let m = indexedLen; m < asherLen; m += 1) {
+            const other = ashers[m]!;
+            if (other.shield <= 0 || other.hp <= 0 || other.id === sourceId) {
+              continue;
+            }
+            const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+            const hitReach = pulseWorldR + otherRadius;
+            const dx = other.x - srcX;
+            if (!(dx >= -hitReach && dx <= hitReach)) {
+              continue;
+            }
+            const dy = other.y - srcY;
+            if (
+              !(dy >= -hitReach && dy <= hitReach) ||
+              !(dx * dx + dy * dy <= hitReach * hitReach) ||
+              other.y + otherRadius <= TOP_ENGAGE_Y ||
+              isAsherProtectedFromDamage(other, currentTick)
+            ) {
+              continue;
+            }
+            hitIndices.push(m);
+          }
+        }
+        const hitCount = hitIndices.length;
+        // Insertion-sort ascending by state.ashers index to preserve exact iteration & event order.
+        for (let i = 1; i < hitCount; i += 1) {
+          const key = hitIndices[i]!;
+          let j = i - 1;
+          while (j >= 0 && hitIndices[j]! > key) {
+            hitIndices[j + 1] = hitIndices[j]!;
+            j -= 1;
+          }
+          hitIndices[j + 1] = key;
+        }
+        for (let k = 0; k < hitCount; k += 1) {
+          const m = hitIndices[k]!;
+          const other = ashers[m]!;
+          if (other.hp <= 0 || other.shield <= 0) {
+            continue;
+          }
+          const prevOtherShield = other.shield;
+          other.shield = Math.max(0, prevOtherShield * keepShieldFactor);
+          if (other.tidebringerId === undefined) {
+            other.hardness = computeEffectiveHardness(other);
+          }
+          if (other.isBoss && prevOtherShield > other.shield) {
+            const otherShieldBeforeInterrupt = other.shield;
+            const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
+              state,
+              other,
+              prevOtherShield,
+              prevOtherShield - other.shield,
+              events,
+              resolveChargeInterruptPushbackClearance,
+            );
+            if (otherInterrupted) {
+              if (projGridActive) {
+                projGridDisplaced = true;
+              }
+              invalidateSplitPlacementBatch();
+              if (
+                depth < 1 &&
+                otherShieldBeforeInterrupt > 0 &&
+                other.shield <= 0 &&
+                !isShieldBreakSuppressedExpansion(state)
+              ) {
+                triggerArmorBreakSalvage(state, other, events, depth + 1);
+              }
+              // Charge interrupt may displace subsequent ashers into/out of pulse range;
+              // resume live linear scan from m + 1 for bit-identical parity.
+              linearStart = m + 1;
+              break;
+            }
+          }
+        }
+      } finally {
+        hitIndices.length = 0;
+      }
+      if (linearStart < 0) {
+        return;
+      }
+    }
+
+    for (let m = linearStart; m < ashers.length; m += 1) {
       const other = ashers[m]!;
+      if (other.shield <= 0 || other.hp <= 0 || other.id === sourceId) {
+        continue;
+      }
       const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+      const hitReach = pulseWorldR + otherRadius;
+      const dx = other.x - sourceAsher.x;
+      if (!(dx >= -hitReach && dx <= hitReach)) {
+        continue;
+      }
+      const dy = other.y - sourceAsher.y;
       if (
-        other.id === sourceAsher.id ||
-        other.hp <= 0 ||
-        other.shield <= 0 ||
-        isAsherProtectedFromDamage(other, state.tick) ||
-        other.y + otherRadius <= TOP_ENGAGE_Y
+        !(dy >= -hitReach && dy <= hitReach) ||
+        !(dx * dx + dy * dy <= hitReach * hitReach) ||
+        other.y + otherRadius <= TOP_ENGAGE_Y ||
+        isAsherProtectedFromDamage(other, currentTick)
       ) {
         continue;
       }
-      const dx = other.x - sourceAsher.x;
-      const dy = other.y - sourceAsher.y;
-      const hitReach = pulseWorldR + otherRadius;
-      if (dx * dx + dy * dy <= hitReach * hitReach) {
-        const prevOtherShield = other.shield;
-        other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
-        if (other.tidebringerId === undefined) {
-          other.hardness = computeEffectiveHardness(other);
-        }
-        if (other.isBoss && prevOtherShield > other.shield) {
-          const otherShieldBeforeInterrupt = other.shield;
-          const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
-            state,
-            other,
-            prevOtherShield,
-            prevOtherShield - other.shield,
-            events,
-            resolveChargeInterruptPushbackClearance,
-          );
+      const prevOtherShield = other.shield;
+      other.shield = Math.max(0, prevOtherShield * keepShieldFactor);
+      if (other.tidebringerId === undefined) {
+        other.hardness = computeEffectiveHardness(other);
+      }
+      if (other.isBoss && prevOtherShield > other.shield) {
+        const otherShieldBeforeInterrupt = other.shield;
+        const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
+          state,
+          other,
+          prevOtherShield,
+          prevOtherShield - other.shield,
+          events,
+          resolveChargeInterruptPushbackClearance,
+        );
+        if (otherInterrupted) {
+          if (projGridActive) {
+            projGridDisplaced = true;
+          }
+          invalidateSplitPlacementBatch();
           if (
-            otherInterrupted &&
             depth < 1 &&
             otherShieldBeforeInterrupt > 0 &&
             other.shield <= 0 &&
@@ -2574,6 +3141,10 @@ function applyDamageToAsher(
       events,
       TIDEBRINGER_SUMMON_HELPERS,
     );
+    if (projGridActive) {
+      projGridDisplaced = true;
+    }
+    invalidateSplitPlacementBatch();
     return;
   }
 
@@ -2587,18 +3158,24 @@ function applyDamageToAsher(
       events,
       resolveChargeInterruptPushbackClearance,
     );
-    if (
-      interrupted &&
-      !shieldBroken &&
-      shieldBeforeInterrupt > 0 &&
-      asher.shield <= 0 &&
-      !isShieldBreakSuppressedExpansion(state)
-    ) {
-      triggerArmorBreakSalvage(state, asher, events, 0);
+    if (interrupted) {
+      if (projGridActive) {
+        projGridDisplaced = true;
+      }
+      invalidateSplitPlacementBatch();
+      if (
+        !shieldBroken &&
+        shieldBeforeInterrupt > 0 &&
+        asher.shield <= 0 &&
+        !isShieldBreakSuppressedExpansion(state)
+      ) {
+        triggerArmorBreakSalvage(state, asher, events, 0);
+      }
     }
   }
 
   if (asher.hp <= 0) {
+    notifyAsherDiedForSplitGrid(asher, hpBefore > 0, state.ashers.length);
     const overkillDamage = Math.max(0, appliedHpDamage - hpBefore);
     const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
     const earnedReward = Math.round(asher.reward * rewardMultiplier);
@@ -2637,11 +3214,13 @@ function applyDamageToAsher(
       for (let m = 0; m < state.ashers.length; m += 1) {
         const other = state.ashers[m]!;
         if (other.id !== asher.id && !other.isBoss) {
+          const otherWasAlive = other.hp > 0;
           releaseAsherEmberCharges(state, other);
           other.hp = 0;
           other.shield = 0;
           other.splitCount = 0;
           other.splitIntoId = undefined;
+          notifyAsherDiedForSplitGrid(other, otherWasAlive, state.ashers.length);
         }
       }
     }
@@ -2707,25 +3286,109 @@ function applyDamageToAsher(
         const shrapnelApp = damageAppScratch[shrapnelDepth + 1]!;
         blastTargets.length = 0;
         try {
-          for (let m = 0; m < state.ashers.length; m += 1) {
-            const other = state.ashers[m]!;
-            const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
-            if (
-              other.id === asher.id ||
-              other.hp <= 0 ||
-              isAsherProtectedFromDamage(other, state.tick) ||
-              other.y + otherRadius <= TOP_ENGAGE_Y
-            ) {
-              continue;
+          const ashers = state.ashers;
+          const asherLen = ashers.length;
+          const ax = asher.x;
+          const ay = asher.y;
+          const sourceId = asher.id;
+          const currentTick = state.tick;
+          const baseReach = shrapnelRadius + asherRadius;
+          const canUseProjGrid =
+            projGridActive &&
+            projGridState === state &&
+            !projGridDisplaced &&
+            !projGridStateScratch.hasNonStandardRadius &&
+            asherLen >= projGridStateScratch.gridIndexedLen &&
+            Number.isFinite(ax) &&
+            Number.isFinite(ay);
+
+          if (canUseProjGrid) {
+            const indexedLen = projGridStateScratch.gridIndexedLen;
+            if (projGridStateScratch.engageableCount > 0) {
+              const pad = baseReach + projGridStateScratch.maxAsherRadius;
+              const cMinX = gridCellX(ax - pad);
+              const cMaxX = gridCellX(ax + pad);
+              const cMinY = gridCellY(ay - pad);
+              const cMaxY = gridCellY(ay + pad);
+              for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+                const rowOffset = cy * GRID_COLS;
+                for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+                  let idx = gridHead[rowOffset + cx]!;
+                  while (idx !== -1) {
+                    const other = ashers[idx]!;
+                    if (other.hp > 0 && other.id !== sourceId) {
+                      const otherRadius = other.radius;
+                      const hitReach = baseReach + otherRadius;
+                      const dx = other.x - ax;
+                      if (dx >= -hitReach && dx <= hitReach) {
+                        const dy = other.y - ay;
+                        if (
+                          dy >= -hitReach &&
+                          dy <= hitReach &&
+                          dx * dx + dy * dy <= hitReach * hitReach &&
+                          other.y + otherRadius > TOP_ENGAGE_Y &&
+                          !isAsherProtectedFromDamage(other, currentTick)
+                        ) {
+                          blastTargets.push(other);
+                        }
+                      }
+                    }
+                    idx = gridNext[idx]!;
+                  }
+                }
+              }
             }
-            const dx = other.x - asher.x;
-            const dy = other.y - asher.y;
-            const hitReach = shrapnelRadius + asherRadius + otherRadius;
-            if (dx * dx + dy * dy <= hitReach * hitReach) {
+            if (asherLen > indexedLen) {
+              for (let m = indexedLen; m < asherLen; m += 1) {
+                const other = ashers[m]!;
+                if (other.hp <= 0 || other.id === sourceId) {
+                  continue;
+                }
+                const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+                const hitReach = baseReach + otherRadius;
+                const dx = other.x - ax;
+                if (!(dx >= -hitReach && dx <= hitReach)) {
+                  continue;
+                }
+                const dy = other.y - ay;
+                if (
+                  !(dy >= -hitReach && dy <= hitReach) ||
+                  !(dx * dx + dy * dy <= hitReach * hitReach) ||
+                  other.y + otherRadius <= TOP_ENGAGE_Y ||
+                  isAsherProtectedFromDamage(other, currentTick)
+                ) {
+                  continue;
+                }
+                blastTargets.push(other);
+              }
+            }
+          } else {
+            for (let m = 0; m < asherLen; m += 1) {
+              const other = ashers[m]!;
+              if (other.hp <= 0 || other.id === sourceId) {
+                continue;
+              }
+              const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+              const hitReach = baseReach + otherRadius;
+              const dx = other.x - ax;
+              if (!(dx >= -hitReach && dx <= hitReach)) {
+                continue;
+              }
+              const dy = other.y - ay;
+              if (
+                !(dy >= -hitReach && dy <= hitReach) ||
+                !(dx * dx + dy * dy <= hitReach * hitReach) ||
+                other.y + otherRadius <= TOP_ENGAGE_Y ||
+                isAsherProtectedFromDamage(other, currentTick)
+              ) {
+                continue;
+              }
               blastTargets.push(other);
             }
           }
-          blastTargets.sort(compareAshersById);
+          if (blastTargets.length > 1) {
+            blastTargets.sort(compareAshersById);
+          }
           for (let m = 0; m < blastTargets.length; m += 1) {
             const other = blastTargets[m]!;
             const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
@@ -2899,8 +3562,10 @@ function buildKnockbackSpatialGrid(
   settled: readonly Asher[],
   settledCount = settled.length,
 ): number {
+  resetSplitGridFlags();
+  placementGridActive = false;
   kbGridHead.fill(-1);
-  kbBlockedRadiusHalfPx.fill(Number.POSITIVE_INFINITY);
+  resetKbBlockedRadiusCache();
   let maxRadius = 0;
   for (let i = settledCount - 1; i >= 0; i -= 1) {
     const other = settled[i]!;
@@ -2947,6 +3612,10 @@ function hasOverlapWithGrid(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
+        if (other.hp <= 0) {
+          idx = kbGridNext[idx]!;
+          continue;
+        }
         const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
@@ -2985,6 +3654,10 @@ function minClearanceToGridBounded(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
+        if (other.hp <= 0) {
+          idx = kbGridNext[idx]!;
+          continue;
+        }
         const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
@@ -3028,6 +3701,10 @@ function minClearanceToGridBounded(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
+        if (other.hp <= 0) {
+          idx = kbGridNext[idx]!;
+          continue;
+        }
         const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
@@ -3114,6 +3791,10 @@ function findBestLateralXGrid(
         let idx = kbGridHead[rowOffset + cx]!;
         while (idx !== -1) {
           const other = settled[idx]!;
+          if (other.hp <= 0) {
+            idx = kbGridNext[idx]!;
+            continue;
+          }
           const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
           kbRowXScratch[count] = other.x;
           kbRowYScratch[count] = other.y;
@@ -3201,6 +3882,10 @@ function findBestLateralXGrid(
     kbIntervalEndScratch[0]! > maxX + 1e-4
   ) {
     if (halfIdx >= 0 && radius < kbBlockedRadiusHalfPx[halfIdx]!) {
+      if (kbBlockedRadiusHalfPx[halfIdx] === Number.POSITIVE_INFINITY) {
+        kbBlockedDirtyIndices[kbBlockedDirtyCount] = halfIdx;
+        kbBlockedDirtyCount += 1;
+      }
       kbBlockedRadiusHalfPx[halfIdx] = radius;
     }
     return null;
@@ -3495,6 +4180,9 @@ function applySafeKnockbackBatch(
     if (validCount === 0) {
       return;
     }
+    if (projGridActive) {
+      projGridDisplaced = true;
+    }
 
     const ashers = state.ashers;
     const asherLen = ashers.length;
@@ -3754,6 +4442,9 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
     const defenseLineY = world.defenseLineY;
 
     ensureGridCapacity(asherLen);
+    if (projGridActive) {
+      projGridDisplaced = true;
+    }
     let maxSettledRadius = buildKnockbackSpatialGrid(chargeClearSettledScratch);
     const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
 
@@ -4182,7 +4873,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           );
           const missingHpHeatMult =
             1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
-          const upshiftLaw = getActiveTidebringerRuleOverride(state);
+          const upshiftLaw = resolveActiveTidebringerRuleOverride(state);
           const upshiftLawHeatMult =
             upshiftLaw?.kind === 'redline_brinkmanship'
               ? clamp(sanitizeFinite(upshiftLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
@@ -4275,7 +4966,7 @@ function fireTurretVolley(
   );
   const effectiveInRedline = inRedline && !expansionShotModsScratch.suppressRedlineDamageBonus;
   const redlineDamageMult = effectiveInRedline ? 1 + redlineBonus : 1;
-  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const activeLaw = resolveActiveTidebringerRuleOverride(state);
   const lawHotDamageMult =
     activeLaw?.kind === 'redline_brinkmanship' &&
     !turret.overheated &&
@@ -4900,7 +5591,7 @@ function stepTurret(
     // Ashencrown Phase 1 thermal_suppression slows passive cooling ONLY (never extends overheat lock recovery).
     const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
     const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
-    const coolLaw = getActiveTidebringerRuleOverride(state);
+    const coolLaw = resolveActiveTidebringerRuleOverride(state);
     const lawCoolMult =
       coolLaw?.kind === 'thermal_suppression'
         ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
@@ -5799,20 +6490,33 @@ function buildProjectileSpatialGrid(ashers: readonly Asher[], currentTick: numbe
   const len = ashers.length;
   let engageable = 0;
   let maxRadius = 0;
+  let shielded = 0;
+  let shieldedBosses = 0;
+  let hasNonStandardRadius = false;
   if (len > 0) {
     ensureGridCapacity(len);
     gridHead.fill(-1);
     for (let j = len - 1; j >= 0; j -= 1) {
       const asher = ashers[j]!;
+      const r = asher.radius;
+      if (!(r >= 0 && r <= 10_000)) {
+        hasNonStandardRadius = true;
+      }
       if (
         asher.hp <= 0 ||
         isAsherProtectedFromDamage(asher, currentTick) ||
-        asher.y + asher.radius <= TOP_ENGAGE_Y
+        asher.y + r <= TOP_ENGAGE_Y
       ) {
         continue;
       }
-      if (asher.radius > maxRadius) {
-        maxRadius = asher.radius;
+      if (r > maxRadius) {
+        maxRadius = r;
+      }
+      if (asher.shield > 0) {
+        shielded += 1;
+        if (asher.isBoss) {
+          shieldedBosses += 1;
+        }
       }
       const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
       gridNext[j] = gridHead[cell]!;
@@ -5823,6 +6527,10 @@ function buildProjectileSpatialGrid(ashers: readonly Asher[], currentTick: numbe
   projGridStateScratch.engageableCount = engageable;
   projGridStateScratch.maxAsherRadius = maxRadius;
   projGridStateScratch.gridIndexedLen = len;
+  projGridStateScratch.shieldedCount = shielded;
+  projGridStateScratch.shieldedBossCount = shieldedBosses;
+  projGridStateScratch.hasNonStandardRadius = hasNonStandardRadius;
+  projGridDisplaced = false;
 }
 
 function syncProjectileGridAdditions(
@@ -5858,17 +6566,30 @@ function syncProjectileGridAdditions(
   ensureGridCapacity(len);
   let maxRadius = projGridStateScratch.maxAsherRadius;
   let engageable = projGridStateScratch.engageableCount;
+  let shielded = projGridStateScratch.shieldedCount;
+  let shieldedBosses = projGridStateScratch.shieldedBossCount;
+  let hasNonStandardRadius = projGridStateScratch.hasNonStandardRadius;
   for (let j = indexedLen; j < len; j += 1) {
     const asher = ashers[j]!;
+    const r = asher.radius;
+    if (!(r >= 0 && r <= 10_000)) {
+      hasNonStandardRadius = true;
+    }
     if (
       asher.hp <= 0 ||
       isAsherProtectedFromDamage(asher, currentTick) ||
-      asher.y + asher.radius <= TOP_ENGAGE_Y
+      asher.y + r <= TOP_ENGAGE_Y
     ) {
       continue;
     }
-    if (asher.radius > maxRadius) {
-      maxRadius = asher.radius;
+    if (r > maxRadius) {
+      maxRadius = r;
+    }
+    if (asher.shield > 0) {
+      shielded += 1;
+      if (asher.isBoss) {
+        shieldedBosses += 1;
+      }
     }
     const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
     gridNext[j] = gridHead[cell]!;
@@ -5878,6 +6599,9 @@ function syncProjectileGridAdditions(
   projGridStateScratch.maxAsherRadius = maxRadius;
   projGridStateScratch.engageableCount = engageable;
   projGridStateScratch.gridIndexedLen = len;
+  projGridStateScratch.shieldedCount = shielded;
+  projGridStateScratch.shieldedBossCount = shieldedBosses;
+  projGridStateScratch.hasNonStandardRadius = hasNonStandardRadius;
   return false;
 }
 
@@ -6148,10 +6872,16 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     }
     resetSweptCandidatesScratch();
     resetProjKnockbackScratch();
+    projGridActive = false;
+    projGridState = null;
+    projGridDisplaced = false;
     projGridStateScratch.engageableCount = 0;
     projGridStateScratch.maxAsherRadius = 0;
     projGridStateScratch.gridIndexedLen = 0;
     projGridStateScratch.gridEventCursor = 0;
+    projGridStateScratch.shieldedCount = 0;
+    projGridStateScratch.shieldedBossCount = 0;
+    projGridStateScratch.hasNonStandardRadius = false;
     projHitOutcomeScratch.rawDamage = 0;
     projHitOutcomeScratch.isCrit = false;
     projHitAppliedScratch.appliedDamage = 0;
@@ -6189,6 +6919,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   // Build deterministic spatial grid over engageable, non-transitioning ashers once per tick
   projGridStateScratch.gridEventCursor = events.length;
   buildProjectileSpatialGrid(ashers, state.tick);
+  projGridState = state;
+  projGridActive = true;
+  projGridDisplaced = false;
 
   const candidates = sweptCandidatesScratch;
   spawnedRicochetCount = 0;
@@ -7151,6 +7884,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                       : {}),
                     hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
+                    ...(proj.knockback !== undefined && proj.knockback > 0
+                      ? { knockback: proj.knockback }
+                      : {}),
                   };
                   spawnedRicochetsScratch[spawnedRicochetCount] = childProj;
                   spawnedRicochetCount += 1;
@@ -7636,6 +8372,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       projectiles.push(child);
     }
   }
+
+  projGridActive = false;
+  projGridState = null;
+  projGridDisplaced = false;
+  invalidateSplitPlacementBatch();
 
   if (projExpAnyAsherKilled) {
     let asherWrite = 0;
@@ -12780,13 +13521,26 @@ function runSepPassMovingPairs(
 ): number {
   let hadDeepOverlap = (initFlags & 1) !== 0;
   let hadSevereCrush = (initFlags & 2) !== 0;
+  let hadCriticalCrush = (initFlags & 8) !== 0;
   let anyMovingOverlap = false;
 
   const reverseSweep = (stationaryLen > 0 || enableOffscreenBrake) && (sepPass & 1) === 1;
   // On late corrective passes (sepPass >= 3) near stationary obstacles,
-  // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on severe-crush passes 4-5)
-  // so shallow neighbors can never re-crush a severely compressed pair on the final pass.
-  const lateActiveRatio = sepPass >= 4 ? 0.70 : sepPass === 3 ? 0.78 : 1.0;
+  // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on passes 4-5,
+  // < 0.72 on chain-propagation polish passes 6-9, and < 0.61 on final crush-isolation
+  // polish passes 10-15) so shallow flanking neighbors (0.62..0.70) can never re-crush
+  // a severely compressed pair (< 0.55) while sandwiched chains converge smoothly.
+  const isDampedCrushPolish = sepPass >= 6;
+  const lateActiveRatio =
+    sepPass >= 10
+      ? 0.61
+      : isDampedCrushPolish
+        ? 0.72
+        : sepPass >= 4
+          ? 0.70
+          : sepPass === 3
+            ? 0.78
+            : 1.0;
   const hasStat = stationaryLen > 0;
   const statYLow = statIndexMinY;
   const statYHigh = statIndexMaxY;
@@ -13012,6 +13766,8 @@ function runSepPassMovingPairs(
           weightAX = weightA * 0.5;
           weightBX = 0;
         }
+      } else if (isDampedCrushPolish) {
+        // Keep strictly symmetric damped lateral weights during Step 4 polishPass.
       } else if (aWallMergeRightOfWay) {
         weightAX = 0;
         weightBX = 1;
@@ -13080,13 +13836,21 @@ function runSepPassMovingPairs(
       deepOverlap || Math.abs(dy) <= Math.abs(dx) * 1.15
         ? Math.min(neededDx, radialOverlap * (1 + stiffness))
         : Math.min(neededDx, radialOverlap * stiffness * 2.0);
-    const pushX =
-      aWallMergeRightOfWay || bWallMergeRightOfWay
-        ? Math.min(MAX_SEPARATION_X_STEP * 1.35, neededDx)
-        : Math.min(
-            maxPushX,
-            overlapScaledDx * stiffness + (deepOverlap ? radialOverlap * 0.35 : 0),
-          );
+    let pushX: number;
+    if (isDampedCrushPolish) {
+      const targetPolishDist = minDist * lateActiveRatio;
+      const targetPolishDx = Math.sqrt(Math.max(0, targetPolishDist * targetPolishDist - dy * dy));
+      const neededPolishDx = Math.max(0, targetPolishDx - Math.abs(dx));
+      pushX = Math.min(MAX_SEPARATION_X_STEP * 0.85, neededPolishDx * 0.45);
+    } else {
+      pushX =
+        aWallMergeRightOfWay || bWallMergeRightOfWay
+          ? Math.min(MAX_SEPARATION_X_STEP * 1.35, neededDx)
+          : Math.min(
+              maxPushX,
+              overlapScaledDx * stiffness + (deepOverlap ? radialOverlap * 0.35 : 0),
+            );
+    }
 
     if (pushX > 0) {
       const preXB = mPreX[j]!;
@@ -13172,7 +13936,9 @@ function runSepPassMovingPairs(
     // clamping newly-entering units (preY < 0 -> y >= 0) to minY = 0 and enforcing
     // strict FIFO (smaller id = front) in the entry staging band so waiting units at y === 0
     // are never skipped or leapfrogged by younger/faster newcomers.
-    if (ay >= 0 && by >= 0) {
+    // During post-brake X-only damped crush polish (sepPass >= 6), skip Y separation completely
+    // so polish operates strictly against final post-brake Y without creating phantom forward-Y.
+    if (ay >= 0 && by >= 0 && !isDampedCrushPolish) {
       const preYB = mPreY[j]!;
       const dxAfter = ax - bx;
       const dyAfter = ay - by;
@@ -13324,7 +14090,7 @@ function runSepPassMovingPairs(
         by = resolvedBY;
         mY[i] = ay;
         mY[j] = by;
-        if (!hadDeepOverlap || !hadSevereCrush) {
+        if (!hadDeepOverlap || !hadSevereCrush || !hadCriticalCrush) {
           const finalDx = ax - bx;
           const finalDy = ay - by;
           const finalDistSq = finalDx * finalDx + finalDy * finalDy;
@@ -13334,13 +14100,18 @@ function runSepPassMovingPairs(
           if (finalDistSq < (minDist * 0.64) * (minDist * 0.64)) {
             hadSevereCrush = true;
           }
+          if (finalDistSq < (minDist * 0.585) * (minDist * 0.585)) {
+            hadCriticalCrush = true;
+          }
         }
       }
     }
   }
   // Post-pass verification over candidate pairs so mid-pass re-compression by later pairs
-  // can never mask a severe crush (< 0.64 * minDist) and trigger premature early exit.
-  if (!hadDeepOverlap || !hadSevereCrush) {
+  // can never mask a severe (< 0.64 * minDist) or critical (< 0.585 * minDist, checked on sepPass >= 5)
+  // crush and trigger premature early exit.
+  const needCriticalCheck = sepPass >= 5 && !hadCriticalCrush;
+  if (!hadDeepOverlap || !hadSevereCrush || needCriticalCheck) {
     for (let p = 0; p < pairCount; p += 1) {
       const i = pA[p]!;
       const j = pB[p]!;
@@ -13358,13 +14129,24 @@ function runSepPassMovingPairs(
         hadDeepOverlap = true;
         if (fDistSq < (minDist * 0.64) * (minDist * 0.64)) {
           hadSevereCrush = true;
-          break;
+          if (!needCriticalCheck) {
+            break;
+          }
+          if (fDistSq < (minDist * 0.585) * (minDist * 0.585)) {
+            hadCriticalCrush = true;
+            break;
+          }
         }
       }
     }
   }
 
-  return (hadDeepOverlap ? 1 : 0) | (hadSevereCrush ? 2 : 0) | (anyMovingOverlap ? 4 : 0);
+  return (
+    (hadDeepOverlap ? 1 : 0) |
+    (hadSevereCrush ? 2 : 0) |
+    (anyMovingOverlap ? 4 : 0) |
+    (hadCriticalCrush ? 8 : 0)
+  );
 }
 
 function clampBrakeMinYAgainstStationaryUnderside(
@@ -13895,6 +14677,7 @@ function separateMovingAshers(
   // Sort stationary obstacles in ascending id order once, build zero-GC Y-band & fine-grid indices,
   // part halted spitters out of approaching moving Bosses & pocketed movers, then resolve lateral
   // overlaps among halted stopRange > 0 non-boss units while leaving Bosses & speed=0 dummies untouched.
+  let hasStunnedImmovStat = false;
   if (stationaryLen > 0) {
     if (stationaryLen > 1 && !isStatSortedById) {
       for (let i = 1; i < stationaryLen; i += 1) {
@@ -13924,6 +14707,9 @@ function separateMovingAshers(
       if (!canSep) {
         immovStatIndicesScratch[immovStatCount] = sIdx;
         immovStatCount += 1;
+        if (!s.isBoss && (s.stunTicksLeft ?? 0) > 0) {
+          hasStunnedImmovStat = true;
+        }
       }
       if (s.y < sMinY) sMinY = s.y;
       if (s.y > sMaxY) sMaxY = s.y;
@@ -14279,6 +15065,52 @@ function separateMovingAshers(
       statMaxR,
       anyOffscreenStaged,
     );
+  }
+
+  // Step 4: Emergency post-brake X-only damped contraction-mapping polish when a #44-stunned
+  // non-boss immovable roadblock (or wake-up tick while Capacitor Strike is active) leaves any
+  // critical mover-mover crush (< 0.585 * minDist) after Step 3 traffic braking.
+  // Passes 6-9 propagate chain slack at 0.72; passes 10-15 isolate remaining <0.61 crushes from
+  // already-legal 0.62..0.70 flanks against the final post-brake mY coordinates (zero phantom Y).
+  const allowStunCrushPolish =
+    hasStunnedImmovStat || state.expansionMods?.hasCapacitorStrike === true;
+  if (allowStunCrushPolish && pairCount > 0) {
+    let hasPostBrakeCriticalCrush = false;
+    for (let p = 0; p < pairCount; p += 1) {
+      const pi = pairAScratch[p]!;
+      const pj = pairBScratch[p]!;
+      const pMinDist = (mRScratch[pi]! + mRScratch[pj]!) * ASHER_SEPARATION_RATIO;
+      const pdx = mXScratch[pi]! - mXScratch[pj]!;
+      if (pdx >= pMinDist || pdx <= -pMinDist) {
+        continue;
+      }
+      const pdy = mYScratch[pi]! - mYScratch[pj]!;
+      if (pdy >= pMinDist || pdy <= -pMinDist) {
+        continue;
+      }
+      if (pdx * pdx + pdy * pdy < (pMinDist * 0.585) * (pMinDist * 0.585)) {
+        hasPostBrakeCriticalCrush = true;
+        break;
+      }
+    }
+    if (hasPostBrakeCriticalCrush) {
+      for (let polishPass = 6; polishPass < 16; polishPass += 1) {
+        const polishFlags = runSepPassMovingPairs(
+          polishPass,
+          pairCount,
+          stationaryLen,
+          roadLeft,
+          roadRight,
+          midX,
+          maxRadius,
+          0,
+          anyOffscreenStaged,
+        );
+        if ((polishFlags & 8) === 0) {
+          break;
+        }
+      }
+    }
   }
 
   // Write final SoA coordinates back to moving Asher instances
@@ -15073,7 +15905,7 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
-      const moveLaw = getActiveTidebringerRuleOverride(state);
+      const moveLaw = resolveActiveTidebringerRuleOverride(state);
       const lawNonBossSpeedMult =
         moveLaw?.kind === 'swarm_tempo_surge'
           ? clamp(sanitizeFinite(moveLaw.enemySpeedMultiplier, 1, 1, 2.5), 1, 2.5)
@@ -15827,10 +16659,12 @@ export function stepSim(
   advanceSimTickClock(state);
 
   const events: SimEvent[] = [];
-  sameTickOffspringCount = 0;
+  resetSameTickOffspringIds();
 
   try {
     state.turret.recoil = Math.max(0, state.turret.recoil - FIXED_DT * 9);
+    stepRuleBossesScratch.length = 0;
+    stepRuleBossesState = state;
     for (let i = 0; i < state.ashers.length; i += 1) {
       const asher = state.ashers[i]!;
       if (asher.hitFlashMs > 0) {
@@ -15854,6 +16688,9 @@ export function stepSim(
         ) {
           asher.vy = asher.speed;
         }
+      }
+      if (asher.isBoss && asher.hp > 0 && asher.tidebringerId !== undefined) {
+        stepRuleBossesScratch.push(asher);
       }
     }
 
@@ -15886,6 +16723,7 @@ export function stepSim(
     let finalizedEarlyVictory = false;
     stepBurnZones(state, events);
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+      clearStepRuleBossesCache();
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
       finalizedEarlyVictory = true;
     }
@@ -15893,6 +16731,7 @@ export function stepSim(
       updateTurretAim(state, input);
       stepTurret(state, input, events, cardPoolOverride);
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
         finalizedEarlyVictory = true;
       }
@@ -15906,6 +16745,7 @@ export function stepSim(
         releaseActiveAuraEmitters(acquiredDeployableAuras);
       }
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
         finalizedEarlyVictory = true;
       }
@@ -15913,6 +16753,7 @@ export function stepSim(
     if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
       stepProjectilesAndDamage(state, events);
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
         finalizedEarlyVictory = true;
       }
@@ -15921,6 +16762,7 @@ export function stepSim(
       stepAshersAndBreaches(state, events, cardPoolOverride);
     }
 
+    clearStepRuleBossesCache();
     if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
     }
@@ -15937,6 +16779,10 @@ export function stepSim(
     state.lastEvents = events;
     return events;
   } finally {
-    sameTickOffspringCount = 0;
+    clearStepRuleBossesCache();
+    splitChildSpecCache = null;
+    splitChildSpecCacheId = '';
+    splitChildSpecCacheTide = -1;
+    resetSameTickOffspringIds();
   }
 }

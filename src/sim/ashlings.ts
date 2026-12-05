@@ -389,6 +389,7 @@ export type ScorchHexerChargeSnapshot = Pick<
 > & {
   readonly archetype?: Asher['archetype'];
   readonly hp?: number;
+  readonly stunTicksLeft?: number;
 };
 
 /**
@@ -403,6 +404,13 @@ export function computeScorchHexerChargeRatio(
     return 0;
   }
   if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
+    return 0;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return 0;
   }
   const isHeatSpitter =
@@ -453,11 +461,19 @@ export function isHeatRangedChargingBraced(
     readonly stopRange?: number;
     readonly rangedAttackIntervalTicks?: number;
     readonly rangedCooldownTicks?: number;
+    readonly stunTicksLeft?: number;
     readonly y: number;
   },
   defenseLineY: number,
 ): boolean {
   if (asher.isBoss) {
+    return false;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return false;
   }
   const heatOnHit = asher.turretHeatOnHit;

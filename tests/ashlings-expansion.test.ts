@@ -174,6 +174,7 @@ import {
   type TurretHitEvent,
   type TurretSpec,
 } from '../src/sim/index.ts';
+import { spawnAsherFromSpec } from '../src/sim/tide.ts';
 
 // ---------------------------------------------------------------------------
 // WCAG 1.4.11 Contrast & Relative Luminance Helpers
@@ -26523,6 +26524,315 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         }
       } finally {
         s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('37. Audit 4378ca0c Sim & Physics Fixes (Commit 34A)', () => {
+    it('37.1 [4378ca0c #4 · P1 Class 1] stunned #8 scorch-hexer (stunTicksLeft > 0) clears charge-brace & charge ratio and takes full combat knockback', () => {
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+
+      // Pure helper contract: stunned #8 must NOT report charging or knockback-braced
+      const probe = {
+        kind: 'scorch-hexer',
+        archetype: 'spitter' as const,
+        isBoss: false,
+        hp: 80,
+        turretHeatOnHit: hexSpec.turretHeatOnHit,
+        stopRange: hexSpec.stopRange,
+        rangedAttackIntervalTicks: Math.round((hexSpec.attackCooldownSec ?? 2.3) * 60),
+        rangedCooldownTicks: 20,
+        y: stopY,
+        stunTicksLeft: 90,
+      };
+      expect(isHeatRangedChargingBraced(probe, DEFENSE_LINE_Y)).toBe(false);
+      expect(computeScorchHexerChargeRatio(probe, DEFENSE_LINE_Y)).toBe(0);
+      // Unstunned control still braces & reports active charge ratio
+      expect(isHeatRangedChargingBraced({ ...probe, stunTicksLeft: 0 }, DEFENSE_LINE_Y)).toBe(true);
+      expect(computeScorchHexerChargeRatio({ ...probe, stunTicksLeft: 0 }, DEFENSE_LINE_Y)).toBeGreaterThan(0.4);
+
+      // Live sim check: stunned #8 mid-charge window receives knockback identically to stunned #8 outside charge window
+      const turretOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const makeShotSim = (seed: number, initCd: number): { state: SimState; hex: Asher } => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: {
+            ...turretOpts.turretSpec,
+            damage: 20,
+            critChance: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            knockback: 60,
+          },
+          tideProvider: makeSoloTide(
+            [{ spec: { ...hexSpec, maxHp: 500 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+            8,
+          ),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 500 }, TURRET_X, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 90;
+        hex.rangedCooldownTicks = initCd;
+        return { state: st, hex };
+      };
+
+      const { state: stMid, hex: hexMid } = makeShotSim(37101, 20);
+      const { state: stIdle, hex: hexIdle } = makeShotSim(37102, 100);
+      for (let t = 0; t < 25; t += 1) {
+        stepSim(stMid, { aimX: TURRET_X, aimY: stopY, holdFire: t === 0 }, undefined, pool);
+        stepSim(stIdle, { aimX: TURRET_X, aimY: stopY, holdFire: t === 0 }, undefined, pool);
+      }
+      expect(hexMid.hp).toBeLessThan(500);
+      expect(hexIdle.hp).toBeLessThan(500);
+      expect(hexMid.y, 'stunned #8 in charge window must be knocked back, not frozen at stopY').toBeLessThan(stopY - 25);
+      expect(hexMid.y).toBeCloseTo(hexIdle.y, 4);
+    });
+
+    it('37.2 [Locked Mainline-1 Contract Parity · ASHLINGS.md:255] paired #9 ash-warders share non-stacking 32% Bulwark DR & crown parity, solo #9 takes 100% dmg, and Boss escort_bulwark never leaks onto #9', () => {
+      const warderSpec = makeDataAsherSpec('ash-warder', 12);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 12);
+      const turretOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const exactTurret: TurretSpec = {
+        ...turretOpts.turretSpec,
+        damage: 100,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        knockback: 0,
+        pierce: 0,
+      };
+      const runDamageProbe = (seed: number, withPartner: boolean, targetAlly: boolean): number => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: exactTurret,
+          tideProvider: makeSoloTide([], 8),
+        });
+        st.phase = 'combat';
+        st.tide = 12;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const w1 = spawnAsherFromSpec(
+          st,
+          { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+          TURRET_X,
+          [],
+          360,
+        );
+        w1.vy = 0;
+        let victim: Asher = w1;
+        if (withPartner) {
+          const w2 = spawnAsherFromSpec(
+            st,
+            { ...warderSpec, maxHp: 500, maxShield: 0, shieldDamageReduction: 0, hardness: 0, speed: 0 },
+            TURRET_X + 60,
+            [],
+            360,
+          );
+          w2.vy = 0;
+        }
+        if (targetAlly) {
+          const ally = spawnAsherFromSpec(
+            st,
+            { ...draggerSpec, maxHp: 500, maxShield: 0, hardness: 0, speed: 0 },
+            TURRET_X,
+            [],
+            420,
+          );
+          ally.vy = 0;
+          victim = ally;
+        }
+        const hpBefore = victim.hp;
+        for (let t = 0; t < 30 && victim.hp === hpBefore; t += 1) {
+          stepSim(st, { aimX: victim.x, aimY: victim.y, holdFire: t === 0 });
+        }
+        return hpBefore - victim.hp;
+      };
+
+      const soloWarderDmg = runDamageProbe(37201, false, false);
+      const pairedWarderDmg = runDamageProbe(37202, true, false);
+      const protectedAllyDmg = runDamageProbe(37203, false, true);
+
+      expect(soloWarderDmg).toBeCloseTo(100, 4);
+      expect(pairedWarderDmg, 'locked Mainline-1 contract: paired #9 ash-warder receives non-stacking 32% Bulwark DR').toBeCloseTo(68, 4);
+      expect(protectedAllyDmg, 'non-warder ally inside #9 aura must still receive 32% Bulwark DR').toBeCloseTo(68, 4);
+
+      // Scene-side crown classification must mirror engine.ts: paired #9 gets source=2, solo #9 inside Boss escort_bulwark gets source=0
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        classifyBulwarkProtectionSource(asher: Asher): 0 | 1 | 2;
+        activeBulwarkEmitterCount: number;
+        bulwarkEmitterPool: Array<{ id: number; simX: number; simY: number; radiusSq: number; dr?: number }>;
+        activeBossEscortAuraCount: number;
+        bossEscortAuraPool: Array<{ id: number; simX: number; simY: number; radiusSq: number; dr?: number }>;
+      };
+      try {
+        s.activeBulwarkEmitterCount = 2;
+        s.bulwarkEmitterPool[0] = { id: 1, simX: 270, simY: 360, radiusSq: 101.25 * 101.25, dr: 0.32 };
+        s.bulwarkEmitterPool[1] = { id: 2, simX: 330, simY: 360, radiusSq: 101.25 * 101.25, dr: 0.32 };
+        s.activeBossEscortAuraCount = 1;
+        s.bossEscortAuraPool[0] = { id: 99, simX: 270, simY: 340, radiusSq: 160 * 160, dr: 0.25 };
+        const fakeWarder = {
+          id: 1,
+          kind: 'ash-warder',
+          isBoss: false,
+          x: 270,
+          y: 360,
+          radius: 17,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        } as unknown as Asher;
+        const fakeAlly = {
+          id: 3,
+          kind: 'ash-dragger',
+          isBoss: false,
+          x: 270,
+          y: 420,
+          radius: 11,
+        } as unknown as Asher;
+        expect(s.classifyBulwarkProtectionSource(fakeWarder)).toBe(2);
+        expect(s.classifyBulwarkProtectionSource(fakeAlly)).toBe(2);
+        // Solo warder with ONLY Boss escort_bulwark nearby must NOT receive Boss escort crown (0)
+        s.activeBulwarkEmitterCount = 1;
+        expect(s.classifyBulwarkProtectionSource(fakeWarder)).toBe(0);
+        expect(s.classifyBulwarkProtectionSource(fakeAlly)).toBe(2);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('37.3 [4378ca0c #6 · P2 Class 4] #44-stunned non-spitter + #8 scorch-hexer full-width roadblock maintains >= 0.55 mover-mover clearance across live, pre-C33, Repro-A/B (live vacuum), baseX=72 shifts & t=179 stun-expiry wake-up with 0 backward-Y and 0 OOB', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly s10Speed?: number;
+        readonly s12Speed?: number;
+        readonly baseX?: number;
+        readonly xShift: number;
+        readonly rowSpacing: number;
+        readonly rows?: number;
+        readonly useBrood?: boolean;
+        readonly withVacuum?: boolean;
+      }> = [
+        { label: 'live(88.5/24) shift=0 row=40', xShift: 0, rowSpacing: 40 },
+        { label: 'live(88.5/24) shift=+6 row=40 (was 0.4964 @t=179)', xShift: 6, rowSpacing: 40 },
+        { label: 'live(88.5/24) shift=0 row=34 (was 0.5091 @t=179)', xShift: 0, rowSpacing: 34 },
+        { label: '4378ca0c repro (84/19.5) shift=0 row=40 (was 0.4824 / 0.5428 @t=179)', s10Speed: 84, s12Speed: 19.5, xShift: 0, rowSpacing: 40 },
+        { label: '4378ca0c Repro-A baseX=72 xShift=-12 row=32 6x8 #12/#10/#11 (was 0.5342)', baseX: 72, xShift: -12, rowSpacing: 32, rows: 6, useBrood: true },
+        { label: '4378ca0c unseen baseX=72 xShift=+12 row=32 6x8 (was 0.5309)', baseX: 72, xShift: 12, rowSpacing: 32, rows: 6, useBrood: true },
+        { label: '4378ca0c unseen baseX=72 xShift=+18 row=30 6x8 (was 0.5236)', baseX: 72, xShift: 18, rowSpacing: 30, rows: 6, useBrood: true },
+        { label: '4378ca0c Repro-B xShift=+6 row=34 +live vacuum (was 0.4874)', xShift: 6, rowSpacing: 34, rows: 6, useBrood: true, withVacuum: true },
+      ];
+
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+      for (const cfg of cases) {
+        const st = createSimState(42, {
+          turretSpec: cfg.withVacuum
+            ? { ...lanceOpts.turretSpec, damage: 4, knockback: 0, critChance: 0, pierce: 5 }
+            : ridgeOpts.turretSpec,
+          maxHp: 99_999,
+          enableUpgrades: false,
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        if (cfg.withVacuum) {
+          expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', pool)).toBe(true);
+        }
+        const s7 = makeDataAsherSpec('slag-aegis', 15);
+        const s8 = makeDataAsherSpec('scorch-hexer', 15);
+        const s11 = makeDataAsherSpec('cinder-brood', 15);
+        const baseS12 = makeDataAsherSpec('kiln-ram', 15);
+        const baseS10 = makeDataAsherSpec('flare-skitter', 15);
+        const s12 = cfg.s12Speed !== undefined ? { ...baseS12, speed: cfg.s12Speed } : baseS12;
+        const s10 = cfg.s10Speed !== undefined ? { ...baseS10, speed: cfg.s10Speed } : baseS10;
+        const stopY = st.world.defenseLineY - s8.stopRange!;
+
+        for (let i = 0; i < 6; i += 1) {
+          const a = spawnAsherFromSpec(st, i % 2 === 0 ? s7 : s12, 85 + i * 68, [], stopY);
+          a.stunTicksLeft = 180;
+          a.vy = 0;
+        }
+        for (let i = 0; i < 5; i += 1) {
+          const h = spawnAsherFromSpec(st, s8, 119 + i * 68, [], stopY);
+          h.vy = 0;
+        }
+        const rows = cfg.rows ?? 5;
+        const baseX = cfg.baseX ?? 82;
+        for (let row = 0; row < rows; row += 1) {
+          for (let col = 0; col < 8; col += 1) {
+            const laneX = Math.min(470, Math.max(70, baseX + col * 52 + cfg.xShift));
+            const spec = cfg.useBrood
+              ? col % 3 === 0
+                ? s12
+                : col % 3 === 1
+                  ? s10
+                  : s11
+              : col % 2 === 0
+                ? s12
+                : s10;
+            const u = spawnAsherFromSpec(st, spec, laneX, [], stopY - 45 - row * cfg.rowSpacing);
+            if (u.kind === 'kiln-ram') {
+              u.hp = u.maxHp * 0.4;
+            }
+          }
+        }
+
+        let minPairRatio = Number.POSITIVE_INFINITY;
+        let worstDesc = '';
+        let observedVacuumLane = false;
+        const prevYById = new Map<number, number>();
+        for (const a of st.ashers) {
+          prevYById.set(a.id, a.y);
+        }
+
+        // Step well past the 180-tick stun expiry (t=179 wake-up cliff) through t=220
+        for (let t = 0; t <= 220; t += 1) {
+          stepSim(
+            st,
+            { aimX: TURRET_X, aimY: stopY, holdFire: cfg.withVacuum === true && t % 12 === 0 },
+            undefined,
+            pool,
+          );
+          if ((st.vacuumLanes?.length ?? 0) > 0) {
+            observedVacuumLane = true;
+          }
+          for (let i = 0; i < st.ashers.length; i += 1) {
+            const a = st.ashers[i]!;
+            expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+            expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+            const prevY = prevYById.get(a.id);
+            if (prevY !== undefined) {
+              expect(a.y, `[${cfg.label}] tick ${t} ${a.kind}#${a.id} backward-Y`).toBeGreaterThanOrEqual(prevY - 1e-6);
+            }
+            prevYById.set(a.id, a.y);
+            for (let j = i + 1; j < st.ashers.length; j += 1) {
+              const b = st.ashers[j]!;
+              const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (r < minPairRatio) {
+                minPairRatio = r;
+                worstDesc = `t=${t} ${a.kind}#${a.id} vs ${b.kind}#${b.id} r=${r.toFixed(4)}`;
+              }
+            }
+          }
+        }
+
+        if (cfg.withVacuum) {
+          expect(observedVacuumLane, '[Repro-B] #30 vacuum-slipstream lane must actually spawn').toBe(true);
+        }
+        expect(minPairRatio, `[${cfg.label}] stunned roadblock crush: ${worstDesc}`).toBeGreaterThanOrEqual(0.55);
       }
     });
   });
