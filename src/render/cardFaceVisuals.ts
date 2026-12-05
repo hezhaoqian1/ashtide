@@ -154,6 +154,7 @@ export interface QuenchCryoConeOptions {
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly seed?: number | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface FuelAirDetonationOptions {
@@ -175,6 +176,7 @@ export interface BulwarkSlamRingOptions {
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface FurnaceOverpressureBlastOptions {
@@ -3263,6 +3265,8 @@ export function drawArcChainBolt(
   const coreAlpha = baseAlpha * (opts.viaPylon ? lerp(0.80, 0.98, effFlash) : lerp(0.78, 0.98, effFlash));
   const outerW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
   const coreW = opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash);
+  const isBright = baseAlpha >= 0.20;
+  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash);
 
   const dx = ex - sx;
   const dy = ey - sy;
@@ -3270,8 +3274,17 @@ export function drawArcChainBolt(
 
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
-    g.fillStyle(coreColor, coreAlpha);
     const nodeR = opts.viaPylon ? 3.5 : 2.6;
+    if (isBright) {
+      const backNodeR = nodeR + 1.0;
+      g.fillStyle(0x0d1015, backAlpha);
+      if (hasClip) {
+        fillClippedDiamond(g, sx, sy, backNodeR, loX, hiX, loY, hiY);
+      } else {
+        fillDiamond(g, sx, sy, backNodeR, backNodeR);
+      }
+    }
+    g.fillStyle(coreColor, coreAlpha);
     if (hasClip) {
       fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
     } else {
@@ -3307,15 +3320,31 @@ export function drawArcChainBolt(
   ARC_BOLT_SCRATCH_XY[segCount * 2] = ex;
   ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
 
+  // [R58-F4] Pass 0 (bright mode only): +2.0px 0x0d1015 @ 0.75-0.76 dark backing
+  if (isBright) {
+    drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  }
+
   // Pass 1: outer electric halo
   drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW, outerColor, outerAlpha, opts.clipBounds);
 
   // Pass 2: inner bright filament core
   drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, coreW, coreColor, coreAlpha, opts.clipBounds);
 
-  // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds)
+  // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds, dark-backed in bright mode)
   const nodeR = opts.viaPylon ? 3.4 : 2.6;
   const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
+  if (isBright) {
+    const backNodeR = nodeR + 1.0;
+    g.fillStyle(0x0d1015, backAlpha);
+    if (hasClip) {
+      fillClippedDiamond(g, sx, sy, backNodeR, loX, hiX, loY, hiY);
+      fillClippedDiamond(g, ex, ey, backNodeR, loX, hiX, loY, hiY);
+    } else {
+      fillDiamond(g, sx, sy, backNodeR, backNodeR);
+      fillDiamond(g, ex, ey, backNodeR, backNodeR);
+    }
+  }
   g.fillStyle(coreColor, nodeAlpha);
   if (hasClip) {
     fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
@@ -3629,11 +3658,26 @@ export function drawGuardrailBankshotSpark(
       hiY,
     );
   }
+  const isBright = baseAlpha >= 0.20;
+  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash);
+  const rayW = lerp(1.8, 2.5, effFlash);
+  if (isBright && raySegs > 0) {
+    // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing on ricochet rays
+    strokeScratchSegs(
+      g,
+      BATCH2A_SEG_SCRATCH,
+      raySegs,
+      rayW + 2.0,
+      0x0d1015,
+      backAlpha,
+      opts.clipBounds,
+    );
+  }
   strokeScratchSegs(
     g,
     BATCH2A_SEG_SCRATCH,
     raySegs,
-    lerp(1.8, 2.5, effFlash),
+    rayW,
     outerColor,
     baseAlpha * lerp(0.84, 0.96, effFlash),
     opts.clipBounds,
@@ -3645,10 +3689,18 @@ export function drawGuardrailBankshotSpark(
     const dxOut = Math.abs(x - clamp(x, loX, hiX));
     const dyOut = Math.abs(y - clamp(y, loY, hiY));
     if (dxOut + dyOut < coreR) {
+      if (isBright) {
+        g.fillStyle(0x0d1015, backAlpha);
+        fillClippedDiamond(g, x, y, coreR + 1.0, loX, hiX, loY, hiY);
+      }
       g.fillStyle(coreColor, coreAlpha);
       fillClippedDiamond(g, x, y, coreR, loX, hiX, loY, hiY);
     }
   } else {
+    if (isBright) {
+      g.fillStyle(0x0d1015, backAlpha);
+      fillDiamond(g, x, y, coreR + 1.0, coreR + 1.0);
+    }
     g.fillStyle(coreColor, coreAlpha);
     fillDiamond(g, x, y, coreR, coreR);
   }
@@ -3679,12 +3731,17 @@ export function drawConcussionShockRing(
     return;
   }
   const visFade = (1 - t * t) * alphaScale;
+  const isBright = alphaScale >= 0.99;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
   const curR = Math.max(4, radius * (0.28 + 0.72 * t));
   const innerR = curR * 0.72;
 
   const outerColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
   const innerColor = lerpColorHex(0xee9e50, 0xffd596, effFlash);
+
+  const outerW = lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade);
+  const innerW = lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade);
 
   if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
@@ -3696,6 +3753,24 @@ export function drawConcussionShockRing(
     const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
     const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
+    const flankStartR = curR * 0.16;
+    const flankW = lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade);
+    const flankAlpha = visFade * lerp(0.88, 0.96, effFlash);
+    const spineW = lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade);
+    const spineAlpha = visFade * lerp(0.86, 0.94, effFlash);
+
+    // [R58-F4] Bright-mode unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing underneath cone arcs, rails & spine
+    if (isBright) {
+      drawArcOutlineFast(g, x, y, curR, startAngle, endAngle, 8, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+      drawArcOutlineFast(g, x, y, innerR, startAngle, endAngle, 6, innerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+      if (typeof g.fillTriangle === 'function') {
+        let bs = false;
+        bs = emitRadialRibbonFast(g, x, y, startAngle, flankStartR, curR, 0, flankW + 2.0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+        bs = emitRadialRibbonFast(g, x, y, endAngle, flankStartR, curR, flankW + 2.0, 0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+        emitRadialRibbonFast(g, x, y, opts.angle, curR * 0.22, curR * 0.90, (spineW + 2.0) * 0.5, (spineW + 2.0) * 0.5, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+      }
+    }
+
     // 1. Primary 90-degree outer shock front arc
     drawArcOutlineFast(
       g,
@@ -3705,16 +3780,13 @@ export function drawConcussionShockRing(
       startAngle,
       endAngle,
       8,
-      lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+      outerW,
       outerColor,
       visFade * lerp(0.90, 0.98, effFlash),
       opts.clipBounds,
     );
 
     // 2. Flanking 90-degree directional cone boundary rails
-    const flankStartR = curR * 0.16;
-    const flankW = lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade);
-    const flankAlpha = visFade * lerp(0.88, 0.96, effFlash);
     if (typeof g.fillTriangle === 'function') {
       let flankStyleSet = false;
       flankStyleSet = emitRadialRibbonFast(
@@ -3763,32 +3835,9 @@ export function drawConcussionShockRing(
       const cosR = Math.cos(endAngle);
       const sinR = Math.sin(endAngle);
       let flankSegs = 0;
-      flankSegs = appendClippedSeg(
-        MARKER_SEG_SCRATCH,
-        flankSegs,
-        x + cosL * flankStartR,
-        y + sinL * flankStartR,
-        x + cosL * curR,
-        y + sinL * curR,
-        hasClip,
-        loX,
-        hiX,
-        loY,
-        hiY,
-      );
-      flankSegs = appendClippedSeg(
-        MARKER_SEG_SCRATCH,
-        flankSegs,
-        x + cosR * flankStartR,
-        y + sinR * flankStartR,
-        x + cosR * curR,
-        y + sinR * curR,
-        hasClip,
-        loX,
-        hiX,
-        loY,
-        hiY,
-      );
+      flankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, flankSegs, x + cosL * flankStartR, y + sinL * flankStartR, x + cosL * curR, y + sinL * curR, hasClip, loX, hiX, loY, hiY);
+      flankSegs = appendClippedSeg(MARKER_SEG_SCRATCH, flankSegs, x + cosR * flankStartR, y + sinR * flankStartR, x + cosR * curR, y + sinR * curR, hasClip, loX, hiX, loY, hiY);
+      if (isBright) strokeScratchSegs(g, MARKER_SEG_SCRATCH, flankSegs, flankW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
       strokeScratchSegs(g, MARKER_SEG_SCRATCH, flankSegs, flankW, outerColor, flankAlpha, opts.clipBounds);
     }
 
@@ -3801,15 +3850,13 @@ export function drawConcussionShockRing(
       startAngle,
       endAngle,
       6,
-      lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+      innerW,
       innerColor,
       visFade * lerp(0.88, 0.96, effFlash),
       opts.clipBounds,
     );
 
     // 4. Center directional impulse spine along opts.angle
-    const spineW = lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade);
-    const spineAlpha = visFade * lerp(0.86, 0.94, effFlash);
     if (typeof g.fillTriangle === 'function') {
       emitRadialRibbonFast(
         g,
@@ -3834,6 +3881,7 @@ export function drawConcussionShockRing(
     } else {
       const cosC = Math.cos(opts.angle);
       const sinC = Math.sin(opts.angle);
+      if (isBright) drawSegmentQuadFast(g, x + cosC * (curR * 0.22), y + sinC * (curR * 0.22), x + cosC * (curR * 0.90), y + sinC * (curR * 0.90), spineW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
       drawSegmentQuadFast(
         g,
         x + cosC * (curR * 0.22),
@@ -3849,13 +3897,18 @@ export function drawConcussionShockRing(
     return;
   }
 
+  if (isBright) {
+    drawRingOutlineFast(g, x, y, curR, 12, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+    drawRingOutlineFast(g, x, y, innerR, 8, innerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  }
+
   drawRingOutlineFast(
     g,
     x,
     y,
     curR,
     12,
-    lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+    outerW,
     outerColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
@@ -3867,7 +3920,7 @@ export function drawConcussionShockRing(
     y,
     innerR,
     8,
-    lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+    innerW,
     innerColor,
     visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
@@ -3900,8 +3953,10 @@ export function drawEmberDetonationBurst(
     return;
   }
   const visFade = (1 - t * t) * alphaScale;
+  const isBright = alphaScale >= 0.99;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
   const safeCharges = Number.isFinite(charges) ? clamp(Math.floor(charges), 1, 4) : 1;
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
@@ -3912,8 +3967,42 @@ export function drawEmberDetonationBurst(
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
   const ringR = Math.max(6, radius * (0.34 + 0.66 * t));
+  const ringW = lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade);
   const ringColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
   const shardColor = lerpColorHex(0xee9c4a, 0xffd28c, effFlash);
+
+  const shardCount = 4 + safeCharges * 2;
+  const shardDist = radius * (0.22 + 0.72 * t);
+  const shardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
+
+  // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing before ring & shrapnel diamonds
+  if (isBright) {
+    drawRingOutlineFast(g, x, y, ringR, 12, ringW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+    const backShardR = shardR + 1.0;
+    let backShardStyleSet = false;
+    for (let i = 0; i < shardCount; i += 1) {
+      const baseAngle = (i / shardCount) * TWO_PI;
+      const jitter = deterministicSignedUnit(safeSeed, i * 19 + 5) * 0.24;
+      const distScale = 0.82 + 0.28 * (0.5 + 0.5 * deterministicSignedUnit(safeSeed, i * 31 + 11));
+      const sx = x + Math.cos(baseAngle + jitter) * shardDist * distScale;
+      const sy = y + Math.sin(baseAngle + jitter) * shardDist * distScale;
+      if (hasClip) {
+        if (isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
+          if (!backShardStyleSet) {
+            g.fillStyle(0x0d1015, backAlpha);
+            backShardStyleSet = true;
+          }
+          fillClippedDiamond(g, sx, sy, backShardR, loX, hiX, loY, hiY);
+        }
+      } else {
+        if (!backShardStyleSet) {
+          g.fillStyle(0x0d1015, backAlpha);
+          backShardStyleSet = true;
+        }
+        fillDiamond(g, sx, sy, backShardR, backShardR);
+      }
+    }
+  }
 
   drawRingOutlineFast(
     g,
@@ -3921,16 +4010,13 @@ export function drawEmberDetonationBurst(
     y,
     ringR,
     12,
-    lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade),
+    ringW,
     ringColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
   );
 
   // Charge-scaled deterministic shrapnel diamonds radiating outward
-  const shardCount = 4 + safeCharges * 2;
-  const shardDist = radius * (0.22 + 0.72 * t);
-  const shardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
   const shardAlpha = visFade * lerp(0.88, 0.98, effFlash);
   let shardStyleSet = false;
   for (let i = 0; i < shardCount; i += 1) {
@@ -4233,10 +4319,12 @@ export function drawQuenchCryoCone(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  if (fade <= 0.001) {
+  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
   const visFade = 1 - t * t;
+  const isBright = alphaScale >= 0.99;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const halfAngle = clamp(halfAngleRad, 0.01, Math.PI * 0.99);
@@ -4256,9 +4344,34 @@ export function drawQuenchCryoCone(
   const endAngle = angle + halfAngle;
 
   // Monotonic Flash-OFF -> Flash-ON icy cryo palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
+  const frostOffColor = 0x64bcd8;
   const plumeFillColor = lerpColorHex(0x2b6e85, 0x7ee8ff, effFlash);
-  const frostColor = lerpColorHex(0x64bcd8, 0x7ee8ff, effFlash);
+  const frostColor = lerpColorHex(frostOffColor, 0x7ee8ff, effFlash);
   const coreColor = lerpColorHex(0x68bdd6, 0xe8fbff, effFlash);
+
+  if (!isBright) {
+    // [R58-F1b · P0] Throttled single-layer outer cone contour: Flash-OFF locked luminance, zero dark backing,
+    // zero translucent body fill, zero triangle self-overlap, ceiling <= 0.120 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces
+    const throttledAlpha = visFade * lerp(0.108, 0.120, effFlash) * clamp01(alphaScale / 0.24);
+    const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
+    drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, throtArcW, frostOffColor, throttledAlpha, opts.clipBounds, true);
+    const railEndR = Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6);
+    if (railEndR > nearR + 1e-3) {
+      const throtRailW = lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade);
+      if (typeof g.fillTriangle === 'function') {
+        const rs = emitRadialRibbonFast(g, originX, originY, startAngle, nearR, railEndR, 0, throtRailW, startAngle, angle, hasClip, loX, hiX, loY, hiY, frostOffColor, throttledAlpha, false);
+        emitRadialRibbonFast(g, originX, originY, endAngle, nearR, railEndR, throtRailW, 0, angle, endAngle, hasClip, loX, hiX, loY, hiY, frostOffColor, throttledAlpha, rs);
+      } else {
+        let segs = 0;
+        segs = appendClippedSeg(BATCH2A_SEG_SCRATCH, segs, originX + Math.cos(startAngle) * nearR, originY + Math.sin(startAngle) * nearR, originX + Math.cos(startAngle) * railEndR, originY + Math.sin(startAngle) * railEndR, hasClip, loX, hiX, loY, hiY);
+        segs = appendClippedSeg(BATCH2A_SEG_SCRATCH, segs, originX + Math.cos(endAngle) * nearR, originY + Math.sin(endAngle) * nearR, originX + Math.cos(endAngle) * railEndR, originY + Math.sin(endAngle) * railEndR, hasClip, loX, hiX, loY, hiY);
+        strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, segs, throtRailW, frostOffColor, throttledAlpha, opts.clipBounds);
+      }
+    }
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
 
   // 1. Translucent clipped cryo plume wedge split into strictly convex angular slices
   const sliceCount = clamp(Math.ceil((halfAngle * 2) / (Math.PI * 0.35)), 2, 6);
@@ -4298,8 +4411,44 @@ export function drawQuenchCryoCone(
     }
   }
 
-  // 2. Twin flanking frost rails along startAngle and endAngle
+  // [R58-F4] Bright-mode unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing underneath rails, arcs, jets & shards
   const railW = lerp(1.6, 2.4, effFlash) * (0.55 + 0.45 * fade);
+  const leadArcW = lerp(2.4, 3.6, effFlash) * (0.55 + 0.45 * fade);
+  const midArcW = lerp(1.5, 2.3, effFlash) * (0.50 + 0.50 * fade);
+  const innerOffset = halfAngle * 0.36;
+  const jetW = lerp(1.4, 2.2, effFlash) * (0.55 + 0.45 * fade);
+
+  if (typeof g.fillTriangle === 'function') {
+    let bs = false;
+    bs = emitRadialRibbonFast(g, originX, originY, startAngle, nearR, curRange, 0, railW + 2.0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    bs = emitRadialRibbonFast(g, originX, originY, endAngle, nearR, curRange, railW + 2.0, 0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    const hbj = (jetW + 2.0) * 0.5;
+    bs = emitRadialRibbonFast(g, originX, originY, angle, nearR, curRange * 0.94, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    bs = emitRadialRibbonFast(g, originX, originY, angle - innerOffset, curRange * 0.18, curRange * 0.80, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    emitRadialRibbonFast(g, originX, originY, angle + innerOffset, curRange * 0.18, curRange * 0.80, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+  }
+  drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, leadArcW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
+  drawArcOutlineFast(g, originX, originY, midFrontR, startAngle + halfAngle * 0.08, endAngle - halfAngle * 0.08, 5, midArcW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  let backShardStyle = false;
+  for (let i = 0; i < 5; i += 1) {
+    const distJitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 19 + 3) * 0.06 : 0;
+    const angJitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 31 + 7) * 0.12 : 0;
+    const rDist = curRange * clamp(QUENCH_SHARD_SPEC[i * 3]! + distJitter, 0.25, 0.92);
+    const angOff = halfAngle * clamp(QUENCH_SHARD_SPEC[i * 3 + 1]! + angJitter, -0.72, 0.72);
+    const sx = originX + Math.cos(angle + angOff) * rDist;
+    const sy = originY + Math.sin(angle + angOff) * rDist;
+    const wallSinDist = rDist * Math.sin(Math.max(0.01, halfAngle - Math.abs(angOff)));
+    const shardR = Math.min((2.1 + 0.9 * QUENCH_SHARD_SPEC[i * 3 + 2]!) * (0.45 + 0.55 * fade), Math.max(0.8, wallSinDist * 0.85));
+    if (shardR <= 0.5) continue;
+    const backShardR = Math.min(shardR + 1.0, Math.max(shardR, wallSinDist * 0.96), Math.max(shardR, curRange - rDist));
+    if (!hasClip || isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
+      if (!backShardStyle) { g.fillStyle(0x0d1015, backAlpha); backShardStyle = true; }
+      if (hasClip) fillClippedDiamondRect(g, sx, sy, backShardR, backShardR, loX, hiX, loY, hiY);
+      else fillDiamond(g, sx, sy, backShardR, backShardR);
+    }
+  }
+
+  // 2. Twin flanking frost rails along startAngle and endAngle
   const railAlpha = visFade * lerp(0.86, 0.94, effFlash);
   if (typeof g.fillTriangle === 'function') {
     let railStyleSet = false;
@@ -4375,6 +4524,7 @@ export function drawQuenchCryoCone(
       loY,
       hiY,
     );
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW, frostColor, railAlpha, opts.clipBounds);
   }
 
@@ -4387,7 +4537,7 @@ export function drawQuenchCryoCone(
     startAngle,
     endAngle,
     6,
-    lerp(2.4, 3.6, effFlash) * (0.55 + 0.45 * fade),
+    leadArcW,
     frostColor,
     visFade * lerp(0.88, 0.98, effFlash),
     opts.clipBounds,
@@ -4401,15 +4551,13 @@ export function drawQuenchCryoCone(
     startAngle + halfAngle * 0.08,
     endAngle - halfAngle * 0.08,
     5,
-    lerp(1.5, 2.3, effFlash) * (0.50 + 0.50 * fade),
+    midArcW,
     coreColor,
     visFade * lerp(0.84, 0.94, effFlash),
     opts.clipBounds,
   );
 
   // 4. Central cryo jet plume (center spine + twin inner pressure streams)
-  const innerOffset = halfAngle * 0.36;
-  const jetW = lerp(1.4, 2.2, effFlash) * (0.55 + 0.45 * fade);
   const jetAlpha = visFade * lerp(0.84, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfJetW = jetW * 0.5;
@@ -4521,6 +4669,7 @@ export function drawQuenchCryoCone(
       loY,
       hiY,
     );
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, jetSegs, jetW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, jetSegs, jetW, coreColor, jetAlpha, opts.clipBounds);
   }
 
@@ -4589,8 +4738,10 @@ export function drawFuelAirDetonation(
     return;
   }
   const visFade = (1 - t * t) * alphaScale;
+  const isBright = alphaScale >= 0.99;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
   const hasClip = hasValidBounds(opts.clipBounds);
@@ -4651,7 +4802,25 @@ export function drawFuelAirDetonation(
     false,
   );
 
-  // 2. Twin concentric octagonal expansion rings via zero-strokePath annular ribbons
+  // 2. Twin concentric octagonal expansion rings via zero-strokePath annular ribbons (+2.0px 0x0d1015 @ 0.75-0.76 bright backing [R58-F4])
+  const outerRingW = lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade);
+  const innerRingW = lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade);
+  const streakStep = TWO_PI / 6;
+  const streakInnerR = innerR * 0.48;
+  const streakW = lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade);
+  const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
+  if (isBright) {
+    drawArcOutlineFast(g, cx, cy, outerR, phase, phase + TWO_PI, 8, outerRingW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
+    drawArcOutlineFast(g, cx, cy, innerR, innerPhase, innerPhase + TWO_PI, 8, innerRingW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+    if (typeof g.fillTriangle === 'function') {
+      const hbs = (streakW + 2.0) * 0.5;
+      let bs = false;
+      for (let i = 0; i < 6; i += 1) {
+        const a = phase + i * streakStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0);
+        bs = emitRadialRibbonFast(g, cx, cy, a, streakInnerR, outerR * ((i & 1) === 0 ? 0.98 : 0.90), hbs, hbs, a - Math.PI * 0.12, a + Math.PI * 0.12, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+      }
+    }
+  }
   drawArcOutlineFast(
     g,
     cx,
@@ -4660,7 +4829,7 @@ export function drawFuelAirDetonation(
     phase,
     phase + TWO_PI,
     8,
-    lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade),
+    outerRingW,
     outerRingColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
@@ -4674,17 +4843,13 @@ export function drawFuelAirDetonation(
     innerPhase,
     innerPhase + TWO_PI,
     8,
-    lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade),
+    innerRingW,
     innerGlowColor,
     visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
   );
 
   // 3. Six radial ignition pressure streaks strictly inside [0, outerR] & clipped to clipBounds
-  const streakStep = TWO_PI / 6;
-  const streakInnerR = innerR * 0.48;
-  const streakW = lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade);
-  const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfStreakW = streakW * 0.5;
     let streakStyleSet = false;
@@ -4735,6 +4900,7 @@ export function drawFuelAirDetonation(
         hiY,
       );
     }
+    if (isBright) strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, streakSegs, streakW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, streakSegs, streakW, innerGlowColor, streakAlpha, opts.clipBounds);
   }
 }
@@ -4985,10 +5151,12 @@ export function drawBulwarkSlamRing(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  if (fade <= 0.001) {
+  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
   const visFade = 1 - t * t;
+  const isBright = alphaScale >= 0.99;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const hasClip = hasValidBounds(opts.clipBounds);
@@ -5003,8 +5171,34 @@ export function drawBulwarkSlamRing(
   const strutInnerR = leadR * 0.24;
 
   // Monotonic Flash-OFF -> Flash-ON teal-gold defensive palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
-  const tealColor = lerpColorHex(0x4cc4ae, 0x52e0c8, effFlash);
+  const tealOffColor = 0x4cc4ae;
+  const tealColor = lerpColorHex(tealOffColor, 0x52e0c8, effFlash);
   const goldColor = lerpColorHex(0xc9a848, 0xf8d264, effFlash);
+
+  if (!isBright) {
+    // [R58-F1b · P0] Throttled single-layer outer semicircle ring: Flash-OFF locked luminance, zero dark backing,
+    // zero triangle self-overlap, ceiling <= 0.120 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces
+    const throttledAlpha = visFade * lerp(0.108, 0.120, effFlash) * clamp01(alphaScale / 0.24);
+    drawArcOutlineFast(g, originX, originY, leadR, -Math.PI, 0, 16, lerp(2.4, 3.2, effFlash) * (0.55 + 0.45 * fade), tealOffColor, throttledAlpha, opts.clipBounds, true);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const leadTealW = lerp(4.0, 5.8, effFlash) * (0.55 + 0.45 * fade);
+  const leadGoldW = lerp(1.8, 2.8, effFlash) * (0.55 + 0.45 * fade);
+  const echoW = lerp(2.0, 3.0, effFlash) * (0.50 + 0.50 * fade);
+  const strutW = lerp(1.7, 2.6, effFlash) * (0.55 + 0.45 * fade);
+
+  // [R58-F4] Bright-mode unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing before leading arc, echo arc & kinetic struts
+  drawArcOutlineFast(g, originX, originY, leadR, -Math.PI, 0, 16, leadTealW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  drawArcOutlineFast(g, originX, originY, echoR, -Math.PI, 0, 12, echoW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  if (typeof g.fillTriangle === 'function') {
+    const hbs = (strutW + 2.0) * 0.5;
+    let bs = false;
+    for (let i = 0; i < 5; i += 1) {
+      bs = emitRadialRibbonFast(g, originX, originY, BULWARK_STRUT_ANGLES[i]!, strutInnerR, leadR * BULWARK_STRUT_SPEC[i * 3 + 2]!, hbs, hbs, -Math.PI, 0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    }
+  }
 
   // 1. Thick leading upward semicircular impact arc (-PI..0) + crisp gold impact rim
   drawArcOutlineFast(
@@ -5015,7 +5209,7 @@ export function drawBulwarkSlamRing(
     -Math.PI,
     0,
     16,
-    lerp(4.0, 5.8, effFlash) * (0.55 + 0.45 * fade),
+    leadTealW,
     tealColor,
     visFade * lerp(0.86, 0.96, effFlash),
     opts.clipBounds,
@@ -5028,7 +5222,7 @@ export function drawBulwarkSlamRing(
     -Math.PI * 0.94,
     -Math.PI * 0.06,
     14,
-    lerp(1.8, 2.8, effFlash) * (0.55 + 0.45 * fade),
+    leadGoldW,
     goldColor,
     visFade * lerp(0.88, 0.98, effFlash),
     opts.clipBounds,
@@ -5043,14 +5237,13 @@ export function drawBulwarkSlamRing(
     -Math.PI,
     0,
     12,
-    lerp(2.0, 3.0, effFlash) * (0.50 + 0.50 * fade),
+    echoW,
     tealColor,
     visFade * lerp(0.84, 0.92, effFlash),
     opts.clipBounds,
   );
 
   // 3. Five upward radial kinetic struts strictly in (-PI, 0) & clipped to clipBounds
-  const strutW = lerp(1.7, 2.6, effFlash) * (0.55 + 0.45 * fade);
   const strutAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfStrutW = strutW * 0.5;
@@ -5101,6 +5294,7 @@ export function drawBulwarkSlamRing(
         hiY,
       );
     }
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strutSegs, strutW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strutSegs, strutW, goldColor, strutAlpha, opts.clipBounds);
   }
 }
