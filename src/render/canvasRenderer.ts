@@ -254,6 +254,7 @@ const THROTTLED_CRIT_SLASH_ALPHA = 0.06;
 const THROTTLED_NORMAL_BASELINE_ALPHA = 0.07;
 const THROTTLED_PARTICLE_CORE_ALPHA = 0.06;
 const THROTTLED_SHELL_SHARD_ALPHA = 0.05;
+const THROTTLED_SHELL_SHARD_FRAME_BUDGET = 0.2;
 const THROTTLED_ASH_RING_INNER_ALPHA = 0.05;
 const MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME = 8;
 const CRIT_BACKING_ALPHA = 0.88;
@@ -261,6 +262,10 @@ const CRIT_BACKING_WIDTH_PAD_PX = 2.0;
 
 const DECISION_RING_CAPACITY = 128;
 const PARTICLE_DECISION_RING_CAPACITY = 256;
+
+const PARTICLE_BRIGHT_SCRATCH = new Uint8Array(PARTICLE_DECISION_RING_CAPACITY);
+const PENDING_SLASH_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
+const ITEM_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
 
 interface CanvasStrobeGate {
   resolveCritSlashBright(itemId: number): boolean;
@@ -1302,13 +1307,48 @@ function drawBackParticles(
   const overPenCoreWidthScale = 1.1 - 0.25 * safeFlashIntensity;
   const ashRingOuterAlphaScale = 0.65 + 0.25 * safeFlashIntensity;
   const ashRingInnerAlphaScale = 0.35 + 0.2 * safeFlashIntensity;
+
+  // Pass 1: resolve every active back particle up front (no skipped item can promote mid-life) and count concurrent throttled items
+  let throttledOverPenCount = 0;
+  let throttledAshRingCount = 0;
+  const scratchCap = PARTICLE_BRIGHT_SCRATCH.length;
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i]!;
+    if (p.kind === 'overpen_trail') {
+      const isBright = strobeGate.resolveParticleBright(p.id);
+      if (i < scratchCap) {
+        PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+      }
+      if (!isBright) {
+        throttledOverPenCount += 1;
+      }
+    } else if (p.kind === 'ash_ring') {
+      const isBright = strobeGate.resolveParticleBright(p.id);
+      if (i < scratchCap) {
+        PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+      }
+      if (!isBright) {
+        throttledAshRingCount += 1;
+      }
+    }
+  }
+
+  const throttledOverPenAlpha =
+    THROTTLED_PARTICLE_CORE_ALPHA / Math.max(1, throttledOverPenCount);
+  const throttledAshRingOuterAlpha =
+    THROTTLED_PARTICLE_CORE_ALPHA / Math.max(1, throttledAshRingCount);
+  const throttledAshRingInnerAlpha =
+    THROTTLED_ASH_RING_INNER_ALPHA / Math.max(1, throttledAshRingCount);
+
   ctx.save();
   ctx.lineCap = 'round';
 
-  for (const p of particles) {
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i]!;
     if (p.kind === 'overpen_trail') {
-      const isBright = strobeGate.resolveParticleBright(p.id);
-      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF; throttled (!isBright) forces muted #8FA8BE @ <= 0.06 -> 4x |ΔL| < 0.05)
+      const isBright =
+        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
+      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF; throttled (!isBright) scales muted #8FA8BE by 1/N so concurrent |ΔL| < 0.02)
       ctx.save();
       if (isBright && safeFlashIntensity > 0) {
         ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
@@ -1320,7 +1360,7 @@ function drawBackParticles(
         ctx.stroke();
       }
       ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? overPenCoreAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA);
+        clamp01(p.alpha) * (isBright ? overPenCoreAlphaScale : throttledOverPenAlpha);
       ctx.strokeStyle = isBright ? colors.overPenTrailCore : MUTED_OVERPEN_TRAIL;
       ctx.lineWidth = Math.max(1.2, p.size * overPenCoreWidthScale);
       ctx.beginPath();
@@ -1329,11 +1369,12 @@ function drawBackParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
-      const isBright = strobeGate.resolveParticleBright(p.id);
-      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1; throttled (!isBright) forces muted #B5A692 @ <= 0.06/0.05 -> 4x |ΔL| < 0.05)
+      const isBright =
+        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
+      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1; throttled (!isBright) scales muted #B5A692 by 1/N so concurrent |ΔL| < 0.02)
       ctx.save();
       ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? ashRingOuterAlphaScale : THROTTLED_PARTICLE_CORE_ALPHA);
+        clamp01(p.alpha) * (isBright ? ashRingOuterAlphaScale : throttledAshRingOuterAlpha);
       ctx.strokeStyle = isBright
         ? resolveAshRingOuterColor(p.color, safeFlashIntensity, colors)
         : MUTED_ASH_RING_OUTER;
@@ -1343,7 +1384,7 @@ function drawBackParticles(
       ctx.stroke();
 
       ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? ashRingInnerAlphaScale : THROTTLED_ASH_RING_INNER_ALPHA);
+        clamp01(p.alpha) * (isBright ? ashRingInnerAlphaScale : throttledAshRingInnerAlpha);
       ctx.strokeStyle = p.strokeColor;
       ctx.lineWidth = Math.max(1, 2 * p.alpha);
       ctx.beginPath();
@@ -1366,16 +1407,55 @@ function drawFrontParticles(
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const sparkCoreAlphaScale = 0.68 + 0.32 * safeFlashIntensity;
   const sparkHaloAlphaScale = 0.65 * safeFlashIntensity;
+
+  // Pass 1: resolve every active front particle BEFORE skipping/drawing and count concurrent throttled shell_shards
+  let throttledShellShardCount = 0;
+  const scratchCap = PARTICLE_BRIGHT_SCRATCH.length;
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i]!;
+    if (p.kind === 'muzzle_flash') {
+      if (safeFlashIntensity > 0) {
+        const isBright = strobeGate.resolveMuzzleFlashBright(p.id);
+        if (i < scratchCap) {
+          PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+        }
+      }
+    } else if (p.kind === 'hit_spark') {
+      const isBright = strobeGate.resolveParticleBright(p.id);
+      if (i < scratchCap) {
+        PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+      }
+    } else if (p.kind === 'shell_shard') {
+      const isBright = strobeGate.resolveParticleBright(p.id);
+      if (i < scratchCap) {
+        PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+      }
+      if (!isBright) {
+        throttledShellShardCount += 1;
+      }
+    }
+  }
+
+  const throttledShellShardAlpha = Math.min(
+    THROTTLED_SHELL_SHARD_ALPHA,
+    THROTTLED_SHELL_SHARD_FRAME_BUDGET / Math.max(1, throttledShellShardCount),
+  );
+
   ctx.save();
   ctx.lineCap = 'round';
   let throttledHitSparkCount = 0;
 
-  for (const p of particles) {
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i]!;
     if (p.kind === 'muzzle_flash') {
       if (safeFlashIntensity <= 0) {
         continue;
       }
-      if (!strobeGate.resolveMuzzleFlashBright(p.id)) {
+      const isBright =
+        i < scratchCap
+          ? PARTICLE_BRIGHT_SCRATCH[i] === 1
+          : strobeGate.resolveMuzzleFlashBright(p.id);
+      if (!isBright) {
         continue;
       }
       ctx.save();
@@ -1402,7 +1482,8 @@ function drawFrontParticles(
       ctx.fill();
       ctx.restore();
     } else if (p.kind === 'hit_spark') {
-      const isBright = strobeGate.resolveParticleBright(p.id);
+      const isBright =
+        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       if (!isBright) {
         if (throttledHitSparkCount >= MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME) {
           continue;
@@ -1436,13 +1517,14 @@ function drawFrontParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'shell_shard') {
-      const isBright = strobeGate.resolveParticleBright(p.id);
+      const isBright =
+        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       const s = Math.max(1.5, p.size);
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      // Share particleBurstOpenedThisFrame with ash_ring; throttled (!isBright) forces muted rim #B5A692 @ <= 0.05 (5x-stacked fill+rim |ΔL| <= 0.076 < 0.09)
-      ctx.globalAlpha = clamp01(p.alpha) * (isBright ? 1 : THROTTLED_SHELL_SHARD_ALPHA);
+      // Share particleBurstOpenedThisFrame with ash_ring; throttled (!isBright) forces muted rim #B5A692 with frame budget min(0.05, 0.20/N) so Boss 6x & multi-kill 12x..80x |ΔL| <= 0.076 < 0.09
+      ctx.globalAlpha = clamp01(p.alpha) * (isBright ? 1 : throttledShellShardAlpha);
       ctx.fillStyle = p.color;
       ctx.strokeStyle = isBright ? p.strokeColor : MUTED_ASH_RING_OUTER;
       ctx.lineWidth = 1.2;
@@ -1489,6 +1571,7 @@ function drawCanvasCritImpactSlash(
   slashAlpha: number,
   flashIntensity = 1,
   isBright = true,
+  throttledAlpha = THROTTLED_CRIT_SLASH_ALPHA,
 ): void {
   if (slashAlpha <= 0.01) {
     return;
@@ -1503,12 +1586,12 @@ function drawCanvasCritImpactSlash(
 
   ctx.save();
   if (!isBright) {
-    // Throttled (!bright) repeat within 340ms refractory window: strictly unbacked & capped so 2x-stacked |ΔL| < 0.09
+    // Throttled (!bright) repeat within 340ms refractory window: strictly unbacked & budget-scaled by 1/N so concurrent X-intersections stay |ΔL| < 0.09
     if (gDist > 6) {
       const leadLen = Math.min(10, gDist * 0.36);
       const ux = gdx / gDist;
       const uy = gdy / gDist;
-      ctx.globalAlpha = slashAlpha * THROTTLED_CRIT_SLASH_ALPHA;
+      ctx.globalAlpha = slashAlpha * throttledAlpha;
       ctx.strokeStyle = PALETTE.damageNumber.critAccent;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -1517,7 +1600,7 @@ function drawCanvasCritImpactSlash(
       ctx.stroke();
     }
 
-    ctx.globalAlpha = slashAlpha * THROTTLED_CRIT_SLASH_ALPHA;
+    ctx.globalAlpha = slashAlpha * throttledAlpha;
     ctx.strokeStyle = PALETTE.damageNumber.critGold;
     ctx.lineWidth = 2.8;
     ctx.beginPath();
@@ -1525,7 +1608,7 @@ function drawCanvasCritImpactSlash(
     ctx.lineTo(ox + c1, oy + s1);
     ctx.stroke();
 
-    ctx.globalAlpha = slashAlpha * THROTTLED_CRIT_SLASH_ALPHA;
+    ctx.globalAlpha = slashAlpha * throttledAlpha;
     ctx.strokeStyle = PALETTE.damageNumber.critAccent;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
@@ -1624,6 +1707,59 @@ function drawDamageNumbers(
   const roadMidX = (road.left + road.right) * 0.5;
   const roadMidY = (road.top + road.bottom) * 0.5;
 
+  // Pre-resolve every active pending crit slash, normal baseline, and crit slash in tier order
+  // so concurrent throttled (!isBright) budgets scale by 1/N with zero GC and zero mid-life promotion.
+  let throttledCritSlashCount = 0;
+  let throttledNormalBaselineCount = 0;
+  const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
+  const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;
+  if (strobeGate !== undefined) {
+    for (let s = 0; s < pendingSlashes.length; s += 1) {
+      const slash = pendingSlashes[s]!;
+      const isBright = strobeGate.resolveCritSlashBright(slash.id);
+      if (s < pendingScratchCap) {
+        PENDING_SLASH_BRIGHT_SCRATCH[s] = isBright ? 1 : 0;
+      }
+      if (!isBright && clamp01(finiteOr(slash.alpha, 1)) > 0.01) {
+        throttledCritSlashCount += 1;
+      }
+    }
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]!;
+      if (item.tier === 'normal' && Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100) {
+        const baseAlpha = clamp01(1 - item.ageMs / 100) * clamp01(finiteOr(item.alpha, 1));
+        if (baseAlpha > 0.01) {
+          const isBright = strobeGate.resolveNormalBaselineBright(item.id);
+          if (idx < itemScratchCap) {
+            ITEM_BRIGHT_SCRATCH[idx] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            throttledNormalBaselineCount += 1;
+          }
+        }
+      }
+    }
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]!;
+      if (item.tier === 'crit') {
+        const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * clamp01(finiteOr(item.alpha, 1));
+        if (slashAlpha > 0.01) {
+          const isBright = strobeGate.resolveCritSlashBright(item.id);
+          if (idx < itemScratchCap) {
+            ITEM_BRIGHT_SCRATCH[idx] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            throttledCritSlashCount += 1;
+          }
+        }
+      }
+    }
+  }
+  const throttledCritSlashAlpha =
+    THROTTLED_CRIT_SLASH_ALPHA / Math.max(1, throttledCritSlashCount);
+  const throttledNormalBaselineAlpha =
+    THROTTLED_NORMAL_BASELINE_ALPHA / Math.max(1, throttledNormalBaselineCount);
+
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1633,7 +1769,12 @@ function drawDamageNumbers(
 
   for (let s = 0; s < pendingSlashes.length; s += 1) {
     const slash = pendingSlashes[s]!;
-    const isBright = strobeGate !== undefined ? strobeGate.resolveCritSlashBright(slash.id) : true;
+    const isBright =
+      strobeGate === undefined
+        ? true
+        : s < pendingScratchCap
+          ? PENDING_SLASH_BRIGHT_SCRATCH[s] === 1
+          : strobeGate.resolveCritSlashBright(slash.id);
     drawCanvasCritImpactSlash(
       ctx,
       finiteOr(slash.originX, roadMidX),
@@ -1643,6 +1784,7 @@ function drawDamageNumbers(
       clamp01(finiteOr(slash.alpha, 1)),
       flashIntensity,
       isBright,
+      throttledCritSlashAlpha,
     );
   }
 
@@ -1682,8 +1824,23 @@ function drawDamageNumbers(
       if (slashAlpha > 0.01) {
         const ox = finiteOr(item.originX, drawX);
         const oy = finiteOr(item.originY, drawY);
-        const isBright = strobeGate !== undefined ? strobeGate.resolveCritSlashBright(item.id) : true;
-        drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha, flashIntensity, isBright);
+        const isBright =
+          strobeGate === undefined
+            ? true
+            : idx < itemScratchCap
+              ? ITEM_BRIGHT_SCRATCH[idx] === 1
+              : strobeGate.resolveCritSlashBright(item.id);
+        drawCanvasCritImpactSlash(
+          ctx,
+          ox,
+          oy,
+          drawX,
+          drawY,
+          slashAlpha,
+          flashIntensity,
+          isBright,
+          throttledCritSlashAlpha,
+        );
       }
     }
 
@@ -1845,7 +2002,12 @@ function drawDamageNumbers(
       if (Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100) {
         const baseAlpha = clamp01(1 - item.ageMs / 100) * drawAlpha;
         if (baseAlpha > 0.01) {
-          const isBright = strobeGate !== undefined ? strobeGate.resolveNormalBaselineBright(item.id) : true;
+          const isBright =
+            strobeGate === undefined
+              ? true
+              : idx < itemScratchCap
+                ? ITEM_BRIGHT_SCRATCH[idx] === 1
+                : strobeGate.resolveNormalBaselineBright(item.id);
           const halfLineW = Math.max(10, item.text.length * fontSizePx * 0.25);
           const lineY = fontSizePx * 0.54;
           ctx.save();
@@ -1866,8 +2028,8 @@ function drawDamageNumbers(
             ctx.lineTo(halfLineW, lineY);
             ctx.stroke();
           } else {
-            // Throttled repeat: strictly unbacked & capped so 2x-stacked |ΔL| < 0.09
-            ctx.globalAlpha = baseAlpha * THROTTLED_NORMAL_BASELINE_ALPHA;
+            // Throttled repeat: strictly unbacked & budget-scaled by 1/N so concurrent strokes stay |ΔL| < 0.09
+            ctx.globalAlpha = baseAlpha * throttledNormalBaselineAlpha;
             ctx.strokeStyle = PALETTE.damageNumber.normal;
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -2033,25 +2195,32 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private _particleBrightCooldownMs = 0;
   private _muzzleFlashBrightCooldownMs = 0;
   private lastElapsedMs = Number.NaN;
+  private lastPipelineRef: WeakRef<FeedbackPipeline> | null = null;
+  private lastPipelineResetGeneration = -1;
+  private renderFrameGen = 0;
   private particleBurstOpenedThisFrame = false;
 
   private readonly slashDecisionIds = new Int32Array(DECISION_RING_CAPACITY).fill(-1);
   private readonly slashDecisionBright = new Uint8Array(DECISION_RING_CAPACITY);
+  private readonly slashDecisionSeenGen = new Uint32Array(DECISION_RING_CAPACITY);
   private slashDecisionCount = 0;
   private slashDecisionCursor = 0;
 
   private readonly baselineDecisionIds = new Int32Array(DECISION_RING_CAPACITY).fill(-1);
   private readonly baselineDecisionBright = new Uint8Array(DECISION_RING_CAPACITY);
+  private readonly baselineDecisionSeenGen = new Uint32Array(DECISION_RING_CAPACITY);
   private baselineDecisionCount = 0;
   private baselineDecisionCursor = 0;
 
   private readonly particleDecisionIds = new Int32Array(PARTICLE_DECISION_RING_CAPACITY).fill(-1);
   private readonly particleDecisionBright = new Uint8Array(PARTICLE_DECISION_RING_CAPACITY);
+  private readonly particleDecisionSeenGen = new Uint32Array(PARTICLE_DECISION_RING_CAPACITY);
   private particleDecisionCount = 0;
   private particleDecisionCursor = 0;
 
   private readonly muzzleFlashDecisionIds = new Int32Array(DECISION_RING_CAPACITY).fill(-1);
   private readonly muzzleFlashDecisionBright = new Uint8Array(DECISION_RING_CAPACITY);
+  private readonly muzzleFlashDecisionSeenGen = new Uint32Array(DECISION_RING_CAPACITY);
   private muzzleFlashDecisionCount = 0;
   private muzzleFlashDecisionCursor = 0;
 
@@ -2062,11 +2231,6 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private readonly trackedParticleIds = new Int32Array(PARTICLE_DECISION_RING_CAPACITY).fill(-1);
   private readonly trackedParticleAges = new Float64Array(PARTICLE_DECISION_RING_CAPACITY);
   private trackedParticleCount = 0;
-
-  private readonly seenSlashIds = new Set<number>();
-  private readonly seenBaselineIds = new Set<number>();
-  private readonly seenParticleIds = new Set<number>();
-  private readonly seenMuzzleFlashIds = new Set<number>();
 
   get globalBrightCooldownMs(): number {
     return this._globalBrightCooldownMs;
@@ -2096,31 +2260,34 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._particleBrightCooldownMs = 0;
     this._muzzleFlashBrightCooldownMs = 0;
     this.lastElapsedMs = Number.NaN;
+    this.lastPipelineRef = null;
+    this.lastPipelineResetGeneration = -1;
+    this.renderFrameGen = 0;
     this.particleBurstOpenedThisFrame = false;
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.slashDecisionIds.fill(-1);
     this.slashDecisionBright.fill(0);
+    this.slashDecisionSeenGen.fill(0);
     this.baselineDecisionCount = 0;
     this.baselineDecisionCursor = 0;
     this.baselineDecisionIds.fill(-1);
     this.baselineDecisionBright.fill(0);
+    this.baselineDecisionSeenGen.fill(0);
     this.particleDecisionCount = 0;
     this.particleDecisionCursor = 0;
     this.particleDecisionIds.fill(-1);
     this.particleDecisionBright.fill(0);
+    this.particleDecisionSeenGen.fill(0);
     this.muzzleFlashDecisionCount = 0;
     this.muzzleFlashDecisionCursor = 0;
     this.muzzleFlashDecisionIds.fill(-1);
     this.muzzleFlashDecisionBright.fill(0);
+    this.muzzleFlashDecisionSeenGen.fill(0);
     this.trackedItemCount = 0;
     this.trackedItemIds.fill(-1);
     this.trackedParticleCount = 0;
     this.trackedParticleIds.fill(-1);
-    this.seenSlashIds.clear();
-    this.seenBaselineIds.clear();
-    this.seenParticleIds.clear();
-    this.seenMuzzleFlashIds.clear();
   }
 
   private consumeGlobalBrightBurst(): boolean {
@@ -2133,9 +2300,10 @@ export class CanvasRenderer implements CanvasStrobeGate {
   }
 
   resolveCritSlashBright(itemId: number): boolean {
-    this.seenSlashIds.add(itemId);
+    const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.slashDecisionCount; i += 1) {
       if (this.slashDecisionIds[i] === itemId) {
+        this.slashDecisionSeenGen[i] = frameGen;
         return this.slashDecisionBright[i] === 1;
       }
     }
@@ -2154,13 +2322,15 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
     this.slashDecisionIds[writeIdx] = itemId;
     this.slashDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.slashDecisionSeenGen[writeIdx] = frameGen;
     return isBright;
   }
 
   resolveNormalBaselineBright(itemId: number): boolean {
-    this.seenBaselineIds.add(itemId);
+    const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.baselineDecisionCount; i += 1) {
       if (this.baselineDecisionIds[i] === itemId) {
+        this.baselineDecisionSeenGen[i] = frameGen;
         return this.baselineDecisionBright[i] === 1;
       }
     }
@@ -2179,13 +2349,15 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
     this.baselineDecisionIds[writeIdx] = itemId;
     this.baselineDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.baselineDecisionSeenGen[writeIdx] = frameGen;
     return isBright;
   }
 
   resolveParticleBright(particleId: number): boolean {
-    this.seenParticleIds.add(particleId);
+    const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.particleDecisionCount; i += 1) {
       if (this.particleDecisionIds[i] === particleId) {
+        this.particleDecisionSeenGen[i] = frameGen;
         return this.particleDecisionBright[i] === 1;
       }
     }
@@ -2207,13 +2379,15 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
     this.particleDecisionIds[writeIdx] = particleId;
     this.particleDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.particleDecisionSeenGen[writeIdx] = frameGen;
     return isBright;
   }
 
   resolveMuzzleFlashBright(particleId: number): boolean {
-    this.seenMuzzleFlashIds.add(particleId);
+    const frameGen = this.renderFrameGen;
     for (let i = 0; i < this.muzzleFlashDecisionCount; i += 1) {
       if (this.muzzleFlashDecisionIds[i] === particleId) {
+        this.muzzleFlashDecisionSeenGen[i] = frameGen;
         return this.muzzleFlashDecisionBright[i] === 1;
       }
     }
@@ -2232,6 +2406,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
     this.muzzleFlashDecisionIds[writeIdx] = particleId;
     this.muzzleFlashDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.muzzleFlashDecisionSeenGen[writeIdx] = frameGen;
     return isBright;
   }
 
@@ -2329,67 +2504,73 @@ export class CanvasRenderer implements CanvasStrobeGate {
     items: readonly DamageNumberItem[],
     particles: readonly ParticleItem[],
   ): void {
+    const frameGen = this.renderFrameGen;
+
     let k = 0;
     while (k < this.slashDecisionCount) {
-      const trackedId = this.slashDecisionIds[k]!;
-      if (this.seenSlashIds.has(trackedId)) {
+      if (this.slashDecisionSeenGen[k] === frameGen) {
         k += 1;
       } else {
         this.slashDecisionCount -= 1;
         if (k < this.slashDecisionCount) {
           this.slashDecisionIds[k] = this.slashDecisionIds[this.slashDecisionCount]!;
           this.slashDecisionBright[k] = this.slashDecisionBright[this.slashDecisionCount]!;
+          this.slashDecisionSeenGen[k] = this.slashDecisionSeenGen[this.slashDecisionCount]!;
         }
         this.slashDecisionIds[this.slashDecisionCount] = -1;
         this.slashDecisionBright[this.slashDecisionCount] = 0;
+        this.slashDecisionSeenGen[this.slashDecisionCount] = 0;
       }
     }
 
     k = 0;
     while (k < this.baselineDecisionCount) {
-      const trackedId = this.baselineDecisionIds[k]!;
-      if (this.seenBaselineIds.has(trackedId)) {
+      if (this.baselineDecisionSeenGen[k] === frameGen) {
         k += 1;
       } else {
         this.baselineDecisionCount -= 1;
         if (k < this.baselineDecisionCount) {
           this.baselineDecisionIds[k] = this.baselineDecisionIds[this.baselineDecisionCount]!;
           this.baselineDecisionBright[k] = this.baselineDecisionBright[this.baselineDecisionCount]!;
+          this.baselineDecisionSeenGen[k] = this.baselineDecisionSeenGen[this.baselineDecisionCount]!;
         }
         this.baselineDecisionIds[this.baselineDecisionCount] = -1;
         this.baselineDecisionBright[this.baselineDecisionCount] = 0;
+        this.baselineDecisionSeenGen[this.baselineDecisionCount] = 0;
       }
     }
 
     k = 0;
     while (k < this.particleDecisionCount) {
-      const trackedId = this.particleDecisionIds[k]!;
-      if (this.seenParticleIds.has(trackedId)) {
+      if (this.particleDecisionSeenGen[k] === frameGen) {
         k += 1;
       } else {
         this.particleDecisionCount -= 1;
         if (k < this.particleDecisionCount) {
           this.particleDecisionIds[k] = this.particleDecisionIds[this.particleDecisionCount]!;
           this.particleDecisionBright[k] = this.particleDecisionBright[this.particleDecisionCount]!;
+          this.particleDecisionSeenGen[k] = this.particleDecisionSeenGen[this.particleDecisionCount]!;
         }
         this.particleDecisionIds[this.particleDecisionCount] = -1;
         this.particleDecisionBright[this.particleDecisionCount] = 0;
+        this.particleDecisionSeenGen[this.particleDecisionCount] = 0;
       }
     }
 
     k = 0;
     while (k < this.muzzleFlashDecisionCount) {
-      const trackedId = this.muzzleFlashDecisionIds[k]!;
-      if (this.seenMuzzleFlashIds.has(trackedId)) {
+      if (this.muzzleFlashDecisionSeenGen[k] === frameGen) {
         k += 1;
       } else {
         this.muzzleFlashDecisionCount -= 1;
         if (k < this.muzzleFlashDecisionCount) {
           this.muzzleFlashDecisionIds[k] = this.muzzleFlashDecisionIds[this.muzzleFlashDecisionCount]!;
           this.muzzleFlashDecisionBright[k] = this.muzzleFlashDecisionBright[this.muzzleFlashDecisionCount]!;
+          this.muzzleFlashDecisionSeenGen[k] = this.muzzleFlashDecisionSeenGen[this.muzzleFlashDecisionCount]!;
         }
         this.muzzleFlashDecisionIds[this.muzzleFlashDecisionCount] = -1;
         this.muzzleFlashDecisionBright[this.muzzleFlashDecisionCount] = 0;
+        this.muzzleFlashDecisionSeenGen[this.muzzleFlashDecisionCount] = 0;
       }
     }
 
@@ -2429,13 +2610,37 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
     const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();
 
+    const pipelineResetGen =
+      typeof pipeline.resetGeneration === 'number' ? pipeline.resetGeneration : -1;
+    const prevRef = this.lastPipelineRef;
+    const prevPipeline = prevRef !== null ? prevRef.deref() : undefined;
+    const pipelineSwitched = prevRef !== null && prevPipeline !== pipeline;
+    const resetGenChanged =
+      pipelineResetGen !== -1 &&
+      this.lastPipelineResetGeneration !== -1 &&
+      pipelineResetGen !== this.lastPipelineResetGeneration;
+    if (pipelineSwitched || resetGenChanged) {
+      this.reset();
+      this.lastPipelineRef = pipelineSwitched ? new WeakRef(pipeline) : prevRef;
+    } else if (prevRef === null) {
+      this.lastPipelineRef = new WeakRef(pipeline);
+    }
+    if (pipelineResetGen !== -1) {
+      this.lastPipelineResetGeneration = pipelineResetGen;
+    }
+
+    this.renderFrameGen = (this.renderFrameGen + 1) >>> 0;
+    if (this.renderFrameGen === 0) {
+      this.renderFrameGen = 1;
+      this.slashDecisionSeenGen.fill(0);
+      this.baselineDecisionSeenGen.fill(0);
+      this.particleDecisionSeenGen.fill(0);
+      this.muzzleFlashDecisionSeenGen.fill(0);
+    }
+
     this.advanceCooldowns(snapshot, activeDamageNumbers, activeParticles, options.dtMs);
     this.particleBurstOpenedThisFrame = false;
     this._globalBrightBurstOpenedThisFrame = false;
-    this.seenSlashIds.clear();
-    this.seenBaselineIds.clear();
-    this.seenParticleIds.clear();
-    this.seenMuzzleFlashIds.clear();
 
     ctx.save();
 
@@ -2471,8 +2676,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawAimSightline(ctx, snapshot.turret, maxSightLength);
     drawBackParticles(ctx, activeParticles, effectiveFlashIntensity, this);
 
-    for (const enemy of snapshot.enemies) {
-      drawEnemy(ctx, enemy, snapshot.turret, pipeline, showEnemyBars);
+    for (let i = 0; i < snapshot.enemies.length; i += 1) {
+      drawEnemy(ctx, snapshot.enemies[i]!, snapshot.turret, pipeline, showEnemyBars);
     }
 
     drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
