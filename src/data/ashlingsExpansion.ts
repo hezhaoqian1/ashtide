@@ -955,9 +955,10 @@ const AFFIX_SURGE: AshlingEliteAffixDef = {
 const AFFIX_BASTION: AshlingEliteAffixDef = {
   id: 'bastion',
   name: '磐甲',
-  cue: '护盾加固/附生磐甲盾(35%减伤)且体魄+20% · 破甲集火',
+  cue: '护盾加固/附生磐甲盾(35%减伤)且75%抗击退 · 破甲集火',
   minTide: 11,
   hpMultiplier: 1.2,
+  kbResistFloor: 0.75,
   hardnessBonus: 0.18,
   shieldMultiplier: 1.3,
   grantShieldHpRatio: 0.35,
@@ -1028,25 +1029,25 @@ const CINDER_BROOD_FISSION_VARIANT: AshlingEliteVariantDef = {
   id: 'cinder-brood-fission',
   baseAshlingId: 'cinder-brood',
   affixId: 'fission',
-  name: '裂核烬巢母虫',
+  name: '裂核·灰巢重母',
   debutTide: 12,
-  cue: '裂核精英 · 击杀除2只烬镖外再裂1只灰螨，优先远距清核',
+  cue: '裂核精英 · 击杀除2掠灰疾足再裂1裂灰幼体，远距清核',
 };
 
 const SLAG_AEGIS_BASTION: AshlingEliteVariantDef = {
   id: 'slag-aegis-bastion',
   baseAshlingId: 'slag-aegis',
   affixId: 'bastion',
-  name: '磐甲熔渣盾卫',
+  name: '磐甲·炉盾前卫',
   debutTide: 11,
-  cue: '1.3×磐甲阻穿厚盾78%减伤 · 破甲碎盾即现脆核',
+  cue: '1.3×阻穿厚盾且75%抗击退 · 破甲碎盾即现脆核',
 };
 
 const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
   id: 'flare-skitter-surge',
   baseAshlingId: 'flare-skitter',
   affixId: 'surge',
-  name: '疾袭燃爆疾虫',
+  name: '疾袭·燃爆疾虫',
   debutTide: 11,
   cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
 };
@@ -1055,7 +1056,7 @@ const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
   id: 'ash-warder-surge',
   baseAshlingId: 'ash-warder',
   affixId: 'surge',
-  name: '疾袭灰幕护卫',
+  name: '疾袭·灰幕护卫',
   debutTide: 12,
   cue: '提速22%紧跟前排撑开32%减伤灰幕 · 先狙断幕',
 };
@@ -1064,7 +1065,7 @@ const KILN_RAM_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
   id: 'kiln-ram-scorch-wake',
   baseAshlingId: 'kiln-ram',
   affixId: 'scorch-wake',
-  name: '灼尾窑锤',
+  name: '灼尾·焦炉撞角',
   debutTide: 13,
   cue: '半血2.2×狂暴冲线 · 触线+5炮热，集火收尾禁近身',
 };
@@ -1073,7 +1074,7 @@ const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {
   id: 'scorch-hexer-bastion',
   baseAshlingId: 'scorch-hexer',
   affixId: 'bastion',
-  name: '磐甲炙喉热蚀',
+  name: '磐甲·炙喉热蚀',
   debutTide: 12,
   cue: '附生35%减伤磐甲盾护+9炮热远吐 · 破盾抢杀止热',
 };
@@ -1106,6 +1107,22 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [KILN_RAM_SCORCH_WAKE_VARIANT.id]: KILN_RAM_SCORCH_WAKE_VARIANT,
   [SCORCH_HEXER_BASTION.id]: SCORCH_HEXER_BASTION,
 };
+
+/**
+ * Zero-GC runtime SSOT lookup for registered expansion elite variants by (baseAshlingId, affixId).
+ */
+export function resolveExpansionEliteVariant(
+  baseAshlingId: string,
+  affixId: AshlingEliteAffixId,
+): AshlingEliteVariantDef | undefined {
+  for (let i = 0; i < EXPANSION_ELITE_VARIANTS.length; i += 1) {
+    const variant = EXPANSION_ELITE_VARIANTS[i]!;
+    if (variant.baseAshlingId === baseAshlingId && variant.affixId === affixId) {
+      return variant;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Per-tide 1:1 `replaceBaseCount` elite replacement schedules (T10+ only; zero bastion on T10;

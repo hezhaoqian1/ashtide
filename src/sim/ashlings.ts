@@ -10,6 +10,7 @@ import {
   ASHLING_ELITE_HARDNESS_CAP,
   EXPANSION_ASHLING_BY_ID,
   EXPANSION_TIDE_REPLACEMENTS,
+  resolveExpansionEliteVariant,
   type AshlingDebutMeta,
   type AshlingEliteAffixId,
 } from '../data/ashlingsExpansion.ts';
@@ -704,9 +705,13 @@ export function applyEliteAffixToSpec(
       ? clampUnit(rawUnshieldedHardness)
       : undefined;
 
+  const registeredVariant = resolveExpansionEliteVariant(spec.id, affixId);
+  const eliteName =
+    registeredVariant !== undefined ? registeredVariant.name : `${affix.name}·${spec.name}`;
+
   return {
     ...restSpec,
-    name: `${affix.name}·${spec.name}`,
+    name: eliteName,
     maxHp,
     maxShield,
     armor,
