@@ -1,5 +1,6 @@
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
 import type { TidebringerDeathTier, TidebringerRuleOverride } from '../data/types';
+import { computeScorchHexerChargeRatio } from '../sim/ashlings';
 import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/constants';
 import { isBossEntering } from '../sim/tide';
 import type {
@@ -8,12 +9,19 @@ import type {
   SimPhase,
   SimState,
 } from '../sim/types';
+import {
+  createAshencrownLawTelegraphScratch,
+  fillAshencrownLawTelegraph,
+  type AshencrownLawTelegraphState,
+  type MutableAshencrownLawTelegraphInput,
+} from './bossPresentation';
 import type {
   BattlePhase,
   EnemyArchetype,
   RenderEnemySnapshot,
   RenderProjectileSnapshot,
   RenderSimEvent,
+  RenderThrottleTier,
   RenderWorldSnapshot,
   SimPresentationAdapter,
   WeaponKind,
@@ -102,28 +110,37 @@ export function mapKillEnemyKind(
     normalized.includes('sprinter') ||
     normalized.includes('rusher') ||
     normalized.includes('dart') ||
-    normalized.includes('mite')
+    normalized.includes('mite') ||
+    normalized.includes('skitter')
   ) {
     return 'rusher';
   }
   if (
     normalized.includes('armored') ||
     normalized.includes('shield') ||
-    normalized.includes('carapace')
+    normalized.includes('carapace') ||
+    normalized.includes('aegis') ||
+    normalized.includes('warder')
   ) {
     return 'armored';
   }
   if (
     normalized.includes('splitter') ||
     normalized.includes('fissure') ||
-    normalized.includes('husk')
+    normalized.includes('husk') ||
+    normalized.includes('brood')
   ) {
     return 'splitter';
   }
-  if (normalized.includes('spitter')) {
+  if (normalized.includes('spitter') || normalized.includes('hexer')) {
     return 'spitter';
   }
-  if (normalized.includes('crawler') || normalized.includes('dragger')) {
+  if (
+    normalized.includes('crawler') ||
+    normalized.includes('dragger') ||
+    normalized.includes('kiln-ram') ||
+    normalized.includes('kiln')
+  ) {
     return 'crawler';
   }
   return 'crawler';
@@ -140,6 +157,96 @@ function mapBattlePhase(phase: SimPhase): BattlePhase {
     case 'intermission':
       return 'combat';
   }
+}
+
+interface MutableSimEnemyAnchor {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+interface MutableSimEventAdapterContext {
+  turretX: number;
+  turretY: number;
+  heat: number;
+  maxHeat: number;
+  tide: number;
+  totalTides: number;
+  enemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
+  enemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
+}
+
+const EVENT_ENEMY_KINDS_SCRATCH = new Map<number, EnemyArchetype>();
+const EVENT_ENEMY_ANCHORS_SCRATCH = new Map<number, SimEnemyAnchor>();
+const EVENT_ANCHOR_POOL: MutableSimEnemyAnchor[] = [];
+const OVERHEAT_BLAST_TICKS_SCRATCH = new Set<number>();
+const EMITTED_OVERHEAT_TICKS_SCRATCH = new Set<number>();
+const EVENT_CONTEXT_SCRATCH: MutableSimEventAdapterContext = {
+  turretX: 0,
+  turretY: 0,
+  heat: 0,
+  maxHeat: 100,
+  tide: 1,
+  totalTides: 20,
+  enemyKinds: undefined,
+  enemyAnchors: undefined,
+};
+
+function resolveEventContextScratch(
+  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
+  needsEnemyKinds: boolean,
+  needsEnemyAnchors: boolean,
+): SimEventAdapterContext | undefined {
+  if (!source) {
+    return undefined;
+  }
+  if ('turret' in source) {
+    EVENT_CONTEXT_SCRATCH.turretX = source.turret.x;
+    EVENT_CONTEXT_SCRATCH.turretY = source.turret.y;
+    EVENT_CONTEXT_SCRATCH.heat = source.turret.heat;
+    EVENT_CONTEXT_SCRATCH.maxHeat = source.turret.spec.maxHeat;
+    EVENT_CONTEXT_SCRATCH.tide = source.tide;
+    EVENT_CONTEXT_SCRATCH.totalTides = source.totalTides;
+
+    if (needsEnemyKinds || needsEnemyAnchors) {
+      if (needsEnemyKinds) {
+        EVENT_ENEMY_KINDS_SCRATCH.clear();
+      }
+      if (needsEnemyAnchors) {
+        EVENT_ENEMY_ANCHORS_SCRATCH.clear();
+      }
+      const ashers = source.ashers;
+      let anchorCursor = 0;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const asher = ashers[i]!;
+        if (needsEnemyKinds) {
+          EVENT_ENEMY_KINDS_SCRATCH.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+        }
+        if (needsEnemyAnchors) {
+          let anchorSlot = EVENT_ANCHOR_POOL[anchorCursor];
+          if (anchorSlot === undefined) {
+            anchorSlot = { x: 0, y: 0, radius: 0 };
+            EVENT_ANCHOR_POOL.push(anchorSlot);
+          }
+          anchorSlot.x = asher.x;
+          anchorSlot.y = asher.y;
+          anchorSlot.radius = asher.radius;
+          EVENT_ENEMY_ANCHORS_SCRATCH.set(asher.id, anchorSlot);
+          anchorCursor += 1;
+        }
+      }
+      EVENT_CONTEXT_SCRATCH.enemyKinds = needsEnemyKinds ? EVENT_ENEMY_KINDS_SCRATCH : undefined;
+      EVENT_CONTEXT_SCRATCH.enemyAnchors = needsEnemyAnchors
+        ? EVENT_ENEMY_ANCHORS_SCRATCH
+        : undefined;
+    } else {
+      EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
+      EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
+    }
+
+    return EVENT_CONTEXT_SCRATCH;
+  }
+  return source;
 }
 
 function extractContext(
@@ -174,6 +281,7 @@ export interface RenderAsherSnapshot extends RenderEnemySnapshot {
   readonly chargeInterruptThresholdRatio?: number;
   readonly chargeInterruptStaggerTicks?: number;
   readonly activeRuleOverride?: TidebringerRuleOverride | null;
+  readonly imminentLawTelegraph?: AshencrownLawTelegraphState | null;
   readonly deathTier?: TidebringerDeathTier;
 }
 
@@ -181,8 +289,240 @@ export interface SimRenderWorldSnapshot extends RenderWorldSnapshot {
   readonly enemies: readonly RenderAsherSnapshot[];
 }
 
+interface MutableRenderAsherSnapshot {
+  id: string;
+  kind: EnemyArchetype;
+  species: string | undefined;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  isBoss: boolean;
+  hardness: number;
+  formIndex: number | undefined;
+  telegraphKind: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null | undefined;
+  telegraphProgress: number | undefined;
+  telegraphDamageTaken: number | undefined;
+  chargeInterruptThresholdRatio: number | undefined;
+  chargeInterruptStaggerTicks: number | undefined;
+  surgeActive: boolean | undefined;
+  escortAuraRadius: number | undefined;
+  bulwarkAuraRadius: number | undefined;
+  enraged: boolean | undefined;
+  chargeRatio: number | undefined;
+  selfDestructOnAttack: boolean | undefined;
+  shieldBlocksPierce: boolean | undefined;
+  phaseTransitionActive: boolean | undefined;
+  entranceActive: boolean | undefined;
+  summonerBossId: string | undefined;
+  shieldTetherActive: boolean | undefined;
+  shieldTetherCount: number | undefined;
+  activeRuleOverride: TidebringerRuleOverride | null | undefined;
+  imminentLawTelegraph: AshencrownLawTelegraphState | null | undefined;
+  deathTier: TidebringerDeathTier | undefined;
+}
+
+interface MutableRenderProjectileSnapshot {
+  id: string;
+  weaponId: WeaponKind;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  radius: number;
+  piercedCount: number;
+  isCrit: boolean;
+  inRedline: boolean | undefined;
+}
+
+interface MutableRenderRoadBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  orientation: 'vertical' | 'horizontal';
+}
+
+interface MutableRenderTurretSnapshot {
+  x: number;
+  y: number;
+  aimAngle: number;
+  hp: number;
+  maxHp: number;
+  heat: number;
+  maxHeat: number;
+  overheated: boolean;
+  weaponId: WeaponKind;
+  throttleTier: RenderThrottleTier;
+  throttleLabel: string;
+  inRedlineZone: boolean;
+  redlineMinRatio: number;
+  redlineMaxRatio: number;
+  redlineDamageBonus: number;
+}
+
+interface MutableSimRenderWorldSnapshot {
+  tick: number;
+  elapsedMs: number;
+  width: number;
+  height: number;
+  road: MutableRenderRoadBounds;
+  phase: BattlePhase;
+  tide: number;
+  totalTides: number;
+  tideProgress: number;
+  kills: number;
+  turret: MutableRenderTurretSnapshot;
+  enemies: readonly RenderAsherSnapshot[];
+  projectiles: readonly RenderProjectileSnapshot[];
+  bossWarningActive: boolean;
+  bossWarningProgress: number;
+  bossWarningName: string;
+  bossCorridorCenterX: number;
+  bossCorridorHalfWidth: number;
+}
+
+function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
+  return {
+    id: '',
+    kind: 'crawler',
+    species: undefined,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    radius: 0,
+    hp: 0,
+    maxHp: 0,
+    shield: 0,
+    maxShield: 0,
+    isBoss: false,
+    hardness: 0,
+    formIndex: undefined,
+    telegraphKind: undefined,
+    telegraphProgress: undefined,
+    telegraphDamageTaken: undefined,
+    chargeInterruptThresholdRatio: undefined,
+    chargeInterruptStaggerTicks: undefined,
+    surgeActive: undefined,
+    escortAuraRadius: undefined,
+    bulwarkAuraRadius: undefined,
+    enraged: undefined,
+    chargeRatio: undefined,
+    selfDestructOnAttack: undefined,
+    shieldBlocksPierce: undefined,
+    phaseTransitionActive: undefined,
+    entranceActive: undefined,
+    summonerBossId: undefined,
+    shieldTetherActive: undefined,
+    shieldTetherCount: undefined,
+    activeRuleOverride: undefined,
+    imminentLawTelegraph: undefined,
+    deathTier: undefined,
+  };
+}
+
+function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
+  return {
+    id: '',
+    weaponId: 'autocannon',
+    x: 0,
+    y: 0,
+    prevX: 0,
+    prevY: 0,
+    radius: 0,
+    piercedCount: 0,
+    isCrit: false,
+    inRedline: undefined,
+  };
+}
+
+const ENEMY_SNAPSHOT_POOL: MutableRenderAsherSnapshot[] = [];
+const ENEMY_SNAPSHOT_VIEW: MutableRenderAsherSnapshot[] = [];
+const ENEMY_SLOT_LAST_NUMERIC_IDS: number[] = [];
+const ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS: Array<number | undefined> = [];
+const LAW_TELEGRAPH_POOL: AshencrownLawTelegraphState[] = [];
+const LAW_TELEGRAPH_INPUT_SCRATCH: MutableAshencrownLawTelegraphInput = {
+  tidebringerId: undefined,
+  formIndex: 1,
+  hpRatio: 1,
+  bossAlive: false,
+  isEntering: false,
+  phaseTransitionTicks: 0,
+  lawCycleTicksLeft: undefined,
+  lawCycleRemainingSec: undefined,
+  nextLawKind: null,
+};
+const PROJECTILE_SNAPSHOT_POOL: MutableRenderProjectileSnapshot[] = [];
+const PROJECTILE_SNAPSHOT_VIEW: MutableRenderProjectileSnapshot[] = [];
+const PROJECTILE_SLOT_LAST_NUMERIC_IDS: number[] = [];
+
+const SNAPSHOT_ROAD_SCRATCH: MutableRenderRoadBounds = {
+  left: 0,
+  right: 0,
+  top: 0,
+  bottom: 0,
+  orientation: 'vertical',
+};
+
+const SNAPSHOT_TURRET_SCRATCH: MutableRenderTurretSnapshot = {
+  x: 0,
+  y: 0,
+  aimAngle: -Math.PI / 2,
+  hp: 0,
+  maxHp: 0,
+  heat: 0,
+  maxHeat: 0,
+  overheated: false,
+  weaponId: 'autocannon',
+  throttleTier: 1,
+  throttleLabel: '',
+  inRedlineZone: false,
+  redlineMinRatio: 0,
+  redlineMaxRatio: 0,
+  redlineDamageBonus: 0,
+};
+
+const SNAPSHOT_WORLD_SCRATCH: MutableSimRenderWorldSnapshot = {
+  tick: 0,
+  elapsedMs: 0,
+  width: 0,
+  height: 0,
+  road: SNAPSHOT_ROAD_SCRATCH,
+  phase: 'combat',
+  tide: 1,
+  totalTides: 20,
+  tideProgress: 0,
+  kills: 0,
+  turret: SNAPSHOT_TURRET_SCRATCH,
+  enemies: ENEMY_SNAPSHOT_VIEW,
+  projectiles: PROJECTILE_SNAPSHOT_VIEW,
+  bossWarningActive: false,
+  bossWarningProgress: 0,
+  bossWarningName: '',
+  bossCorridorCenterX: 0,
+  bossCorridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
+};
+
 export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSnapshot {
-  const enemies: RenderAsherSnapshot[] = state.ashers.map((asher) => {
+  const asherCount = state.ashers.length;
+  const defenseLineY = state.world.defenseLineY;
+  while (ENEMY_SNAPSHOT_POOL.length < asherCount) {
+    ENEMY_SNAPSHOT_POOL.push(createEnemySnapshotSlot());
+    ENEMY_SLOT_LAST_NUMERIC_IDS.push(Number.NaN);
+    ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS.push(Number.NaN);
+  }
+  ENEMY_SNAPSHOT_VIEW.length = asherCount;
+  let lawTelegraphPoolCursor = 0;
+
+  for (let i = 0; i < asherCount; i += 1) {
+    const asher = state.ashers[i]!;
+    const slot = ENEMY_SNAPSHOT_POOL[i]!;
     const teleKind = asher.telegraphKind ?? null;
     const teleTotal = asher.telegraphTotalTicks ?? 0;
     const teleLeft = asher.telegraphTicksLeft ?? 0;
@@ -195,6 +535,16 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     const chargeInterruptStaggerTicks = asher.chargeInterruptStaggerTicks ?? 0;
     const surgeActive = (asher.surgeTicksLeft ?? 0) > 0;
     const escortAuraRadius = asher.escortAuraRadius ?? 0;
+    const rawBulwarkAura = asher.bulwarkAura;
+    const bulwarkAuraRadius =
+      rawBulwarkAura !== undefined &&
+      Number.isFinite(rawBulwarkAura.radius) &&
+      rawBulwarkAura.radius > 0 &&
+      Number.isFinite(rawBulwarkAura.damageReduction) &&
+      rawBulwarkAura.damageReduction > 0
+        ? rawBulwarkAura.radius
+        : 0;
+    const rawChargeRatio = computeScorchHexerChargeRatio(asher, defenseLineY);
     const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
     const entranceActive = isBossEntering(asher);
     const shieldTetherCount = asher.activeTetherCount ?? 0;
@@ -212,60 +562,110 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       tbDef !== undefined && !entranceActive && asher.hp > 0
         ? (tbDef.phases[asher.formIndex - 1]?.ruleOverride ?? null)
         : null;
+    let imminentLawTelegraph: AshencrownLawTelegraphState | null = null;
+    if (
+      activeRuleOverride !== null &&
+      asher.tidebringerId !== undefined &&
+      asher.maxHp > 0
+    ) {
+      if (lawTelegraphPoolCursor >= LAW_TELEGRAPH_POOL.length) {
+        LAW_TELEGRAPH_POOL.push(createAshencrownLawTelegraphScratch());
+      }
+      const teleOut = LAW_TELEGRAPH_POOL[lawTelegraphPoolCursor]!;
+      LAW_TELEGRAPH_INPUT_SCRATCH.tidebringerId = asher.tidebringerId;
+      LAW_TELEGRAPH_INPUT_SCRATCH.formIndex = asher.formIndex;
+      LAW_TELEGRAPH_INPUT_SCRATCH.hpRatio = asher.hp / asher.maxHp;
+      LAW_TELEGRAPH_INPUT_SCRATCH.bossAlive = asher.hp > 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.isEntering = entranceActive;
+      LAW_TELEGRAPH_INPUT_SCRATCH.phaseTransitionTicks = asher.phaseTransitionTicks ?? 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleTicksLeft = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleRemainingSec = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.nextLawKind = null;
+      fillAshencrownLawTelegraph(teleOut, LAW_TELEGRAPH_INPUT_SCRATCH);
+      if (teleOut.active) {
+        imminentLawTelegraph = teleOut;
+        lawTelegraphPoolCursor += 1;
+      }
+    }
     const deathTier = tbDef !== undefined ? (tbDef.deathTier ?? 'standard') : undefined;
 
-    return {
-      id: String(asher.id),
-      kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
-      x: asher.x,
-      y: asher.y,
-      vx: asher.vx,
-      vy: asher.vy,
-      radius: asher.radius,
-      hp: asher.hp,
-      maxHp: asher.maxHp,
-      shield: asher.shield,
-      maxShield: asher.maxShield,
-      isBoss: asher.isBoss,
-      hardness: asher.hardness,
-      ...(asher.formIndex > 0 ? { formIndex: asher.formIndex } : {}),
-      ...(teleKind !== null || asher.isBoss
-        ? { telegraphKind: teleKind, telegraphProgress }
-        : {}),
-      ...(telegraphDamageTaken > 0 || asher.isBoss ? { telegraphDamageTaken } : {}),
-      ...(chargeInterruptThresholdRatio > 0 || asher.isBoss
-        ? { chargeInterruptThresholdRatio }
-        : {}),
-      ...(chargeInterruptStaggerTicks > 0 || asher.isBoss
-        ? { chargeInterruptStaggerTicks }
-        : {}),
-      ...(surgeActive || asher.isBoss ? { surgeActive } : {}),
-      ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),
-      ...(phaseTransitionActive || asher.isBoss ? { phaseTransitionActive } : {}),
-      ...(entranceActive || asher.isBoss ? { entranceActive } : {}),
-      ...(asher.summonerBossId !== undefined
-        ? { summonerBossId: String(asher.summonerBossId) }
-        : {}),
-      ...(shieldTetherActive || asher.isBoss
-        ? { shieldTetherActive, shieldTetherCount }
-        : {}),
-      ...(asher.isBoss ? { activeRuleOverride } : {}),
-      ...(deathTier !== undefined ? { deathTier } : {}),
-    };
-  });
+    if (ENEMY_SLOT_LAST_NUMERIC_IDS[i] !== asher.id) {
+      ENEMY_SLOT_LAST_NUMERIC_IDS[i] = asher.id;
+      slot.id = String(asher.id);
+    }
+    slot.kind = mapEnemyArchetype(asher.archetype, asher.isBoss);
+    slot.species = asher.kind;
+    slot.x = asher.x;
+    slot.y = asher.y;
+    slot.vx = asher.vx;
+    slot.vy = asher.vy;
+    slot.radius = asher.radius;
+    slot.hp = asher.hp;
+    slot.maxHp = asher.maxHp;
+    slot.shield = asher.shield;
+    slot.maxShield = asher.maxShield;
+    slot.isBoss = asher.isBoss;
+    slot.hardness = asher.hardness;
+    slot.formIndex = asher.formIndex > 0 ? asher.formIndex : undefined;
+    slot.telegraphKind = teleKind !== null || asher.isBoss ? teleKind : undefined;
+    slot.telegraphProgress = teleKind !== null || asher.isBoss ? telegraphProgress : undefined;
+    slot.telegraphDamageTaken =
+      telegraphDamageTaken > 0 || asher.isBoss ? telegraphDamageTaken : undefined;
+    slot.chargeInterruptThresholdRatio =
+      chargeInterruptThresholdRatio > 0 || asher.isBoss
+        ? chargeInterruptThresholdRatio
+        : undefined;
+    slot.chargeInterruptStaggerTicks =
+      chargeInterruptStaggerTicks > 0 || asher.isBoss ? chargeInterruptStaggerTicks : undefined;
+    slot.surgeActive = surgeActive || asher.isBoss ? surgeActive : undefined;
+    slot.escortAuraRadius = escortAuraRadius > 0 || asher.isBoss ? escortAuraRadius : undefined;
+    slot.bulwarkAuraRadius = bulwarkAuraRadius > 0 ? bulwarkAuraRadius : undefined;
+    slot.enraged = asher.enraged === true ? true : undefined;
+    slot.chargeRatio = rawChargeRatio > 0 ? rawChargeRatio : undefined;
+    slot.selfDestructOnAttack = asher.selfDestructOnAttack === true ? true : undefined;
+    slot.shieldBlocksPierce = asher.shieldBlocksPierce === true ? true : undefined;
+    slot.phaseTransitionActive =
+      phaseTransitionActive || asher.isBoss ? phaseTransitionActive : undefined;
+    slot.entranceActive = entranceActive || asher.isBoss ? entranceActive : undefined;
+    if (ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS[i] !== asher.summonerBossId) {
+      ENEMY_SLOT_LAST_SUMMONER_NUMERIC_IDS[i] = asher.summonerBossId;
+      slot.summonerBossId =
+        asher.summonerBossId !== undefined ? String(asher.summonerBossId) : undefined;
+    }
+    slot.shieldTetherActive = shieldTetherActive || asher.isBoss ? shieldTetherActive : undefined;
+    slot.shieldTetherCount = shieldTetherActive || asher.isBoss ? shieldTetherCount : undefined;
+    slot.activeRuleOverride = asher.isBoss ? activeRuleOverride : undefined;
+    slot.imminentLawTelegraph = asher.isBoss ? imminentLawTelegraph : undefined;
+    slot.deathTier = deathTier;
 
-  const projectiles: RenderProjectileSnapshot[] = state.projectiles.map((proj) => ({
-    id: String(proj.id),
-    weaponId: mapWeaponKind(proj.weaponId),
-    x: proj.x,
-    y: proj.y,
-    prevX: proj.prevX,
-    prevY: proj.prevY,
-    radius: proj.radius,
-    piercedCount: proj.piercedCount,
-    isCrit: proj.isCrit,
-    ...(proj.inRedline ? { inRedline: true } : {}),
-  }));
+    ENEMY_SNAPSHOT_VIEW[i] = slot;
+  }
+
+  const projCount = state.projectiles.length;
+  while (PROJECTILE_SNAPSHOT_POOL.length < projCount) {
+    PROJECTILE_SNAPSHOT_POOL.push(createProjectileSnapshotSlot());
+    PROJECTILE_SLOT_LAST_NUMERIC_IDS.push(Number.NaN);
+  }
+  PROJECTILE_SNAPSHOT_VIEW.length = projCount;
+
+  for (let i = 0; i < projCount; i += 1) {
+    const proj = state.projectiles[i]!;
+    const pSlot = PROJECTILE_SNAPSHOT_POOL[i]!;
+    if (PROJECTILE_SLOT_LAST_NUMERIC_IDS[i] !== proj.id) {
+      PROJECTILE_SLOT_LAST_NUMERIC_IDS[i] = proj.id;
+      pSlot.id = String(proj.id);
+    }
+    pSlot.weaponId = mapWeaponKind(proj.weaponId);
+    pSlot.x = proj.x;
+    pSlot.y = proj.y;
+    pSlot.prevX = proj.prevX;
+    pSlot.prevY = proj.prevY;
+    pSlot.radius = proj.radius;
+    pSlot.piercedCount = proj.piercedCount;
+    pSlot.isCrit = proj.isCrit;
+    pSlot.inRedline = proj.inRedline ? true : undefined;
+    PROJECTILE_SNAPSHOT_VIEW[i] = pSlot;
+  }
 
   const bossWarningActive =
     state.phase === 'combat' &&
@@ -279,236 +679,288 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     : 0;
   const bossCorridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
 
-  return {
-    tick: state.tick,
-    elapsedMs: state.elapsedMs,
-    width: state.world.width,
-    height: state.world.height,
-    road: {
-      left: state.world.roadLeft,
-      right: state.world.roadRight,
-      top: 0,
-      bottom: state.world.height,
-      orientation: 'vertical',
-    },
-    phase: mapBattlePhase(state.phase),
-    tide: state.tide,
-    totalTides: state.totalTides,
-    tideProgress: state.tideProgress,
-    kills: state.kills,
-    turret: {
-      x: state.turret.x,
-      y: state.turret.y,
-      aimAngle: state.turret.aimAngle,
-      hp: state.hp,
-      maxHp: state.maxHp,
-      heat: state.turret.heat,
-      maxHeat: state.turret.spec.maxHeat,
-      overheated: state.turret.overheated,
-      weaponId: mapWeaponKind(state.turret.spec.id),
-      throttleTier: state.turret.throttleTier,
-      throttleLabel: state.turret.throttleLabel,
-      inRedlineZone: state.turret.inRedlineZone,
-      redlineMinRatio: state.turret.redlineMinRatio,
-      redlineMaxRatio: state.turret.redlineMaxRatio,
-      redlineDamageBonus: state.turret.redlineDamageBonus,
-    },
-    enemies,
-    projectiles,
-    bossWarningActive,
-    bossWarningProgress,
-    bossWarningName: bossWarningActive ? state.tideState.bossWarningName : '',
-    bossCorridorCenterX,
-    bossCorridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
-  };
+  SNAPSHOT_ROAD_SCRATCH.left = state.world.roadLeft;
+  SNAPSHOT_ROAD_SCRATCH.right = state.world.roadRight;
+  SNAPSHOT_ROAD_SCRATCH.top = 0;
+  SNAPSHOT_ROAD_SCRATCH.bottom = state.world.height;
+  SNAPSHOT_ROAD_SCRATCH.orientation = 'vertical';
+
+  SNAPSHOT_TURRET_SCRATCH.x = state.turret.x;
+  SNAPSHOT_TURRET_SCRATCH.y = state.turret.y;
+  SNAPSHOT_TURRET_SCRATCH.aimAngle = state.turret.aimAngle;
+  SNAPSHOT_TURRET_SCRATCH.hp = state.hp;
+  SNAPSHOT_TURRET_SCRATCH.maxHp = state.maxHp;
+  SNAPSHOT_TURRET_SCRATCH.heat = state.turret.heat;
+  SNAPSHOT_TURRET_SCRATCH.maxHeat = state.turret.spec.maxHeat;
+  SNAPSHOT_TURRET_SCRATCH.overheated = state.turret.overheated;
+  SNAPSHOT_TURRET_SCRATCH.weaponId = mapWeaponKind(state.turret.spec.id);
+  SNAPSHOT_TURRET_SCRATCH.throttleTier = state.turret.throttleTier;
+  SNAPSHOT_TURRET_SCRATCH.throttleLabel = state.turret.throttleLabel;
+  SNAPSHOT_TURRET_SCRATCH.inRedlineZone = state.turret.inRedlineZone;
+  SNAPSHOT_TURRET_SCRATCH.redlineMinRatio = state.turret.redlineMinRatio;
+  SNAPSHOT_TURRET_SCRATCH.redlineMaxRatio = state.turret.redlineMaxRatio;
+  SNAPSHOT_TURRET_SCRATCH.redlineDamageBonus = state.turret.redlineDamageBonus;
+
+  SNAPSHOT_WORLD_SCRATCH.tick = state.tick;
+  SNAPSHOT_WORLD_SCRATCH.elapsedMs = state.elapsedMs;
+  SNAPSHOT_WORLD_SCRATCH.width = state.world.width;
+  SNAPSHOT_WORLD_SCRATCH.height = state.world.height;
+  SNAPSHOT_WORLD_SCRATCH.phase = mapBattlePhase(state.phase);
+  SNAPSHOT_WORLD_SCRATCH.tide = state.tide;
+  SNAPSHOT_WORLD_SCRATCH.totalTides = state.totalTides;
+  SNAPSHOT_WORLD_SCRATCH.tideProgress = state.tideProgress;
+  SNAPSHOT_WORLD_SCRATCH.kills = state.kills;
+  SNAPSHOT_WORLD_SCRATCH.bossWarningActive = bossWarningActive;
+  SNAPSHOT_WORLD_SCRATCH.bossWarningProgress = bossWarningProgress;
+  SNAPSHOT_WORLD_SCRATCH.bossWarningName = bossWarningActive
+    ? state.tideState.bossWarningName
+    : '';
+  SNAPSHOT_WORLD_SCRATCH.bossCorridorCenterX = bossCorridorCenterX;
+  SNAPSHOT_WORLD_SCRATCH.bossCorridorHalfWidth = BOSS_CORRIDOR_HALF_WIDTH;
+
+  return SNAPSHOT_WORLD_SCRATCH;
 }
 
 export function adaptSimEventsToRenderEvents(
   events: readonly SimEvent[],
   stateOrContext?: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext,
 ): RenderSimEvent[] {
-  const ctx = extractContext(stateOrContext);
-  const out: RenderSimEvent[] = [];
-  const overheatBlastTicks = new Set<number>();
-  for (const ev of events) {
-    if (ev.type === 'overheat_blast') {
-      overheatBlastTicks.add(ev.tick);
-    }
+  if (events.length === 0) {
+    return [];
   }
-  const emittedOverheatTicks = new Set<number>();
 
-  for (const ev of events) {
+  let needsEnemyKinds = false;
+  let needsEnemyAnchors = false;
+  let needsScalarContext = false;
+  let hasOverheatBlast = false;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
     switch (ev.type) {
-      case 'fire':
-        out.push({
-          type: 'fire',
-          weaponId: mapWeaponKind(ev.weaponId),
-          x: ev.muzzleX,
-          y: ev.muzzleY,
-          angle: ev.angle,
-          ...(ev.inRedline ? { inRedline: true } : {}),
-        });
+      case 'hit':
+        needsEnemyAnchors = true;
         break;
-      case 'hit': {
-        const anchor = ctx?.enemyAnchors?.get(ev.targetId);
-        out.push({
-          type: 'hit',
-          targetId: String(ev.targetId),
-          x: ev.x,
-          y: ev.y,
-          damage: ev.damage,
-          isCrit: ev.isCrit,
-          shieldDamage: ev.shieldDamage,
-          hpDamage: ev.hpDamage,
-          armorMitigated: ev.armorMitigated > 0,
-          hardness: ev.hardness,
-          piercedCount: ev.piercedCount,
-          angle: ev.angle,
-          ...(anchor !== undefined
-            ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
-            : {}),
-        });
-        break;
-      }
-      case 'kill': {
-        const mappedKind =
-          ctx?.enemyKinds?.get(ev.targetId) ??
-          mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
-        out.push({
-          type: 'kill',
-          targetId: String(ev.targetId),
-          kind: mappedKind,
-          x: ev.x,
-          y: ev.y,
-          radius: ev.radius,
-          angle: ev.angle,
-          overkillDamage: ev.overkillDamage,
-          isBoss: ev.isBoss,
-          isSplit: ev.isSplit,
-        });
-        break;
-      }
-      case 'overheat':
-        if (
-          ev.entered &&
-          !overheatBlastTicks.has(ev.tick) &&
-          !emittedOverheatTicks.has(ev.tick)
-        ) {
-          emittedOverheatTicks.add(ev.tick);
-          out.push({
-            type: 'overheat',
-            x: ctx?.turretX ?? 0,
-            y: ctx?.turretY ?? 0,
-            heat: ctx?.heat ?? 100,
-            maxHeat: ctx?.maxHeat ?? 100,
-          });
-        }
-        break;
-      case 'throttle_change':
-        out.push({
-          type: 'throttle_change',
-          tier: ev.tier,
-          prevTier: ev.prevTier,
-        });
+      case 'kill':
+        needsEnemyKinds = true;
         break;
       case 'overheat_blast':
-        if (!emittedOverheatTicks.has(ev.tick)) {
-          emittedOverheatTicks.add(ev.tick);
-          out.push({
-            type: 'overheat',
-            x: ev.x,
-            y: ev.y,
-            heat: ctx?.heat ?? 100,
-            maxHeat: ctx?.maxHeat ?? 100,
-          });
-        }
+        hasOverheatBlast = true;
+        needsScalarContext = true;
         break;
-      case 'turret_hit': {
-        const tx = ctx?.turretX ?? ev.sourceX;
-        const ty = ctx?.turretY ?? ev.sourceY;
-        const dx = tx - ev.sourceX;
-        const dy = ty - ev.sourceY;
-        const angle =
-          Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
-            ? Math.atan2(dy, dx)
-            : Math.PI / 2;
-        out.push({
-          type: 'turret_hit',
-          x: tx,
-          y: ty,
-          damage: ev.damage,
-          angle,
-          hpRemaining: ev.remainingHp,
-        });
-        break;
-      }
-      case 'tide_start':
-        out.push({
-          type: 'tide_start',
-          tide: ev.tide,
-          totalTides: ev.totalTides,
-        });
-        break;
+      case 'overheat':
+      case 'turret_hit':
       case 'tide_clear':
-        out.push({
-          type: 'tide_clear',
-          tide: ev.tide,
-          totalTides: ctx?.totalTides ?? 20,
-        });
-        break;
-      case 'boss_warning':
-        out.push({
-          type: 'boss_warning',
-          tide: ev.tide,
-          name: ev.name,
-          leadTicks: ev.leadTicks,
-          corridorCenterX: ev.corridorCenterX,
-          corridorHalfWidth: ev.corridorHalfWidth,
-        });
-        break;
       case 'boss_spawn':
-        out.push({
-          type: 'boss_spawn',
-          targetId: String(ev.bossId),
-          x: ev.x,
-          y: ev.y,
-          tide: ctx?.tide ?? 5,
-        });
+        needsScalarContext = true;
         break;
-      case 'boss_phase_change':
-        out.push({
-          type: 'boss_phase_change',
-          targetId: String(ev.targetId),
-          kind: ev.kind,
-          name: ev.name,
-          fromForm: ev.fromForm,
-          toForm: ev.toForm,
-          phaseName: ev.phaseName,
-          shieldGranted: ev.shieldGranted,
-        });
-        break;
-      case 'boss_ability':
-        out.push({
-          type: 'boss_ability',
-          targetId: String(ev.targetId),
-          kind: ev.kind,
-          abilityKind: ev.abilityKind,
-          phase: ev.phase,
-          x: ev.x,
-          y: ev.y,
-          value: ev.value,
-          ...(ev.backfireShieldDamage !== undefined
-            ? { backfireShieldDamage: ev.backfireShieldDamage }
-            : {}),
-        });
-        break;
-      case 'upgrade_offered':
-      case 'upgrade_picked':
-      case 'run_end':
+      default:
         break;
     }
   }
-  return out;
+
+  const out: RenderSimEvent[] = [];
+  try {
+    const ctx =
+      needsScalarContext || needsEnemyKinds || needsEnemyAnchors
+        ? resolveEventContextScratch(stateOrContext, needsEnemyKinds, needsEnemyAnchors)
+        : undefined;
+    if (hasOverheatBlast) {
+      for (let i = 0; i < events.length; i += 1) {
+        const ev = events[i]!;
+        if (ev.type === 'overheat_blast') {
+          OVERHEAT_BLAST_TICKS_SCRATCH.add(ev.tick);
+        }
+      }
+    }
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]!;
+      switch (ev.type) {
+        case 'fire':
+          out.push({
+            type: 'fire',
+            weaponId: mapWeaponKind(ev.weaponId),
+            x: ev.muzzleX,
+            y: ev.muzzleY,
+            angle: ev.angle,
+            ...(ev.inRedline ? { inRedline: true } : {}),
+          });
+          break;
+        case 'hit': {
+          const anchor = ctx?.enemyAnchors?.get(ev.targetId);
+          out.push({
+            type: 'hit',
+            targetId: String(ev.targetId),
+            x: ev.x,
+            y: ev.y,
+            damage: ev.damage,
+            isCrit: ev.isCrit,
+            shieldDamage: ev.shieldDamage,
+            hpDamage: ev.hpDamage,
+            armorMitigated: ev.armorMitigated > 0,
+            hardness: ev.hardness,
+            piercedCount: ev.piercedCount,
+            angle: ev.angle,
+            ...(anchor !== undefined
+              ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
+              : {}),
+          });
+          break;
+        }
+        case 'kill': {
+          const mappedKind =
+            ctx?.enemyKinds?.get(ev.targetId) ??
+            mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
+          out.push({
+            type: 'kill',
+            targetId: String(ev.targetId),
+            kind: mappedKind,
+            x: ev.x,
+            y: ev.y,
+            radius: ev.radius,
+            angle: ev.angle,
+            overkillDamage: ev.overkillDamage,
+            isBoss: ev.isBoss,
+            isSplit: ev.isSplit,
+          });
+          break;
+        }
+        case 'overheat':
+          if (
+            ev.entered &&
+            !OVERHEAT_BLAST_TICKS_SCRATCH.has(ev.tick) &&
+            !EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)
+          ) {
+            EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
+            out.push({
+              type: 'overheat',
+              x: ctx?.turretX ?? 0,
+              y: ctx?.turretY ?? 0,
+              heat: ctx?.heat ?? 100,
+              maxHeat: ctx?.maxHeat ?? 100,
+            });
+          }
+          break;
+        case 'throttle_change':
+          out.push({
+            type: 'throttle_change',
+            tier: ev.tier,
+            prevTier: ev.prevTier,
+          });
+          break;
+        case 'overheat_blast':
+          if (!EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)) {
+            EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
+            out.push({
+              type: 'overheat',
+              x: ev.x,
+              y: ev.y,
+              heat: ctx?.heat ?? 100,
+              maxHeat: ctx?.maxHeat ?? 100,
+            });
+          }
+          break;
+        case 'turret_hit': {
+          const tx = ctx?.turretX ?? ev.sourceX;
+          const ty = ctx?.turretY ?? ev.sourceY;
+          const dx = tx - ev.sourceX;
+          const dy = ty - ev.sourceY;
+          const angle =
+            Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
+              ? Math.atan2(dy, dx)
+              : Math.PI / 2;
+          out.push({
+            type: 'turret_hit',
+            x: tx,
+            y: ty,
+            damage: ev.damage,
+            angle,
+            hpRemaining: ev.remainingHp,
+          });
+          break;
+        }
+        case 'tide_start':
+          out.push({
+            type: 'tide_start',
+            tide: ev.tide,
+            totalTides: ev.totalTides,
+          });
+          break;
+        case 'tide_clear':
+          out.push({
+            type: 'tide_clear',
+            tide: ev.tide,
+            totalTides: ctx?.totalTides ?? 20,
+          });
+          break;
+        case 'boss_warning':
+          out.push({
+            type: 'boss_warning',
+            tide: ev.tide,
+            name: ev.name,
+            leadTicks: ev.leadTicks,
+            corridorCenterX: ev.corridorCenterX,
+            corridorHalfWidth: ev.corridorHalfWidth,
+          });
+          break;
+        case 'boss_spawn':
+          out.push({
+            type: 'boss_spawn',
+            targetId: String(ev.bossId),
+            x: ev.x,
+            y: ev.y,
+            tide: ctx?.tide ?? 5,
+          });
+          break;
+        case 'boss_phase_change':
+          out.push({
+            type: 'boss_phase_change',
+            targetId: String(ev.targetId),
+            kind: ev.kind,
+            name: ev.name,
+            fromForm: ev.fromForm,
+            toForm: ev.toForm,
+            phaseName: ev.phaseName,
+            shieldGranted: ev.shieldGranted,
+          });
+          break;
+        case 'boss_ability':
+          out.push({
+            type: 'boss_ability',
+            targetId: String(ev.targetId),
+            kind: ev.kind,
+            abilityKind: ev.abilityKind,
+            phase: ev.phase,
+            x: ev.x,
+            y: ev.y,
+            value: ev.value,
+            ...(ev.backfireShieldDamage !== undefined
+              ? { backfireShieldDamage: ev.backfireShieldDamage }
+              : {}),
+          });
+          break;
+        case 'upgrade_offered':
+        case 'upgrade_picked':
+        case 'run_end':
+          break;
+      }
+    }
+    return out;
+  } finally {
+    if (OVERHEAT_BLAST_TICKS_SCRATCH.size > 0) {
+      OVERHEAT_BLAST_TICKS_SCRATCH.clear();
+    }
+    if (EMITTED_OVERHEAT_TICKS_SCRATCH.size > 0) {
+      EMITTED_OVERHEAT_TICKS_SCRATCH.clear();
+    }
+    if (EVENT_ENEMY_KINDS_SCRATCH.size > 0) {
+      EVENT_ENEMY_KINDS_SCRATCH.clear();
+    }
+    if (EVENT_ENEMY_ANCHORS_SCRATCH.size > 0) {
+      EVENT_ENEMY_ANCHORS_SCRATCH.clear();
+    }
+    EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
+    EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
+  }
 }
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {

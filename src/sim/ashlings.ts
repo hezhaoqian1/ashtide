@@ -5,17 +5,32 @@
 
 import {
   ASHLING_DEBUT_BY_TIDE,
+  ASHLING_ELITE_AFFIX_BY_ID,
+  ASHLING_ELITE_DEBUT_TIDE,
+  ASHLING_ELITE_HARDNESS_CAP,
   EXPANSION_ASHLING_BY_ID,
   EXPANSION_TIDE_REPLACEMENTS,
   type AshlingDebutMeta,
+  type AshlingEliteAffixId,
 } from '../data/ashlingsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
 import type { TideSpawnGroup as DataTideSpawnGroup } from '../data/types.ts';
-import { DEFENSE_LINE_Y, TICK_RATE } from './constants.ts';
+import {
+  ARMOR_HARDNESS_SCALE,
+  DEFENSE_LINE_Y,
+  SHIELD_HARDNESS_BONUS,
+  TICK_RATE,
+} from './constants.ts';
 import type { SimAshlingDef } from './tide.ts';
-import type { Asher } from './types.ts';
+import type { Asher, AsherSpec } from './types.ts';
 
 export type { AshlingDebutMeta } from '../data/ashlingsExpansion.ts';
+
+/**
+ * Global live-entity ceiling enforced by fission elite death-spawns so chained splits
+ * never exceed the 240-entity stress budget.
+ */
+export const MAX_TOTAL_ASHERS = 240;
 
 function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
@@ -389,6 +404,7 @@ export type ScorchHexerChargeSnapshot = Pick<
 > & {
   readonly archetype?: Asher['archetype'];
   readonly hp?: number;
+  readonly stunTicksLeft?: number;
 };
 
 /**
@@ -403,6 +419,13 @@ export function computeScorchHexerChargeRatio(
     return 0;
   }
   if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
+    return 0;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return 0;
   }
   const isHeatSpitter =
@@ -453,11 +476,19 @@ export function isHeatRangedChargingBraced(
     readonly stopRange?: number;
     readonly rangedAttackIntervalTicks?: number;
     readonly rangedCooldownTicks?: number;
+    readonly stunTicksLeft?: number;
     readonly y: number;
   },
   defenseLineY: number,
 ): boolean {
   if (asher.isBoss) {
+    return false;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return false;
   }
   const heatOnHit = asher.turretHeatOnHit;
@@ -509,4 +540,176 @@ export function clampRangedReentryCooldown(
       ? Math.trunc(minTelegraphTicks)
       : 0;
   return Math.max(safeCurrent, Math.min(safeInterval, safeMin));
+}
+
+/**
+ * Runtime type guard for canonical T10+ Ashling elite affix IDs.
+ */
+export function isValidEliteAffixId(affixId: unknown): affixId is AshlingEliteAffixId {
+  return typeof affixId === 'string' && hasOwn.call(ASHLING_ELITE_AFFIX_BY_ID, affixId);
+}
+
+/**
+ * Single source of truth for T10+ elite affix tide gating:
+ * - T1–T9 (and any non-finite tide): false for all affixes.
+ * - T10: allows `'surge'`, `'fission'`, `'scorch-wake'`, and STRICTLY rejects `'bastion'`
+ *   to preserve the T10 zero-armored redline.
+ * - T11+: allows all 4 affixes.
+ */
+export function isEliteAffixAllowedOnTide(
+  affixId: AshlingEliteAffixId,
+  tideNumber: number,
+): boolean {
+  if (!Number.isFinite(tideNumber) || !isValidEliteAffixId(affixId)) {
+    return false;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return false;
+  }
+  const affix = ASHLING_ELITE_AFFIX_BY_ID[affixId];
+  return tide >= affix.minTide;
+}
+
+/**
+ * Pure deterministic transformer that applies a T10+ elite affix onto a non-Boss `AsherSpec`.
+ * - Rejects Boss / Tidebringer specs, invalid affix IDs, already-affixed specs (no double-stack),
+ *   and disallowed tides (e.g. T1–T9 or `'bastion'` on T10) by returning `spec` unchanged by reference.
+ * - Sanitizes all core and optional numeric fields so corrupted `NaN`/`Infinity`/negative inputs
+ *   cannot leak through even on fields untouched by the active affix.
+ * - Enforces `'bastion'` real `armorShred`-interactive shield DR (1.3x shield on shielded species,
+ *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(16, 35% HP)`
+ *   with `35%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
+ * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies `+5` strictly on
+ *   contact breach (never double-dipping ranged `#8 scorch-hexer` spit heat).
+ */
+export function applyEliteAffixToSpec(
+  spec: AsherSpec,
+  affixId: AshlingEliteAffixId,
+  tideNumber?: number,
+): AsherSpec {
+  if (spec.isBoss || spec.tidebringerId !== undefined || spec.eliteAffix !== undefined) {
+    return spec;
+  }
+  if (!isValidEliteAffixId(affixId)) {
+    return spec;
+  }
+  if (tideNumber !== undefined && !isEliteAffixAllowedOnTide(affixId, tideNumber)) {
+    return spec;
+  }
+
+  const affix = ASHLING_ELITE_AFFIX_BY_ID[affixId];
+  const {
+    kbResist: rawKbResist,
+    hardness: rawHardness,
+    shieldDamageReduction: rawShieldDr,
+    unshieldedHardness: rawUnshieldedHardness,
+    ...restSpec
+  } = spec;
+
+  const baseMaxHp = Number.isFinite(spec.maxHp) && spec.maxHp > 0 ? spec.maxHp : 1;
+  const hpMult = Number.isFinite(affix.hpMultiplier) && affix.hpMultiplier > 0 ? affix.hpMultiplier : 1;
+  const maxHp = Math.max(1, Math.round(baseMaxHp * hpMult));
+
+  const baseMaxShield = Number.isFinite(spec.maxShield) && spec.maxShield > 0 ? spec.maxShield : 0;
+  let maxShield = baseMaxShield;
+  if (baseMaxShield > 0) {
+    if (
+      affix.shieldMultiplier !== undefined &&
+      Number.isFinite(affix.shieldMultiplier) &&
+      affix.shieldMultiplier > 0
+    ) {
+      maxShield = Math.max(1, Math.round(baseMaxShield * affix.shieldMultiplier));
+    }
+  } else if (
+    affix.grantShieldHpRatio !== undefined &&
+    Number.isFinite(affix.grantShieldHpRatio) &&
+    affix.grantShieldHpRatio > 0
+  ) {
+    const minGrant =
+      affix.grantShieldMin !== undefined &&
+      Number.isFinite(affix.grantShieldMin) &&
+      affix.grantShieldMin > 0
+        ? Math.round(affix.grantShieldMin)
+        : 1;
+    maxShield = Math.max(minGrant, Math.round(maxHp * affix.grantShieldHpRatio));
+  }
+
+  const armor = Number.isFinite(spec.armor) && spec.armor > 0 ? spec.armor : 0;
+  const radius =
+    Number.isFinite(spec.radius) && spec.radius > 0 ? Math.min(200, Math.max(1, spec.radius)) : 12;
+  const contactDamage =
+    Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0 ? spec.contactDamage : 0;
+  const reward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+
+  let speed = Number.isFinite(spec.speed) && spec.speed >= 0 ? spec.speed : 0;
+  if (
+    affix.speedMultiplier !== undefined &&
+    Number.isFinite(affix.speedMultiplier) &&
+    affix.speedMultiplier > 0 &&
+    speed > 0
+  ) {
+    speed = Number((speed * affix.speedMultiplier).toFixed(2));
+  }
+
+  let kbResist: number | undefined =
+    rawKbResist !== undefined && Number.isFinite(rawKbResist) ? clampUnit(rawKbResist) : undefined;
+  if (affix.kbResistFloor !== undefined && Number.isFinite(affix.kbResistFloor)) {
+    kbResist = Math.max(kbResist ?? 0, clampUnit(affix.kbResistFloor));
+  }
+
+  let shieldDamageReduction: number | undefined =
+    rawShieldDr !== undefined && Number.isFinite(rawShieldDr)
+      ? Math.min(0.95, Math.max(0, rawShieldDr))
+      : undefined;
+  if (
+    affix.shieldDamageReductionFloor !== undefined &&
+    Number.isFinite(affix.shieldDamageReductionFloor)
+  ) {
+    const drFloor = Math.min(0.95, Math.max(0, affix.shieldDamageReductionFloor));
+    shieldDamageReduction = Math.max(shieldDamageReduction ?? 0, drFloor);
+  }
+
+  let hardness: number | undefined =
+    rawHardness !== undefined && Number.isFinite(rawHardness) ? clampUnit(rawHardness) : undefined;
+  if (affix.hardnessBonus !== undefined && Number.isFinite(affix.hardnessBonus)) {
+    let baseHardness: number;
+    if (hardness !== undefined) {
+      baseHardness = hardness;
+    } else {
+      const armorH = armor > 0 ? armor / (armor + ARMOR_HARDNESS_SCALE) : 0;
+      const shieldH = baseMaxShield > 0 ? SHIELD_HARDNESS_BONUS : 0;
+      baseHardness = clampUnit(1 - (1 - armorH) * (1 - shieldH));
+    }
+    hardness =
+      baseHardness >= ASHLING_ELITE_HARDNESS_CAP
+        ? baseHardness
+        : Number(
+            Math.min(ASHLING_ELITE_HARDNESS_CAP, Math.max(0, baseHardness + affix.hardnessBonus)).toFixed(
+              4,
+            ),
+          );
+  }
+
+  const unshieldedHardness: number | undefined =
+    rawUnshieldedHardness !== undefined && Number.isFinite(rawUnshieldedHardness)
+      ? clampUnit(rawUnshieldedHardness)
+      : undefined;
+
+  return {
+    ...restSpec,
+    name: `${affix.name}·${spec.name}`,
+    maxHp,
+    maxShield,
+    armor,
+    speed,
+    radius,
+    contactDamage,
+    reward,
+    ...(kbResist !== undefined ? { kbResist } : {}),
+    ...(hardness !== undefined ? { hardness } : {}),
+    ...(shieldDamageReduction !== undefined ? { shieldDamageReduction } : {}),
+    ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    eliteAffix: affixId,
+  };
 }

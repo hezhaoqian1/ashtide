@@ -2,8 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretDef } from '../src/data/types.ts';
+import { SCORCH_HEXER_TELEGRAPH_TICKS } from '../src/sim/ashlings.ts';
 import {
   BARRAGE_INTERRUPT_THRESHOLD_RATIO,
+  BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
@@ -17,28 +21,35 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  computeShieldTetherReduction,
   createSimState,
   getBossEngageY,
   getDefaultTideConfig,
+  hasTidebringerRuleOverride,
   hashSimState,
   makeDataAsherSpec,
   makeWardenSpec,
   maybeTriggerTidebringerChargeInterrupt,
+  resolveTidebringerPhaseGate,
   resolveTidebringerPhaseInterruptThresholdRatio,
   spawnAsherFromSpec,
   spawnTidebringerSummons,
   stepSim,
   stepTideSpawner,
+  stepTidebringerAbilities,
   transitionTidebringerPhase,
   type Asher,
   type BossAbilityEvent,
+  type BossSpawnEvent,
   type SimEvent,
   type SimState,
   type TideConfig,
   type TurretSpec,
 } from '../src/sim/index.ts';
+import { runSingleBossEncounter } from '../tools/balance/boss-bench.ts';
 
 const TIDE_SRC_PATH = resolve(process.cwd(), 'src/sim/tide.ts');
+const TIDEBRINGER_SRC_PATH = resolve(process.cwd(), 'src/sim/tidebringer.ts');
 
 function makePrecisionTurret(overrides: Partial<TurretSpec> = {}): TurretSpec {
   return {
@@ -118,7 +129,7 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(resolveTidebringerPhaseInterruptThresholdRatio(bfDef.phases[2]!)).toBeCloseTo(0.07, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[1]!)).toBe(0);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[2]!)).toBe(0);
-    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBe(0);
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBeCloseTo(0.045, 6);
 
     // 2. Veilcaster P2 live barrage interrupt at 4.4% maxHp damage -> genuine 30% shield backfire + 27t stagger!
     const stateP2 = createSimState(2901, {
@@ -190,8 +201,8 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(veilP2Boss.shield).toBe(p3FullShield - hitDmgP3 - expectedP3Backfire);
     expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
 
-    // 4. Ironspine P3 & Ashencrown P3 (phaseCi === undefined) also receive 27t default stagger,
-    //    while Breachfang P1 (explicit phaseCi) retains 54t stagger!
+    // 4. Ironspine P3 (phaseCi === undefined) receives 27t default stagger,
+    //    while Ashencrown P3 (Commit #68 explicit phaseCi 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!
     const ironBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(5), TURRET_X, [], 420);
     ironBoss.entranceComplete = true;
     transitionTidebringerPhase(stateP2, ironBoss, ironDef, ironDef.phases[2]!, [], {
@@ -218,9 +229,9 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     ashBoss.telegraphTicksLeft = 30;
     ashBoss.telegraphTotalTicks = 60;
     expect(
-      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.12), []),
+      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.05), []),
     ).toBe(true);
-    expect(ashBoss.chargeInterruptStaggerTicks).toBe(27);
+    expect(ashBoss.chargeInterruptStaggerTicks).toBe(Math.round(0.85 * TICK_RATE));
 
     const bfBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(15), TURRET_X, [], 420);
     bfBoss.entranceComplete = true;
@@ -838,5 +849,847 @@ describe('Commit #63: T5 Ironspine P3 lunge_surge Opening Lead', () => {
     const twinB = runTwin();
     expect(twinA.sawP3LungeTelegraph).toBe(true);
     expect(twinA.hashes).toEqual(twinB.hashes);
+  });
+});
+
+describe('R31-Sim Audit Fixes (Commit #64)', () => {
+  it('[R31-S1] pre-filters deep ashers once in resolveForcedTimeoutSpawnPos, reuses corridorActive in stepTideSpawner, and eliminates per-tick countLiveShieldTethers O(N) scans', () => {
+    // 1. resolveForcedTimeoutSpawnPos entry-band pre-filter + single-pass topMostEdgeY + cutoffRatio
+    const forcedState = createSimState(3101, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const fillerSpec = { ...DEFAULT_ASHER_SPEC, radius: 12, speed: 40 };
+
+    // Populate 180 deep-road ashers (y = 240..760, well deeper than -r + (r + other.r) * 1.15 = 15.6)
+    for (let i = 0; i < 180; i += 1) {
+      spawnAsherFromSpec(
+        forcedState,
+        fillerSpec,
+        ROAD_LEFT + 20 + (i % 10) * 42,
+        [],
+        240 + Math.floor(i / 10) * 28,
+      );
+    }
+    // Pack entry rows 0..2 completely (y = -12, -36, -60) so resolveForcedTimeoutSpawnPos must probe multiple rows
+    const minX = ROAD_LEFT + 12;
+    const maxX = ROAD_RIGHT - 12;
+    for (let row = 0; row < 3; row += 1) {
+      const rowY = -12 - row * 24;
+      for (let slot = 0; slot < 24; slot += 1) {
+        const sx = minX + ((maxX - minX) * slot) / 23;
+        spawnAsherFromSpec(forcedState, fillerSpec, sx, [], rowY);
+      }
+    }
+
+    // Instrument one deep-road asher's `hp` getter: single pre-filter pass reads it AT MOST ONCE
+    // (old code scanned all 180 deep ashers on every slot * row -> 72+ reads!).
+    const deepProbe = forcedState.ashers[90]!;
+    let deepHpReads = 0;
+    const origDeepHp = deepProbe.hp;
+    Object.defineProperty(deepProbe, 'hp', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        deepHpReads += 1;
+        return origDeepHp;
+      },
+    });
+    const forcedSpawned = spawnAsherFromSpec(
+      forcedState,
+      fillerSpec,
+      null,
+      [],
+      undefined,
+      true,
+      true,
+      false,
+    );
+    expect(forcedSpawned.y).toBeLessThanOrEqual(-12 - 3 * 24);
+    expect(forcedSpawned.offscreenStaged).toBe(true);
+    expect(
+      deepHpReads,
+      `resolveForcedTimeoutSpawnPos must pre-filter deep-road ashers once (got ${deepHpReads} reads)`,
+    ).toBe(1);
+
+    // Cutoff early-exit check: pack 6 overlapping ashers right on row-0 slot-0 so cutoffRatio breaks immediately
+    const cutoffState = createSimState(3102, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    for (let k = 0; k < 6; k += 1) {
+      spawnAsherFromSpec(cutoffState, fillerSpec, ROAD_LEFT + 12, [], -12);
+    }
+    // Also pack remaining 23 slots of row 0 with 4 overlapping ashers each so row 0 is completely jammed
+    for (let slot = 1; slot < 24; slot += 1) {
+      const sx = minX + ((maxX - minX) * slot) / 23;
+      for (let k = 0; k < 4; k += 1) {
+        spawnAsherFromSpec(cutoffState, fillerSpec, sx, [], -12);
+      }
+    }
+    const hypotSpy = vi.spyOn(Math, 'hypot');
+    try {
+      const staged = spawnAsherFromSpec(cutoffState, fillerSpec, null, [], undefined, true, true);
+      expect(staged.y).toBe(-36);
+      // With cutoffRatio early-break, each jammed slot exits on its 1st overlapping neighbor (~24-48 hypot calls,
+      // vs 24 * 6..12 = 200+ without cutoffRatio!).
+      expect(
+        hypotSpy.mock.calls.length,
+        `computeSpawnSlotMinRatio cutoffRatio must short-circuit jammed slots (got ${hypotSpy.mock.calls.length} hypot calls)`,
+      ).toBeLessThan(80);
+    } finally {
+      hypotSpy.mockRestore();
+    }
+
+    // 2. stepTideSpawner passes precomputed corridorActive into spawnAsherFromSpec (no redundant isBossCorridorActive scans)
+    const spawnerState = createSimState(3103, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    for (let i = 0; i < 120; i += 1) {
+      spawnAsherFromSpec(
+        spawnerState,
+        fillerSpec,
+        ROAD_LEFT + 20 + (i % 10) * 42,
+        [],
+        240 + Math.floor(i / 10) * 28,
+      );
+    }
+    spawnerState.tideState.pendingSpawns = Array.from({ length: 8 }, () => ({
+      spawnAtTick: 0,
+      spec: fillerSpec,
+      laneX: null,
+    }));
+    let warningTicksReads = 0;
+    let warningTicksVal = spawnerState.tideState.bossWarningTicksLeft;
+    Object.defineProperty(spawnerState.tideState, 'bossWarningTicksLeft', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        warningTicksReads += 1;
+        return warningTicksVal;
+      },
+      set(v: number) {
+        warningTicksVal = v;
+      },
+    });
+    stepTideSpawner(spawnerState, [], makeEmptyHoldProvider());
+    expect(spawnerState.tideState.pendingSpawns.length).toBe(0);
+    expect(
+      warningTicksReads,
+      `stepTideSpawner spawning 8 non-Boss units must call isBossCorridorActive ONCE, not 9x (got ${warningTicksReads})`,
+    ).toBe(1);
+
+    // Verify Boss mid-tick spawn STILL refreshes corridorActive for subsequent same-tick non-Boss spawns
+    const midBossState = createSimState(3104, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    midBossState.tideState.pendingSpawns = [
+      { spawnAtTick: 0, spec: makeWardenSpec(5), laneX: HIGHWAY_LANES[2]! },
+      { spawnAtTick: 0, spec: fillerSpec, laneX: null },
+    ];
+    stepTideSpawner(midBossState, [], makeEmptyHoldProvider());
+    const spawnedFollowup = midBossState.ashers.find((a) => !a.isBoss)!;
+    expect(Math.abs(spawnedFollowup.x - TURRET_X)).toBeGreaterThanOrEqual(
+      BOSS_CORRIDOR_HALF_WIDTH + fillerSpec.radius - 1e-6,
+    );
+
+    // 3. stepTidebringerAbilities avoids extra O(N) countLiveShieldTethers scans per tick
+    const tbSrc = readFileSync(TIDEBRINGER_SRC_PATH, 'utf8');
+    const stepFnStart = tbSrc.indexOf('export function stepTidebringerAbilities(');
+    expect(stepFnStart).toBeGreaterThan(-1);
+    const stepFnBody = tbSrc.slice(stepFnStart);
+    expect(
+      stepFnBody.includes('countLiveShieldTethers('),
+      'stepTidebringerAbilities must NOT run an extra per-tick O(N) countLiveShieldTethers scan',
+    ).toBe(false);
+
+    const tetherPerfState = createSimState(3105, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const veilBoss = spawnAsherFromSpec(tetherPerfState, makeWardenSpec(10), TURRET_X, [], 260);
+    veilBoss.entranceComplete = true;
+    veilBoss.phase1SummonTriggered = true;
+    veilBoss.activeTetherCount = 0;
+    veilBoss.summonCooldownTicks = 9999;
+    for (let i = 0; i < 120; i += 1) {
+      spawnAsherFromSpec(
+        tetherPerfState,
+        fillerSpec,
+        ROAD_LEFT + 20 + (i % 10) * 42,
+        [],
+        240 + Math.floor(i / 10) * 28,
+      );
+    }
+    const probeNonBoss = tetherPerfState.ashers[60]!;
+    let nonBossHpReads = 0;
+    const origProbeHp = probeNonBoss.hp;
+    Object.defineProperty(probeNonBoss, 'hp', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        nonBossHpReads += 1;
+        return origProbeHp;
+      },
+    });
+    stepTidebringerAbilities(tetherPerfState, [], {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      },
+    });
+    expect(
+      nonBossHpReads,
+      `stepTidebringerAbilities must scan state.ashers at most once per tick (got ${nonBossHpReads} reads)`,
+    ).toBe(1);
+  });
+
+  it('[R31-S2] prevents clearOverlappedAshersAfterBossRecoil from clamping downward rows onto defenseLineY or pushing ranged units past stopY', () => {
+    const dummyHelpers = {
+      findBestLateralX: () => null, // Force vertical row candidate fallback so every candidate row is audited
+      minClearanceToAshers: (x: number, y: number, r: number, others: readonly Asher[]) => {
+        let minM = Number.POSITIVE_INFINITY;
+        for (const o of others) {
+          const m = Math.hypot(x - o.x, y - o.y) - (r + o.radius);
+          if (m < minM) minM = m;
+        }
+        return minM;
+      },
+    };
+
+    // 1. Near-wall melee safety: Boss recoils to y=740 (r=48) overlapping melee dragger (r=12) at (270, 748)
+    //    rawBelowY = 740 + 48 + 12 + 4 = 804 > belowMaxY (820 - 56 = 764) -> MUST NOT push to 804 or defenseLineY - r (808)!
+    const meleeState = createSimState(3121, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+    const customNearWallPhase = {
+      ...bfDef.phases[1]!,
+      stopRange: Math.round((160 / ROAD_TO_WORLD_SCALE) * 100) / 100, // stopRangeWorld=160 -> safeStandoffY = 820 - 80 = 740
+    };
+    const meleeBoss = spawnAsherFromSpec(meleeState, makeWardenSpec(15), TURRET_X, [], DEFENSE_LINE_Y);
+    meleeBoss.entranceComplete = true;
+    const meleeDragger = spawnAsherFromSpec(
+      meleeState,
+      makeDataAsherSpec('ash-dragger'),
+      TURRET_X,
+      [],
+      748,
+    );
+    // Block baseY=748 laterally across the whole road so dragger MUST pick an above/below row
+    for (let sx = ROAD_LEFT + 14; sx <= ROAD_RIGHT - 14; sx += 26) {
+      if (Math.abs(sx - TURRET_X) > 30) {
+        spawnAsherFromSpec(meleeState, makeDataAsherSpec('ash-dragger'), sx, [], 748);
+      }
+    }
+    const probedMeleeRows: number[] = [];
+    transitionTidebringerPhase(meleeState, meleeBoss, bfDef, customNearWallPhase, [], {
+      findBestLateralX: (_baseX, candY) => {
+        probedMeleeRows.push(candY);
+        return null;
+      },
+      minClearanceToAshers: dummyHelpers.minClearanceToAshers,
+    });
+    const meleeBelowMaxY = DEFENSE_LINE_Y - Math.max(meleeDragger.radius + 24, 56); // 764
+    expect(meleeBoss.y).toBeCloseTo(740, 1);
+    expect(
+      probedMeleeRows.every((ry) => ry <= meleeBelowMaxY + 1e-6),
+      `near-wall recoil must never offer downward rows > belowMaxY=${meleeBelowMaxY} (got ${probedMeleeRows.join(', ')})`,
+    ).toBe(true);
+    expect(meleeDragger.y).toBeLessThanOrEqual(meleeBelowMaxY);
+    expect(Math.hypot(meleeDragger.x - meleeBoss.x, meleeDragger.y - meleeBoss.y)).toBeGreaterThanOrEqual(
+      (meleeBoss.radius + meleeDragger.radius) * 0.95 - 1e-6,
+    );
+
+    // 2. ember-spitter ABOVE recoiled Boss (other.y < boss.y) must relocate UPWARD (rawAboveY), never pushed past Boss or stopY
+    const spitterState = createSimState(3122, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const ironBoss = spawnAsherFromSpec(spitterState, makeWardenSpec(5), TURRET_X, [], DEFENSE_LINE_Y);
+    ironBoss.entranceComplete = true;
+    // Ironspine P2 safeStandoffY = 820 - 440*0.75*0.5 = 655
+    const spitter = spawnAsherFromSpec(
+      spitterState,
+      makeDataAsherSpec('ember-spitter'),
+      TURRET_X,
+      [],
+      640, // strictly above recoiled Boss y=655, already past its stopY=325
+    );
+    const spitterProbedRows: number[] = [];
+    transitionTidebringerPhase(spitterState, ironBoss, ironDef, ironDef.phases[1]!, [], {
+      findBestLateralX: (baseX, candY, r) => {
+        if (r === spitter.radius) {
+          spitterProbedRows.push(candY);
+        }
+        // Only accept clear rows (above or below Boss), rejecting baseY=640
+        return Math.abs(candY - 640) > 1 ? baseX : null;
+      },
+      minClearanceToAshers: dummyHelpers.minClearanceToAshers,
+    });
+    expect(ironBoss.y).toBeCloseTo(655, 1);
+    expect(
+      spitter.y,
+      'ember-spitter above Boss must relocate cleanly UPWARD (not pushed forward past Boss/stopY)',
+    ).toBeLessThan(640);
+    expect(
+      spitterProbedRows.every((ry) => ry <= 640 + 1e-6),
+      `ember-spitter must NEVER be offered a downward row past max(other.y, stopY)=640 (got ${spitterProbedRows.join(', ')})`,
+    ).toBe(true);
+
+    // 3. ember-spitter AND scorch-hexer (isHeatRanged) sitting AT their stopY must never be pushed past stopY
+    //    or clamped back inside Boss hitbox
+    const hexerState = createSimState(3123, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const hexerSpec = makeDataAsherSpec('scorch-hexer');
+    const hexerStopY = DEFENSE_LINE_Y - (hexerSpec.stopRange ?? 405);
+    const recoilAtStopPhase = {
+      ...ironDef.phases[1]!,
+      // safeStandoffY = DEFENSE_LINE_Y - stopRangeWorld * 0.5 => pick stopRange so safeStandoffY === hexerStopY + 5
+      stopRange: ((DEFENSE_LINE_Y - (hexerStopY + 5)) * 2) / ROAD_TO_WORLD_SCALE,
+    };
+    const hexerBoss = spawnAsherFromSpec(hexerState, makeWardenSpec(5), TURRET_X, [], DEFENSE_LINE_Y);
+    hexerBoss.entranceComplete = true;
+    const hexer = spawnAsherFromSpec(hexerState, hexerSpec, TURRET_X, [], hexerStopY);
+    const hexerProbedRows: number[] = [];
+    transitionTidebringerPhase(hexerState, hexerBoss, ironDef, recoilAtStopPhase, [], {
+      findBestLateralX: (baseX, candY, r) => {
+        if (r === hexer.radius) {
+          hexerProbedRows.push(candY);
+        }
+        return Math.abs(candY - hexerStopY) > 1 ? baseX : null;
+      },
+      minClearanceToAshers: dummyHelpers.minClearanceToAshers,
+    });
+    expect(
+      hexerProbedRows.filter((ry) => Math.abs(ry - hexerStopY) <= 1e-6).length,
+      'clamped belowY must NOT duplicate stopY inside Boss hitbox',
+    ).toBe(1);
+    expect(hexer.y, 'scorch-hexer must relocate cleanly upward above stopY').toBeLessThan(hexerStopY);
+    expect(Math.hypot(hexer.x - hexerBoss.x, hexer.y - hexerBoss.y)).toBeGreaterThanOrEqual(
+      (hexerBoss.radius + hexer.radius) * 0.95 - 1e-6,
+    );
+  });
+
+  it('[R31-S3] emits shield_tether link/unlink events with full parity and ignores same-tick phase-unlink in boss-bench tetherBreakSec', () => {
+    // 1. Veilcaster P1 entrance summon (0->2) emits shield_tether(value:2); killing both anchors emits value:0;
+    //    periodic summon #3 (0->1) emits shield_tether(value:1); 1->2 does NOT emit duplicate link event.
+    const state = createSimState(3131, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 500 }),
+      tideProvider: makeBossSoloTide(10),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.speed = 0;
+    boss.vy = 0;
+
+    // Entrance completion -> spawns 2 fissure-husk anchors (0 -> 2)
+    const enterEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const enterLinkEv = enterEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.targetId === boss.id,
+    );
+    expect(enterLinkEv, 'Veilcaster P1 entrance summon (0->2) must emit shield_tether(value:2)').toBeDefined();
+    expect(enterLinkEv?.value).toBe(2);
+    expect(boss.activeTetherCount).toBe(2);
+
+    // Kill both initial anchors on separate lanes so split offspring never block line of sight (2 -> 1 -> 0)
+    const initialAnchors = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(initialAnchors.length).toBe(2);
+    for (let idx = 0; idx < initialAnchors.length; idx += 1) {
+      const anchor = initialAnchors[idx]!;
+      anchor.x = idx === 0 ? TURRET_X - 100 : TURRET_X + 100;
+      anchor.y = 420;
+      anchor.shield = 0;
+      anchor.hp = 10;
+      anchor.speed = 0;
+      anchor.vy = 0;
+      state.turret.fireCooldown = 0;
+      for (let t = 0; t < 15 && anchor.hp > 0; t += 1) {
+        stepSim(state, { aimX: anchor.x, aimY: anchor.y, holdFire: t === 0 });
+      }
+      expect(anchor.hp).toBeLessThanOrEqual(0);
+    }
+    expect(boss.activeTetherCount).toBe(0);
+
+    // Trigger periodic summon #3 -> 0 -> 1 MUST emit shield_tether(value:1)
+    boss.summonCooldownTicks = 1;
+    const relinkEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const relinkEv = relinkEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.targetId === boss.id,
+    );
+    expect(relinkEv, 'Periodic summon #3 re-linking (0->1) must emit shield_tether(value:1)').toBeDefined();
+    expect(relinkEv?.value).toBe(1);
+    expect(boss.activeTetherCount).toBe(1);
+
+    // 2. Displacing the last tethered escort above TOP_ENGAGE_Y without killing it MUST emit shield_tether(value:0)
+    const anchor3 = state.ashers.find((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id)!;
+    expect(anchor3).toBeDefined();
+    anchor3.speed = 0;
+    anchor3.vy = 0;
+    anchor3.y = TOP_ENGAGE_Y - anchor3.radius - 10; // offscreen above TOP_ENGAGE_Y
+    const offscreenBreakEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const offscreenBreakEv = offscreenBreakEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.targetId === boss.id,
+    );
+    expect(
+      offscreenBreakEv,
+      'Dropping activeTetherCount 1->0 via TOP_ENGAGE_Y displacement must emit shield_tether(value:0)',
+    ).toBeDefined();
+    expect(offscreenBreakEv?.value).toBe(0);
+    expect(boss.activeTetherCount).toBe(0);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0);
+
+    // Next tick with activeTetherCount still 0 emits NO duplicate event
+    const quietEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(quietEvs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether')).toBe(false);
+
+    // Negative guard: 1 -> 2 summon does NOT emit duplicate shield_tether link event
+    const state12 = createSimState(3132, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const boss12 = spawnAsherFromSpec(state12, makeWardenSpec(10), TURRET_X, [], 260);
+    boss12.entranceComplete = true;
+    boss12.phase1SummonTriggered = true;
+    const p1Summon = TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[0].summon!;
+    const evsFirst: SimEvent[] = [];
+    spawnTidebringerSummons(state12, boss12, p1Summon, 1, evsFirst, {
+      findBestLateralX: (bx) => bx,
+      minClearanceToAshers: () => 50,
+    });
+    expect(
+      evsFirst.some(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 1,
+      ),
+    ).toBe(true);
+    const evsSecond: SimEvent[] = [];
+    spawnTidebringerSummons(state12, boss12, p1Summon, 1, evsSecond, {
+      findBestLateralX: (bx) => bx,
+      minClearanceToAshers: () => 50,
+    });
+    expect(boss12.activeTetherCount).toBe(2);
+    expect(
+      evsSecond.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether'),
+      '1 -> 2 tether addition must NOT emit duplicate shield_tether trigger',
+    ).toBe(false);
+
+    // 3. boss-bench.ts: brute-force P1->P2 phase-unlink on the same tick as boss_phase_change
+    //    must NOT be recorded as a real player tetherBreakSec!
+    const bruteForceTurret: TurretDef = {
+      ...TURRET_BY_ID.mawbore,
+      stats: {
+        ...TURRET_BY_ID.mawbore.stats,
+        damage: 2500,
+        fireRate: 6,
+        projectileCount: 5,
+        spreadDeg: 28,
+        heatSpreadDeg: 0,
+        projectileSpeed: 2400,
+        pierce: 1,
+        heatPerShot: 0,
+        range: 1000,
+        optimalRangeMax: 1000,
+      },
+      hull: {
+        maxHp: 5000,
+        tideClearRepair: 0,
+      },
+    };
+    const bruteRun = runSingleBossEncounter(10, bruteForceTurret, 0, 3133, 'raw', 600);
+    expect(bruteRun.reachedPhase2, 'brute-force spread turret must push Veilcaster into P2').toBe(true);
+    expect(
+      bruteRun.tetherBreakSec,
+      'same-tick boss_phase_change shield_tether(0) unlink must NOT be counted as real tetherBreakSec',
+    ).toBeNull();
+  });
+
+  it('[R31-S4] defaults omitted or zero formIndex to >= 1 for Tidebringer specs while keeping non-Tidebringer formIndex=0 and twin-run determinism', () => {
+    const state = createSimState(3141, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    // 1. Omitted formIndex on T20 Ashencrown spec defaults cleanly to 1
+    const baseAshSpec = makeWardenSpec(20);
+    const { formIndex: _omitted, ...specWithoutForm } = baseAshSpec;
+    const evsOmitted: SimEvent[] = [];
+    const bossOmitted = spawnAsherFromSpec(state, specWithoutForm, TURRET_X, evsOmitted);
+    expect(bossOmitted.formIndex, 'Tidebringer spec omitting formIndex must default to 1').toBe(1);
+    expect(
+      hasTidebringerRuleOverride(bossOmitted),
+      'T20 Ashencrown with omitted formIndex must resolve Phase 1 ruleOverride',
+    ).toBe(true);
+    expect(getBossEngageY(bossOmitted)).toBe(Math.max(BOSS_ENGAGE_Y, 130 + bossOmitted.radius));
+    expect(
+      resolveTidebringerPhaseGate(bossOmitted, bossOmitted.hp, 1),
+      'T20 Ashencrown with omitted formIndex must resolve Phase 2 gate cleanly',
+    ).not.toBeNull();
+    const spawnEv = evsOmitted.find((e): e is BossSpawnEvent => e.type === 'boss_spawn');
+    expect(spawnEv?.formIndex).toBe(1);
+
+    // 2. Explicit formIndex=0 or NaN on Tidebringer spec clamps safely to 1; valid formIndex=2 is preserved
+    const bossZero = spawnAsherFromSpec(state, { ...baseAshSpec, formIndex: 0 }, TURRET_X, []);
+    expect(bossZero.formIndex).toBe(1);
+    const bossNan = spawnAsherFromSpec(state, { ...baseAshSpec, formIndex: Number.NaN }, TURRET_X, []);
+    expect(bossNan.formIndex).toBe(1);
+    const bossForm2 = spawnAsherFromSpec(state, { ...baseAshSpec, formIndex: 2 }, TURRET_X, []);
+    expect(bossForm2.formIndex).toBe(2);
+
+    // 3. Regression guard: non-Tidebringer spec omitting formIndex still gets formIndex=0
+    const grunt = spawnAsherFromSpec(state, makeDataAsherSpec('ash-dragger'), TURRET_X, []);
+    expect(grunt.formIndex).toBe(0);
+
+    // 4. Twin-run determinism + JSON round-trip hash parity across Tide 10 & Tide 15
+    const runTwinBattle = (tideNumber: 10 | 15, seed: number) => {
+      const s = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 58,
+          fireRate: 10,
+          pierce: 2,
+          heatPerShot: 1.0,
+          coolRate: 28,
+        },
+        tideProvider: () => ({ ...getDefaultTideConfig(tideNumber), tide: tideNumber, intermissionTicks: 0 }),
+      });
+      const hashes: string[] = [hashSimState(s)];
+      for (let t = 0; t < 720 && s.phase === 'combat'; t += 1) {
+        const target = s.ashers
+          .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+          .sort((a, b) => (a.isBoss !== b.isBoss ? (a.isBoss ? -1 : 1) : b.y - a.y || a.id - b.id))[0];
+        stepSim(s, {
+          aimX: target?.x ?? TURRET_X,
+          aimY: target?.y ?? 260,
+          holdFire: target !== undefined,
+        });
+        hashes.push(hashSimState(s));
+      }
+      const roundTripped = JSON.parse(JSON.stringify(s)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashSimState(s));
+      return hashes;
+    };
+
+    expect(runTwinBattle(10, 31410)).toEqual(runTwinBattle(10, 31410));
+    expect(runTwinBattle(15, 31415)).toEqual(runTwinBattle(15, 31415));
+  });
+
+  it('[R32-2] refreshes activeTetherCount and clears stale tether reduction during chargeInterruptStaggerTicks when escorts breach without kill callback', () => {
+    const state = createSimState(3202, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const veilBoss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 260);
+    veilBoss.entranceComplete = true;
+    veilBoss.phase1SummonTriggered = true;
+    veilBoss.summonCooldownTicks = 9999;
+
+    // Spawn a linked escort, verify active tether + non-zero reduction
+    const escort = spawnAsherFromSpec(state, makeDataAsherSpec('ash-dragger'), ROAD_LEFT + 60, [], 280);
+    escort.summonerBossId = veilBoss.id;
+    veilBoss.activeTetherCount = 1;
+    expect(veilBoss.shieldTetherReduction ?? 0).toBeGreaterThan(0);
+    expect(computeShieldTetherReduction(state, veilBoss)).toBeGreaterThan(0);
+
+    // Boss enters charge-interrupt stagger punish window; escort breaches wall and is removed without notifySummonedEscortKilled
+    veilBoss.chargeInterruptStaggerTicks = DEFAULT_INTERRUPT_STAGGER_TICKS;
+    state.ashers = state.ashers.filter((a) => a.id !== escort.id);
+
+    const events: SimEvent[] = [];
+    stepTidebringerAbilities(state, events, {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      },
+    });
+
+    expect(
+      veilBoss.activeTetherCount,
+      'Staggered Boss must sync activeTetherCount to 0 immediately when last linked escort disappears',
+    ).toBe(0);
+    expect(
+      computeShieldTetherReduction(state, veilBoss),
+      'Staggered Boss must NOT retain stale shield tether reduction after last linked escort vanishes',
+    ).toBe(0);
+    const tetherEvs = events.filter(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.targetId === veilBoss.id,
+    );
+    expect(tetherEvs.length).toBe(1);
+    expect(tetherEvs[0]!.value).toBe(0);
+    // Boss stays halted during stagger
+    expect(veilBoss.vx).toBe(0);
+    expect(veilBoss.vy).toBe(0);
+
+    // Regression guard: during invulnerable phaseTransitionTicks, tether sync does not fire spuriously
+    const phaseBoss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 260);
+    phaseBoss.entranceComplete = true;
+    phaseBoss.phase1SummonTriggered = true;
+    phaseBoss.phaseTransitionTicks = 30;
+    phaseBoss.activeTetherCount = 1;
+    const phaseEvents: SimEvent[] = [];
+    stepTidebringerAbilities(state, phaseEvents, {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      },
+    });
+    expect(computeShieldTetherReduction(state, phaseBoss)).toBe(0);
+    expect(
+      phaseEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.targetId === phaseBoss.id,
+      ),
+    ).toBe(false);
+  });
+
+  it('[R60-D4] clamps isHeatRanged reentry cooldown >= 39 ticks after Boss P1->P2 recoil displacement to prevent same-tick 0-telegraph snipe', () => {
+    expect(SCORCH_HEXER_TELEGRAPH_TICKS).toBe(39);
+
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const hexerSpec = makeDataAsherSpec('scorch-hexer');
+    const hexerStopY = DEFENSE_LINE_Y - hexerSpec.stopRange!;
+
+    // 1. Direct Boss recoil lateral displacement (~61px) along stopY:
+    //    #8 scorch-hexer with rangedCooldownTicks = 1 MUST be clamped to >= 39 ticks.
+    const lateralState = createSimState(60041, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const lateralBoss = spawnAsherFromSpec(
+      lateralState,
+      makeWardenSpec(5),
+      TURRET_X,
+      [],
+      DEFENSE_LINE_Y,
+    );
+    lateralBoss.entranceComplete = true;
+    const recoilAtStopPhase = {
+      ...ironDef.phases[1]!,
+      stopRange: ((DEFENSE_LINE_Y - hexerStopY) * 2) / ROAD_TO_WORLD_SCALE,
+    };
+    const displacedHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      TURRET_X,
+      [],
+      hexerStopY,
+    );
+    displacedHexer.rangedCooldownTicks = 1;
+
+    // Also place a longer-cooldown scorch-hexer (120t > 39t), an untouched scorch-hexer (far flank),
+    // and a non-heat ember-spitter (turretHeatOnHit=0) to verify exact parity guards.
+    const longCdHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      TURRET_X + 6,
+      [],
+      hexerStopY,
+    );
+    longCdHexer.rangedCooldownTicks = 120;
+
+    const untouchedHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      ROAD_LEFT + 30,
+      [],
+      hexerStopY,
+    );
+    untouchedHexer.rangedCooldownTicks = 1;
+
+    const spitterSpec = makeDataAsherSpec('ember-spitter');
+    const nonHeatSpitter = spawnAsherFromSpec(
+      lateralState,
+      spitterSpec,
+      TURRET_X - 6,
+      [],
+      hexerStopY,
+    );
+    nonHeatSpitter.rangedCooldownTicks = 1;
+
+    transitionTidebringerPhase(lateralState, lateralBoss, ironDef, recoilAtStopPhase, [], {
+      findBestLateralX: (baseX, candY, r, asherId) => {
+        if (Math.abs(candY - hexerStopY) <= 1e-6) {
+          if (asherId === displacedHexer.id) {
+            return baseX + 61;
+          }
+          if (asherId === longCdHexer.id) {
+            return baseX + 95;
+          }
+          if (asherId === nonHeatSpitter.id) {
+            return baseX - 64;
+          }
+        }
+        return baseX + r;
+      },
+      minClearanceToAshers: () => 50,
+    });
+
+    expect(lateralBoss.y).toBeCloseTo(hexerStopY, 4);
+    expect(Math.abs(displacedHexer.x - TURRET_X)).toBeCloseTo(61, 4);
+    expect(displacedHexer.y).toBeCloseTo(hexerStopY, 4);
+    expect(
+      displacedHexer.rangedCooldownTicks,
+      'laterally displaced #8 scorch-hexer must clamp rangedCooldownTicks >= 39 ticks',
+    ).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+    expect(
+      longCdHexer.rangedCooldownTicks,
+      'already-longer cooldown (120t > 39t) must never be shortened by reentry clamp',
+    ).toBe(120);
+    expect(
+      untouchedHexer.rangedCooldownTicks,
+      'non-overlapped scorch-hexer outside Boss recoil clearance stays untouched',
+    ).toBe(1);
+    expect(
+      nonHeatSpitter.rangedCooldownTicks,
+      'non-heat ember-spitter must remain unaffected by isHeatRanged reentry clamp',
+    ).toBe(1);
+
+    // 2. End-to-end live stepSim Boss P1->P2 recoil:
+    //    Wall-parked Breachfang crosses P1->P2 and recoils onto #8 scorch-hexer sitting at its firing line
+    //    with rangedCooldownTicks = 1. Hexer is laterally displaced (~62px) and MUST NOT fire on the recoil
+    //    tick (or during the full 39-tick telegraph duration), keeping turret heat at 0 and hull HP intact!
+    const liveState = createSimState(60042, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeBossSoloTide(15),
+    });
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const liveBoss = findBoss(liveState);
+    liveBoss.entranceComplete = true;
+    liveBoss.phase1SummonTriggered = true;
+    liveBoss.x = TURRET_X;
+    liveBoss.y = DEFENSE_LINE_Y;
+    liveBoss.shield = 0;
+
+    const bfP2StopRangeWorld =
+      TIDEBRINGER_BY_ID['tidebringer-breachfang'].phases[1]!.stopRange * ROAD_TO_WORLD_SCALE;
+    const bfSafeStandoffY = Math.max(
+      getBossEngageY(liveBoss),
+      DEFENSE_LINE_Y - Math.max(liveBoss.radius + 28, bfP2StopRangeWorld * 0.5),
+    );
+    const liveHexer = spawnAsherFromSpec(
+      liveState,
+      {
+        ...hexerSpec,
+        stopRange: DEFENSE_LINE_Y - bfSafeStandoffY,
+      },
+      TURRET_X,
+      [],
+      bfSafeStandoffY,
+    );
+    liveHexer.rangedCooldownTicks = 1;
+
+    const hpBefore = liveState.hp;
+    const heatBefore = liveState.turret.heat;
+    let transitioned = false;
+    let recoilTickEvents: readonly SimEvent[] = [];
+    for (let t = 0; t < 15 && !transitioned; t += 1) {
+      const evs = stepSim(liveState, { aimX: liveBoss.x, aimY: liveBoss.y, holdFire: t === 0 });
+      if (liveBoss.formIndex === 2) {
+        transitioned = true;
+        recoilTickEvents = evs;
+      } else {
+        // Keep hexer primed at 1 tick right until the Boss P1->P2 recoil tick fires
+        liveHexer.rangedCooldownTicks = 1;
+      }
+    }
+
+    expect(transitioned, 'Breachfang must transition P1->P2 and recoil').toBe(true);
+    expect(Math.hypot(liveHexer.x - TURRET_X, liveHexer.y - bfSafeStandoffY)).toBeGreaterThanOrEqual(
+      (liveBoss.radius + liveHexer.radius) * 0.95 - 1e-6,
+    );
+    expect(
+      recoilTickEvents.some(
+        (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+      ),
+      'displaced #8 scorch-hexer MUST NOT 0-telegraph snipe on the recoil tick',
+    ).toBe(false);
+    expect(liveState.hp).toBe(hpBefore);
+    expect(liveState.turret.heat).toBe(heatBefore);
+    // Clamped to 39 ticks during recoil, then ticked down once during the same frame's attack step -> 38 ticks left
+    expect(liveHexer.rangedCooldownTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS - 1);
+
+    // Next 37 ticks must remain silent (full telegraph phase), then spit fires cleanly on tick 38
+    for (let t = 0; t < SCORCH_HEXER_TELEGRAPH_TICKS - 2; t += 1) {
+      const evs = stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(
+        evs.some(
+          (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+        ),
+        `#8 scorch-hexer must stay inside telegraph on post-recoil tick ${t + 1}`,
+      ).toBe(false);
+    }
+    const fireEvs = stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      fireEvs.some(
+        (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+      ),
+      '#8 scorch-hexer fires cleanly once full 39-tick telegraph finishes',
+    ).toBe(true);
+
+    // 3. Upward recoil push behind stopY (placedY < stopY - 1e-6) also clamps cooldown >= 39 ticks
+    const upwardState = createSimState(60043, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const upwardBoss = spawnAsherFromSpec(
+      upwardState,
+      makeWardenSpec(5),
+      TURRET_X,
+      [],
+      DEFENSE_LINE_Y,
+    );
+    upwardBoss.entranceComplete = true;
+    const upwardHexer = spawnAsherFromSpec(
+      upwardState,
+      hexerSpec,
+      TURRET_X,
+      [],
+      hexerStopY,
+    );
+    upwardHexer.rangedCooldownTicks = 1;
+    transitionTidebringerPhase(upwardState, upwardBoss, ironDef, recoilAtStopPhase, [], {
+      findBestLateralX: (baseX, candY) => (Math.abs(candY - hexerStopY) > 1 ? baseX : null),
+      minClearanceToAshers: () => 50,
+    });
+    expect(upwardHexer.y).toBeLessThan(hexerStopY - 1e-6);
+    expect(upwardHexer.rangedCooldownTicks).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
   });
 });

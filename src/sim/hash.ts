@@ -49,6 +49,10 @@ const hashTaggedInt = (h: number, tag: number, v: number, def = 0): number =>
   v !== def ? hashInt32(hashInt32(h, tag), v) : h;
 const hashTaggedFloat = (h: number, tag: number, v: number, def = 0): number =>
   v !== def ? hashFloat64(hashInt32(h, tag), v) : h;
+const hashOptInt = (h: number, tag: number, v: number | undefined): number =>
+  v !== undefined ? hashInt32(hashInt32(h, tag), v) : h;
+const hashOptFloat = (h: number, tag: number, v: number | undefined): number =>
+  v !== undefined ? hashFloat64(hashInt32(h, tag), v) : h;
 
 export function hashSimState(state: SimState): string {
   let h = FNV_OFFSET_BASIS;
@@ -180,6 +184,10 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     h = hashFloat64(h, p.spec.unshieldedHardness ?? -1);
     h = hashBool(h, p.spec.shieldBlocksPierce === true);
+    if (p.spec.eliteAffix !== undefined) {
+      h = hashInt32(h, 0x2c02);
+      h = hashString(h, p.spec.eliteAffix);
+    }
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -281,6 +289,10 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
     }
     h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
+    if (a.eliteAffix !== undefined) {
+      h = hashInt32(h, 0x2c01);
+      h = hashString(h, a.eliteAffix);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -390,6 +402,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, z.remainingTicks);
     h = hashInt32(h, z.maxTicks);
     h = hashInt32(h, z.createdAtTick ?? 0);
+    h = hashTaggedBool(h, 0x2b7f, z.dpsIncludesTuning === true);
   }
 
   const deployables = state.deployables ?? [];
@@ -591,6 +604,12 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.overkillMaxBaseDamageMult ?? 0);
   h = hashInt32(h, em?.overkillMaxTriggersPerTick ?? 0);
   h = hashInt32(h, em?.overkillTriggersThisTick ?? 0);
+  if (em !== undefined && Array.isArray(em.overkillVolleyIds) && em.overkillVolleyIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x4f564b31), em.overkillVolleyIds.length);
+    for (let i = 0; i < em.overkillVolleyIds.length; i += 1) {
+      h = hashInt32(h, em.overkillVolleyIds[i] ?? 0);
+    }
+  }
   h = hashBool(h, em?.hasEmberDetonator === true);
   h = hashFloat64(h, em?.emberDirectDamageMult ?? 1);
   h = hashInt32(h, em?.emberMaxChargesPerTarget ?? 0);
@@ -791,6 +810,9 @@ export function hashSimState(state: SimState): string {
       for (let i = 0; i < em.resonanceMatchedVolleyIds.length; i += 1) h = hashInt32(h, em.resonanceMatchedVolleyIds[i] ?? 0);
     }
     h = hashTaggedInt(hashTaggedInt(hashTaggedInt(hashTaggedInt(hashTaggedFloat(hashTaggedBool(h, 0x2b10, em.hasCapacitorStrike === true), 0x2b11, em.capacitorConvertedBaseCrit ?? 0), 0x2b12, em.capacitorChargeCount ?? 0), 0x2b13, em.capacitorCooldownTicks ?? 0), 0x2b14, em.capacitorLastVolleyId ?? 0), 0x2b15, em.capacitorVolleyHitsUsed ?? 0);
+    if ((em.capacitorDecayTicks ?? 0) > 0) {
+      h = hashInt32(hashInt32(h, 0x2b1e), em.capacitorDecayTicks!);
+    }
     if (Array.isArray(em.capacitorVolleyIds) && em.capacitorVolleyIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x2b1c), em.capacitorVolleyIds.length);
       for (let i = 0; i < em.capacitorVolleyIds.length; i += 1) h = hashInt32(h, em.capacitorVolleyIds[i] ?? 0);
@@ -800,12 +822,70 @@ export function hashSimState(state: SimState): string {
       for (let i = 0; i < em.capacitorVolleyHits.length; i += 1) h = hashInt32(h, em.capacitorVolleyHits[i] ?? 0);
     }
     h = hashTaggedInt(hashTaggedInt(hashTaggedBool(h, 0x2b16, em.hasSlagMineStake === true), 0x2b17, em.slagMineSpawnCooldownTicks ?? 0), 0x2b18, em.slagMineLastFireTick ?? -1, -1);
+    // Batch 2B config overrides (conditionally hashed ONLY when present; zero impact on baseline/Batch 1/2A hashes)
+    h = hashOptFloat(h, 0x2b20, em.furnaceHeatPerStack);
+    h = hashOptInt(h, 0x2b21, em.furnaceMaxStacks);
+    h = hashOptInt(h, 0x2b22, em.furnaceIdleResetTicks);
+    h = hashOptFloat(h, 0x2b23, em.furnaceDirectDamageBonusPerStack);
+    h = hashOptFloat(h, 0x2b24, em.furnaceBlastRadiusRoadUnits);
+    h = hashOptFloat(h, 0x2b25, em.furnaceBlastDamagePerStack);
+    h = hashOptFloat(h, 0x2b26, em.furnaceBlastDamageCap);
+    h = hashOptFloat(h, 0x2b27, em.furnaceBlastArmorShred);
+    h = hashOptFloat(h, 0x2b28, em.furnaceTier3SpreadAddDeg);
+    h = hashOptInt(h, 0x2b29, em.vacuumMinDistinctHits);
+    h = hashOptInt(h, 0x2b2a, em.vacuumLaneDurationTicks);
+    h = hashOptFloat(h, 0x2b2b, em.vacuumLaneWidthRoadUnits);
+    h = hashOptInt(h, 0x2b2c, em.vacuumMaxActiveLanes);
+    h = hashOptFloat(h, 0x2b2d, em.vacuumPullSpeedRoadUnitsPerSec);
+    h = hashOptFloat(h, 0x2b2e, em.vacuumBossInLaneDamageBonus);
+    h = hashOptFloat(h, 0x2b2f, em.vacuumKnockbackMult);
+    h = hashOptFloat(h, 0x2b30, em.resonanceAnchorRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b31, em.resonanceAnchorDurationTicks);
+    h = hashOptInt(h, 0x2b32, em.resonanceRequiredStacks);
+    h = hashOptInt(h, 0x2b33, em.resonanceMaxStacksPerVolley);
+    h = hashOptInt(h, 0x2b34, em.resonanceCooldownResetTicks);
+    h = hashOptFloat(h, 0x2b35, em.resonanceCraterRadiusRoadUnits);
+    h = hashOptFloat(h, 0x2b36, em.resonanceDamageScalePerStack);
+    h = hashOptFloat(h, 0x2b37, em.resonanceMaxDamageCap);
+    h = hashOptFloat(h, 0x2b38, em.resonanceArmorShred);
+    h = hashOptFloat(h, 0x2b39, em.resonanceKnockbackRoadUnits);
+    h = hashOptFloat(h, 0x2b3a, em.resonanceOffAnchorDamageMult);
+    h = hashOptInt(h, 0x2b3b, em.capacitorHitsRequired);
+    h = hashOptInt(h, 0x2b3c, em.capacitorMaxHitsPerVolley);
+    h = hashOptInt(h, 0x2b3d, em.capacitorCooldownResetTicks);
+    h = hashOptFloat(h, 0x2b3e, em.capacitorChainRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b3f, em.capacitorMaxHops);
+    h = hashOptFloat(h, 0x2b40, em.capacitorBaseDamage);
+    h = hashOptFloat(h, 0x2b41, em.capacitorBaseDamageScale);
+    h = hashOptFloat(h, 0x2b42, em.capacitorCritConversionScale);
+    h = hashOptFloat(h, 0x2b43, em.capacitorDamageCap);
+    h = hashOptFloat(h, 0x2b44, em.capacitorArmorShred);
+    h = hashOptInt(h, 0x2b45, em.capacitorStunDurationTicks);
+    h = hashOptInt(h, 0x2b46, em.capacitorStunImmunityTicks);
+    h = hashOptInt(h, 0x2b47, em.slagMineSpawnIntervalTicks);
+    h = hashOptInt(h, 0x2b48, em.slagMineActiveFireSpanTicks);
+    h = hashOptInt(h, 0x2b49, em.slagMineArmingDelayTicks);
+    h = hashOptInt(h, 0x2b4a, em.slagMineStakeLifetimeTicks);
+    h = hashOptInt(h, 0x2b4b, em.slagMineMaxActiveStakes);
+    h = hashOptFloat(h, 0x2b4c, em.slagMineProximityTriggerRoadUnits);
+    h = hashOptFloat(h, 0x2b4d, em.slagMineProximityDamage);
+    h = hashOptFloat(h, 0x2b4e, em.slagMineProximityBlastRoadUnits);
+    h = hashOptFloat(h, 0x2b4f, em.slagMineProximityArmorShred);
+    h = hashOptFloat(h, 0x2b50, em.slagMineEmpoweredDamage);
+    h = hashOptFloat(h, 0x2b51, em.slagMineEmpoweredBlastRoadUnits);
+    h = hashOptFloat(h, 0x2b52, em.slagMineEmpoweredArmorShred);
+    h = hashOptFloat(h, 0x2b53, em.slagMineEmpoweredKnockbackRoadUnits);
+    h = hashOptFloat(h, 0x2b54, em.slagMineBurnRadiusRoadUnits);
+    h = hashOptInt(h, 0x2b55, em.slagMineBurnDurationTicks);
+    h = hashOptFloat(h, 0x2b56, em.slagMineBurnDps);
+    h = hashOptFloat(h, 0x2b57, em.slagMineDirectDamageMult);
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
   if (Array.isArray(lastOfferedRuleCardIds)) {
     for (let i = 0; i < lastOfferedRuleCardIds.length; i += 1) {
-      h = hashString(h, lastOfferedRuleCardIds[i] ?? '');
+      const lastId = lastOfferedRuleCardIds[i];
+      h = hashString(h, typeof lastId === 'string' ? lastId : '');
     }
   }
   h = hashInt32(h, em?.consecutiveNoExpansionDrafts ?? 0);
@@ -813,15 +893,25 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, Array.isArray(poolCardIds) ? poolCardIds.length : 0);
   if (Array.isArray(poolCardIds)) {
     for (let i = 0; i < poolCardIds.length; i += 1) {
-      h = hashString(h, poolCardIds[i] ?? '');
+      const poolCardId = poolCardIds[i];
+      h = hashString(h, typeof poolCardId === 'string' ? poolCardId : '');
     }
   }
 
   h = hashString(h, state.activeDraftKind ?? '');
 
+  if (Array.isArray(state.recentOfferedCardIds) && state.recentOfferedCardIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x44524631), state.recentOfferedCardIds.length);
+    for (let i = 0; i < state.recentOfferedCardIds.length; i += 1) {
+      const recentId = state.recentOfferedCardIds[i];
+      h = hashString(h, typeof recentId === 'string' ? recentId : '');
+    }
+  }
+
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-    h = hashString(h, state.appliedUpgrades[i]!);
+    const appliedId = state.appliedUpgrades[i];
+    h = hashString(h, typeof appliedId === 'string' ? appliedId : '');
   }
 
   const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();

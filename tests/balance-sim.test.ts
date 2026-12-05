@@ -16,6 +16,10 @@ import type {
   TurretId,
   UpgradeCardDef,
 } from '../src/data/index.ts';
+import {
+  RICOCHET_SEARCH_SCALE,
+  ROAD_TO_WORLD_SCALE,
+} from '../src/sim/constants.ts';
 import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import { runPairMatrix } from '../tools/balance/pair-matrix.ts';
 import { createRng, hashString } from '../tools/balance/rng.ts';
@@ -1995,8 +1999,10 @@ describe('Headless balance simulator', () => {
       const ricoEff = findCardByEffectKind('ricochet_on_hit').ruleHook.effects.find(
         (e) => e.kind === 'ricochet_on_hit',
       )!;
-      // Inline choke aligns y ~ 0: TargetA at x=500, NeighborB at x = 500 - (searchRadius - 20).
-      // Pre-knockback dist(A, B) = searchRadius - 20 <= searchRadius; post-knockback (+50) dist(A', B) = searchRadius + 30 > searchRadius.
+      // Inline choke aligns y ~ 0 (speed=20000 reaches attackRange on Tick 0):
+      // TargetA in front at x=400, NeighborB behind at x = 400 + floor(effectiveSearchR - 20) = 484.
+      // Pre-knockback dist(A, B) = 84 <= effectiveSearchR (104.27); post-knockback (+250 -> A' at 650) dist(A', B) = 166 > effectiveSearchR.
+      const effectiveSearchR = ricoEff.searchRadius * (RICOCHET_SEARCH_SCALE / ROAD_TO_WORLD_SCALE);
       const f62Turret: TurretDef = {
         ...ridgeBase,
         stats: {
@@ -2005,7 +2011,7 @@ describe('Headless balance simulator', () => {
           pierce: 1,
           spreadDeg: 0,
           critChance: 0,
-          knockback: 50,
+          knockback: 250,
           fireRate: 0.001,
           range: 520,
         },
@@ -2014,8 +2020,8 @@ describe('Headless balance simulator', () => {
       const f62TargetA: AshlingDef = {
         ...spitterBase,
         hp: 1000,
-        speed: 5000,
-        attackRange: 500,
+        speed: 20000,
+        attackRange: 400,
         knockbackResist: 0,
         contactDamage: 100,
         attackCooldownSec: 0.25,
@@ -2023,8 +2029,8 @@ describe('Headless balance simulator', () => {
       const f62NeighborB: AshlingDef = {
         ...draggerBase,
         hp: 1000,
-        speed: 5000,
-        attackRange: 500 - Math.max(10, Math.floor(ricoEff.searchRadius - 20)),
+        speed: 20000,
+        attackRange: 400 + Math.max(10, Math.floor(effectiveSearchR - 20)),
         knockbackResist: 0,
         contactDamage: 1,
         attackCooldownSec: 10,
@@ -5726,7 +5732,7 @@ describe('Headless balance simulator', () => {
         attackCooldownSec: 0.1,
       };
       // Mob 1 enters range 300 (outbound kills Mob 1 at apexDist~300, sweepRadius=18).
-      // Mob 2 spawns 0.30s later -> 60u behind (> sweepRadius+12=30u, missed on outbound) and enters wide hoverRadius (120+12=132u) while hovering!
+      // Mob 2 spawns 0.30s later -> 60u behind (> sweepRadius+6=24u, missed on outbound) and enters wide hoverRadius (160+6=166u) while hovering!
       // With pierce=2, hover has 1 outboundPierceLeft and kills Mob 2; with pierce=1, hover has 0 outboundPierceLeft and leaves Mob 2 alive (returnDamageMult=0.01 deals 0.6 dmg)!
       const makeHoverRun = (pierce: number) =>
         simulateRun({
@@ -6179,6 +6185,716 @@ describe('Headless balance simulator', () => {
         chargeBurnRes.telemetry.burnDamage,
         '[A2-3] burnZone DPS must NOT scale by #08 chargeDamageMult 1.61x (matches src/sim/upgrades.ts:1168)',
       ).toBeCloseTo(baseBurnRes.telemetry.burnDamage, 3);
+    });
+
+    it('[R20-A2/A3 / Commit 5B] unlocks overheat at 25% heat and gives #05 ricochet pierced-hit fallback + 104.27u scaled search radius', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const inlineChoke: UpgradeCardDef = {
+        ...UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!,
+        ruleHook: {
+          ...UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!.ruleHook,
+          effects: [
+            {
+              kind: 'corridor_chokepoint_compression',
+              spawnWidthMultiplier: 0.001,
+              enemyHpMultiplier: 1.0,
+            },
+          ],
+        },
+      };
+      const cardsWithInline = UPGRADE_CARDS.map((c) => (c.id === inlineChoke.id ? inlineChoke : c));
+
+      // 1. [R20-A2] Overheat unlock must reset heat to 25% (overheatUnlockRatio = 0.25), NOT 0%.
+      // heatPerShot=20, coolPerSec=0, fireRate=20 (1 shot/tick), overheatLockSec=0.05 (1 tick lock):
+      // Shots 1..5 fire at heat 0 (cold#1), 20 (cold#2), 40, 60, 80 -> overheat at 100.
+      // After 1-tick lock unlock:
+      //   - At 25% unlock: Shot 6 fires at 25% (cold#3 -> 45%), Shot 7 fires at 45% (NOT cold) => coldBoreShots === 3.
+      //   - Buggy 0% unlock: Shot 6 fires at 0% (cold#3 -> 20%), Shot 7 fires at 20% (cold#4 -> 40%) => coldBoreShots === 4.
+      const ohTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 1,
+          fireRate: 20,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 20,
+          coolPerSec: 0,
+          overheatLockSec: 0.05,
+          range: 600,
+        },
+        hull: { maxHp: 150, tideClearRepair: 0 },
+      };
+      const ohDummy: AshlingDef = {
+        ...spitterBase,
+        hp: 10000,
+        shield: 0,
+        speed: 5000,
+        attackRange: 500,
+        knockbackResist: 1,
+        contactDamage: 100,
+        attackCooldownSec: 0.25,
+      };
+      const ohRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? ohTurret : t)),
+          cards: cardsWithInline,
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? ohDummy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R20-A2过热25%解锁验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: [inlineChoke.id, 'chassis-cold-bore-chamber'],
+        enableDraft: false,
+      });
+      expect(ohRes.telemetry.overheats, '[R20-A2] probe must trigger exactly 1 overheat').toBe(1);
+      expect(ohRes.telemetry.shotsFired, '[R20-A2] probe must fire >= 7 shots (2+ post-unlock)').toBeGreaterThanOrEqual(7);
+      expect(
+        ohRes.telemetry.coldBoreShots,
+        '[R20-A2] 25% overheat unlock must grant only 1 post-unlock cold-bore shot (total 3, not 4 from heat=0)',
+      ).toBe(3);
+
+      // 1b. [R20-A2 kill_heat_vent unlock] Verify kill_heat_vent early unlock (sim.ts:3180) also resets heat to 25% (not 0%).
+      // Delayed mortar fires 5th shot at t=0.20s -> overheats (overheatLockSec=0.50, maxLockCutRatio=1.0 -> 1 kill shaves full 0.50s lock!).
+      // Weak fodder (hp=5) spawns at x=480 on t=0.20s inside mortar blast (r=300) during overheat lock ->
+      // mortar detonation kills fodder -> kill_heat_vent unlocks early at 25% heat -> only 1 post-unlock cold shot (total 3, not 4) & 2nd overheat on shot 9.
+      const kvUnlockCard: UpgradeCardDef = {
+        ...UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!,
+        ruleHook: {
+          ...UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!.ruleHook,
+          effects: [
+            {
+              kind: 'kill_heat_vent',
+              heatRefund: 0,
+              passiveCoolMultiplier: 1,
+              overheatLockCutSec: 1,
+              maxLockCutRatio: 1,
+            },
+          ],
+        },
+      };
+      const kvMortarTurret: TurretDef = {
+        ...TURRETS.find((t) => t.id === 'cinderlob')!,
+        stats: {
+          ...TURRETS.find((t) => t.id === 'cinderlob')!.stats,
+          damage: 10,
+          fireRate: 20,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 20,
+          coolPerSec: 0,
+          overheatLockSec: 0.5,
+          fuseSec: 0.05,
+          blastRadius: 300,
+          burnDps: 0,
+          burnDurationSec: 0,
+          range: 600,
+        },
+        hull: { maxHp: 150, tideClearRepair: 0 },
+      };
+      const kvFodder: AshlingDef = {
+        ...draggerBase,
+        hp: 5,
+        shield: 0,
+        speed: 20000,
+        attackRange: 480,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const kvRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? kvMortarTurret : t)),
+          cards: cardsWithInline.map((c) => (c.id === kvUnlockCard.id ? kvUnlockCard : c)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ember-spitter'
+              ? { ...ohDummy, speed: 20000, attackCooldownSec: 0.35 }
+              : a.id === 'ash-dragger'
+                ? kvFodder
+                : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R20-A2杀烬解锁25%验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0.2, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: [inlineChoke.id, 'chassis-cold-bore-chamber', kvUnlockCard.id],
+        enableDraft: false,
+      });
+      expect(
+        kvRes.telemetry.lockSecShavedOnKill,
+        '[R20-A2] kill_heat_vent must shave the full 0.5s overheat lock early',
+      ).toBeCloseTo(0.5, 5);
+      expect(kvRes.telemetry.shotsFired, '[R20-A2] kill_heat_vent probe must fire 9 shots (5 + 4 post-unlock)').toBe(9);
+      expect(
+        kvRes.telemetry.overheats,
+        '[R20-A2] 25% early unlock reaches 2nd overheat on shot 9 (25+4*20=105 >= 100; 0% unlock would stay at 80)',
+      ).toBe(2);
+      expect(
+        kvRes.telemetry.coldBoreShots,
+        '[R20-A2] kill_heat_vent 25% early unlock must grant only 1 post-unlock cold-bore shot (total 3, not 4)',
+      ).toBe(3);
+
+      // 2. [R20-A3a] #05 ricochet pierced-hit fallback (speed=20000 reaches exact attackRange on Tick 0!):
+      // h=0 hits A (x=200, isolated: 300u from B), h=1 pierces to B (x=500) and bounces to C (x=560, dist=60u).
+      // Negative control (pierce=1): only hits isolated A -> ricochetHits === 0.
+      const makeFallbackTurret = (pierce: number, knockback = 0): TurretDef => ({
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 20,
+          pierce,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback,
+          fireRate: 0.001,
+          range: 700,
+        },
+        hull: { maxHp: 50, tideClearRepair: 0 },
+      });
+      const targetA: AshlingDef = {
+        ...spitterBase,
+        hp: 1000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 200,
+        knockbackResist: 1,
+        contactDamage: 100,
+        attackCooldownSec: 0.25,
+      };
+      const targetB: AshlingDef = {
+        ...draggerBase,
+        hp: 1000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 500,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const neighborC: AshlingDef = {
+        ...ASHLINGS.find((a) => a.id === 'cinder-dart')!,
+        hp: 1000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 560,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const runFallbackProbe = (pierce: number, includeC: boolean, kb = 0, aKbResist = 1) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? makeFallbackTurret(pierce, kb) : t)),
+            cards: cardsWithInline,
+            ashlings: ASHLINGS.map((a) =>
+              a.id === 'ember-spitter'
+                ? { ...targetA, knockbackResist: aKbResist }
+                : a.id === 'ash-dragger'
+                  ? targetB
+                  : a.id === 'cinder-dart'
+                    ? neighborC
+                    : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·R20-A3a贯穿补触跳弹验真',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: includeC
+                  ? [
+                      { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                      { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                      { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+                    ]
+                  : [
+                      { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                      { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                    ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [inlineChoke.id, 'ballistics-ricochet-edge'],
+          enableDraft: false,
+        });
+
+      const fallbackNeg = runFallbackProbe(1, true);
+      expect(fallbackNeg.telemetry.shotsFired).toBe(1);
+      expect(fallbackNeg.telemetry.ricochetHits, '[R20-A3a] pierce=1 hitting isolated A@200 must NOT bounce').toBe(0);
+
+      const fallbackPos = runFallbackProbe(2, true);
+      expect(fallbackPos.telemetry.shotsFired).toBe(1);
+      expect(fallbackPos.telemetry.pierceBonusHits).toBe(1);
+      expect(
+        fallbackPos.telemetry.ricochetHits,
+        '[R20-A3a] pierced hit h=1 at B@500 must trigger fallback ricochet onto C@560',
+      ).toBe(1);
+
+      // Backward-bounce exclusion: knockback=260 pushes A (200->460, 40u from B@500), no C -> h=1 at B must NOT bounce back onto already-hit A!
+      const fallbackNoBack = runFallbackProbe(2, false, 260, 0);
+      expect(fallbackNoBack.telemetry.shotsFired).toBe(1);
+      expect(fallbackNoBack.telemetry.pierceBonusHits).toBe(1);
+      expect(
+        fallbackNoBack.telemetry.ricochetHits,
+        '[R20-A3a] fallback ricochet on h=1 must NOT bounce backward onto prior pierced target A',
+      ).toBe(0);
+
+      // 3. [R20-A3b] #05 ricochet search radius scales to 68 * 1.15 / 0.75 = 104.27u (speed=20000 exact positions):
+      // dist=100u (400 & 500) must bounce; negative control dist=106u (394 & 500 > 104.27u) must NOT bounce!
+      const runRadiusProbe = (neighborX: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? makeFallbackTurret(1) : t)),
+            cards: cardsWithInline,
+            ashlings: ASHLINGS.map((a) =>
+              a.id === 'ember-spitter'
+                ? { ...targetA, attackRange: 500 }
+                : a.id === 'ash-dragger'
+                  ? { ...targetB, attackRange: neighborX }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·R20-A3b跳弹104.27u半径验真',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [inlineChoke.id, 'ballistics-ricochet-edge'],
+          enableDraft: false,
+        });
+      const radiusIn = runRadiusProbe(400);
+      expect(radiusIn.telemetry.shotsFired).toBe(1);
+      expect(
+        radiusIn.telemetry.ricochetHits,
+        '[R20-A3b] neighbor 100u away must be reached by scaled 104.27u ricochet search radius',
+      ).toBe(1);
+      const radiusOut = runRadiusProbe(394);
+      expect(radiusOut.telemetry.shotsFired).toBe(1);
+      expect(
+        radiusOut.telemetry.ricochetHits,
+        '[R20-A3b] negative control: neighbor 106u away (> 104.27u) must NOT bounce',
+      ).toBe(0);
+    });
+
+    it('[R21-A1/A3/A4/A6 / Commit 5C] reserves on-ray pierce targets from #05 ricochet, fixes #07 25%-unlock AI & #15 phantom stagger, and keeps ace draft smarter than novice', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const chokeBase = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const inlineChoke: UpgradeCardDef = {
+        ...chokeBase,
+        ruleHook: {
+          ...chokeBase.ruleHook,
+          effects: [
+            {
+              kind: 'corridor_chokepoint_compression',
+              spawnWidthMultiplier: 0.001,
+              enemyHpMultiplier: 1,
+            },
+          ],
+        },
+      };
+      const cardsWithInline = UPGRADE_CARDS.map((c) => (c.id === inlineChoke.id ? inlineChoke : c));
+
+      // 1. [R21-A1] #05 ricochet must reserve upcoming on-ray pierce targets (matching src/sim/engine.ts:7413 collectReservedPierceIds)
+      const pierceRicoTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 10,
+          pierce: 2,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          fireRate: 0.001,
+          range: 700,
+        },
+        hull: { maxHp: 50, tideClearRepair: 0 },
+      };
+      const inlineA: AshlingDef = {
+        ...spitterBase,
+        hp: 1000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 400,
+        knockbackResist: 1,
+        contactDamage: 100,
+        attackCooldownSec: 0.25,
+      };
+      const inlineB: AshlingDef = {
+        ...draggerBase,
+        hp: 1000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 460,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const inlineC: AshlingDef = {
+        ...dartBase,
+        hp: 8,
+        shield: 0,
+        speed: 20000,
+        attackRange: 490,
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+
+      // 1a. Two inline enemies (A@400, B@460, dist=60u <= 104.27u): B is reserved for main-ray pierce -> pierceBonusHits=1, ricochetHits=0
+      const twoInlineRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pierceRicoTurret : t)),
+          cards: cardsWithInline,
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ember-spitter' ? inlineA : a.id === 'ash-dragger' ? inlineB : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R21-A1双目标穿透预留验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [inlineChoke.id, 'ballistics-ricochet-edge'],
+        enableDraft: false,
+      });
+      expect(twoInlineRes.telemetry.shotsFired).toBe(1);
+      expect(
+        twoInlineRes.telemetry.pierceBonusHits,
+        '[R21-A1] B@460 on main ray must be hit by pierce, NOT stolen by ricochet',
+      ).toBe(1);
+      expect(
+        twoInlineRes.telemetry.ricochetHits,
+        '[R21-A1] with only A and reserved on-ray pierce target B, ricochet must NOT steal B',
+      ).toBe(0);
+
+      // 1b. Three inline enemies (A@400, B@460, C@490 hp=8; direct=6.4 < 8, bounce=8.6 >= 8):
+      // h=0 hits A, reserves B, bounces over B to kill C (8.6 >= 8 -> totalKills=1), then h=1 pierces B (pierceBonusHits=1)
+      const threeInlineRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pierceRicoTurret : t)),
+          cards: cardsWithInline,
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ember-spitter'
+              ? inlineA
+              : a.id === 'ash-dragger'
+                ? inlineB
+                : a.id === 'cinder-dart'
+                  ? inlineC
+                  : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R21-A1三目标越过预留弹射验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [inlineChoke.id, 'ballistics-ricochet-edge'],
+        enableDraft: false,
+      });
+      expect(threeInlineRes.telemetry.shotsFired).toBe(1);
+      expect(threeInlineRes.telemetry.pierceBonusHits).toBe(1);
+      expect(threeInlineRes.telemetry.ricochetHits).toBe(1);
+      expect(
+        threeInlineRes.telemetry.totalKills,
+        '[R21-A1] h=0 must reserve B and bounce onto C (8.6 >= 8 kill), rather than stealing B and piercing C for 6.4',
+      ).toBe(1);
+
+      // 2. [R21-A3] #07 cold-bore AI must treat exact 25.0% heatPct as inside coldThreshold (<= 25 + 1e-6), not downshift to Tier 0
+      // heatPerShot=25, coolPerSec=0, fireRate=10 (Tier 1 interval=0.10s, Tier 0 interval=0.154s), cd=0.12s (dies on 2nd hit at t=0.25s):
+      // Shot 1 at t=0.00 (heat=0 -> 25, Tier 1), Shot 2 at t=0.10 (heat=25.0 === coldThreshold -> must stay Tier 1 -> Shot 3 at t=0.20!).
+      // Negative control (heatPerShot=26): Shot 2 fires at 26% (> 25%) -> drops to Tier 0 (0.154s) -> only 2 shots before t=0.25s.
+      const runCold25Probe = (heatPerShot: number) => {
+        const turret: TurretDef = {
+          ...ridgeBase,
+          stats: {
+            ...ridgeBase.stats,
+            damage: 1,
+            fireRate: 10,
+            pierce: 1,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            critChance: 0,
+            knockback: 0,
+            heatPerShot,
+            coolPerSec: 0,
+            overheatLockSec: 0.5,
+            range: 600,
+          },
+          hull: { maxHp: 150, tideClearRepair: 0 },
+        };
+        const dummy: AshlingDef = {
+          ...spitterBase,
+          hp: 10000,
+          shield: 0,
+          speed: 20000,
+          attackRange: 500,
+          knockbackResist: 1,
+          contactDamage: 100,
+          attackCooldownSec: 0.12,
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? turret : t)),
+            cards: cardsWithInline,
+            ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? dummy : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·R21-A3冷膛25边界AI验真',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [inlineChoke.id, 'chassis-cold-bore-chamber'],
+          enableDraft: false,
+        });
+      };
+      const cold25Res = runCold25Probe(25);
+      expect(
+        cold25Res.telemetry.coldBoreShots,
+        '[R21-A3] both Shot 1 (heat=0) and Shot 2 (heat=25.0) must trigger cold-bore',
+      ).toBe(2);
+      expect(
+        cold25Res.telemetry.shotsFired,
+        '[R21-A3] at exact heatPct=25.0, ace AI must stay in cold-bore Tier 1 (3 shots by t=0.20s) instead of dropping to Tier 0 (2 shots)',
+      ).toBe(3);
+      const cold26Control = runCold25Probe(26);
+      expect(
+        cold26Control.telemetry.coldBoreShots,
+        '[R21-A3] negative control: heatPerShot=26 drops Shot 1 to Tier 0 (11.7% heat) so both shots stay cold',
+      ).toBe(2);
+      expect(
+        cold26Control.telemetry.shotsFired,
+        '[R21-A3] negative control: heatPerShot=26 (>25%) drops to Tier 0 (0.154s) -> only 2 shots before t=0.25s (proving heatPerShot=25 staying at 3 shots is non-vacuous)',
+      ).toBe(2);
+
+      // 3. [R21-A4] ace draft AI must NOT be noisier than novice: given a strong synergy vs anti-synergy clash pair, ace must pick the better card strictly more often than novice
+      const draftCheckCards = [
+        UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!,
+        UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!, // high synergy / no clash
+        UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!, // anti-synergy with overheat_blast (-0.30 on ace, -0.29 on novice)
+      ];
+      const oneQuickTide: TideDef[] = [
+        {
+          tideNumber: 1,
+          label: '第1潮·R21-A4发牌理性验真',
+          phase: 'onboarding',
+          isEliteTide: false,
+          hpScale: 1,
+          groups: [{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }],
+        },
+        {
+          tideNumber: 2,
+          label: '第2潮·R21-A4终结',
+          phase: 'onboarding',
+          isEliteTide: false,
+          hpScale: 1,
+          groups: [{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }],
+        },
+      ];
+      let noviceGoodPicks = 0;
+      let aceGoodPicks = 0;
+      const draftTrials = 200;
+      for (let s = 1; s <= draftTrials; s++) {
+        const runDraftTrial = (prof: 'novice' | 'ace') =>
+          simulateRun({
+            data: {
+              ...DATA,
+              cards: draftCheckCards,
+              tides: oneQuickTide,
+              tidebringers: [],
+            },
+            turretId: 'ridgebreaker',
+            seed: 9100 + s,
+            profile: prof,
+            startingCardIds: ['chassis-overheat-blast'],
+            enableDraft: true,
+            maxDrafts: 1,
+          });
+        if (runDraftTrial('novice').cardsPicked.includes('survival-redline-adrenaline')) {
+          noviceGoodPicks += 1;
+        }
+        if (runDraftTrial('ace').cardsPicked.includes('survival-redline-adrenaline')) {
+          aceGoodPicks += 1;
+        }
+      }
+      expect(
+        aceGoodPicks / draftTrials,
+        `[R21-A4] ace (${((aceGoodPicks / draftTrials) * 100).toFixed(1)}%) must pick synergy over anti-synergy clash strictly more often than novice (${((noviceGoodPicks / draftTrials) * 100).toFixed(1)}%)`,
+      ).toBeGreaterThan(noviceGoodPicks / draftTrials + 0.05);
+      expect(
+        aceGoodPicks / draftTrials,
+        `[R21-A4] ace synergy-vs-clash pick rate (${((aceGoodPicks / draftTrials) * 100).toFixed(1)}%) must be >= 72%`,
+      ).toBeGreaterThanOrEqual(0.72);
+
+      // 4. [R21-A6a] #15 hit_triggered_counter_salvo must NOT apply fireStaggerSec when 0 counter shots fired (out-of-range attacker)
+      const shortRangeTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 1,
+          fireRate: 10,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          range: 300,
+        },
+        hull: { maxHp: 150, tideClearRepair: 0 },
+      };
+      const outOfRangeBiter: AshlingDef = {
+        ...spitterBase,
+        hp: 10000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 660, // > turret range 300 -> cannot be counter-shot!
+        knockbackResist: 1,
+        contactDamage: 1,
+        attackCooldownSec: 0.25,
+      };
+      const inRangeDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 10000,
+        shield: 0,
+        speed: 20000,
+        attackRange: 250,
+        knockbackResist: 1,
+        contactDamage: 100,
+        attackCooldownSec: 2.0, // kills hull at t=2.0s
+      };
+      const runStaggerProbe = (startingCardIds: readonly string[]) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? shortRangeTurret : t)),
+            cards: cardsWithInline,
+            ashlings: ASHLINGS.map((a) =>
+              a.id === 'ember-spitter' ? outOfRangeBiter : a.id === 'ash-dragger' ? inRangeDummy : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·R21-A6受创反倾空僵直验真',
+                phase: 'onboarding',
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds,
+          enableDraft: false,
+        });
+      const baseNoCounter = runStaggerProbe([inlineChoke.id]);
+      const withOutOfRangeCounter = runStaggerProbe([inlineChoke.id, 'survival-reactive-counterbarrage']);
+      expect(withOutOfRangeCounter.telemetry.counterSalvoHits).toBe(0);
+      expect(
+        withOutOfRangeCounter.telemetry.shotsFired,
+        `[R21-A6a] #15 with 0 counter shots fired must NOT stagger normal fire (${withOutOfRangeCounter.telemetry.shotsFired} vs baseline ${baseNoCounter.telemetry.shotsFired})`,
+      ).toBe(baseNoCounter.telemetry.shotsFired);
     });
   });
 });

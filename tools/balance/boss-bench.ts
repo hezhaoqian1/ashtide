@@ -27,6 +27,7 @@ import {
   getDefaultTideConfig,
   getThrottleTierSpec,
   isBossEntering,
+  resolveTidebringerPhaseInterruptThresholdRatio,
   stepSim,
   turretDefToSimSpec,
 } from '../../src/sim/index.ts';
@@ -255,21 +256,82 @@ export function getFieldTuningLoadoutForTide(
   return picks;
 }
 
-// Non-tide-start combat cards only (createSimState begins the tide before cards apply)
-const TIDE20_RULE_CARD_PRIORITY: readonly string[] = [
-  'ballistics-trifurcate-prism',
-  'chassis-kill-vent',
-  'survival-redline-adrenaline',
-  'ballistics-ricochet-edge',
-  'ballistics-shrapnel-deathburst',
-  'ballistics-sniper-horizon',
-  'chassis-alternating-barrels',
-  'survival-ablative-plates',
-  'survival-recoil-bulwark',
-  'survival-emergency-purge-shield',
-  'survival-reactive-counterbarrage',
-  'ballistics-gravity-tether',
-];
+// Per-turret Tide 20 rule-card priority tables drawn from the core 20 cards (non-tide-start combat cards).
+// Ensures every turret fills 8 synergistic, non-excluded cards without self-nerfing penalties
+// (e.g. ashrain drops -36% direct ricochet-edge for charge-capacitor + gravity-tether; ashlance drops 0.42x trifurcate-prism).
+const TIDE20_RULE_CARD_PRIORITY_BY_TURRET: Readonly<Record<TurretId, readonly string[]>> = {
+  ridgebreaker: [
+    'ballistics-trifurcate-prism',
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-shrapnel-deathburst',
+    'ballistics-gravity-tether',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'ballistics-ricochet-edge',
+    'survival-reactive-counterbarrage',
+    'ballistics-sniper-horizon',
+  ],
+  ashrain: [
+    'chassis-charge-capacitor',
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-shrapnel-deathburst',
+    'ballistics-gravity-tether',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-emergency-purge-shield',
+    'survival-recoil-bulwark',
+    'ballistics-sniper-horizon',
+    'ballistics-ricochet-edge',
+  ],
+  cinderlob: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'chassis-alternating-barrels',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'tide-split-harvest',
+  ],
+  mawbore: [
+    'chassis-kill-vent',
+    'ballistics-ricochet-edge',
+    'ballistics-shrapnel-deathburst',
+    'chassis-alternating-barrels',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'ballistics-gravity-tether',
+  ],
+  ashlance: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'ballistics-shrapnel-deathburst',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'survival-recoil-bulwark',
+    'ballistics-sniper-horizon',
+  ],
+  tidereel: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'ballistics-shrapnel-deathburst',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'chassis-alternating-barrels',
+  ],
+};
 
 const TIDE20_RULE_CARD_COUNT = 8;
 
@@ -287,10 +349,11 @@ export function getRuleCardLoadoutForTide(
     return [];
   }
   const safeTide = Math.trunc(tideNumber);
+  const priority = TIDE20_RULE_CARD_PRIORITY_BY_TURRET[turretId];
   const picks: string[] = [];
   const usedGroups = new Set<string>();
-  for (let i = 0; i < TIDE20_RULE_CARD_PRIORITY.length && picks.length < TIDE20_RULE_CARD_COUNT; i += 1) {
-    const id = TIDE20_RULE_CARD_PRIORITY[i]!;
+  for (let i = 0; i < priority.length && picks.length < TIDE20_RULE_CARD_COUNT; i += 1) {
+    const id = priority[i]!;
     const card = CARD_BY_ID[id];
     if (card === undefined) {
       continue;
@@ -448,18 +511,99 @@ function compareBulwarkWarders(a: Asher, b: Asher): number {
   return a.id - b.id;
 }
 
+const LANCE_COLLINEAR_MIN_Y = 440;
+const LANCE_COLLINEAR_MIN_EXTRAS = 2;
+const LANCE_COLLINEAR_URGENT_BONUS_PX = 35;
+
+function hasInterruptibleBossTelegraph(boss: Asher): boolean {
+  if (boss.telegraphKind !== 'lunge_surge' && boss.telegraphKind !== 'ranged_barrage') {
+    return false;
+  }
+  if (
+    boss.chargeInterruptThresholdRatio !== undefined &&
+    Number.isFinite(boss.chargeInterruptThresholdRatio) &&
+    boss.chargeInterruptThresholdRatio > 0
+  ) {
+    return true;
+  }
+  if (boss.tidebringerId !== undefined) {
+    const def = TIDEBRINGER_BY_ID[boss.tidebringerId];
+    const phase = def?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+    if (phase !== undefined && phase.pressure?.kind === boss.telegraphKind) {
+      return (
+        phase.chargeInterrupt !== undefined ||
+        resolveTidebringerPhaseInterruptThresholdRatio(phase) > 0
+      );
+    }
+  }
+  return true;
+}
+
+function countCollinearPierceTargets(state: SimState, candidate: Asher): number {
+  const maxExtra = Math.max(0, Math.trunc(state.turret.spec.pierce) - 1);
+  if (maxExtra <= 0) {
+    return 0;
+  }
+  const tx = state.turret.x;
+  const ty = state.turret.y;
+  const dx = candidate.x - tx;
+  const dy = candidate.y - ty;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) {
+    return 0;
+  }
+  const ux = dx / len;
+  const uy = dy / len;
+  const projR = state.turret.spec.projectileRadius;
+  const maxReachBase = (state.turret.spec.range ?? 980) + projR;
+  const ashers = state.ashers;
+  let extras = 0;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i]!;
+    if (other.id === candidate.id || !isAsherEngageable(state, other)) {
+      continue;
+    }
+    const ox = other.x - tx;
+    const oy = other.y - ty;
+    const proj = ox * ux + oy * uy;
+    if (proj <= 0 || proj > maxReachBase + other.radius) {
+      continue;
+    }
+    const perp = ox * uy - oy * ux;
+    const hitR = (other.radius + projR) * 0.9;
+    if (perp * perp <= hitR * hitR) {
+      extras += 1;
+      if (extras >= maxExtra) {
+        return maxExtra;
+      }
+    }
+  }
+  return extras;
+}
+
+function computeUrgentScore(a: Asher): number {
+  const lead =
+    (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!a.isBoss && a.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(a) ? BROOD_URGENCY_LEAD_PX : 0);
+  return a.y + lead;
+}
+
 /**
  * Selects the deterministic tactical target for the current tick:
- *  (1) Boss telegraphing `lunge_surge` or `ranged_barrage` (interrupt focus)
+ *  (1) Boss telegraphing an interruptible `lunge_surge` or `ranged_barrage` (configured threshold > 0)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
  *  (3) Urgent near-wall enemies (`y > 680`), imminent `#10 flare-skitter` (`y >= 520`),
  *      enraged `#12 kiln-ram` (`y >= 540`), and close `#11 cinder-brood` (`y >= 560`),
+ *      then (for `escalating_lance`) dense 3+ collinear pierce columns (`y >= 440`),
  *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters,
  *      then mid-road `#11 cinder-brood` (`y >= 460`) before its `2x` darts split near the wall
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
   const ashers = state.ashers;
+  const isEscalatingLance = state.turret.spec.delivery === 'escalating_lance';
   let aliveBoss: Asher | null = null;
   let engageableBoss: Asher | null = null;
 
@@ -477,12 +621,8 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (1): boss telegraphing lunge_surge or ranged_barrage (both interruptible via explicit ratio or universal 10% fallback)
-  if (
-    engageableBoss !== null &&
-    (engageableBoss.telegraphKind === 'lunge_surge' ||
-      engageableBoss.telegraphKind === 'ranged_barrage')
-  ) {
+  // Priority (1): boss telegraphing an interruptible lunge_surge or ranged_barrage
+  if (engageableBoss !== null && hasInterruptibleBossTelegraph(engageableBoss)) {
     return engageableBoss;
   }
 
@@ -506,8 +646,12 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
+  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then dense pierce columns (ashlance),
+  // then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
   let bestUrgent: Asher | null = null;
+  let bestUrgentScore = Number.NEGATIVE_INFINITY;
+  let bestCollinearStack: Asher | null = null;
+  let bestCollinearScore = Number.NEGATIVE_INFINITY;
   let bestBulwarkWarder: Asher | null = null;
   let bestSpitter: Asher | null = null;
   let bestMidBrood: Asher | null = null;
@@ -521,6 +665,7 @@ export function selectBotTarget(state: SimState): Asher | null {
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
       closestThreat = a;
     }
+    const collinearExtras = isEscalatingLance ? countCollinearPierceTargets(state, a) : 0;
     const isImminentSkitter =
       !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
     const isImminentEnragedRam =
@@ -528,8 +673,34 @@ export function selectBotTarget(state: SimState): Asher | null {
     const isBrood = isBroodSplitter(a);
     const isCloseBrood = isBrood && a.y >= URGENT_BROOD_INTERCEPT_Y;
     if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter || isImminentEnragedRam || isCloseBrood) {
-      if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
+      if (isEscalatingLance) {
+        const score = computeUrgentScore(a) + collinearExtras * LANCE_COLLINEAR_URGENT_BONUS_PX;
+        if (
+          bestUrgent === null ||
+          score > bestUrgentScore ||
+          (score === bestUrgentScore && a.id < bestUrgent.id)
+        ) {
+          bestUrgent = a;
+          bestUrgentScore = score;
+        }
+      } else if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
         bestUrgent = a;
+      }
+    }
+    if (
+      isEscalatingLance &&
+      !a.isBoss &&
+      collinearExtras >= LANCE_COLLINEAR_MIN_EXTRAS &&
+      a.y >= LANCE_COLLINEAR_MIN_Y
+    ) {
+      const colScore = collinearExtras * 140 + a.y;
+      if (
+        bestCollinearStack === null ||
+        colScore > bestCollinearScore ||
+        (colScore === bestCollinearScore && a.id < bestCollinearStack.id)
+      ) {
+        bestCollinearStack = a;
+        bestCollinearScore = colScore;
       }
     }
     if (
@@ -555,6 +726,9 @@ export function selectBotTarget(state: SimState): Asher | null {
 
   if (bestUrgent !== null) {
     return bestUrgent;
+  }
+  if (bestCollinearStack !== null) {
+    return bestCollinearStack;
   }
   if (bestSpitter !== null) {
     return bestSpitter;
@@ -638,10 +812,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
         if (flareAdd > bossFlareHeatAdd) {
           bossFlareHeatAdd = flareAdd;
         }
-      } else if (
-        a.telegraphKind === 'lunge_surge' ||
-        a.telegraphKind === 'ranged_barrage'
-      ) {
+      } else if (hasInterruptibleBossTelegraph(a)) {
         bossTelegraphingChargeInterrupt = true;
       }
     } else if (
@@ -1041,8 +1212,22 @@ export function runSingleBossEncounter(
             }
           } else if (ev.abilityKind === 'shield_tether') {
             if (ev.value === 0 && tetherBreakSec === null) {
-              const startTick = firstTetherActiveTick ?? ev.tick;
-              tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              let phaseUnlinkedThisTick = false;
+              for (let j = 0; j < events.length; j += 1) {
+                const other = events[j]!;
+                if (
+                  other.type === 'boss_phase_change' &&
+                  other.targetId === ev.targetId &&
+                  other.tick === ev.tick
+                ) {
+                  phaseUnlinkedThisTick = true;
+                  break;
+                }
+              }
+              if (!phaseUnlinkedThisTick) {
+                const startTick = firstTetherActiveTick ?? ev.tick;
+                tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              }
             } else if (ev.value > 0 && firstTetherActiveTick === null) {
               firstTetherActiveTick = ev.tick;
             }

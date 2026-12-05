@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type Phaser from 'phaser';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
@@ -469,6 +469,9 @@ function makeNormalItem(id: number, overrides: Partial<DamageNumberItem> = {}): 
 // ===========================================================================
 
 describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceilings', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   // -------------------------------------------------------------------------
   // 1. [R45-J2 Part A · P0] HitFlashController 340ms Strobe Gate + 0%->1% Fix
   // -------------------------------------------------------------------------
@@ -736,17 +739,26 @@ describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceiling
     const goldBg = unpackHex(GOLD_BANNER_SURFACE.hex);
     expect(Math.abs(rgbLum(goldBg) - rgbLum(goldBg))).toBeLessThan(0.085);
 
-    // Independent normal baseline at t=120ms MUST NOT be blocked by crit cooldown!
-    const norm1 = makeNormalItem(100, { ageMs: 0 });
-    renderer.render([crit1Later, crit2Active, norm1], [], 1);
+    // R59-F2: Staggered normal baseline at t=120ms (<340ms after t=0 crit1) MUST be suppressed by shared global gate!
+    const normStaggered = makeNormalItem(99, { ageMs: 0 });
+    renderer.render([crit1Later, crit2Active, normStaggered], [], 1);
     expect(
-      mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL),
-      'normal baseline cooldown must be independent of crit slash cooldown',
-    ).toBe(true);
+      mock.baseGfx.rects.length,
+      'staggered normal baseline within 340ms of crit slash must be suppressed by shared global gate',
+    ).toBe(0);
+
+    // At t=340ms (>=340ms after t=0 crit1), same-frame crit3 + norm1 re-arm full bright together!
+    mock.setTimeNow(340);
+    const crit3 = makeCritItem(3, { ageMs: 0, slashAlpha: 1 });
+    const norm1 = makeNormalItem(100, { ageMs: 0 });
+    renderer.render([crit3, norm1], [], 1);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_STROKE)).toBe(true);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
+    expect(mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL)).toBe(true);
     expect(mock.baseGfx.rects.some((r) => r.color === COLOR_STROKE)).toBe(true);
 
-    // Rapid 2nd normal at t=170ms (<340ms) must suppress its baseline WHILE keeping norm1's in-flight baseline (ageMs=50 < 100)!
-    mock.setTimeNow(170);
+    // Rapid 2nd normal at t=390ms (<340ms) must suppress its baseline WHILE keeping norm1's in-flight baseline (ageMs=50 < 100)!
+    mock.setTimeNow(390);
     const norm1Mid = makeNormalItem(100, { ageMs: 50 });
     const norm2Rapid = makeNormalItem(101, { x: 360, y: 380, ageMs: 0 });
     renderer.render([norm1Mid, norm2Rapid], [], 1);
@@ -755,13 +767,6 @@ describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceiling
     expect(norm1Rects.some((r) => r.color === COLOR_NORMAL_FILL), 'in-flight norm1 baseline stays uninterrupted').toBe(true);
     expect(norm2Rects.length, 'rapid repeat norm2 baseline within 340ms must be suppressed').toBe(0);
     expect(mock.texts.filter((t) => t.visible).length).toBe(2);
-
-    // At t=340ms (>=340ms after t=0 crit1), crit3 re-arms full bright drawCritImpactSlash!
-    mock.setTimeNow(340);
-    const crit3 = makeCritItem(3, { ageMs: 0, slashAlpha: 1 });
-    renderer.render([crit3], [], 1);
-    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_STROKE)).toBe(true);
-    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
 
     // clear() resets both cooldowns immediately
     renderer.clear();
@@ -1246,5 +1251,266 @@ describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceiling
       ).toBeNull();
       expect(src.match(/:\s*any\b|\bas\s+any\b/g), `${relPath}: zero any casts`).toBeNull();
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. [R56-F2 · P1] PhaserDamageNumberRenderer Backwards Clock & Explicit dtMs Fail-Closed
+  // -------------------------------------------------------------------------
+  it('6. [R56-F2 · P1] PhaserDamageNumberRenderer keeps lastSceneTimeNow monotonic and fails closed (0ms cooldown drain) on backwards scene.time.now even when item.ageMs advances, and on non-positive/non-finite explicit dtMs', () => {
+    const COLOR_CRIT_GOLD = Number.parseInt(PALETTE.damageNumber.critGold.slice(1), 16);
+    const COLOR_NORMAL_FILL = Number.parseInt(PALETTE.damageNumber.normal.slice(1), 16);
+
+    const mock = createMockDamageScene(2000);
+    const renderer = new PhaserDamageNumberRenderer(mock.scene, 16);
+    const internals = renderer as unknown as {
+      lastSceneTimeNow: number;
+      critSlashBrightCdMs: number;
+      normalBaselineBrightCdMs: number;
+    };
+
+    // Frame 0 at scene.time.now = 2000: arm both 340ms bright cooldowns
+    const crit1 = makeCritItem(1, { ageMs: 0, slashAlpha: 1, x: 200, y: 300, originX: 185, originY: 320 });
+    const norm1 = makeNormalItem(100, { ageMs: 0, x: 320, y: 340 });
+    renderer.render([crit1, norm1], [], 1);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
+    expect(mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL)).toBe(true);
+    expect(internals.lastSceneTimeNow).toBe(2000);
+    expect(internals.critSlashBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(internals.normalBaselineBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+    // Frame 1: scene.time.now jumps BACKWARDS 2000 -> 1800 while surviving items' ageMs advances by +400ms!
+    // MUST keep lastSceneTimeNow >= 2000, drain 0ms from both cooldowns, and suppress fresh crit2/norm2!
+    mock.setTimeNow(1800);
+    const crit1Aged = makeCritItem(1, { ageMs: 400, slashAlpha: 0, x: 200, y: 280, originX: 185, originY: 320 });
+    const norm1Aged = makeNormalItem(100, { ageMs: 400, x: 320, y: 320 });
+    const crit2 = makeCritItem(2, { ageMs: 0, slashAlpha: 1, x: 140, y: 420, originX: 120, originY: 440 });
+    const norm2 = makeNormalItem(101, { ageMs: 0, x: 400, y: 420 });
+    renderer.render([crit1Aged, norm1Aged, crit2, norm2], [], 1);
+
+    expect(
+      internals.lastSceneTimeNow,
+      'R56-F2: backwards scene.time.now (2000 -> 1800) must NEVER lower monotonic lastSceneTimeNow',
+    ).toBeGreaterThanOrEqual(2000);
+    expect(
+      internals.critSlashBrightCdMs,
+      'R56-F2: backwards scene.time.now must drain 0ms from critSlashBrightCdMs even when item.ageMs advances',
+    ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(
+      internals.normalBaselineBrightCdMs,
+      'R56-F2: backwards scene.time.now must drain 0ms from normalBaselineBrightCdMs even when item.ageMs advances',
+    ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(mock.baseGfx.triangles.length, 'R56-F2: crit2 slash must stay suppressed during backwards clock').toBe(0);
+    expect(mock.baseGfx.rects.length, 'R56-F2: norm2 baseline must stay suppressed during backwards clock').toBe(0);
+
+    // Frame 2: sawtooth recovery below high-water mark (1800 -> 1950 < 2000) MUST ALSO drain 0ms!
+    mock.setTimeNow(1950);
+    const crit1Sawtooth = makeCritItem(1, { ageMs: 800, slashAlpha: 0, x: 200, y: 260, originX: 185, originY: 320 });
+    const crit3 = makeCritItem(3, { ageMs: 0, slashAlpha: 1, x: 240, y: 440, originX: 220, originY: 460 });
+    const norm3 = makeNormalItem(102, { ageMs: 0, x: 420, y: 460 });
+    renderer.render([crit1Sawtooth, crit3, norm3], [], 1);
+    expect(internals.lastSceneTimeNow).toBe(2000);
+    expect(internals.critSlashBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(internals.normalBaselineBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(mock.baseGfx.triangles.length).toBe(0);
+    expect(mock.baseGfx.rects.length).toBe(0);
+
+    // Frame 3: monotonic advance past high-water mark (2000 -> 2340) re-arms both cues cleanly
+    mock.setTimeNow(2340);
+    const crit4 = makeCritItem(4, { ageMs: 0, slashAlpha: 1, x: 260, y: 340, originX: 245, originY: 360 });
+    const norm4 = makeNormalItem(103, { ageMs: 0, x: 350, y: 360 });
+    renderer.render([crit4, norm4], [], 1);
+    expect(internals.lastSceneTimeNow).toBe(2340);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
+    expect(mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL)).toBe(true);
+    expect(internals.critSlashBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(internals.normalBaselineBrightCdMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+    // Explicit dtMs fail-closed: dtMs in {0, -50, NaN, Infinity} MUST drain 0ms even when scene.time.now AND item.ageMs jump forward!
+    const badDts = [0, -50, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const;
+    for (let i = 0; i < badDts.length; i += 1) {
+      mock.setTimeNow(2800 + i * 500);
+      const agedCrit4 = makeCritItem(4, { ageMs: 200 + i * 400, slashAlpha: 0, x: 260, y: 320, originX: 245, originY: 360 });
+      const rapidCrit = makeCritItem(20 + i, { ageMs: 0, slashAlpha: 1, x: 180, y: 400, originX: 160, originY: 420 });
+      const rapidNorm = makeNormalItem(200 + i, { ageMs: 0, x: 380, y: 400 });
+      renderer.render([agedCrit4, rapidCrit, rapidNorm], [], 1, badDts[i]);
+      expect(
+        internals.critSlashBrightCdMs,
+        `R56-F2: explicit dtMs=${String(badDts[i])} must fail closed with 0ms crit cooldown drain`,
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(
+        internals.normalBaselineBrightCdMs,
+        `R56-F2: explicit dtMs=${String(badDts[i])} must fail closed with 0ms normal cooldown drain`,
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(mock.baseGfx.triangles.length).toBe(0);
+      expect(mock.baseGfx.rects.length).toBe(0);
+    }
+
+    // clear() resets lastSceneTimeNow to NaN so a new session starting at t=0 works cleanly
+    renderer.clear();
+    expect(Number.isNaN(internals.lastSceneTimeNow)).toBe(true);
+    mock.setTimeNow(0);
+    renderer.render([makeCritItem(50, { ageMs: 0, slashAlpha: 1 })], [], 1);
+    expect(internals.lastSceneTimeNow).toBe(0);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
+    renderer.destroy();
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. [R57-F5 · P2] PhaserDamageNumberRenderer Zero Set GC & Generation Pruning
+  // -------------------------------------------------------------------------
+  it('7. [R57-F5 · P2] PhaserDamageNumberRenderer incurs 0 Set.clear/Set.add/Set.has calls across 120 active rendered frames while pruning stale slots, tier-changed badges, slash decisions, and 32-bit renderFrameGen wrap-around', () => {
+    const mock = createMockDamageScene(0);
+    const renderer = new PhaserDamageNumberRenderer(mock.scene, 32);
+
+    const setClearSpy = vi.spyOn(Set.prototype, 'clear');
+    const setAddSpy = vi.spyOn(Set.prototype, 'add');
+    const setHasSpy = vi.spyOn(Set.prototype, 'has');
+
+    const internals = renderer as unknown as {
+      renderFrameGen: number;
+      mainSlotById: Map<number, number>;
+      badgeSlotById: Map<number, number>;
+      slashDecisionCount: number;
+      mainTexts: Array<{ boundItemId: number | null; visible: boolean }>;
+      critBadges: Array<{ boundItemId: number | null; visible: boolean }>;
+    };
+
+    // Render 120 active frames with rolling mixed tiers (normal/armored/crit) + pendingSlashes
+    for (let f = 0; f < 120; f += 1) {
+      mock.setTimeNow(f * 16.67);
+      const baseId = Math.floor(f / 3) * 4 + 1;
+      const items: DamageNumberItem[] = [];
+      for (let k = 0; k < 12; k += 1) {
+        const id = baseId + k;
+        const mod = k % 3;
+        if (mod === 0) {
+          items.push(
+            makeCritItem(id, {
+              x: 100 + k * 28,
+              y: 260 - (f % 3) * 4,
+              originX: 90 + k * 28,
+              originY: 280,
+              ageMs: (f % 3) * 16.67,
+              slashAlpha: Math.max(0, 1 - (f % 3) * 0.25),
+            }),
+          );
+        } else if (mod === 1) {
+          items.push(
+            makeNormalItem(id, {
+              x: 100 + k * 28,
+              y: 340 - (f % 3) * 4,
+              ageMs: (f % 3) * 16.67,
+            }),
+          );
+        } else {
+          items.push(
+            makeNormalItem(id, {
+              tier: 'armored',
+              text: '18',
+              damage: 18,
+              fontSizePx: 20,
+              color: PALETTE.damageNumber.armored,
+              x: 100 + k * 28,
+              y: 420 - (f % 3) * 4,
+              ageMs: (f % 3) * 16.67,
+            }),
+          );
+        }
+      }
+      const pendingSlashes: PendingImpactSlash[] = [
+        {
+          id: baseId + 1000,
+          originX: 250,
+          originY: 360,
+          targetX: 270,
+          targetY: 340,
+          alpha: 0.9,
+        },
+      ];
+      renderer.render(items, pendingSlashes, 1);
+      expect(internals.mainSlotById.size).toBe(12);
+      expect(internals.badgeSlotById.size).toBe(4);
+    }
+
+    expect(
+      setClearSpy,
+      'R57-F5: PhaserDamageNumberRenderer.render() must invoke Set.prototype.clear 0 times across 120 frames',
+    ).toHaveBeenCalledTimes(0);
+    expect(
+      setAddSpy,
+      'R57-F5: PhaserDamageNumberRenderer.render() must invoke Set.prototype.add 0 times across 120 frames',
+    ).toHaveBeenCalledTimes(0);
+    expect(
+      setHasSpy,
+      'R57-F5: PhaserDamageNumberRenderer.render() must invoke Set.prototype.has 0 times across 120 frames',
+    ).toHaveBeenCalledTimes(0);
+
+    // Verify stale slot, tier-demoted crit badge, and expired slash decision pruning
+    mock.setTimeNow(5000);
+    renderer.render(
+      [
+        makeCritItem(901, { ageMs: 0, slashAlpha: 1 }),
+        makeNormalItem(902, { ageMs: 0 }),
+      ],
+      [{ id: 903, originX: 220, originY: 300, targetX: 240, targetY: 280, alpha: 1 }],
+      1,
+    );
+    expect(internals.mainSlotById.size).toBe(2);
+    expect(internals.badgeSlotById.size).toBe(1);
+    expect(internals.slashDecisionCount).toBe(2);
+
+    // Drop id=903 pending slash & demote id=901 from crit -> normal: badge & both slash decisions must prune!
+    mock.setTimeNow(5016.67);
+    renderer.render(
+      [
+        makeNormalItem(901, { ageMs: 16.67 }),
+        makeNormalItem(902, { ageMs: 16.67 }),
+      ],
+      [],
+      1,
+    );
+    expect(internals.mainSlotById.has(901)).toBe(true);
+    expect(internals.mainSlotById.has(902)).toBe(true);
+    expect(internals.badgeSlotById.size).toBe(0);
+    expect(internals.critBadges.every((b) => !b.visible && b.boundItemId === null)).toBe(true);
+    expect(internals.slashDecisionCount).toBe(0);
+
+    // Verify 32-bit unsigned renderFrameGen wrap-around (0xffffffff -> 1) prunes stale slots & slashes cleanly
+    mock.setTimeNow(5500);
+    renderer.render(
+      [
+        makeCritItem(950, { ageMs: 0, slashAlpha: 1 }),
+        makeCritItem(951, { ageMs: 0, slashAlpha: 1 }),
+      ],
+      [],
+      1,
+    );
+    expect(internals.mainSlotById.size).toBe(2);
+    expect(internals.badgeSlotById.size).toBe(2);
+    expect(internals.slashDecisionCount).toBe(2);
+
+    internals.renderFrameGen = 0xffffffff;
+    mock.setTimeNow(5516.67);
+    renderer.render([makeCritItem(950, { ageMs: 16.67, slashAlpha: 0.8 })], [], 1);
+    expect(internals.renderFrameGen).toBe(1);
+    expect(internals.mainSlotById.has(950)).toBe(true);
+    expect(internals.mainSlotById.has(951)).toBe(false);
+    expect(internals.badgeSlotById.has(950)).toBe(true);
+    expect(internals.badgeSlotById.has(951)).toBe(false);
+    expect(internals.slashDecisionCount).toBe(1);
+
+    // Empty render prunes everything cleanly with still 0 Set calls
+    mock.setTimeNow(5533.34);
+    renderer.render([], [], 1);
+    expect(internals.mainSlotById.size).toBe(0);
+    expect(internals.badgeSlotById.size).toBe(0);
+    expect(internals.slashDecisionCount).toBe(0);
+    expect(internals.mainTexts.every((s) => !s.visible && s.boundItemId === null)).toBe(true);
+    expect(internals.critBadges.every((b) => !b.visible && b.boundItemId === null)).toBe(true);
+    expect(setClearSpy).toHaveBeenCalledTimes(0);
+    expect(setAddSpy).toHaveBeenCalledTimes(0);
+    expect(setHasSpy).toHaveBeenCalledTimes(0);
+
+    renderer.destroy();
   });
 });

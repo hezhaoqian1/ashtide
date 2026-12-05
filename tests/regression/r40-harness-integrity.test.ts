@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXPANSION_ASHLING_BY_ID } from '../../src/data/ashlingsExpansion.ts';
+import { META_GATED_CARD_IDS } from '../../src/meta/catalog.ts';
 import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../../src/sim/upgrades.ts';
 import type { StorageLike } from '../../src/meta/types.ts';
 import {
@@ -1849,7 +1850,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(pacingRes.issues).toHaveLength(1);
       expect(pacingRes.issues[0]).toContain('environment.chromeFlags');
 
-      // undefined chromeFlags MUST fail against populated or empty arrays, and dual undefined MUST not throw
+      // undefined / empty chromeFlags MUST fail per-run AND cross-run (never silently pass dual missing)
       const missingChromeFlagsA = makeComparableStress(1.725, {
         environment: { chromeFlags: undefined as unknown as readonly string[] },
       });
@@ -1861,17 +1862,17 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       const missingVsBaseRes = evaluateComparableMultiRunSpread([base, missingChromeFlagsB]);
       expect(missingVsBaseRes.comparable).toBe(false);
-      expect(missingVsBaseRes.issues).toHaveLength(1);
-      expect(missingVsBaseRes.issues[0]).toContain('environment.chromeFlags');
+      expect(missingVsBaseRes.issues.length).toBeGreaterThanOrEqual(1);
+      expect(missingVsBaseRes.issues.every((i) => i.includes('environment.chromeFlags'))).toBe(true);
 
       const missingVsEmptyRes = evaluateComparableMultiRunSpread([emptyChromeFlags, missingChromeFlagsB]);
       expect(missingVsEmptyRes.comparable).toBe(false);
-      expect(missingVsEmptyRes.issues).toHaveLength(1);
-      expect(missingVsEmptyRes.issues[0]).toContain('environment.chromeFlags');
+      expect(missingVsEmptyRes.issues.length).toBeGreaterThanOrEqual(2);
+      expect(missingVsEmptyRes.issues.every((i) => i.includes('environment.chromeFlags'))).toBe(true);
 
-      expect(() =>
-        evaluateComparableMultiRunSpread([missingChromeFlagsA, missingChromeFlagsB]),
-      ).not.toThrow();
+      const dualMissingRes = evaluateComparableMultiRunSpread([missingChromeFlagsA, missingChromeFlagsB]);
+      expect(dualMissingRes.comparable).toBe(false);
+      expect(dualMissingRes.issues.filter((i) => i.includes('environment.chromeFlags')).length).toBeGreaterThanOrEqual(2);
     });
 
     it('rejects dual seed:null, seed !== requestedSeed, outcome:timeout, cross-run outcome mismatch, and non-ok metaLoadStatus', () => {
@@ -1929,13 +1930,677 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       ).toHaveLength(2);
     });
   });
+
+  describe('[R44-1] Hardened evaluateComparableMultiRunSpread & evaluatePolicyPairGate comparability gates', () => {
+    const makeComparableStress = (
+      p50: number,
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport => {
+      const {
+        environment: envOverride,
+        gameplay: gameplayOverride,
+        performance: perfOverride,
+        ...restOverrides
+      } = overrides ?? {};
+      return makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        ...restOverrides,
+        environment: {
+          screenshotsEnabled: false,
+          ...envOverride,
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          ...gameplayOverride,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: {
+            count: 1000,
+            min: p50 * 0.7,
+            avg: p50,
+            p50,
+            p95: p50 * 1.4,
+            p99: p50 * 1.8,
+            max: p50 * 2,
+          },
+          ...perfOverride,
+        },
+      });
+    };
+
+    it('rejects dual empty/missing env identity, backing/textResolution drift, count/hitstop violations, startTide/turret/cardPool drift, and pair-gate bypasses', () => {
+      const base = makeComparableStress(1.725);
+
+      // 1. Dual empty chromeFlags & blank/non-string chromeFlag elements
+      const emptyA = makeComparableStress(1.725, { environment: { chromeFlags: [] } });
+      const emptyB = makeComparableStress(1.73, { environment: { chromeFlags: [] } });
+      const dualEmptyRes = evaluateComparableMultiRunSpread([emptyA, emptyB]);
+      expect(dualEmptyRes.comparable).toBe(false);
+      expect(dualEmptyRes.issues.filter((i) => i.includes('chromeFlags')).length).toBeGreaterThanOrEqual(2);
+
+      const blankFlagA = makeComparableStress(1.725, { environment: { chromeFlags: ['   '] } });
+      const blankFlagB = makeComparableStress(1.73, { environment: { chromeFlags: ['   '] } });
+      const dualBlankRes = evaluateComparableMultiRunSpread([blankFlagA, blankFlagB]);
+      expect(dualBlankRes.comparable).toBe(false);
+      expect(dualBlankRes.issues.filter((i) => i.includes('chromeFlags')).length).toBeGreaterThanOrEqual(2);
+
+      // 2. Dual missing chromeVersion / blank platform / unknown rendererType / missing webglRenderer
+      const missingIdentityA = makeComparableStress(1.725, {
+        environment: {
+          chromeVersion: null,
+          platform: '',
+          rendererType: 'unknown',
+          webglRenderer: null,
+        },
+      });
+      const missingIdentityB = makeComparableStress(1.73, {
+        environment: {
+          chromeVersion: null,
+          platform: '',
+          rendererType: 'unknown',
+          webglRenderer: null,
+        },
+      });
+      const identityRes = evaluateComparableMultiRunSpread([missingIdentityA, missingIdentityB]);
+      expect(identityRes.comparable).toBe(false);
+      expect(identityRes.issues.some((i) => i.includes('chromeVersion'))).toBe(true);
+      expect(identityRes.issues.some((i) => i.includes('platform'))).toBe(true);
+      expect(identityRes.issues.some((i) => i.includes('rendererType'))).toBe(true);
+
+      const missingWebglA = makeComparableStress(1.725, {
+        environment: { rendererType: 'webgl2', webglRenderer: null },
+      });
+      const missingWebglB = makeComparableStress(1.73, {
+        environment: { rendererType: 'webgl2', webglRenderer: null },
+      });
+      const webglRes = evaluateComparableMultiRunSpread([missingWebglA, missingWebglB]);
+      expect(webglRes.comparable).toBe(false);
+      expect(webglRes.issues.filter((i) => i.includes('webglRenderer')).length).toBeGreaterThanOrEqual(2);
+
+      // 3. Backing buffer / textResolution mismatch with identical CSS viewport
+      const diffBacking = makeComparableStress(1.73, {
+        environment: {
+          viewport: {
+            width: 1280,
+            height: 720,
+            dpr: 1,
+            backingWidth: 1170,
+            backingHeight: 2080,
+            textResolution: 3,
+          },
+        },
+      });
+      const backingRes = evaluateComparableMultiRunSpread([base, diffBacking]);
+      expect(backingRes.comparable).toBe(false);
+      expect(backingRes.issues.some((i) => i.includes('environment.viewport'))).toBe(true);
+
+      // 4. Stress combatFrameWorkMs.count mismatch (1000 vs 100) + hitstopFrozenFrames > 0 under noHitstop=true
+      const shortCount = makeComparableStress(1.73, {
+        performance: {
+          combatFrameWorkMs: {
+            count: 100,
+            min: 1.2,
+            avg: 1.73,
+            p50: 1.73,
+            p95: 2.4,
+            p99: 3.1,
+            max: 3.5,
+          },
+        },
+      });
+      const countRes = evaluateComparableMultiRunSpread([base, shortCount]);
+      expect(countRes.comparable).toBe(false);
+      expect(countRes.issues.some((i) => i.includes('combatFrameWorkMs.count'))).toBe(true);
+
+      const frozenNoHitstop = makeComparableStress(1.73, {
+        noHitstop: true,
+        performance: { hitstopFrozenFrames: 500 },
+      });
+      const hitstopRes = evaluateComparableMultiRunSpread([base, frozenNoHitstop]);
+      expect(hitstopRes.comparable).toBe(false);
+      expect(hitstopRes.issues.some((i) => i.includes('hitstopFrozenFrames'))).toBe(true);
+
+      // 5. Silent startTide failure, wrong selectedTurretConfirmed, simTurretId & unlockedCardCount drift
+      const normalBase = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          unlockedCardCount: 36,
+        },
+        performance: {
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.6, p50: 0.6, p95: 1.1, p99: 1.5, max: 2.0 },
+        },
+      });
+      const badNormalPeer = makeSampleRunReport({
+        mode: 'normal',
+        environment: { startTide: 15 },
+        gameplay: {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'cinderlob',
+          selectedTurretConfirmed: 'cinderlob',
+          requestedStartTide: 15,
+          startTide: null,
+          unlockedCardCount: 20,
+        },
+        performance: {
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.6, p50: 0.6, p95: 1.1, p99: 1.5, max: 2.0 },
+        },
+      });
+      const normalDriftRes = evaluateComparableMultiRunSpread([normalBase, badNormalPeer]);
+      expect(normalDriftRes.comparable).toBe(false);
+      expect(normalDriftRes.issues.some((i) => i.includes('gameplay.startTide'))).toBe(true);
+      expect(normalDriftRes.issues.some((i) => i.includes('selectedTurretConfirmed'))).toBe(true);
+      expect(normalDriftRes.issues.some((i) => i.includes('gameplay.simTurretId'))).toBe(true);
+      expect(normalDriftRes.issues.some((i) => i.includes('gameplay.unlockedCardCount'))).toBe(true);
+
+      // 6. evaluatePolicyPairGate: dual silent startTide failure, divergent chromeFlags, backing drift,
+      //    while allowing realistic ephemeral --user-data-dir / --remote-debugging-port differences
+      const pairDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          chromeFlags: [
+            '--headless=new',
+            '--remote-debugging-port=0',
+            '--user-data-dir=D:\\tmp\\chrome-dumb',
+            '--disable-frame-rate-limit',
+          ],
+        },
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          kills: 800,
+          overheatCount: 4,
+          redlineFrameRatio: 0.12,
+        },
+      });
+      const pairTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          chromeFlags: [
+            '--headless=new',
+            '--remote-debugging-port=9222',
+            '--user-data-dir=D:\\tmp\\chrome-tact',
+            '--disable-frame-rate-limit',
+          ],
+        },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          kills: 2400,
+          overheatCount: 0,
+          redlineFrameRatio: 0.72,
+        },
+      });
+      expect(evaluatePolicyPairGate(pairDumb, pairTact).passed).toBe(true);
+
+      const dualFailedJumpDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 15 },
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          kills: 800,
+          requestedStartTide: 15,
+          startTide: null,
+        },
+      });
+      const dualFailedJumpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 15 },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          kills: 2400,
+          requestedStartTide: 15,
+          startTide: null,
+        },
+      });
+      const dualJumpRes = evaluatePolicyPairGate(dualFailedJumpDumb, dualFailedJumpTact);
+      expect(dualJumpRes.passed).toBe(false);
+      expect(dualJumpRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('startTide'))).toBe(true);
+
+      const diffFlagTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          chromeFlags: ['--headless=new', '--use-gl=swiftshader'],
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairFlagRes = evaluatePolicyPairGate(pairDumb, diffFlagTact);
+      expect(pairFlagRes.passed).toBe(false);
+      expect(pairFlagRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('chromeFlags'))).toBe(true);
+
+      const diffBackingTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          chromeFlags: pairTact.environment.chromeFlags,
+          viewport: {
+            width: 1280,
+            height: 720,
+            dpr: 1,
+            backingWidth: 1170,
+            backingHeight: 2080,
+            textResolution: 3,
+          },
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairBackingRes = evaluatePolicyPairGate(pairDumb, diffBackingTact);
+      expect(pairBackingRes.passed).toBe(false);
+      expect(pairBackingRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('viewport'))).toBe(true);
+
+      // Dual blank/non-string chromeFlags elements must also be rejected by evaluatePolicyPairGate
+      const blankPairDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { chromeFlags: ['   '] },
+        gameplay: { outcome: 'defeat', finalTide: 10, finalHp: 0, kills: 800 },
+      });
+      const blankPairTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { chromeFlags: ['   '] },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const blankPairRes = evaluatePolicyPairGate(blankPairDumb, blankPairTact);
+      expect(blankPairRes.passed).toBe(false);
+      expect(blankPairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('chromeFlags'))).toBe(true);
+
+      const nullElemPairDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { chromeFlags: [null as unknown as string] },
+        gameplay: { outcome: 'defeat', finalTide: 10, finalHp: 0, kills: 800 },
+      });
+      const nullElemPairTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { chromeFlags: [null as unknown as string] },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const nullElemPairRes = evaluatePolicyPairGate(nullElemPairDumb, nullElemPairTact);
+      expect(nullElemPairRes.passed).toBe(false);
+      expect(nullElemPairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('chromeFlags'))).toBe(true);
+    });
+  });
+
+  describe('[R44-5] Hardened validatePlaytestDocHonesty bypass guards', () => {
+    it('rejects spreadRatio=Infinity/NaN/colon, prefixed/negated high-variance phrasing, conflicting github/main@ hashes, broken/empty/missing-prefix images, IHDR-less fake PNGs, and unlockAllCards=false pool drift while accepting honest 不可直接归因 and valid docDir images', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r44-5-screens-'));
+      const tmpDocDir = mkdtempSync(join(tmpdir(), 'ashtide-r44-5-docs-'));
+      try {
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+        const hash = '5f226ce';
+        const pngNames = [
+          `${hash}-ashrain-t15.png`,
+          `${hash}-ridgebreaker-t20.png`,
+          `${hash}-cinderlob-dumb-t11.png`,
+          `${hash}-cinderlob-t5-boss.png`,
+          `${hash}-stress200-horde.png`,
+          `${hash}-mobile-upgrade.png`,
+          `${hash}-mobile-t20-victory.png`,
+          `${hash}-ashlance-t15.png`,
+        ];
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+        }
+
+        const baseDoc = [
+          `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+          `> 12/12 全灰者（含 #10 燃爆疾虫、#11 灰巢重母、#12 焦炉撞角）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+          '> 3 轮压测 `spreadRatio = 4.9%`，低方差可直比。',
+          ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+        ].join('\n\n');
+
+        const opts = { requireFullExpansionRoster: true, docDir: tmpDocDir } as const;
+        const cleanRes = validatePlaytestDocHonesty(baseDoc, tmpScreensDir, opts);
+        expect(cleanRes.errors).toEqual([]);
+        expect(cleanRes.ok).toBe(true);
+
+        // Positive: honest high-variance caveat with "不可直接归因" MUST NOT false-reject
+        const honestHighVarDoc = `${baseDoc}\n\n同构建压测 spreadRatio = 25.0%，存在高方差，不可直接归因，须做交错 A/B 复测。`;
+        const honestRes = validatePlaytestDocHonesty(honestHighVarDoc, tmpScreensDir, opts);
+        expect(honestRes.errors).toEqual([]);
+        expect(honestRes.ok).toBe(true);
+
+        // Positive: valid relative image residing in docDir MUST pass
+        writeFileSync(join(tmpDocDir, 'chart.png'), makeValidSyntheticPng(12_000));
+        const validDocImgRes = validatePlaytestDocHonesty(`${baseDoc}\n\n![图表](./chart.png)`, tmpScreensDir, opts);
+        expect(validDocImgRes.errors).toEqual([]);
+        expect(validDocImgRes.ok).toBe(true);
+
+        // 1. Non-finite spreadRatio (Infinity & NaN) must be rejected even when valid % also exists
+        const infDoc = `${baseDoc}\n\n附注：残损批次 \`spreadRatio = Infinity\` 直接确认优化。`;
+        const infRes = validatePlaytestDocHonesty(infDoc, tmpScreensDir, opts);
+        expect(infRes.ok).toBe(false);
+        expect(infRes.errors.some((e) => /Infinity|NaN|non-finite/i.test(e))).toBe(true);
+
+        const nanDoc = `${baseDoc}\n\n附注：残损批次 \`spreadRatio: NaN\`。`;
+        const nanRes = validatePlaytestDocHonesty(nanDoc, tmpScreensDir, opts);
+        expect(nanRes.ok).toBe(false);
+        expect(nanRes.errors.some((e) => /Infinity|NaN|non-finite/i.test(e))).toBe(true);
+
+        // 2. High-variance negation bypasses: trailing, prefixed, mixed-paragraph, and colon syntax
+        const negatedHighVarDoc = `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（highVarianceWarning=false），高方差已消除，可直接归因本提交优化 40%。`;
+        const negatedRes = validatePlaytestDocHonesty(negatedHighVarDoc, tmpScreensDir, opts);
+        expect(negatedRes.ok).toBe(false);
+        expect(negatedRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const sneakyMixedDoc = `${baseDoc}\n\n旧版 spreadRatio = 4.9%，本轮压测 spreadRatio = 28.0%（highVarianceWarning=false）高方差。`;
+        const sneakyMixedRes = validatePlaytestDocHonesty(sneakyMixedDoc, tmpScreensDir, opts);
+        expect(sneakyMixedRes.ok).toBe(false);
+        expect(sneakyMixedRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const prefixedFalseDoc = `${baseDoc}\n\n旧版 spreadRatio = 4.9%，本轮压测（highVarianceWarning=false, spreadRatio = 28.0%）高方差。`;
+        const prefixedFalseRes = validatePlaytestDocHonesty(prefixedFalseDoc, tmpScreensDir, opts);
+        expect(prefixedFalseRes.ok).toBe(false);
+        expect(prefixedFalseRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const colonHighVarDoc = `${baseDoc}\n\n本轮压测 spreadRatio: 28.0%，确认优化。`;
+        const colonHighVarRes = validatePlaytestDocHonesty(colonHighVarDoc, tmpScreensDir, opts);
+        expect(colonHighVarRes.ok).toBe(false);
+        expect(colonHighVarRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        // 3. Conflicting github/main@<hash> declarations in the same document
+        const multiHashDoc = `${baseDoc}\n\n后段混入未重测版本 \`github/main@099c1c9\` 结论。`;
+        const multiHashRes = validatePlaytestDocHonesty(multiHashDoc, tmpScreensDir, opts);
+        expect(multiHashRes.ok).toBe(false);
+        expect(multiHashRes.errors.some((e) => /Conflicting.*github\/main@/i.test(e))).toBe(true);
+
+        // 4. Broken non-screens local image, missing-prefix same-basename link, and empty image target
+        const brokenImgDoc = `${baseDoc}\n\n![遗漏图](../docs/screens/missing.png)`;
+        const brokenImgRes = validatePlaytestDocHonesty(brokenImgDoc, tmpScreensDir, opts);
+        expect(brokenImgRes.ok).toBe(false);
+        expect(brokenImgRes.errors.some((e) => /missing\.png|image/i.test(e))).toBe(true);
+
+        const missingPrefixDoc = `${baseDoc}\n\n![漏前缀断图](${pngNames[0]})`;
+        const missingPrefixRes = validatePlaytestDocHonesty(missingPrefixDoc, tmpScreensDir, opts);
+        expect(missingPrefixRes.ok).toBe(false);
+        expect(missingPrefixRes.errors.some((e) => /Broken local markdown image/i.test(e))).toBe(true);
+
+        const emptyTargetDoc = `${baseDoc}\n\n![空图](   )`;
+        const emptyTargetRes = validatePlaytestDocHonesty(emptyTargetDoc, tmpScreensDir, opts);
+        expect(emptyTargetRes.ok).toBe(false);
+        expect(emptyTargetRes.errors.some((e) => /empty markdown image/i.test(e))).toBe(true);
+
+        // 5. unlockAllCards=false paired with 40/40 pool (mismatch with META_GATED_CARD_IDS.size)
+        const badPoolDoc = baseDoc.replace(`${expectedActive}/${totalCards}`, `${totalCards}/${totalCards}`);
+        const badPoolRes = validatePlaytestDocHonesty(badPoolDoc, tmpScreensDir, opts);
+        expect(badPoolRes.ok).toBe(false);
+        expect(badPoolRes.errors.some((e) => /unlockAllCards=false|META_GATED_CARD_IDS/i.test(e))).toBe(true);
+
+        // 6. Fake PNG with valid 8-byte signature but missing IHDR chunk header
+        const noIhdr = new Uint8Array(12_000);
+        noIhdr.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+        writeFileSync(join(tmpScreensDir, pngNames[0]!), noIhdr);
+        const noIhdrRes = validatePlaytestDocHonesty(baseDoc, tmpScreensDir, opts);
+        expect(noIhdrRes.ok).toBe(false);
+        expect(noIhdrRes.errors.some((e) => /PNG|IHDR/i.test(e))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+        rmSync(tmpDocDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R45-2..R45-4] Post-2794031 Harness Warmup, Comparability & Honesty Gate Closures', () => {
+    it('[R45-2] normal mode maxFrames stops by measuredFrames (not renderedFrames) when warmupFrames > 0', () => {
+      const sb = createVmHarnessSandbox({
+        mode: 'normal',
+        warmupFrames: 5,
+        maxFrames: 5,
+        screenshotsEnabled: false,
+      });
+      let tick = 1;
+      const onFrame = (): void => {
+        tick += 1;
+        sb.advanceWallMs(16);
+        sb.setTelemetry(makeTelemetrySnapshot({ tick, phase: 'combat' }));
+        sb.registerGameRaf(onFrame);
+      };
+      sb.registerGameRaf(onFrame);
+      let warmupResumed = false;
+      let guard = 0;
+      while (guard < 40) {
+        if (!sb.pumpOneNativeRaf()) {
+          if (!warmupResumed && sb.notifications.some((n) => n['type'] === 'warmup-complete')) {
+            warmupResumed = true;
+            sb.resumeFromPause();
+            continue;
+          }
+          break;
+        }
+        if (!warmupResumed && sb.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          warmupResumed = true;
+          sb.resumeFromPause();
+        }
+        if (sb.notifications.some((n) => n['type'] === 'done')) break;
+        guard += 1;
+      }
+      const res = sb.getResult();
+      expect(res.outcome).toBe('timeout');
+      expect(res.warmupFrames).toBe(5);
+      expect(res.measuredFrames).toBe(5);
+      expect(res.renderedFrames).toBe(10);
+      expect(res.combatFrameWorkMs.length).toBe(5);
+    });
+
+    it('[R45-3] rejects null backing/textResolution, stress count != measuredFrames, screenshotsEnabled=false with screenshots/pause, policy desync, and coarse timerResolution under COI', () => {
+      const makeStress = (
+        p50: number,
+        overrides?: Parameters<typeof makeSampleRunReport>[0],
+      ): PlaytestRunReport => {
+        const { environment: envO, gameplay: gpO, performance: pfO, ...rest } = overrides ?? {};
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          ...rest,
+          environment: { screenshotsEnabled: false, ...envO },
+          gameplay: { outcome: 'stress_complete', ...gpO },
+          performance: {
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            screenshotPauseMs: 0,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.7,
+              avg: p50,
+              p50,
+              p95: p50 * 1.4,
+              p99: p50 * 1.8,
+              max: p50 * 2,
+            },
+            ...pfO,
+          },
+        });
+      };
+      const base = makeStress(1.72);
+
+      // 1. Dual null backingWidth/backingHeight/textResolution + short stress count != measuredFrames
+      const nullBackingA = makeStress(1.72, {
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 10, min: 1.2, avg: 1.72, p50: 1.72, p95: 2.3, p99: 2.9, max: 3.4 },
+        },
+      });
+      const nullBackingB = makeStress(1.73, {
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 10, min: 1.2, avg: 1.73, p50: 1.73, p95: 2.3, p99: 2.9, max: 3.4 },
+        },
+      });
+      const nullBackRes = evaluateComparableMultiRunSpread([nullBackingA, nullBackingB]);
+      expect(nullBackRes.comparable).toBe(false);
+      expect(nullBackRes.issues.some((i) => i.includes('viewport'))).toBe(true);
+      expect(nullBackRes.issues.some((i) => i.includes('combatFrameWorkMs.count'))).toBe(true);
+
+      // evaluatePolicyPairGate also rejects dual null backing/textResolution
+      const pairNullDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const pairNullTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairNullRes = evaluatePolicyPairGate(pairNullDumb, pairNullTact);
+      expect(pairNullRes.passed).toBe(false);
+      expect(pairNullRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('viewport'))).toBe(true);
+
+      // evaluatePolicyPairGate also rejects dual 0x0@0x viewport & environment.policy desync
+      const pairZeroVpDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          policy: 'tactical',
+          viewport: { width: 0, height: 0, dpr: 0, backingWidth: 1280, backingHeight: 720, textResolution: 1 },
+        },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const pairZeroVpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          viewport: { width: 0, height: 0, dpr: 0, backingWidth: 1280, backingHeight: 720, textResolution: 1 },
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairZeroVpRes = evaluatePolicyPairGate(pairZeroVpDumb, pairZeroVpTact);
+      expect(pairZeroVpRes.passed).toBe(false);
+      expect(pairZeroVpRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('viewport'))).toBe(true);
+      expect(pairZeroVpRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('dumbReport.policy'))).toBe(true);
+
+      // 2. screenshotsEnabled=false with injected screenshots / screenshotPauseMs > 0
+      const dirtyShotsPeer: PlaytestRunReport = {
+        ...makeStress(1.73, { performance: { screenshotPauseMs: 1200 } }),
+        screenshots: [{ key: 'peak-horde', path: 'fake.png', frame: 200, tick: 200, tide: 1, phase: 'combat', bytes: 12000 }],
+      };
+      const shotLeakRes = evaluateComparableMultiRunSpread([base, dirtyShotsPeer]);
+      expect(shotLeakRes.comparable).toBe(false);
+      expect(shotLeakRes.issues.some((i) => i.includes('screenshot'))).toBe(true);
+
+      // 3. Top-level report.policy desynced from gameplay.policy / environment.policy
+      const policyDesyncRun = makeStress(1.73, {
+        policy: 'tactical',
+        gameplay: { policy: 'dumb' },
+        environment: { policy: 'dumb' },
+      });
+      const policyDesyncRes = evaluateComparableMultiRunSpread([base, policyDesyncRun]);
+      expect(policyDesyncRes.comparable).toBe(false);
+      expect(policyDesyncRes.issues.some((i) => i.includes('policy'))).toBe(true);
+
+      // 4. Coarse timerResolutionMs (>= 0.05ms) under crossOriginIsolated=true
+      const coarseTimerRun = makeStress(1.73, {
+        environment: { crossOriginIsolated: true, timerResolutionMs: 0.1 },
+      });
+      const timerRes = evaluateComparableMultiRunSpread([base, coarseTimerRun]);
+      expect(timerRes.comparable).toBe(false);
+      expect(timerRes.issues.some((i) => i.includes('timerResolutionMs'))).toBe(true);
+    });
+
+    it('[R45-4] rejects decimal spreadRatio=0.28, multi-citation borrowed caveat leak, and unlockAllCards=true pool mismatch/conflict', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r45-4-screens-'));
+      const tmpDocDir = mkdtempSync(join(tmpdir(), 'ashtide-r45-4-docs-'));
+      try {
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+        const hash = '2794031';
+        const pngNames = [
+          `${hash}-ashrain-t15.png`,
+          `${hash}-ridgebreaker-t20.png`,
+          `${hash}-cinderlob-dumb-t7.png`,
+          `${hash}-cinderlob-t5-boss.png`,
+          `${hash}-stress200-horde.png`,
+          `${hash}-mobile-upgrade.png`,
+          `${hash}-mobile-t20-victory.png`,
+          `${hash}-ashlance-t15.png`,
+        ];
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+        }
+
+        const baseDoc = [
+          `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+          `> 12/12 全灰者（含 #10 燃爆疾虫、#11 灰巢重母、#12 焦炉撞角）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+          '> 3 轮压测 `spreadRatio = 4.9%`，低方差可直比。',
+          ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+        ].join('\n\n');
+        const opts = { requireFullExpansionRoster: true, docDir: tmpDocDir } as const;
+
+        // 1. Raw decimal spreadRatio = 0.28 (> 0.15) without caveat must be rejected
+        const decDoc = `${baseDoc}\n\n附加压测 spreadRatio = 0.28，确认本提交优化 30%。`;
+        const decRes = validatePlaytestDocHonesty(decDoc, tmpScreensDir, opts);
+        expect(decRes.ok).toBe(false);
+        expect(decRes.errors.some((e) => /High-variance|0\.28/i.test(e))).toBe(true);
+
+        // 2. Borrowed caveat leak: earlier/later historical 36.0% has 高方差, but 28.0% lacks local caveat
+        // (covers semicolon-separated AND comma-separated leading/trailing borrowed caveats)
+        const borrowDoc = `${baseDoc}\n\n历史 a61f4f8 曾现高方差（spreadRatio = 36.0%）；本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35% 归因于本提交优化。`;
+        const borrowRes = validatePlaytestDocHonesty(borrowDoc, tmpScreensDir, opts);
+        expect(borrowRes.ok).toBe(false);
+        expect(borrowRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const commaBeforeBorrowDoc = `${baseDoc}\n\n历史 a61f4f8 压测 spreadRatio = 36.0% 存在高方差，本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35% 归因于本提交优化。`;
+        const commaBeforeRes = validatePlaytestDocHonesty(commaBeforeBorrowDoc, tmpScreensDir, opts);
+        expect(commaBeforeRes.ok).toBe(false);
+        expect(commaBeforeRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const commaAfterBorrowDoc = `${baseDoc}\n\n本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35%，历史高方差版本 spreadRatio = 36.0%。`;
+        const commaAfterRes = validatePlaytestDocHonesty(commaAfterBorrowDoc, tmpScreensDir, opts);
+        expect(commaAfterRes.ok).toBe(false);
+        expect(commaAfterRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        // 2b. Optional whitespace before '%' ("4.9 %") must still be parsed as 4.9% (not 490%)
+        const spacedPctDoc = baseDoc.replace('spreadRatio = 4.9%', 'spreadRatio = 4.9 %');
+        expect(validatePlaytestDocHonesty(spacedPctDoc, tmpScreensDir, opts).ok).toBe(true);
+
+        // 3. unlockAllCards=true paired with partial 36/40 pool (or conflicting true+false) must be rejected
+        const unlockTrueBadPoolDoc = baseDoc.replace('unlockAllCards=false', 'unlockAllCards=true');
+        const unlockTrueRes = validatePlaytestDocHonesty(unlockTrueBadPoolDoc, tmpScreensDir, opts);
+        expect(unlockTrueRes.ok).toBe(false);
+        expect(unlockTrueRes.errors.some((e) => /unlockAllCards=true/i.test(e))).toBe(true);
+
+        const conflictUnlockDoc = `${baseDoc}\n\n附注：测试环境为 unlockAllCards=true。`;
+        const conflictUnlockRes = validatePlaytestDocHonesty(conflictUnlockDoc, tmpScreensDir, opts);
+        expect(conflictUnlockRes.ok).toBe(false);
+        expect(conflictUnlockRes.errors.some((e) => /Conflicting.*unlockAllCards/i.test(e))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+        rmSync(tmpDocDir, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {
   const buf = new Uint8Array(totalBytes);
-  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  for (let i = 0; i < sig.length; i += 1) {
-    buf[i] = sig[i]!;
+  // 8-byte PNG signature + 4-byte IHDR chunk length (13) + 4-byte 'IHDR' chunk type
+  const header = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ];
+  for (let i = 0; i < header.length; i += 1) {
+    buf[i] = header[i]!;
   }
   return buf;
 }
@@ -1951,16 +2616,20 @@ interface PlaytestDocHonestyResult {
 interface PlaytestDocHonestyOptions {
   readonly requireFullExpansionRoster?: boolean;
   readonly exactCardTotal?: number;
+  readonly docDir?: string;
 }
 
-const PNG_MAGIC_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const PNG_MAGIC_AND_IHDR_HEADER = [
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+] as const;
 
 function hasValidPngMagicHeader(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < PNG_MAGIC_SIGNATURE.length) {
+  if (bytes.byteLength < PNG_MAGIC_AND_IHDR_HEADER.length) {
     return false;
   }
-  for (let i = 0; i < PNG_MAGIC_SIGNATURE.length; i += 1) {
-    if (bytes[i] !== PNG_MAGIC_SIGNATURE[i]) {
+  for (let i = 0; i < PNG_MAGIC_AND_IHDR_HEADER.length; i += 1) {
+    if (bytes[i] !== PNG_MAGIC_AND_IHDR_HEADER[i]) {
       return false;
     }
   }
@@ -1998,6 +2667,11 @@ function validatePlaytestDocHonesty(
   }
 
   const liveCardTotal = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+  const declaresUnlockAllFalse = /unlockAllCards\s*[:=]\s*false/i.test(markdown);
+  const declaresUnlockAllTrue = /unlockAllCards\s*[:=]\s*true/i.test(markdown);
+  if (declaresUnlockAllFalse && declaresUnlockAllTrue) {
+    errors.push('Conflicting unlockAllCards declarations: document contains both true and false');
+  }
   const cardPoolPattern = /`(\d+)\/(\d+)`\s*实时卡池/g;
   let cardPoolRatio: { readonly active: number; readonly total: number } | null = null;
   let cardPoolMatches = 0;
@@ -2017,6 +2691,14 @@ function validatePlaytestDocHonesty(
           ? `Card pool total mismatch in "${match[0]}": expected exact SSOT total ${options.exactCardTotal}, got ${total}`
           : `Card pool total out of live SSOT bounds [20, ${liveCardTotal}] in "${match[0]}": got ${total}`,
       );
+    } else if (declaresUnlockAllFalse && total - active !== META_GATED_CARD_IDS.size) {
+      errors.push(
+        `Card pool delta mismatch under unlockAllCards=false in "${match[0]}": expected total - active === META_GATED_CARD_IDS.size (${META_GATED_CARD_IDS.size}), got ${total - active}`,
+      );
+    } else if (declaresUnlockAllTrue && active !== total) {
+      errors.push(
+        `Card pool mismatch under unlockAllCards=true in "${match[0]}": expected active === total (${total}), got ${active}`,
+      );
     } else if (cardPoolRatio === null) {
       cardPoolRatio = { active, total };
     } else if (cardPoolRatio.active !== active || cardPoolRatio.total !== total) {
@@ -2029,21 +2711,53 @@ function validatePlaytestDocHonesty(
     errors.push('Missing explicit live card pool ratio (`X/Y` 实时卡池)');
   }
 
-  const declaredMainHashMatch = markdown.match(/github\/main@([0-9a-f]{7,40})/i);
-  const declaredMainPrefix = declaredMainHashMatch?.[1]?.slice(0, 7).toLowerCase() ?? null;
+  let declaredMainPrefix: string | null = null;
+  for (const hashMatch of markdown.matchAll(/github\/main@([0-9a-f]{7,40})/gi)) {
+    const prefix = hashMatch[1]!.slice(0, 7).toLowerCase();
+    if (declaredMainPrefix === null) {
+      declaredMainPrefix = prefix;
+    } else if (declaredMainPrefix !== prefix) {
+      errors.push(
+        `Conflicting github/main@ baseline hashes in report: github/main@${prefix} vs earlier github/main@${declaredMainPrefix}`,
+      );
+    }
+  }
   if (declaredMainPrefix === null) {
     errors.push('Missing declared baseline commit (github/main@<hash>)');
   }
 
-  const pngPattern = /\.\.\/tools\/playtest\/screens\/([A-Za-z0-9._-]+\.png)/g;
+  // Verify ALL local markdown image links (resolving non-screens paths relative to docDir, never screensDir)
+  const docDir = options?.docDir ?? join(getProjectRoot(), 'docs');
+  const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
+  const screensLinkPrefix = '../tools/playtest/screens/';
   const uniquePngs = new Set<string>();
-  for (const match of markdown.matchAll(pngPattern)) {
-    const fileName = match[1];
-    if (fileName === undefined || fileName.includes('..')) {
-      errors.push(`Invalid screenshot link target: ${String(match[0])}`);
+  for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
+    const rawTarget = imgMatch[1]?.trim() ?? '';
+    if (rawTarget.length === 0) {
+      errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
       continue;
     }
-    uniquePngs.add(fileName);
+    if (/^https?:\/\//i.test(rawTarget)) {
+      continue;
+    }
+    if (rawTarget.startsWith(screensLinkPrefix)) {
+      const fileName = rawTarget.slice(screensLinkPrefix.length);
+      if (!/^[A-Za-z0-9._-]+\.png$/.test(fileName) || fileName.includes('..')) {
+        errors.push(`Invalid screenshot link target: ${rawTarget}`);
+        continue;
+      }
+      uniquePngs.add(fileName);
+    } else {
+      const resolvedPath = resolve(docDir, rawTarget);
+      if (!existsSync(resolvedPath)) {
+        errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+        continue;
+      }
+      const rawBytes = readFileSync(resolvedPath);
+      if (rawBytes.byteLength <= 10_000 || !hasValidPngMagicHeader(rawBytes)) {
+        errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+      }
+    }
   }
   const linkedPngs = Array.from(uniquePngs);
   if (linkedPngs.length < 8) {
@@ -2066,32 +2780,93 @@ function validatePlaytestDocHonesty(
       errors.push(`Linked screenshot undersized (${rawBytes.byteLength} bytes <= 10000): ${fileName}`);
     }
     if (!hasValidPngMagicHeader(rawBytes)) {
-      errors.push(`Linked screenshot failed PNG magic signature check: ${fileName}`);
+      errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
     }
   }
 
-  const spreadPattern = /spreadRatio\s*=\s*(\d+(?:\.\d+)?)%/gi;
+  // Reject any non-finite spreadRatio citation (e.g., spreadRatio=Infinity or spreadRatio=NaN)
+  for (const nonFiniteMatch of markdown.matchAll(/spreadRatio\s*[:=]\s*(?:Infinity|NaN)\b/gi)) {
+    errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
+  }
+
+  const spreadPattern = /spreadRatio\s*[:=]\s*(\d+(?:\.\d+)?)(\s*%)?/gi;
   const negatedCaveatPattern =
-    /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现)\s*高方差/i;
+    /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经)?\s*(?:消除|解除|忽略|排除)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)/i;
+  const localHighVarFalsePattern = /highVarianceWarning\s*[:=]\s*false/i;
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
   const paragraphs = markdown.split(/\r?\n\s*\r?\n/);
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
   for (let p = 0; p < paragraphs.length; p += 1) {
     const para = paragraphs[p]!;
-    for (const match of para.matchAll(spreadPattern)) {
-      const pct = Number(match[1]);
-      if (!Number.isFinite(pct)) {
+    const paraMatches = [...para.matchAll(spreadPattern)];
+    const hasMultipleCitations = paraMatches.length > 1;
+    for (const match of paraMatches) {
+      const rawVal = Number(match[1]);
+      if (!Number.isFinite(rawVal)) {
         continue;
       }
+      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
       spreadCitationCount += 1;
       if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
         maxCitedSpreadPct = pct;
       }
-      if (pct > 15 && (negatedCaveatPattern.test(para) || !positiveCaveatPattern.test(para))) {
-        errors.push(
-          `High-variance citation (${match[0]} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
+      if (pct > 15) {
+        const matchStart = match.index ?? 0;
+        const matchEnd = matchStart + match[0].length;
+        // Inspect BOTH preceding and trailing local clauses around the >15% match (bounded by sentence punctuation
+        // or another spreadRatio citation, trimming comma-attached caveats belonging to neighboring citations) so
+        // multi-citation paragraphs cannot borrow a caveat from an earlier/later historical spreadRatio clause.
+        const beforeWindow = para.slice(Math.max(0, matchStart - 80), matchStart);
+        let beforeCut = 0;
+        let lastBeforeBoundaryWasCitation = false;
+        for (const bm of beforeWindow.matchAll(/[。；;\n）)]|spreadRatio\s*[:=]/gi)) {
+          const endIdx = (bm.index ?? 0) + bm[0].length;
+          if (endIdx > beforeCut) {
+            beforeCut = endIdx;
+            lastBeforeBoundaryWasCitation = /^spreadRatio/i.test(bm[0]);
+          }
+        }
+        const beforeClause = beforeWindow.slice(beforeCut);
+        let beforeClauseForPositive = beforeClause;
+        if (lastBeforeBoundaryWasCitation) {
+          const lastComma = Math.max(beforeClause.lastIndexOf('，'), beforeClause.lastIndexOf(','));
+          if (lastComma >= 0) {
+            beforeClauseForPositive = beforeClause.slice(lastComma + 1);
+          }
+        }
+        const afterWindow = para.slice(matchEnd, matchEnd + 80);
+        const nextBoundaryMatch = /[。；;\n]|spreadRatio\s*[:=]/i.exec(afterWindow);
+        const afterClause = afterWindow.slice(
+          0,
+          nextBoundaryMatch ? nextBoundaryMatch.index : afterWindow.length,
         );
+        let afterClauseForPositive = afterClause;
+        if (nextBoundaryMatch && /^spreadRatio/i.test(nextBoundaryMatch[0])) {
+          const lastCommaOrParen = Math.max(
+            afterClause.lastIndexOf('，'),
+            afterClause.lastIndexOf(','),
+            afterClause.lastIndexOf('（'),
+            afterClause.lastIndexOf('('),
+          );
+          if (lastCommaOrParen >= 0) {
+            afterClauseForPositive = afterClause.slice(0, lastCommaOrParen);
+          }
+        }
+        const localCombined = `${beforeClauseForPositive}${afterClauseForPositive}`;
+        const hasPositiveCaveat = hasMultipleCitations
+          ? positiveCaveatPattern.test(localCombined)
+          : positiveCaveatPattern.test(para);
+        if (
+          negatedCaveatPattern.test(para) ||
+          localHighVarFalsePattern.test(beforeClause) ||
+          localHighVarFalsePattern.test(afterClause) ||
+          !hasPositiveCaveat
+        ) {
+          errors.push(
+            `High-variance citation (${match[0]} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
+          );
+        }
       }
     }
   }

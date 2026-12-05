@@ -1,5 +1,5 @@
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
-import type { TidebringerId } from '../data/types';
+import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
 import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
@@ -78,6 +78,17 @@ export const PHASE_FLASH_STEADY_ALPHA = 0.55;
 export const PHASE_CALLOUT_DURATION_MS = 1400;
 export const SHATTERED_NOTCH_BURST_MS = 750;
 
+/** T20 Ashencrown imminent law-switch pre-warning lead windows & WCAG-safe palette constants. */
+export const ASHENCROWN_LAW_CYCLE_WARN_SEC = 1.5;
+export const ASHENCROWN_LAW_CYCLE_WARN_TICKS = Math.round(
+  ASHENCROWN_LAW_CYCLE_WARN_SEC * BOSS_SIM_TICK_RATE,
+);
+export const ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN = 0.06;
+export const ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX = 0x0d1015;
+export const ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA = 0.85;
+/** Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1 safe) gentle highlight pulse. */
+export const ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ = 1.4;
+
 /** Visual corridor parting geometry for non-boss grunts. */
 export const PARTING_MAX_OFFSET_PX = 58;
 export const PARTING_CORRIDOR_HALF_WIDTH = 110;
@@ -94,6 +105,70 @@ const GENERIC_BOSS_SUBTITLE = '重甲执潮单位压境 · 清理中路防线';
 const EMPTY_NOTCHES: readonly number[] = [];
 
 export type BossFormIndex = 1 | 2 | 3;
+export type AshencrownLawKind = TidebringerRuleOverride['kind'];
+export type AshencrownLawImminentReason = 'cycle' | 'threshold';
+
+export interface AshencrownLawTelegraphInput {
+  readonly tidebringerId?: TidebringerId | string;
+  readonly formIndex: number;
+  readonly hpRatio: number;
+  readonly bossAlive?: boolean;
+  readonly isEntering?: boolean;
+  readonly phaseTransitionTicks?: number;
+  readonly lawCycleTicksLeft?: number;
+  readonly lawCycleRemainingSec?: number;
+  readonly nextLawKind?: AshencrownLawKind | null;
+}
+
+export interface MutableAshencrownLawTelegraphInput {
+  tidebringerId: TidebringerId | string | undefined;
+  formIndex: number;
+  hpRatio: number;
+  bossAlive: boolean;
+  isEntering: boolean;
+  phaseTransitionTicks: number;
+  lawCycleTicksLeft: number | undefined;
+  lawCycleRemainingSec: number | undefined;
+  nextLawKind: AshencrownLawKind | null;
+}
+
+export interface AshencrownLawTelegraphState {
+  active: boolean;
+  imminentLawKind: AshencrownLawKind | null;
+  imminentLawIndex: BossFormIndex | null;
+  imminentReason: AshencrownLawImminentReason | null;
+  urgency01: number;
+  remainingSec: number | null;
+  thresholdRatio: number | null;
+  hpMarginRatio: number | null;
+  nextLawLabel: string;
+  calloutText: string;
+  badgeTagText: string;
+}
+
+export interface AshencrownLawTelegraphToneOptions {
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean;
+  readonly highContrast?: boolean;
+}
+
+export interface MutableAshencrownLawTelegraphToneOptions {
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean;
+  highContrast: boolean;
+}
+
+export interface AshencrownLawTelegraphTone {
+  backingColor: number;
+  backingAlpha: number;
+  accentColor: number;
+  accentAlpha: number;
+  textColorCss: string;
+  isSteady: boolean;
+  pulse01: number;
+}
 
 export interface BossPendingSpawnSpecInput {
   readonly isBoss?: boolean;
@@ -121,6 +196,9 @@ export interface BossSnapshot {
   readonly tidebringerId?: TidebringerId | string;
   readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly phaseTransitionTicks?: number;
+  readonly entranceComplete?: boolean;
+  readonly lawCycleTicksLeft?: number;
+  readonly nextLawKind?: AshencrownLawKind | null;
 }
 
 export interface BossPresentationInput {
@@ -221,6 +299,7 @@ export interface BossBarState {
   justShiftedPhase: boolean;
   shatteredNotchRatio: number | null;
   shatteredNotchAlpha: number;
+  readonly lawTelegraph: AshencrownLawTelegraphState;
 }
 
 export interface BossPresentationState {
@@ -369,6 +448,347 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
 
 const DEFAULT_TIDEBRINGER_NOTCHES: readonly number[] =
   NOTCHES_BY_TIDEBRINGER_ID['tidebringer-ironspine'] ?? [0.65, 0.3];
+
+interface PrecomputedAshencrownLawMeta {
+  readonly index: BossFormIndex;
+  readonly kind: AshencrownLawKind;
+  readonly label: string;
+  readonly cycleCallout: string;
+  readonly thresholdCallout: string;
+  readonly cycleBadgeTag: string;
+  readonly thresholdBadgeTag: string;
+  readonly steadyHex: number;
+  readonly flashPeakHex: number;
+  readonly highContrastHex: number;
+  readonly steadyAlpha: number;
+  readonly flashAlphaSpan: number;
+  readonly steadyTextCss: string;
+  readonly flashTextCss: string;
+}
+
+const ASHENCROWN_LAW_PALETTE: Readonly<
+  Record<
+    AshencrownLawKind,
+    Pick<
+      PrecomputedAshencrownLawMeta,
+      | 'steadyHex'
+      | 'flashPeakHex'
+      | 'highContrastHex'
+      | 'steadyAlpha'
+      | 'flashAlphaSpan'
+      | 'steadyTextCss'
+      | 'flashTextCss'
+    >
+  >
+> = {
+  thermal_suppression: {
+    steadyHex: 0x5ea3cc,
+    flashPeakHex: 0x7dd3fc,
+    highContrastHex: 0x93c5fd,
+    steadyAlpha: 0.82,
+    flashAlphaSpan: 0.14,
+    steadyTextCss: '#9ccce3',
+    flashTextCss: '#e0f2fe',
+  },
+  swarm_tempo_surge: {
+    steadyHex: 0xd99a24,
+    flashPeakHex: 0xfbbf24,
+    highContrastHex: 0xfde047,
+    steadyAlpha: 0.84,
+    flashAlphaSpan: 0.12,
+    steadyTextCss: '#e0c98a',
+    flashTextCss: '#fef3c7',
+  },
+  redline_brinkmanship: {
+    steadyHex: 0xe8677a,
+    flashPeakHex: 0xfb7185,
+    highContrastHex: 0xfda4af,
+    steadyAlpha: 0.86,
+    flashAlphaSpan: 0.1,
+    steadyTextCss: '#e5aeb6',
+    flashTextCss: '#ffe4e6',
+  },
+};
+
+const ASHENCROWN_LAW_META_BY_INDEX: Readonly<Record<BossFormIndex, PrecomputedAshencrownLawMeta>> =
+  (() => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const build = (idx: BossFormIndex, fallbackKind: AshencrownLawKind, fallbackLabel: string): PrecomputedAshencrownLawMeta => {
+      const rule = def.phases[idx - 1]?.ruleOverride;
+      const kind = rule?.kind ?? fallbackKind;
+      const label = rule?.label ?? fallbackLabel;
+      const pal = ASHENCROWN_LAW_PALETTE[kind];
+      return {
+        index: idx,
+        kind,
+        label,
+        cycleCallout: `即将换律 · ${label}`,
+        thresholdCallout: `临近变相 · ${label}`,
+        cycleBadgeTag: `[即将换律 · ${label}]`,
+        thresholdBadgeTag: `[临近变相 · ${label}]`,
+        ...pal,
+      };
+    };
+    return {
+      1: build(1, 'thermal_suppression', '热律封锁'),
+      2: build(2, 'swarm_tempo_surge', '灰潮沸腾'),
+      3: build(3, 'redline_brinkmanship', '红线死斗'),
+    };
+  })();
+
+const ASHENCROWN_LAW_META_BY_KIND: Readonly<Record<AshencrownLawKind, PrecomputedAshencrownLawMeta>> = {
+  thermal_suppression: ASHENCROWN_LAW_META_BY_INDEX[1],
+  swarm_tempo_surge: ASHENCROWN_LAW_META_BY_INDEX[2],
+  redline_brinkmanship: ASHENCROWN_LAW_META_BY_INDEX[3],
+};
+
+function lerpHexRgb(fromHex: number, toHex: number, t: number): number {
+  const u = clamp01(t);
+  const r0 = (fromHex >>> 16) & 0xff;
+  const g0 = (fromHex >>> 8) & 0xff;
+  const b0 = fromHex & 0xff;
+  const r1 = (toHex >>> 16) & 0xff;
+  const g1 = (toHex >>> 8) & 0xff;
+  const b1 = toHex & 0xff;
+  const r = Math.round(r0 + (r1 - r0) * u);
+  const g = Math.round(g0 + (g1 - g0) * u);
+  const b = Math.round(b0 + (b1 - b0) * u);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphState {
+  return {
+    active: false,
+    imminentLawKind: null,
+    imminentLawIndex: null,
+    imminentReason: null,
+    urgency01: 0,
+    remainingSec: null,
+    thresholdRatio: null,
+    hpMarginRatio: null,
+    nextLawLabel: '',
+    calloutText: '',
+    badgeTagText: '',
+  };
+}
+
+export function resetAshencrownLawTelegraphState(
+  out: AshencrownLawTelegraphState,
+): AshencrownLawTelegraphState {
+  out.active = false;
+  out.imminentLawKind = null;
+  out.imminentLawIndex = null;
+  out.imminentReason = null;
+  out.urgency01 = 0;
+  out.remainingSec = null;
+  out.thresholdRatio = null;
+  out.hpMarginRatio = null;
+  out.nextLawLabel = '';
+  out.calloutText = '';
+  out.badgeTagText = '';
+  return out;
+}
+
+/**
+ * Zero-GC evaluator for T20 Ashencrown imminent law-switch pre-warning telemetry.
+ * Covers both:
+ *   1. Periodic law-cycle countdown (`<= 1.5s` / `<= 90` ticks at 60Hz) -> `imminentReason = 'cycle'`
+ *   2. HP proximity above the next phase threshold notch (`<= 6%` HP above SSOT 0.66 / 0.33) -> `imminentReason = 'threshold'`
+ * Strictly inactive for non-rule-override bosses, defeated bosses, entering bosses, and active phase transitions.
+ */
+export function fillAshencrownLawTelegraph(
+  out: AshencrownLawTelegraphState,
+  input: AshencrownLawTelegraphInput,
+): AshencrownLawTelegraphState {
+  if (
+    input.bossAlive === false ||
+    input.isEntering === true ||
+    (input.phaseTransitionTicks !== undefined &&
+      Number.isFinite(input.phaseTransitionTicks) &&
+      input.phaseTransitionTicks > 0) ||
+    !isTidebringerId(input.tidebringerId)
+  ) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  const def = TIDEBRINGER_BY_ID[input.tidebringerId];
+  const formIndex = normalizeBossFormIndex(input.formIndex);
+  const currentPhase = def.phases[formIndex - 1];
+  if (currentPhase?.ruleOverride === undefined) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  // 1. Evaluate periodic law-cycle pre-warning window (<= 1.5s / 90 ticks)
+  let cycleActive = false;
+  let cycleRemainingSec = 0;
+  let cycleUrgency = 0;
+  let cycleMeta: PrecomputedAshencrownLawMeta | null = null;
+  let resolvedSec = Number.NaN;
+  if (input.lawCycleTicksLeft !== undefined && Number.isFinite(input.lawCycleTicksLeft)) {
+    resolvedSec = input.lawCycleTicksLeft / BOSS_SIM_TICK_RATE;
+  } else if (
+    input.lawCycleRemainingSec !== undefined &&
+    Number.isFinite(input.lawCycleRemainingSec)
+  ) {
+    resolvedSec = input.lawCycleRemainingSec;
+  }
+  if (
+    Number.isFinite(resolvedSec) &&
+    resolvedSec > 0 &&
+    resolvedSec <= ASHENCROWN_LAW_CYCLE_WARN_SEC + 1e-6
+  ) {
+    cycleActive = true;
+    cycleRemainingSec = clamp(resolvedSec, 0, ASHENCROWN_LAW_CYCLE_WARN_SEC);
+    cycleUrgency = clamp01(1 - cycleRemainingSec / ASHENCROWN_LAW_CYCLE_WARN_SEC);
+    if (
+      input.nextLawKind !== undefined &&
+      input.nextLawKind !== null &&
+      Object.prototype.hasOwnProperty.call(ASHENCROWN_LAW_META_BY_KIND, input.nextLawKind)
+    ) {
+      cycleMeta = ASHENCROWN_LAW_META_BY_KIND[input.nextLawKind];
+    } else {
+      const nextIdx: BossFormIndex = formIndex === 1 ? 2 : formIndex === 2 ? 3 : 1;
+      cycleMeta = ASHENCROWN_LAW_META_BY_INDEX[nextIdx];
+    }
+  }
+
+  // 2. Evaluate HP proximity above the next phase threshold notch (<= 6% HP above SSOT 0.66 / 0.33)
+  let thresholdActive = false;
+  let thresholdRatio = 0;
+  let hpMarginRatio = 0;
+  let thresholdUrgency = 0;
+  let thresholdMeta: PrecomputedAshencrownLawMeta | null = null;
+  const nextPhase =
+    formIndex === 1 ? def.phases[1] : formIndex === 2 ? def.phases[2] : undefined;
+  const nextRule = nextPhase?.ruleOverride;
+  if (
+    nextPhase !== undefined &&
+    nextRule !== undefined &&
+    Number.isFinite(nextPhase.hpThresholdRatio) &&
+    Number.isFinite(input.hpRatio)
+  ) {
+    const safeHpRatio = clamp01(input.hpRatio);
+    const margin = safeHpRatio - nextPhase.hpThresholdRatio;
+    if (margin >= -1e-6 && margin <= ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN + 1e-6) {
+      thresholdActive = true;
+      thresholdRatio = nextPhase.hpThresholdRatio;
+      hpMarginRatio = clamp(margin, 0, ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN);
+      thresholdUrgency = clamp01(1 - hpMarginRatio / ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN);
+      thresholdMeta = ASHENCROWN_LAW_META_BY_KIND[nextRule.kind];
+    }
+  }
+
+  if (!cycleActive && !thresholdActive) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  // Dual-window arbitration: higher urgency wins; ties prefer fixed periodic countdown ('cycle')
+  const useCycle =
+    cycleActive && (!thresholdActive || cycleUrgency >= thresholdUrgency - 1e-9);
+  if (useCycle && cycleMeta !== null) {
+    out.active = true;
+    out.imminentLawKind = cycleMeta.kind;
+    out.imminentLawIndex = cycleMeta.index;
+    out.imminentReason = 'cycle';
+    out.urgency01 = cycleUrgency;
+    out.remainingSec = cycleRemainingSec;
+    out.thresholdRatio = thresholdActive ? thresholdRatio : null;
+    out.hpMarginRatio = thresholdActive ? hpMarginRatio : null;
+    out.nextLawLabel = cycleMeta.label;
+    out.calloutText = cycleMeta.cycleCallout;
+    out.badgeTagText = cycleMeta.cycleBadgeTag;
+    return out;
+  }
+
+  if (thresholdMeta !== null) {
+    out.active = true;
+    out.imminentLawKind = thresholdMeta.kind;
+    out.imminentLawIndex = thresholdMeta.index;
+    out.imminentReason = 'threshold';
+    out.urgency01 = thresholdUrgency;
+    out.remainingSec = null;
+    out.thresholdRatio = thresholdRatio;
+    out.hpMarginRatio = hpMarginRatio;
+    out.nextLawLabel = thresholdMeta.label;
+    out.calloutText = thresholdMeta.thresholdCallout;
+    out.badgeTagText = thresholdMeta.thresholdBadgeTag;
+    return out;
+  }
+
+  return resetAshencrownLawTelegraphState(out);
+}
+
+/** Pure allocating convenience wrapper over `fillAshencrownLawTelegraph` for unit tests and read-only snapshots. */
+export function computeAshencrownLawTelegraph(
+  input: AshencrownLawTelegraphInput,
+): AshencrownLawTelegraphState {
+  return fillAshencrownLawTelegraph(createAshencrownLawTelegraphScratch(), input);
+}
+
+export function createAshencrownLawTelegraphToneScratch(): AshencrownLawTelegraphTone {
+  return {
+    backingColor: ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX,
+    backingAlpha: ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA,
+    accentColor: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyHex,
+    accentAlpha: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyAlpha,
+    textColorCss: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyTextCss,
+    isSteady: true,
+    pulse01: 0,
+  };
+}
+
+/**
+ * Zero-GC WCAG-safe, 8-tier Flash monotonic tone resolver for T20 imminent law-switch highlights.
+ * Automatically degrades to a zero-oscillation steady high-contrast highlight border when Flash is OFF,
+ * `reducedMotion` is enabled, or `highContrast` is enabled.
+ */
+export function fillAshencrownLawTelegraphTone(
+  out: AshencrownLawTelegraphTone,
+  lawKind: AshencrownLawKind,
+  urgency01: number,
+  visualTimeMs: number,
+  options: AshencrownLawTelegraphToneOptions,
+): AshencrownLawTelegraphTone {
+  const pal = ASHENCROWN_LAW_PALETTE[lawKind];
+  const safeIntensity = clamp01(sanitizeFinite(options.flashIntensity, 1));
+  const flashVisible = options.flashEnabled && safeIntensity > 0;
+  const highContrast = options.highContrast === true;
+  const reducedMotion = options.reducedMotion === true;
+  const steadyMode = !flashVisible || reducedMotion || highContrast;
+  const safeUrgency = clamp01(sanitizeFinite(urgency01, 0));
+
+  out.backingColor = ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX;
+  out.backingAlpha = ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA;
+
+  if (steadyMode) {
+    out.isSteady = true;
+    out.pulse01 = 0;
+    if (highContrast) {
+      out.accentColor = pal.highContrastHex;
+      out.accentAlpha = 0.96;
+      out.textColorCss = pal.flashTextCss;
+    } else if (reducedMotion && flashVisible) {
+      out.accentColor = lerpHexRgb(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+      out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * 0.85, 0, 0.96);
+      out.textColorCss = pal.flashTextCss;
+    } else {
+      out.accentColor = pal.steadyHex;
+      out.accentAlpha = pal.steadyAlpha;
+      out.textColorCss = pal.steadyTextCss;
+    }
+    return out;
+  }
+
+  const safeTimeSec = sanitizeFinite(visualTimeMs, 0) * 0.001;
+  const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ * safeTimeSec);
+  const urgencyLift = 0.65 + 0.35 * pulse01 * (0.7 + 0.3 * safeUrgency);
+  out.isSteady = false;
+  out.pulse01 = pulse01;
+  out.accentColor = lerpHexRgb(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+  out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * urgencyLift, 0, 0.96);
+  out.textColorCss = pal.flashTextCss;
+  return out;
+}
 
 function sanitizeFinite(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
@@ -719,6 +1139,7 @@ export class BossPresentationController {
   private readonly barState: BossBarState;
   private readonly state: BossPresentationState;
   private readonly walkInScratch: MutableBossWalkInLayout;
+  private readonly lawTelegraphInputScratch: MutableAshencrownLawTelegraphInput;
 
   private lastTide: number | null = null;
   private lastTideTick = -1;
@@ -762,6 +1183,18 @@ export class BossPresentationController {
       renderY: 0,
       entryProgress: 0,
       fullyInFrame: false,
+    };
+
+    this.lawTelegraphInputScratch = {
+      tidebringerId: undefined,
+      formIndex: 1,
+      hpRatio: 1,
+      bossAlive: false,
+      isEntering: false,
+      phaseTransitionTicks: 0,
+      lawCycleTicksLeft: undefined,
+      lawCycleRemainingSec: undefined,
+      nextLawKind: null,
     };
 
     this.warningState = {
@@ -821,6 +1254,7 @@ export class BossPresentationController {
       justShiftedPhase: false,
       shatteredNotchRatio: null,
       shatteredNotchAlpha: 0,
+      lawTelegraph: createAshencrownLawTelegraphScratch(),
     };
 
     this.state = {
@@ -1237,6 +1671,7 @@ export class BossPresentationController {
     bar.formLabel = getBossFormLabel(toForm, tidebringerId);
     bar.profile = getBossFormVisualProfile(toForm, flashVisible, tidebringerId);
     bar.justShiftedPhase = true;
+    resetAshencrownLawTelegraphState(bar.lawTelegraph);
     this.syncPhaseOutputs(flashEnabled, flashIntensity);
   }
 
@@ -1399,6 +1834,18 @@ export class BossPresentationController {
       bar.shieldCurrent = shieldCurrent;
       bar.shieldMax = shieldMax;
       bar.notches = getBossPhaseNotches(tbId);
+      const ltIn = this.lawTelegraphInputScratch;
+      ltIn.tidebringerId = tbId;
+      ltIn.formIndex = formIndex;
+      ltIn.hpRatio = hpRatio;
+      ltIn.bossAlive = true;
+      ltIn.isEntering =
+        activeBoss.entranceComplete === true ? false : !this.walkInState.fullyInFrame;
+      ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
+      ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
+      ltIn.lawCycleRemainingSec = undefined;
+      ltIn.nextLawKind = activeBoss.nextLawKind ?? null;
+      fillAshencrownLawTelegraph(bar.lawTelegraph, ltIn);
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
       return;
     }
@@ -1437,6 +1884,7 @@ export class BossPresentationController {
         flashVisible,
         this.lastBossTidebringerId,
       );
+      resetAshencrownLawTelegraphState(bar.lawTelegraph);
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
       return;
     }
@@ -1468,6 +1916,7 @@ export class BossPresentationController {
           flashVisible,
           this.lastBossTidebringerId,
         );
+        resetAshencrownLawTelegraphState(bar.lawTelegraph);
         this.syncPhaseOutputs(flashEnabled, flashIntensity);
         return;
       }
@@ -1591,5 +2040,6 @@ export class BossPresentationController {
     bar.justShiftedPhase = false;
     bar.shatteredNotchRatio = null;
     bar.shatteredNotchAlpha = 0;
+    resetAshencrownLawTelegraphState(bar.lawTelegraph);
   }
 }

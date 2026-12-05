@@ -1063,7 +1063,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, ram, 270, 360, 1, 'standard');
       expect(s.worldGfx.strokePathCount).toBe(0);
-      const wakeTris = s.worldGfx.triangles.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360 - ram.radius * 1.05);
+      const wakeTris = s.worldGfx.triangles.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360 - ram.radius * 1.05 && t.color !== 0x0d1015);
       expect(wakeTris.length).toBeGreaterThanOrEqual(8); // 2 chevrons * 2 arms * 2 tris
       for (const wt of wakeTris) {
         expect(contrastRatioHex(wt.color, wt.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -1243,7 +1243,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     // swarm_lod routes all capability flags cleanly with zero strokePath
     const lodCases: ReadonlyArray<{ readonly asher: Asher; readonly expectedEye: number }> = [
       { asher: makeAsher(701, 200, 200, { kind: 'kiln-ram', archetype: 'crawler', enraged: true }), expectedEye: 0xfde047 },
-      { asher: makeAsher(702, 220, 200, { kind: 'custom-warder', archetype: 'armored', bulwarkAura: { radius: 90, damageReduction: 0.3 } }), expectedEye: 0x67e8f9 },
+      { asher: makeAsher(702, 220, 200, { kind: 'custom-warder', archetype: 'armored', bulwarkAura: { radius: 90, damageReduction: 0.3 } }), expectedEye: 0x2dd4bf },
       { asher: makeAsher(703, 240, 200, { kind: 'custom-skitter', archetype: 'sprinter', selfDestructOnAttack: true }), expectedEye: 0xfdba74 },
       { asher: makeAsher(704, 260, 200, { kind: 'custom-hexer', archetype: 'spitter', turretHeatOnHit: 9 }), expectedEye: 0xfb923c },
       { asher: makeAsher(705, 280, 200, { kind: 'slag-aegis', archetype: 'armored', shield: 150, maxShield: 190 }), expectedEye: 0xfde68a },

@@ -904,3 +904,140 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
   },
 };
+
+// ---------------------------------------------------------------------------
+// Shared T10+ Elite Affix Foundation (Commit E0)
+// ---------------------------------------------------------------------------
+
+export const ASHLING_ELITE_DEBUT_TIDE = 10;
+export const ASHLING_ELITE_HARDNESS_CAP = 0.85;
+
+export const ASHLING_ELITE_AFFIX_IDS = [
+  'surge',
+  'bastion',
+  'fission',
+  'scorch-wake',
+] as const;
+export type AshlingEliteAffixId = (typeof ASHLING_ELITE_AFFIX_IDS)[number];
+
+export interface AshlingEliteAffixDef {
+  readonly id: AshlingEliteAffixId;
+  readonly name: string;
+  readonly cue: string;
+  readonly minTide: number;
+  readonly hpMultiplier: number;
+  readonly speedMultiplier?: number;
+  readonly kbResistFloor?: number;
+  readonly hardnessBonus?: number;
+  readonly shieldMultiplier?: number;
+  readonly grantShieldHpRatio?: number;
+  readonly grantShieldMin?: number;
+  readonly shieldDamageReductionFloor?: number;
+  readonly deathSpawnId?: string;
+  readonly deathSpawnCount?: number;
+  readonly breachHeatBonus?: number;
+  readonly accentHex: number;
+  readonly steadyAccentHex: number;
+}
+
+const AFFIX_SURGE: AshlingEliteAffixDef = {
+  id: 'surge',
+  name: '疾袭',
+  cue: '行进提速22%且击退抗性保底35% · 优先截停',
+  minTide: ASHLING_ELITE_DEBUT_TIDE,
+  hpMultiplier: 1.1,
+  speedMultiplier: 1.22,
+  kbResistFloor: 0.35,
+  accentHex: 0xfb7185,
+  steadyAccentHex: 0xe05d72,
+};
+
+const AFFIX_BASTION: AshlingEliteAffixDef = {
+  id: 'bastion',
+  name: '磐甲',
+  cue: '护盾加固/附生磐甲盾(35%减伤)且体魄+20% · 破甲集火',
+  minTide: 11,
+  hpMultiplier: 1.2,
+  hardnessBonus: 0.18,
+  shieldMultiplier: 1.3,
+  grantShieldHpRatio: 0.35,
+  grantShieldMin: 16,
+  shieldDamageReductionFloor: 0.35,
+  accentHex: 0xf5c451,
+  steadyAccentHex: 0xd9a838,
+};
+
+const AFFIX_FISSION: AshlingEliteAffixDef = {
+  id: 'fission',
+  name: '裂核',
+  cue: '击杀时裂出1只裂灰幼体 · 留余量清尾',
+  minTide: ASHLING_ELITE_DEBUT_TIDE,
+  hpMultiplier: 1.15,
+  deathSpawnId: 'ash-mite',
+  deathSpawnCount: 1,
+  accentHex: 0xe879f9,
+  steadyAccentHex: 0xcf6be0,
+};
+
+const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
+  id: 'scorch-wake',
+  name: '灼尾',
+  cue: '触线撞击额外附加+5炮热（盾壁可挡） · 禁近身',
+  minTide: ASHLING_ELITE_DEBUT_TIDE,
+  hpMultiplier: 1.15,
+  breachHeatBonus: 5,
+  accentHex: 0xfba83c,
+  steadyAccentHex: 0xd99226,
+};
+
+export const ASHLING_ELITE_AFFIXES: readonly AshlingEliteAffixDef[] = [
+  AFFIX_SURGE,
+  AFFIX_BASTION,
+  AFFIX_FISSION,
+  AFFIX_SCORCH_WAKE,
+];
+
+export const ASHLING_ELITE_AFFIX_BY_ID: Readonly<
+  Record<AshlingEliteAffixId, AshlingEliteAffixDef>
+> = {
+  surge: AFFIX_SURGE,
+  bastion: AFFIX_BASTION,
+  fission: AFFIX_FISSION,
+  'scorch-wake': AFFIX_SCORCH_WAKE,
+};
+
+export interface AshlingEliteVariantDef {
+  readonly id: string;
+  readonly baseAshlingId: string;
+  readonly affixId: AshlingEliteAffixId;
+  readonly name: string;
+  readonly debutTide: number;
+  readonly cue?: string;
+}
+
+export interface AshlingEliteTideSchedule {
+  readonly ashlingId: string;
+  readonly affixId: AshlingEliteAffixId;
+  readonly count: number;
+  readonly startDelaySec: number;
+  readonly intervalSec: number;
+  readonly replaceBaseCount?: number;
+}
+
+/**
+ * Empty in Commit E0 so live T1–T20 spawns and golden hashes stay 100% bit-identical.
+ * Commits E1..E12 register 1 species elite variant per commit.
+ */
+export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [];
+
+export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
+  Record<string, AshlingEliteVariantDef>
+> = {};
+
+/**
+ * Empty in Commit E0 so live T1–T20 schedules stay 100% untouched.
+ * Commits E1..E12 populate per-tide elite schedules incrementally (T10+ only, zero bastion on T10).
+ */
+export const EXPANSION_ELITE_SCHEDULE: Readonly<
+  Record<number, readonly AshlingEliteTideSchedule[]>
+> = {};

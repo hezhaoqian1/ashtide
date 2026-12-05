@@ -47,6 +47,7 @@ export interface RenderTurretSnapshot {
 export interface RenderEnemySnapshot {
   readonly id: string;
   readonly kind: EnemyArchetype;
+  readonly species?: string;
   readonly x: number;
   readonly y: number;
   readonly vx: number;
@@ -63,6 +64,11 @@ export interface RenderEnemySnapshot {
   readonly telegraphProgress?: number;
   readonly surgeActive?: boolean;
   readonly escortAuraRadius?: number;
+  readonly bulwarkAuraRadius?: number;
+  readonly enraged?: boolean;
+  readonly chargeRatio?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly shieldBlocksPierce?: boolean;
   readonly phaseTransitionActive?: boolean;
   readonly entranceActive?: boolean;
   readonly summonerBossId?: string;

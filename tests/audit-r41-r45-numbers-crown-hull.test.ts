@@ -2322,4 +2322,832 @@ describe('R41-C / R45 DamageNumbers Boss Crown Past-120ms & Non-Boss Full-Hull A
       ).toBeLessThanOrEqual(145);
     }
   });
+
+  it('[R55-F3 · P1] mid-road non-Boss overhead HP/Shield bar clearance (entityTopClearancePx = 17 & 23) keeps 0px bar overlap for normal/crit/armored at spawn, across update() frames, and in multi-hit bursts', () => {
+    const TOP_74_BOUNDS: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 74,
+      bottom: 820,
+      orientation: 'vertical',
+    };
+    const ex = 270;
+    const ey = 300;
+    const er = 20;
+    const barHalfW = Math.max(18, er * 1.125) + 1.5; // 24px (matches AshtideScene barW=45 + 3px rim)
+
+    const measureBarOverlapY = (
+      item: DamageNumberItem,
+      entityX: number,
+      barTopY: number,
+      barBotY: number,
+    ): number => {
+      const halfW = item.boxWidth * 0.5;
+      const halfH = item.boxHeight * 0.5;
+      const ox = Math.min(item.x + halfW, entityX + barHalfW) - Math.max(item.x - halfW, entityX - barHalfW);
+      if (ox <= 1e-4) {
+        return 0;
+      }
+      const oy = Math.min(item.y + halfH, barBotY) - Math.max(item.y - halfH, barTopY);
+      return oy > 1e-4 ? oy : 0;
+    };
+
+    const cases = [
+      { label: 'unshielded-hp', topClearance: 17, barTopY: 263.5, barBotY: 272.5 },
+      { label: 'shielded-hp+sh', topClearance: 23, barTopY: 257.5, barBotY: 272.5 },
+    ] as const;
+
+    const tiers = [
+      { name: 'normal', damage: 42, isCrit: false, armorMitigated: false },
+      { name: 'crit', damage: 128, isCrit: true, armorMitigated: false },
+      { name: 'armored', damage: 18, isCrit: false, armorMitigated: true },
+    ] as const;
+
+    // 1. Single-hit deterministic (zero-jitter) & seeded-jitter checks across all 3 tiers and full lifetime
+    for (const c of cases) {
+      const bandTopY = ey - er - c.topClearance;
+      const bandBotY = ey - er;
+      for (const t of tiers) {
+        for (const jitterMode of ['zero', 'default'] as const) {
+          const seedCount = jitterMode === 'zero' ? 1 : 6;
+          for (let s = 0; s < seedCount; s += 1) {
+            const pool = new DamageNumberPool(
+              jitterMode === 'zero'
+                ? { handoffEnabled: false, jitterX: 0, jitterY: 0 }
+                : { handoffEnabled: false },
+              20265500 + c.topClearance * 31 + t.damage * 7 + s,
+              TOP_74_BOUNDS,
+            );
+            const spawned = pool.spawn({
+              x: ex,
+              y: ey,
+              damage: t.damage,
+              isCrit: t.isCrit,
+              armorMitigated: t.armorMitigated,
+              targetId: `mob-${c.label}-${t.name}`,
+              entityX: ex,
+              entityY: ey,
+              entityRadius: er,
+              entityTopClearancePx: c.topClearance,
+            });
+            assertInsideBounds(
+              spawned,
+              TOP_74_BOUNDS,
+              `R55-F3 overhead ${c.label} ${t.name} ${jitterMode} s=${s} spawn`,
+            );
+            const spawnBarOv = measureBarOverlapY(spawned, ex, c.barTopY, c.barBotY);
+            const spawnBandOv = measureBarOverlapY(spawned, ex, bandTopY, bandBotY);
+            expect(
+              spawnBarOv,
+              `R55-F3 overhead ${c.label} ${t.name} ${jitterMode} s=${s} spawn must have 0px overlap with bar [${c.barTopY},${c.barBotY}] (pos=${spawned.y.toFixed(1)}, halfH=${(spawned.boxHeight * 0.5).toFixed(1)}, bottom=${(spawned.y + spawned.boxHeight * 0.5).toFixed(1)})`,
+            ).toBe(0);
+            expect(
+              spawnBandOv,
+              `R55-F3 overhead ${c.label} ${t.name} ${jitterMode} s=${s} spawn must have 0px overlap with clearance band [${bandTopY},${bandBotY}]`,
+            ).toBe(0);
+            if (jitterMode === 'zero') {
+              expect(
+                bandTopY - (spawned.y + spawned.boxHeight * 0.5),
+                `R55-F3 overhead ${c.label} ${t.name} zero-jitter gap above band top must be >= 2px`,
+              ).toBeGreaterThanOrEqual(2 - 1e-4);
+            }
+
+            // Track across 45 update(16.67) frames (~750ms) while mob stays mid-road
+            for (let f = 0; f < 45; f += 1) {
+              pool.update(16.67);
+              const view = pool.getActiveView();
+              const live = view.find((it) => it.id === spawned.id);
+              if (!live) {
+                break;
+              }
+              assertInsideBounds(
+                live,
+                TOP_74_BOUNDS,
+                `R55-F3 overhead ${c.label} ${t.name} ${jitterMode} s=${s} f=${f}`,
+              );
+              expect(
+                measureBarOverlapY(live, ex, bandTopY, bandBotY),
+                `R55-F3 overhead ${c.label} ${t.name} ${jitterMode} s=${s} f=${f} must have 0px overlap with clearance band [${bandTopY},${bandBotY}]`,
+              ).toBe(0);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Multi-hit burst on shielded mid-road non-Boss (6 hits mixing normal/crit/armored + upward/downward sync)
+    for (const c of cases) {
+      const pool = new DamageNumberPool({ maxActive: 64, handoffEnabled: false }, 20265540 + c.topClearance, TOP_74_BOUNDS);
+      let liveEy = ey;
+      for (let step = 0; step < 45; step += 1) {
+        if (step > 0) {
+          liveEy += 1.5;
+          pool.syncTargetPositions((id) => (id === 'mid-burst-mob' ? { x: ex, y: liveEy } : null));
+        }
+        if (step < 12 && step % 2 === 0) {
+          const spec = tiers[(step / 2) % tiers.length]!;
+          pool.spawn({
+            x: ex,
+            y: liveEy,
+            damage: spec.damage,
+            isCrit: spec.isCrit,
+            armorMitigated: spec.armorMitigated,
+            targetId: 'mid-burst-mob',
+            entityX: ex,
+            entityY: liveEy,
+            entityRadius: er,
+            entityTopClearancePx: c.topClearance,
+          });
+        }
+        pool.update(16.67);
+        const view = pool.getActiveView();
+        expect(countDamageNumberOverlaps(view), `R55-F3 mid burst ${c.label} step=${step} popup overlaps`).toBe(0);
+        const liveBandTop = liveEy - er - c.topClearance;
+        const liveBandBot = liveEy - er;
+        for (const it of view) {
+          assertInsideBounds(it, TOP_74_BOUNDS, `R55-F3 mid burst ${c.label} step=${step} id=${it.id}`);
+          expect(
+            measureBarOverlapY(it, ex, liveBandTop, liveBandBot),
+            `R55-F3 mid burst ${c.label} step=${step} id=${it.id} overlaps overhead bar [${liveBandTop.toFixed(1)},${liveBandBot.toFixed(1)}]`,
+          ).toBe(0);
+          expect(
+            overlapsNonBossFullHull(it, ex, liveEy, er),
+            `R55-F3 mid burst ${c.label} step=${step} id=${it.id} overlaps hull`,
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('[R55-F3 · P1] top-edge non-Boss flipped-below HP/Shield bar clearance (entityBottomClearancePx = 16 & 27) keeps 0px bar overlap, 0 OOB, and 0 popup overlaps across below-feet dodges & multi-hit bursts', () => {
+    const TOP_74_BOUNDS: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 74,
+      bottom: 820,
+      orientation: 'vertical',
+    };
+    const er = 18;
+    const startEy = 92;
+    const barHalfW = Math.max(18, er * 1.125) + 1.5; // 21.75px (matches AshtideScene barW=40.5 + 3px rim)
+
+    const measureBelowBarOverlapY = (
+      item: DamageNumberItem,
+      entityX: number,
+      barTopY: number,
+      barBotY: number,
+    ): number => {
+      const halfW = item.boxWidth * 0.5;
+      const halfH = item.boxHeight * 0.5;
+      const ox = Math.min(item.x + halfW, entityX + barHalfW) - Math.max(item.x - halfW, entityX - barHalfW);
+      if (ox <= 1e-4) {
+        return 0;
+      }
+      const oy = Math.min(item.y + halfH, barBotY) - Math.max(item.y - halfH, barTopY);
+      return oy > 1e-4 ? oy : 0;
+    };
+
+    const cases = [
+      { label: 'unshielded-below', bottomClearance: 16, barTopY: 116.5, barBotY: 125.5 },
+      { label: 'shielded-below', bottomClearance: 27, barTopY: 121.0, barBotY: 136.0 },
+    ] as const;
+
+    const tiers = [
+      { name: 'normal', damage: 42, isCrit: false, armorMitigated: false },
+      { name: 'crit', damage: 128, isCrit: true, armorMitigated: false },
+      { name: 'armored', damage: 18, isCrit: false, armorMitigated: true },
+    ] as const;
+
+    // 1. Direct forced below-feet dodge (both shoulders occupied -> popup MUST land below feet)
+    //    for normal, crit, and armored across both unshielded (16) and shielded (27) flipped bars,
+    //    then advance the enemy downward at 170 px/s through full lifetime!
+    const speedPxPerFrame = 170 / 60;
+    for (const c of cases) {
+      for (const t of tiers) {
+        const pool = new DamageNumberPool(
+          { handoffEnabled: false, jitterX: 0, jitterY: 0 },
+          20265560 + c.bottomClearance * 13 + t.damage,
+          TOP_74_BOUNDS,
+        );
+        const ex = 270;
+        let ey = startEy;
+        // Occupy left & right shoulders at shoulder height without encroaching on center below-feet x=270,
+        // forcing belowItem cleanly into rawBelowY!
+        const shoulderOffset = t.isCrit ? 116 : 66;
+        const blockerEntityY = t.isCrit ? 190 : 148;
+        pool.spawn({
+          x: ex + shoulderOffset,
+          y: blockerEntityY,
+          damage: 33,
+          isCrit: t.isCrit,
+          armorMitigated: t.armorMitigated,
+          entityX: ex + shoulderOffset,
+          entityY: blockerEntityY,
+          entityRadius: 18,
+        });
+        pool.spawn({
+          x: ex - shoulderOffset,
+          y: blockerEntityY,
+          damage: 34,
+          isCrit: t.isCrit,
+          armorMitigated: t.armorMitigated,
+          entityX: ex - shoulderOffset,
+          entityY: blockerEntityY,
+          entityRadius: 18,
+        });
+
+        const belowItem = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: t.damage,
+          isCrit: t.isCrit,
+          armorMitigated: t.armorMitigated,
+          targetId: `top-below-${c.label}-${t.name}`,
+          entityX: ex,
+          entityY: ey,
+          entityRadius: er,
+          entityBottomClearancePx: c.bottomClearance,
+        });
+
+        assertInsideBounds(belowItem, TOP_74_BOUNDS, `R55-F3 below-feet ${c.label} ${t.name} spawn`);
+        expect(
+          belowItem.y,
+          `Precondition: ${c.label} ${t.name} must dodge below entity feet when shoulders are occupied`,
+        ).toBeGreaterThan(ey + er);
+        expect(
+          measureBelowBarOverlapY(belowItem, ex, c.barTopY, c.barBotY),
+          `R55-F3 below-feet ${c.label} ${t.name} spawn must have 0px overlap with flipped bar [${c.barTopY},${c.barBotY}] (pos=${belowItem.y.toFixed(1)}, top=${(belowItem.y - belowItem.boxHeight * 0.5).toFixed(1)})`,
+        ).toBe(0);
+        expect(
+          measureBelowBarOverlapY(belowItem, ex, ey + er, ey + er + c.bottomClearance),
+          `R55-F3 below-feet ${c.label} ${t.name} spawn must clear full bottom band [${ey + er},${ey + er + c.bottomClearance}]`,
+        ).toBe(0);
+        expect(
+          countDamageNumberOverlaps(pool.getActiveView()),
+          `R55-F3 below-feet ${c.label} ${t.name} spawn 0 popup overlaps`,
+        ).toBe(0);
+
+        let prevX = belowItem.x;
+        let prevY = belowItem.y;
+        for (let f = 0; f < 44; f += 1) {
+          ey += speedPxPerFrame;
+          pool.syncTargetPositions((id) =>
+            id === `top-below-${c.label}-${t.name}` ? { x: ex, y: ey } : null,
+          );
+          pool.update(16.67);
+          const view = pool.getActiveView();
+          expect(
+            countDamageNumberOverlaps(view),
+            `R55-F3 below-feet ${c.label} ${t.name} f=${f} popup overlaps`,
+          ).toBe(0);
+          const live = view.find((it) => it.id === belowItem.id);
+          if (!live) {
+            break;
+          }
+          assertInsideBounds(live, TOP_74_BOUNDS, `R55-F3 below-feet ${c.label} ${t.name} f=${f}`);
+          expect(
+            Math.hypot(live.x - prevX, live.y - prevY),
+            `R55-F3 below-feet ${c.label} ${t.name} f=${f} single-frame jump <= 145px`,
+          ).toBeLessThanOrEqual(145);
+          prevX = live.x;
+          prevY = live.y;
+          expect(
+            measureBelowBarOverlapY(live, ex, ey + er, ey + er + c.bottomClearance),
+            `R55-F3 below-feet ${c.label} ${t.name} f=${f} age=${live.ageMs.toFixed(0)}ms overlaps advancing flipped bar [${(ey + er).toFixed(1)},${(ey + er + c.bottomClearance).toFixed(1)}]`,
+          ).toBe(0);
+          expect(
+            overlapsNonBossFullHull(live, ex, ey, er),
+            `R55-F3 below-feet ${c.label} ${t.name} f=${f} overlaps hull`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // 2. Multi-hit burst on top-edge non-Boss across left/center/right lanes (default jitter)
+    for (const c of cases) {
+      for (const laneX of [96, 270, 444] as const) {
+        const pool = new DamageNumberPool(
+          { maxActive: 64, handoffEnabled: false },
+          20265590 + c.bottomClearance * 7 + laneX,
+          TOP_74_BOUNDS,
+        );
+        let ey = startEy;
+        const mobId = `top-burst-${c.label}-${laneX}`;
+        for (let f = 0; f < 44; f += 1) {
+          if (f > 0) {
+            ey += 1.2;
+            pool.syncTargetPositions((id) => (id === mobId ? { x: laneX, y: ey } : null));
+          }
+          if (f < 16 && f % 2 === 0) {
+            const spec = tiers[(f / 2) % tiers.length]!;
+            pool.spawn({
+              x: laneX,
+              y: ey,
+              damage: spec.damage,
+              isCrit: spec.isCrit,
+              armorMitigated: spec.armorMitigated,
+              targetId: mobId,
+              entityX: laneX,
+              entityY: ey,
+              entityRadius: er,
+              entityBottomClearancePx: c.bottomClearance,
+            });
+          }
+          pool.update(16.67);
+          const view = pool.getActiveView();
+          expect(
+            countDamageNumberOverlaps(view),
+            `R55-F3 top burst ${c.label} x=${laneX} f=${f} popup overlaps`,
+          ).toBe(0);
+          for (const it of view) {
+            assertInsideBounds(it, TOP_74_BOUNDS, `R55-F3 top burst ${c.label} x=${laneX} f=${f} id=${it.id}`);
+            expect(
+              measureBelowBarOverlapY(it, laneX, ey + er, ey + er + c.bottomClearance),
+              `R55-F3 top burst ${c.label} x=${laneX} f=${f} id=${it.id} overlaps flipped-below bar [${(ey + er).toFixed(1)},${(ey + er + c.bottomClearance).toFixed(1)}]`,
+            ).toBe(0);
+            expect(
+              overlapsNonBossFullHull(it, laneX, ey, er),
+              `R55-F3 top burst ${c.label} x=${laneX} f=${f} id=${it.id} overlaps hull`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('[R55-F3 · Compat, Sanitization, Slot Reset & Zero-GC] omitting or passing 0/NaN/-5 clearances is bit-identical, Boss ignores bar pads, slot reuse/eviction/clear resets cleanly, and hot path allocates 0 Arrays', () => {
+    const TOP_74_BOUNDS: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 74,
+      bottom: 820,
+      orientation: 'vertical',
+    };
+
+    const runScenario = (
+      topVal: number | undefined,
+      botVal: number | undefined,
+      radius = 20,
+    ): string => {
+      const pool = new DamageNumberPool({ maxActive: 32, handoffEnabled: false }, 20265601, TOP_74_BOUNDS);
+      const out: string[] = [];
+      const specs = [
+        { x: 270, y: 300, damage: 42, isCrit: false, armorMitigated: false, targetId: 't-mid' },
+        { x: 270, y: 300, damage: 128, isCrit: true, armorMitigated: false, targetId: 't-mid' },
+        { x: 270, y: 92, damage: 18, isCrit: false, armorMitigated: true, targetId: 't-top' },
+      ];
+      for (const s of specs) {
+        const it = pool.spawn({
+          x: s.x,
+          y: s.y,
+          damage: s.damage,
+          isCrit: s.isCrit,
+          armorMitigated: s.armorMitigated,
+          targetId: s.targetId,
+          entityX: s.x,
+          entityY: s.y,
+          entityRadius: radius,
+          ...(topVal !== undefined ? { entityTopClearancePx: topVal } : {}),
+          ...(botVal !== undefined ? { entityBottomClearancePx: botVal } : {}),
+        });
+        out.push(`${it.id}:${it.x}:${it.y}:${it.boxWidth}:${it.boxHeight}`);
+      }
+      for (let f = 0; f < 10; f += 1) {
+        pool.update(16.67);
+        for (const it of pool.getActiveView()) {
+          out.push(`f${f}:${it.id}:${it.x}:${it.y}`);
+        }
+      }
+      return out.join('|');
+    };
+
+    // 1. Omitted vs 0 / NaN / -5 / -Infinity must be bit-identical
+    const baseline = runScenario(undefined, undefined, 20);
+    expect(runScenario(0, 0, 20)).toBe(baseline);
+    expect(runScenario(Number.NaN, Number.NaN, 20)).toBe(baseline);
+    expect(runScenario(-5, -12, 20)).toBe(baseline);
+    expect(runScenario(Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, 20)).toBe(baseline);
+
+    // 2. Large Boss (r >= 30) completely ignores non-Boss bar clearances (bit-identical)
+    const bossBaseline = runScenario(undefined, undefined, 46);
+    expect(runScenario(23, 27, 46)).toBe(bossBaseline);
+
+    // 3. Overflow values clamp safely to 64 without OOB/NaN
+    {
+      const clampPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20265610, TOP_74_BOUNDS);
+      const clampedTop = clampPool.spawn({
+        x: 270,
+        y: 350,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        entityX: 270,
+        entityY: 350,
+        entityRadius: 20,
+        entityTopClearancePx: 999,
+      });
+      const exact64Pool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20265610, TOP_74_BOUNDS);
+      const exact64 = exact64Pool.spawn({
+        x: 270,
+        y: 350,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        entityX: 270,
+        entityY: 350,
+        entityRadius: 20,
+        entityTopClearancePx: 64,
+      });
+      assertInsideBounds(clampedTop, TOP_74_BOUNDS, 'R55-F3 clamped 999');
+      expect(clampedTop.x).toBe(exact64.x);
+      expect(clampedTop.y).toBe(exact64.y);
+    }
+
+    // 4. Slot reuse, eviction, and clear() cleanly reset bar clearance fields to 0
+    {
+      const pool = new DamageNumberPool({ maxActive: 2, handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20265620, TOP_74_BOUNDS);
+      pool.spawn({
+        x: 270,
+        y: 300,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'evict-a',
+        entityX: 270,
+        entityY: 300,
+        entityRadius: 20,
+        entityTopClearancePx: 23,
+        entityBottomClearancePx: 27,
+      });
+      pool.spawn({
+        x: 160,
+        y: 300,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'evict-b',
+        entityX: 160,
+        entityY: 300,
+        entityRadius: 20,
+        entityTopClearancePx: 23,
+        entityBottomClearancePx: 27,
+      });
+      // Evict oldest slot with a plain spawn (no clearance)
+      pool.update(100);
+      pool.spawn({
+        x: 380,
+        y: 300,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'plain-after-evict',
+        entityX: 380,
+        entityY: 300,
+        entityRadius: 20,
+      });
+      const internals = pool as unknown as {
+        slots: Array<{
+          active: boolean;
+          targetId: string | null;
+          entityTopClearancePx: number;
+          entityBottomClearancePx: number;
+        }>;
+      };
+      const evictedSlot = internals.slots.find((s) => s.active && s.targetId === 'plain-after-evict')!;
+      expect(evictedSlot).toBeDefined();
+      expect(evictedSlot.entityTopClearancePx).toBe(0);
+      expect(evictedSlot.entityBottomClearancePx).toBe(0);
+
+      pool.clear();
+      for (const s of internals.slots) {
+        expect(s.entityTopClearancePx).toBe(0);
+        expect(s.entityBottomClearancePx).toBe(0);
+      }
+    }
+
+    // 4b. Dynamic syncTargetPositions clearance update (unshielded 17 -> shielded 23 on stationary mob)
+    //     and mid-flight setBounds lift (top: 74 -> 134) both keep 0px overhead bar overlap
+    {
+      const pool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20265625, TOP_74_BOUNDS);
+      const item = pool.spawn({
+        x: 270,
+        y: 300,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'dyn-mob',
+        entityX: 270,
+        entityY: 300,
+        entityRadius: 20,
+        entityTopClearancePx: 17,
+      });
+      // Initial bottom edge is 241 + 20 = 261 (clear of 17px band [263,280], inside 23px band [257,280])
+      expect(item.y + item.boxHeight * 0.5).toBeLessThanOrEqual(263);
+      pool.syncTargetPositions((id) =>
+        id === 'dyn-mob' ? { x: 270, y: 300, entityTopClearancePx: 23 } : null,
+      );
+      const afterSync = pool.getActiveView().find((it) => it.id === item.id)!;
+      expect(afterSync.y + afterSync.boxHeight * 0.5).toBeLessThanOrEqual(257 + 1e-4);
+
+      // Mid-flight setBounds lift onto a near-top shielded mob (y=190, r=20, topClear=23 -> bar [147,170])
+      pool.clear();
+      const nearTop = pool.spawn({
+        x: 270,
+        y: 190,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'lift-mob',
+        entityX: 270,
+        entityY: 190,
+        entityRadius: 20,
+        entityTopClearancePx: 23,
+      });
+      expect(nearTop.y + nearTop.boxHeight * 0.5).toBeLessThanOrEqual(147);
+      pool.setBounds(TOP_134_BOUNDS);
+      const afterLift = pool.getActiveView().find((it) => it.id === nearTop.id)!;
+      assertInsideBounds(afterLift, TOP_134_BOUNDS, 'R55-F3 setBounds lift');
+      const halfW = afterLift.boxWidth * 0.5;
+      const halfH = afterLift.boxHeight * 0.5;
+      const barOverlapX =
+        Math.min(afterLift.x + halfW, 270 + 24) - Math.max(afterLift.x - halfW, 270 - 24);
+      const barOverlapY =
+        Math.min(afterLift.y + halfH, 170) - Math.max(afterLift.y - halfH, 147);
+      expect(barOverlapX > 1e-4 && barOverlapY > 1e-4).toBe(false);
+    }
+
+    // 5. Zero-GC check on hot path with bar clearances enabled
+    {
+      const pool = new DamageNumberPool({ maxActive: 32, handoffEnabled: false }, 20265630, TOP_74_BOUNDS);
+      for (let i = 0; i < 8; i += 1) {
+        pool.spawn({
+          x: 140 + i * 35,
+          y: 260,
+          damage: 30 + i,
+          isCrit: i % 3 === 0,
+          armorMitigated: i % 3 === 1,
+          entityX: 140 + i * 35,
+          entityY: 260,
+          entityRadius: 18,
+          entityTopClearancePx: 23,
+          entityBottomClearancePx: 27,
+        });
+      }
+      pool.getActiveView();
+      pool.clear();
+
+      const filterSpy = vi.spyOn(Array.prototype, 'filter');
+      const mapSpy = vi.spyOn(Array.prototype, 'map');
+      const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+      const concatSpy = vi.spyOn(Array.prototype, 'concat');
+
+      let my = 92;
+      for (let f = 0; f < 16; f += 1) {
+        my += 2;
+        pool.syncTargetPositions((id) => (id === 'gc-mob' ? { x: 270, y: my } : null));
+        if (f % 3 === 0) {
+          pool.spawnBatch([
+            {
+              x: 270,
+              y: my,
+              damage: 42,
+              isCrit: f === 3,
+              armorMitigated: f === 6,
+              targetId: 'gc-mob',
+              entityX: 270,
+              entityY: my,
+              entityRadius: 18,
+              entityTopClearancePx: 23,
+              entityBottomClearancePx: 27,
+            },
+          ]);
+        }
+        pool.update(16.67);
+        pool.getActiveView();
+      }
+
+      expect(filterSpy).not.toHaveBeenCalled();
+      expect(mapSpy).not.toHaveBeenCalled();
+      expect(sliceSpy).not.toHaveBeenCalled();
+      expect(concatSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('[R57-F1 / R58-D1 · P1 · 60Hz Smooth Moving Boss Cumulative Backoff Reset] 1.5px/frame smooth Boss locomotion resets bossSilhouetteBackoffFrames after >4px cumulative travel while ±2px anchor micro-jitter preserves 12-frame backoff with zero GC', () => {
+    const compactBounds: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 220,
+      bottom: 560,
+      orientation: 'vertical',
+    };
+
+    // 1. Stationary / micro-jitter (±2px oscillation around anchor) MUST preserve 12-frame backoff 100%
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265701,
+        compactBounds,
+      );
+      const anchorX = 270;
+      const anchorY = 380;
+      const bossR = 44;
+      pool.setBossSilhouetteExclusion(anchorX, anchorY, bossR);
+
+      for (let i = 0; i < 58; i += 1) {
+        const col = i % 8;
+        const row = Math.floor(i / 8);
+        const x = 82 + col * 54;
+        const y = 256 + row * 40;
+        pool.spawn({
+          x,
+          y,
+          damage: 35 + (i % 9) * 4,
+          isCrit: i % 11 === 0,
+          armorMitigated: i % 7 === 0,
+          targetId: `jitter-mob-${i}`,
+          entityX: x,
+          entityY: y,
+          entityRadius: 12,
+        });
+      }
+
+      pool.update(16.67);
+      const warmupView = pool.getActiveView();
+      const overlappingIds: number[] = [];
+      for (const it of warmupView) {
+        if (overlapsBossSilhouette(it, anchorX, anchorY, bossR)) {
+          overlappingIds.push(it.id);
+        }
+      }
+      expect(overlappingIds.length).toBeGreaterThanOrEqual(3);
+
+      const internals = pool as unknown as {
+        bossSilhouetteBackoffFrames: Uint8Array;
+        slots: Array<{ active: boolean; id: number }>;
+      };
+      const getMaxBackoff = (): number => {
+        let maxB = 0;
+        for (let i = 0; i < internals.slots.length; i += 1) {
+          const s = internals.slots[i];
+          if (s && s.active && overlappingIds.includes(s.id)) {
+            const b = internals.bossSilhouetteBackoffFrames[i] ?? 0;
+            if (b > maxB) {
+              maxB = b;
+            }
+          }
+        }
+        return maxB;
+      };
+      const startBackoff = getMaxBackoff();
+      expect(startBackoff).toBeGreaterThanOrEqual(11);
+
+      const evictSpy = vi.spyOn(
+        pool as unknown as { tryRelocateSlotOutOfBossSilhouette: (...args: unknown[]) => boolean },
+        'tryRelocateSlotOutOfBossSilhouette',
+      );
+      const jitterOffsets: ReadonlyArray<readonly [number, number]> = [
+        [0, 2],
+        [0, -2],
+        [2, 0],
+        [-2, 0],
+        [1.5, 1.5],
+        [-1.5, -1.5],
+      ];
+      let expectedBackoff = startBackoff;
+      for (let f = 0; f < jitterOffsets.length; f += 1) {
+        const [ox, oy] = jitterOffsets[f]!;
+        pool.setBossSilhouetteExclusion(anchorX + ox, anchorY + oy, bossR);
+        expect(
+          getMaxBackoff(),
+          `R57-F1 micro-jitter step ${f} (${ox},${oy}) must NOT reset backoff before update`,
+        ).toBe(expectedBackoff);
+        pool.update(16.67);
+        pool.getActiveView();
+        expectedBackoff -= 1;
+        expect(
+          getMaxBackoff(),
+          `R57-F1 micro-jitter step ${f} must preserve smooth backoff countdown`,
+        ).toBe(expectedBackoff);
+      }
+      expect(
+        evictSpy.mock.calls.length,
+        'R57-F1 ±2px micro-jitter around anchor must preserve full 12-frame backoff without premature eviction',
+      ).toBe(0);
+    }
+
+    // 2. Smooth 60 FPS Boss locomotion at 1.5 px/frame (< 4px/frame Ironspine P3 lunge speed) across
+    //    4 frames (6.0px cumulative) MUST reset bossSilhouetteBackoffFrames to 0 and immediately vacate hull!
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265702,
+        TOP_66_BOUNDS,
+      );
+      const bossX = 270;
+      let bossY = 260;
+      const bossR = 44;
+      const solo = pool.spawn({
+        x: bossX,
+        y: bossY + 44,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        entityX: bossX,
+        entityY: bossY + 44,
+        entityRadius: 14,
+      });
+      pool.update(130);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+
+      const internals = pool as unknown as {
+        bossSilhouetteBackoffFrames: Uint8Array;
+        slots: Array<{ active: boolean; id: number; x: number; y: number; startX: number; startY: number }>;
+      };
+      const soloIdx = internals.slots.findIndex((s) => s.active && s.id === solo.id);
+      expect(soloIdx).toBeGreaterThanOrEqual(0);
+      const soloSlot = internals.slots[soloIdx]!;
+      soloSlot.x = bossX;
+      soloSlot.y = bossY;
+      soloSlot.startX = bossX;
+      soloSlot.startY = bossY;
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 12;
+
+      const filterSpy = vi.spyOn(Array.prototype, 'filter');
+      const mapSpy = vi.spyOn(Array.prototype, 'map');
+      const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+      const concatSpy = vi.spyOn(Array.prototype, 'concat');
+
+      // Frame 1: +1.5px (cumulative 1.5px <= 4px) -> still backed off
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(12);
+
+      // Frame 2: +1.5px (cumulative 3.0px <= 4px) -> still backed off
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(12);
+
+      // Frame 3: +1.5px (cumulative 4.5px > 4px) -> MUST reset backoff to 0 AND re-anchor!
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(
+        internals.bossSilhouetteBackoffFrames[soloIdx],
+        'R57-F1: 3x 1.5px/frame (4.5px cumulative > 4px) MUST reset bossSilhouetteBackoffFrames to 0',
+      ).toBe(0);
+
+      // Frame 4: +1.5px (6.0px total, 1.5px from new anchor) -> slot immediately escapes moving Boss hull
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      pool.update(16.67);
+      const view = pool.getActiveView();
+      const escaped = view.find((it) => it.id === solo.id)!;
+      assertInsideBounds(escaped, TOP_66_BOUNDS, 'R57-F1 smooth 1.5px/frame escaped');
+      expect(
+        overlapsBossSilhouette(escaped, bossX, bossY, bossR),
+        `R57-F1: smooth 1.5px/frame Boss locomotion must let backed-off popup (${escaped.x.toFixed(1)},${escaped.y.toFixed(1)}) vacate Boss (${bossX},${bossY})`,
+      ).toBe(false);
+
+      // Cumulative extent expansion (+1.5px/frame on halfWidth across 3 frames = 4.5px > 4px) also resets backoff
+      const baseHalfW = bossR * 0.9;
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 10;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 1.5 });
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(10);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 3.0 });
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(10);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 4.5 });
+      expect(
+        internals.bossSilhouetteBackoffFrames[soloIdx],
+        'R57-F1: cumulative >4px halfWidth extent growth must reset bossSilhouetteBackoffFrames to 0',
+      ).toBe(0);
+
+      // clearBossSilhouetteExclusion() and clear() cleanly reset backoff anchor so reactivation starts fresh
+      pool.clearBossSilhouetteExclusion();
+      pool.setBossSilhouetteExclusion(bossX, 400, bossR);
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 9;
+      pool.setBossSilhouetteExclusion(bossX, 402, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(9);
+
+      pool.clear();
+      pool.setBossSilhouetteExclusion(bossX, 500, bossR);
+      const fresh = pool.spawn({
+        x: bossX,
+        y: 500,
+        damage: 24,
+        isCrit: false,
+        armorMitigated: false,
+      });
+      const freshIdx = internals.slots.findIndex((s) => s.active && s.id === fresh.id);
+      internals.bossSilhouetteBackoffFrames[freshIdx] = 8;
+      pool.setBossSilhouetteExclusion(bossX, 502, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[freshIdx]).toBe(8);
+      pool.setBossSilhouetteExclusion(bossX, 504.5, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[freshIdx]).toBe(0);
+
+      expect(filterSpy).not.toHaveBeenCalled();
+      expect(mapSpy).not.toHaveBeenCalled();
+      expect(sliceSpy).not.toHaveBeenCalled();
+      expect(concatSpy).not.toHaveBeenCalled();
+    }
+  });
 });

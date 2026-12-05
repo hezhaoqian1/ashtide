@@ -1993,7 +1993,8 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     });
     expect(normalMock.record.saveDepth).toBe(0);
     expect(normalMock.record.minSaveDepth).toBe(0);
-    expect(normalMock.record.cameraTransforms).toBeGreaterThan(0);
+    // [R57-F4] Hitstop freeze suppresses camera shake so the impact pose stays rock-solid
+    expect(normalMock.record.cameraTransforms).toBe(0);
     expect(normalMock.ctx.fillStyle).toBe('#INITIAL_FILL');
     expect(normalMock.ctx.lineCap).toBe('butt');
     expect(normalMock.ctx.lineJoin).toBe('miter');
@@ -2022,6 +2023,18 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     expect(armoredOp.opIndex).toBeGreaterThan(lastFlashOp);
     expect(normalOp.opIndex).toBeGreaterThan(armoredOp.opIndex);
     expect(critOp.opIndex).toBeGreaterThan(normalOp.opIndex);
+
+    // Once hitstop freeze unlocks while shake trauma is still active, camera transforms resume
+    hitFrame.pipeline.step(hitFrame.pipeline.hitstop.remainingMs + 16);
+    expect(hitFrame.pipeline.hitstop.isFrozen).toBe(false);
+    expect(hitFrame.pipeline.screenShake.trauma).toBeGreaterThan(0);
+    const postHitstopMock = createMockCanvasContext();
+    renderBattleCanvas(postHitstopMock.ctx, hitFrame.snapshot, hitFrame.pipeline, {
+      showMinimalHud: true,
+    });
+    expect(postHitstopMock.record.saveDepth).toBe(0);
+    expect(postHitstopMock.record.minSaveDepth).toBe(0);
+    expect(postHitstopMock.record.cameraTransforms).toBeGreaterThan(0);
 
     // Accessibility: flashEnabled=false + shakeEnabled=false -> zero hitFlash fills/strokes, zero camera shake, non-flash cues rendered
     const accessibleFrame = createHitMomentPreviewFrame({

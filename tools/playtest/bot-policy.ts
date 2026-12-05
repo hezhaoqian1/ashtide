@@ -24,6 +24,7 @@ export interface BotControllerState {
   gearshiftTide: number;
   gearshiftCooldownUntilTick: number;
   gearshiftSurgeEndTick: number;
+  gearshiftSurgeOriginTier: number;
   gearshiftSurgeShotsUsed: number;
   gearshiftStaleStartTick: number;
   gearshiftSameTierFireTicks: number;
@@ -434,6 +435,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       gearshiftTide: -1,
       gearshiftCooldownUntilTick: -1000,
       gearshiftSurgeEndTick: -1000,
+      gearshiftSurgeOriginTier: -1,
       gearshiftSurgeShotsUsed: 0,
       gearshiftStaleStartTick: -1,
       gearshiftSameTierFireTicks: 0,
@@ -557,13 +559,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = 28.5; // 38 * 0.75
           break;
         case 'flare-skitter':
-          speed = 84; // 112 * 0.75
+          speed = 88.5; // 118 * 0.75 (Commit 33 SSOT)
           break;
         case 'cinder-brood':
-          speed = 33; // 44 * 0.75
+          speed = 40.5; // 54 * 0.75 (Commit 33 SSOT)
           break;
         case 'kiln-ram':
-          speed = isKilnRamEnraged(a) ? 42.9 : 19.5; // 26 * 0.75 (2.2x enraged = 57.2 * 0.75 = 42.9)
+          speed = isKilnRamEnraged(a) ? 52.8 : 24; // 32 * 0.75 (2.2x enraged = 70.4 * 0.75 = 52.8, Commit 33 SSOT)
           break;
         default:
           speed = 34.5;
@@ -1036,7 +1038,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       predX.push(px);
       predY.push(py);
 
-      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 84 px/s, +10 heat suicide) gets strong urgency
+      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 88.5 px/s, +10 heat suicide) gets strong urgency
       // and requires direct-center targeting so mortar heat spread never misses by splitting midpoint behind Boss.
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
       isUrgentSkitterFlags.push(isUrgentSkitter);
@@ -1867,6 +1869,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftTide = currentTide;
         controller.gearshiftCooldownUntilTick = -1000;
         controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeOriginTier = -1;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1874,6 +1877,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (turret.overheated) {
         controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeOriginTier = -1;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1886,11 +1890,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.gearshiftCooldownUntilTick = tick + 156;
         controller.gearshiftSurgeEndTick = tick + 48;
+        controller.gearshiftSurgeOriginTier = prevObservedTier;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = tick;
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (tickDelta > 0) {
+        // [R45-1] Sim keeps gearshiftSurgeActive & originTier alive up to 180t (past 48t window) while shotsUsed===0;
+        // retain originTier until >= 1 surge shot fires or the 156t cooldown ends so >48t reloads/flares never strip.
+        if (
+          controller.gearshiftSurgeShotsUsed >= 1 ||
+          tick >= controller.gearshiftCooldownUntilTick
+        ) {
+          controller.gearshiftSurgeOriginTier = -1;
+        }
         // Frozen hitstop frames have tickDelta === 0 (advance 0), while hitstop-trigger frames executed
         // stepSim and advanced sim.tick (+1) + em.sameTierFiringTicks (+1), so counting tickDelta > 0
         // accurately tracks trigger ticks; clamp tide-transition gap to <= 1 and ignore prior-tide holdFire.
@@ -1921,6 +1934,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       controller.gearshiftCooldownUntilTick = -1000;
       controller.gearshiftSurgeEndTick = -1000;
+      controller.gearshiftSurgeOriginTier = -1;
       controller.gearshiftSurgeShotsUsed = 0;
       controller.gearshiftStaleStartTick = -1;
       controller.gearshiftSameTierFireTicks = 0;
@@ -2033,10 +2047,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.cooldownHighTier = currentTier;
       if (
         hasGearshiftSurge &&
-        tick <= controller.gearshiftSurgeEndTick &&
-        controller.gearshiftSurgeShotsUsed < 4
+        controller.gearshiftSurgeShotsUsed < 4 &&
+        (tick <= controller.gearshiftSurgeEndTick ||
+          (controller.gearshiftSurgeShotsUsed === 0 &&
+            tick <= controller.gearshiftSurgeEndTick + 132))
       ) {
         controller.gearshiftSurgeShotsUsed += 1;
+        controller.gearshiftSurgeOriginTier = -1;
       }
       if (hasAegisDischarge) {
         if (currentTier === 0) {
@@ -2421,10 +2438,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     };
 
-    // [R36-1 / R36-2 / R37-2] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
+    // [R45-1] Align #21 0-shot origin-strip guard margin with canSafelyUpshiftTo (0.01 under #22, 0.04 default)
+    // and keep originTier active across the full 156t cooldown while 0 surge shots have fired (sim expireTicks=180t).
+    const stripGuardOhBuf = hasRedlineGov ? 0.01 : 0.04;
+    const wouldStripGearshiftOrigin = (targetTier: number): boolean =>
+      hasGearshiftSurge &&
+      tick < controller.gearshiftCooldownUntilTick &&
+      controller.gearshiftSurgeShotsUsed === 0 &&
+      controller.gearshiftSurgeOriginTier >= 0 &&
+      targetTier === controller.gearshiftSurgeOriginTier;
+
+    // [R36-1 / R36-2 / R37-2 / R45-1] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
     // fire an unsurged currentTier shot on tick T followed by a full-cooldown surcharge on tick T+1,
     // causing either an overheat (#21 + adrenaline/#37) or an immediate T2->T1 ceiling/cruise bounce
-    // (#49 + #22, or light turrets #21 crossing the 0.80/0.82 T2 cruise downshift cap).
+    // (#49 + #22, or light turrets #21 crossing the 0.80/0.82 T2 cruise downshift cap / stripGuardOhBuf).
     const shouldHoldFireOnUpshift = (
       targetTier: number,
       multOverride = activeGearshiftMult,
@@ -2439,7 +2466,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (worstPostHeat + flareMargin >= overheatLimit - upshiftHoldMargin) {
         return true;
       }
-      if (targetTier >= 2) {
+      if (targetTier >= 1) {
         const targetCeiling = computeSafeCeiling(
           turretId,
           targetTier,
@@ -2453,11 +2480,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           worstPostHeat,
           multOverride,
         );
-        const tier2HoldCap = allowAegisCruiseOverride
-          ? targetCeiling - 0.005
-          : Math.min(hasRedlineGov ? 0.8 : 0.82, targetCeiling - 0.04) - 0.005;
-        if (worstPostHeat >= tier2HoldCap) {
+        const tierHoldCap =
+          targetTier === 1 || allowAegisCruiseOverride
+            ? targetCeiling - 0.005
+            : Math.min(hasRedlineGov ? 0.8 : 0.82, targetCeiling - 0.04) - 0.005;
+        if (worstPostHeat >= tierHoldCap) {
           return true;
+        }
+        if (allowAegisCruiseOverride && targetTier >= 2) {
+          const nextShotForTarget = computeNextShotHeatRatio(
+            turretId,
+            targetTier,
+            turret.maxHeat,
+            appliedCardIds,
+            snapshot.hp,
+            snapshot.maxHp,
+            ashencrownForm,
+            worstPostHeat,
+            multOverride,
+          );
+          if (worstPostHeat + nextShotForTarget + flareMargin >= overheatLimit - stripGuardOhBuf) {
+            return true;
+          }
         }
       }
       return false;
@@ -2491,7 +2535,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const coldTarget = 0.244;
       if (
         currentTier > 1 &&
-        (heatRatio >= 0.245 || heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03) &&
+        (heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03 ||
+          (heatRatio >= 0.245 && !wouldStripGearshiftOrigin(currentTier - 1))) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2500,7 +2545,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (
         currentTier === 1 &&
-        (heatRatio >= safeCeiling || (!inSafeMidReload && heatRatio >= 0.38)) &&
+        (heatRatio >= safeCeiling ||
+          (!inSafeMidReload && heatRatio >= 0.38 && !wouldStripGearshiftOrigin(0))) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2510,6 +2556,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         currentTier === 0 &&
         snapshot.hasEngageable &&
+        !wouldStripGearshiftOrigin(1) &&
         heatRatio <= coldTarget &&
         heatRatio + estimateUpshiftSurcharge(1) < 0.248 &&
         canEmitShift
@@ -2521,6 +2568,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         currentTier === 1 &&
         snapshot.hasEngageable &&
+        !wouldStripGearshiftOrigin(2) &&
         heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldTarget &&
         canSafelyUpshiftTo(2) &&
         canEmitShift
@@ -2552,6 +2600,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !hasHeatFlareTelegraph &&
       asherHeatMargin === 0;
 
+    const rescaledT2RemReloadTicks = Math.ceil(
+      remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
+    );
+
     const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
     if (
       !inSafeMidReload &&
@@ -2560,6 +2612,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer))
     ) {
       if (currentTier > 0) {
+        // [R45-1] When Tier 1 hits its stale/1.0x safeCeiling while #21 gearshift-surge is off cooldown,
+        // upshifting 1->2 clears stale 1.30x tax into 0.65x surge heat and stays inside Redline instead of
+        // dumping heavy cannons (cinderlob) down to Tier 0 below 0.70.
+        if (
+          currentTier === 1 &&
+          hasGearshiftSurge &&
+          snapshot.hasEngageable &&
+          canEmitShift &&
+          tick >= controller.gearshiftCooldownUntilTick &&
+          !wouldStripGearshiftOrigin(2) &&
+          rescaledT2RemReloadTicks < 40 &&
+          canSafelyUpshiftTo(2, 0.65)
+        ) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = 2;
+          return finish('up', shouldHoldFireOnUpshift(2, 0.65, true));
+        }
         if (avoidBlindQuenchDump) {
           return finish('none', true);
         }
@@ -2613,13 +2682,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
 
-    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
-    // (0.65x heat, 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
+    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1 / R45-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
+    // (0.65x heat, 1.12x dmg, +18% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     // Guard T1->T2 by rescaled Tier-2 remaining reload (< 40t) so long-reload combos (#21+charge-capacitor) never
     // upshift only for surge to expire before a Tier-2 shot can fire.
-    const rescaledT2RemReloadTicks = Math.ceil(
-      remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
-    );
     const wantProactiveGearshiftBeat =
       (controller.gearshiftStaleStartTick < 0 && controller.gearshiftSameTierFireTicks === 0) ||
       controller.gearshiftSameTierFireTicks >= 110 ||
@@ -2634,16 +2700,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (currentTier === 1) {
         if (
           rescaledT2RemReloadTicks < 40 &&
-          canSafelyUpshiftTo(2, 0.65) &&
-          heatRatio + estimateUpshiftSurcharge(2) < tier2CruiseDownshiftAt(0.65) - 0.005
+          canSafelyUpshiftTo(2, 0.65)
         ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
-          return finish('up', shouldHoldFireOnUpshift(2, 0.65));
+          return finish('up', shouldHoldFireOnUpshift(2, 0.65, true));
         }
         if (
           !avoidBlindQuenchDump &&
-          heatRatio >= safeCeiling - 0.04 &&
+          heatRatio >= Math.max(0.74, safeCeiling - 0.04) &&
           (!hasRedlineGov || heatRatio >= 0.8)
         ) {
           controller.lastThrottleTick = tick;
@@ -2689,7 +2754,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
       if (currentTier < desiredTier) {
         const nextTier = currentTier + 1;
-        if (canSafelyUpshiftTo(nextTier)) {
+        if (!wouldStripGearshiftOrigin(nextTier) && canSafelyUpshiftTo(nextTier)) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = nextTier;
           return finish('up', shouldHoldFireOnUpshift(nextTier));
@@ -2709,6 +2774,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           (holdTier2ForAegisDischarge ||
             (heatRatio < safeCeiling - 0.03 &&
               heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.04))
+        ) {
+          return finish('none', false);
+        }
+        if (
+          wouldStripGearshiftOrigin(currentTier - 1) &&
+          heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
         ) {
           return finish('none', false);
         }
@@ -2783,6 +2854,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (
       (wantSurgeT2Upshift || wantAegisT2Upshift) &&
       currentTier === 1 &&
+      !wouldStripGearshiftOrigin(2) &&
       snapshot.hasEngageable &&
       canSafelyUpshiftTo(2, targetT2Mult)
     ) {
@@ -2794,6 +2866,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !inSafeMidReload &&
       !holdTier2ForAegisDischarge &&
       currentTier >= 2 &&
+      !(
+        wouldStripGearshiftOrigin(currentTier - 1) &&
+        heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
+      ) &&
       heatRatio >= Math.min(hasRedlineGov ? 0.8 : 0.82, safeCeiling - 0.04)
     ) {
       controller.lastThrottleTick = tick;
@@ -2819,6 +2895,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (
       currentTier === 0 &&
       !waitAegisForgeLandingInT0 &&
+      !wouldStripGearshiftOrigin(1) &&
       snapshot.hasEngageable &&
       heatRatio <= tier1ResumeThreshold &&
       canSafelyUpshiftTo(1)
@@ -2889,9 +2966,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
     const ownsCasingBypass = hasCard(owned, 'ballistics-casing-bypass');
     const ownsArmorSalvage = hasCard(owned, 'tide-armor-salvage-bounty');
-    // [R32-3 / B2A-1 / R33-3 / R42-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
-    // include sniper-horizon (0.66x close-range Boss tax) and shrapnel-deathburst (0.84x heavy/shielded tax) and apply
-    // strong progressive penalties (-22 at 2 owned, -48 at 3+ owned) so 4th tax cards lose in pure rule_card pools.
+    const ownsVacuumSlipstream = hasCard(owned, 'ballistics-vacuum-slipstream');
+    // [R44-2] Count heat-pressure cards (including #43 pain-shackle 1.12x active heat) for bidirectional #30 guard
+    let ashlanceHeatPressureCount = 0;
+    if (hasCard(owned, 'survival-redline-adrenaline')) ashlanceHeatPressureCount += 1;
+    if (ownsRedlineGov) ashlanceHeatPressureCount += 1;
+    if (ownsKillVent) ashlanceHeatPressureCount += 1;
+    if (hasCard(owned, 'chassis-shoulder-autocannon')) ashlanceHeatPressureCount += 1;
+    if (hasCard(owned, 'ballistics-pain-shackle')) ashlanceHeatPressureCount += 1;
+    // [R32-3 / B2A-1 / R33-3 / R42-3 / R44-3] Prevent multiplicative direct-damage-tax stacking (0.34x solo-Boss DPS collapse):
+    // include sniper-horizon (0.66x close-range Boss tax), shrapnel-deathburst (0.84x heavy/shielded tax),
+    // and casing-bypass (0.94x unshielded regular-asher tax) and apply strong progressive penalties (-22 at 2 owned, -48 at 3+ owned).
     const isDirectDamageTaxCard = (cardId: string): boolean =>
       cardId === 'ballistics-sniper-horizon' ||
       cardId === 'ballistics-shrapnel-deathburst' ||
@@ -2903,6 +2988,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       cardId === 'ballistics-ember-detonator' ||
       cardId === 'ballistics-arc-pylon-beacon' ||
       cardId === 'ballistics-gravity-tether' ||
+      cardId === 'ballistics-casing-bypass' ||
       cardId === 'ballistics-pain-shackle' ||
       cardId === 'survival-aegis-discharge' ||
       cardId === 'survival-kinetic-bulwark-slam' ||
@@ -2925,14 +3011,29 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'chassis-kill-vent': {
         const base =
           turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
-        // [R28-D1.4 / R35-6] Avoid pairing kill-vent (-34% passive cooling) with cold-bore-chamber
-        return ownsColdBore ? base - 45 : base;
+        // [R28-D1.4 / R35-6 / R44-2] Monotonic worst-conflict penalty across cold-bore (-45) and ashlance #30 heat-stack (36)
+        const coldScore = ownsColdBore ? base - 45 : base;
+        if (turretId === 'ashlance' && ownsVacuumSlipstream && ashlanceHeatPressureCount >= 1) {
+          return Math.min(36, coldScore);
+        }
+        return coldScore;
       }
       case 'ballistics-trifurcate-prism': {
+        if (
+          turretId === 'ashrain' ||
+          turretId === 'cinderlob' ||
+          turretId === 'mawbore' ||
+          turretId === 'tidereel'
+        ) {
+          return 5;
+        }
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
         return ownsSniperHorizon ? base - 25 : base;
       }
       case 'ballistics-ricochet-edge':
+        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance') {
+          return 5;
+        }
         return (
           (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
             ? 76
@@ -2946,6 +3047,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             : 80) - directTaxPenalty
         );
       case 'chassis-overheat-blast':
+        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
@@ -2962,13 +3064,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           turretId === 'cinderlob' ||
           turretId === 'ridgebreaker' ||
           turretId === 'ashlance' ||
-          turretId === 'tidereel' ||
-          turretId === 'mawbore'
+          turretId === 'tidereel'
         ) {
+          return 5;
+        }
+        if (turretId === 'mawbore') {
           return 10;
         }
         return 68;
       case 'ballistics-shrapnel-deathburst':
+        if (turretId === 'cinderlob') return 5;
         return 74 - directTaxPenalty;
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
@@ -2977,8 +3082,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3 / R42-3] Avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry
-        // trifurcate-prism on cinderlob, ridgebreaker, and single-target Redline railgun ashlance.
+        // [R25-1.3 / R32-3 / R42-3 / R44-3] Excluded on ashrain/mawbore/tidereel; avoid inflating Boss/heavy HP (+15%)
+        // and locking out corridor_geometry trifurcate-prism on cinderlob, ridgebreaker, and single-target ashlance.
+        if (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel') {
+          return 5;
+        }
         if (turretId === 'cinderlob') {
           return 18;
         }
@@ -2991,14 +3099,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsCasingBypass) return 14;
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
       case 'tide-split-harvest':
-        return turretId === 'ashrain' || turretId === 'cinderlob' || turretId === 'mawbore'
-          ? 72
-          : 42;
+        if (turretId === 'ridgebreaker' || turretId === 'mawbore') return 5;
+        return turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
       case 'chassis-alternating-barrels':
+        if (turretId === 'ashrain' || turretId === 'ridgebreaker') return 5;
         // [R25-1.3] Without odd/even shot parity targeting, strips 50% shred/knockback on slow heavy cannons
-        return turretId === 'cinderlob' || turretId === 'ridgebreaker' || turretId === 'ashlance'
-          ? 34
-          : 48;
+        return turretId === 'cinderlob' || turretId === 'ashlance' ? 34 : 48;
       case 'survival-reactive-counterbarrage':
         if (turretId === 'ashrain' || turretId === 'tidereel') return 5;
         if (turretId === 'ashlance') return 18;
@@ -3009,23 +3115,42 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'tide-blood-surge':
         return 40;
       case 'survival-redline-adrenaline':
+        if (turretId === 'mawbore') return 5;
         return 38;
       case 'tide-glass-bounty':
+        if (turretId === 'ridgebreaker') return 5;
         return 32;
       case 'chassis-cold-bore-chamber':
         return ownsKillVent || ownsRedlineGov ? 2 : 8;
-      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7)
+      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3)
       case 'chassis-redline-governor':
-        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat); conflicts with cold-bore & quench dump
-        return ownsColdBore || ownsQuench ? 18 : 86;
+        if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
+          return 5;
+        }
+        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat);
+        // keep stronger cold-bore / quench anti-synergy (18) strictly before ashlance #30 guard (34) for monotonic stacking.
+        if (ownsColdBore || ownsQuench) {
+          return 18;
+        }
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return 34;
+        }
+        return 86;
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
+        if (turretId === 'cinderlob' || turretId === 'ashrain' || turretId === 'mawbore') {
+          return 5;
+        }
         return (turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74) - directTaxPenalty;
       case 'ballistics-guardrail-bankshot':
+        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashrain') {
+          return 5;
+        }
         // [R32-3] Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
         return Math.max(5, 14 - directTaxPenalty);
       case 'ballistics-overkill-concussion':
+        if (turretId === 'ashrain' || turretId === 'cinderlob') return 5;
         return (
           (turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'tidereel'
             ? 82
@@ -3039,11 +3164,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'survival-aegis-discharge':
         return (hpRatio < 0.75 ? 80 : 64) - directTaxPenalty;
       case 'chassis-shoulder-autocannon':
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return 34;
+        }
         // Tactical bot cruises Tier 0 for 25-50% of combat, maximizing cover-fire uptime
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3)
       case 'chassis-quench-discharge': {
         // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
         // keep low on Redline-core turrets (ashlance/ashrain/tidereel) so it does not cripple Redline or lock #22.
@@ -3053,28 +3181,34 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         return ownsPurgeShield ? 44 : 68;
       }
-      case 'ballistics-casing-bypass':
-        // [R33-3 / R34-1D / R36-5 / R41-A3] Mutual anti-synergy with #17 (suppressShieldBreakTriggers);
-        // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce),
-        // armored/shielded/Boss hits avoid tax while all unshielded regular ashers pay 0.94x regardless of tier/pierce.
-        if (ownsArmorSalvage) return 14;
-        return turretId === 'ashlance' || turretId === 'ridgebreaker'
-          ? 78
-          : turretId === 'tidereel'
-            ? 70
-            : 48;
+      case 'ballistics-casing-bypass': {
+        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3] Excluded on cinderlob; mutual anti-synergy with #17;
+        // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce).
+        if (turretId === 'cinderlob') return 5;
+        const base =
+          turretId === 'ashlance' || turretId === 'ridgebreaker'
+            ? 78
+            : turretId === 'tidereel'
+              ? 70
+              : 48;
+        const taxAdjusted = base - directTaxPenalty;
+        return ownsArmorSalvage ? Math.min(14, taxAdjusted) : taxAdjusted;
+      }
       case 'ballistics-scorch-fuel-air':
-        // [R34-1E] Non-cinderlob turrets only see #37 via #36, whose burn zone requires a 30t hold-fire pause the bot never takes
+        // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        // [b8aa912 / R42-3] Excluded on mawbore, cinderlob, and ridgebreaker; keep penalized below non-tax rule cards at 3+ tax
+        // [b8aa912 / R42-3 / R44-2] Excluded on mawbore, cinderlob, and ridgebreaker; avoid stacking 1.12x heat onto #30 on ashlance
         if (turretId === 'mawbore' || turretId === 'cinderlob' || turretId === 'ridgebreaker') {
           return 5;
+        }
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return Math.max(8, 34 - directTaxPenalty);
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
-      // Batch 2B expansion cards ([R43-3] aligned with live SSOT excludedTurrets, #38 directTax & #30 heat-stack guard)
+      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3] aligned with live SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
       case 'chassis-furnace-overpressure':
         if (
           turretId === 'cinderlob' ||
@@ -3090,28 +3224,25 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (turretId !== 'ashlance' && turretId !== 'tidereel') {
           return 5;
         }
-        let heatStackCount = 0;
-        if (hasCard(owned, 'survival-redline-adrenaline')) heatStackCount += 1;
-        if (ownsRedlineGov) heatStackCount += 1;
-        if (ownsKillVent) heatStackCount += 1;
-        if (hasCard(owned, 'chassis-shoulder-autocannon')) heatStackCount += 1;
-        if (turretId === 'ashlance' && heatStackCount >= 1) {
+        if (turretId === 'ashlance' && ashlanceHeatPressureCount >= 1) {
           return 34;
         }
-        if (turretId === 'tidereel' && heatStackCount >= 2) {
+        if (turretId === 'tidereel' && ashlanceHeatPressureCount >= 2) {
           return 36;
         }
         return 72;
       }
       case 'ballistics-resonance-crater':
+        // [R44-3] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
         if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
-        return 50 - directTaxPenalty;
+        return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-capacitor-strike':
         if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
+        // [R44-3] Without deployable-stake telemetry to manually empower mines (82 dmg + burn), passive proximity value is moderate
         if (turretId === 'cinderlob') return 5;
-        return 68 - directTaxPenalty;
+        return (turretId === 'mawbore' ? 56 : 42) - directTaxPenalty;
       default:
         return 50;
     }
