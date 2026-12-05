@@ -43,6 +43,7 @@ import {
 } from '../src/render/bossPresentation';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
+import { DEFAULT_INTERRUPT_STAGGER_TICKS } from '../src/sim/tidebringer';
 import {
   CLIMAX_VICTORY_SUBTITLE_TEXT,
   CLIMAX_VICTORY_TITLE_TEXT,
@@ -13632,6 +13633,144 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(setTextSpy).toHaveBeenCalledTimes(1);
       expect(s.bossBarHpLabel.text).toBe('0 / 5000');
       setTextSpy.mockRestore();
+    });
+  });
+
+  describe('Commit #62: [R30-P2-1] resolveBossStaggerRatio SSOT alignment with DEFAULT_INTERRUPT_STAGGER_TICKS (27)', () => {
+    it('[R30-P2-1] non-phaseCi Boss interrupts (Veilcaster P2/P3, Ironspine P3, Ashencrown P2/P3) start at 100% full stagger bar/ratio at DEFAULT_INTERRUPT_STAGGER_TICKS (27) while preserving Breachfang 54t/45t', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossStaggerRatio: (asher: Asher) => number;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+      };
+
+      const nonPhaseCiCases = [
+        {
+          label: 'T10 Veilcaster P2',
+          tide: 10,
+          boss: makeVeilcasterAsher({
+            id: 6201,
+            formIndex: 2,
+            hp: 900,
+            maxHp: 1500,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T10 Veilcaster P3',
+          tide: 10,
+          boss: makeVeilcasterAsher({
+            id: 6202,
+            formIndex: 3,
+            hp: 400,
+            maxHp: 1500,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T5 Ironspine P3',
+          tide: 5,
+          boss: makeIronspineAsher({
+            id: 6203,
+            formIndex: 3,
+            hp: 160,
+            maxHp: 560,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T20 Ashencrown P2',
+          tide: 20,
+          boss: makeAshencrownAsher({
+            id: 6204,
+            formIndex: 2,
+            hp: 4200,
+            maxHp: 7200,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+        {
+          label: 'T20 Ashencrown P3',
+          tide: 20,
+          boss: makeAshencrownAsher({
+            id: 6205,
+            formIndex: 3,
+            hp: 2000,
+            maxHp: 7200,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
+          }),
+        },
+      ];
+
+      for (const tc of nonPhaseCiCases) {
+        expect(
+          internals.resolveBossStaggerRatio(tc.boss),
+          `${tc.label} tick-0 stagger ratio must be 1.0 (not 27/54 = 0.5)`,
+        ).toBeCloseTo(1, 6);
+
+        // Verify Top Boss HP Bar 3px golden stagger drain bar spans full trough width at tick 0
+        s.sim.phase = 'combat';
+        s.sim.tide = tc.tide;
+        s.sim.ashers = [tc.boss];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.bossPresentation.update(
+          { tide: tc.tide, tideTick: 300, pendingSpawns: [], activeBoss: tc.boss, visualTimeMs: 600 },
+          16,
+          s.accessibility,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const staggerBarRect = s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0xfbbf24 &&
+            o.h === 3 &&
+            (o.y ?? 0) >= 88 &&
+            (o.y ?? 0) <= 104,
+        );
+        expect(staggerBarRect, `${tc.label} draws 3px golden stagger sub-track`).toBeDefined();
+        expect(
+          staggerBarRect!.w,
+          `${tc.label} golden stagger sub-track starts at 100% trough width (416px)`,
+        ).toBeCloseTo(s.bossPresentation.getState().bar.width, 1);
+
+        // Mid-drain (half of 27 ticks -> ~0.481)
+        tc.boss.chargeInterruptStaggerTicks = Math.floor(DEFAULT_INTERRUPT_STAGGER_TICKS / 2);
+        expect(internals.resolveBossStaggerRatio(tc.boss)).toBeCloseTo(
+          Math.floor(DEFAULT_INTERRUPT_STAGGER_TICKS / 2) / DEFAULT_INTERRUPT_STAGGER_TICKS,
+          6,
+        );
+      }
+
+      // Preserve explicit phase.chargeInterrupt.staggerSec denominators for T15 Breachfang P1 & P3 from SSOT
+      const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+      const bfP1Total = Math.round(bfDef.phases[0]!.chargeInterrupt!.staggerSec * 60);
+      const bfP3Total = Math.round(bfDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const bfP1 = makeBreachfangAsher({
+        id: 6206,
+        formIndex: 1,
+        chargeInterruptStaggerTicks: Math.floor(bfP1Total / 2),
+      });
+      expect(internals.resolveBossStaggerRatio(bfP1), 'Breachfang P1 half stagger').toBeCloseTo(
+        Math.floor(bfP1Total / 2) / bfP1Total,
+        6,
+      );
+      const bfP3 = makeBreachfangAsher({
+        id: 6207,
+        formIndex: 3,
+        chargeInterruptStaggerTicks: bfP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
     });
   });
 });
