@@ -871,10 +871,14 @@ describe('R50 Scene Anti-Strobe Closure (R48-J1, R49-J1, R49-J2, R50-J1, R50-J2)
       }
       shakeSampleSpy.mockRestore();
 
-      // Synthetic fallback 1: time = 0 falls back to rawDt
+      // [R56-F2 · P1]: once monotonic clock > 0, time = 0 fails closed (wallSafeDt = 0);
+      // fresh time = 0 before any positive clock is established still falls back to rawDt.
       s.sparkBrightCooldownMs = 340;
       scene.update(0, 40);
-      expect(s.sparkBrightCooldownMs, 'time=0 falls back to rawDt=40').toBe(300);
+      expect(s.sparkBrightCooldownMs, 'time=0 fails closed once lastUpdateClockMs > 0').toBe(340);
+      s.lastUpdateClockMs = -1;
+      scene.update(0, 40);
+      expect(s.sparkBrightCooldownMs, 'fresh time=0 before positive clock falls back to rawDt=40').toBe(300);
 
       // Synthetic fallback 2: repeated identical timestamp falls back to rawDt
       s.sparkBrightCooldownMs = 340;
