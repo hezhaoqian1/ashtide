@@ -3186,6 +3186,7 @@ function applyDamageToAsher(
       flashMs,
       ...(params.isCounterSalvo === true ? { isCounterSalvo: true } : {}),
       ...(bypassedShield ? { bypassedShield: true } : {}),
+      ...(shieldBroken ? { shieldBroken: true } : {}),
     });
   }
 

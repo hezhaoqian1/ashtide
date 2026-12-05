@@ -15163,8 +15163,11 @@ export class AshtideScene extends Phaser.Scene {
           const hasConfirmableShieldDamage =
             Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0;
           const hasConfirmableHpDamage = Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+          const explicitShieldBroken = ev.shieldBroken === true;
+          const explicitShieldNotBroken = ev.shieldBroken === false;
+          let hasTrackedShield = false;
           let brokeTrackedShield = false;
-          if (hasConfirmableShieldDamage) {
+          if (hasConfirmableShieldDamage || explicitShieldBroken) {
             let trackedShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
             if (trackedShield === undefined) {
               const preSnap = this.preStepAsherById.get(ev.targetId);
@@ -15173,11 +15176,18 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
             if (trackedShield !== undefined) {
-              const nextShield = Math.max(0, trackedShield - ev.shieldDamage);
-              this.tickShieldRemainByTargetScratch.set(ev.targetId, nextShield);
-              if (trackedShield > 1e-6 && nextShield <= 1e-6) {
-                brokeTrackedShield = true;
+              hasTrackedShield = true;
+              if (explicitShieldBroken) {
+                this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
+              } else {
+                const nextShield = Math.max(0, trackedShield - ev.shieldDamage);
+                this.tickShieldRemainByTargetScratch.set(ev.targetId, nextShield);
+                if (!explicitShieldNotBroken && trackedShield > 1e-6 && nextShield <= 1e-6) {
+                  brokeTrackedShield = true;
+                }
               }
+            } else if (explicitShieldBroken) {
+              this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
             }
           }
           const dealtConfirmableHit =
@@ -15187,11 +15197,13 @@ export class AshtideScene extends Phaser.Scene {
             isPierceBlockedHit;
           if (dealtConfirmableHit) {
             const isShieldShatterHit =
-              shieldShatteredThisHit ||
-              brokeTrackedShield ||
-              (hasConfirmableShieldDamage &&
-                ((liveAsher !== null && liveAsher.shield <= 0) ||
-                  (!killedThisTick && hasConfirmableHpDamage && ev.bypassedShield !== true)));
+              explicitShieldBroken ||
+              (!explicitShieldNotBroken &&
+                (shieldShatteredThisHit ||
+                  brokeTrackedShield ||
+                  (hasConfirmableShieldDamage &&
+                    ((!hasTrackedShield && liveAsher !== null && liveAsher.shield <= 0) ||
+                      (!killedThisTick && hasConfirmableHpDamage && ev.bypassedShield !== true)))));
             const isShieldBlockHit =
               isPierceBlockedHit ||
               (hasConfirmableShieldDamage &&

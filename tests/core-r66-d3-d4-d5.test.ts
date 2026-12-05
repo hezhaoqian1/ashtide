@@ -378,6 +378,37 @@ function makeBreachfangBoss(overrides: Partial<Asher> = {}): Asher {
   };
 }
 
+function makeIronspineBoss(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 9205,
+    kind: 'tidebringer-ironspine',
+    name: '铁脊执潮者',
+    tidebringerId: 'tidebringer-ironspine',
+    archetype: 'warden',
+    isBoss: true,
+    formIndex: 1,
+    x: TURRET_X,
+    y: TURRET_Y - 120,
+    vx: 0,
+    vy: 0,
+    radius: 38,
+    hp: 370, // maxHp=560 -> P2 gate = Math.ceil(560 * 0.65) = 364, P2 shieldGrantRatio = 0 (shieldGranted = 0)
+    maxHp: 560,
+    shield: 50,
+    maxShield: 157,
+    shieldDamageReduction: 0.48,
+    armor: 0,
+    hardness: 0.9,
+    speed: 0,
+    contactDamage: 35,
+    reward: 65,
+    hitFlashMs: 0,
+    entranceComplete: true,
+    phaseTransitionTicks: 0,
+    ...overrides,
+  };
+}
+
 function setupMockWindowAndDocument(): void {
   const windowListeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -878,6 +909,626 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       ]);
       expect(s.reticleHitConfirmKind).toBe(3);
       expect(s.reticleHitConfirmMs).toBe(115);
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('[D3-1] real stepSim() Tide 5 tidebringer-ironspine P1->P2 (shieldGranted=0) partial #25 Casing Bypass hit arms Tier 1 (95ms), NOT false-positive Tier 4 (130ms)', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = createSimState(6611, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+        totalTides: 15,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, startDelayTicks: 9999 },
+        ),
+      });
+      s.sim.tide = 5;
+      const applied = applyUpgradeCard(
+        s.sim,
+        'ballistics-casing-bypass',
+        ALL_IMPLEMENTED_UPGRADE_CARDS,
+      );
+      expect(applied).toBe(true);
+
+      s.sim.phase = 'combat';
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.fireCooldown = 0;
+      (s.sim.turret.spec as { critChance: number }).critChance = 0;
+      s.armoryOpen = false;
+
+      const boss = makeIronspineBoss({ hp: 370, maxHp: 560, shield: 50 });
+      s.sim.ashers = [boss];
+
+      let phaseChangeEvents: readonly SimEvent[] = [];
+      for (let tick = 0; tick < 20; tick += 1) {
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        s.capturePreStepAsherSnapshots();
+        const events = stepSim(s.sim, {
+          aimX: boss.x,
+          aimY: boss.y,
+          holdFire: tick === 0,
+          throttleDelta: 0,
+        });
+        s.consumeSimEvents(events);
+        if (events.some((ev) => ev.type === 'boss_phase_change')) {
+          phaseChangeEvents = events;
+          break;
+        }
+      }
+
+      const hitEv = phaseChangeEvents.find(
+        (ev): ev is Extract<SimEvent, { type: 'hit' }> =>
+          ev.type === 'hit' && ev.targetId === boss.id,
+      );
+      const phaseEv = phaseChangeEvents.find(
+        (ev): ev is Extract<SimEvent, { type: 'boss_phase_change' }> =>
+          ev.type === 'boss_phase_change' && ev.targetId === boss.id,
+      );
+      expect(hitEv).toBeDefined();
+      expect(phaseEv).toBeDefined();
+      expect(hitEv!.isCrit).toBe(false);
+      expect(hitEv!.bypassedShield).toBe(true);
+      expect(hitEv!.shieldBroken).toBeUndefined();
+      expect(hitEv!.shieldDamage).toBeGreaterThan(0);
+      expect(hitEv!.shieldDamage).toBeLessThan(50);
+      expect(hitEv!.hpDamage).toBeCloseTo(6, 5);
+      expect(phaseEv!.shieldGranted).toBe(0);
+      expect(boss.shield).toBe(0);
+
+      // Shield was NOT broken (50 -> 43.968 before P2 phase wipe to 0): MUST classify as Tier 1 (95ms), NOT Tier 4 (130ms)
+      expect(s.reticleHitConfirmKind).toBe(1);
+      expect(s.reticleHitConfirmMs).toBe(95);
+      expect(s.reticleHitConfirmTotalMs).toBe(95);
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('[D3-2a] real stepSim() burnZone DoT (2.0 shield dmg/tick) + #25 Casing Bypass Boss shield shatter + P1->P2 re-shield (95) arms Tier 4 (130ms gold), NOT Tier 1 (95ms)', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = createSimState(6612, {
+        totalTides: 15,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, startDelayTicks: 9999 },
+        ),
+      });
+      s.sim.tide = 15;
+      const applied = applyUpgradeCard(
+        s.sim,
+        'ballistics-casing-bypass',
+        ALL_IMPLEMENTED_UPGRADE_CARDS,
+      );
+      expect(applied).toBe(true);
+
+      s.sim.phase = 'combat';
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.fireCooldown = 0;
+      (s.sim.turret.spec as { critChance: number }).critChance = 0;
+      s.armoryOpen = false;
+
+      // Position Boss close to muzzle so projectile impacts on tick 0 right after stepBurnZones() shaves 2.0 shield
+      const boss = makeBreachfangBoss({
+        id: 9206,
+        y: TURRET_Y - 72,
+        shield: 12,
+        hp: 1236,
+        maxHp: 1900,
+      });
+      s.sim.ashers = [boss];
+      s.sim.burnZones = [
+        {
+          id: 9901,
+          x: boss.x,
+          y: boss.y,
+          radius: 80,
+          dps: 120, // 120 * (1/60) = 2.0 shield damage/tick
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+
+      let preImpactShield = 0;
+      let phaseChangeEvents: readonly SimEvent[] = [];
+      for (let tick = 0; tick < 20; tick += 1) {
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        preImpactShield = boss.shield;
+        s.capturePreStepAsherSnapshots();
+        const events = stepSim(s.sim, {
+          aimX: boss.x,
+          aimY: boss.y,
+          holdFire: tick === 0,
+          throttleDelta: 0,
+        });
+        s.consumeSimEvents(events);
+        if (events.some((ev) => ev.type === 'boss_phase_change')) {
+          phaseChangeEvents = events;
+          break;
+        }
+      }
+
+      const hitEv = phaseChangeEvents.find(
+        (ev): ev is Extract<SimEvent, { type: 'hit' }> =>
+          ev.type === 'hit' && ev.targetId === boss.id,
+      );
+      const phaseEv = phaseChangeEvents.find(
+        (ev): ev is Extract<SimEvent, { type: 'boss_phase_change' }> =>
+          ev.type === 'boss_phase_change' && ev.targetId === boss.id,
+      );
+      expect(hitEv).toBeDefined();
+      expect(phaseEv).toBeDefined();
+      expect(hitEv!.isCrit).toBe(false);
+      expect(hitEv!.bypassedShield).toBe(true);
+      expect(hitEv!.shieldBroken).toBe(true);
+      expect(preImpactShield - hitEv!.shieldDamage).toBeCloseTo(2, 5);
+      expect(hitEv!.shieldDamage).toBeGreaterThan(0);
+      expect(hitEv!.hpDamage).toBeGreaterThan(0);
+      expect(phaseEv!.shieldGranted).toBe(95);
+      expect(boss.shield).toBe(95);
+
+      // Genuine Boss shield shatter after same-tick burnZone DoT shave MUST classify as Tier 4 (130ms gold), NOT Tier 1 (95ms)
+      expect(s.reticleHitConfirmKind).toBe(4);
+      expect(s.reticleHitConfirmMs).toBe(130);
+      expect(s.reticleHitConfirmTotalMs).toBe(130);
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('[D3-2b] real stepSim() burnZone DoT (2.0 shield dmg/tick) + mawbore exact-break (hpDamage===0) Boss shield shatter + P1->P2 re-shield (95) arms Tier 4 (130ms gold), NOT Tier 3 (115ms)', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = createSimState(6613, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
+        totalTides: 15,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, startDelayTicks: 9999 },
+        ),
+      });
+      s.sim.phase = 'combat';
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.fireCooldown = 0;
+      (s.sim.turret.spec as { critChance: number }).critChance = 0;
+      s.armoryOpen = false;
+
+      // Burn zone shaves 2.0/tick; start shield so on impact tick preImpactShield === 58 -> burn 58->56 -> Pellet 1 exact-breaks 56 (hpDamage===0) -> Pellet 2 triggers P1->P2 (95)
+      const boss = makeBreachfangBoss({
+        id: 9207,
+        y: TURRET_Y - 72,
+        shield: 58,
+        hp: 1236,
+        maxHp: 1900,
+      });
+      s.sim.ashers = [boss];
+      s.sim.burnZones = [
+        {
+          id: 9902,
+          x: boss.x,
+          y: boss.y,
+          radius: 80,
+          dps: 120, // 2.0 shield damage/tick
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+
+      let preImpactShield = 0;
+      let phaseChangeEvents: readonly SimEvent[] = [];
+      for (let tick = 0; tick < 20; tick += 1) {
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        preImpactShield = boss.shield;
+        s.capturePreStepAsherSnapshots();
+        const events = stepSim(s.sim, {
+          aimX: boss.x,
+          aimY: boss.y,
+          holdFire: tick === 0,
+          throttleDelta: 0,
+        });
+        s.consumeSimEvents(events);
+        if (events.some((ev) => ev.type === 'boss_phase_change')) {
+          phaseChangeEvents = events;
+          break;
+        }
+      }
+
+      const bossHits = phaseChangeEvents.filter(
+        (ev): ev is Extract<SimEvent, { type: 'hit' }> =>
+          ev.type === 'hit' && ev.targetId === boss.id,
+      );
+      const phaseEv = phaseChangeEvents.find(
+        (ev): ev is Extract<SimEvent, { type: 'boss_phase_change' }> =>
+          ev.type === 'boss_phase_change' && ev.targetId === boss.id,
+      );
+      expect(phaseEv).toBeDefined();
+      expect(phaseEv!.shieldGranted).toBe(95);
+      expect(boss.shield).toBeGreaterThan(0);
+      expect(bossHits.length).toBeGreaterThanOrEqual(2);
+      expect(preImpactShield - bossHits[0]!.shieldDamage).toBeCloseTo(2, 5);
+      expect(bossHits[0]!.isCrit).toBe(false);
+      expect(bossHits[0]!.shieldBroken).toBe(true);
+      expect(bossHits[0]!.shieldDamage).toBeCloseTo(56, 5);
+      expect(bossHits[0]!.hpDamage).toBe(0);
+      expect(bossHits[1]!.shieldBroken).toBeUndefined();
+      expect(bossHits[1]!.shieldDamage).toBe(0);
+      expect(bossHits[1]!.hpDamage).toBeGreaterThan(0);
+      expect(bossHits.some((h) => h.shieldDamage > 0 && h.hpDamage > 0)).toBe(false);
+
+      // Genuine exact-break Boss shield shatter after same-tick burnZone DoT shave MUST classify as Tier 4 (130ms gold), NOT Tier 3 (115ms)
+      expect(s.reticleHitConfirmKind).toBe(4);
+      expect(s.reticleHitConfirmMs).toBe(130);
+      expect(s.reticleHitConfirmTotalMs).toBe(130);
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('[D3-3] handles boss_ability backfireShieldDamage deduction and post-shatter / phase-change follow-up negative controls cleanly', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = createSimState(6614, {
+        totalTides: 15,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, startDelayTicks: 9999 },
+        ),
+      });
+      s.sim.phase = 'combat';
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.armoryOpen = false;
+
+      const boss = makeBreachfangBoss({ id: 9208, shield: 50, hp: 1236, maxHp: 1900 });
+      s.sim.ashers = [boss];
+
+      const mkBossHit = (
+        overrides: Partial<Extract<SimEvent, { type: 'hit' }>>,
+      ): Extract<SimEvent, { type: 'hit' }> => ({
+        type: 'hit',
+        tick: 20,
+        targetId: boss.id,
+        x: boss.x,
+        y: boss.y,
+        damage: 10,
+        isCrit: false,
+        shieldDamage: 10,
+        hpDamage: 0,
+        armorMitigated: 0,
+        hardness: 0.35,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 60,
+        ...overrides,
+      });
+
+      // 1. boss_ability backfireShieldDamage reduces tracked shield (50 -> 40 -> backfire 30 -> 10) so follow-up 10-dmg hit breaks shield across P1->P2 re-shield -> Tier 4 (130ms)
+      boss.formIndex = 1;
+      boss.shield = 50;
+      s.capturePreStepAsherSnapshots();
+      boss.formIndex = 2;
+      boss.shield = 95;
+      s.reticleHitConfirmKind = 0;
+      s.reticleHitConfirmMs = 0;
+      s.consumeSimEvents([
+        mkBossHit({ shieldDamage: 10, hpDamage: 0, damage: 10 }),
+        {
+          type: 'boss_ability',
+          tick: 20,
+          targetId: boss.id,
+          kind: boss.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: boss.x,
+          y: boss.y,
+          value: 190,
+          backfireShieldDamage: 30,
+        },
+        mkBossHit({ shieldDamage: 10, hpDamage: 0, damage: 10 }),
+        {
+          type: 'boss_phase_change',
+          tick: 20,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二形态',
+          shieldGranted: 95,
+        },
+      ]);
+      expect(s.reticleHitConfirmKind).toBe(4);
+      expect(s.reticleHitConfirmMs).toBe(130);
+
+      // 2. Negative control: boss_ability partial backfire (50 -> 40 -> backfire 20 -> 20) + partial #25 hit (20 -> 10) + P2 wipe (shieldGranted=0 -> liveAsher.shield=0) -> Tier 1 (95ms), NOT Tier 4
+      boss.formIndex = 1;
+      boss.shield = 50;
+      s.capturePreStepAsherSnapshots();
+      boss.formIndex = 2;
+      boss.shield = 0;
+      s.reticleHitConfirmKind = 0;
+      s.reticleHitConfirmMs = 0;
+      s.consumeSimEvents([
+        mkBossHit({ shieldDamage: 10, hpDamage: 6, damage: 16, bypassedShield: true }),
+        {
+          type: 'boss_ability',
+          tick: 21,
+          targetId: boss.id,
+          kind: boss.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: boss.x,
+          y: boss.y,
+          value: 190,
+          backfireShieldDamage: 20,
+        },
+        mkBossHit({ shieldDamage: 10, hpDamage: 6, damage: 16, bypassedShield: true }),
+        {
+          type: 'boss_phase_change',
+          tick: 21,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二形态',
+          shieldGranted: 0,
+        },
+      ]);
+      expect(s.reticleHitConfirmKind).toBe(1);
+      expect(s.reticleHitConfirmMs).toBe(95);
+
+      // 3. Negative control: backfire empties shield to 0 (20 -> backfire 20 -> 0) BEFORE boss_phase_change, followed by unshielded hit (shieldDamage=0) & post-phase_change (shieldGranted=95) non-break hit (12) -> Tier 3 (115ms), NOT Tier 4
+      boss.formIndex = 1;
+      boss.shield = 20;
+      s.capturePreStepAsherSnapshots();
+      boss.formIndex = 2;
+      boss.shield = 83;
+      s.reticleHitConfirmKind = 0;
+      s.reticleHitConfirmMs = 0;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 22,
+          targetId: boss.id,
+          kind: boss.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: boss.x,
+          y: boss.y,
+          value: 190,
+          backfireShieldDamage: 20,
+        },
+        mkBossHit({ shieldDamage: 0, hpDamage: 5, damage: 5 }),
+        {
+          type: 'boss_phase_change',
+          tick: 22,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二形态',
+          shieldGranted: 95,
+        },
+        mkBossHit({ shieldDamage: 12, hpDamage: 0, damage: 12 }),
+      ]);
+      expect(s.reticleHitConfirmKind).toBe(3);
+      expect(s.reticleHitConfirmMs).toBe(115);
+
+      // 4. Negative control: backfire empties shield to 0 (20 -> backfire 20 -> 0) with liveAsher.shield=0, followed by same-tick unshielded hit + P2 wipe (shieldGranted=0) -> Tier 1 (95ms), NOT Tier 4
+      boss.formIndex = 1;
+      boss.shield = 20;
+      s.capturePreStepAsherSnapshots();
+      boss.formIndex = 2;
+      boss.shield = 0;
+      s.reticleHitConfirmKind = 0;
+      s.reticleHitConfirmMs = 0;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 23,
+          targetId: boss.id,
+          kind: boss.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: boss.x,
+          y: boss.y,
+          value: 190,
+          backfireShieldDamage: 20,
+        },
+        mkBossHit({ shieldDamage: 0, hpDamage: 10, damage: 10 }),
+        {
+          type: 'boss_phase_change',
+          tick: 23,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二形态',
+          shieldGranted: 0,
+        },
+      ]);
+      expect(s.reticleHitConfirmKind).toBe(1);
+      expect(s.reticleHitConfirmMs).toBe(95);
+
+      // 5. Negative control: burnZone kills shield (2 -> 0, no 'hit'), then same-tick projectile hits now-unshielded Boss (shieldDamage=0, hpDamage>0) -> Tier 1 (95ms), NOT Tier 4
+      const bossBurnOnly = makeBreachfangBoss({
+        id: 9209,
+        y: TURRET_Y - 72,
+        shield: 2,
+        hp: 1800,
+        maxHp: 1900,
+      });
+      s.sim.ashers = [bossBurnOnly];
+      s.sim.projectiles = [];
+      s.sim.turret.fireCooldown = 0;
+      s.sim.turret.throttleTier = 1;
+      (s.sim.turret.spec as { critChance: number }).critChance = 0;
+      s.sim.burnZones = [
+        {
+          id: 9903,
+          x: bossBurnOnly.x,
+          y: bossBurnOnly.y,
+          radius: 80,
+          dps: 120, // 2.0 shield dmg/tick -> breaks shield 2 -> 0 before projectile hits
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+      let burnOnlyHit: Extract<SimEvent, { type: 'hit' }> | undefined;
+      for (let tick = 0; tick < 20; tick += 1) {
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        s.capturePreStepAsherSnapshots();
+        const events = stepSim(s.sim, {
+          aimX: bossBurnOnly.x,
+          aimY: bossBurnOnly.y,
+          holdFire: tick === 0,
+          throttleDelta: 0,
+        });
+        s.consumeSimEvents(events);
+        const h = events.find(
+          (ev): ev is Extract<SimEvent, { type: 'hit' }> =>
+            ev.type === 'hit' && ev.targetId === bossBurnOnly.id,
+        );
+        if (h) {
+          burnOnlyHit = h;
+          break;
+        }
+      }
+      expect(burnOnlyHit).toBeDefined();
+      expect(burnOnlyHit!.shieldBroken).toBeUndefined();
+      expect(burnOnlyHit!.shieldDamage).toBe(0);
+      expect(burnOnlyHit!.hpDamage).toBeGreaterThan(0);
+      expect(bossBurnOnly.shield).toBe(0);
+      expect(s.reticleHitConfirmKind).toBe(1);
+      expect(s.reticleHitConfirmMs).toBe(95);
+
+      // 6. Post-shatter same-tick follow-up hit BEFORE boss_phase_change (shieldBroken: true clamps tracked shield to 0, then boss_phase_change grants 95, then partial hit 12):
+      // Verify explicit shieldBroken: false also prevents fallback shatter even without preSnap
+      boss.formIndex = 1;
+      boss.shield = 50;
+      s.capturePreStepAsherSnapshots();
+      boss.formIndex = 2;
+      boss.shield = 0;
+      s.reticleHitConfirmKind = 0;
+      s.reticleHitConfirmMs = 0;
+      s.consumeSimEvents([
+        mkBossHit({ shieldDamage: 10, hpDamage: 6, damage: 16, bypassedShield: true, shieldBroken: false }),
+        {
+          type: 'boss_phase_change',
+          tick: 24,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二形态',
+          shieldGranted: 0,
+        },
+      ]);
+      expect(s.reticleHitConfirmKind).toBe(1);
+      expect(s.reticleHitConfirmMs).toBe(95);
+
+      // 7. Real stepSim() non-Boss (#7 slag-aegis) in burnZone (12 -> 10) + projectile shield break emits shieldBroken: true and arms Tier 4 (130ms)
+      const aegis: Asher = {
+        id: 9210,
+        kind: 'slag-aegis',
+        name: '渣盾灰民',
+        archetype: 'warden',
+        isBoss: false,
+        formIndex: 0,
+        x: TURRET_X,
+        y: TURRET_Y - 72,
+        vx: 0,
+        vy: 0,
+        radius: 26,
+        hp: 400,
+        maxHp: 400,
+        shield: 12,
+        maxShield: 100,
+        shieldDamageReduction: 0,
+        shieldBlocksPierce: true,
+        armor: 0,
+        hardness: 0.4,
+        speed: 0,
+        contactDamage: 12,
+        reward: 10,
+        hitFlashMs: 0,
+      };
+      s.sim.ashers = [aegis];
+      s.sim.projectiles = [];
+      s.sim.turret.fireCooldown = 0;
+      s.sim.turret.throttleTier = 1;
+      (s.sim.turret.spec as { critChance: number }).critChance = 0;
+      s.sim.burnZones = [
+        {
+          id: 9904,
+          x: aegis.x,
+          y: aegis.y,
+          radius: 80,
+          dps: 120,
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+      let aegisBreakHit: Extract<SimEvent, { type: 'hit' }> | undefined;
+      for (let tick = 0; tick < 20; tick += 1) {
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        s.capturePreStepAsherSnapshots();
+        const events = stepSim(s.sim, {
+          aimX: aegis.x,
+          aimY: aegis.y,
+          holdFire: tick === 0,
+          throttleDelta: 0,
+        });
+        s.consumeSimEvents(events);
+        const h = events.find(
+          (ev): ev is Extract<SimEvent, { type: 'hit' }> =>
+            ev.type === 'hit' && ev.targetId === aegis.id,
+        );
+        if (h) {
+          aegisBreakHit = h;
+          break;
+        }
+      }
+      expect(aegisBreakHit).toBeDefined();
+      expect(aegisBreakHit!.shieldBroken).toBe(true);
+      expect(aegisBreakHit!.shieldDamage).toBeCloseTo(10, 5);
+      expect(aegis.shield).toBe(0);
+      expect(s.reticleHitConfirmKind).toBe(4);
+      expect(s.reticleHitConfirmMs).toBe(130);
     } finally {
       scene.events.emit('shutdown');
     }
