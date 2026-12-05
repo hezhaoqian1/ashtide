@@ -990,3 +990,121 @@ export function formatRunStartLoadoutCue(
 
   return fitTextToWidth13PxTenths(`${multiPrefix} · ${first.shortLabel} 等 ${ordered.length} 项`, maxWidthTenths);
 }
+
+export type ShowcaseActionKind = 'launch' | 'equip_and_launch' | 'unlock' | 'locked_insufficient';
+export type ShowcaseActionLaunchTone = 'amber' | 'emerald' | 'muted' | 'danger';
+
+export interface ShowcaseActionStateInput {
+  readonly mode: 'unlock' | 'preview';
+  readonly unlocked: boolean;
+  readonly equipped: boolean;
+  readonly ash: number;
+  readonly cost: number;
+  readonly activeMidRunProgress: boolean;
+  readonly restartArmed: boolean;
+  readonly readOnly?: boolean;
+}
+
+export interface ShowcaseActionState {
+  readonly actionKind: ShowcaseActionKind;
+  readonly badgeText: string;
+  readonly badgeColor: string;
+  readonly launchLabel: string;
+  readonly launchTone: ShowcaseActionLaunchTone;
+  readonly launchTextColor: string;
+  readonly hintText: string;
+  readonly hintColor: string;
+}
+
+/**
+ * Pure deterministic presentation & action contract for the live 6-Turret Showcase modal.
+ * Covers equipped launch, unlocked equip-and-launch, in-place affordable unlock, and locked try-before-you-buy preview.
+ */
+export function computeShowcaseActionState(input: ShowcaseActionStateInput): ShowcaseActionState {
+  const ash = sanitizeFloorNonNegInt(input.ash);
+  const cost = sanitizeFloorNonNegInt(input.cost);
+  const unlocked = input.unlocked === true;
+  const equipped = unlocked && input.equipped === true;
+  const readOnly = input.readOnly === true;
+  const activeMidRunProgress = input.activeMidRunProgress === true;
+  const restartArmed = activeMidRunProgress && input.restartArmed === true;
+  const canUnlockNow = !unlocked && !readOnly && ash >= cost;
+  const missingAsh = Math.max(1, cost - ash);
+
+  let badgeText: string;
+  let badgeColor: string;
+  if (unlocked && input.mode === 'unlock') {
+    badgeText = '新炮解锁 · 实弹试射';
+    badgeColor = '#fde047';
+  } else if (unlocked) {
+    badgeText = '实弹靶场预览';
+    badgeColor = '#7dd3fc';
+  } else if (readOnly) {
+    badgeText = '未解锁试射 · 只读测试模式';
+    badgeColor = '#cbd5e1';
+  } else if (canUnlockNow) {
+    badgeText = `未解锁试射 · 可解锁 (-${cost} 灰烬)`;
+    badgeColor = '#fde047';
+  } else {
+    badgeText = `未解锁试射 · 还差 ${missingAsh} 灰烬`;
+    badgeColor = '#cbd5e1';
+  }
+
+  let actionKind: ShowcaseActionKind;
+  let launchLabel: string;
+  let launchTone: ShowcaseActionLaunchTone;
+  let launchTextColor: string;
+  if (equipped) {
+    actionKind = 'launch';
+    launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '放弃重开') : '立即出击';
+    launchTone = restartArmed ? 'danger' : 'amber';
+    launchTextColor = '#0b0e14';
+  } else if (unlocked) {
+    actionKind = 'equip_and_launch';
+    launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '装配并重开') : '装配并出击';
+    launchTone = restartArmed ? 'danger' : 'amber';
+    launchTextColor = '#0b0e14';
+  } else if (readOnly) {
+    actionKind = 'locked_insufficient';
+    launchLabel = '测试模式只读';
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
+  } else if (canUnlockNow) {
+    actionKind = 'unlock';
+    launchLabel = `解锁并试射 (-${cost})`;
+    launchTone = 'emerald';
+    launchTextColor = '#052e16';
+  } else {
+    actionKind = 'locked_insufficient';
+    launchLabel = `还差 ${missingAsh} 灰烬`;
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
+  }
+
+  let hintText: string;
+  let hintColor: string;
+  if (unlocked) {
+    hintText = '拖动靶道试射 · 左右切炮可试射全部 6 门炮';
+    hintColor = '#cbd5e1';
+  } else if (readOnly) {
+    hintText = '测试卡池模式不可消耗灰烬 · 仅限实弹试射';
+    hintColor = '#cbd5e1';
+  } else if (actionKind === 'unlock') {
+    hintText = '灰烬充足！点左下角立即解锁并装配此炮';
+    hintColor = '#6ee7b7';
+  } else {
+    hintText = '拖动靶道抢先试射 · 攒够灰烬即可解锁出战';
+    hintColor = '#cbd5e1';
+  }
+
+  return {
+    actionKind,
+    badgeText,
+    badgeColor,
+    launchLabel,
+    launchTone,
+    launchTextColor,
+    hintText,
+    hintColor,
+  };
+}
