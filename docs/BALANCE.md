@@ -751,7 +751,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `survival-recoil-bulwark` **静默自修** | 6/6 | +0.0pp / +0.17T | -1.1pp / **+0.86T** | +0.0pp / +0.34T | -10.0pp / -0.09T | `ridgebreaker` (-0.60T) | **续航功能**（4J 潮修 `60%→70%` 后显著拉高存活潮数） |
 | `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.82T | -2.2pp / -0.73T | +3.3pp / -0.44T | -8.9pp / -0.56T | `ridgebreaker` (-2.13T) | **高风险赌注**（ace Solo 正贡献，非熟练玩家易触发 `1.46x` 破防失血） |
 | `ballistics-sniper-horizon` **远界惯性** | 4/6 | +0.0pp / -0.87T | -3.3pp / -0.07T | -1.7pp / -0.37T | **-15.0pp** / -0.20T | `tidereel` (-1.80T) | **偏弱/待解耦**（4J 改 `1.23x/350/0.70x` 后 tactical `-10.0pp→-3.3pp`、ace Solo `-11.7pp→-1.7pp`；`farThreshold=650`/`farCrit=0.14` 被跨组测试硬锁） |
-| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.0pp / -0.75T | **-8.3pp** / +0.10T | -3.3pp / -0.53T | **-21.7pp** / **-1.17T** | `mawbore` (-2.67T) | **明显弱势**（均值直伤 `1.00x` 却奇数零击退/偶数零破甲，严重拖累 `mawbore`；`75%/125%` 被 `@tide-cards` 单测硬锁，已提解耦单） |
-| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.19T** | -1.1pp / -0.30T | **-7.8pp** / **-1.14T** | **-28.9pp** / -0.52T | `cinderlob` (-3.40T) | **全场最弱/明显拖后腿**（修复 `<= 25%` 实机边界后仍双档垫底：为吃 `<= 25%` 放弃红线 `+45%` 并叠 `-10%` 散热与 `0.73x` 高热罚；全部 6 个参数被 `@tide-qa` 与 `@tide-cards` 单测硬锁，待跨组解耦后重构） |
+| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.0pp / -0.75T | **-8.3pp** / +0.10T | -3.3pp / -0.53T | **-21.7pp** / **-1.17T** | `mawbore` (-2.67T) | **明显弱势（已解耦，待 Commit 5E 机制重构）**（均值直伤 `1.00x` 却奇数零击退/偶数零破甲，严重拖累 `mawbore`；`@tide-cards` 已于 `363a15e` 完成基础卡测试字面量 SSOT 解耦） |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.19T** | -1.1pp / -0.30T | **-7.8pp** / **-1.14T** | **-28.9pp** / -0.52T | `cinderlob` (-3.40T) | **全场最弱/明显拖后腿（已部分解耦，待 Commit 5E 重构）**（修复 `<= 25%` 实机边界并在 Commit 5B 将高热罚小调为 `54% / 0.74x` 后仍双档垫底：为吃 `<= 25%` 放弃红线 `+45%` 并叠 `-10%` 散热；`@tide-cards` 已于 `363a15e` 解耦基础卡字面量，剩余 `@tide-qa` 动态不等式内放宽 `coldThreshold` 与排除高热滞炮将于 Commit 5E 落地） |
 
 
