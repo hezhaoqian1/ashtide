@@ -2193,5 +2193,218 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         '52201',
       ]);
     });
+
+    it('[R66-D1] eliminates mod-1024 enemy/projectile ID thrashing via 4-way set-associative cache (0 steady-state String() calls across 4 colliding IDs + clean round-robin eviction on 5th)', () => {
+      const sim = createSimState(6601, { enableUpgrades: false });
+      const ID_W0 = 42;
+      const ID_W1 = 42 + 1024; // 1066
+      const ID_W2 = 42 + 2048; // 2090
+      const ID_W3 = 42 + 3072; // 3114
+      const ID_W4 = 42 + 4096; // 4138
+      expect(ID_W0 & 1023).toBe(42);
+      expect(ID_W1 & 1023).toBe(42);
+      expect(ID_W2 & 1023).toBe(42);
+      expect(ID_W3 & 1023).toBe(42);
+      expect(ID_W4 & 1023).toBe(42);
+
+      sim.ashers = [
+        makeSimAsherForAdapter(ID_W0, { isBoss: true, kind: 'tidebringer-veilcaster', archetype: 'warden' }),
+        makeSimAsherForAdapter(ID_W1, { summonerBossId: ID_W0 }),
+      ];
+      sim.projectiles = [
+        makeSimProjectileForAdapter(ID_W2),
+        makeSimProjectileForAdapter(ID_W3),
+      ];
+
+      const collidingEvents: readonly SimEvent[] = [
+        {
+          type: 'hit',
+          tick: 155,
+          targetId: ID_W0,
+          x: 270,
+          y: 220,
+          damage: 25,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 25,
+          armorMitigated: 0,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+        {
+          type: 'hit',
+          tick: 155,
+          targetId: ID_W1,
+          x: 190,
+          y: 260,
+          damage: 18,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 18,
+          armorMitigated: 0,
+          hardness: 0,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+        {
+          type: 'boss_ability',
+          tick: 155,
+          targetId: ID_W0,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 220,
+          value: 1,
+        },
+      ];
+
+      // Warm Frame 1
+      const warmSnap = adaptSimStateToRenderSnapshot(sim);
+      const warmEvs = adaptSimEventsToRenderEvents(collidingEvents, sim);
+      expect(warmSnap.enemies.map((e) => e.id)).toEqual(['42', '1066']);
+      expect(warmSnap.enemies.map((e) => e.summonerBossId)).toEqual([undefined, '42']);
+      expect(warmSnap.projectiles.map((p) => p.id)).toEqual(['2090', '3114']);
+      expect(warmEvs.map((e) => ('targetId' in e ? e.targetId : undefined))).toEqual([
+        '42',
+        '1066',
+        '42',
+      ]);
+
+      // 10 steady-state frames across BOTH snapshot & event adapters -> 0 String() calls!
+      const steadySpy = vi.spyOn(globalThis, 'String');
+      let steadyCalls = -1;
+      try {
+        for (let frame = 0; frame < 10; frame += 1) {
+          sim.ashers[0]!.y += 1;
+          sim.projectiles[0]!.y -= 2;
+          const snap = adaptSimStateToRenderSnapshot(sim);
+          const evs = adaptSimEventsToRenderEvents(collidingEvents, sim);
+          expect(snap.enemies[0]!.id).toBe('42');
+          expect(snap.enemies[1]!.id).toBe('1066');
+          expect(snap.enemies[1]!.summonerBossId).toBe('42');
+          expect(snap.projectiles[0]!.id).toBe('2090');
+          expect(snap.projectiles[1]!.id).toBe('3114');
+          expect(evs[0]?.type === 'hit' && evs[0].targetId).toBe('42');
+          expect(evs[1]?.type === 'hit' && evs[1].targetId).toBe('1066');
+          expect(evs[2]?.type === 'boss_ability' && evs[2].targetId).toBe('42');
+        }
+        steadyCalls = steadySpy.mock.calls.length;
+      } finally {
+        steadySpy.mockRestore();
+      }
+      expect(
+        steadyCalls,
+        '[R66-D1] 4 simultaneous mod-1024 colliding IDs across 10 steady-state frames must incur 0 String() calls',
+      ).toBe(0);
+
+      // 5th colliding ID (4138) cleanly round-robin evicts way 0 (42) without returning a stale string
+      sim.ashers = [
+        makeSimAsherForAdapter(ID_W4),
+        makeSimAsherForAdapter(ID_W1),
+      ];
+      sim.projectiles = [
+        makeSimProjectileForAdapter(ID_W2),
+        makeSimProjectileForAdapter(ID_W3),
+      ];
+      const evictSpy = vi.spyOn(globalThis, 'String');
+      let evictCalls = -1;
+      let evictEnemyIds: string[] = [];
+      let evictProjIds: string[] = [];
+      try {
+        const snapEvict = adaptSimStateToRenderSnapshot(sim);
+        evictCalls = evictSpy.mock.calls.length;
+        evictEnemyIds = snapEvict.enemies.map((e) => e.id);
+        evictProjIds = snapEvict.projectiles.map((p) => p.id);
+      } finally {
+        evictSpy.mockRestore();
+      }
+      expect(evictCalls, '5th colliding ID only stringifies itself while ways 1..3 remain hot').toBe(1);
+      expect(evictEnemyIds).toEqual(['4138', '1066']);
+      expect(evictProjIds).toEqual(['2090', '3114']);
+
+      // Re-reading evicted ID (42) re-populates cleanly with zero stale string bleed
+      sim.ashers = [
+        makeSimAsherForAdapter(ID_W0),
+        makeSimAsherForAdapter(ID_W4),
+      ];
+      const reReadSnap = adaptSimStateToRenderSnapshot(sim);
+      expect(reReadSnap.enemies.map((e) => e.id)).toEqual(['42', '4138']);
+      expect(reReadSnap.projectiles.map((p) => p.id)).toEqual(['2090', '3114']);
+    });
+
+    it('[R36-C2-2] forwards explicit boss_ability counterplayBreak booleans (true, false) and omits undefined in adaptSimEventsToRenderEvents', () => {
+      const sim = createSimState(3622, { enableUpgrades: false });
+      const bossId = 62_100;
+      const tetherEvents: readonly SimEvent[] = [
+        {
+          type: 'boss_ability',
+          tick: 400,
+          targetId: bossId,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 0,
+          backfireShieldDamage: 46,
+          counterplayBreak: true,
+        },
+        {
+          type: 'boss_ability',
+          tick: 401,
+          targetId: bossId,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 0,
+          counterplayBreak: false,
+        },
+        {
+          type: 'boss_ability',
+          tick: 402,
+          targetId: bossId,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 260,
+          value: 2,
+        },
+      ];
+
+      const rendered = adaptSimEventsToRenderEvents(tetherEvents, sim);
+      expect(rendered.length).toBe(3);
+
+      const trueEv = rendered[0]!;
+      expect(trueEv.type).toBe('boss_ability');
+      if (trueEv.type === 'boss_ability') {
+        expect(trueEv.value).toBe(0);
+        expect(trueEv.backfireShieldDamage).toBe(46);
+        expect(trueEv.counterplayBreak).toBe(true);
+      }
+
+      const falseEv = rendered[1]!;
+      expect(falseEv.type).toBe('boss_ability');
+      if (falseEv.type === 'boss_ability') {
+        expect(falseEv.value).toBe(0);
+        expect(falseEv.backfireShieldDamage).toBeUndefined();
+        expect('counterplayBreak' in falseEv).toBe(true);
+        expect(falseEv.counterplayBreak).toBe(false);
+      }
+
+      const omittedEv = rendered[2]!;
+      expect(omittedEv.type).toBe('boss_ability');
+      if (omittedEv.type === 'boss_ability') {
+        expect(omittedEv.value).toBe(2);
+        expect('counterplayBreak' in omittedEv).toBe(false);
+        expect(omittedEv.counterplayBreak).toBeUndefined();
+      }
+    });
   });
 });

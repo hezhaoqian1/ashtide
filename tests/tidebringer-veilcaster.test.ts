@@ -69,6 +69,7 @@ import {
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  isTidebringerBarrageCoreExposed,
   notifySummonedEscortKilled,
 } from '../src/sim/tidebringer.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
@@ -2117,7 +2118,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     }
   });
 
-  it('14. [Commit #75A / R65-D1] sets counterplayBreak: true strictly on genuine player final-anchor tether break (with or without shield) and omits it on creation, breach (even with Aegis absorb + same-tick fodder kill), self-destruct, phase unlink, and transition-invuln kill', () => {
+  it('14. [Commit #75A / R65-D1 + Commit #75C / R36-C2-2] emits counterplayBreak: true strictly on genuine player final-anchor tether break, explicit counterplayBreak: false on all non-player value=0 breaks, and omits it on value>0 creation/relock', () => {
     // 14A. Tether creation (value > 0) never sets counterplayBreak
     const state = createSimState(75101, {
       totalTides: 1,
@@ -2217,7 +2218,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(unshieldedBreakEv?.backfireShieldDamage).toBeUndefined();
     expect(unshieldedBreakEv?.counterplayBreak).toBe(true);
 
-    // 14D. Wall breach absorbed by #14 Aegis ON THE EXACT SAME TICK as an unrelated fodder kill -> counterplayBreak MUST be omitted
+    // 14D. Wall breach absorbed by #14 Aegis ON THE EXACT SAME TICK as an unrelated fodder kill -> counterplayBreak MUST be explicit false
     {
       const breachState = createSimState(75102, {
         totalTides: 1,
@@ -2283,11 +2284,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(breachTetherEv).toBeDefined();
-      expect(breachTetherEv?.counterplayBreak).not.toBe(true);
-      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+      expect(breachTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14D-2. Wall breach absorbed by ventBarrierHp (#16/#49/#50 shield absorb) on same tick as unrelated fodder kill -> counterplayBreak omitted
+    // 14D-2. Wall breach absorbed by ventBarrierHp (#16/#49/#50 shield absorb) on same tick as unrelated fodder kill -> counterplayBreak: false
     {
       const shieldAbsorbState = createSimState(75106, {
         totalTides: 1,
@@ -2349,10 +2349,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(absorbTetherEv).toBeDefined();
-      expect(absorbTetherEv?.counterplayBreak).toBeUndefined();
+      expect(absorbTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14E. Self-destruct ranged attack (1 -> 0) omits counterplayBreak
+    // 14E. Self-destruct ranged attack (1 -> 0) emits explicit counterplayBreak: false
     {
       const sdState = createSimState(75103, {
         totalTides: 1,
@@ -2386,10 +2386,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(sdTetherEv).toBeDefined();
-      expect(sdTetherEv?.counterplayBreak).toBeUndefined();
+      expect(sdTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14F. Phase-change P1 -> P2 auto-unlink omits counterplayBreak
+    // 14F. Phase-change P1 -> P2 auto-unlink emits explicit counterplayBreak: false
     {
       const phaseState = createSimState(75104, {
         totalTides: 1,
@@ -2419,10 +2419,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       }
       expect(pBoss.formIndex).toBe(2);
       expect(phaseUnlinkEv).toBeDefined();
-      expect(phaseUnlinkEv?.counterplayBreak).toBeUndefined();
+      expect(phaseUnlinkEv?.counterplayBreak).toBe(false);
     }
 
-    // 14G. Anchor killed while Boss is in phaseTransitionTicks > 0 omits counterplayBreak
+    // 14G. Anchor killed while Boss is in phaseTransitionTicks > 0 emits explicit counterplayBreak: false
     {
       const invulnState = createSimState(75105, {
         totalTides: 1,
@@ -2463,7 +2463,39 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           );
       }
       expect(transBreakEv).toBeDefined();
-      expect(transBreakEv?.counterplayBreak).toBeUndefined();
+      expect(transBreakEv?.counterplayBreak).toBe(false);
+    }
+
+    // 14H. Passive syncTidebringerShieldTetherCount drop (activeTetherCount > 0 -> 0 with no live linked escorts) emits explicit counterplayBreak: false
+    {
+      const syncState = createSimState(75107, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const syncBoss = findBoss(syncState);
+      syncBoss.x = TURRET_X;
+      syncBoss.y = 300;
+      syncBoss.speed = 0;
+      syncBoss.vy = 0;
+      stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      syncBoss.summonCooldownTicks = 9999;
+      expect(syncBoss.activeTetherCount).toBe(2);
+      // Remove escorts silently without notifySummonedEscortKilled so stepTidebringerAbilities -> syncTidebringerShieldTetherCount emits value: 0
+      syncState.ashers = [syncBoss];
+      const syncEvs = stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const syncBreakEv = syncEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(syncBreakEv).toBeDefined();
+      expect(syncBreakEv?.counterplayBreak).toBe(false);
     }
   });
 
@@ -2598,6 +2630,17 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       crownBoss.surgeTicksLeft = 12;
       crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
       crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 0 })).toBe(true);
+      expect(
+        isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: BARRAGE_CORE_EXPOSED_HARDNESS + 5e-7 }),
+      ).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: p2.armorHardness })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hp: 0 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, isBoss: false })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, telegraphKind: 'lunge_surge' })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, tidebringerId: 'tidebringer-veilcaster' })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: Number.NaN })).toBe(false);
 
       // Player kills final anchor -> stagger clears telegraph/surge AND restores P2 armorHardness (0.38) & shieldDamageReduction (0.24)
       anchor.hp = 0;
@@ -2638,6 +2681,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(crownBoss.hardness).toBe(p2.armorHardness);
       expect(crownBoss.baseHardness).toBe(p2.armorHardness);
       expect(crownBoss.shieldDamageReduction).toBe(p2.shieldDamageReduction);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(false);
     }
 
     // 15C. Negative guard: non-player breach does NOT apply stagger or clear unrelated telegraph / surge / core-exposed stats
@@ -2683,7 +2727,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(breachTetherEv).toBeDefined();
-      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+      expect(breachTetherEv?.counterplayBreak).toBe(false);
       expect(bBoss.activeTetherCount).toBe(0);
       expect(bBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
       expect(bBoss.telegraphKind).toBe('ranged_barrage');
@@ -2694,6 +2738,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(bBoss.surgeTicksLeft).toBe(18);
       expect(bBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
       expect(bBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+      expect(isTidebringerBarrageCoreExposed(bBoss)).toBe(false);
     }
 
     // 15D. Non-player unlink on core-exposure Boss (tidebringer-ashencrown P2) also preserves telegraph, surge & exposed defense stats
@@ -2747,6 +2792,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       crownBoss.surgeTicksLeft = 12;
       crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
       crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
 
       // Non-player removal (no matching kill event)
       anchor.hp = 0;
@@ -2761,7 +2807,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(unlinkEv).toBeDefined();
-      expect(unlinkEv?.counterplayBreak).toBeUndefined();
+      expect(unlinkEv?.counterplayBreak).toBe(false);
       expect(crownBoss.activeTetherCount).toBe(0);
       expect(crownBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
       expect(crownBoss.telegraphKind).toBe('ranged_barrage');
@@ -2772,6 +2818,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(crownBoss.surgeTicksLeft).toBe(12);
       expect(crownBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
       expect(crownBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
     }
   });
 });

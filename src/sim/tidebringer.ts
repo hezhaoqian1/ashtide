@@ -86,6 +86,24 @@ function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean
   return asher.tidebringerId === 'tidebringer-ashencrown';
 }
 
+/**
+ * Zero-GC pure SSOT predicate: true when a live `tidebringer-ashencrown` Boss is actively
+ * charging `ranged_barrage` with core armor exposed (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`).
+ */
+export function isTidebringerBarrageCoreExposed(
+  asher: Pick<Asher, 'isBoss' | 'tidebringerId' | 'telegraphKind' | 'hardness' | 'hp' | 'shield'>,
+): boolean {
+  return (
+    asher.isBoss &&
+    Number.isFinite(asher.hp) &&
+    asher.hp > 0 &&
+    isBarrageCoreExposureBoss(asher) &&
+    asher.telegraphKind === 'ranged_barrage' &&
+    Number.isFinite(asher.hardness) &&
+    asher.hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6
+  );
+}
+
 function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): void {
   if (!isBarrageCoreExposureBoss(asher)) {
     return;
@@ -401,7 +419,7 @@ export function notifySummonedEscortKilled(
         y: boss.y,
         value: 0,
         ...(actualBackfire > 0 ? { backfireShieldDamage: actualBackfire } : {}),
-        ...(isPlayerTetherCounterplay ? { counterplayBreak: true } : {}),
+        counterplayBreak: isPlayerTetherCounterplay,
       });
       if (shieldBrokenByBackfire) {
         onBossShieldBroken?.(state, boss, events);
@@ -1176,6 +1194,7 @@ export function transitionTidebringerPhase(
       x: asher.x,
       y: asher.y,
       value: 0,
+      counterplayBreak: false,
     });
   }
 
@@ -1505,6 +1524,7 @@ function syncTidebringerShieldTetherCount(
       x: asher.x,
       y: asher.y,
       value: 0,
+      counterplayBreak: false,
     });
   } else if (prevCount === 0 && nextCount > 0) {
     events.push({
