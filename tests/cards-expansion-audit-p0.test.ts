@@ -3810,6 +3810,14 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     const evsLegit = stepAndCollect(s2, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
     const hitLegit = evsLegit.find((e) => e.type === 'hit');
     expect(hitLegit && hitLegit.type === 'hit' ? hitLegit.damage : 0, 'legitimate >=0.30s return shot must deal 1.12x (112)').toBeCloseTo(112, 1);
+
+    // 3. Upshift burst -> 1 shot -> emergency downshift back to origin (T1 -> T2 -> 1 shot -> T1, paying real T2 surcharge & heat) preserves surge!
+    const s3 = mk(92003);
+    stepSim(s3, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
+    expect(s3.expansionMods!.gearshiftSurgeShotsUsed).toBe(1);
+    for (let t = 0; t < 4; t += 1) stepSim(s3, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    stepSim(s3, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    expect(s3.expansionMods!.gearshiftSurgeOriginTier, 'paid upshift 1-shot emergency downshift must NOT strip surge').toBe(1);
   });
 
   it('[AUD-03 | P1] #24 furnace-overpressure suppresses redline +45% on armed shot even after leaving Tier 3 at 85% heat', () => {
@@ -4030,14 +4038,14 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     const v1Blasts = v1Evs.filter((e) => e.type === 'overkill_blast');
     expect(s.kills, 'all 3 fragile enemies must die across multiple ticks').toBe(3);
     expect(v1Blasts.length, 'single piercing volley across multiple ticks must trigger AT MOST 1 overkill_blast').toBe(1);
-    expect(s.expansionMods!.overkillLastVolleyId).toBeGreaterThan(0);
+    expect(s.expansionMods!.overkillVolleyIds?.length ?? 0).toBe(1);
 
-    // Conditional hash check (0 baseline drift + non-negative sensitivity)
+    // Conditional hash check (0 baseline drift + non-empty table sensitivity)
     const hSet = hashSimState(s);
-    const savedVid = s.expansionMods!.overkillLastVolleyId;
-    s.expansionMods!.overkillLastVolleyId = (savedVid ?? 1) + 1;
+    const savedVid = s.expansionMods!.overkillVolleyIds![0]!;
+    s.expansionMods!.overkillVolleyIds![0] = savedVid + 1;
     expect(hashSimState(s)).not.toBe(hSet);
-    s.expansionMods!.overkillLastVolleyId = savedVid;
+    s.expansionMods!.overkillVolleyIds![0] = savedVid;
     expect(hashSimState(createSimState(96001, { enableUpgrades: false, includeExpansionCards: false }))).toBe(baseHash);
 
     // Next volley (new volleyId) CAN trigger a fresh overkill_blast!
@@ -4045,5 +4053,38 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     s.turret.fireCooldown = 0;
     const v2Evs = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     expect(v2Evs.filter((e) => e.type === 'overkill_blast').length, 'fresh volleyId must trigger a new overkill_blast').toBe(1);
+
+    // Interleaved in-flight volley regression (1cd397c6 P2): tidereel Volley 1 outbound kill -> Volley 2 outbound kill -> Volley 1 return kill => exactly 2 total blasts (not 3!)
+    const tr = createSimState(96003, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+      turretSpec: { ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel).turretSpec, damage: 220, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(tr);
+    expect(applyUpgradeCard(tr, 'ballistics-overkill-concussion')).toBe(true);
+    // Target A killed by Volley 1 outbound; Target C waits near rear for Volley 1 return while Volley 2 kills Target B on a side lane!
+    tr.ashers = [
+      makeTestAsher({ id: 96021, x: TURRET_X, y: 660, hp: 5, maxHp: 5, radius: 16, speed: 0, vy: 0 }),
+      makeTestAsher({ id: 96022, x: TURRET_X + 18, y: 640, hp: 5000, maxHp: 5000, radius: 16, speed: 0, vy: 0 }),
+      makeTestAsher({ id: 96023, x: TURRET_X + 50, y: 660, hp: 5, maxHp: 5, radius: 18, speed: 0, vy: 0 }),
+      makeTestAsher({ id: 96024, x: TURRET_X + 66, y: 640, hp: 5000, maxHp: 5000, radius: 16, speed: 0, vy: 0 }),
+    ];
+    // Fire Volley 1 straight up (kills 96021 outbound), then 25 ticks later fire Volley 2 right (kills 96023 outbound), then spawn 96025 on Volley 1's return lane
+    const trEvs: SimEvent[] = [];
+    for (let tick = 0; tick < 110; tick += 1) {
+      if (tick === 24) {
+        tr.turret.fireCooldown = 0;
+      }
+      if (tick === 36) {
+        // Spawn fragile target directly on Volley 1's return convergence lane near turret (after Volley 2 has already triggered!)
+        tr.ashers.push(makeTestAsher({ id: 96025, x: TURRET_X, y: 760, hp: 5, maxHp: 5, radius: 44, speed: 0, vy: 0 }));
+        tr.ashers.push(makeTestAsher({ id: 96026, x: TURRET_X + 20, y: 785, hp: 5000, maxHp: 5000, radius: 16, speed: 0, vy: 0 }));
+      }
+      const aimX = tick >= 24 && tick <= 26 ? TURRET_X + 110 : TURRET_X;
+      const holdFire = tick === 0 || tick === 24;
+      trEvs.push(...stepSim(tr, { aimX, aimY: 420, holdFire }));
+    }
+    expect(tr.kills, 'Volley 1 outbound + Volley 2 outbound + Volley 1 return must all kill their fragile targets').toBe(3);
+    expect(trEvs.filter((e) => e.type === 'overkill_blast').length, 'interleaved tidereel Volley 1 return must NOT bypass per-volley cap').toBe(2);
   });
 });

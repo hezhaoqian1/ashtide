@@ -80,7 +80,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     overkillMaxBaseDamageMult: 0,
     overkillMaxTriggersPerTick: 0,
     overkillTriggersThisTick: 0,
-    overkillLastVolleyId: -1,
+    overkillVolleyIds: [],
     hasEmberDetonator: false,
     emberDirectDamageMult: 1,
     emberMaxChargesPerTarget: 0,
@@ -1273,7 +1273,8 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.maxTriggersPerTick, 1, 1, 20)),
       );
       em.overkillTriggersThisTick = 0;
-      em.overkillLastVolleyId = -1;
+      if (Array.isArray(em.overkillVolleyIds)) em.overkillVolleyIds.length = 0;
+      else em.overkillVolleyIds = [];
       break;
     }
 
@@ -1894,7 +1895,8 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   }
   if (em.hasOverkillConcussion === true) {
     em.overkillTriggersThisTick = 0;
-    em.overkillLastVolleyId = -1;
+    if (Array.isArray(em.overkillVolleyIds)) em.overkillVolleyIds.length = 0;
+    else em.overkillVolleyIds = [];
   }
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
@@ -1999,7 +2001,8 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasOverkillConcussion === true) {
     em.overkillTriggersThisTick = 0;
-    em.overkillLastVolleyId = -1;
+    if (Array.isArray(em.overkillVolleyIds)) em.overkillVolleyIds.length = 0;
+    else em.overkillVolleyIds = [];
   }
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
@@ -2364,9 +2367,10 @@ export function onThrottleChangeExpansion(
       nextTier === em.gearshiftSurgeOriginTier &&
       ((em.gearshiftSurgeShotsUsed ?? 0) === 0 ||
         ((em.gearshiftSurgeShotsUsed ?? 0) <= 1 &&
+          nextTier > prevTier &&
           (em.gearshiftWindowDurationTicks ?? 48) - (em.gearshiftSurgeWindowTicks ?? 0) < 18))
     ) {
-      // Sentinel 4 = flicked back to camped origin tier (0 shots fired, or <= 1 shot within < 0.30s):
+      // Sentinel 4 = flicked back to camped origin tier (0 shots fired in any direction, or downshifted & fired <= 1 shot then flicked back up within < 0.30s):
       // strip offensive damage (+12%) & crit (+18%) payoff while keeping defensive 0.65x heat discount intact for vent cycles.
       em.gearshiftSurgeOriginTier = 4;
     }
@@ -5122,8 +5126,12 @@ export function onAsherKilledExpansion(
     if (triggersSoFar >= maxPerTick) {
       return;
     }
-    if (volleyId > 0 && em.overkillLastVolleyId === volleyId) {
-      return;
+    if (volleyId > 0 && Array.isArray(em.overkillVolleyIds)) {
+      for (let i = 0; i < em.overkillVolleyIds.length; i += 1) {
+        if (em.overkillVolleyIds[i] === volleyId) {
+          return;
+        }
+      }
     }
 
     const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.45, 0.45, 0, 10);
@@ -5133,7 +5141,23 @@ export function onAsherKilledExpansion(
     if (blastDmg > 0) {
       em.overkillTriggersThisTick = triggersSoFar + 1;
       if (volleyId > 0) {
-        em.overkillLastVolleyId = volleyId;
+        const ids = Array.isArray(em.overkillVolleyIds)
+          ? em.overkillVolleyIds
+          : (em.overkillVolleyIds = []);
+        if (ids.length < 8) {
+          ids.push(volleyId);
+        } else {
+          let oldestIdx = 0;
+          let oldestId = Number.MAX_SAFE_INTEGER;
+          for (let i = 0; i < ids.length; i += 1) {
+            const id = ids[i] ?? -1;
+            if (id < oldestId) {
+              oldestId = id;
+              oldestIdx = i;
+            }
+          }
+          ids[oldestIdx] = volleyId;
+        }
       }
       const coneAngle = hitAngle;
       const halfAngleRad =

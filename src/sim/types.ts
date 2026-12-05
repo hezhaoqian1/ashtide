@@ -594,7 +594,7 @@ export interface ExpansionCardModifiers {
   overkillMaxBaseDamageMult: number;
   overkillMaxTriggersPerTick: number;
   overkillTriggersThisTick: number;
-  overkillLastVolleyId?: number;
+  overkillVolleyIds?: number[];
   hasEmberDetonator: boolean;
   emberDirectDamageMult: number;
   emberMaxChargesPerTarget: number;

@@ -604,8 +604,11 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.overkillMaxBaseDamageMult ?? 0);
   h = hashInt32(h, em?.overkillMaxTriggersPerTick ?? 0);
   h = hashInt32(h, em?.overkillTriggersThisTick ?? 0);
-  if (em !== undefined && em.overkillLastVolleyId !== undefined && em.overkillLastVolleyId >= 0) {
-    h = hashInt32(hashInt32(h, 0x4f564b31), em.overkillLastVolleyId);
+  if (em !== undefined && Array.isArray(em.overkillVolleyIds) && em.overkillVolleyIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x4f564b31), em.overkillVolleyIds.length);
+    for (let i = 0; i < em.overkillVolleyIds.length; i += 1) {
+      h = hashInt32(h, em.overkillVolleyIds[i] ?? 0);
+    }
   }
   h = hashBool(h, em?.hasEmberDetonator === true);
   h = hashFloat64(h, em?.emberDirectDamageMult ?? 1);
