@@ -1470,7 +1470,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.onboardingConfirmLabel.visible).toBe(false);
     expect(s.onboardingPromptLabel.visible).toBe(true);
     expect(s.onboardingStepTagLabel.text).toBe('2/3');
-    expect(s.onboardingPromptLabel.text).toBe('点下方 -/+ 换档 · 红线区 +45%伤');
+    expect(s.onboardingPromptLabel.text).toBe('轻点档位或-/+换档 · 红线 +45%伤');
 
     // Emit throttle_change -> Step 2 completes & persists shiftedThrottle=true immediately (confirm toast active for 1100ms)
     s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);

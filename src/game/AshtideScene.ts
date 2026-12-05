@@ -4841,12 +4841,22 @@ export class AshtideScene extends Phaser.Scene {
     visualTimeMs: number;
     launchButtonTone: ShowcaseLaunchButtonTone;
     showTurretSwitchers: boolean;
+    activeTurretIndex: number;
+    turretCount: number;
+    equippedTurretIndex: number;
+    unlockedTurretMask: number;
+    affordableTurretMask: number;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
     launchButtonTone: 'amber',
     showTurretSwitchers: true,
+    activeTurretIndex: 0,
+    turretCount: META_TURRET_UNLOCKS.length,
+    equippedTurretIndex: 0,
+    unlockedTurretMask: 0,
+    affordableTurretMask: 0,
   };
   private readonly showcaseHitAudioScratch = {
     isCrit: false,
@@ -4864,6 +4874,10 @@ export class AshtideScene extends Phaser.Scene {
   private cachedShowcaseActionRestartArmed = false;
   private cachedShowcaseActionReadOnly = false;
   private cachedShowcaseActionDevTurretId: TurretId | null = null;
+  private cachedShowcaseRosterMetaRevision = -1;
+  private cachedShowcaseRosterReadOnly = false;
+  private cachedShowcaseRosterDevTurretId: TurretId | null = null;
+  private cachedShowcaseRosterTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
   private settlementRollMs = 0;
@@ -36126,6 +36140,10 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedShowcaseActionRestartArmed = false;
     this.cachedShowcaseActionReadOnly = false;
     this.cachedShowcaseActionDevTurretId = null;
+    this.cachedShowcaseRosterMetaRevision = -1;
+    this.cachedShowcaseRosterReadOnly = false;
+    this.cachedShowcaseRosterDevTurretId = null;
+    this.cachedShowcaseRosterTurretId = null;
   }
 
   private getShowcaseActionState(
@@ -37327,6 +37345,49 @@ export class AshtideScene extends Phaser.Scene {
       activeMidRunProgress,
       restartArmed,
     );
+
+    const devCardsReadOnly = this.isMetaPersistenceDisabled();
+    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    if (
+      this.cachedShowcaseRosterMetaRevision !== this.metaStoreRevision ||
+      this.cachedShowcaseRosterReadOnly !== devCardsReadOnly ||
+      this.cachedShowcaseRosterDevTurretId !== devTurretId ||
+      this.cachedShowcaseRosterTurretId !== def.id
+    ) {
+      const metaState = this.getMetaStore().getState();
+      const unlockedIds = metaState.unlockedTurretIds;
+      const ash = metaState.ash;
+      const selectedTurretId = devTurretId ?? metaState.selectedTurretId;
+      const rosterCount = META_TURRET_UNLOCKS.length;
+      let activeTurretIndex = -1;
+      let equippedTurretIndex = -1;
+      let unlockedTurretMask = 0;
+      let affordableTurretMask = 0;
+      for (let i = 0; i < rosterCount; i += 1) {
+        const entry = META_TURRET_UNLOCKS[i]!;
+        const bit = 1 << i;
+        if (entry.id === def.id) {
+          activeTurretIndex = i;
+        }
+        if (unlockedIds.includes(entry.id)) {
+          unlockedTurretMask |= bit;
+          if (entry.id === selectedTurretId) {
+            equippedTurretIndex = i;
+          }
+        } else if (!devCardsReadOnly && ash >= entry.cost) {
+          affordableTurretMask |= bit;
+        }
+      }
+      this.showcaseRenderOptsScratch.activeTurretIndex = activeTurretIndex;
+      this.showcaseRenderOptsScratch.turretCount = rosterCount;
+      this.showcaseRenderOptsScratch.equippedTurretIndex = equippedTurretIndex;
+      this.showcaseRenderOptsScratch.unlockedTurretMask = unlockedTurretMask;
+      this.showcaseRenderOptsScratch.affordableTurretMask = affordableTurretMask;
+      this.cachedShowcaseRosterMetaRevision = this.metaStoreRevision;
+      this.cachedShowcaseRosterReadOnly = devCardsReadOnly;
+      this.cachedShowcaseRosterDevTurretId = devTurretId;
+      this.cachedShowcaseRosterTurretId = def.id;
+    }
 
     this.showcaseRenderOptsScratch.flashEnabled = this.accessibility.flashEnabled;
     this.showcaseRenderOptsScratch.flashIntensity = this.accessibility.flashIntensity;

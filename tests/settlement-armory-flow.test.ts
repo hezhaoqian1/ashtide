@@ -22,6 +22,7 @@ import {
   SETTLEMENT_NEW_BEST_BADGE,
   SHOWCASE_NEXT_BTN,
   SHOWCASE_PREV_BTN,
+  SHOWCASE_ROSTER_STRIP_RECT,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
@@ -10190,6 +10191,163 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.events.emit('shutdown');
     } finally {
       (globalThis as Record<string, unknown>).document = origDoc;
+    }
+  });
+
+  it('52. [Wave-22A] Live Showcase 6-turret roster progress strip wiring in renderTurretShowcaseOverlay (0-GC, 0-earcut, live switching/unlocking, ?cards=all readOnly)', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const getRosterPips = (
+      rects: ReadonlyArray<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>,
+    ) =>
+      rects
+        .filter(
+          (r) =>
+            r.x >= SHOWCASE_ROSTER_STRIP_RECT.x &&
+            r.x + r.w <= SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w &&
+            r.y >= SHOWCASE_ROSTER_STRIP_RECT.y &&
+            r.y + r.h <= SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+        )
+        .sort((a, b) => a.x - b.x);
+
+    const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+    const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    try {
+      // --- Part A: Live normal profile (100 ash, ashrain unlocked & equipped, ridgebreaker cost 80 affordable) ---
+      const mem = createMemoryStorage();
+      const seed = createDefaultMetaSaveData();
+      saveMetaSave(mem, { ...seed, ash: 100, totalAshEarned: 100 });
+      win.location.search = '';
+      win.localStorage = mem;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.openArmory(0);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+
+      // Zero-GC invariant: steady-state renderTurretShowcaseOverlay calls neither getCatalogSnapshot() nor getState()
+      const snapshotSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot');
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      scene.update(250, 16);
+      scene.update(266, 16);
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      snapshotSpy.mockRestore();
+      getStateSpy.mockRestore();
+
+      // Zero earcut/strokePath on overlayGfx
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.fillCircleCalls).toBe(0);
+      expect(s.overlayGfx.arcCalls).toBe(0);
+
+      // 1/6: viewing ashrain (active equipped -> gold), ridgebreaker affordable (amber), 2..5 locked (slate)
+      const pips0 = getRosterPips(s.overlayGfx.fillRects);
+      expect(pips0).toHaveLength(6);
+      expect(pips0.map((p) => p.h)).toEqual([6, 4, 4, 4, 4, 4]);
+      expect(pips0.map((p) => p.color)).toEqual([
+        0xfbbf24, 0xf59e0b, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+
+      // Tap [>] -> 2/6 ridgebreaker (active locked affordable -> gold; ashrain inactive equipped -> emerald)
+      s.handleArmoryClick(nextCx, nextCy, false);
+      scene.update(300, 16);
+      const pips1 = getRosterPips(s.overlayGfx.fillRects);
+      expect(pips1).toHaveLength(6);
+      expect(pips1.map((p) => p.h)).toEqual([4, 6, 4, 4, 4, 4]);
+      expect(pips1.map((p) => p.color)).toEqual([
+        0x4ade80, 0xfbbf24, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+
+      // Tap [>] -> 3/6 mawbore (active locked unaffordable -> light slate; ashrain emerald; ridgebreaker amber)
+      s.handleArmoryClick(nextCx, nextCy, false);
+      scene.update(340, 16);
+      const pips2 = getRosterPips(s.overlayGfx.fillRects);
+      expect(pips2).toHaveLength(6);
+      expect(pips2.map((p) => p.h)).toEqual([4, 4, 6, 4, 4, 4]);
+      expect(pips2.map((p) => p.color)).toEqual([
+        0x4ade80, 0xf59e0b, 0xe2e8f0, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+
+      // Tap [<] back to ridgebreaker and unlock it (spends 80 ash -> 20 left, equips ridgebreaker in unlock mode)
+      s.handleArmoryClick(prevCx, prevCy, false);
+      scene.update(380, 16);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      advanceMs(scene, 200, 50);
+      const pipsUnlocked = getRosterPips(s.overlayGfx.fillRects);
+      expect(pipsUnlocked).toHaveLength(6);
+      expect(pipsUnlocked.map((p) => p.h)).toEqual([4, 6, 4, 4, 4, 4]);
+      expect(pipsUnlocked.map((p) => p.color)).toEqual([
+        0x38bdf8, 0xfbbf24, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+
+      // Tap [<] to preview ashrain (active unlocked non-equipped -> cyan; ridgebreaker inactive equipped -> emerald)
+      s.handleArmoryClick(prevCx, prevCy, false);
+      scene.update(620, 16);
+      const pipsUnlockedPreview = getRosterPips(s.overlayGfx.fillRects);
+      expect(pipsUnlockedPreview).toHaveLength(6);
+      expect(pipsUnlockedPreview.map((p) => p.h)).toEqual([6, 4, 4, 4, 4, 4]);
+      expect(pipsUnlockedPreview.map((p) => p.color)).toEqual([
+        0x7dd3fc, 0x4ade80, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+      s.events.emit('shutdown');
+
+      // --- Part B: ?cards=all (readOnly) suppresses affordableTurretMask strictly to 0 even with 500 ash ---
+      const roMem = createMemoryStorage();
+      saveMetaSave(roMem, { ...seed, ash: 500, totalAshEarned: 500 });
+      win.location.search = '?cards=all';
+      win.localStorage = roMem;
+
+      const roScene = new AshtideScene();
+      roScene.create();
+      const rs = roScene as unknown as SceneTestAccess;
+      rs.openArmory(0);
+      rs.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(roScene, 200, 50);
+
+      // Viewing ashrain (0/6): locked turrets 1..5 MUST be slate 0x64748b (never amber 0xf59e0b!)
+      const roPips0 = getRosterPips(rs.overlayGfx.fillRects);
+      expect(roPips0).toHaveLength(6);
+      expect(roPips0.map((p) => p.color)).toEqual([
+        0xfbbf24, 0x64748b, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+
+      // Tap [>] to ridgebreaker (1/6): active locked MUST be light slate 0xe2e8f0 (never gold 0xfbbf24!)
+      rs.handleArmoryClick(nextCx, nextCy, false);
+      roScene.update(300, 16);
+      const roPips1 = getRosterPips(rs.overlayGfx.fillRects);
+      expect(roPips1).toHaveLength(6);
+      expect(roPips1.map((p) => p.h)).toEqual([4, 6, 4, 4, 4, 4]);
+      expect(roPips1.map((p) => p.color)).toEqual([
+        0x4ade80, 0xe2e8f0, 0x64748b, 0x64748b, 0x64748b, 0x64748b,
+      ]);
+      rs.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });

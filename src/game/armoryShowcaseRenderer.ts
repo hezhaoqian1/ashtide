@@ -19,6 +19,11 @@ export interface ShowcaseModalRenderOptions {
   readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
   readonly launchButtonTone?: ShowcaseLaunchButtonTone;
   readonly showTurretSwitchers?: boolean;
+  readonly activeTurretIndex?: number;
+  readonly turretCount?: number;
+  readonly equippedTurretIndex?: number;
+  readonly unlockedTurretMask?: number;
+  readonly affordableTurretMask?: number;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -39,6 +44,8 @@ export const SHOWCASE_PREV_BTN: Rect = Object.freeze({ x: 44, y: 142, w: 44, h: 
 export const SHOWCASE_NEXT_BTN: Rect = Object.freeze({ x: 452, y: 142, w: 44, h: 44 });
 /** 2x2 stat-bar container below personality copy (556..622) and above CTA buttons (766..814). */
 export const SHOWCASE_STAT_BAR_AREA: Rect = Object.freeze({ x: 52, y: 632, w: 436, h: 112 });
+/** 6-turret Showcase roster progress strip centered at x=270 (clears stat bars 744 by 5px, touch CTA hitbox 759 by 4px, CTA 766 by 11px). */
+export const SHOWCASE_ROSTER_STRIP_RECT: Rect = Object.freeze({ x: 166, y: 749, w: 208, h: 6 });
 
 /** WCAG-verified color tokens shared by Settlement extras, Armory preview, and Turret Showcase. */
 export const ARMORY_SHOWCASE_COLORS = Object.freeze({
@@ -57,6 +64,8 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   launchMutedFill: 0x1e293b, launchMutedTrim: 0x64748b,
   launchDangerFill: 0xf87171, launchDangerTrim: 0xfecaca,
   closeFill: 0x1a202c, closeTrim: 0x94a3b8, closeText: 0xf1f5f9,
+  rosterPipActiveGold: 0xfbbf24, rosterPipActiveUnlocked: 0x7dd3fc, rosterPipActiveLocked: 0xe2e8f0,
+  rosterPipEquipped: 0x4ade80, rosterPipUnlocked: 0x38bdf8, rosterPipAffordable: 0xf59e0b, rosterPipLocked: 0x64748b,
 });
 
 const TWO_PI = Math.PI * 2;
@@ -457,6 +466,71 @@ function drawShowcaseTurretSwitchers(g: GraphicsLike): void {
   g.fillTriangle(nextCx + 7, nextCy, nextCx - 5, nextCy - 9, nextCx - 5, nextCy + 9);
 }
 
+const SHOWCASE_ROSTER_MAX_PIPS = 6;
+const SHOWCASE_ROSTER_PIP_W = 28;
+const SHOWCASE_ROSTER_PIP_GAP = 8;
+
+function drawShowcaseRosterStrip(
+  g: GraphicsLike, isUnlock: boolean, opts: ShowcaseModalRenderOptions,
+): void {
+  const rawActive = opts.activeTurretIndex;
+  if (rawActive === undefined || !Number.isFinite(rawActive)) return;
+  const rawCount = opts.turretCount;
+  const count = rawCount === undefined
+    ? SHOWCASE_ROSTER_MAX_PIPS
+    : rawCount === Number.POSITIVE_INFINITY
+      ? SHOWCASE_ROSTER_MAX_PIPS
+      : !Number.isFinite(rawCount)
+        ? 1
+        : Math.max(1, Math.min(SHOWCASE_ROSTER_MAX_PIPS, Math.trunc(rawCount)));
+  const activeIdx = Math.trunc(rawActive);
+  if (activeIdx < 0 || activeIdx >= count) return;
+
+  const rawEquipped = opts.equippedTurretIndex;
+  const equippedIdx = rawEquipped !== undefined && Number.isFinite(rawEquipped) ? Math.trunc(rawEquipped) : -1;
+  const rawUnlocked = opts.unlockedTurretMask;
+  const unlockedMask = rawUnlocked !== undefined && Number.isFinite(rawUnlocked) && rawUnlocked > 0
+    ? (Math.trunc(rawUnlocked) >>> 0)
+    : 0;
+  const rawAffordable = opts.affordableTurretMask;
+  const affordableMask = rawAffordable !== undefined && Number.isFinite(rawAffordable) && rawAffordable > 0
+    ? (Math.trunc(rawAffordable) >>> 0)
+    : 0;
+
+  const strip = SHOWCASE_ROSTER_STRIP_RECT;
+  const totalW = count * SHOWCASE_ROSTER_PIP_W + (count - 1) * SHOWCASE_ROSTER_PIP_GAP;
+  const startX = strip.x + (strip.w - totalW) * 0.5;
+  const stepX = SHOWCASE_ROSTER_PIP_W + SHOWCASE_ROSTER_PIP_GAP;
+  const c = ARMORY_SHOWCASE_COLORS;
+
+  for (let i = 0; i < count; i += 1) {
+    const bit = 1 << i;
+    const isEquipped = i === equippedIdx;
+    const isUnlocked = (unlockedMask & bit) !== 0;
+    const isAffordableLocked = !isUnlocked && (affordableMask & bit) !== 0;
+    const pipX = startX + i * stepX;
+    if (i === activeIdx) {
+      const color = isEquipped || isUnlock || isAffordableLocked
+        ? c.rosterPipActiveGold
+        : isUnlocked
+          ? c.rosterPipActiveUnlocked
+          : c.rosterPipActiveLocked;
+      g.fillStyle(color, 1);
+      g.fillRect(pipX, strip.y, SHOWCASE_ROSTER_PIP_W, strip.h);
+    } else {
+      const color = isEquipped
+        ? c.rosterPipEquipped
+        : isUnlocked
+          ? c.rosterPipUnlocked
+          : isAffordableLocked
+            ? c.rosterPipAffordable
+            : c.rosterPipLocked;
+      g.fillStyle(color, 1);
+      g.fillRect(pipX, strip.y + 1, SHOWCASE_ROSTER_PIP_W, strip.h - 2);
+    }
+  }
+}
+
 /**
  * Renders the complete live Turret Showcase modal in strict Painter's order.
  * Strictly zero-earcut, zero-`strokePath`, zero-GC, and WCAG / flash-monotonic.
@@ -586,6 +660,9 @@ export function drawTurretShowcaseModal(
     }
     drawRectBorderFast(g, cell.barX, cell.barY, cell.barW, cell.barH, 1, c.statBorder, 1);
   }
+
+  // 9.5. Segmented 6-turret roster progress strip (pure fillRect, zero earcut, zero strobe)
+  drawShowcaseRosterStrip(g, isUnlock, opts);
 
   // 10. Action buttons: SHOWCASE_LAUNCH_BTN & SHOWCASE_CLOSE_BTN
   const tone = opts.launchButtonTone ?? 'amber';
