@@ -284,6 +284,7 @@ import {
 import {
   AIM_Y_MIN_OFFSET,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
+  DEFAULT_INTERRUPT_STAGGER_TICKS,
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   EXPANSION_HEAT_MULT_FLOOR,
@@ -15939,7 +15940,8 @@ export class AshtideScene extends Phaser.Scene {
         : undefined;
     const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
     const staggerSec = tbDef?.phases[phaseIdx]?.chargeInterrupt?.staggerSec ?? 0;
-    const baseTotalTicks = staggerSec > 0 ? Math.max(1, Math.round(staggerSec * TICK_RATE)) : 54;
+    const baseTotalTicks =
+      staggerSec > 0 ? Math.max(1, Math.round(staggerSec * TICK_RATE)) : DEFAULT_INTERRUPT_STAGGER_TICKS;
     const totalTicks = Math.max(ticks, baseTotalTicks);
     return clamp(ticks / totalTicks, 0, 1);
   }
