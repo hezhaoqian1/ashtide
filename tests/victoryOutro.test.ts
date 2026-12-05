@@ -908,6 +908,50 @@ describe('Photosensitive safety, 6-level [B] Flash monotonicity, and WCAG >= 3.0
     expect(sample(3300)).toBeCloseTo(0.5, 4);
     expect(sample(CLIMAX_OUTRO_RECEDE_END_MS)).toBe(0);
   });
+
+  it('[R60-D5] preserves lastFlashFactor across update(dtMs) when accessibility argument is omitted after start(true, Flash-OFF)', () => {
+    const ctrl = new ClimaxVictoryOutroController();
+
+    // Start with Flash-OFF accessibility
+    const frame0 = ctrl.start(true, { flashEnabled: false, flashIntensity: 0 });
+    expect(frame0.flashFactor).toBe(0);
+    expect(frame0.dawnWashColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+    expect(frame0.dawnPeakColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+
+    // 1-arg update(16) must preserve Flash-OFF instead of overwriting back to 1 / 0xfde047
+    const frame1 = ctrl.update(16);
+    expect(frame1.flashFactor).toBe(0);
+    expect(frame1.dawnWashColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+    expect(frame1.dawnPeakColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+
+    // Advancing into Act 2 without repeating accessibility keeps steady non-flash rendering
+    const act2 = ctrl.update(2000);
+    expect(act2.act).toBe('tide_recede');
+    expect(act2.flashFactor).toBe(0);
+    expect(act2.dawnWashColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+    expect(act2.dawnPeakColor).toBe(CLIMAX_OUTRO_DAWN_STEADY_HEX);
+    const gfx = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfx, act2);
+    for (const call of gfx.calls) {
+      expect(call.color).not.toBe(CLIMAX_OUTRO_DAWN_FLASH_HEX);
+      expect(call.color).not.toBe(CLIMAX_OUTRO_DAWN_PEAK_HEX);
+    }
+
+    // Partial intensity (50%) is likewise preserved across omitted-arg updates
+    ctrl.update(16, { flashEnabled: true, flashIntensity: 0.5 });
+    expect(ctrl.update(16).flashFactor).toBeCloseTo(0.5, 6);
+
+    // Explicit Flash-ON update overrides cleanly
+    expect(ctrl.update(16, { flashEnabled: true, flashIntensity: 1 }).flashFactor).toBe(1);
+
+    // reset() restores default lastFlashFactor = 1 for backwards-compatible 1-arg start/update
+    ctrl.update(16, { flashEnabled: false, flashIntensity: 0 });
+    expect(ctrl.getSnapshot().flashFactor).toBe(0);
+    ctrl.reset();
+    expect(ctrl.getSnapshot().flashFactor).toBe(1);
+    ctrl.start(true);
+    expect(ctrl.update(16).flashFactor).toBe(1);
+  });
 });
 
 describe('Resilience against negative, NaN, Infinity, and huge dtMs / inputs', () => {
