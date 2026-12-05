@@ -1616,20 +1616,33 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayHint.style.wordWrap?.width).toBe(428);
 
     // Open Armory in desktop mode -> verify all 4 unlockable meta rule cards use formatArmoryCardTileSubtext (0 ellipsis!)
-    const glassExclNames: string[] = [];
-    for (const tid of CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets ?? []) {
-      const name = TURRET_BY_ID[tid]?.name;
-      if (name && !glassExclNames.includes(name)) {
-        glassExclNames.push(name);
+    const formatExpectedExclTag = (
+      excludedTurrets?: readonly (keyof typeof TURRET_BY_ID)[],
+    ): string => {
+      if (!excludedTurrets || excludedTurrets.length === 0) {
+        return '';
       }
-    }
-    const glassExclTag = `不适${glassExclNames.join('/')}`;
+      const names: string[] = [];
+      for (const tid of excludedTurrets) {
+        const name = TURRET_BY_ID[tid]?.name;
+        if (name && !names.includes(name)) {
+          names.push(name);
+        }
+      }
+      return names.length > 0 ? `不适${names.join('/')}` : '';
+    };
+    const coldBoreExclTag = formatExpectedExclTag(
+      CARD_BY_ID['chassis-cold-bore-chamber']?.draftPolicy.excludedTurrets,
+    );
+    const glassExclTag = formatExpectedExclTag(
+      CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets,
+    );
     expect(glassExclTag).toContain('不适断脊');
 
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     scene.update(100, 16.67);
     expect(s.armoryCardSlots.map((slot) => slot.subText.text)).toEqual([
-      '65灰 · 冷枪首弹增伤',
+      coldBoreExclTag ? `65灰 · ${coldBoreExclTag} · 冷枪首弹增伤` : '65灰 · 冷枪首弹增伤',
       '75灰 · 停火缓慢修墙',
       '85灰 · 不适余烬 · 击杀溅射爆炸',
       `95灰 · ${glassExclTag} · 脆皮高回报`,
