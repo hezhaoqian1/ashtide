@@ -22650,15 +22650,16 @@ export class AshtideScene extends Phaser.Scene {
           ? clamp(this.manualCoolEngageMs / MANUAL_COOL_ENGAGE_MS, 0, 1)
           : 0;
         const snapOffsetPx = reducedMotion ? 0 : 2.2 * engageRatio;
-        // Symmetric bottom-flanking horizontal pair of upward-pointing cool-vent chevrons:
-        // |dx| in [7.355, 15.645] clears hudGfx Touch Aim Tether ticks (|dx| <= 2.0) & contact diamond (|dx| <= 6.8)
-        // across all dy in [8, 42], clears throttle-shift chevrons (|dx| in [18.76, 27.24], |dy| <= 10),
-        // minRadius = hypot(7.355, 19.209) = 20.568 > 20.10 clears overheat-unlock snap ring (r=18, w=4.2),
-        // minDy = +19.209 clears max 3.00px Redline recoil bottom tick (+18.50) & diagonal hit ticks (<= 12.52),
-        // maxDy = +26.927 clears touch bunker (808 + 26.93 = 834.93 < 850) & bottom bar (844 + 26.93 = 870.93 < 906)
-        const leftCx = reticleX - 11.5;
-        const rightCx = reticleX + 11.5;
-        const apexY = clampedReticleY + 20.5 + snapOffsetPx;
+        // Symmetric upper-flanking pair of upward-pointing cool-vent chevrons with horizontal inward snap:
+        // maxDy = -7.973 < -6.800 globally clears hudGfx Touch Aim Tether across 100% of [0, 540] x [0, 960] (including tilted fx !== ax)
+        // and clears flanking throttle-shift chevrons (dir=+1 minDy=-7.069 -> +0.904px; dir=-1 minDy=-3.016 -> +4.957px),
+        // minDy = -13.491 constant clears Top HUD (71.51 > 67 @ 85), Boss HP (112.51 > 111.5 @ 126), Live Law Badge (132.51 > 129 @ 146), and Banners (B+6.51 > B),
+        // |dx| >= 18.855 > 18.50 clears max 3.00px Redline recoil ticks & all 5 diagonal hit-confirm tiers (<= 12.52),
+        // minRadius = hypot(18.855, 9.227) = 20.992 > 20.10 clears overheat-unlock snap ring (r=18, w=4.2),
+        // and touch screen bounds [38 - 29.345, 502 + 29.345] = [8.65, 531.35] stay strictly inside [0, 540]
+        const leftCx = reticleX - (23 + snapOffsetPx);
+        const rightCx = reticleX + (23 + snapOffsetPx);
+        const apexY = clampedReticleY - 12.2;
         const wingY = apexY + 3.6;
         if (fxFastPath) {
           fx.fillStyle(ventColor, ventAlpha);

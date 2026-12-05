@@ -665,8 +665,8 @@ function collectCoolVentChevronTris(
     const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
     const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
     const dx = Math.abs(cx - reticleX);
-    const dy = Math.abs(cy - reticleY);
-    return dx <= 17 && dy >= 14 && dy <= 36 && tri.alpha <= 0.35;
+    const dy = cy - reticleY;
+    return dx >= 19 && dx <= 29 && dy <= -7.5 && dy >= -14 && tri.alpha <= 0.35;
   });
 }
 
@@ -1023,7 +1023,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     }
   });
 
-  it('4. renders zero-strokePath symmetric bottom-flanking horizontal upward cool-vent chevrons (WebGL + Canvas2D parity) with 0.000000 px² self-overlap, 160ms inward snap (0px in reducedMotion), disjointness from throttle/diagonal zones, hidden outside manual cool, and WCAG |ΔL| < 0.085 across all 72 surfaces', () => {
+  it('4. renders zero-strokePath symmetric upper-flanking horizontal-snap upward cool-vent chevrons (WebGL + Canvas2D parity) with 0.000000 px² self-overlap, 160ms horizontal inward snap (0px in reducedMotion), disjointness from throttle/diagonal zones, hidden outside manual cool, and WCAG |ΔL| < 0.085 across all 72 surfaces', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1042,12 +1042,12 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.renderWorld(1);
       expect(collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360)).toHaveLength(0);
 
-      // 4b. Active manual cool via Space -> 8 triangles in symmetric bottom-flanking pair (leftCx=rx-11.5, rightCx=rx+11.5),
+      // 4b. Active manual cool via Space -> 8 triangles in symmetric upper-flanking pair (leftCx=rx-(23+snap), rightCx=rx+(23+snap)),
       // 0 strokePath, exact 0 self-overlap, both pointing UPWARD
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
       s.prefersReducedMotion = false;
       s.spaceKey!.isDown = true;
-      s.manualCoolEngageMs = 160; // peak outward snapOffsetPx = 2.2
+      s.manualCoolEngageMs = 160; // peak outward horizontal snapOffsetPx = 2.2 (offset = 25.2)
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.fxGfx.strokePathCalls).toBe(0);
@@ -1058,21 +1058,21 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
         1e-6,
       );
 
-      // Verify strict spatial bounds: symmetric horizontal pair strictly BELOW reticle (|dx| in [7.354, 15.646], dy in [+19.20, +27.0])
+      // Verify strict spatial bounds: symmetric upper-flanking pair at peak snap (|dx| in [21.054, 29.346], dy in [-13.492, -7.972])
       const leftSnap = snapTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 < 270);
       const rightSnap = snapTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > 270);
       expect(leftSnap).toHaveLength(4);
       expect(rightSnap).toHaveLength(4);
       for (const tri of leftSnap) {
         for (const vx of [tri.x0, tri.x1, tri.x2]) {
-          expect(vx).toBeLessThanOrEqual(270 - 7.354);
-          expect(vx).toBeGreaterThanOrEqual(270 - 15.646);
+          expect(vx).toBeLessThanOrEqual(270 - 21.054);
+          expect(vx).toBeGreaterThanOrEqual(270 - 29.346);
         }
       }
       for (const tri of rightSnap) {
         for (const vx of [tri.x0, tri.x1, tri.x2]) {
-          expect(vx).toBeGreaterThanOrEqual(270 + 7.354);
-          expect(vx).toBeLessThanOrEqual(270 + 15.646);
+          expect(vx).toBeGreaterThanOrEqual(270 + 21.054);
+          expect(vx).toBeLessThanOrEqual(270 + 29.346);
         }
       }
       for (const tri of snapTris) {
@@ -1082,18 +1082,18 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
           [tri.x2, tri.y2],
         ] as const) {
           const absDx = Math.abs(vx - 270);
-          expect(absDx).toBeGreaterThanOrEqual(7.354);
-          expect(absDx).toBeLessThanOrEqual(15.646);
-          expect(vy - 360).toBeGreaterThanOrEqual(21.4);
-          expect(vy - 360).toBeLessThanOrEqual(26.95);
+          expect(absDx).toBeGreaterThanOrEqual(21.054);
+          expect(absDx).toBeLessThanOrEqual(29.346);
+          expect(vy - 360).toBeGreaterThanOrEqual(-13.5);
+          expect(vy - 360).toBeLessThanOrEqual(-7.97);
           // 100% disjoint from diagonal hit-confirm zone (|dx|,|dy| <= 12.52)
-          expect(vy - 360).toBeGreaterThan(13);
+          expect(absDx).toBeGreaterThan(18.5);
         }
       }
-      // BOTH left (cx=258.5) and right (cx=281.5) chevrons point UPWARD toward reticle: apex at x === cx has smaller Y than outer wings at |x - cx| > 2
+      // BOTH left (cx=270-25.2) and right (cx=270+25.2) chevrons point UPWARD: apex at x === cx has smaller Y than outer wings at |x - cx| > 2
       for (const [tag, group, cx] of [
-        ['left', leftSnap, 270 - 11.5],
-        ['right', rightSnap, 270 + 11.5],
+        ['left', leftSnap, 270 - 25.2],
+        ['right', rightSnap, 270 + 25.2],
       ] as const) {
         const apexMinY = Math.min(
           ...group
@@ -1116,7 +1116,11 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
         expect(apexMinY, `${tag} chevron points upward`).toBeLessThan(wingMeanY);
       }
 
-      // 4c. 160ms inward snap pulls BOTH left and right chevrons upward by exact 2.2px at manualCoolEngageMs = 0
+      // 4c. 160ms horizontal inward snap pulls left chevron right (+2.2px) and right chevron left (-2.2px) at manualCoolEngageMs = 0 while Y remains constant
+      const snapLeftMeanX =
+        leftSnap.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / leftSnap.length;
+      const snapRightMeanX =
+        rightSnap.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / rightSnap.length;
       const snapLeftMeanY =
         leftSnap.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / leftSnap.length;
       const snapRightMeanY =
@@ -1137,14 +1141,28 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       expect(settledRight).toHaveLength(4);
       const settledMinDy = Math.min(...settledTris.flatMap((t) => [t.y0 - 360, t.y1 - 360, t.y2 - 360]));
       const settledMaxDy = Math.max(...settledTris.flatMap((t) => [t.y0 - 360, t.y1 - 360, t.y2 - 360]));
-      expect(settledMinDy).toBeCloseTo(19.2089, 3);
-      expect(settledMaxDy).toBeCloseTo(24.7274, 3);
+      const settledMinAbsDx = Math.min(
+        ...settledTris.flatMap((t) => [Math.abs(t.x0 - 270), Math.abs(t.x1 - 270), Math.abs(t.x2 - 270)]),
+      );
+      const settledMaxAbsDx = Math.max(
+        ...settledTris.flatMap((t) => [Math.abs(t.x0 - 270), Math.abs(t.x1 - 270), Math.abs(t.x2 - 270)]),
+      );
+      expect(settledMinDy).toBeCloseTo(-13.4911, 3);
+      expect(settledMaxDy).toBeCloseTo(-7.9726, 3);
+      expect(settledMinAbsDx).toBeCloseTo(18.8547, 3);
+      expect(settledMaxAbsDx).toBeCloseTo(27.1453, 3);
+      const settledLeftMeanX =
+        settledLeft.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / settledLeft.length;
+      const settledRightMeanX =
+        settledRight.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / settledRight.length;
       const settledLeftMeanY =
         settledLeft.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledLeft.length;
       const settledRightMeanY =
         settledRight.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / settledRight.length;
-      expect(snapLeftMeanY - settledLeftMeanY).toBeCloseTo(2.2, 4);
-      expect(snapRightMeanY - settledRightMeanY).toBeCloseTo(2.2, 4);
+      expect(settledLeftMeanX - snapLeftMeanX).toBeCloseTo(2.2, 4);
+      expect(snapRightMeanX - settledRightMeanX).toBeCloseTo(2.2, 4);
+      expect(settledLeftMeanY).toBeCloseTo(snapLeftMeanY, 6);
+      expect(settledRightMeanY).toBeCloseTo(snapRightMeanY, 6);
 
       // 4d. reducedMotion = true -> 0px snap even at manualCoolEngageMs = 160 & calm steady alpha <= 0.32
       s.accessibility = {
@@ -1162,18 +1180,27 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       const rmRight = rmTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > 270);
       expect(rmLeft).toHaveLength(4);
       expect(rmRight).toHaveLength(4);
+      const rmLeftMeanX =
+        rmLeft.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / rmLeft.length;
+      const rmRightMeanX =
+        rmRight.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / rmRight.length;
       const rmLeftMeanY =
         rmLeft.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmLeft.length;
       const rmRightMeanY =
         rmRight.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmRight.length;
+      expect(rmLeftMeanX).toBeCloseTo(settledLeftMeanX, 4);
+      expect(rmRightMeanX).toBeCloseTo(settledRightMeanX, 4);
       expect(rmLeftMeanY).toBeCloseTo(settledLeftMeanY, 4);
       expect(rmRightMeanY).toBeCloseTo(settledRightMeanY, 4);
       for (const t of rmTris) {
         expect(t.alpha).toBeLessThanOrEqual(0.32);
       }
 
-      // 4d-ii. Canvas2D fallback parity (fxFastPath === false): strokes identical leftCx=rx-11.5 / rightCx=rx+11.5 pair
-      {
+      // 4d-ii. Canvas2D fallback parity (fxFastPath === false): strokes identical leftCx=rx-(23+snap) / rightCx=rx+(23+snap) pair
+      for (const [engageMs, expectedOffset] of [
+        [0, 23],
+        [160, 25.2],
+      ] as const) {
         const origFx = s.fxGfx;
         const pathOps: Array<{ op: 'moveTo' | 'lineTo'; x: number; y: number; alpha: number }> = [];
         let curAlpha = 1;
@@ -1191,43 +1218,60 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
           fillPath() { return this; },
         };
         s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false };
-        s.manualCoolEngageMs = 0;
+        s.manualCoolEngageMs = engageMs;
         (s as unknown as { fxGfx: unknown }).fxGfx = canvas2dFx;
         try {
           s.renderWorld(1);
         } finally {
           (s as unknown as { fxGfx: unknown }).fxGfx = origFx;
         }
-        const coolOps = pathOps.filter((p) => p.alpha <= 0.35 && p.y >= 375);
-        expect(coolOps).toEqual([
-          { op: 'moveTo', x: 255, y: 384.1, alpha: coolOps[0]!.alpha },
-          { op: 'lineTo', x: 258.5, y: 380.5, alpha: coolOps[0]!.alpha },
-          { op: 'lineTo', x: 262, y: 384.1, alpha: coolOps[0]!.alpha },
-          { op: 'moveTo', x: 278, y: 384.1, alpha: coolOps[0]!.alpha },
-          { op: 'lineTo', x: 281.5, y: 380.5, alpha: coolOps[0]!.alpha },
-          { op: 'lineTo', x: 285, y: 384.1, alpha: coolOps[0]!.alpha },
-        ]);
+        const coolOps = pathOps.filter(
+          (p) => p.alpha <= 0.35 && Math.abs(p.x - 270) >= 18 && p.y <= 355,
+        );
+        const lCx = 270 - expectedOffset;
+        const rCx = 270 + expectedOffset;
+        expect(coolOps).toHaveLength(6);
+        const expectedOps = [
+          { op: 'moveTo', x: lCx - 3.5, y: 351.4 },
+          { op: 'lineTo', x: lCx, y: 347.8 },
+          { op: 'lineTo', x: lCx + 3.5, y: 351.4 },
+          { op: 'moveTo', x: rCx - 3.5, y: 351.4 },
+          { op: 'lineTo', x: rCx, y: 347.8 },
+          { op: 'lineTo', x: rCx + 3.5, y: 351.4 },
+        ] as const;
+        for (let idx = 0; idx < expectedOps.length; idx += 1) {
+          expect(coolOps[idx]!.op).toBe(expectedOps[idx]!.op);
+          expect(coolOps[idx]!.x).toBeCloseTo(expectedOps[idx]!.x, 5);
+          expect(coolOps[idx]!.y).toBeCloseTo(expectedOps[idx]!.y, 5);
+        }
       }
 
-      // 4e. Simultaneous throttle-shift chevrons + manual-cool chevrons are 100% disjoint (0 pairwise overlap)
+      // 4e. Simultaneous throttle-shift chevrons (dir = +1 & -1) + manual-cool chevrons are 100% disjoint (0 pairwise overlap)
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
-      s.reticleThrottleShiftMs = 160;
-      s.reticleThrottleShiftDir = 1;
-      s.manualCoolEngageMs = 80;
-      s.fxGfx.clear();
-      s.renderWorld(1);
-      const coolSimult = collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360);
-      const shiftSimult = s.fxGfx.triangles.filter((tri) => {
-        const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
-        const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
-        return Math.abs(cx - 270) >= 19 && Math.abs(cx - 270) <= 28 && Math.abs(cy - 360) <= 10;
-      });
-      expect(coolSimult).toHaveLength(8);
-      expect(shiftSimult).toHaveLength(8);
-      expect(
-        totalTriOverlapArea([...coolSimult, ...shiftSimult]),
-        'cool-vent & throttle-shift chevrons zero overlap',
-      ).toBeLessThanOrEqual(1e-6);
+      for (const shiftDir of [1, -1] as const) {
+        s.reticleThrottleShiftMs = 160;
+        s.reticleThrottleShiftDir = shiftDir;
+        s.manualCoolEngageMs = 80;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const coolSimult = collectCoolVentChevronTris(s.fxGfx.triangles, 270, 360);
+        const shiftSimult = s.fxGfx.triangles.filter((tri) => {
+          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+          return (
+            Math.abs(cx - 270) >= 19 &&
+            Math.abs(cx - 270) <= 28 &&
+            cy - 360 > -7.5 &&
+            cy - 360 <= 10
+          );
+        });
+        expect(coolSimult).toHaveLength(8);
+        expect(shiftSimult).toHaveLength(8);
+        expect(
+          totalTriOverlapArea([...coolSimult, ...shiftSimult]),
+          `cool-vent & throttle-shift (dir=${shiftDir}) chevrons zero overlap`,
+        ).toBeLessThanOrEqual(1e-6);
+      }
       s.reticleThrottleShiftMs = 0;
       s.reticleThrottleShiftDir = 0;
 
@@ -1474,7 +1518,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     assertAllReset('shutdown');
   });
 
-  it('6. [P1-1] places twin upward-pointing cool-vent chevrons strictly BELOW reticle with 0% occlusion against Top HUD (67), Boss HP (108), Live Law Badge (129), Banner Plates, and bottom bounds (<= 850 << 906)', () => {
+  it('6. [P1-1] places twin upward-pointing upper-flanking cool-vent chevrons (constant minDy=-13.4911, maxDy=-7.9726) with 0% occlusion against Top HUD (67), Boss HP (108/111.5), Live Law Badge (129), Banner Plates (B @ B+20), bottom bounds (808/844), and touch screen X bounds ([8.65, 531.35] subset of [0, 540])', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1505,42 +1549,42 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
           const ys = tris.flatMap((t) => [t.y0, t.y1, t.y2]);
           const minY = Math.min(...ys);
           const maxY = Math.max(...ys);
-          // Strictly BELOW reticle with >= +19.10px clearance -> ZERO occlusion behind top HUD / boss bar / law badge / banners
+          // Constant vertical envelope: minDy === -13.4911, maxDy === -7.9726 -> ZERO occlusion behind top HUD / boss bar / law badge / banners
+          expect(minY - s.lastReticleY, `${label} engage=${engageMs}: constant minDy`).toBeCloseTo(
+            -13.4911,
+            3,
+          );
+          expect(maxY - s.lastReticleY, `${label} engage=${engageMs}: constant maxDy`).toBeCloseTo(
+            -7.9726,
+            3,
+          );
           expect(
             minY,
-            `${label} engage=${engageMs}: minY (${minY.toFixed(3)}) >= clampedReticleY + 19.10 (${(s.lastReticleY + 19.1).toFixed(3)})`,
-          ).toBeGreaterThanOrEqual(s.lastReticleY + 19.1);
-          expect(
-            minY,
-            `${label} engage=${engageMs}: minY strictly clears hudBottom=${hudBottomY}`,
+            `${label} engage=${engageMs}: minY (${minY.toFixed(3)}) strictly clears hudBottom=${hudBottomY}`,
           ).toBeGreaterThan(hudBottomY);
-          expect(
-            maxY,
-            `${label} engage=${engageMs}: maxY <= clampedReticleY + 27.0`,
-          ).toBeLessThanOrEqual(s.lastReticleY + 27.0);
         }
       };
 
-      // 6a. Top HUD Bar (y <= 67, minReticleY = 85)
+      // 6a. Top HUD Bar (y <= 67, minReticleY = 85 -> minY = 71.51 > 67)
       s.aimX = 270;
       s.aimY = 10;
       measureBounds('Top HUD (y<=67)', 85, 67);
 
-      // 6b. Boss HP Bar (y <= 108, minReticleY = 126)
+      // 6b. Boss HP Bar (y <= 108, border <= 111.5, minReticleY = 126 -> minY = 112.51 > 111.5)
       const bossPresState = s.bossPresentation.getState();
       bossPresState.bar.visible = true;
       bossPresState.bar.alpha = 1;
       s.bossLawBadgeVisible = false;
-      measureBounds('Boss HP Bar (y<=108)', 126, 108);
+      measureBounds('Boss HP Bar (y<=111.5)', 126, 111.5);
 
-      // 6c. Live Law Badge (y <= 129, minReticleY = 146)
+      // 6c. Live Law Badge (y <= 129, minReticleY = 146 -> minY = 132.51 > 129)
       s.bossLawBadgeVisible = true;
       measureBounds('Live Law Badge (y<=129)', 146, 129);
       bossPresState.bar.visible = false;
       bossPresState.bar.alpha = 0;
       s.bossLawBadgeVisible = false;
 
-      // 6d. Banner Plate (clampedReticleY = plateBottom + 20)
+      // 6d. Banner Plate (clampedReticleY = plateBottom + 20 -> minY = plateBottom + 6.51 > plateBottom)
       s.bannerTimerMs = 1500;
       s.bannerSubtitleText = 'BOSS PHASE';
       s.bannerLabel.visible = true;
@@ -1552,7 +1596,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.bannerSubtitleText = '';
       s.bannerLabel.visible = false;
 
-      // 6e. Touch bottom clamp (aimY = 808 = TOUCH_AIM_MAX_Y): outermost vertex <= 835 < 850 (touch bunker zone +15.07px) << 906 (bottom bar)
+      // 6e. Touch bottom clamp (aimY = 808 = TOUCH_AIM_MAX_Y): outermost vertex <= 800.1 << 850 (touch bunker zone) << 906 (bottom bar)
       s.aimX = 270;
       s.aimY = 808;
       for (const engageMs of [0, 160] as const) {
@@ -1563,10 +1607,10 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
         const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
         expect(tris).toHaveLength(8);
         const maxY = Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        expect(maxY, `touch bottom clamp engage=${engageMs}: maxY <= 835 < 850 (touch bunker clearance >= +15px)`).toBeLessThanOrEqual(835);
+        expect(maxY, `touch bottom clamp engage=${engageMs}: maxY <= 801 << 850`).toBeLessThanOrEqual(801);
       }
 
-      // 6f. Desktop bottom clamp (aimY = 950 -> clampedReticleY = TURRET_Y - AIM_Y_MIN_OFFSET = 844): outermost vertex <= 871 << 906 (bottom bar +35.07px)
+      // 6f. Desktop bottom clamp (aimY = 950 -> clampedReticleY = TURRET_Y - AIM_Y_MIN_OFFSET = 844): outermost vertex <= 836.1 << 906
       s.aimX = 270;
       s.aimY = 950;
       for (const engageMs of [0, 160] as const) {
@@ -1577,7 +1621,28 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
         const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
         expect(tris).toHaveLength(8);
         const maxY = Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        expect(maxY, `desktop bottom clamp engage=${engageMs}: maxY <= 871 << 906 (bottom bar clearance >= +35px)`).toBeLessThanOrEqual(871);
+        expect(maxY, `desktop bottom clamp engage=${engageMs}: maxY <= 837 << 906`).toBeLessThanOrEqual(837);
+      }
+
+      // 6g. Touch horizontal screen bounds: at TOUCH_AIM_MIN_X=38 and TOUCH_AIM_MAX_X=502 with peak 2.2px snap, vertices stay strictly in [8.65, 531.35] subset of [0, 540]
+      for (const [tag, aimX] of [
+        ['left-touch-clamp', 38],
+        ['right-touch-clamp', 502],
+      ] as const) {
+        s.aimX = aimX;
+        s.aimY = 360;
+        for (const engageMs of [0, 160] as const) {
+          s.manualCoolEngageMs = engageMs;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const tris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+          expect(tris).toHaveLength(8);
+          const xs = tris.flatMap((t) => [t.x0, t.x1, t.x2]);
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          expect(minX, `${tag} engage=${engageMs}: minX >= 8.65 > 0`).toBeGreaterThanOrEqual(8.65);
+          expect(maxX, `${tag} engage=${engageMs}: maxX <= 531.35 < 540`).toBeLessThanOrEqual(531.35);
+        }
       }
 
       s.fxGfx.recordTriangles = false;
@@ -1586,7 +1651,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     }
   });
 
-  it('7. [P1-2] enforces exact 0.000000 px² Sutherland-Hodgman overlap against MAX 3.00px Redline recoil-kicked cardinal ticks (backing+fg), all 5 diagonal hit-confirm tiers, flanking throttle-shift chevrons, and across all 8 cool-vent triangles', () => {
+  it('7. [P1-2] enforces exact 0.000000 px² Sutherland-Hodgman overlap against MAX 3.00px Redline recoil-kicked cardinal ticks (backing+fg), all 5 diagonal hit-confirm tiers, flanking throttle-shift chevrons (dir=+1 & -1 across all shiftProgress & engageRatio), and across all 8 cool-vent triangles', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1603,110 +1668,131 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.spaceKey!.isDown = true;
       s.fxGfx.recordTriangles = true;
 
-      // 7a. Sweep engageRatio in [0, 0.25, 0.5, 0.75, 1] at MAX 3.00px Redline recoil kick
-      for (const engageRatio of [0, 0.25, 0.5, 0.75, 1] as const) {
-        s.manualCoolEngageMs = engageRatio * 160;
-        s.reticleThrottleShiftMs = 160;
-        s.reticleThrottleShiftDir = 1;
-        s.reticleHitConfirmKind = 5;
-        s.reticleHitConfirmMs = 110;
-        s.reticleHitConfirmTotalMs = 110;
-        s.fxGfx.clear();
-        s.renderWorld(1);
+      // 7a. Sweep BOTH shiftDir in {+1, -1}, ALL shiftProgress in {0, 0.25, 0.5, 0.75, 0.99, 1(reducedMotion)}, AND ALL engageRatio in {0, 0.25, 0.5, 0.75, 1} at MAX 3.00px Redline recoil kick
+      const shiftProgressCases = [
+        { label: '0', ms: 160, reducedMotion: false },
+        { label: '0.25', ms: 120, reducedMotion: false },
+        { label: '0.5', ms: 80, reducedMotion: false },
+        { label: '0.75', ms: 40, reducedMotion: false },
+        { label: '0.99', ms: 1.6, reducedMotion: false },
+        { label: '1(nudge=0)', ms: 160, reducedMotion: true },
+      ] as const;
 
-        expect(s.fxGfx.strokePathCalls).toBe(0);
-        expect(s.lastReticleRecoilKickPx, 'max Redline recoilKickPx === 3.00').toBeCloseTo(3.0, 5);
+      for (const shiftDir of [1, -1] as const) {
+        for (const sp of shiftProgressCases) {
+          for (const engageRatio of [0, 0.25, 0.5, 0.75, 1] as const) {
+            s.accessibility = {
+              ...DEFAULT_ACCESSIBILITY,
+              flashEnabled: true,
+              flashIntensity: 1.0,
+              reducedMotion: sp.reducedMotion,
+            };
+            s.manualCoolEngageMs = engageRatio * 160;
+            s.reticleThrottleShiftMs = sp.ms;
+            s.reticleThrottleShiftDir = shiftDir;
+            s.reticleHitConfirmKind = 5;
+            s.reticleHitConfirmMs = 110;
+            s.reticleHitConfirmTotalMs = 110;
+            s.fxGfx.clear();
+            s.renderWorld(1);
 
-        // Extract all 8 cardinal reticle tick rects (4 dark backing + 4 fg = 16 triangles)
-        const cardinalRects = s.fxGfx.rects.filter(
-          (r) =>
-            r.x + r.w >= s.lastReticleX - 22 &&
-            r.x <= s.lastReticleX + 22 &&
-            r.y + r.h >= s.lastReticleY - 22 &&
-            r.y <= s.lastReticleY + 22,
-        );
-        expect(cardinalRects, '4 backing + 4 fg cardinal tick rects').toHaveLength(8);
-        const cardinalTris = cardinalRects.flatMap(rectToTris);
+            expect(s.fxGfx.strokePathCalls).toBe(0);
+            const expectedRecoilKick = sp.reducedMotion ? 0 : 3.0;
+            expect(
+              s.lastReticleRecoilKickPx,
+              `shiftDir=${shiftDir} sp=${sp.label} recoilKickPx === ${expectedRecoilKick}`,
+            ).toBeCloseTo(expectedRecoilKick, 5);
 
-        const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
-        expect(coolTris).toHaveLength(8);
+            // Extract all 8 cardinal reticle tick rects (4 dark backing + 4 fg = 16 triangles)
+            const cardinalRects = s.fxGfx.rects.filter(
+              (r) =>
+                r.x + r.w >= s.lastReticleX - 22 &&
+                r.x <= s.lastReticleX + 22 &&
+                r.y + r.h >= s.lastReticleY - 22 &&
+                r.y <= s.lastReticleY + 22,
+            );
+            expect(cardinalRects, '4 backing + 4 fg cardinal tick rects').toHaveLength(8);
+            const cardinalTris = cardinalRects.flatMap(rectToTris);
 
-        // Verify strict 0.000000 px² overlap against ALL 4 cardinal ticks (backing + fg)
-        const cardinalOverlap = triPairGroupOverlapArea(coolTris, cardinalTris);
-        expect(
-          cardinalOverlap,
-          `engageRatio=${engageRatio} overlap vs 3.00px recoil cardinal ticks`,
-        ).toBeLessThanOrEqual(1e-6);
+            const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+            expect(coolTris).toHaveLength(8);
 
-        // Verify disjointness from bottom cardinal tick in BOTH X (|dx| >= 7.354 > 1.8) AND Y (minCoolY - 18.50 >= +0.70)
-        const maxCardinalY = Math.max(...cardinalRects.map((r) => r.y + r.h));
-        expect(maxCardinalY - s.lastReticleY).toBeCloseTo(18.5, 5);
-        const minCoolY = Math.min(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        const minCoolAbsDx = Math.min(
-          ...coolTris.flatMap((t) => [
-            Math.abs(t.x0 - s.lastReticleX),
-            Math.abs(t.x1 - s.lastReticleX),
-            Math.abs(t.x2 - s.lastReticleX),
-          ]),
-        );
-        expect(
-          minCoolY - maxCardinalY,
-          `engageRatio=${engageRatio} vertical clearance from 18.50px bottom cardinal tick >= 0.70px`,
-        ).toBeGreaterThanOrEqual(0.7);
-        expect(
-          minCoolAbsDx - 1.8,
-          `engageRatio=${engageRatio} horizontal clearance from 1.8px bottom cardinal tick >= 5.50px`,
-        ).toBeGreaterThanOrEqual(5.5);
+            // Verify strict 0.000000 px² overlap against ALL 4 cardinal ticks (backing + fg)
+            const cardinalOverlap = triPairGroupOverlapArea(coolTris, cardinalTris);
+            expect(
+              cardinalOverlap,
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio} overlap vs cardinal ticks`,
+            ).toBeLessThanOrEqual(1e-6);
 
-        // Verify symmetric left/right bottom-flanking chevrons: left (x < rx-7.35) & right (x > rx+7.35), exact 0 self-overlap
-        expect(totalTriOverlapArea(coolTris), `engageRatio=${engageRatio} self-overlap`).toBeLessThanOrEqual(
-          1e-6,
-        );
-        const leftChev = coolTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 < s.lastReticleX);
-        const rightChev = coolTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > s.lastReticleX);
-        expect(leftChev).toHaveLength(4);
-        expect(rightChev).toHaveLength(4);
-        const leftMaxX = Math.max(...leftChev.flatMap((t) => [t.x0, t.x1, t.x2]));
-        const rightMinX = Math.min(...rightChev.flatMap((t) => [t.x0, t.x1, t.x2]));
-        expect(leftMaxX).toBeLessThan(s.lastReticleX - 7.35);
-        expect(rightMinX).toBeGreaterThan(s.lastReticleX + 7.35);
-        expect(
-          rightMinX - leftMaxX,
-          `engageRatio=${engageRatio} horizontal gap between left & right cool-vent chevrons >= 14.70px`,
-        ).toBeGreaterThanOrEqual(14.7);
+            // Verify disjointness from max 3.00px Redline recoil ticks (|dx| <= 18.50): cool-vent |dx| >= 18.8547 > 18.50 (+0.354px)
+            const maxCardinalAbsDx = Math.max(
+              ...cardinalRects.map((r) =>
+                Math.max(Math.abs(r.x - s.lastReticleX), Math.abs(r.x + r.w - s.lastReticleX)),
+              ),
+            );
+            expect(maxCardinalAbsDx).toBeCloseTo(15.5 + expectedRecoilKick, 5);
+            const minCoolAbsDx = Math.min(
+              ...coolTris.flatMap((t) => [
+                Math.abs(t.x0 - s.lastReticleX),
+                Math.abs(t.x1 - s.lastReticleX),
+                Math.abs(t.x2 - s.lastReticleX),
+              ]),
+            );
+            const maxCoolY = Math.max(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+            expect(
+              minCoolAbsDx - maxCardinalAbsDx,
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio} horizontal clearance from 18.50px recoil tick >= 0.35px`,
+            ).toBeGreaterThanOrEqual(0.35);
+            expect(
+              s.lastReticleY - maxCoolY,
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio} vertical offset above reticle >= 7.97px > 1.80px horizontal tick half-height`,
+            ).toBeGreaterThanOrEqual(7.97);
 
-        // Verify flanking throttle-shift chevrons overlap === 0.000000 px² (disjoint in BOTH X and Y)
-        const shiftTris = s.fxGfx.triangles.filter((tri) => {
-          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
-          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
-          return (
-            Math.abs(cx - s.lastReticleX) >= 19 &&
-            Math.abs(cx - s.lastReticleX) <= 28 &&
-            Math.abs(cy - s.lastReticleY) <= 10
-          );
-        });
-        expect(shiftTris).toHaveLength(8);
-        expect(triPairGroupOverlapArea(coolTris, shiftTris)).toBeLessThanOrEqual(1e-6);
-        const maxCoolAbsDx = Math.max(
-          ...coolTris.flatMap((t) => [
-            Math.abs(t.x0 - s.lastReticleX),
-            Math.abs(t.x1 - s.lastReticleX),
-            Math.abs(t.x2 - s.lastReticleX),
-          ]),
-        );
-        const minShiftAbsDx = Math.min(
-          ...shiftTris.flatMap((t) => [
-            Math.abs(t.x0 - s.lastReticleX),
-            Math.abs(t.x1 - s.lastReticleX),
-            Math.abs(t.x2 - s.lastReticleX),
-          ]),
-        );
-        const maxShiftY = Math.max(...shiftTris.flatMap((t) => [t.y0, t.y1, t.y2]));
-        expect(minShiftAbsDx - maxCoolAbsDx).toBeGreaterThan(3.0);
-        expect(minCoolY - maxShiftY).toBeGreaterThan(9.0);
+            // Verify symmetric left/right upper-flanking chevrons: left (x < rx-18.85) & right (x > rx+18.85), exact 0 self-overlap
+            expect(
+              totalTriOverlapArea(coolTris),
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio} self-overlap`,
+            ).toBeLessThanOrEqual(1e-6);
+            const leftChev = coolTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 < s.lastReticleX);
+            const rightChev = coolTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > s.lastReticleX);
+            expect(leftChev).toHaveLength(4);
+            expect(rightChev).toHaveLength(4);
+            const leftMaxX = Math.max(...leftChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+            const rightMinX = Math.min(...rightChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+            expect(leftMaxX).toBeLessThan(s.lastReticleX - 18.85);
+            expect(rightMinX).toBeGreaterThan(s.lastReticleX + 18.85);
+            expect(
+              rightMinX - leftMaxX,
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio} horizontal gap between left & right cool-vent chevrons >= 37.70px`,
+            ).toBeGreaterThanOrEqual(37.7);
+
+            // Verify flanking throttle-shift chevrons overlap === 0.000000 px² with >= +0.90px vertical clearance (maxDy = -7.9726 < -7.0694)
+            const shiftTris = s.fxGfx.triangles.filter((tri) => {
+              const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+              const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+              return (
+                Math.abs(cx - s.lastReticleX) >= 19 &&
+                Math.abs(cx - s.lastReticleX) <= 28 &&
+                cy - s.lastReticleY > -7.5 &&
+                cy - s.lastReticleY <= 10
+              );
+            });
+            expect(shiftTris, `shiftDir=${shiftDir} sp=${sp.label}: 8 shift tris`).toHaveLength(8);
+            expect(
+              triPairGroupOverlapArea(coolTris, shiftTris),
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio}: 0 overlap vs throttle-shift chevrons`,
+            ).toBeLessThanOrEqual(1e-6);
+            const minShiftY = Math.min(...shiftTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+            expect(
+              minShiftY - maxCoolY,
+              `shiftDir=${shiftDir} sp=${sp.label} engageRatio=${engageRatio}: vertical gap vs throttle-shift chevrons >= 0.90px`,
+            ).toBeGreaterThanOrEqual(0.9);
+          }
+        }
       }
 
-      // 7b. Verify EVERY turret at max Redline recoil has 0.000000 px² overlap & >= +0.60px vertical clearance
+      // 7b. Verify EVERY turret at max Redline recoil has 0.000000 px² overlap & >= +0.35px horizontal clearance
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false };
       s.reticleThrottleShiftMs = 0;
       s.reticleThrottleShiftDir = 0;
       s.reticleHitConfirmMs = 0;
@@ -1734,12 +1820,22 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
           triPairGroupOverlapArea(coolTris, cardinalRects.flatMap(rectToTris)),
           `${turretId} max Redline recoil overlap === 0`,
         ).toBeLessThanOrEqual(1e-6);
-        const maxCardinalY = Math.max(...cardinalRects.map((r) => r.y + r.h));
-        const minCoolY = Math.min(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const maxCardinalAbsDx = Math.max(
+          ...cardinalRects.map((r) =>
+            Math.max(Math.abs(r.x - s.lastReticleX), Math.abs(r.x + r.w - s.lastReticleX)),
+          ),
+        );
+        const minCoolAbsDx = Math.min(
+          ...coolTris.flatMap((t) => [
+            Math.abs(t.x0 - s.lastReticleX),
+            Math.abs(t.x1 - s.lastReticleX),
+            Math.abs(t.x2 - s.lastReticleX),
+          ]),
+        );
         expect(
-          minCoolY - maxCardinalY,
-          `${turretId} vertical clearance >= 0.60px`,
-        ).toBeGreaterThanOrEqual(0.6);
+          minCoolAbsDx - maxCardinalAbsDx,
+          `${turretId} horizontal clearance >= 0.35px`,
+        ).toBeGreaterThanOrEqual(0.35);
       }
 
       // 7c. Verify ALL 5 tiers of diagonal hit-confirm ticks have 0.000000 px² overlap with cool-vent chevrons
@@ -1898,7 +1994,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
     }
   });
 
-  it('9. [R3 P1-1] enforces exact 0.000000 px² Sutherland-Hodgman overlap between cool-vent chevrons (fxGfx depth 20) and hudGfx Touch Aim Tether (drawTouchAimTether backing 4x6 ticks + backR=6.8 diamond) across canonical highway & top-clamp dy in [8..42]', () => {
+  it('9. [R3/R4 P1-1] enforces exact 0.000000 px² Sutherland-Hodgman overlap between cool-vent chevrons (fxGfx depth 20) and hudGfx Touch Aim Tether (drawTouchAimTether backing 4x6 ticks + backR=6.8 diamond) across 100% of [0, 540] x [0, 960] including off-center top-clamps (minReticleY = 85, 126, 146, 210) and roadside shoulder touches', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1918,7 +2014,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       s.fxGfx.recordTriangles = true;
       s.hudGfx.recordTriangles = true;
 
-      // Hold Touch Cool Pad (Finger #2) while Finger #1 aims on highway / top-clamp
+      // Hold Touch Cool Pad (Finger #2) while Finger #1 aims across highway, top-clamps, and roadside shoulders
       s.touchTracker.onPointerDown({
         pointerId: 2,
         x: 470,
@@ -1929,13 +2025,36 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
       });
       expect(s.isManualCoolEngaged()).toBe(true);
 
+      const configureTopClamp = (minReticleY: 85 | 126 | 146 | 210) => {
+        const bossPresState = s.bossPresentation.getState();
+        bossPresState.bar.visible = minReticleY >= 126;
+        bossPresState.bar.alpha = minReticleY >= 126 ? 1 : 0;
+        s.bossLawBadgeVisible = minReticleY >= 146;
+        if (minReticleY === 210) {
+          s.bannerTimerMs = 1500;
+          s.bannerSubtitleText = 'BOSS PHASE';
+          s.bannerLabel.visible = true;
+          s.bannerLabel.alpha = 1;
+        } else {
+          s.bannerTimerMs = 0;
+          s.bannerSubtitleText = '';
+          s.bannerLabel.visible = false;
+          s.bannerLabel.alpha = 0;
+        }
+      };
+
+      const violations: Array<{ label: string; area: number }> = [];
+
       const assertZeroTetherOverlap = (
         label: string,
         rawX: number,
         rawY: number,
         engageMs: number,
         reducedMotion: boolean,
+        topClampMinY: 85 | 126 | 146 | 210 = 85,
+        assertMinReticleY = false,
       ) => {
+        configureTopClamp(topClampMinY);
         s.accessibility = {
           ...DEFAULT_ACCESSIBILITY,
           flashEnabled: true,
@@ -1961,8 +2080,6 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
 
         const activeFinger = s.touchTracker.getActiveAimFinger();
         expect(activeFinger, `${label}: active touch aim finger present`).not.toBeNull();
-        // Across the entire legal highway [50, 490], aimX === rawX (no X-clamp skew)
-        expect(activeFinger!.aimX, `${label}: ax === fx on highway`).toBeCloseTo(activeFinger!.x, 6);
 
         s.manualCoolEngageMs = engageMs;
         s.fxGfx.clear();
@@ -1975,57 +2092,61 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
 
         const rx = s.lastReticleX;
         const ry = s.lastReticleY;
-        expect(rx, `${label}: reticleX === fx`).toBeCloseTo(activeFinger!.x, 6);
+        if (assertMinReticleY) {
+          expect(ry, `${label}: clampedReticleY === ${topClampMinY}`).toBeCloseTo(
+            topClampMinY,
+            3,
+          );
+        }
 
         const coolTris = collectCoolVentChevronTris(s.fxGfx.triangles, rx, ry);
         expect(coolTris, `${label}: 8 cool-vent chevron triangles`).toHaveLength(8);
 
-        // Extract actual drawTouchAimTether backing diamond (2 tris, 0x0d1015 @ 0.88) & 3 backing 4x6 tick rects
-        const tetherDiamondBackingTris = s.hudGfx.triangles.filter((tri) => {
-          const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
-          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
-          return (
-            tri.color === 0x0d1015 &&
-            Math.abs(tri.alpha - 0.88) < 1e-4 &&
-            Math.abs(cx - rx) <= 10 &&
-            cy >= ry - 2 &&
-            cy <= ry + 55
-          );
-        });
+        // Extract ALL actual drawTouchAimTether backing diamond (2 tris, 0x0d1015 @ 0.88) & backing 4x6 tick rects
+        const tetherDiamondBackingTris = s.hudGfx.triangles.filter(
+          (tri) => tri.color === 0x0d1015 && Math.abs(tri.alpha - 0.88) < 1e-4,
+        );
         const tetherTickBackingRects = s.hudGfx.rects.filter(
           (r) =>
             r.color === 0x0d1015 &&
             Math.abs(r.alpha - 0.88) < 1e-4 &&
             Math.abs(r.w - 4) < 1e-4 &&
-            Math.abs(r.h - 6) < 1e-4 &&
-            Math.abs(r.x + r.w * 0.5 - rx) <= 10 &&
-            r.y >= ry - 5 &&
-            r.y <= ry + 55,
+            Math.abs(r.h - 6) < 1e-4,
         );
         expect(tetherDiamondBackingTris, `${label}: 2 tether backing diamond tris`).toHaveLength(2);
-        expect(tetherTickBackingRects, `${label}: 3 tether backing 4x6 tick rects`).toHaveLength(3);
+        expect(
+          tetherTickBackingRects.length === 0 || tetherTickBackingRects.length === 3,
+          `${label}: 0 or 3 tether backing 4x6 tick rects (got ${tetherTickBackingRects.length})`,
+        ).toBe(true);
 
         const tetherBackingTris = [
           ...tetherDiamondBackingTris,
           ...tetherTickBackingRects.flatMap(rectToTris),
         ];
         const overlapArea = triPairGroupOverlapArea(coolTris, tetherBackingTris);
-        expect(
-          overlapArea,
-          `${label} (engageMs=${engageMs}, rm=${reducedMotion}): 0.000000 px² overlap vs drawTouchAimTether backing`,
-        ).toBeLessThanOrEqual(1e-6);
+        if (overlapArea > 1e-6) {
+          violations.push({
+            label: `${label} (engageMs=${engageMs}, rm=${reducedMotion}, rx=${rx.toFixed(2)}, ry=${ry.toFixed(2)})`,
+            area: overlapArea,
+          });
+        }
 
-        // Also assert >= +0.50px horizontal clearance from contact diamond backR=6.8px
-        const minCoolAbsDx = Math.min(
-          ...coolTris.flatMap((t) => [Math.abs(t.x0 - rx), Math.abs(t.x1 - rx), Math.abs(t.x2 - rx)]),
-        );
+        // Verify strict global Y-separation (maxDy = -7.9726 < -6.800 -> >= +1.17px vertical clearance from tether)
+        // AND touch horizontal screen bounds [8.65, 531.35] subset of [0, 540]
+        const maxCoolY = Math.max(...coolTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const minTetherY = Math.min(...tetherBackingTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(maxCoolY - ry, `${label}: cool-vent maxDy <= -7.97`).toBeLessThanOrEqual(-7.97);
         expect(
-          minCoolAbsDx - 6.8,
-          `${label}: horizontal clearance from 6.8px contact diamond >= 0.50px`,
-        ).toBeGreaterThanOrEqual(0.5);
+          minTetherY - maxCoolY,
+          `${label}: tether minY strictly clears cool-vent maxY by >= 1.17px`,
+        ).toBeGreaterThanOrEqual(1.17);
+        const coolXs = coolTris.flatMap((t) => [t.x0, t.x1, t.x2]);
+        expect(Math.min(...coolXs), `${label}: minCoolX >= 8.65 > 0`).toBeGreaterThanOrEqual(8.65);
+        expect(Math.max(...coolXs), `${label}: maxCoolX <= 531.35 < 540`).toBeLessThanOrEqual(531.35);
       };
 
       // 9a. Canonical highway touch positions: left edge (50, 442), center (270, 442), right edge (490, 442)
+      configureTopClamp(85);
       for (const [label, x, y] of [
         ['left-highway (50, 442)', 50, 442],
         ['center-highway (270, 442)', 270, 442],
@@ -2040,10 +2161,101 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
 
       // 9b. Continuous sweep across top-clamp dy in [8, 42] (rawY in [93..127] at x=270 -> clampedReticleY=85, fy=rawY)
       for (const dy of [8, 14, 19, 22, 25, 27, 30, 33, 36, 39, 42] as const) {
-        assertZeroTetherOverlap(`top-clamp dy=${dy}`, 270, 85 + dy, 0, false);
-        assertZeroTetherOverlap(`top-clamp dy=${dy}`, 270, 85 + dy, 160, false);
+        assertZeroTetherOverlap(`top-clamp dy=${dy}`, 270, 85 + dy, 0, false, 85, true);
+        assertZeroTetherOverlap(`top-clamp dy=${dy}`, 270, 85 + dy, 160, false, 85, true);
       }
 
+      // 9c. Off-center top-clamps across rawX in [50..490] for minReticleY in {85, 126, 146, 210} (tilted ray-projected tether fx !== ax, including fy === ay tightest bound at rawY = 10)
+      for (const minReticleY of [85, 126, 146, 210] as const) {
+        for (const rawX of [50, 120, 200, 340, 420, 490] as const) {
+          for (const rawY of [10, minReticleY + 15, minReticleY + 21, minReticleY + 25, minReticleY + 34] as const) {
+            assertZeroTetherOverlap(
+              `off-center top-clamp minY=${minReticleY} raw=(${rawX},${rawY})`,
+              rawX,
+              rawY,
+              0,
+              false,
+              minReticleY,
+              true,
+            );
+            assertZeroTetherOverlap(
+              `off-center top-clamp minY=${minReticleY} raw=(${rawX},${rawY})`,
+              rawX,
+              rawY,
+              160,
+              false,
+              minReticleY,
+              true,
+            );
+          }
+        }
+      }
+
+      // 9d. Roadside shoulder touches across rawX in [0, 15, 27, 38, 502, 513, 525, 540] & rawY in [0, 110, 147, 167, 231, 400, 850, 890, 960]
+      for (const rawX of [0, 15, 27, 38, 502, 513, 525, 540] as const) {
+        for (const rawY of [0, 110, 147, 167, 231, 400, 850, 890, 960] as const) {
+          assertZeroTetherOverlap(
+            `shoulder raw=(${rawX},${rawY})`,
+            rawX,
+            rawY,
+            0,
+            false,
+            85,
+          );
+          assertZeroTetherOverlap(
+            `shoulder raw=(${rawX},${rawY})`,
+            rawX,
+            rawY,
+            160,
+            false,
+            85,
+          );
+          assertZeroTetherOverlap(
+            `shoulder raw=(${rawX},${rawY})`,
+            rawX,
+            rawY,
+            160,
+            true,
+            85,
+          );
+        }
+      }
+
+      // 9e. Roadside shoulder touches combined with Boss HP / Law Badge / Banner top-clamps (minReticleY = 126, 146, 210)
+      for (const minReticleY of [126, 146, 210] as const) {
+        for (const rawX of [0, 15, 27, 513, 525, 540] as const) {
+          assertZeroTetherOverlap(
+            `shoulder+top-clamp minY=${minReticleY} raw=(${rawX},${minReticleY + 21})`,
+            rawX,
+            minReticleY + 21,
+            0,
+            false,
+            minReticleY,
+            true,
+          );
+          assertZeroTetherOverlap(
+            `shoulder+top-clamp minY=${minReticleY} raw=(${rawX},${minReticleY + 21})`,
+            rawX,
+            minReticleY + 21,
+            160,
+            false,
+            minReticleY,
+            true,
+          );
+        }
+      }
+
+      const worstViolations = [...violations]
+        .sort((a, b) => b.area - a.area)
+        .slice(0, 6)
+        .map((v) => `${v.label} => ${v.area.toFixed(4)} px²`)
+        .join('\n  ');
+      expect(
+        violations.length,
+        `Expected 0 touch tether overlaps across [0,540]x[0,960], found ${violations.length} (worst:\n  ${worstViolations})`,
+      ).toBe(0);
+
+      configureTopClamp(85);
       s.touchTracker.onPointerUp(1, 1050);
       s.touchTracker.onPointerUp(2, 1050);
       s.fxGfx.recordTriangles = false;
@@ -2126,17 +2338,28 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
               `rm=${reducedMotion} t=${elapsedMs}ms engage=${engageMs}: 0.000000 px² overlap vs overheatUnlockReticleMs backing ring`,
             ).toBeLessThanOrEqual(1e-6);
 
-            // Verify radial clearance of cool-vent bounding-box inner corner & actual vertices from 20.10px
+            // Verify radial clearance of actual cool-vent vertices (minR = 20.9915 > 20.10) & inner bbox corner (20.471 > 20.10)
+            const minCoolVertexR = Math.min(
+              ...coolTris.flatMap((t) => [
+                Math.hypot(t.x0 - rx, t.y0 - ry),
+                Math.hypot(t.x1 - rx, t.y1 - ry),
+                Math.hypot(t.x2 - rx, t.y2 - ry),
+              ]),
+            );
+            expect(
+              minCoolVertexR,
+              `rm=${reducedMotion} t=${elapsedMs}ms engage=${engageMs}: min vertex radius >= 20.99 > 20.10`,
+            ).toBeGreaterThanOrEqual(20.99);
             const minCoolAbsDx = Math.min(
               ...coolTris.flatMap((t) => [Math.abs(t.x0 - rx), Math.abs(t.x1 - rx), Math.abs(t.x2 - rx)]),
             );
-            const minCoolDy = Math.min(
-              ...coolTris.flatMap((t) => [t.y0 - ry, t.y1 - ry, t.y2 - ry]),
+            const minCoolAbsDy = Math.min(
+              ...coolTris.flatMap((t) => [Math.abs(t.y0 - ry), Math.abs(t.y1 - ry), Math.abs(t.y2 - ry)]),
             );
             expect(
-              Math.hypot(minCoolAbsDx, minCoolDy),
-              `rm=${reducedMotion} t=${elapsedMs}ms engage=${engageMs}: inner bbox corner hypot > 20.50 > 20.10`,
-            ).toBeGreaterThan(20.5);
+              Math.hypot(minCoolAbsDx, minCoolAbsDy),
+              `rm=${reducedMotion} t=${elapsedMs}ms engage=${engageMs}: inner bbox corner hypot >= 20.47 > 20.10`,
+            ).toBeGreaterThanOrEqual(20.47);
           }
         }
       }
