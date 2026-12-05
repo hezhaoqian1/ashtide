@@ -5257,8 +5257,8 @@ export function drawFurnaceOverpressureBlast(
   const wedgeOutR = outerR * (0.85 + 0.10 * stackRatio);
   const inHalfA = 0.055 + 0.015 * stackRatio;
   const outHalfA = 0.125 + 0.03 * stackRatio;
-  const padInR = Math.max(1, wedgeInR - 1.0);
   const padOutR = Math.min(outerR, wedgeOutR + 1.0);
+  const padInR = Math.min(padOutR, Math.max(0, wedgeInR - 1.0));
   const padA = 1.0 / Math.max(8, wedgeOutR);
   const backInHalfA = inHalfA + padA;
   const backOutHalfA = outHalfA + padA;
@@ -5563,14 +5563,10 @@ export function drawCapacitorStrikeBolt(
     const throttleNorm = clamp01(alphaScale / 0.24);
     const throttledAlpha = visFade * lerp(0.085, 0.095, effFlash) * throttleNorm;
     const rawSpanY = opts.y - opts.topY;
-    const boltEndY = rawSpanY > curGroundR + 4
-      ? opts.y - curGroundR
-      : rawSpanY < -(curGroundR + 4)
-        ? opts.y + curGroundR
-        : opts.y;
-    const spanY = boltEndY - opts.topY;
-    const absSpan = Math.abs(spanY);
-    if (absSpan >= 1e-3) {
+    if (Math.abs(rawSpanY) > curGroundR + 1e-3) {
+      const boltEndY = rawSpanY > 0 ? opts.y - curGroundR : opts.y + curGroundR;
+      const spanY = boltEndY - opts.topY;
+      const absSpan = Math.abs(spanY);
       const segCount = clamp(Math.round(absSpan / 36), 4, 10);
       const maxJitter = Math.min(18, Math.max(5, absSpan * 0.055));
       BATCH2B_BOLT_SCRATCH_XY[0] = opts.x;

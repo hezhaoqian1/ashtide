@@ -4681,7 +4681,7 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     const auraSpecs: ReadonlyArray<{ readonly tag: string; readonly hex: number; readonly alpha: number }> = [
       { tag: 'Bulwark-OFF', hex: 0x38bdf8, alpha: 0.06 },
       { tag: 'Bulwark-ON', hex: 0x67e8f9, alpha: 0.14 },
-      { tag: 'Warder-ON', hex: 0x67e8f9, alpha: 0.14 },
+      { tag: 'Warder-ON', hex: 0x2dd4bf, alpha: 0.14 },
     ];
     const auditSurfaces: Array<{ readonly label: string; readonly f: RgbTuple; readonly b8: RgbTuple }> = [];
     for (const road of roadSurfaces) {
@@ -4701,14 +4701,45 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     }
     auditSurfaces.push({ label: '#bc8025', f: unpackHex(BG_SCORCH_BC), b8: unpackHex(BG_SCORCH_BC) });
     expect(auditSurfaces.length).toBe(57);
+    expect(new Set(auditSurfaces.map((s) => s.b8.join(','))).size).toBe(57);
 
-    const pointInTri = (px: number, py: number, op: RecordedDrawOp): boolean => {
-      if (op.kind !== 'fillTriangle' || op.vertices.length !== 3) return false;
-      const [v0, v1, v2] = op.vertices as [RecordedVertex, RecordedVertex, RecordedVertex];
-      const d1 = (px - v1.x) * (v0.y - v1.y) - (v0.x - v1.x) * (py - v1.y);
-      const d2 = (px - v2.x) * (v1.y - v2.y) - (v1.x - v2.x) * (py - v2.y);
-      const d3 = (px - v0.x) * (v2.y - v0.y) - (v2.x - v0.x) * (py - v0.y);
-      return !((d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9) && (d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9));
+    // Exact 2D Sutherland-Hodgman polygon clipping to compute triangle-triangle overlap area
+    type Pt2 = readonly [number, number];
+    const polySignedArea = (pts: readonly Pt2[]): number => {
+      let a = 0;
+      for (let i = 0; i < pts.length; i += 1) {
+        const p = pts[i]!;
+        const q = pts[(i + 1) % pts.length]!;
+        a += p[0] * q[1] - q[0] * p[1];
+      }
+      return 0.5 * a;
+    };
+    const triOverlapArea = (aOp: RecordedDrawOp, bOp: RecordedDrawOp): number => {
+      if (aOp.kind !== 'fillTriangle' || bOp.kind !== 'fillTriangle') return 0;
+      let poly: Pt2[] = aOp.vertices.map((v) => [v.x, v.y] as Pt2);
+      const clipVerts: Pt2[] = bOp.vertices.map((v) => [v.x, v.y] as Pt2);
+      const clipSign = polySignedArea(clipVerts) >= 0 ? 1 : -1;
+      for (let e = 0; e < 3 && poly.length >= 3; e += 1) {
+        const p0 = clipVerts[e]!;
+        const p1 = clipVerts[(e + 1) % 3]!;
+        const ex = p1[0] - p0[0];
+        const ey = p1[1] - p0[1];
+        const inside = (pt: Pt2): number => clipSign * (ex * (pt[1] - p0[1]) - ey * (pt[0] - p0[0]));
+        const next: Pt2[] = [];
+        for (let i = 0; i < poly.length; i += 1) {
+          const cur = poly[i]!;
+          const nxt = poly[(i + 1) % poly.length]!;
+          const dc = inside(cur);
+          const dn = inside(nxt);
+          if (dc >= -1e-9) next.push(cur);
+          if ((dc < -1e-9 && dn > 1e-9) || (dc > 1e-9 && dn < -1e-9)) {
+            const t = dc / (dc - dn);
+            next.push([cur[0] + (nxt[0] - cur[0]) * t, cur[1] + (nxt[1] - cur[1]) * t]);
+          }
+        }
+        poly = next;
+      }
+      return poly.length >= 3 ? Math.abs(polySignedArea(poly)) : 0;
     };
 
     const throttledCases: ReadonlyArray<{
@@ -4752,6 +4783,24 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
         run: (g, flashEnabled, flashIntensity, alphaScale) =>
           drawCapacitorStrikeBolt(g, { x: 270, y: 460, topY: 74, groundRadiusPx: 32, progress: 0, flashEnabled, flashIntensity, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS, alphaScale }),
       },
+      {
+        name: '#44 CapacitorStrikeBolt (short-span y=88, p=0)',
+        alphaCeiling: 0.095,
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawCapacitorStrikeBolt(g, { x: 270, y: 88, topY: 74, groundRadiusPx: 32, progress: 0, flashEnabled, flashIntensity, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS, alphaScale }),
+      },
+      {
+        name: '#44 CapacitorStrikeBolt (short-span y=104, p=0.5)',
+        alphaCeiling: 0.095,
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawCapacitorStrikeBolt(g, { x: 270, y: 104, topY: 74, groundRadiusPx: 32, progress: 0.5, flashEnabled, flashIntensity, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS, alphaScale }),
+      },
+      {
+        name: '#44 CapacitorStrikeBolt (inverted y=74, topY=460)',
+        alphaCeiling: 0.095,
+        run: (g, flashEnabled, flashIntensity, alphaScale) =>
+          drawCapacitorStrikeBolt(g, { x: 270, y: 74, topY: 460, groundRadiusPx: 32, progress: 0, flashEnabled, flashIntensity, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS, alphaScale }),
+      },
     ];
 
     for (const tc of throttledCases) {
@@ -4779,16 +4828,13 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
         expect(op.alpha, `${tc.name} alphaScale=0.12 scales by 0.5x`).toBeLessThanOrEqual(tc.alphaCeiling * 0.5 + 1e-9);
       }
 
-      // Single-draw zero self-overlap check at every triangle centroid (proves 2x stacked cannot spike to 4x on miter joints)
-      for (const tri of gOn.ops) {
-        if (tri.kind !== 'fillTriangle' || tri.vertices.length !== 3) continue;
-        const cx = (tri.vertices[0]!.x + tri.vertices[1]!.x + tri.vertices[2]!.x) / 3;
-        const cy = (tri.vertices[0]!.y + tri.vertices[1]!.y + tri.vertices[2]!.y) / 3;
-        let hitCount = 0;
-        for (const other of gOn.ops) {
-          if (pointInTri(cx, cy, other)) hitCount += 1;
+      // Exact 2D triangle-triangle intersection area check across all pairs i < j (catches miter elbow & bolt-vs-diamond overlap!)
+      const triOps = gOn.ops.filter((op) => op.kind === 'fillTriangle' && op.vertices.length === 3);
+      for (let i = 0; i < triOps.length; i += 1) {
+        for (let j = i + 1; j < triOps.length; j += 1) {
+          const area = triOverlapArea(triOps[i]!, triOps[j]!);
+          expect(area, `${tc.name} tri[${i}] vs tri[${j}] zero self-overlap`).toBeLessThanOrEqual(1e-6);
         }
-        expect(hitCount, `${tc.name} single throttled draw has zero self-overlap at (${cx.toFixed(1)}, ${cy.toFixed(1)})`).toBe(1);
       }
 
       // 1x & 2x stacked |ΔL| across ALL 57 battlefield surfaces (both float and 8-bit compositing) at Flash=100%
