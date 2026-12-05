@@ -5205,4 +5205,313 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
       expect(a24).toBeCloseTo(0.24 * 0.75, 5);
     }
   });
+
+  it('[R62-D2 · P1] Canvas2D fallback (without fillTriangle) across all 7 Batch 1/2A bright FX (#42/#29/#35/#36/#23/#37/#50) draws ALL 0x0d1015 dark backing strictly before foreground (lastBackIdx < firstFgIdx) and preserves alphaScale throttling & Flash-OFF monotonicity', () => {
+    const p = 0.35;
+    const vf = 1 - p * p;
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly alphaFactor: number;
+      readonly expectedBackStrokeCount: number;
+      readonly expectedBackFillCount: number;
+      readonly render: (g: ProceduralGraphicsLike, fe: boolean, fi: number, alphaScale?: number) => void;
+      readonly renderThrottled: (g: ProceduralGraphicsLike) => void;
+    }> = [
+      {
+        name: '#42 ArcChain (direct)',
+        alphaFactor: 0.9,
+        expectedBackStrokeCount: 1,
+        expectedBackFillCount: 2,
+        render: (g, fe, fi, a) =>
+          drawArcChainBolt(g, 110, 280, 410, 520, {
+            viaPylon: false,
+            alpha: 0.9,
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 42,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawArcChainBolt(g, 110, 280, 410, 520, {
+            viaPylon: false,
+            alpha: 0.9,
+            flashEnabled: false,
+            flashIntensity: 0,
+            seed: 42,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.24,
+          }),
+      },
+      {
+        name: '#42 ArcChain (viaPylon)',
+        alphaFactor: 0.9,
+        expectedBackStrokeCount: 1,
+        expectedBackFillCount: 2,
+        render: (g, fe, fi, a) =>
+          drawArcChainBolt(g, 110, 280, 410, 520, {
+            viaPylon: true,
+            alpha: 0.9,
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 42,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawArcChainBolt(g, 110, 280, 410, 520, {
+            viaPylon: true,
+            alpha: 0.14,
+            flashEnabled: false,
+            flashIntensity: 0,
+            seed: 42,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+          }),
+      },
+      {
+        name: '#29 BankshotSpark',
+        alphaFactor: 0.9,
+        expectedBackStrokeCount: 1,
+        expectedBackFillCount: 1,
+        render: (g, fe, fi, a) =>
+          drawGuardrailBankshotSpark(g, 52, 380, 'left', {
+            alpha: 0.9,
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 29,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawGuardrailBankshotSpark(g, 52, 380, 'left', {
+            alpha: 0.9,
+            flashEnabled: false,
+            flashIntensity: 0,
+            seed: 29,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.24,
+          }),
+      },
+      {
+        name: '#35 Concussion (cone)',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 4, // outer arc + inner arc + flanking rails + center spine
+        expectedBackFillCount: 0,
+        render: (g, fe, fi, a) =>
+          drawConcussionShockRing(g, 270, 460, 86.25, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            angle: -Math.PI * 0.5,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawConcussionShockRing(g, 270, 460, 86.25, p, {
+            flashEnabled: false,
+            flashIntensity: 0,
+            angle: -Math.PI * 0.5,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.18,
+          }),
+      },
+      {
+        name: '#35 Concussion (ring)',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 2, // outer ring + inner ring
+        expectedBackFillCount: 0,
+        render: (g, fe, fi, a) =>
+          drawConcussionShockRing(g, 270, 460, 86.25, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawConcussionShockRing(g, 270, 460, 86.25, p, {
+            flashEnabled: false,
+            flashIntensity: 0,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.18,
+          }),
+      },
+      {
+        name: '#36 EmberDetonate',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 1, // ring
+        expectedBackFillCount: 12, // 4 + 4*2 shrapnel backing diamonds
+        render: (g, fe, fi, a) =>
+          drawEmberDetonationBurst(g, 270, 420, 58, 4, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 36,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawEmberDetonationBurst(g, 270, 420, 58, 4, p, {
+            flashEnabled: false,
+            flashIntensity: 0,
+            seed: 36,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.18,
+          }),
+      },
+      {
+        name: '#23 QuenchCryoCone',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 4, // flanking rails + jet streams + leading arc + trailing arc
+        expectedBackFillCount: 5, // 5 frost shard backing diamonds
+        render: (g, fe, fi, a) =>
+          drawQuenchCryoCone(g, 270, 780, -Math.PI * 0.5, 220, Math.PI / 15, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 23,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawQuenchCryoCone(g, 270, 780, -Math.PI * 0.5, 220, Math.PI / 15, p, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 23,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.24,
+          }),
+      },
+      {
+        name: '#37 FuelAirDetonation',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 3, // outer octagonal ring + inner ring + 6 batched ignition streaks
+        expectedBackFillCount: 0,
+        render: (g, fe, fi, a) =>
+          drawFuelAirDetonation(g, 270, 420, 92, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            seed: 37,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawFuelAirDetonation(g, 270, 420, 92, p, {
+            flashEnabled: false,
+            flashIntensity: 0,
+            seed: 37,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.17,
+          }),
+      },
+      {
+        name: '#50 BulwarkSlamRing',
+        alphaFactor: vf,
+        expectedBackStrokeCount: 3, // leading arc + echo arc + 5 batched upward struts
+        expectedBackFillCount: 0,
+        render: (g, fe, fi, a) =>
+          drawBulwarkSlamRing(g, 270, 820, 210, p, {
+            flashEnabled: fe,
+            flashIntensity: fi,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            ...(a !== undefined ? { alphaScale: a } : {}),
+          }),
+        renderThrottled: (g) =>
+          drawBulwarkSlamRing(g, 270, 820, 210, p, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            clipBounds: HIGHWAY_CLIP_BOUNDS,
+            alphaScale: 0.24,
+          }),
+      },
+    ];
+
+    const orderingViolations: string[] = [];
+    for (const tc of cases) {
+      for (const flashOn of [false, true]) {
+        const g = new RecordingMockGraphics(false); // Canvas2D fallback: no fillTriangle
+        expect(g.fillTriangle).toBeUndefined();
+        tc.render(g, flashOn, flashOn ? 1 : 0);
+
+        assertVerticesInsideBounds(
+          g,
+          HIGHWAY_CLIP_BOUNDS.minX,
+          HIGHWAY_CLIP_BOUNDS.maxX,
+          HIGHWAY_CLIP_BOUNDS.minY,
+          HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+        expect(g.ops.filter((op) => op.kind === 'fillTriangle'), `${tc.name} Canvas2D emits 0 fillTriangle`).toHaveLength(0);
+        expect(g.arcCalls).toBe(0);
+        expect(g.roundedRectCalls).toBe(0);
+
+        const backOps = g.ops.filter((op) => op.color === DARK_BACKING_HEX);
+        expect(
+          backOps.filter((op) => op.kind === 'strokePath').length,
+          `${tc.name} flash=${flashOn} Canvas2D dark-backing strokePath count`,
+        ).toBe(tc.expectedBackStrokeCount);
+        expect(
+          backOps.filter((op) => op.kind === 'fillPath').length,
+          `${tc.name} flash=${flashOn} Canvas2D dark-backing fillPath count`,
+        ).toBe(tc.expectedBackFillCount);
+
+        const backAlpha = backOps[0]!.alpha;
+        expect(backAlpha / tc.alphaFactor).toBeGreaterThanOrEqual(0.75 - 1e-6);
+        expect(backAlpha / tc.alphaFactor).toBeLessThanOrEqual(0.76 + 1e-6);
+        for (const bop of backOps) {
+          expect(bop.alpha).toBeCloseTo(backAlpha, 5);
+        }
+
+        let lastBackIdx = -1;
+        for (let i = g.ops.length - 1; i >= 0; i -= 1) {
+          if (g.ops[i]!.color === DARK_BACKING_HEX) {
+            lastBackIdx = i;
+            break;
+          }
+        }
+        const firstFgIdx = g.ops.findIndex((op) => op.color !== DARK_BACKING_HEX && op.alpha >= 0.65);
+        const firstFgStrokeIdx = g.ops.findIndex((op) => op.kind === 'strokePath' && op.color !== DARK_BACKING_HEX);
+        expect(lastBackIdx, `${tc.name} Canvas2D has dark backing`).toBeGreaterThanOrEqual(0);
+        expect(firstFgIdx, `${tc.name} Canvas2D has foreground`).toBeGreaterThanOrEqual(0);
+        if (!(lastBackIdx < firstFgIdx) || !(lastBackIdx < firstFgStrokeIdx)) {
+          orderingViolations.push(
+            `${tc.name} flash=${flashOn}: lastBackIdx=${lastBackIdx}, firstFgIdx=${firstFgIdx}, firstFgStrokeIdx=${firstFgStrokeIdx}`,
+          );
+        }
+      }
+
+      // Throttled alphaScale omits ALL dark backing in Canvas2D fallback and stays clipped
+      const gThrot = new RecordingMockGraphics(false);
+      tc.renderThrottled(gThrot);
+      assertVerticesInsideBounds(
+        gThrot,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+      expect(gThrot.ops.length, `${tc.name} Canvas2D throttled emits contour ops`).toBeGreaterThan(0);
+      expect(gThrot.ops.filter((op) => op.kind === 'fillTriangle')).toHaveLength(0);
+      expect(gThrot.ops.filter((op) => op.color === DARK_BACKING_HEX), `${tc.name} Canvas2D throttled 0 backing`).toHaveLength(0);
+
+      // Zero/negative alphaScale emits 0 ops on Canvas2D fallback as well
+      const gZero = new RecordingMockGraphics(false);
+      tc.render(gZero, true, 1, 0);
+      expect(gZero.ops, `${tc.name} Canvas2D alphaScale=0`).toHaveLength(0);
+      expect(gZero.styleAndPathCalls).toBe(0);
+
+      // 8-level Flash-OFF -> Flash-ON monotonicity intact on Canvas2D fallback
+      const stats = EIGHT_FLASH_LEVELS.map((lvl) => {
+        const gL = new RecordingMockGraphics(false);
+        tc.render(gL, lvl.flashEnabled, lvl.flashIntensity);
+        return measureEffectiveBrightness(gL);
+      });
+      expect(stats[0]!.peakColorLum, `${tc.name} Canvas2D Flash-OFF peakColorLum < 0.55`).toBeLessThan(0.55);
+      expect(stats[0]!.weightedSum, `${tc.name} Canvas2D Flash-OFF ignores intensity`).toBeCloseTo(stats[1]!.weightedSum, 9);
+      for (let i = 1; i < stats.length; i += 1) {
+        expect(stats[i]!.peakColorLum).toBeGreaterThanOrEqual(stats[i - 1]!.peakColorLum - 1e-9);
+        expect(stats[i]!.weightedSum).toBeGreaterThanOrEqual(stats[i - 1]!.weightedSum - 1e-9);
+      }
+      expect(stats[stats.length - 1]!.weightedSum, `${tc.name} Canvas2D Flash-ON brighter than Flash-OFF`).toBeGreaterThan(stats[0]!.weightedSum);
+    }
+    expect(
+      orderingViolations,
+      'Canvas2D fallback ALL 0x0d1015 dark backing must execute strictly before foreground (lastBackIdx < firstFgIdx)',
+    ).toEqual([]);
+  });
 });
