@@ -804,7 +804,7 @@ function trySetItem(
   }
 }
 
-function isValidChecksummedEnvelopeRaw(raw: string | null): boolean {
+export function isValidChecksummedEnvelopeRaw(raw: string | null): boolean {
   const parsed = safeParseJson(raw);
   if (!parsed.ok) {
     return false;
