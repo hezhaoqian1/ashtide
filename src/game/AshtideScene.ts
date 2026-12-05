@@ -385,8 +385,12 @@ const RETICLE_SHIFT_UP_OFF_COLOR = 0xc29858;
 const RETICLE_SHIFT_UP_ON_COLOR = 0xd4a664;
 const RETICLE_SHIFT_DOWN_OFF_COLOR = 0x6ca2bd;
 const RETICLE_SHIFT_DOWN_ON_COLOR = 0x7ab4d1;
+const RETICLE_RECOIL_MIN_IMPULSE_PX = 3.5;
 const RETICLE_RECOIL_MAX_IMPULSE_PX = 11.5;
-const RETICLE_RECOIL_REDLINE_BONUS_PX = 0.8;
+const RETICLE_RECOIL_MIN_KICK_PX = 1.1;
+const RETICLE_RECOIL_MAX_BASE_KICK_PX = 2.4;
+const RETICLE_RECOIL_REDLINE_BONUS_PX = 0.6;
+const RETICLE_RECOIL_HARD_CAP_PX = 3.0;
 const RETICLE_HIT_CONFIRM_NORMAL_MS = 95;
 const RETICLE_HIT_CONFIRM_REDLINE_MS = 105;
 const RETICLE_HIT_CONFIRM_SHIELD_BLOCK_MS = 115;
@@ -10788,10 +10792,18 @@ export class AshtideScene extends Phaser.Scene {
     const turretFeel = getTurretFeelProfile(turret.spec.delivery ?? 'rapid_stream');
     const impulsePx = Number.isFinite(turretFeel.recoilImpulsePx)
       ? turretFeel.recoilImpulsePx
-      : 3.5;
-    const maxKickPx = clamp(0.5 + (impulsePx / RETICLE_RECOIL_MAX_IMPULSE_PX) * 3.3, 1.2, 3.8);
+      : RETICLE_RECOIL_MIN_IMPULSE_PX;
+    const impulseNorm = clamp(
+      (impulsePx - RETICLE_RECOIL_MIN_IMPULSE_PX) /
+        (RETICLE_RECOIL_MAX_IMPULSE_PX - RETICLE_RECOIL_MIN_IMPULSE_PX),
+      0,
+      1,
+    );
+    const maxKickPx =
+      RETICLE_RECOIL_MIN_KICK_PX +
+      impulseNorm * (RETICLE_RECOIL_MAX_BASE_KICK_PX - RETICLE_RECOIL_MIN_KICK_PX);
     const redlineBonusPx = turret.inRedlineZone ? RETICLE_RECOIL_REDLINE_BONUS_PX : 0;
-    const kick = (maxKickPx + redlineBonusPx) * recoilNorm;
+    const kick = clamp((maxKickPx + redlineBonusPx) * recoilNorm, 0, RETICLE_RECOIL_HARD_CAP_PX);
     return Number.isFinite(kick) ? kick : 0;
   }
 
@@ -14394,30 +14406,37 @@ export class AshtideScene extends Phaser.Scene {
                     ? hasRedlineFireThisTick
                     : (this.sim.turret.inRedlineZone && !this.sim.turret.overheated) ||
                       this.hadRedlineProjectileInFlight;
-          const isShieldShatterHit =
-            shieldShatteredThisHit ||
-            (ev.shieldDamage > 0 &&
-              ((liveAsher !== null && liveAsher.shield <= 0) ||
-                (liveAsher === null &&
-                  !killedThisTick &&
-                  ev.hpDamage > 0 &&
-                  ev.bypassedShield !== true)));
-          const isShieldBlockHit =
-            isPierceBlockedHit ||
-            (ev.shieldDamage > 0 &&
-              ev.hpDamage <= 0 &&
-              !isShieldShatterHit &&
-              !killedThisTick);
-          const hitConfirmKind: 1 | 2 | 3 | 4 =
-            ev.isCrit || isShieldShatterHit
-              ? 4
-              : isShieldBlockHit
-                ? 3
-                : isRedlineHit
-                  ? 2
-                  : 1;
-          if (hitConfirmKind > tickHitConfirmKind) {
-            tickHitConfirmKind = hitConfirmKind;
+          const hasConfirmableShieldDamage =
+            Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0;
+          const hasConfirmableHpDamage = Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+          const dealtConfirmableHit =
+            (Number.isFinite(ev.damage) && ev.damage > 0) ||
+            hasConfirmableShieldDamage ||
+            hasConfirmableHpDamage ||
+            isPierceBlockedHit;
+          if (dealtConfirmableHit) {
+            const isShieldShatterHit =
+              shieldShatteredThisHit ||
+              (hasConfirmableShieldDamage &&
+                ((liveAsher !== null && liveAsher.shield <= 0) ||
+                  (!killedThisTick && hasConfirmableHpDamage && ev.bypassedShield !== true)));
+            const isShieldBlockHit =
+              isPierceBlockedHit ||
+              (hasConfirmableShieldDamage &&
+                !(ev.hpDamage > 0) &&
+                !isShieldShatterHit &&
+                !killedThisTick);
+            const hitConfirmKind: 1 | 2 | 3 | 4 =
+              ev.isCrit || isShieldShatterHit
+                ? 4
+                : isShieldBlockHit
+                  ? 3
+                  : isRedlineHit
+                    ? 2
+                    : 1;
+            if (hitConfirmKind > tickHitConfirmKind) {
+              tickHitConfirmKind = hitConfirmKind;
+            }
           }
 
           const hitIdx = this.hitBatchView.length;
@@ -28575,7 +28594,7 @@ export class AshtideScene extends Phaser.Scene {
         !this.isReducedMotionActive() &&
         Number.isFinite(this.lastReticleRecoilKickPx) &&
         this.lastReticleRecoilKickPx > 0
-          ? this.lastReticleRecoilKickPx
+          ? Math.min(this.lastReticleRecoilKickPx, RETICLE_RECOIL_HARD_CAP_PX)
           : 0;
       const rExt = turret.overheated ? 20 : 15 + hudKick;
       if (

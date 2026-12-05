@@ -340,6 +340,11 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   reticleHitConfirmMs: number;
   reticleHitConfirmTotalMs: number;
   reticleHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5;
+  lastReticleX: number;
+  lastReticleY: number;
+  lastReticleRecoilKickPx: number;
+  bannerTimerMs: number;
+  onboardingFlow: { syncExternalProgress(progress: { completed?: boolean }): boolean };
   prefersReducedMotion: boolean;
   bossPresentation: {
     getState(): {
@@ -2313,7 +2318,7 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
       };
     };
 
-    it('expands all 4 cardinal crosshair ticks symmetrically per turret weight tier and Redline (+0.8px), mirrors on Boss-warn HUD, adds 0 draw calls, and stays strictly 0px when overheated/non-combat/armory/reducedMotion/non-finite', () => {
+    it('expands all 4 cardinal crosshair ticks symmetrically per turret weight tier and Redline (+0.6px, <= 3.00px cap), mirrors on Boss-warn HUD, adds 0 draw calls, and stays strictly 0px when overheated/non-combat/armory/reducedMotion/non-finite', () => {
       const scene = new AshtideScene();
       scene.create();
       const s = scene as unknown as SceneProbe;
@@ -2394,34 +2399,36 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
 
           kicksByTurret[turretId] = kickLeft;
 
-          // Redline active (+0.8px * recoilNorm extra punch)
+          // Redline active (+0.6px * recoilNorm extra punch, hard-capped <= 3.00px)
           s.sim.turret.inRedlineZone = true;
           s.sim.turret.recoil = 1;
           s.fxGfx.clear();
           s.renderWorld(1);
           const redlineFg = collectCardinalFgTicks(s.fxGfx.rects, rx, ry);
           const redlineKick = rx - 15 - redlineFg.left!.x;
-          expect(redlineKick - kickLeft, `${turretId} redline +0.8px`).toBeCloseTo(0.8, 5);
+          expect(redlineKick - kickLeft, `${turretId} redline +0.6px`).toBeCloseTo(0.6, 5);
+          expect(redlineKick, `${turretId} redline hard cap <= 3.00px`).toBeLessThanOrEqual(3.0 + 1e-6);
 
           s.sim.turret.recoil = 0.5;
           s.fxGfx.clear();
           s.renderWorld(1);
           const halfRedlineFg = collectCardinalFgTicks(s.fxGfx.rects, rx, ry);
-          expect(rx - 15 - halfRedlineFg.left!.x).toBeCloseTo((kickLeft + 0.8) * 0.5, 5);
+          expect(rx - 15 - halfRedlineFg.left!.x).toBeCloseTo((kickLeft + 0.6) * 0.5, 5);
         }
 
-        // Monotonic calibrated tier progression: light (~1.5px) < medium (~2.2..2.65px) < heavy (~3.5..3.8px)
-        expect(kicksByTurret.ashrain!).toBeGreaterThanOrEqual(1.3);
-        expect(kicksByTurret.ashrain!).toBeLessThanOrEqual(1.7);
+        // Monotonic calibrated tier progression [3.5..11.5] -> [1.10..2.40] (Redline <= 3.00px):
+        // ashrain 1.10 < ashlance 1.50625 < tidereel 1.5875 < cinderlob 1.750 < mawbore 2.2375 < ridgebreaker 2.400
+        expect(kicksByTurret.ashrain!).toBeCloseTo(1.1, 5);
         expect(kicksByTurret.ashlance!).toBeGreaterThan(kicksByTurret.ashrain!);
+        expect(kicksByTurret.ashlance!).toBeCloseTo(1.50625, 5);
         expect(kicksByTurret.tidereel!).toBeGreaterThan(kicksByTurret.ashlance!);
+        expect(kicksByTurret.tidereel!).toBeCloseTo(1.5875, 5);
         expect(kicksByTurret.cinderlob!).toBeGreaterThan(kicksByTurret.tidereel!);
-        expect(kicksByTurret.cinderlob!).toBeGreaterThanOrEqual(2.3);
-        expect(kicksByTurret.cinderlob!).toBeLessThanOrEqual(2.9);
+        expect(kicksByTurret.cinderlob!).toBeCloseTo(1.75, 5);
         expect(kicksByTurret.mawbore!).toBeGreaterThan(kicksByTurret.cinderlob!);
+        expect(kicksByTurret.mawbore!).toBeCloseTo(2.2375, 5);
         expect(kicksByTurret.ridgebreaker!).toBeGreaterThan(kicksByTurret.mawbore!);
-        expect(kicksByTurret.ridgebreaker!).toBeGreaterThanOrEqual(3.5);
-        expect(kicksByTurret.ridgebreaker!).toBeLessThanOrEqual(4.0);
+        expect(kicksByTurret.ridgebreaker!).toBeCloseTo(2.4, 5);
 
         // Boss-warn HUD mirror replicates exact recoil kick on hudGfx
         const warnRx = 270;
@@ -2440,7 +2447,8 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.fxGfx.clear();
         s.renderWorld(1);
         const worldKick = warnRx - 15 - collectCardinalFgTicks(s.fxGfx.rects, warnRx, warnRy).left!.x;
-        expect(worldKick).toBeCloseTo(kicksByTurret.ridgebreaker! + 0.8, 5);
+        expect(worldKick).toBeCloseTo(kicksByTurret.ridgebreaker! + 0.6, 5);
+        expect(worldKick).toBeCloseTo(3.0, 5);
 
         s.hudGfx.recordRects = true;
         s.hudGfx.clear();
@@ -2454,6 +2462,58 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         expect(hudFg.bottom!.y - (warnRy + 6)).toBeCloseTo(worldKick, 5);
         expect(warnRx - 15.5 - hudBack.left!.x).toBeCloseTo(worldKick, 5);
         expect(hudBack.right!.x - (warnRx + 5.5)).toBeCloseTo(worldKick, 5);
+
+        // Minor Test Hardening: calling renderHud() DIRECTLY after toggling overheated / armoryOpen / reducedMotion
+        // WITHOUT calling renderWorld() first MUST NOT leak stale lastReticleRecoilKickPx!
+        expect(s.lastReticleRecoilKickPx).toBeCloseTo(worldKick, 5);
+        expect(s.lastReticleRecoilKickPx).toBeGreaterThan(0);
+
+        s.sim.turret.overheated = true;
+        s.hudGfx.clear();
+        s.renderHud();
+        const staleOverheatHudFg = collectCardinalFgTicks(s.hudGfx.rects, warnRx, warnRy);
+        expect(staleOverheatHudFg.left?.x, 'direct renderHud overheated left=0px').toBeCloseTo(warnRx - 15, 6);
+        expect(staleOverheatHudFg.right?.x, 'direct renderHud overheated right=0px').toBeCloseTo(warnRx + 6, 6);
+        expect(staleOverheatHudFg.top?.y, 'direct renderHud overheated top=0px').toBeCloseTo(warnRy - 15, 6);
+        expect(staleOverheatHudFg.bottom?.y, 'direct renderHud overheated bottom=0px').toBeCloseTo(warnRy + 6, 6);
+        s.sim.turret.overheated = false;
+        expect(s.lastReticleRecoilKickPx).toBeGreaterThan(0);
+
+        s.armoryOpen = true;
+        s.hudGfx.clear();
+        s.renderHud();
+        const staleArmoryHudFg = collectCardinalFgTicks(s.hudGfx.rects, warnRx, warnRy);
+        expect(staleArmoryHudFg.left, 'direct renderHud armoryOpen omits ghost reticle').toBeUndefined();
+        expect(staleArmoryHudFg.right).toBeUndefined();
+        expect(staleArmoryHudFg.top).toBeUndefined();
+        expect(staleArmoryHudFg.bottom).toBeUndefined();
+        s.armoryOpen = false;
+        expect(s.lastReticleRecoilKickPx).toBeGreaterThan(0);
+
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, reducedMotion: true };
+        s.hudGfx.clear();
+        s.renderHud();
+        const staleRmHudFg = collectCardinalFgTicks(s.hudGfx.rects, warnRx, warnRy);
+        expect(staleRmHudFg.left?.x, 'direct renderHud reducedMotion left=0px').toBeCloseTo(warnRx - 15, 6);
+        expect(staleRmHudFg.right?.x, 'direct renderHud reducedMotion right=0px').toBeCloseTo(warnRx + 6, 6);
+        expect(staleRmHudFg.top?.y, 'direct renderHud reducedMotion top=0px').toBeCloseTo(warnRy - 15, 6);
+        expect(staleRmHudFg.bottom?.y, 'direct renderHud reducedMotion bottom=0px').toBeCloseTo(warnRy + 6, 6);
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, reducedMotion: false };
+        expect(s.lastReticleRecoilKickPx).toBeGreaterThan(0);
+
+        s.prefersReducedMotion = true;
+        s.hudGfx.clear();
+        s.renderHud();
+        const stalePrefRmHudFg = collectCardinalFgTicks(s.hudGfx.rects, warnRx, warnRy);
+        expect(stalePrefRmHudFg.left?.x, 'direct renderHud prefersReducedMotion left=0px').toBeCloseTo(warnRx - 15, 6);
+        s.prefersReducedMotion = false;
+
+        s.sim.phase = 'intermission';
+        s.hudGfx.clear();
+        s.renderHud();
+        const staleIntermissionHudFg = collectCardinalFgTicks(s.hudGfx.rects, warnRx, warnRy);
+        expect(staleIntermissionHudFg.left?.x, 'direct renderHud intermission left=0px').toBeCloseTo(warnRx - 15, 6);
+        s.sim.phase = 'combat';
 
         // Strictly 0px in overheated, non-combat, armoryOpen, reducedMotion, prefersReducedMotion, and non-finite recoil
         const assertZeroKick = (label: string) => {
@@ -3191,6 +3251,441 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
           }
         }
         s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('keeps all 4 cardinal recoil-kicked ticks (both backing & foreground) strictly disjoint (Sutherland-Hodgman overlap <= 1e-6) from flanking throttle-shift chevrons across all 6 turrets x Redline ON/OFF x shiftProgress and clear of top HUD bar', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      type Pt = { readonly x: number; readonly y: number };
+      type Tri = {
+        readonly x0: number;
+        readonly y0: number;
+        readonly x1: number;
+        readonly y1: number;
+        readonly x2: number;
+        readonly y2: number;
+      };
+      const cross2 = (ax: number, ay: number, bx: number, by: number) => ax * by - ay * bx;
+      const toCcwTri = (t: Tri): [Pt, Pt, Pt] | null => {
+        const p0: Pt = { x: t.x0, y: t.y0 };
+        const p1: Pt = { x: t.x1, y: t.y1 };
+        const p2: Pt = { x: t.x2, y: t.y2 };
+        const area2 = cross2(p1.x - p0.x, p1.y - p0.y, p2.x - p0.x, p2.y - p0.y);
+        if (Math.abs(area2) <= 1e-12) return null;
+        return area2 > 0 ? [p0, p1, p2] : [p0, p2, p1];
+      };
+      const triIntersectionArea = (a: Tri, b: Tri): number => {
+        const triA = toCcwTri(a);
+        const triB = toCcwTri(b);
+        if (!triA || !triB) return 0;
+        let poly: Pt[] = [triA[0], triA[1], triA[2]];
+        for (let e = 0; e < 3; e += 1) {
+          const c0 = triB[e]!;
+          const c1 = triB[(e + 1) % 3]!;
+          const cx = c1.x - c0.x;
+          const cy = c1.y - c0.y;
+          const input = poly;
+          poly = [];
+          if (input.length === 0) return 0;
+          for (let i = 0; i < input.length; i += 1) {
+            const sPt = input[i]!;
+            const ePt = input[(i + 1) % input.length]!;
+            const sIn = cross2(cx, cy, sPt.x - c0.x, sPt.y - c0.y) >= 0;
+            const eIn = cross2(cx, cy, ePt.x - c0.x, ePt.y - c0.y) >= 0;
+            const clipHit = (): Pt => {
+              const dx = ePt.x - sPt.x;
+              const dy = ePt.y - sPt.y;
+              const denom = cross2(dx, dy, cx, cy);
+              if (Math.abs(denom) <= 1e-15) return sPt;
+              const t = cross2(c0.x - sPt.x, c0.y - sPt.y, cx, cy) / denom;
+              return { x: sPt.x + t * dx, y: sPt.y + t * dy };
+            };
+            if (eIn) {
+              if (!sIn) poly.push(clipHit());
+              poly.push(ePt);
+            } else if (sIn) {
+              poly.push(clipHit());
+            }
+          }
+        }
+        if (poly.length < 3) return 0;
+        let area2 = 0;
+        for (let i = 0; i < poly.length; i += 1) {
+          const p = poly[i]!;
+          const q = poly[(i + 1) % poly.length]!;
+          area2 += p.x * q.y - q.x * p.y;
+        }
+        return Math.abs(area2) * 0.5;
+      };
+      const rectToTris = (r: { x: number; y: number; w: number; h: number }): [Tri, Tri] => [
+        { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y, x2: r.x + r.w, y2: r.y + r.h },
+        { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h, x2: r.x, y2: r.y + r.h },
+      ];
+
+      try {
+        const turretOrder: readonly TurretId[] = [
+          'ashrain',
+          'ashlance',
+          'tidereel',
+          'cinderlob',
+          'mawbore',
+          'ridgebreaker',
+        ];
+        const shiftProgresses = [0, 0.25, 0.4, 0.5, 0.75, 1] as const;
+        const rx = 270;
+        const ry = 360;
+
+        s.fxGfx.recordRects = true;
+        s.fxGfx.recordTriangles = true;
+
+        for (const turretId of turretOrder) {
+          const def = TURRET_BY_ID[turretId];
+          s.sim = createSimState(7421, {
+            ...turretDefToCreateSimOptions(def),
+            totalTides: 3,
+          });
+          s.sim.phase = 'combat';
+          s.sim.ashers = [];
+          s.sim.turret.overheated = false;
+          s.armoryOpen = false;
+          s.prefersReducedMotion = false;
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false };
+
+          for (const inRedline of [false, true] as const) {
+            s.sim.turret.inRedlineZone = inRedline;
+            s.sim.turret.recoil = 1;
+
+            // 1. Check Sutherland-Hodgman zero overlap against flanking throttle-shift chevrons
+            s.aimX = rx;
+            s.aimY = ry;
+            for (const shiftDir of [1, -1] as const) {
+              for (const shiftProgress of shiftProgresses) {
+                s.reticleThrottleShiftMs = 160 * (1 - shiftProgress);
+                s.reticleThrottleShiftDir = shiftDir;
+                s.fxGfx.clear();
+                s.renderWorld(1);
+
+                const fgTicks = collectCardinalFgTicks(s.fxGfx.rects, rx, ry);
+                const backTicks = collectCardinalBackTicks(s.fxGfx.rects, rx, ry, 3.6);
+                const tickRects = [
+                  fgTicks.left,
+                  fgTicks.right,
+                  fgTicks.top,
+                  fgTicks.bottom,
+                  backTicks.left,
+                  backTicks.right,
+                  backTicks.top,
+                  backTicks.bottom,
+                ];
+                for (const rect of tickRects) {
+                  expect(rect).toBeDefined();
+                }
+
+                // Flanking chevrons remain rock-steady at rx ± 23px
+                const chevTris = s.fxGfx.triangles.filter((tri) => {
+                  const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+                  const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+                  const dx = Math.abs(cx - rx);
+                  const dy = Math.abs(cy - ry);
+                  return dx >= 18 && dx <= 28 && dy <= 10;
+                });
+
+                if (shiftProgress < 1) {
+                  expect(
+                    chevTris,
+                    `${turretId} redline=${inRedline} dir=${shiftDir} p=${shiftProgress} 8 chevron tris`,
+                  ).toHaveLength(8);
+                  const leftChev = chevTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 < rx);
+                  const rightChev = chevTris.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > rx);
+                  expect(leftChev).toHaveLength(4);
+                  expect(rightChev).toHaveLength(4);
+                  const leftMinX = Math.min(...leftChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+                  const leftMaxX = Math.max(...leftChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+                  const rightMinX = Math.min(...rightChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+                  const rightMaxX = Math.max(...rightChev.flatMap((t) => [t.x0, t.x1, t.x2]));
+                  expect((leftMinX + leftMaxX) * 0.5).toBeCloseTo(rx - 23, 3);
+                  expect((rightMinX + rightMaxX) * 0.5).toBeCloseTo(rx + 23, 3);
+                } else {
+                  expect(chevTris).toHaveLength(0);
+                }
+
+                // Exact Sutherland-Hodgman polygon intersection area across all 8 cardinal tick rects (4 back + 4 fg) x chevron tris
+                let overlapArea = 0;
+                for (const rect of tickRects) {
+                  const [t0, t1] = rectToTris(rect!);
+                  for (const ct of chevTris) {
+                    overlapArea += triIntersectionArea(t0, ct) + triIntersectionArea(t1, ct);
+                  }
+                }
+                expect(
+                  overlapArea,
+                  `${turretId} redline=${inRedline} dir=${shiftDir} shiftProgress=${shiftProgress} overlap <= 1e-6`,
+                ).toBeLessThanOrEqual(1e-6);
+              }
+            }
+
+            // 2. Check top HUD bar clearance at top clamp (aimY=0 -> clampedReticleY=85, top HUD bar occupies y=0..66)
+            s.bannerTimerMs = 0;
+            s.onboardingFlow.syncExternalProgress({ completed: true });
+            s.aimX = rx;
+            s.aimY = 0;
+            s.reticleThrottleShiftMs = 0;
+            s.reticleThrottleShiftDir = 0;
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            expect(s.lastReticleY).toBe(85);
+            const topClampBack = collectCardinalBackTicks(s.fxGfx.rects, s.lastReticleX, 85, 3.6);
+            const topClampFg = collectCardinalFgTicks(s.fxGfx.rects, s.lastReticleX, 85);
+            expect(topClampBack.top, `${turretId} redline=${inRedline} top back`).toBeDefined();
+            expect(topClampFg.top, `${turretId} redline=${inRedline} top fg`).toBeDefined();
+            expect(
+              topClampBack.top!.y,
+              `${turretId} redline=${inRedline} top backing clears HUD bar y=66`,
+            ).toBeGreaterThanOrEqual(66.0);
+            expect(
+              topClampFg.top!.y,
+              `${turretId} redline=${inRedline} top fg clears HUD bar y=66`,
+            ).toBeGreaterThanOrEqual(66.0);
+          }
+        }
+        s.fxGfx.recordRects = false;
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('classifies Boss shield-shatter + same-tick phase-transition re-shield hits as Tier 4 (130ms gold) via consumeSimEvents while keeping casing-bypass non-shatter hits out of Tier 4', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = createSimState(7422, {
+          totalTides: 15,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        s.sim.phase = 'combat';
+        s.sim.turret.overheated = false;
+        s.sim.turret.inRedlineZone = false;
+        s.armoryOpen = false;
+
+        // Live Boss already re-shielded (shield = 200 > 0) after synchronous same-tick phase transition
+        const boss: Asher = {
+          id: 9101,
+          kind: 'tidebringer-breachfang',
+          name: '执潮者 · 蚀壁',
+          tidebringerId: 'tidebringer-breachfang',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 2,
+          x: 270,
+          y: 340,
+          vx: 0,
+          vy: 0,
+          radius: 48,
+          hp: 3500,
+          maxHp: 5000,
+          shield: 200,
+          maxShield: 300,
+          armor: 0,
+          hardness: 0.35,
+          speed: 0,
+          contactDamage: 20,
+          reward: 0,
+          hitFlashMs: 0,
+          entranceComplete: true,
+          phaseTransitionTicks: 45,
+        };
+        s.sim.ashers = [boss];
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 25,
+            targetId: boss.id,
+            x: boss.x,
+            y: boss.y,
+            damage: 15,
+            isCrit: false,
+            shieldDamage: 10,
+            hpDamage: 5,
+            armorMitigated: 0,
+            hardness: 0.35,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 60,
+          },
+        ]);
+        expect(s.reticleHitConfirmKind).toBe(4);
+        expect(s.reticleHitConfirmMs).toBe(130);
+        expect(s.reticleHitConfirmTotalMs).toBe(130);
+
+        // Negative control: casing-bypass hit (bypassedShield: true) with shield still > 0 MUST NOT classify as shatter (Tier 4)
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 26,
+            targetId: boss.id,
+            x: boss.x,
+            y: boss.y,
+            damage: 15,
+            isCrit: false,
+            shieldDamage: 10,
+            hpDamage: 5,
+            bypassedShield: true,
+            armorMitigated: 0,
+            hardness: 0.35,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 60,
+          },
+        ]);
+        expect(s.reticleHitConfirmKind).toBe(1);
+        expect(s.reticleHitConfirmMs).toBe(95);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('never arms reticle hit-confirm micro-ticks on zero-damage, negative-damage, or non-finite hit events via consumeSimEvents and handles NaN hpDamage safely', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = createSimState(7423, {
+          totalTides: 3,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        s.sim.phase = 'combat';
+        s.sim.turret.overheated = false;
+        s.sim.turret.inRedlineZone = false;
+        s.armoryOpen = false;
+        s.sim.ashers = [
+          {
+            id: 701,
+            kind: 'slag-aegis',
+            name: 'slag-aegis',
+            archetype: 'warden',
+            isBoss: false,
+            formIndex: 0,
+            x: 270,
+            y: 360,
+            vx: 0,
+            vy: 0,
+            radius: 22,
+            hp: 200,
+            maxHp: 200,
+            shield: 80,
+            maxShield: 100,
+            armor: 0,
+            hardness: 0,
+            speed: 0,
+            contactDamage: 10,
+            reward: 5,
+            hitFlashMs: 0,
+          },
+        ];
+
+        const invalidHits: Array<{
+          label: string;
+          damage: number;
+          shieldDamage: number;
+          hpDamage: number;
+          isCrit: boolean;
+        }> = [
+          { label: 'zero non-crit', damage: 0, shieldDamage: 0, hpDamage: 0, isCrit: false },
+          { label: 'zero crit', damage: 0, shieldDamage: 0, hpDamage: 0, isCrit: true },
+          { label: 'negative damage', damage: -5, shieldDamage: 0, hpDamage: 0, isCrit: false },
+          {
+            label: 'NaN non-crit',
+            damage: Number.NaN,
+            shieldDamage: Number.NaN,
+            hpDamage: Number.NaN,
+            isCrit: false,
+          },
+          {
+            label: 'NaN crit',
+            damage: Number.NaN,
+            shieldDamage: Number.NaN,
+            hpDamage: Number.NaN,
+            isCrit: true,
+          },
+          {
+            label: 'Infinity damage',
+            damage: Number.POSITIVE_INFINITY,
+            shieldDamage: 0,
+            hpDamage: 0,
+            isCrit: false,
+          },
+        ];
+
+        for (const c of invalidHits) {
+          s.reticleHitConfirmKind = 0;
+          s.reticleHitConfirmMs = 0;
+          s.consumeSimEvents([
+            {
+              type: 'hit',
+              tick: 30,
+              targetId: 701,
+              x: 270,
+              y: 360,
+              damage: c.damage,
+              isCrit: c.isCrit,
+              shieldDamage: c.shieldDamage,
+              hpDamage: c.hpDamage,
+              armorMitigated: 0,
+              hardness: 0,
+              piercedCount: 0,
+              angle: -Math.PI / 2,
+              flashMs: 60,
+            },
+          ]);
+          expect(s.reticleHitConfirmKind, `${c.label} kind===0`).toBe(0);
+          expect(s.reticleHitConfirmMs, `${c.label} ms===0`).toBe(0);
+        }
+
+        // NaN-safe shield-block: finite positive shieldDamage with NaN hpDamage classifies as Tier 3 (shield_block)
+        s.reticleHitConfirmKind = 0;
+        s.reticleHitConfirmMs = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 31,
+            targetId: 701,
+            x: 270,
+            y: 360,
+            damage: 10,
+            isCrit: false,
+            shieldDamage: 10,
+            hpDamage: Number.NaN,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 60,
+          },
+        ]);
+        expect(s.reticleHitConfirmKind).toBe(3);
+        expect(s.reticleHitConfirmMs).toBe(115);
       } finally {
         scene.events.emit('shutdown');
       }
