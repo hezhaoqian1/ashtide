@@ -37,6 +37,9 @@ import {
   DEFENSE_LINE_Y,
   HIGHWAY_LANES,
   ROAD_TO_WORLD_SCALE,
+  TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
+  TETHER_BREAK_STAGGER_TICKS,
+  TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
   TICK_RATE,
   TURRET_X,
   applyUpgradeCard,
@@ -1508,5 +1511,415 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       actualSdSlamDmg,
       '[R26-S1] Veilcaster must take full 100% un-tethered Bulwark Slam damage on final escort self-destruct (no phantom -45% DR)',
     ).toBeCloseTo(expectedSlamDamage, 2);
+  });
+
+  it('12. [Commit #70A / R33-6a] rewards player tether anchor kills with 10% single-link shield backfire (2->1) and 25% full-break shield backfire + 18t stagger (1->0), excludes breach/self-destruct/phase-unlink, and stays deterministic', () => {
+    expect(TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO).toBe(0.1);
+    expect(TETHER_BREAK_SHIELD_BACKFIRE_RATIO).toBe(0.25);
+    expect(TETHER_BREAK_STAGGER_TICKS).toBe(18);
+
+    // 12A. Player kills 1st anchor (2 -> 1): immediate 10% maxShield backfire, NO shield_tether event, NO stagger, DR remains 0.45
+    //      Player kills 2nd anchor (1 -> 0): immediate 25% maxShield backfire + 18t stagger + backfireShieldDamage forwarded to render
+    const state = createSimState(70101, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 300;
+    boss.speed = 0;
+    boss.vy = 0;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(boss.entranceComplete).toBe(true);
+    expect(boss.maxShield).toBe(182);
+    expect(boss.shield).toBe(182);
+    expect(boss.activeTetherCount).toBe(2);
+
+    const escorts = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(escorts.length).toBe(2);
+    const escortA = escorts[0]!;
+    const escortB = escorts[1]!;
+    escortA.x = TURRET_X - 110;
+    escortA.y = 420;
+    escortA.speed = 0;
+    escortA.vy = 0;
+    escortA.shield = 0;
+    escortA.hp = 10;
+    escortB.x = TURRET_X + 110;
+    escortB.y = 420;
+    escortB.speed = 0;
+    escortB.vy = 0;
+    escortB.shield = 0;
+    escortB.hp = 10;
+    boss.summonCooldownTicks = 9999;
+
+    const expectedSingleBackfire = Math.round(boss.maxShield * TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO); // 18
+    const expectedBreakBackfire = Math.round(boss.maxShield * TETHER_BREAK_SHIELD_BACKFIRE_RATIO); // 46
+    expect(expectedSingleBackfire).toBe(18);
+    expect(expectedBreakBackfire).toBe(46);
+
+    // Kill 1st anchor (2 -> 1)
+    let firstKillTetherEv = false;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && escortA.hp > 0; t += 1) {
+      const evs = stepSim(state, { aimX: escortA.x, aimY: escortA.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether')) {
+        firstKillTetherEv = true;
+      }
+    }
+    expect(escortA.hp).toBeLessThanOrEqual(0);
+    expect(firstKillTetherEv, 'single-link kill (2->1) must NOT emit shield_tether event').toBe(false);
+    expect(boss.activeTetherCount).toBe(1);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
+    expect(boss.shield, 'killing 1st anchor immediately shatters 10% maxShield (18)').toBe(182 - 18);
+    expect(boss.chargeInterruptStaggerTicks ?? 0, 'single-link kill does not trigger stagger').toBe(0);
+
+    // Kill 2nd anchor (1 -> 0)
+    let fullBreakEv: BossAbilityEvent | undefined;
+    let forwardedBackfire: number | undefined;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && !fullBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: escortB.x, aimY: escortB.y, holdFire: t === 0 });
+      fullBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      if (fullBreakEv) {
+        const renderEvs = adaptSimEventsToRenderEvents(evs, state);
+        const renderTether = renderEvs.find(
+          (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.phase === 'trigger',
+        );
+        if (renderTether && renderTether.type === 'boss_ability') {
+          forwardedBackfire = renderTether.backfireShieldDamage;
+        }
+      }
+    }
+    expect(fullBreakEv).toBeDefined();
+    expect(fullBreakEv?.value).toBe(0);
+    expect(fullBreakEv?.backfireShieldDamage).toBe(46);
+    expect(forwardedBackfire).toBe(46);
+    expect(boss.activeTetherCount).toBe(0);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0);
+    expect(boss.shield, 'killing final anchor shatters 25% maxShield (46)').toBe(182 - 18 - 46);
+    expect(boss.chargeInterruptStaggerTicks, 'full tether break grants 18t stagger').toBe(18);
+
+    // Boss stays halted while staggered and remains damageable (non-invulnerable)
+    boss.speed = 26;
+    const bossYAtBreak = boss.y;
+    const shieldBeforePunish = boss.shield;
+    state.turret.fireCooldown = 0;
+    let punishHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !punishHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      punishHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(punishHit).toBeDefined();
+    expect(boss.shield).toBeLessThan(shieldBeforePunish);
+    expect(boss.y).toBe(bossYAtBreak);
+
+    // 12B. Low-shield clamp & zero-shield omission (still grants 18t stagger when shield === 0)
+    boss.chargeInterruptStaggerTicks = 0;
+    boss.shield = 12;
+    boss.summonCooldownTicks = 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const thirdAnchor = state.ashers.find((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id)!;
+    expect(thirdAnchor).toBeDefined();
+    expect(boss.activeTetherCount).toBe(1);
+    thirdAnchor.x = TURRET_X - 100;
+    thirdAnchor.y = 420;
+    thirdAnchor.speed = 0;
+    thirdAnchor.vy = 0;
+    thirdAnchor.shield = 0;
+    thirdAnchor.hp = 10;
+    let clampedBreakEv: BossAbilityEvent | undefined;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && !clampedBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: thirdAnchor.x, aimY: thirdAnchor.y, holdFire: t === 0 });
+      clampedBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+    }
+    expect(boss.shield).toBe(0);
+    expect(clampedBreakEv?.backfireShieldDamage).toBe(12);
+    expect(boss.chargeInterruptStaggerTicks).toBe(18);
+
+    // Zero shield: player kill still triggers 18t stagger, omits backfireShieldDamage
+    const zeroState = createSimState(70102, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(zeroState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const zeroBoss = findBoss(zeroState);
+    zeroBoss.x = TURRET_X;
+    zeroBoss.y = 300;
+    zeroBoss.speed = 0;
+    zeroBoss.vy = 0;
+    stepSim(zeroState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const zeroEscorts = zeroState.ashers.filter((a) => !a.isBoss && a.summonerBossId === zeroBoss.id);
+    zeroState.ashers = [zeroBoss, zeroEscorts[0]!];
+    zeroBoss.activeTetherCount = 1;
+    zeroBoss.shield = 0;
+    zeroEscorts[0]!.x = TURRET_X - 100;
+    zeroEscorts[0]!.y = 420;
+    zeroEscorts[0]!.speed = 0;
+    zeroEscorts[0]!.vy = 0;
+    zeroEscorts[0]!.shield = 0;
+    zeroEscorts[0]!.hp = 10;
+    let zeroShieldBreakEv: BossAbilityEvent | undefined;
+    zeroState.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && !zeroShieldBreakEv; t += 1) {
+      const evs = stepSim(zeroState, {
+        aimX: zeroEscorts[0]!.x,
+        aimY: zeroEscorts[0]!.y,
+        holdFire: t === 0,
+      });
+      zeroShieldBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+    }
+    expect(zeroShieldBreakEv).toBeDefined();
+    expect(zeroShieldBreakEv?.backfireShieldDamage).toBeUndefined();
+    expect(zeroBoss.chargeInterruptStaggerTicks).toBe(18);
+
+    // 12C. Negative guards: escort wall breach & self-destruct MUST NOT trigger backfire or stagger
+    const breachState = createSimState(70103, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bBoss = findBoss(breachState);
+    bBoss.x = TURRET_X;
+    bBoss.y = 300;
+    bBoss.speed = 0;
+    bBoss.vy = 0;
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    bBoss.summonCooldownTicks = 9999;
+    const bEscorts = breachState.ashers.filter((a) => !a.isBoss && a.summonerBossId === bBoss.id);
+    expect(bEscorts.length).toBe(2);
+    const shieldBeforeBreach = bBoss.shield;
+    // First escort breaches defenseLineY (2 -> 1): no single-link backfire!
+    bEscorts[0]!.y = DEFENSE_LINE_Y - 0.1;
+    bEscorts[0]!.vy = 60;
+    bEscorts[1]!.y = 360;
+    bEscorts[1]!.speed = 0;
+    bEscorts[1]!.vy = 0;
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(bBoss.activeTetherCount).toBe(1);
+    expect(bBoss.shield, 'wall breach (2->1) must NOT shatter boss shield').toBe(shieldBeforeBreach);
+    expect(bBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+
+    // Second escort breaches defenseLineY (1 -> 0): emits shield_tether(0) without backfire or stagger!
+    bEscorts[1]!.y = DEFENSE_LINE_Y - 0.1;
+    bEscorts[1]!.vy = 60;
+    const breachFinalEvs = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const breachTetherEv = breachFinalEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.value === 0,
+    );
+    expect(breachTetherEv).toBeDefined();
+    expect(breachTetherEv?.backfireShieldDamage).toBeUndefined();
+    expect(bBoss.activeTetherCount).toBe(0);
+    expect(bBoss.shield, 'wall breach (1->0) must NOT shatter boss shield').toBe(shieldBeforeBreach);
+    expect(bBoss.chargeInterruptStaggerTicks ?? 0, 'wall breach must NOT stagger boss').toBe(0);
+
+    // Self-destruct on ranged attack (1 -> 0): no backfire or stagger!
+    const sdState = createSimState(70104, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const sdBoss = findBoss(sdState);
+    sdBoss.x = TURRET_X;
+    sdBoss.y = 300;
+    sdBoss.speed = 0;
+    sdBoss.vy = 0;
+    stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    sdBoss.summonCooldownTicks = 9999;
+    const sdEscort = sdState.ashers.find((a) => !a.isBoss && a.summonerBossId === sdBoss.id)!;
+    sdState.ashers = [sdBoss, sdEscort];
+    sdBoss.activeTetherCount = 1;
+    const shieldBeforeSd = sdBoss.shield;
+    sdEscort.stopRange = 200;
+    sdEscort.y = DEFENSE_LINE_Y - 190;
+    sdEscort.rangedAttackIntervalTicks = 10;
+    sdEscort.rangedCooldownTicks = 1;
+    sdEscort.selfDestructOnAttack = true;
+    const sdEvs = stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const sdTetherEv = sdEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.value === 0,
+    );
+    expect(sdTetherEv).toBeDefined();
+    expect(sdTetherEv?.backfireShieldDamage).toBeUndefined();
+    expect(sdBoss.shield, 'self-destruct (1->0) must NOT shatter boss shield').toBe(shieldBeforeSd);
+    expect(sdBoss.chargeInterruptStaggerTicks ?? 0, 'self-destruct must NOT stagger boss').toBe(0);
+
+    // 12D. Negative guard: P1 -> P2 phase transition unlink MUST NOT trigger backfire or stagger
+    const phaseState = createSimState(70105, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(phaseState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const pBoss = findBoss(phaseState);
+    pBoss.x = TURRET_X;
+    pBoss.y = 320;
+    stepSim(phaseState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(pBoss.activeTetherCount).toBe(2);
+    let phaseUnlinkEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 15 && pBoss.formIndex === 1; t += 1) {
+      const evs = stepSim(phaseState, { aimX: pBoss.x, aimY: pBoss.y, holdFire: t === 0 });
+      const tb = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      if (tb) {
+        phaseUnlinkEv = tb;
+      }
+    }
+    expect(pBoss.formIndex).toBe(2);
+    expect(pBoss.shield, 'P2 transition shield (114) must remain untouched by tether backfire').toBe(114);
+    expect(pBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    expect(phaseUnlinkEv).toBeDefined();
+    expect(phaseUnlinkEv?.backfireShieldDamage).toBeUndefined();
+
+    // 12E. Negative guard: killing anchor while Boss is in phaseTransitionTicks > 0 does NOT backfire or stagger
+    const invulnState = createSimState(70106, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(invulnState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const iBoss = findBoss(invulnState);
+    iBoss.x = TURRET_X;
+    iBoss.y = 300;
+    iBoss.speed = 0;
+    iBoss.vy = 0;
+    stepSim(invulnState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const iEscort = invulnState.ashers.find((a) => !a.isBoss && a.summonerBossId === iBoss.id)!;
+    invulnState.ashers = [iBoss, iEscort];
+    iBoss.activeTetherCount = 1;
+    iBoss.phaseTransitionTicks = 20;
+    const shieldWhileTrans = iBoss.shield;
+    iEscort.x = TURRET_X - 100;
+    iEscort.y = 420;
+    iEscort.speed = 0;
+    iEscort.vy = 0;
+    iEscort.shield = 0;
+    iEscort.hp = 10;
+    let transBreakEv: BossAbilityEvent | undefined;
+    invulnState.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && iEscort.hp > 0; t += 1) {
+      const evs = stepSim(invulnState, { aimX: iEscort.x, aimY: iEscort.y, holdFire: t === 0 });
+      const tb = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      if (tb) {
+        transBreakEv = tb;
+      }
+    }
+    expect(iEscort.hp).toBeLessThanOrEqual(0);
+    expect(iBoss.activeTetherCount).toBe(0);
+    expect(iBoss.shield).toBe(shieldWhileTrans);
+    expect(iBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    expect(transBreakEv?.backfireShieldDamage).toBeUndefined();
+
+    // 12F. Twin-run determinism & mid-stagger JSON round-trip bit-identical hash parity
+    const runTetherBreakScenario = (roundTripMidStagger: boolean): string[] => {
+      let s = createSimState(70107, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      let b = findBoss(s);
+      b.x = TURRET_X;
+      b.y = 300;
+      b.speed = 26;
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const escs = s.ashers.filter((a) => !a.isBoss && a.summonerBossId === b.id);
+      escs[0]!.x = TURRET_X - 100;
+      escs[0]!.y = 420;
+      escs[0]!.speed = 0;
+      escs[0]!.vy = 0;
+      escs[0]!.shield = 0;
+      escs[0]!.hp = 10;
+      escs[1]!.x = TURRET_X + 100;
+      escs[1]!.y = 420;
+      escs[1]!.speed = 0;
+      escs[1]!.vy = 0;
+      escs[1]!.shield = 0;
+      escs[1]!.hp = 10;
+      const hashes: string[] = [hashSimState(s)];
+      let didRoundTrip = false;
+      for (let t = 0; t < 60; t += 1) {
+        const liveAnchor = s.ashers.find((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === b.id);
+        stepSim(s, {
+          aimX: liveAnchor?.x ?? b.x,
+          aimY: liveAnchor?.y ?? b.y,
+          holdFire: liveAnchor !== undefined,
+        });
+        hashes.push(hashSimState(s));
+        b = findBoss(s);
+        if (roundTripMidStagger && !didRoundTrip && (b.chargeInterruptStaggerTicks ?? 0) > 0) {
+          didRoundTrip = true;
+          const beforeHash = hashSimState(s);
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+          b = findBoss(s);
+          expect(hashSimState(s)).toBe(beforeHash);
+        }
+      }
+      expect(didRoundTrip).toBe(roundTripMidStagger);
+      return hashes;
+    };
+
+    const hashesA = runTetherBreakScenario(false);
+    const hashesB = runTetherBreakScenario(false);
+    const hashesRT = runTetherBreakScenario(true);
+    expect(hashesA).toEqual(hashesB);
+    expect(hashesRT).toEqual(hashesA);
   });
 });
