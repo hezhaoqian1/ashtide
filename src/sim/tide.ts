@@ -767,6 +767,7 @@ export function resolveExpansionEliteSpawnGroups(
   }
 
   const validEntries: AshlingEliteTideSchedule[] = [];
+  const validEliteSpecs: AsherSpec[] = [];
   const remainingReduce = Object.create(null) as Record<string, number>;
   const matchingGroupCounts = Object.create(null) as Record<string, number>;
   for (let i = 0; i < entries.length; i += 1) {
@@ -782,7 +783,20 @@ export function resolveExpansionEliteSpawnGroups(
     if (clampedCount <= 0) {
       continue;
     }
+    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
+    if (
+      entry.affixId === 'scorch-wake' &&
+      Number.isFinite(baseSpec.stopRange) &&
+      (baseSpec.stopRange ?? 0) > 0
+    ) {
+      continue;
+    }
+    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
+    if (eliteSpec.eliteAffix === undefined) {
+      continue;
+    }
     validEntries.push(entry);
+    validEliteSpecs.push(eliteSpec);
     if (
       entry.replaceBaseCount !== undefined &&
       Number.isFinite(entry.replaceBaseCount) &&
@@ -844,11 +858,7 @@ export function resolveExpansionEliteSpawnGroups(
 
   for (let i = 0; i < validEntries.length; i += 1) {
     const entry = validEntries[i]!;
-    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
-    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
-    if (eliteSpec.eliteAffix === undefined) {
-      continue;
-    }
+    const eliteSpec = validEliteSpecs[i]!;
     const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
     const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
     const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);

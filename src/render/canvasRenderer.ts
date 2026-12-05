@@ -1,5 +1,6 @@
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import type {
+  AshlingEliteAffixId,
   EnemyArchetype,
   RenderEnemySnapshot,
   RenderProjectileSnapshot,
@@ -92,6 +93,19 @@ const MUTED_KILN_ENRAGED_OUTER = '#E5A432';
 const BRIGHT_KILN_ENRAGED_OUTER = '#FBA83C';
 const MUTED_KILN_ENRAGED_CORE = '#EAD87A';
 const BRIGHT_KILN_ENRAGED_CORE = '#FDE68A';
+
+// T10+ Elite Affix bilateral shoulder-wing palette endpoints (steady Flash-OFF -> Flash-ON)
+const MUTED_AFFIX_SURGE = '#E05D72';
+const BRIGHT_AFFIX_SURGE = '#FB7185';
+const MUTED_AFFIX_BASTION = '#D9A838';
+const BRIGHT_AFFIX_BASTION = '#F5C451';
+const MUTED_AFFIX_FISSION = '#CF6BE0';
+const BRIGHT_AFFIX_FISSION = '#E879F9';
+const MUTED_AFFIX_SCORCH_WAKE = '#D99226';
+const BRIGHT_AFFIX_SCORCH_WAKE = '#FBA83C';
+const ELITE_AFFIX_BACKING_ALPHA = 0.84;
+const ELITE_AFFIX_PULSE_HZ = 1.5;
+const TWO_PI = Math.PI * 2;
 
 const SPECIES_HULL_SLAG_AEGIS = '#2B3544';
 const SPECIES_HULL_SCORCH_HEXER = '#3B231E';
@@ -206,6 +220,10 @@ interface FlashPaletteCache {
   kilnEnraged: string;
   kilnEnragedOuter: string;
   kilnEnragedCore: string;
+  affixSurge: string;
+  affixBastion: string;
+  affixFission: string;
+  affixScorchWake: string;
 }
 
 const FLASH_PALETTE_CACHE: FlashPaletteCache = {
@@ -232,6 +250,10 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   kilnEnraged: BRIGHT_KILN_ENRAGED,
   kilnEnragedOuter: BRIGHT_KILN_ENRAGED_OUTER,
   kilnEnragedCore: BRIGHT_KILN_ENRAGED_CORE,
+  affixSurge: BRIGHT_AFFIX_SURGE,
+  affixBastion: BRIGHT_AFFIX_BASTION,
+  affixFission: BRIGHT_AFFIX_FISSION,
+  affixScorchWake: BRIGHT_AFFIX_SCORCH_WAKE,
 };
 
 function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
@@ -262,6 +284,10 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = MUTED_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = MUTED_KILN_ENRAGED_OUTER;
     FLASH_PALETTE_CACHE.kilnEnragedCore = MUTED_KILN_ENRAGED_CORE;
+    FLASH_PALETTE_CACHE.affixSurge = MUTED_AFFIX_SURGE;
+    FLASH_PALETTE_CACHE.affixBastion = MUTED_AFFIX_BASTION;
+    FLASH_PALETTE_CACHE.affixFission = MUTED_AFFIX_FISSION;
+    FLASH_PALETTE_CACHE.affixScorchWake = MUTED_AFFIX_SCORCH_WAKE;
   } else if (flashIntensity >= 1) {
     FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
     FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
@@ -285,6 +311,10 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = BRIGHT_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = BRIGHT_KILN_ENRAGED_OUTER;
     FLASH_PALETTE_CACHE.kilnEnragedCore = BRIGHT_KILN_ENRAGED_CORE;
+    FLASH_PALETTE_CACHE.affixSurge = BRIGHT_AFFIX_SURGE;
+    FLASH_PALETTE_CACHE.affixBastion = BRIGHT_AFFIX_BASTION;
+    FLASH_PALETTE_CACHE.affixFission = BRIGHT_AFFIX_FISSION;
+    FLASH_PALETTE_CACHE.affixScorchWake = BRIGHT_AFFIX_SCORCH_WAKE;
   } else {
     FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, flashIntensity);
     FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, flashIntensity);
@@ -308,6 +338,10 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnragedCore = lerpHexRgb(234, 216, 122, 253, 230, 138, flashIntensity);
+    FLASH_PALETTE_CACHE.affixSurge = lerpHexRgb(224, 93, 114, 251, 113, 133, flashIntensity);
+    FLASH_PALETTE_CACHE.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, flashIntensity);
+    FLASH_PALETTE_CACHE.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, flashIntensity);
+    FLASH_PALETTE_CACHE.affixScorchWake = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
   }
   return FLASH_PALETTE_CACHE;
 }
@@ -1929,6 +1963,294 @@ function drawEnemyDetails(
   }
 }
 
+function fillCanvasQuad(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.lineTo(x3, y3);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function fillCanvasSegmentQuad(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  endPad: number,
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-9)) {
+    return;
+  }
+  const invLen = 1 / Math.sqrt(lenSq);
+  const tx = dx * invLen;
+  const ty = dy * invLen;
+  const halfW = width * 0.5;
+  const nx = -ty * halfW;
+  const ny = tx * halfW;
+  const ax = x0 - tx * endPad;
+  const ay = y0 - ty * endPad;
+  const bx = x1 + tx * endPad;
+  const by = y1 + ty * endPad;
+  fillCanvasQuad(ctx, ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny);
+}
+
+function fillCanvasTriangle(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function fillExpandedCanvasTriangle(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  pad: number,
+): void {
+  const mx = (x0 + x1 + x2) / 3;
+  const my = (y0 + y1 + y2) / 3;
+  const d0 = Math.hypot(x0 - mx, y0 - my);
+  const d1 = Math.hypot(x1 - mx, y1 - my);
+  const d2 = Math.hypot(x2 - mx, y2 - my);
+  const ex0 = d0 > 1e-6 ? x0 + ((x0 - mx) / d0) * pad : x0;
+  const ey0 = d0 > 1e-6 ? y0 + ((y0 - my) / d0) * pad : y0;
+  const ex1 = d1 > 1e-6 ? x1 + ((x1 - mx) / d1) * pad : x1;
+  const ey1 = d1 > 1e-6 ? y1 + ((y1 - my) / d1) * pad : y1;
+  const ex2 = d2 > 1e-6 ? x2 + ((x2 - mx) / d2) * pad : x2;
+  const ey2 = d2 > 1e-6 ? y2 + ((y2 - my) / d2) * pad : y2;
+  fillCanvasTriangle(ctx, ex0, ey0, ex1, ey1, ex2, ey2);
+}
+
+/**
+ * Pure fill-only, zero-GC bilateral upper-outer-shoulder elite affix sigil renderer for Canvas2D.
+ * Mirrors live Phaser `drawAshlingEliteAffixSigil` geometry in screen-aligned enemy-centered space:
+ * - Dedicated corridor `|dx| ∈ [1.28r + 4.4, 1.68r + 5.2]`, `dy ∈ [-r - 2.2, -0.52r]` clears HP/shield bars.
+ * - Pass-1 `#0D1015 @ 0.84` (+2.0px) dark backing emitted strictly before Pass-2 affix foreground.
+ * - WCAG 1.4.11 CR >= 3.05:1 over `#0b0e14..#4e5460`, `2x WarderON`, `#bc8025`; Flash-OFF L <= 0.55;
+ *   calm 1.5Hz pulse `|ΔL| <= 0.0365 <= 0.048`; strictly Flash-monotonic across `0%..100%`.
+ */
+function drawEnemyEliteAffixSigil(
+  ctx: CanvasRenderingContext2D,
+  affixId: AshlingEliteAffixId,
+  r: number,
+  safeFlash: number,
+  elapsedMs: number,
+  colors: FlashPaletteCache,
+): void {
+  if (
+    affixId !== 'surge' &&
+    affixId !== 'bastion' &&
+    affixId !== 'fission' &&
+    affixId !== 'scorch-wake'
+  ) {
+    return;
+  }
+  if (!Number.isFinite(r) || r <= 0) {
+    return;
+  }
+
+  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const pulse01 =
+    safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
+      : 0;
+  const sigilAlpha = clamp(0.92 + (0.05 + 0.03 * pulse01) * safeFlash, 0.92, 1);
+
+  const inX = r * 1.28 + 4.4;
+  const outX = r * 1.68 + 5.2;
+  const spanX = outX - inX;
+  const topY = -r - 2.2;
+  const botY = -r * 0.52;
+  const midY = (topY + botY) * 0.5;
+
+  ctx.save();
+  if (affixId === 'surge') {
+    const fgW = Math.max(1.8, r * 0.12);
+    const backW = fgW + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+    const endPad = CANVAS_DARK_BACKING_WIDTH_PAD_PX * 0.5;
+
+    ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
+    for (let side = -1; side <= 1; side += 2) {
+      const tipX = side * (outX - 0.6);
+      fillCanvasSegmentQuad(ctx, side * (inX + 1.4), topY + 1.2, tipX, midY, backW, endPad);
+      fillCanvasSegmentQuad(ctx, tipX, midY, side * (inX + 1.0), botY - 1.0, backW, endPad);
+    }
+
+    ctx.fillStyle = colors.affixSurge;
+    ctx.globalAlpha = sigilAlpha;
+    for (let side = -1; side <= 1; side += 2) {
+      const tipX = side * (outX - 0.6);
+      fillCanvasSegmentQuad(ctx, side * (inX + 1.4), topY + 1.2, tipX, midY, fgW, 0);
+      fillCanvasSegmentQuad(ctx, tipX, midY, side * (inX + 1.0), botY - 1.0, fgW, 0);
+    }
+  } else if (affixId === 'bastion') {
+    ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
+    for (let side = -1; side <= 1; side += 2) {
+      const ix = side * inX;
+      const ox = side * outX;
+      fillCanvasQuad(ctx, ix, topY, ox, topY + 1.0, ox, botY - 1.0, ix, botY);
+    }
+
+    ctx.fillStyle = colors.affixBastion;
+    ctx.globalAlpha = sigilAlpha;
+    for (let side = -1; side <= 1; side += 2) {
+      const ix = side * (inX + 1.0);
+      const ox = side * (outX - 1.0);
+      fillCanvasQuad(ctx, ix, topY + 1.0, ox, topY + 1.8, ox, midY - 0.55, ix, midY - 0.55);
+      fillCanvasQuad(ctx, ix, midY + 0.55, ox, midY + 0.55, ox, botY - 1.8, ix, botY - 1.0);
+    }
+  } else if (affixId === 'fission') {
+    const cellCenterOff = (inX + outX) * 0.5;
+    const halfW = spanX * 0.42;
+    const cellH = (botY - topY) * 0.42;
+    const yUpper = topY + cellH * 0.5 + 0.5;
+    const yLower = botY - cellH * 0.5 - 0.5;
+    const fgHalfH = cellH * 0.36;
+    const backHalfW = halfW + 1.2;
+    const backHalfH = fgHalfH + 1.2;
+
+    ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
+    for (let side = -1; side <= 1; side += 2) {
+      const px = side * cellCenterOff;
+      fillCanvasQuad(
+        ctx,
+        px,
+        yUpper - backHalfH,
+        px + backHalfW,
+        yUpper,
+        px,
+        yUpper + backHalfH,
+        px - backHalfW,
+        yUpper,
+      );
+      fillCanvasQuad(
+        ctx,
+        px,
+        yLower - backHalfH,
+        px + backHalfW,
+        yLower,
+        px,
+        yLower + backHalfH,
+        px - backHalfW,
+        yLower,
+      );
+    }
+
+    ctx.fillStyle = colors.affixFission;
+    ctx.globalAlpha = sigilAlpha;
+    for (let side = -1; side <= 1; side += 2) {
+      const px = side * cellCenterOff;
+      fillCanvasQuad(
+        ctx,
+        px,
+        yUpper - fgHalfH,
+        px + halfW,
+        yUpper,
+        px,
+        yUpper + fgHalfH,
+        px - halfW,
+        yUpper,
+      );
+      fillCanvasQuad(
+        ctx,
+        px,
+        yLower - fgHalfH,
+        px + halfW,
+        yLower,
+        px,
+        yLower + fgHalfH,
+        px - halfW,
+        yLower,
+      );
+    }
+  } else {
+    const backPad = 2.2;
+
+    ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
+    for (let side = -1; side <= 1; side += 2) {
+      fillExpandedCanvasTriangle(
+        ctx,
+        side * (inX + 1.4),
+        botY - 1.0,
+        side * (inX + 1.4 + spanX * 0.48),
+        midY + 0.8,
+        side * (outX - 0.8),
+        topY + 1.2,
+        backPad,
+      );
+      fillExpandedCanvasTriangle(
+        ctx,
+        side * (inX + 1.2),
+        midY - 0.2,
+        side * (inX + 1.2 + spanX * 0.42),
+        topY + 2.4,
+        side * (inX + spanX * 0.22),
+        topY + 0.8,
+        backPad,
+      );
+    }
+
+    ctx.fillStyle = colors.affixScorchWake;
+    ctx.globalAlpha = sigilAlpha;
+    for (let side = -1; side <= 1; side += 2) {
+      fillCanvasTriangle(
+        ctx,
+        side * (inX + 1.4),
+        botY - 1.0,
+        side * (inX + 1.4 + spanX * 0.48),
+        midY + 0.8,
+        side * (outX - 0.8),
+        topY + 1.2,
+      );
+      fillCanvasTriangle(
+        ctx,
+        side * (inX + 1.2),
+        midY - 0.2,
+        side * (inX + 1.2 + spanX * 0.42),
+        topY + 2.4,
+        side * (inX + spanX * 0.22),
+        topY + 0.8,
+      );
+    }
+  }
+  ctx.restore();
+}
+
 function drawEnemy(
   ctx: CanvasRenderingContext2D,
   enemy: RenderEnemySnapshot,
@@ -1936,6 +2258,7 @@ function drawEnemy(
   pipeline: FeedbackPipeline,
   showBars: boolean,
   flashIntensity = 1,
+  elapsedMs = 0,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -2038,6 +2361,14 @@ function drawEnemy(
   }
 
   drawEnemyDetails(ctx, enemy, r, safeFlash);
+  ctx.restore();
+
+  const safeHp = finiteOr(enemy.hp, 0);
+
+  // Shared T10+ Elite Affix bilateral shoulder-wing sigil (alive non-Boss only, unrotated, dark-backed)
+  if (!isBoss && safeHp > 0 && enemy.eliteAffix !== undefined) {
+    drawEnemyEliteAffixSigil(ctx, enemy.eliteAffix, r, safeFlash, elapsedMs, colors);
+  }
 
   const suppressed = flash.suppressedStrobe === true;
 
@@ -2045,6 +2376,7 @@ function drawEnemy(
   if (flash.active && flash.alpha > 0) {
     const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
     ctx.save();
+    ctx.rotate(heading);
     traceEnemySilhouette(ctx, enemy.kind, r, species);
     ctx.globalAlpha = cappedAlpha;
     ctx.fillStyle = PALETTE.feedback.hitFlash;
@@ -2057,8 +2389,6 @@ function drawEnemy(
     }
     ctx.restore();
   }
-
-  ctx.restore();
 
   // Accessibility non-flashing 2px cue outline + dark-backed shrinking target ring when flash is disabled or throttled
   if (flash.active && flash.nonFlashCueAlpha > 0) {
@@ -2109,7 +2439,6 @@ function drawEnemy(
   }
 
   // Compact HP / Shield micro-bars
-  const safeHp = finiteOr(enemy.hp, 0);
   const safeMaxHp = finiteOr(enemy.maxHp, 0);
   const safeShield = finiteOr(enemy.shield, 0);
   const safeMaxShield = finiteOr(enemy.maxShield, 0);
@@ -3983,6 +4312,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
 
     drawEnemyGroundAuras(ctx, snapshot.enemies, road, snapshot.turret, effectiveFlashIntensity);
 
+    const safeElapsedMs = finiteOr(snapshot.elapsedMs, 0);
     for (let i = 0; i < snapshot.enemies.length; i += 1) {
       drawEnemy(
         ctx,
@@ -3991,6 +4321,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         pipeline,
         showEnemyBars,
         effectiveFlashIntensity,
+        safeElapsedMs,
       );
     }
 
