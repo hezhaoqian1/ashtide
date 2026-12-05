@@ -327,10 +327,14 @@ function inspectAndMigrateMetaSave(
   const unlockedTurretSet = new Set<TurretId>(STARTER_TURRET_IDS);
   let anyValidTurret = false;
   if (hasOwn(src, 'unlockedTurretIds')) {
-    anyValidTurret = collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet);
+    if (collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet)) {
+      anyValidTurret = true;
+    }
   }
-  if (!anyValidTurret && hasOwn(src, 'unlockedTurrets')) {
-    anyValidTurret = collectValidTurrets(src.unlockedTurrets, unlockedTurretSet);
+  if (hasOwn(src, 'unlockedTurrets')) {
+    if (collectValidTurrets(src.unlockedTurrets, unlockedTurretSet)) {
+      anyValidTurret = true;
+    }
   }
   if (anyValidTurret) {
     salvagedAnyField = true;
@@ -372,21 +376,25 @@ function inspectAndMigrateMetaSave(
       extraCardSet,
     );
   }
-  if (!anyKnownCard && hasOwn(src, 'unlockedCards')) {
-    const fallbackCanonicalCardSet = new Set<string>();
-    const fallbackExtraCardSet = new Set<string>();
-    const fallbackAnyKnownCard = collectValidCards(
-      src.unlockedCards,
-      knownCardSet,
-      fallbackCanonicalCardSet,
-      fallbackExtraCardSet,
-    );
-    if (fallbackAnyKnownCard) {
-      anyKnownCard = true;
-      canonicalCardSet = fallbackCanonicalCardSet;
-      extraCardSet = fallbackExtraCardSet;
-    } else if (extraCardSet.size === 0 && fallbackExtraCardSet.size > 0) {
-      extraCardSet = fallbackExtraCardSet;
+  if (hasOwn(src, 'unlockedCards')) {
+    if (anyKnownCard) {
+      collectValidCards(src.unlockedCards, knownCardSet, canonicalCardSet, extraCardSet);
+    } else {
+      const fallbackCanonicalCardSet = new Set<string>();
+      const fallbackExtraCardSet = new Set<string>();
+      const fallbackAnyKnownCard = collectValidCards(
+        src.unlockedCards,
+        knownCardSet,
+        fallbackCanonicalCardSet,
+        fallbackExtraCardSet,
+      );
+      if (fallbackAnyKnownCard) {
+        anyKnownCard = true;
+        canonicalCardSet = fallbackCanonicalCardSet;
+        extraCardSet = fallbackExtraCardSet;
+      } else if (extraCardSet.size === 0 && fallbackExtraCardSet.size > 0) {
+        extraCardSet = fallbackExtraCardSet;
+      }
     }
   }
   if (anyKnownCard) {
@@ -1037,6 +1045,28 @@ export function readMetaSaveBackupRaw(storage: StorageLike | null): StorageReadR
   return tryGetItem(storage, META_SAVE_BACKUP_KEY);
 }
 
+/**
+ * Writes a raw backup mirror string directly to `META_SAVE_BACKUP_KEY` without throwing.
+ */
+export function writeMetaSaveBackupRaw(
+  storage: StorageLike | null,
+  raw: string,
+): { readonly ok: boolean; readonly error?: string } {
+  return trySetItem(storage, META_SAVE_BACKUP_KEY, raw, 'backup_write_failed');
+}
+
+/**
+ * Returns `true` iff `raw` is a recognized future-schema (`v > META_SAVE_SCHEMA_VERSION`
+ * or `schemaVersion > META_SAVE_SCHEMA_VERSION`) save payload. Returns `false` with zero
+ * `JSON.parse` when `raw === null`.
+ */
+export function isFutureMetaSaveRaw(raw: string | null): boolean {
+  if (raw === null) {
+    return false;
+  }
+  return inspectFutureSaveRaw(raw).isFuture;
+}
+
 export interface MetaSaveRawPairReadResult {
   readonly ok: boolean;
   readonly primaryRaw: string | null;
@@ -1187,6 +1217,10 @@ export function inspectExternalMetaSave(
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const sourcePayloadVersion =
+        primaryEnv.version < META_SAVE_SCHEMA_VERSION
+          ? readPayloadVersion(primaryEnv.payload, primaryEnv.version)
+          : primaryPayloadVersion;
       const effectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
       if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
         return { status: 'future_version', version: effectiveVersion };
@@ -1200,7 +1234,7 @@ export function inspectExternalMetaSave(
         status: needsMigration ? 'migrated' : 'ok',
         data: migrated.data,
         sourceVersion: needsMigration
-          ? Math.min(primaryEnv.version, primaryPayloadVersion)
+          ? Math.min(primaryEnv.version, sourcePayloadVersion)
           : primaryEnv.version,
       };
     }
@@ -1232,12 +1266,16 @@ export function inspectExternalMetaSave(
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const sourcePayloadVersion =
+        backupEnv.version < META_SAVE_SCHEMA_VERSION
+          ? readPayloadVersion(backupEnv.payload, backupEnv.version)
+          : backupPayloadVersion;
       const effectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
       if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
         return { status: 'future_version', version: effectiveVersion };
       }
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
-      const backupSourceVersion = Math.min(backupEnv.version, backupPayloadVersion);
+      const backupSourceVersion = Math.min(backupEnv.version, sourcePayloadVersion);
       return {
         status: 'recovered_from_backup',
         data: restored.data,
@@ -1780,6 +1818,10 @@ export function loadMetaSaveWithRaw(
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const sourcePayloadVersion =
+        primaryEnv.version < META_SAVE_SCHEMA_VERSION
+          ? readPayloadVersion(primaryEnv.payload, primaryEnv.version)
+          : primaryPayloadVersion;
       const effectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
       const isFutureEnvelope = effectiveVersion > META_SAVE_SCHEMA_VERSION;
       const migrated = inspectAndMigrateMetaSave(
@@ -1792,7 +1834,7 @@ export function loadMetaSaveWithRaw(
           (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
             primaryPayloadVersion < META_SAVE_SCHEMA_VERSION));
       if (needsMigration) {
-        const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
+        const sourceVersion = Math.min(primaryEnv.version, sourcePayloadVersion);
         const {
           persistResult,
           primaryRaw: nextPrimaryRaw,
@@ -1979,6 +2021,10 @@ export function loadMetaSaveWithRaw(
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const sourcePayloadVersion =
+        backupEnv.version < META_SAVE_SCHEMA_VERSION
+          ? readPayloadVersion(backupEnv.payload, backupEnv.version)
+          : backupPayloadVersion;
       const effectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
       const isFutureEnvelope = effectiveVersion > META_SAVE_SCHEMA_VERSION;
       const restored = inspectAndMigrateMetaSave(
@@ -1987,7 +2033,7 @@ export function loadMetaSaveWithRaw(
       );
       const backupSourceVersion = isFutureEnvelope
         ? effectiveVersion
-        : Math.min(backupEnv.version, backupPayloadVersion);
+        : Math.min(backupEnv.version, sourcePayloadVersion);
       let persistResult: MetaSaveResult | undefined;
       let nextPrimaryRaw: string | null = rawPrimary;
       let nextBackupRaw: string | null = rawBackup;
