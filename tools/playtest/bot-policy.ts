@@ -24,6 +24,7 @@ export interface BotControllerState {
   gearshiftTide: number;
   gearshiftCooldownUntilTick: number;
   gearshiftSurgeEndTick: number;
+  gearshiftSurgeOriginTier: number;
   gearshiftSurgeShotsUsed: number;
   gearshiftStaleStartTick: number;
   gearshiftSameTierFireTicks: number;
@@ -434,6 +435,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       gearshiftTide: -1,
       gearshiftCooldownUntilTick: -1000,
       gearshiftSurgeEndTick: -1000,
+      gearshiftSurgeOriginTier: -1,
       gearshiftSurgeShotsUsed: 0,
       gearshiftStaleStartTick: -1,
       gearshiftSameTierFireTicks: 0,
@@ -1867,6 +1869,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftTide = currentTide;
         controller.gearshiftCooldownUntilTick = -1000;
         controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeOriginTier = -1;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1874,6 +1877,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (turret.overheated) {
         controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeOriginTier = -1;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1886,11 +1890,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.gearshiftCooldownUntilTick = tick + 156;
         controller.gearshiftSurgeEndTick = tick + 48;
+        controller.gearshiftSurgeOriginTier = prevObservedTier;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = tick;
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (tickDelta > 0) {
+        // [R45-1] Sim keeps gearshiftSurgeActive & originTier alive up to 180t (past 48t window) while shotsUsed===0;
+        // retain originTier until >= 1 surge shot fires or the 156t cooldown ends so >48t reloads/flares never strip.
+        if (
+          controller.gearshiftSurgeShotsUsed >= 1 ||
+          tick >= controller.gearshiftCooldownUntilTick
+        ) {
+          controller.gearshiftSurgeOriginTier = -1;
+        }
         // Frozen hitstop frames have tickDelta === 0 (advance 0), while hitstop-trigger frames executed
         // stepSim and advanced sim.tick (+1) + em.sameTierFiringTicks (+1), so counting tickDelta > 0
         // accurately tracks trigger ticks; clamp tide-transition gap to <= 1 and ignore prior-tide holdFire.
@@ -1921,6 +1934,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       controller.gearshiftCooldownUntilTick = -1000;
       controller.gearshiftSurgeEndTick = -1000;
+      controller.gearshiftSurgeOriginTier = -1;
       controller.gearshiftSurgeShotsUsed = 0;
       controller.gearshiftStaleStartTick = -1;
       controller.gearshiftSameTierFireTicks = 0;
@@ -2033,10 +2047,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.cooldownHighTier = currentTier;
       if (
         hasGearshiftSurge &&
-        tick <= controller.gearshiftSurgeEndTick &&
-        controller.gearshiftSurgeShotsUsed < 4
+        controller.gearshiftSurgeShotsUsed < 4 &&
+        (tick <= controller.gearshiftSurgeEndTick ||
+          (controller.gearshiftSurgeShotsUsed === 0 &&
+            tick <= controller.gearshiftSurgeEndTick + 132))
       ) {
         controller.gearshiftSurgeShotsUsed += 1;
+        controller.gearshiftSurgeOriginTier = -1;
       }
       if (hasAegisDischarge) {
         if (currentTier === 0) {
@@ -2421,10 +2438,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     };
 
-    // [R36-1 / R36-2 / R37-2] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
+    // [R45-1] Align #21 0-shot origin-strip guard margin with canSafelyUpshiftTo (0.01 under #22, 0.04 default)
+    // and keep originTier active across the full 156t cooldown while 0 surge shots have fired (sim expireTicks=180t).
+    const stripGuardOhBuf = hasRedlineGov ? 0.01 : 0.04;
+    const wouldStripGearshiftOrigin = (targetTier: number): boolean =>
+      hasGearshiftSurge &&
+      tick < controller.gearshiftCooldownUntilTick &&
+      controller.gearshiftSurgeShotsUsed === 0 &&
+      controller.gearshiftSurgeOriginTier >= 0 &&
+      targetTier === controller.gearshiftSurgeOriginTier;
+
+    // [R36-1 / R36-2 / R37-2 / R45-1] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
     // fire an unsurged currentTier shot on tick T followed by a full-cooldown surcharge on tick T+1,
     // causing either an overheat (#21 + adrenaline/#37) or an immediate T2->T1 ceiling/cruise bounce
-    // (#49 + #22, or light turrets #21 crossing the 0.80/0.82 T2 cruise downshift cap).
+    // (#49 + #22, or light turrets #21 crossing the 0.80/0.82 T2 cruise downshift cap / stripGuardOhBuf).
     const shouldHoldFireOnUpshift = (
       targetTier: number,
       multOverride = activeGearshiftMult,
@@ -2439,7 +2466,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (worstPostHeat + flareMargin >= overheatLimit - upshiftHoldMargin) {
         return true;
       }
-      if (targetTier >= 2) {
+      if (targetTier >= 1) {
         const targetCeiling = computeSafeCeiling(
           turretId,
           targetTier,
@@ -2453,11 +2480,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           worstPostHeat,
           multOverride,
         );
-        const tier2HoldCap = allowAegisCruiseOverride
-          ? targetCeiling - 0.005
-          : Math.min(hasRedlineGov ? 0.8 : 0.82, targetCeiling - 0.04) - 0.005;
-        if (worstPostHeat >= tier2HoldCap) {
+        const tierHoldCap =
+          targetTier === 1 || allowAegisCruiseOverride
+            ? targetCeiling - 0.005
+            : Math.min(hasRedlineGov ? 0.8 : 0.82, targetCeiling - 0.04) - 0.005;
+        if (worstPostHeat >= tierHoldCap) {
           return true;
+        }
+        if (allowAegisCruiseOverride && targetTier >= 2) {
+          const nextShotForTarget = computeNextShotHeatRatio(
+            turretId,
+            targetTier,
+            turret.maxHeat,
+            appliedCardIds,
+            snapshot.hp,
+            snapshot.maxHp,
+            ashencrownForm,
+            worstPostHeat,
+            multOverride,
+          );
+          if (worstPostHeat + nextShotForTarget + flareMargin >= overheatLimit - stripGuardOhBuf) {
+            return true;
+          }
         }
       }
       return false;
@@ -2491,7 +2535,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const coldTarget = 0.244;
       if (
         currentTier > 1 &&
-        (heatRatio >= 0.245 || heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03) &&
+        (heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03 ||
+          (heatRatio >= 0.245 && !wouldStripGearshiftOrigin(currentTier - 1))) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2500,7 +2545,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (
         currentTier === 1 &&
-        (heatRatio >= safeCeiling || (!inSafeMidReload && heatRatio >= 0.38)) &&
+        (heatRatio >= safeCeiling ||
+          (!inSafeMidReload && heatRatio >= 0.38 && !wouldStripGearshiftOrigin(0))) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2510,6 +2556,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         currentTier === 0 &&
         snapshot.hasEngageable &&
+        !wouldStripGearshiftOrigin(1) &&
         heatRatio <= coldTarget &&
         heatRatio + estimateUpshiftSurcharge(1) < 0.248 &&
         canEmitShift
@@ -2521,6 +2568,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         currentTier === 1 &&
         snapshot.hasEngageable &&
+        !wouldStripGearshiftOrigin(2) &&
         heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldTarget &&
         canSafelyUpshiftTo(2) &&
         canEmitShift
@@ -2552,6 +2600,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !hasHeatFlareTelegraph &&
       asherHeatMargin === 0;
 
+    const rescaledT2RemReloadTicks = Math.ceil(
+      remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
+    );
+
     const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
     if (
       !inSafeMidReload &&
@@ -2560,6 +2612,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer))
     ) {
       if (currentTier > 0) {
+        // [R45-1] When Tier 1 hits its stale/1.0x safeCeiling while #21 gearshift-surge is off cooldown,
+        // upshifting 1->2 clears stale 1.30x tax into 0.65x surge heat and stays inside Redline instead of
+        // dumping heavy cannons (cinderlob) down to Tier 0 below 0.70.
+        if (
+          currentTier === 1 &&
+          hasGearshiftSurge &&
+          snapshot.hasEngageable &&
+          canEmitShift &&
+          tick >= controller.gearshiftCooldownUntilTick &&
+          !wouldStripGearshiftOrigin(2) &&
+          rescaledT2RemReloadTicks < 40 &&
+          canSafelyUpshiftTo(2, 0.65)
+        ) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = 2;
+          return finish('up', shouldHoldFireOnUpshift(2, 0.65, true));
+        }
         if (avoidBlindQuenchDump) {
           return finish('none', true);
         }
@@ -2613,13 +2682,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
 
-    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
-    // (0.65x heat, 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
+    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1 / R45-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
+    // (0.65x heat, 1.12x dmg, +18% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     // Guard T1->T2 by rescaled Tier-2 remaining reload (< 40t) so long-reload combos (#21+charge-capacitor) never
     // upshift only for surge to expire before a Tier-2 shot can fire.
-    const rescaledT2RemReloadTicks = Math.ceil(
-      remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
-    );
     const wantProactiveGearshiftBeat =
       (controller.gearshiftStaleStartTick < 0 && controller.gearshiftSameTierFireTicks === 0) ||
       controller.gearshiftSameTierFireTicks >= 110 ||
@@ -2634,16 +2700,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (currentTier === 1) {
         if (
           rescaledT2RemReloadTicks < 40 &&
-          canSafelyUpshiftTo(2, 0.65) &&
-          heatRatio + estimateUpshiftSurcharge(2) < tier2CruiseDownshiftAt(0.65) - 0.005
+          canSafelyUpshiftTo(2, 0.65)
         ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
-          return finish('up', shouldHoldFireOnUpshift(2, 0.65));
+          return finish('up', shouldHoldFireOnUpshift(2, 0.65, true));
         }
         if (
           !avoidBlindQuenchDump &&
-          heatRatio >= safeCeiling - 0.04 &&
+          heatRatio >= Math.max(0.74, safeCeiling - 0.04) &&
           (!hasRedlineGov || heatRatio >= 0.8)
         ) {
           controller.lastThrottleTick = tick;
@@ -2689,7 +2754,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
       if (currentTier < desiredTier) {
         const nextTier = currentTier + 1;
-        if (canSafelyUpshiftTo(nextTier)) {
+        if (!wouldStripGearshiftOrigin(nextTier) && canSafelyUpshiftTo(nextTier)) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = nextTier;
           return finish('up', shouldHoldFireOnUpshift(nextTier));
@@ -2709,6 +2774,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           (holdTier2ForAegisDischarge ||
             (heatRatio < safeCeiling - 0.03 &&
               heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.04))
+        ) {
+          return finish('none', false);
+        }
+        if (
+          wouldStripGearshiftOrigin(currentTier - 1) &&
+          heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
         ) {
           return finish('none', false);
         }
@@ -2783,6 +2854,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (
       (wantSurgeT2Upshift || wantAegisT2Upshift) &&
       currentTier === 1 &&
+      !wouldStripGearshiftOrigin(2) &&
       snapshot.hasEngageable &&
       canSafelyUpshiftTo(2, targetT2Mult)
     ) {
@@ -2794,6 +2866,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !inSafeMidReload &&
       !holdTier2ForAegisDischarge &&
       currentTier >= 2 &&
+      !(
+        wouldStripGearshiftOrigin(currentTier - 1) &&
+        heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
+      ) &&
       heatRatio >= Math.min(hasRedlineGov ? 0.8 : 0.82, safeCeiling - 0.04)
     ) {
       controller.lastThrottleTick = tick;
@@ -2819,6 +2895,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (
       currentTier === 0 &&
       !waitAegisForgeLandingInT0 &&
+      !wouldStripGearshiftOrigin(1) &&
       snapshot.hasEngageable &&
       heatRatio <= tier1ResumeThreshold &&
       canSafelyUpshiftTo(1)

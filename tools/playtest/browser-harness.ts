@@ -861,7 +861,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function sampleHeapIfDue(force) {
-    if (!force && renderedFrames % 60 !== 0) {
+    if (!force && (measuredFrames <= 0 || measuredFrames % 60 !== 0)) {
       return;
     }
     if (lastHeapSampleFrame === renderedFrames) {
@@ -1298,7 +1298,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
       } else {
         endPhaseSettleFrames = 0;
-        if (renderedFrames >= cfg.maxFrames) {
+        if (measuredFrames >= cfg.maxFrames) {
           finished = true;
           outcome = 'timeout';
           reachedEnd = true;

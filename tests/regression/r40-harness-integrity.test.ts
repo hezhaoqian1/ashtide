@@ -2351,6 +2351,245 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R45-2..R45-4] Post-2794031 Harness Warmup, Comparability & Honesty Gate Closures', () => {
+    it('[R45-2] normal mode maxFrames stops by measuredFrames (not renderedFrames) when warmupFrames > 0', () => {
+      const sb = createVmHarnessSandbox({
+        mode: 'normal',
+        warmupFrames: 5,
+        maxFrames: 5,
+        screenshotsEnabled: false,
+      });
+      let tick = 1;
+      const onFrame = (): void => {
+        tick += 1;
+        sb.advanceWallMs(16);
+        sb.setTelemetry(makeTelemetrySnapshot({ tick, phase: 'combat' }));
+        sb.registerGameRaf(onFrame);
+      };
+      sb.registerGameRaf(onFrame);
+      let warmupResumed = false;
+      let guard = 0;
+      while (guard < 40) {
+        if (!sb.pumpOneNativeRaf()) {
+          if (!warmupResumed && sb.notifications.some((n) => n['type'] === 'warmup-complete')) {
+            warmupResumed = true;
+            sb.resumeFromPause();
+            continue;
+          }
+          break;
+        }
+        if (!warmupResumed && sb.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          warmupResumed = true;
+          sb.resumeFromPause();
+        }
+        if (sb.notifications.some((n) => n['type'] === 'done')) break;
+        guard += 1;
+      }
+      const res = sb.getResult();
+      expect(res.outcome).toBe('timeout');
+      expect(res.warmupFrames).toBe(5);
+      expect(res.measuredFrames).toBe(5);
+      expect(res.renderedFrames).toBe(10);
+      expect(res.combatFrameWorkMs.length).toBe(5);
+    });
+
+    it('[R45-3] rejects null backing/textResolution, stress count != measuredFrames, screenshotsEnabled=false with screenshots/pause, policy desync, and coarse timerResolution under COI', () => {
+      const makeStress = (
+        p50: number,
+        overrides?: Parameters<typeof makeSampleRunReport>[0],
+      ): PlaytestRunReport => {
+        const { environment: envO, gameplay: gpO, performance: pfO, ...rest } = overrides ?? {};
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          ...rest,
+          environment: { screenshotsEnabled: false, ...envO },
+          gameplay: { outcome: 'stress_complete', ...gpO },
+          performance: {
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            screenshotPauseMs: 0,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.7,
+              avg: p50,
+              p50,
+              p95: p50 * 1.4,
+              p99: p50 * 1.8,
+              max: p50 * 2,
+            },
+            ...pfO,
+          },
+        });
+      };
+      const base = makeStress(1.72);
+
+      // 1. Dual null backingWidth/backingHeight/textResolution + short stress count != measuredFrames
+      const nullBackingA = makeStress(1.72, {
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 10, min: 1.2, avg: 1.72, p50: 1.72, p95: 2.3, p99: 2.9, max: 3.4 },
+        },
+      });
+      const nullBackingB = makeStress(1.73, {
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 10, min: 1.2, avg: 1.73, p50: 1.73, p95: 2.3, p99: 2.9, max: 3.4 },
+        },
+      });
+      const nullBackRes = evaluateComparableMultiRunSpread([nullBackingA, nullBackingB]);
+      expect(nullBackRes.comparable).toBe(false);
+      expect(nullBackRes.issues.some((i) => i.includes('viewport'))).toBe(true);
+      expect(nullBackRes.issues.some((i) => i.includes('combatFrameWorkMs.count'))).toBe(true);
+
+      // evaluatePolicyPairGate also rejects dual null backing/textResolution
+      const pairNullDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const pairNullTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          viewport: { width: 1280, height: 720, dpr: 1, backingWidth: null, backingHeight: null, textResolution: null },
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairNullRes = evaluatePolicyPairGate(pairNullDumb, pairNullTact);
+      expect(pairNullRes.passed).toBe(false);
+      expect(pairNullRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('viewport'))).toBe(true);
+
+      // evaluatePolicyPairGate also rejects dual 0x0@0x viewport & environment.policy desync
+      const pairZeroVpDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          policy: 'tactical',
+          viewport: { width: 0, height: 0, dpr: 0, backingWidth: 1280, backingHeight: 720, textResolution: 1 },
+        },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const pairZeroVpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          viewport: { width: 0, height: 0, dpr: 0, backingWidth: 1280, backingHeight: 720, textResolution: 1 },
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairZeroVpRes = evaluatePolicyPairGate(pairZeroVpDumb, pairZeroVpTact);
+      expect(pairZeroVpRes.passed).toBe(false);
+      expect(pairZeroVpRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('viewport'))).toBe(true);
+      expect(pairZeroVpRes.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('dumbReport.policy'))).toBe(true);
+
+      // 2. screenshotsEnabled=false with injected screenshots / screenshotPauseMs > 0
+      const dirtyShotsPeer: PlaytestRunReport = {
+        ...makeStress(1.73, { performance: { screenshotPauseMs: 1200 } }),
+        screenshots: [{ key: 'peak-horde', path: 'fake.png', frame: 200, tick: 200, tide: 1, phase: 'combat', bytes: 12000 }],
+      };
+      const shotLeakRes = evaluateComparableMultiRunSpread([base, dirtyShotsPeer]);
+      expect(shotLeakRes.comparable).toBe(false);
+      expect(shotLeakRes.issues.some((i) => i.includes('screenshot'))).toBe(true);
+
+      // 3. Top-level report.policy desynced from gameplay.policy / environment.policy
+      const policyDesyncRun = makeStress(1.73, {
+        policy: 'tactical',
+        gameplay: { policy: 'dumb' },
+        environment: { policy: 'dumb' },
+      });
+      const policyDesyncRes = evaluateComparableMultiRunSpread([base, policyDesyncRun]);
+      expect(policyDesyncRes.comparable).toBe(false);
+      expect(policyDesyncRes.issues.some((i) => i.includes('policy'))).toBe(true);
+
+      // 4. Coarse timerResolutionMs (>= 0.05ms) under crossOriginIsolated=true
+      const coarseTimerRun = makeStress(1.73, {
+        environment: { crossOriginIsolated: true, timerResolutionMs: 0.1 },
+      });
+      const timerRes = evaluateComparableMultiRunSpread([base, coarseTimerRun]);
+      expect(timerRes.comparable).toBe(false);
+      expect(timerRes.issues.some((i) => i.includes('timerResolutionMs'))).toBe(true);
+    });
+
+    it('[R45-4] rejects decimal spreadRatio=0.28, multi-citation borrowed caveat leak, and unlockAllCards=true pool mismatch/conflict', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r45-4-screens-'));
+      const tmpDocDir = mkdtempSync(join(tmpdir(), 'ashtide-r45-4-docs-'));
+      try {
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+        const hash = '2794031';
+        const pngNames = [
+          `${hash}-ashrain-t15.png`,
+          `${hash}-ridgebreaker-t20.png`,
+          `${hash}-cinderlob-dumb-t7.png`,
+          `${hash}-cinderlob-t5-boss.png`,
+          `${hash}-stress200-horde.png`,
+          `${hash}-mobile-upgrade.png`,
+          `${hash}-mobile-t20-victory.png`,
+          `${hash}-ashlance-t15.png`,
+        ];
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+        }
+
+        const baseDoc = [
+          `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+          `> 12/12 全灰者（含 #10 燃爆疾虫、#11 灰巢重母、#12 焦炉撞角）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+          '> 3 轮压测 `spreadRatio = 4.9%`，低方差可直比。',
+          ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+        ].join('\n\n');
+        const opts = { requireFullExpansionRoster: true, docDir: tmpDocDir } as const;
+
+        // 1. Raw decimal spreadRatio = 0.28 (> 0.15) without caveat must be rejected
+        const decDoc = `${baseDoc}\n\n附加压测 spreadRatio = 0.28，确认本提交优化 30%。`;
+        const decRes = validatePlaytestDocHonesty(decDoc, tmpScreensDir, opts);
+        expect(decRes.ok).toBe(false);
+        expect(decRes.errors.some((e) => /High-variance|0\.28/i.test(e))).toBe(true);
+
+        // 2. Borrowed caveat leak: earlier/later historical 36.0% has 高方差, but 28.0% lacks local caveat
+        // (covers semicolon-separated AND comma-separated leading/trailing borrowed caveats)
+        const borrowDoc = `${baseDoc}\n\n历史 a61f4f8 曾现高方差（spreadRatio = 36.0%）；本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35% 归因于本提交优化。`;
+        const borrowRes = validatePlaytestDocHonesty(borrowDoc, tmpScreensDir, opts);
+        expect(borrowRes.ok).toBe(false);
+        expect(borrowRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const commaBeforeBorrowDoc = `${baseDoc}\n\n历史 a61f4f8 压测 spreadRatio = 36.0% 存在高方差，本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35% 归因于本提交优化。`;
+        const commaBeforeRes = validatePlaytestDocHonesty(commaBeforeBorrowDoc, tmpScreensDir, opts);
+        expect(commaBeforeRes.ok).toBe(false);
+        expect(commaBeforeRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        const commaAfterBorrowDoc = `${baseDoc}\n\n本轮 2794031 压测 spreadRatio = 28.0%，帧耗下降 35%，历史高方差版本 spreadRatio = 36.0%。`;
+        const commaAfterRes = validatePlaytestDocHonesty(commaAfterBorrowDoc, tmpScreensDir, opts);
+        expect(commaAfterRes.ok).toBe(false);
+        expect(commaAfterRes.errors.some((e) => /High-variance|28\.0%/i.test(e))).toBe(true);
+
+        // 2b. Optional whitespace before '%' ("4.9 %") must still be parsed as 4.9% (not 490%)
+        const spacedPctDoc = baseDoc.replace('spreadRatio = 4.9%', 'spreadRatio = 4.9 %');
+        expect(validatePlaytestDocHonesty(spacedPctDoc, tmpScreensDir, opts).ok).toBe(true);
+
+        // 3. unlockAllCards=true paired with partial 36/40 pool (or conflicting true+false) must be rejected
+        const unlockTrueBadPoolDoc = baseDoc.replace('unlockAllCards=false', 'unlockAllCards=true');
+        const unlockTrueRes = validatePlaytestDocHonesty(unlockTrueBadPoolDoc, tmpScreensDir, opts);
+        expect(unlockTrueRes.ok).toBe(false);
+        expect(unlockTrueRes.errors.some((e) => /unlockAllCards=true/i.test(e))).toBe(true);
+
+        const conflictUnlockDoc = `${baseDoc}\n\n附注：测试环境为 unlockAllCards=true。`;
+        const conflictUnlockRes = validatePlaytestDocHonesty(conflictUnlockDoc, tmpScreensDir, opts);
+        expect(conflictUnlockRes.ok).toBe(false);
+        expect(conflictUnlockRes.errors.some((e) => /Conflicting.*unlockAllCards/i.test(e))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+        rmSync(tmpDocDir, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {
@@ -2429,6 +2668,10 @@ function validatePlaytestDocHonesty(
 
   const liveCardTotal = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
   const declaresUnlockAllFalse = /unlockAllCards\s*[:=]\s*false/i.test(markdown);
+  const declaresUnlockAllTrue = /unlockAllCards\s*[:=]\s*true/i.test(markdown);
+  if (declaresUnlockAllFalse && declaresUnlockAllTrue) {
+    errors.push('Conflicting unlockAllCards declarations: document contains both true and false');
+  }
   const cardPoolPattern = /`(\d+)\/(\d+)`\s*实时卡池/g;
   let cardPoolRatio: { readonly active: number; readonly total: number } | null = null;
   let cardPoolMatches = 0;
@@ -2451,6 +2694,10 @@ function validatePlaytestDocHonesty(
     } else if (declaresUnlockAllFalse && total - active !== META_GATED_CARD_IDS.size) {
       errors.push(
         `Card pool delta mismatch under unlockAllCards=false in "${match[0]}": expected total - active === META_GATED_CARD_IDS.size (${META_GATED_CARD_IDS.size}), got ${total - active}`,
+      );
+    } else if (declaresUnlockAllTrue && active !== total) {
+      errors.push(
+        `Card pool mismatch under unlockAllCards=true in "${match[0]}": expected active === total (${total}), got ${active}`,
       );
     } else if (cardPoolRatio === null) {
       cardPoolRatio = { active, total };
@@ -2542,7 +2789,7 @@ function validatePlaytestDocHonesty(
     errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
   }
 
-  const spreadPattern = /spreadRatio\s*[:=]\s*(\d+(?:\.\d+)?)%/gi;
+  const spreadPattern = /spreadRatio\s*[:=]\s*(\d+(?:\.\d+)?)(\s*%)?/gi;
   const negatedCaveatPattern =
     /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经)?\s*(?:消除|解除|忽略|排除)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)/i;
   const localHighVarFalsePattern = /highVarianceWarning\s*[:=]\s*false/i;
@@ -2552,11 +2799,14 @@ function validatePlaytestDocHonesty(
   let spreadCitationCount = 0;
   for (let p = 0; p < paragraphs.length; p += 1) {
     const para = paragraphs[p]!;
-    for (const match of para.matchAll(spreadPattern)) {
-      const pct = Number(match[1]);
-      if (!Number.isFinite(pct)) {
+    const paraMatches = [...para.matchAll(spreadPattern)];
+    const hasMultipleCitations = paraMatches.length > 1;
+    for (const match of paraMatches) {
+      const rawVal = Number(match[1]);
+      if (!Number.isFinite(rawVal)) {
         continue;
       }
+      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
       spreadCitationCount += 1;
       if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
         maxCitedSpreadPct = pct;
@@ -2565,25 +2815,53 @@ function validatePlaytestDocHonesty(
         const matchStart = match.index ?? 0;
         const matchEnd = matchStart + match[0].length;
         // Inspect BOTH preceding and trailing local clauses around the >15% match (bounded by sentence punctuation
-        // or another spreadRatio citation) so highVarianceWarning=false attached to a *separate* <=15% citation
-        // doesn't false-trigger, while highVarianceWarning=false placed before OR after the >15% match ALWAYS fails.
+        // or another spreadRatio citation, trimming comma-attached caveats belonging to neighboring citations) so
+        // multi-citation paragraphs cannot borrow a caveat from an earlier/later historical spreadRatio clause.
         const beforeWindow = para.slice(Math.max(0, matchStart - 80), matchStart);
         let beforeCut = 0;
+        let lastBeforeBoundaryWasCitation = false;
         for (const bm of beforeWindow.matchAll(/[。；;\n）)]|spreadRatio\s*[:=]/gi)) {
           const endIdx = (bm.index ?? 0) + bm[0].length;
           if (endIdx > beforeCut) {
             beforeCut = endIdx;
+            lastBeforeBoundaryWasCitation = /^spreadRatio/i.test(bm[0]);
           }
         }
         const beforeClause = beforeWindow.slice(beforeCut);
+        let beforeClauseForPositive = beforeClause;
+        if (lastBeforeBoundaryWasCitation) {
+          const lastComma = Math.max(beforeClause.lastIndexOf('，'), beforeClause.lastIndexOf(','));
+          if (lastComma >= 0) {
+            beforeClauseForPositive = beforeClause.slice(lastComma + 1);
+          }
+        }
         const afterWindow = para.slice(matchEnd, matchEnd + 80);
-        const nextBoundary = afterWindow.search(/[。；;\n]|spreadRatio\s*[:=]/i);
-        const afterClause = afterWindow.slice(0, nextBoundary >= 0 ? nextBoundary : afterWindow.length);
+        const nextBoundaryMatch = /[。；;\n]|spreadRatio\s*[:=]/i.exec(afterWindow);
+        const afterClause = afterWindow.slice(
+          0,
+          nextBoundaryMatch ? nextBoundaryMatch.index : afterWindow.length,
+        );
+        let afterClauseForPositive = afterClause;
+        if (nextBoundaryMatch && /^spreadRatio/i.test(nextBoundaryMatch[0])) {
+          const lastCommaOrParen = Math.max(
+            afterClause.lastIndexOf('，'),
+            afterClause.lastIndexOf(','),
+            afterClause.lastIndexOf('（'),
+            afterClause.lastIndexOf('('),
+          );
+          if (lastCommaOrParen >= 0) {
+            afterClauseForPositive = afterClause.slice(0, lastCommaOrParen);
+          }
+        }
+        const localCombined = `${beforeClauseForPositive}${afterClauseForPositive}`;
+        const hasPositiveCaveat = hasMultipleCitations
+          ? positiveCaveatPattern.test(localCombined)
+          : positiveCaveatPattern.test(para);
         if (
           negatedCaveatPattern.test(para) ||
           localHighVarFalsePattern.test(beforeClause) ||
           localHighVarFalsePattern.test(afterClause) ||
-          !positiveCaveatPattern.test(para)
+          !hasPositiveCaveat
         ) {
           errors.push(
             `High-variance citation (${match[0]} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
