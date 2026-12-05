@@ -1,0 +1,882 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
+import { THROTTLE_SWITCH_FLASH_MS, type ThrottleRedlineState } from '../src/render/throttleRedline.ts';
+import {
+  DEFAULT_ASHER_SPEC,
+  TICK_RATE,
+  TURRET_X,
+  TURRET_Y,
+  createSimState,
+  rollUpgradeChoices,
+  type AsherSpec,
+  type SimEvent,
+  type SimState,
+  type TideConfig,
+} from '../src/sim/index.ts';
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+    public listenerCount(event: string): number {
+      return this.map.get(event)?.size ?? 0;
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+    public readonly code: number;
+    public constructor(code: number) {
+      super();
+      this.code = code;
+    }
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public alpha = 1;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(a = 1): this { this.alpha = a; return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public currentFillColor = 0;
+    public currentFillAlpha = 1;
+    public recordTriangles = false;
+    public strokePathCalls = 0;
+    public readonly triangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }> = [];
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this {
+      this.triangles.length = 0;
+      this.strokePathCalls = 0;
+      return this;
+    }
+    public fillStyle(color = 0, alpha = 1): this {
+      this.currentFillColor = color;
+      this.currentFillAlpha = alpha;
+      return this;
+    }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(
+      x0 = 0,
+      y0 = 0,
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+    ): this {
+      if (this.recordTriangles) {
+        this.triangles.push({
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          color: this.currentFillColor,
+          alpha: this.currentFillAlpha,
+        });
+      }
+      return this;
+    }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { this.strokePathCalls += 1; return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly createdKeys: StubKey[] = [];
+    public readonly canvasListeners = new Map<string, Set<Listener>>();
+    public readonly game = {
+      canvas: {
+        addEventListener: (type: string, fn: Listener) => {
+          let set = this.canvasListeners.get(type);
+          if (!set) {
+            set = new Set();
+            this.canvasListeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          this.canvasListeners.get(type)?.delete(fn);
+        },
+        dispatch: (type: string, ev: unknown) => {
+          for (const fn of [...(this.canvasListeners.get(type) ?? [])]) {
+            fn(ev);
+          }
+        },
+      },
+    };
+    public readonly scale = {
+      width: 540,
+      height: 960,
+      on: () => {},
+      off: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = {
+      exists: () => false,
+      addCanvas: () => null,
+      remove: () => {},
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    private readonly inputEmitter = new Emitter();
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: (ev: string, fn: Listener) => {
+        this.inputEmitter.on(ev, fn);
+        return this.input;
+      },
+      off: (ev: string, fn: Listener) => {
+        this.inputEmitter.off(ev, fn);
+        return this.input;
+      },
+      emit: (ev: string, ...args: unknown[]) => {
+        this.inputEmitter.emit(ev, ...args);
+      },
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey(code);
+            this.keysByCode.set(code, k);
+          }
+          this.createdKeys.push(k);
+          return k;
+        },
+        resetKeys: () => {
+          for (const k of this.keysByCode.values()) {
+            k.isDown = false;
+          }
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          NUMPAD_ONE: 97, NUMPAD_TWO: 98, NUMPAD_THREE: 99, NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101, NUMPAD_SIX: 102,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69,
+          W: 87, S: 83, UP: 38, DOWN: 40, H: 72, ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+type SceneProbe = InstanceType<typeof MockSceneBase> & {
+  sim: SimState;
+  aimX: number;
+  aimY: number;
+  pointerDownLeft: boolean;
+  pointerDownRight: boolean;
+  suppressLeftFireUntilRelease: boolean;
+  upgradeInputLockMs: number;
+  pendingCardIndex: number | null;
+  pendingThrottleDelta: number;
+  throttleSwitchFlashMs: number;
+  overheatUnlockReticleMs: number;
+  accessibility: AccessibilitySettings;
+  impactRings: Array<{ active: boolean; color: number }>;
+  hitstopController: {
+    trigger(
+      kind: 'normal' | 'armored' | 'crit' | 'kill' | 'boss_kill',
+      durationOverrideMs?: number,
+    ): boolean;
+    isFrozen: boolean;
+    remainingMs: number;
+  };
+  touchTracker: {
+    isPointerSuppressed(id: number): boolean;
+    isAimPointerActive(): boolean;
+    getAimPointerId(): number | null;
+  };
+  soundEngine: {
+    consumeSimEvents(events: readonly SimEvent[]): void;
+    playThrottleChange(tier: number, prevTier?: number): boolean;
+    playOverheat(entered: boolean): boolean;
+  };
+  fxGfx: {
+    recordTriangles: boolean;
+    strokePathCalls: number;
+    clear(): void;
+    triangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }>;
+  };
+  enterUpgradePhase(): void;
+  consumeSimEvents(events: readonly SimEvent[], overheatedBeforeTick?: boolean): boolean;
+  sampleThrottleRedlineState(): ThrottleRedlineState;
+  renderWorld(alpha?: number): void;
+  startNewRun(seed: number): void;
+};
+
+function makeStaticTideProvider(
+  spec: AsherSpec,
+  options: { readonly count: number; readonly startDelayTicks: number },
+): (tide: number) => TideConfig {
+  return (tide: number) => ({
+    tide,
+    name: `InputFeel 第 ${tide} 潮`,
+    isBossTide: false,
+    intermissionTicks: 60,
+    groups: [
+      {
+        spec,
+        count: options.count,
+        spawnIntervalTicks: 60,
+        startDelayTicks: options.startDelayTicks,
+        laneX: [TURRET_X],
+      },
+    ],
+  });
+}
+
+function makeMousePointer(
+  x: number,
+  y: number,
+  button: 0 | 2,
+  leftDown: boolean,
+  rightDown = false,
+  id = 0,
+) {
+  return {
+    id,
+    x,
+    y,
+    button,
+    wasTouch: false,
+    wasCanceled: false,
+    pointerType: 'mouse',
+    isDown: leftDown || rightDown,
+    leftButtonDown: () => leftDown,
+    rightButtonDown: () => rightDown,
+  };
+}
+
+function makeUpgradeReadySim(seed: number, chainedDraft = false): SimState {
+  const sim = createSimState(seed, {
+    totalTides: 5,
+    enableUpgrades: true,
+    tideProvider: (tide) => ({
+      tide,
+      name: `InputFeel 第 ${tide} 潮`,
+      isBossTide: false,
+      intermissionTicks: 60,
+      groups:
+        chainedDraft && tide === 2
+          ? []
+          : [
+              {
+                spec: { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+                count: 1,
+                spawnIntervalTicks: 60,
+                startDelayTicks: 9999,
+                laneX: [TURRET_X],
+              },
+            ],
+    }),
+  });
+  sim.phase = 'upgrade';
+  sim.activeDraftKind = 'rule_card';
+  sim.upgradeChoices = rollUpgradeChoices(sim, 4);
+  sim.ashers = [];
+  sim.turret.shotsFired = 0;
+  sim.turret.fireCooldown = 0;
+  return sim;
+}
+
+describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
+  let windowListeners: Map<string, Set<(...args: unknown[]) => void>>;
+
+  beforeEach(() => {
+    windowListeners = new Map();
+    const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    (globalThis as unknown as { window: unknown }).window = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      location: { search: '?seed=7101' },
+      addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+        let set = windowListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(ev, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+        windowListeners.get(ev)?.delete(fn);
+      },
+    };
+    (globalThis as unknown as { document: unknown }).document = {
+      hidden: false,
+      addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+        let set = docListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          docListeners.set(ev, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+        docListeners.get(ev)?.delete(fn);
+      },
+    };
+  });
+
+  afterEach(() => {
+    delete (globalThis as unknown as { window?: unknown }).window;
+    delete (globalThis as unknown as { document?: unknown }).document;
+  });
+
+  const emitWindow = (ev: string, ...args: unknown[]) => {
+    for (const fn of [...(windowListeners.get(ev) ?? [])]) {
+      fn(...args);
+    }
+  };
+
+  describe('1. Upgrade card pick -> combat resume aim preservation & held-LMB continuity', () => {
+    it('restores pre-upgrade highway aim on card click (never snaps barrel/aim to bottom-left card edge) while keeping suppressLeftFireUntilRelease until mouseup', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        s.sim = makeUpgradeReadySim(7101, false);
+        s.sim.phase = 'combat';
+        // Player aims up-right down the highway
+        s.input.emit('pointermove', makeMousePointer(330, 260, 0, false));
+        expect(s.aimX).toBe(330);
+        expect(s.aimY).toBe(260);
+        const expectedAngle = Math.atan2(260 - TURRET_Y, 330 - TURRET_X);
+        s.sim.turret.aimAngle = expectedAngle;
+
+        // Transition into upgrade modal
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+
+        // Player hovers & clicks Card 4 bottom-left corner (78, 730) near the left shoulder
+        s.input.emit('pointermove', makeMousePointer(78, 730, 0, false));
+        s.input.emit('pointerdown', makeMousePointer(78, 730, 0, true));
+        expect(s.pendingCardIndex).toBe(3);
+
+        scene.update(100, fixedDtMs);
+        expect(s.sim.phase).not.toBe('upgrade');
+        // Highway aim MUST be preserved — NEVER snapped sideways onto the card click corner!
+        expect(s.aimX).toBe(330);
+        expect(s.aimY).toBe(260);
+        expect(s.sim.turret.aimAngle).toBeCloseTo(expectedAngle, 3);
+        // Mouse click on modal card still suppresses click-through fire until mouseup
+        expect(s.suppressLeftFireUntilRelease).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+
+        s.input.emit('pointerup', makeMousePointer(78, 730, 0, false));
+        expect(s.suppressLeftFireUntilRelease).toBe(false);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('keeps held desktop LMB aiming & firing seamlessly across keyboard [1]-[4] card picks (including chained double drafts), and never sticks if released or blurred during upgrade', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        // Part A: Upgrade draft picked via keyboard [1] while holding desktop LMB (including chained enterUpgradePhase)
+        s.sim = makeUpgradeReadySim(7102, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(310, 290, 0, true));
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.aimX).toBe(310);
+        expect(s.aimY).toBe(290);
+
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(true);
+
+        // Hover Card 3 while still holding LMB, then enter a chained upgrade draft (must preserve original 310, 290!)
+        s.input.emit('pointermove', makeMousePointer(85, 580, 0, true));
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        expect(s.pointerDownLeft).toBe(false);
+
+        // Press [1] -> exits upgrade back to active play
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        expect(s.pendingCardIndex).toBe(0);
+        scene.update(100, fixedDtMs);
+        const phaseAfterPick: string = s.sim.phase;
+        expect(phaseAfterPick === 'combat' || phaseAfterPick === 'intermission').toBe(true);
+
+        // Pre-upgrade highway aim restored & held LMB immediately re-armed with ZERO suppression freeze!
+        expect(s.aimX).toBe(310);
+        expect(s.aimY).toBe(290);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(false);
+
+        // Moving mouse while STILL holding LMB tracks aim immediately (never frozen!)
+        s.input.emit('pointermove', makeMousePointer(240, 340, 0, true));
+        expect(s.aimX).toBe(240);
+        expect(s.aimY).toBe(340);
+        expect(s.pointerDownLeft).toBe(true);
+
+        // Verify immediate manual fire on next combat tick
+        s.sim.phase = 'combat';
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.shotsFired = 0;
+        scene.update(140, fixedDtMs);
+        expect(s.sim.turret.shotsFired).toBeGreaterThanOrEqual(1);
+
+        // Part B: Releasing LMB during upgrade before [1] pick MUST NOT ghost-resume fire
+        s.sim = makeUpgradeReadySim(7103, false);
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        s.input.emit('pointerup', makeMousePointer(240, 340, 0, false));
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(160, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+
+        // Part C: Window blur during upgrade clears held LMB so [1] pick resumes cleanly without stuck fire
+        s.sim = makeUpgradeReadySim(7104, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(270, 320, 0, true));
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        emitWindow('blur');
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(180, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('2. Throttle shift responsiveness (W/S, Up/Down, multi-notch wheel, same-frame 120Hz/hitstop HUD)', () => {
+    it('supports W/S and ArrowUp/ArrowDown alongside Q/E (preserving E as last registered key and zero leaks on shutdown)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        expect(s.createdKeys[s.createdKeys.length - 1]?.code).toBe(69); // E remains last key!
+        expect(s.sim.turret.throttleTier).toBe(1);
+
+        // W upshifts 1 -> 2, repeat ignored
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: true });
+        scene.update(100, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(1);
+
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        scene.update(120, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2);
+
+        // ArrowUp upshifts 2 -> 3
+        s.keysByCode.get(38)?.emit('down', {}, { repeat: false });
+        scene.update(140, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+
+        // S downshifts 3 -> 2
+        s.keysByCode.get(83)?.emit('down', {}, { repeat: false });
+        scene.update(160, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2);
+
+        // ArrowDown downshifts 2 -> 1
+        s.keysByCode.get(40)?.emit('down', {}, { repeat: false });
+        scene.update(180, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(1);
+
+        // Rapid double-tap W within 1 frame jumps cleanly 1 -> 3
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        scene.update(200, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+
+      // Zero leaked keyboard listeners after shutdown
+      for (const code of [87, 83, 38, 40, 81, 69]) {
+        expect(s.keysByCode.get(code)?.listenerCount('down') ?? 0, `key ${code} cleaned`).toBe(0);
+      }
+    });
+
+    it('preserves coalesced 2-notch & 3-notch mouse wheel scrolls while keeping single-notch 100/120px strictly 1 step', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+      const mkWheel = (deltaY: number, deltaMode = 0) => ({
+        deltaY,
+        deltaMode,
+        preventDefault: vi.fn(),
+      });
+
+      try {
+        s.sim.turret.throttleTier = 1;
+
+        // 2 coalesced upward notches (-240px) in 1 wheel event shifts cleanly 1 -> 3
+        s.game.canvas.dispatch('wheel', mkWheel(-240));
+        scene.update(100, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+
+        // 2 coalesced downward notches (+200px) shifts cleanly 3 -> 1
+        s.game.canvas.dispatch('wheel', mkWheel(200));
+        scene.update(120, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(1);
+
+        // Line-mode 2 notches (deltaMode=1, deltaY=-6 -> -216px) shifts 1 -> 3
+        s.game.canvas.dispatch('wheel', mkWheel(-6, 1));
+        scene.update(140, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+
+        // 3 coalesced downward notches (+360px) sweeps cleanly 3 -> 0
+        s.game.canvas.dispatch('wheel', mkWheel(360));
+        scene.update(160, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(0);
+
+        // Single notch (-120px and -100px) STILL shifts strictly +1 each
+        s.game.canvas.dispatch('wheel', mkWheel(-120));
+        scene.update(180, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(1);
+
+        s.game.canvas.dispatch('wheel', mkWheel(-100));
+        scene.update(200, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('updates throttle HUD state & switch-flash on the VERY SAME frame even at 120Hz sub-tick (ticksRan=0) or during hitstop freeze, without mutating sim state or duplicating audio', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+      const directThrottleSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+
+      try {
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+        scene.update(100, 16.67); // seed cleanly
+        consumeAudioSpy.mockClear();
+        directThrottleSpy.mockClear();
+
+        // 1. 120Hz sub-tick frame (rawDt = 8ms < 16.67ms -> ticksRan = 0):
+        // Pressing E immediately updates presented tier -> 2 & arms switch flash on frame 1!
+        s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+        scene.update(108, 8);
+        expect(s.sim.turret.throttleTier).toBe(1); // sim NOT mutated outside stepSim!
+        const subTickState = s.sampleThrottleRedlineState();
+        expect(subTickState.tier).toBe(2);
+        expect(subTickState.tierLabel).toBe('急射');
+        expect(s.throttleSwitchFlashMs).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
+
+        // Next 9ms crosses FIXED_DT_MS -> stepSim commits tier 2 & emits exactly 1 throttle_change event
+        scene.update(117, 9);
+        expect(s.sim.turret.throttleTier).toBe(2);
+        const throttleEvents = consumeAudioSpy.mock.calls
+          .flatMap((c) => c[0])
+          .filter((e) => e.type === 'throttle_change');
+        expect(throttleEvents).toHaveLength(1);
+        expect(throttleEvents[0]).toMatchObject({ type: 'throttle_change', tier: 2, prevTier: 1 });
+        expect(directThrottleSpy).toHaveBeenCalledTimes(0);
+
+        // 2. Hitstop freeze (60ms): pressing E during freeze STILL updates HUD immediately on same frame
+        expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
+        s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+        s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+        scene.update(134, 16.67);
+        expect(s.hitstopController.isFrozen).toBe(true);
+        expect(s.sim.turret.throttleTier).toBe(2); // sim frozen during hitstop
+        const hitstopState = s.sampleThrottleRedlineState();
+        expect(hitstopState.tier).toBe(3);
+        expect(hitstopState.tierLabel).toBe('超频');
+        expect(s.throttleSwitchFlashMs).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
+      } finally {
+        consumeAudioSpy.mockRestore();
+        directThrottleSpy.mockRestore();
+        scene.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('3. Overheat unlock cooled-&-ready reticle confirmation ring (zero-GC, WCAG monotonic, <= 2.94 Hz safe)', () => {
+    it('arms a 180ms reticle confirmation snap-in ring on combat overheat unlock without adding impactRings, satisfies WCAG >= 3.0:1 & Flash 0%..100% monotonicity, and clears cleanly on modal/re-overheat', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      const srgbToLin = (c: number) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const blendFloat = (fgHex: number, alpha: number, bgRgb: readonly [number, number, number]) => {
+        const a = Math.max(0, Math.min(1, alpha));
+        return [
+          ((fgHex >>> 16) & 255) * a + bgRgb[0] * (1 - a),
+          ((fgHex >>> 8) & 255) * a + bgRgb[1] * (1 - a),
+          (fgHex & 255) * a + bgRgb[2] * (1 - a),
+        ] as const;
+      };
+      const blend8 = (fgHex: number, alpha: number, bgRgb: readonly [number, number, number]) => {
+        const a = Math.max(0, Math.min(1, alpha));
+        return [
+          Math.round(((fgHex >>> 16) & 255) * a + bgRgb[0] * (1 - a)),
+          Math.round(((fgHex >>> 8) & 255) * a + bgRgb[1] * (1 - a)),
+          Math.round((fgHex & 255) * a + bgRgb[2] * (1 - a)),
+        ] as const;
+      };
+      const rgbLum = (rgb: readonly [number, number, number]) =>
+        0.2126 * srgbToLin(rgb[0]) + 0.7152 * srgbToLin(rgb[1]) + 0.0722 * srgbToLin(rgb[2]);
+
+      try {
+        s.sim = createSimState(7109, {
+          totalTides: 1,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        s.sim.phase = 'combat';
+        s.sim.ashers = [];
+        s.aimX = 270;
+        s.aimY = 360;
+        s.sim.turret.overheated = true;
+        s.sim.turret.overheatExtraLockTicks = 0;
+        const unlockThreshold =
+          s.sim.turret.spec.maxHeat * s.sim.turret.spec.overheatUnlockRatio;
+        s.sim.turret.heat = unlockThreshold + 0.05;
+        for (const r of s.impactRings) r.active = false;
+
+        // Exact combat tick unlocks overheat -> arms reticle snap-in timer while keeping impactRings === 1
+        scene.update(100, fixedDtMs);
+        expect(s.sim.turret.overheated).toBe(false);
+        expect(s.overheatUnlockReticleMs).toBeGreaterThan(0);
+        expect(s.impactRings.filter((r) => r.active)).toHaveLength(1);
+
+        // Verify zero strokePath WebGL fast-path triangles around reticle (270, 360), WCAG >= 3.0:1 & strict monotonicity
+        s.fxGfx.recordTriangles = true;
+        const flashLevels = [
+          { flashEnabled: false, flashIntensity: 0 },
+          { flashEnabled: true, flashIntensity: 0.01 },
+          { flashEnabled: true, flashIntensity: 0.25 },
+          { flashEnabled: true, flashIntensity: 0.5 },
+          { flashEnabled: true, flashIntensity: 1.0 },
+        ] as const;
+
+        for (const bgHex of [0x25282f, 0x2f343e, 0xbc8025] as const) {
+          const baseRgb = [(bgHex >>> 16) & 255, (bgHex >>> 8) & 255, bgHex & 255] as const;
+          let prevLum8 = -1;
+          let prevLumF = -1;
+
+          for (const lvl of flashLevels) {
+            s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+            s.overheatUnlockReticleMs = 180;
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            expect(s.fxGfx.strokePathCalls).toBe(0);
+
+            // Find the dark backing & foreground cool-ready ring triangles at radius ~18px around (270, 360)
+            const reticleTris = s.fxGfx.triangles.filter((tri) => {
+              const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+              const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+              const d = Math.hypot(cx - 270, cy - 360);
+              return d >= 14.5 && d <= 21.5;
+            });
+            const backTri = reticleTris.find((t) => t.color === 0x090b10);
+            const fgTri = reticleTris.find((t) => t.color !== 0x090b10);
+            expect(backTri, `dark backing ring @ flash=${lvl.flashIntensity}`).toBeDefined();
+            expect(fgTri, `cool-ready fg ring @ flash=${lvl.flashIntensity}`).toBeDefined();
+
+            const back8 = blend8(backTri!.color, backTri!.alpha, baseRgb);
+            const backF = blendFloat(backTri!.color, backTri!.alpha, baseRgb);
+            const fg8 = blend8(fgTri!.color, fgTri!.alpha, back8);
+            const fgF = blendFloat(fgTri!.color, fgTri!.alpha, backF);
+
+            const lumBack8 = rgbLum(back8);
+            const lumFg8 = rgbLum(fg8);
+            const lumFgF = rgbLum(fgF);
+            const cr = (Math.max(lumFg8, lumBack8) + 0.05) / (Math.min(lumFg8, lumBack8) + 0.05);
+            expect(
+              cr,
+              `WCAG CR >= 3.0 over #${bgHex.toString(16)} @ flash=${lvl.flashIntensity}`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(lumFg8).toBeGreaterThanOrEqual(prevLum8 - 1e-9);
+            expect(lumFgF).toBeGreaterThanOrEqual(prevLumF - 1e-9);
+            prevLum8 = lumFg8;
+            prevLumF = lumFgF;
+          }
+        }
+        s.fxGfx.recordTriangles = false;
+
+        // Decays cleanly to 0 over 180ms & pauses during hitstop
+        s.overheatUnlockReticleMs = 120;
+        expect(s.hitstopController.trigger('boss_kill', 50)).toBe(true);
+        scene.update(120, fixedDtMs);
+        expect(s.hitstopController.isFrozen).toBe(true);
+        expect(s.overheatUnlockReticleMs).toBe(120); // paused during hitstop!
+        scene.update(170, 50); // hitstop finishes (~16.67ms effective dt)
+        expect(s.hitstopController.isFrozen).toBe(false);
+        scene.update(220, 50);
+        scene.update(270, 50);
+        scene.update(320, 50);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+
+        // Upgrade-phase / run-end overheat unlock MUST NOT arm reticle ring
+        s.sim.phase = 'upgrade';
+        s.consumeSimEvents([{ type: 'overheat', tick: 300, entered: false }]);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.consumeSimEvents([
+          { type: 'overheat', tick: 301, entered: false },
+          { type: 'run_end', tick: 301, outcome: 'victory', finalTide: 1, kills: 10, score: 100 },
+        ]);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+  });
+});
