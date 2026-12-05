@@ -1,7 +1,7 @@
 # 《灰潮（Ashtide）》系统设计圣经（CODEX）
 
-> 归属：系统组（`tide-sys`）| 阶段：Round 19 红队严审闭环（Commit 4A–4K：4 档红线 + 4 执潮者 + 回旋刃几何全量对齐 `tools/balance/sim.ts`；R18/R19 完整 40 卡池 `20+20` 强类型 Batch 2B 校验、`conflictsWithCardIds` 与 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 校验、`R52-D1/D2` 弹道修复与 `#07/#08/#10` 实机 60Hz 焦区/冷膛同源对齐）  
-> 核心原则：**质量与打法分化绝对优先于内容铺量**。本文全部参数与 `src/data/*.ts` 保持 1:1 严格对齐，零隐藏模拟规则；全 6 炮、20 张核心卡 + 20 张正式扩编卡（Batch 1/2A/2B 满 40 卡池）、6 项整备、12 种灰者与 20 潮曲线已完成多轮独立只读红队严审，真机 `src/sim/` 基准、固定种子 1000 局 4 档红线基线、3000 轮发牌审计（指纹 `7da21bff`）、10 卡消融对比及 186 组两两交互审查详录见 `docs/BALANCE.md`。
+> 归属：系统组（`tide-sys`）| 阶段：Round 21 红队严审闭环（Commit 5A–5C：`src/data/draft.ts` 40 卡发牌引擎 v2 已合主并接入真机 `src/sim/upgrades.ts`；闭环 R20/R21 全部系统侧真缺陷——过热 25% 解锁、`#05` 贯穿预留与回退跳弹及 `104.27u` 搜靶半径、`#07/#20` 救活、`#15` 空僵直修复、发牌 `ownedCardIds` 层数与分炮过滤 `auto` 比例模式、核心卡 `conflictsWithCardIds`/`requiresBurnSource` 校验及 AI 发牌单调噪声校准）  
+> 核心原则：**质量与打法分化绝对优先于内容铺量**。本文全部参数与 `src/data/*.ts` 保持 1:1 严格对齐，零隐藏模拟规则；全 6 炮、20 张核心卡 + 20 张正式扩编卡（Batch 1/2A/2B 满 40 卡池）、6 项整备、12 种灰者与 20 潮曲线已完成多轮独立只读红队严审，真机 `src/sim/` 基准、固定种子 1000 局 4 档红线基线、3000 轮发牌审计（20 卡基线指纹 `f48f3579` / 40 卡全池指纹 `4ea8bdc4`）、10 卡消融对比及 186 组两两交互审查详录见 `docs/BALANCE.md`。
 
 ---
 
@@ -145,7 +145,7 @@
      - `tuning-bulkhead-brace`（**壁垒加固**）：基础最大耐久永久 `+8`（受耐久倍率影响，`maxStacks: 5`），并立刻修复 `4` 点耐久（不超过本次实增上限）
      - `tuning-slag-coating`（**蚀甲涂覆**）：破甲穿透 `+5%`（上限 `100%`，`maxStacks: 4`；**`minTide = 5`，早潮及满破甲时自动过滤**）
 2. **规则卡资格过滤（`canDraftCard` / `filterEligibleCards` — Draft Engine v2）**：泛型支持 20 基础卡与 40 全卡池（`DraftableCardDef`），严格校验六重准入——`draftPolicy.minTide <= tideNumber`（对 `NaN` 潮次安全拒止）、当前炮型不在 `excludedTurrets` 内、已持有层数 `< maxStacks`、`requiresBurnSource` 燃源前置（原生焦区炮台或已持 `#36`/`#57`）、未命中其他卡占用的 `exclusiveGroup`（`overheat_stance` 隔离 `熔芯泄爆`/`紧急泄压罩`/`#24 窑压蓄爆膛`；`corridor_geometry` 隔离 `三棱折裂`/`断桥窄道`）、以及双向 `conflictsWithCardIds`（已持有或同次三选一均隔离 `#31 破壳穿芯弹 ↔ #17 破甲熔炉`；同卡多叠允许继续出现直至 `maxStacks`），另支持自定义 `canDraftCard` 门控回调。
-3. **强度预算对齐、防连重/保底与 40 卡比例多样性（`generateDraftOffer`）**：默认 `maxBudgetSpread = 2`（传入 `Infinity` 可关闭），支持 `recentOfferedCardIds` 软防连重与 `preferredCardIds` 均匀保底槽位；在 20 卡均衡池自动保持逐槽严格多样性（`budgetSpread <= 2` / `distinctCategories >= 2` / `distinctRuleTargets >= 2` 均为 `100.0%`，零漂移），在 40 卡偏态池（10/18/7/5）自动切入末槽兜底的比例多样性模式（`categoryBalanceMode: 'auto' | 'strict' | 'proportional'`），在保持 `budgetSpread <= 2` 与 `distinctCategories >= 2` 达 `100.0%` 的同时将跨类偏斜由严格模式的 `~2.26×` 压降至 `~1.47×–1.50×`（`<= 1.55×` 门禁）、`0` 死燃源漏发、`0` 冲突漏发（注：`src/sim/upgrades.ts` 的 `rollUpgradeChoices` 可一键接入 `generateDraftOffer`，已同步报备 `@tide-core`）。
+3. **强度预算对齐、防连重/保底与按炮/按池比例多样性（`generateDraftOffer`）**：默认 `maxBudgetSpread = 2`（传入 `Infinity` 可关闭），支持 `recentOfferedCardIds` 软防连重与 `preferredCardIds` 均匀保底槽位；`categoryBalanceMode: 'auto'` 基于**当前炮型/潮次过滤后的实选池（`eligible`）**自动判定是否偏态（如余烬迫炮基础池 5/5/3/1 与 40 卡全池 10/18/7/5 自动切入末槽兜底比例模式，均衡池保持逐槽严格多样性），在保持 `budgetSpread <= 2`、`distinctCategories >= 2` 与 `distinctRuleTargets >= 2` 均为 `100.0%` 的同时将跨类偏斜压降至 20 卡 `1.23×` / 40 卡 `1.52×`（`<= 1.55×` 门禁）、`0` 死燃源漏发、`0` 冲突漏发；`src/sim/upgrades.ts` 已在主干 `6368f9a` 正式接入。
 
 ### 3.6 伤害源与词条继承矩阵（零隐式规则契约）
 
@@ -200,9 +200,9 @@
 | 7 | `slag-aegis`<br>**炉盾前卫** | 第 6 潮 / `armored` | `42` / **`155`**（`78%`） | `50` / 近战 | `11` / `1.50s` / — | 盾存期间阻断贯穿（`shieldBlocksPierce`），破盾后退化为 `0.15` 脆壳一击即溃 |
 | 8 | `scorch-hexer`<br>**炙喉热蚀** | 第 7 潮 / `spitter` | `42` / `0` | `115` / `540` | `3` / `2.65s` / **`+9` 热** | 远距蓄力喷吐热蚀弹令炮台强制升温 `+9` 热，抢先点杀防被灌爆红线 |
 | 9 | `ash-warder`<br>**灰幕护卫** | 第 8 潮 / `armored` | `72` / `48`（`38%`） | `38` / 近战 | `6` / `1.60s` / — | 展开 `135` 半径护幕令周围非执潮者队友减伤 `32%`（不叠加、不加给执潮者），优先拆核 |
-| 10 | `flare-skitter`<br>**燃爆疾虫** | 第 11 潮 / `sprinter` | `26` / `0` | `112` / 近战 | `14` / `0.60s` / **`+10` 热** | `selfDestructOnAttack` 贴墙自爆造成 `14` 伤并 `+10` 炮热，务必半路拦截 |
-| 11 | `cinder-brood`<br>**灰巢重母** | 第 12 潮 / `splitter` | `76` / `55`（`42%`） | `44` / 近战 | `12` / `1.50s` / — | 带盾重型母体，死后分裂 **`2` 只 `cinder-dart`** 掠灰疾足，忌在贴墙处引爆分裂 |
-| 12 | `kiln-ram`<br>**焦炉撞角** | 第 13 潮 / `crawler` | **`260`** / `0` | `26` / 近战 | `24` / `2.10s` / — | `0.92` 极高抗击退重锤；半血（`<=50%`）触发 `2.2×` 狂暴冲线，需集中收尾勿留残血 |
+| 10 | `flare-skitter`<br>**燃爆疾虫** | 第 11 潮 / `sprinter` | `26` / `0` | `118` / 近战 | `14` / `0.60s` / **`+10` 热** | `selfDestructOnAttack` 贴墙自爆造成 `14` 伤并 `+10` 炮热，务必半路拦截 |
+| 11 | `cinder-brood`<br>**灰巢重母** | 第 12 潮 / `splitter` | `68` / `60`（`42%`） | `54` / 近战 | `12` / `1.50s` / — | 带盾重型母体，死后分裂 **`2` 只 `cinder-dart`** 掠灰疾足，忌在贴墙处引爆分裂 |
+| 12 | `kiln-ram`<br>**焦炉撞角** | 第 13 潮 / `crawler` | **`220`** / `0` | `32` / 近战 | `24` / `2.10s` / — | `0.92` 极高抗击退重锤；半血（`<=50%`）触发 `2.2×` 狂暴冲线，需集中收尾勿留残血 |
 
 ### 5.2 20 潮大潮密度曲线总览（1:1 对齐 `src/data/tides.ts`）
 
@@ -246,7 +246,7 @@
 
 ## 六、团队分工边界与后续迭代路线（`[03:35]` 分工确认版）
 
-1. **当前已达标系统门禁（Round 19 · Commit 4A–4K）**：`tsc` / `validate.ts`（含 R8–R19 与 `R43-D2` 全套防绕过 80+ 项守卫、双引擎 2D 世界像素最坏射程守卫、`cold_bore` 防叠红线守卫、野战整备非支配与单层尖刺守卫、`split_projectile` 整数贯穿双守卫、25% 过热解锁精确 60Hz 周期守卫、4 档凸组合全段 `10%–90%` 峰值守卫、`aegis_shield_discharge.maxShieldForgedPerTide` 守卫、`TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 守卫、`conflictsWithCardIds` 完整性与联动图谱反冲突守卫、全部 `20` 张正式 Batch 1/2A/2B `EXPANSION_UPGRADE_CARDS` 强类型守卫、`12/12` 全灰者（`6` 基础 + `6` 扩编 `EXPANSION_ASHLINGS`）T10 零重甲与非执潮 EHP 警报，以及 `cooling-fins` 1 档续航与跨卡护盾叠加监控警报）全 0 错；`tools/balance/sim.ts` 已完成 60Hz 4 档红线 + 4 执潮者 + 回旋刃几何 + `R52-D1/D2` + `#07/#08/#10` 实机焦区/冷膛同源对齐；全量 `data-validation` / `balance-sim` / 跨组套件全绿，下一步推进 `src/data/draft.ts` 40 卡发牌引擎 v2（Commit 5A）。
+1. **当前已达标系统门禁（Round 21 · Commit 5A–5C）**：`tsc` / `validate.ts`（含 R8–R21 与 `R43-D2` 全套防绕过 85+ 项守卫，全覆盖核心 `bundle.cards` + 扩编 `EXPANSION_UPGRADE_CARDS` 的 `conflictsWithCardIds`/`requiresBurnSource` 完整性、双引擎 2D 世界像素最坏射程、25% 过热解锁精确 60Hz 周期、4 档凸组合峰值、Batch 1/2A/2B 强类型守卫、`12/12` 全灰者与 `cooling-fins`/护盾监控警报）全 0 错；`src/data/draft.ts` Draft Engine v2 已合主并由核心组接入真机 `src/sim/upgrades.ts`；`tools/balance/sim.ts` 已闭环 60Hz 4 档红线 + 4 执潮者 + 回旋刃几何 + 25% 过热解锁 + `#05` 贯穿预留/回退跳弹 + `#15` 零空僵直 + 单调 AI 发牌噪声；下一步在 Commit 5D 同步 `@tide-core [R57-D3]` 与 `@tide-boss Commit #63` 首领破招/回弹机制，并跟进 Batch 3A/3B 护栏与 40 卡全池动态模拟。
 2. **跨组明确分工边界（自 `[03:35]` 起生效）**：
    - **系统组（`tide-sys`）**：100% 专注 **20 潮难度曲线、主出怪表（`tides.ts`）、经济/整备数值（`tunings.ts`）、6 门炮与前 20 张核心卡（`turrets.ts` / `cards.ts`）平衡、校验器守门（`validate.ts`）与无头模拟器（`tools/balance/`）**，并担任新卡入池与新灰者入表的**数值总把关**。
    - **卡牌组（`tide-cards`）**：负责扩编新卡 `#21–#60`（`src/data/cardsExpansion.ts`）与程序化卡面。

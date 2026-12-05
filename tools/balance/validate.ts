@@ -1546,6 +1546,51 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         checkOriginality(policy.exclusiveGroup, `${ctx}.draftPolicy.exclusiveGroup`, errors);
       }
     }
+    if (policy.requiresBurnSource !== undefined && typeof policy.requiresBurnSource !== 'boolean') {
+      errors.push(`${ctx}: draftPolicy.requiresBurnSource must be a boolean when specified`);
+    } else if (policy.requiresBurnSource === true) {
+      const excludedSet = new Set(policy.excludedTurrets ?? []);
+      const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+      const hasNativeBurn = eligibleTurrets.some(
+        (t) =>
+          isFiniteNum(t.stats.burnDurationSec) &&
+          t.stats.burnDurationSec > 0 &&
+          isFiniteNum(t.stats.burnDps) &&
+          t.stats.burnDps > 0,
+      );
+      const otherBurnCards: readonly {
+        readonly id: string;
+        readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+        readonly ruleHook: { readonly effects: readonly unknown[] };
+      }[] = [...bundle.cards, ...(bundle.expansionCards ?? [])];
+      const hasCardBurn = otherBurnCards.some(
+        (other) =>
+          other !== undefined &&
+          other.id !== card.id &&
+          !(
+            policy.exclusiveGroup !== undefined &&
+            other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
+          ) &&
+          other.ruleHook.effects.some((oe) => {
+            if (oe === null || typeof oe !== 'object') return false;
+            const oeRec = oe as Readonly<Record<string, unknown>>;
+            const oeKind = oeRec['kind'];
+            return (
+              (oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy') &&
+              isFiniteNum(oeRec['burnDurationSec']) &&
+              (oeRec['burnDurationSec'] as number) > 0 &&
+              isFiniteNum(oeRec['burnDps']) &&
+              (oeRec['burnDps'] as number) > 0
+            );
+          }) &&
+          eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
+      );
+      if (!hasNativeBurn && !hasCardBurn) {
+        errors.push(
+          `${ctx}: draftPolicy.requiresBurnSource=true is unreachable (no eligible native-burn turret or co-draftable burn card)`,
+        );
+      }
+    }
   }
 
   // --- 3. Ashlings ---
@@ -4858,28 +4903,31 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     allCardById.set(id, c);
   }
 
-  // Validate conflictsWithCardIds on expansion cards (known IDs, no self-ref, no duplicates)
+  // Validate conflictsWithCardIds across BOTH core cards and expansion cards (known IDs, no self-ref, no duplicates)
   const conflictPairsByCard = new Map<string, Set<string>>();
-  for (const [id, expCard] of expansionCardMap.entries()) {
-    const conflicts = expCard.draftPolicy.conflictsWithCardIds;
-    if (conflicts === undefined) continue;
+  const validateConflictsList = (
+    cardCtx: string,
+    id: string,
+    conflicts: readonly string[] | undefined,
+  ): void => {
+    if (conflicts === undefined) return;
     if (!Array.isArray(conflicts)) {
-      errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds must be an array`);
-      continue;
+      errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds must be an array`);
+      return;
     }
     const seen = new Set<string>();
     for (const cid of conflicts) {
       if (cid === id) {
-        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds cannot reference itself`);
+        errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds cannot reference itself`);
         continue;
       }
       if (seen.has(cid)) {
-        errors.push(`expansionCard[${id}]: duplicate entry "${cid}" in draftPolicy.conflictsWithCardIds`);
+        errors.push(`${cardCtx}: duplicate entry "${cid}" in draftPolicy.conflictsWithCardIds`);
         continue;
       }
       seen.add(cid);
       if (!allCardById.has(cid)) {
-        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds references unknown card "${String(cid)}"`);
+        errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds references unknown card "${String(cid)}"`);
         continue;
       }
       if (!conflictPairsByCard.has(id)) conflictPairsByCard.set(id, new Set());
@@ -4887,6 +4935,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       conflictPairsByCard.get(id)!.add(cid);
       conflictPairsByCard.get(cid)!.add(id);
     }
+  };
+  for (let i = 0; i < bundle.cards.length; i++) {
+    const coreCard = bundle.cards[i];
+    if (coreCard === undefined) continue;
+    validateConflictsList(`card[${i}:${coreCard.id}]`, coreCard.id, coreCard.draftPolicy.conflictsWithCardIds);
+  }
+  for (const [id, expCard] of expansionCardMap.entries()) {
+    validateConflictsList(`expansionCard[${id}]`, id, expCard.draftPolicy.conflictsWithCardIds);
   }
 
   // Non-blocking cross-system monitor: Tier-1 cooling-fins 5-stack overheat time (>38s) & ungrouped barrier stacking (>36)
