@@ -1042,14 +1042,25 @@ const SLAG_AEGIS_BASTION: AshlingEliteVariantDef = {
   cue: '1.3×磐甲阻穿厚盾78%减伤 · 破甲碎盾即现脆核',
 };
 
+const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
+  id: 'flare-skitter-surge',
+  baseAshlingId: 'flare-skitter',
+  affixId: 'surge',
+  name: '疾袭燃爆疾虫',
+  debutTide: 11,
+  cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
  * - Commit E2: #7 slag-aegis (`slag-aegis-bastion`, bastion T11+)
+ * - Commit E3: #10 flare-skitter (`flare-skitter-surge`, surge T11+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
   SLAG_AEGIS_BASTION,
+  FLARE_SKITTER_SURGE_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1057,13 +1068,15 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
 > = {
   [CINDER_BROOD_FISSION_VARIANT.id]: CINDER_BROOD_FISSION_VARIANT,
   [SLAG_AEGIS_BASTION.id]: SLAG_AEGIS_BASTION,
+  [FLARE_SKITTER_SURGE_VARIANT.id]: FLARE_SKITTER_SURGE_VARIANT,
 };
 
 /**
  * Per-tide 1:1 `replaceBaseCount` elite replacement schedules (T10+ only; zero bastion on T10;
- * T1–T10, T15 & T20 Boss tides strictly untouched so Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
+ * T1–T10, T15 & T20 Tidebringer tides strictly untouched so Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
  * - Commit E1: #11 cinder-brood (`fission`) on T12/T14/T16/T19
  * - Commit E2: #7 slag-aegis (`bastion`) on T11/T14/T17/T19
+ * - Commit E3: #10 flare-skitter (`surge`) on T11/T13/T16/T18
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1077,6 +1090,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.5,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 5.9,
+      intervalSec: 1.35,
+      replaceBaseCount: 1,
+    },
   ],
   12: [
     {
@@ -1085,6 +1106,16 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 3.5,
       intervalSec: 3.0,
+      replaceBaseCount: 1,
+    },
+  ],
+  13: [
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 3.8,
+      intervalSec: 1.8,
       replaceBaseCount: 1,
     },
   ],
@@ -1115,6 +1146,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 3.8,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 2,
+      startDelaySec: 2.6,
+      intervalSec: 3.1,
+      replaceBaseCount: 2,
+    },
   ],
   17: [
     {
@@ -1124,6 +1163,16 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 8.0,
       intervalSec: 3.8,
       replaceBaseCount: 1,
+    },
+  ],
+  18: [
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 2,
+      startDelaySec: 3.0,
+      intervalSec: 3.4,
+      replaceBaseCount: 2,
     },
   ],
   19: [
