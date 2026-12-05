@@ -37,6 +37,7 @@ import {
   type ShowcaseActionStateInput,
 } from '../src/game/settlementFlow.ts';
 import {
+  SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS,
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
@@ -1877,7 +1878,11 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
   function advanceMs(scene: AshtideScene, totalMs: number, stepMs = 50): void {
     let remaining = totalMs;
-    let clock = 100;
+    const prevClock = (scene as unknown as { lastUpdateClockMs?: number }).lastUpdateClockMs;
+    let clock =
+      typeof prevClock === 'number' && Number.isFinite(prevClock) && prevClock > 100
+        ? prevClock
+        : 100;
     while (remaining > 0) {
       const dt = Math.min(stepMs, remaining);
       clock += dt;
@@ -7410,6 +7415,264 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.keysByCode.get(39)?.listenerCount('down') ?? 0).toBe(0);
     expect(s.keysByCode.get(65)?.listenerCount('down') ?? 0).toBe(0);
     expect(s.keysByCode.get(68)?.listenerCount('down') ?? 0).toBe(0);
+  });
+
+  it('Wave-18B [R57-D2] live AshtideScene regression: rapid Showcase next/ArrowRight cycling clamps muzzle & dummy bright flashes strictly < 3.0 Hz', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.startNewRun(99801);
+      s.openArmory(0);
+
+      const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+      const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+
+      // Open Showcase preview
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+
+      // Spam SHOWCASE_NEXT_BTN & ArrowRight every 160ms (and every 192ms for dummy hit reach)
+      // in live AshtideScene over 3.2s -> bright muzzle (> 0.25) & dummy (> 0.22) flashes strictly < 3.0 Hz!
+      const analyzeBrightSeries = (ts: readonly number[], durationSec: number) => {
+        let minGapMs = Number.POSITIVE_INFINITY;
+        let maxInAny1000ms = 0;
+        let maxPerAlignedSec = 0;
+        const perSecCounts = new Map<number, number>();
+        for (let i = 0; i < ts.length; i += 1) {
+          if (i > 0) minGapMs = Math.min(minGapMs, ts[i]! - ts[i - 1]!);
+          let winCount = 0;
+          for (let j = i; j < ts.length && ts[j]! - ts[i]! <= 1000; j += 1) {
+            winCount += 1;
+          }
+          if (winCount > maxInAny1000ms) maxInAny1000ms = winCount;
+          const bucket = Math.floor((ts[i]! - ts[0]!) / 1000);
+          const next = (perSecCounts.get(bucket) ?? 0) + 1;
+          perSecCounts.set(bucket, next);
+          if (next > maxPerAlignedSec) maxPerAlignedSec = next;
+        }
+        return { minGapMs, maxInAny1000ms, maxPerAlignedSec, avgHz: ts.length / durationSec };
+      };
+
+      let wallClockMs = 1000;
+      const dt = 16;
+
+      for (const switchTicks of [10, 12] as const) {
+        // Let cooldown drain cleanly between sub-cases
+        for (let drain = 0; drain < 25; drain += 1) {
+          wallClockMs += dt;
+          scene.update(wallClockMs, dt);
+        }
+
+        const totalTicks = 200; // 3200ms
+        const durationSec = (totalTicks * dt) / 1000;
+        const muzzleBrightTs: number[] = [];
+        const dummyBrightTs: number[] = [];
+        let prevMuzzleBright = false;
+        let prevDummyBright = false;
+        let switches = 0;
+
+        for (let tick = 0; tick < totalTicks; tick += 1) {
+          if (tick > 0 && tick % switchTicks === 0) {
+            if (switches % 2 === 0) {
+              leftClick(s, nextCx, nextCy);
+            } else {
+              s.keysByCode.get(39)?.emit('down', {}, { repeat: false }); // ArrowRight
+            }
+            prevMuzzleBright = false;
+            prevDummyBright = false;
+            switches += 1;
+          }
+
+          wallClockMs += dt;
+          scene.update(wallClockMs, dt);
+          const st = scene.getTurretShowcaseState();
+          const muzzleBright = st.muzzleFlashAlpha > 0.25;
+          if (muzzleBright && !prevMuzzleBright) {
+            muzzleBrightTs.push(wallClockMs);
+          }
+          prevMuzzleBright = muzzleBright;
+
+          const dummyBright = st.dummies.some((d) => d.flashAlpha > 0.22);
+          if (dummyBright && !prevDummyBright) {
+            dummyBrightTs.push(wallClockMs);
+          }
+          prevDummyBright = dummyBright;
+        }
+
+        expect(switches).toBeGreaterThanOrEqual(16);
+        expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(4);
+        const mStats = analyzeBrightSeries(muzzleBrightTs, durationSec);
+        expect(mStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+        expect(mStats.maxInAny1000ms).toBeLessThanOrEqual(3);
+        expect(mStats.avgHz).toBeLessThan(3.0);
+        if (switchTicks === 10) {
+          // 160ms cycling -> bright flashes spaced every 480ms -> <= 2 full-bright flashes per second bucket
+          expect(mStats.minGapMs).toBeGreaterThanOrEqual(480);
+          expect(mStats.avgHz).toBeLessThan(2.5);
+        }
+
+        if (switchTicks === 12) {
+          expect(dummyBrightTs.length).toBeGreaterThanOrEqual(3);
+        }
+        if (dummyBrightTs.length >= 2) {
+          const dStats = analyzeBrightSeries(dummyBrightTs, durationSec);
+          expect(dStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+          expect(dStats.maxInAny1000ms).toBeLessThanOrEqual(3);
+          expect(dStats.avgHz).toBeLessThan(3.0);
+        }
+      }
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Wave-18B [R57-D4] live AshtideScene regression: Showcase stepInto and closed cooldown decay enforce wallSafeDt under backwards/compressed timestamps while preserving synthetic equal-timestamp fallback', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.startNewRun(99802);
+      s.openArmory(0);
+
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+
+      const stepIntoSpy = vi.spyOn(s.turretShowcase, 'stepInto');
+      let wallClockMs = 1000;
+      scene.update(wallClockMs, 16);
+      const baselineElapsed = scene.getTurretShowcaseState().elapsedMs;
+      expect(baselineElapsed).toBe(16);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(16);
+
+      // 1. Backwards timestamp (time < lastUpdateClockMs) with spoofed delta=50 -> wallSafeDt = 0!
+      scene.update(wallClockMs - 100, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(0);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed);
+
+      // 2. Second backwards timestamp still below high-water mark -> STILL wallSafeDt = 0!
+      scene.update(wallClockMs - 10, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(0);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed);
+
+      // 3. Compressed timestamp (time advances only +1ms while delta=50ms) -> wallSafeDt = 1ms!
+      wallClockMs += 1;
+      scene.update(wallClockMs, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(1);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed + 1);
+
+      // 4. Spoofed 50ms spam at +1ms/frame for 10 frames (10ms real wall time, 500ms fake delta)
+      // MUST NOT advance Showcase by 500ms or fast-decay strobe cooldown!
+      const elapsedBeforeSpam = scene.getTurretShowcaseState().elapsedMs;
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 1;
+        scene.update(wallClockMs, 50);
+      }
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(elapsedBeforeSpam + 10);
+
+      // 5. Synthetic equal-timestamp fallback (time === lastUpdateClockMs) preserves rawDt fallback
+      const elapsedBeforeEq = scene.getTurretShowcaseState().elapsedMs;
+      scene.update(wallClockMs, 25);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(25);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(elapsedBeforeEq + 25);
+
+      // 6. Closed-Showcase cooldown decay also honors wallSafeDt:
+      // 6a. Close right after a bright shot, spam backwards + compressed (+1ms wall, 50ms fake delta) frames
+      //     (enough fake delta to clear 180ms close lock, only 10ms real wall time), reopen -> MUST stay clamped (<= 0.25)!
+      let firedBright = false;
+      for (let i = 0; i < 12; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16);
+        if (scene.getTurretShowcaseState().muzzleFlashAlpha > 0.25) {
+          firedBright = true;
+          break;
+        }
+      }
+      expect(firedBright).toBe(true);
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // Close Showcase via Esc (arms 180ms armoryInputLockMs)
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      scene.update(wallClockMs - 100, 50); // backwards while closed -> 0ms cooldown decay
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 1;
+        scene.update(wallClockMs, 50); // +10ms real wall time, +500ms fake delta (clears 180ms close lock)
+      }
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      let spoofedReopenFirstFirePeak = 0;
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16); // +160ms real wall time (total ~170ms < 350ms since prior bright shot)
+        spoofedReopenFirstFirePeak = Math.max(
+          spoofedReopenFirstFirePeak,
+          scene.getTurretShowcaseState().muzzleFlashAlpha,
+        );
+      }
+      expect(spoofedReopenFirstFirePeak).toBeGreaterThan(0);
+      expect(spoofedReopenFirstFirePeak).toBeLessThanOrEqual(0.25);
+
+      // 6b. Close Showcase, wait >= 350ms real wall time while closed in Armory, reopen -> first shot fires full-bright (1)!
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 40;
+        scene.update(wallClockMs, 40);
+      }
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      let reopenedBrightPeak = 0;
+      for (let i = 0; i < 12; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16);
+        reopenedBrightPeak = Math.max(reopenedBrightPeak, scene.getTurretShowcaseState().muzzleFlashAlpha);
+      }
+      expect(reopenedBrightPeak).toBe(1);
+
+      stepIntoSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+    }
   });
 
   it('44. Wave-16 Red-Team R1 regressions: cross-tab sync races never silently spend/launch, locked_insufficient does not pollute hidden armoryNotice, and failed selectTurret clears armoryMidRunRestartArmed', () => {

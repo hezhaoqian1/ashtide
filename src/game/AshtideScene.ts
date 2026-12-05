@@ -5004,6 +5004,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (!this.armoryOpen) {
       this.visualTimeMs += rawDt;
+      this.turretShowcase.decayBrightCooldowns(wallSafeDt);
     }
 
     if (this.endCooldownMs > 0) {
@@ -5040,14 +5041,17 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (this.turretShowcase.isOpen()) {
-        const showcaseCues = this.turretShowcase.stepInto(rawDt, this.showcaseCuesScratch);
+        const showcaseCues = this.turretShowcase.stepInto(wallSafeDt, this.showcaseCuesScratch);
         for (let i = 0; i < showcaseCues.length; i += 1) {
           this.dispatchShowcaseAudioCue(showcaseCues[i]!);
         }
-      } else if (this.armoryUnlockPulseMs > 0) {
-        this.armoryUnlockPulseMs = Math.max(0, this.armoryUnlockPulseMs - rawDt);
-        if (this.armoryUnlockPulseMs <= 0) {
-          this.armoryUnlockPulseRect = null;
+      } else {
+        this.turretShowcase.decayBrightCooldowns(wallSafeDt);
+        if (this.armoryUnlockPulseMs > 0) {
+          this.armoryUnlockPulseMs = Math.max(0, this.armoryUnlockPulseMs - rawDt);
+          if (this.armoryUnlockPulseMs <= 0) {
+            this.armoryUnlockPulseRect = null;
+          }
         }
       }
       const backdropFlash = this.accessibility.flashEnabled
