@@ -2563,7 +2563,7 @@ export interface OverheatReticleLabelLayoutParams {
   readonly bossVisualRadius: number;
 }
 
-function isBossOverheatDodgeCandidateClean(
+function isOverheatLabelCandidateClean(
   y: number,
   minY: number,
   maxY: number,
@@ -2574,6 +2574,8 @@ function isBossOverheatDodgeCandidateClean(
   hintY: number,
   calloutHorizOverlap: boolean,
   calloutY: number,
+  calloutClearPx: number,
+  bossHorizOverlap: boolean,
   bossTopClearY: number,
   bossBottomClearY: number,
   requireReticleClearance: boolean,
@@ -2587,10 +2589,10 @@ function isBossOverheatDodgeCandidateClean(
   if (hintActive && Math.abs(y - hintY) < 22) {
     return false;
   }
-  if (calloutHorizOverlap && Math.abs(y - calloutY) < 24) {
+  if (calloutHorizOverlap && Math.abs(y - calloutY) < calloutClearPx) {
     return false;
   }
-  if (y > bossTopClearY && y < bossBottomClearY) {
+  if (bossHorizOverlap && y > bossTopClearY && y < bossBottomClearY) {
     return false;
   }
   if (requireReticleClearance && Math.abs(y - reticleY) < 24) {
@@ -2599,20 +2601,269 @@ function isBossOverheatDodgeCandidateClean(
   return true;
 }
 
+function selectCleanOverheatLabelY(
+  minY: number,
+  maxY: number,
+  reticleY: number,
+  bossWarnVisible: boolean,
+  warnAvoidTop: number,
+  hintActive: boolean,
+  hintY: number,
+  calloutHorizOverlap: boolean,
+  calloutY: number,
+  calloutClearPx: number,
+  bossHorizOverlap: boolean,
+  bossTopClearY: number,
+  bossBottomClearY: number,
+  requireReticleClearance: boolean,
+): number {
+  let bestY = Number.NaN;
+  let bestDist = Number.POSITIVE_INFINITY;
+  // Pass 0 prefers comfortable padded boundaries; Pass 1 checks exact 1D interval complement endpoints
+  for (let pass = 0; pass < 2; pass += 1) {
+    const count = pass === 0 ? 12 : 16;
+    for (let i = 0; i < count; i += 1) {
+      let c = Number.NaN;
+      if (pass === 0) {
+        switch (i) {
+          case 0:
+            c = reticleY + 28;
+            break;
+          case 1:
+            c = reticleY - 28;
+            break;
+          case 2:
+            c = calloutHorizOverlap ? Math.floor(calloutY - (calloutClearPx + 2)) : Number.NaN;
+            break;
+          case 3:
+            c = calloutHorizOverlap ? Math.ceil(calloutY + (calloutClearPx + 2)) : Number.NaN;
+            break;
+          case 4:
+            c = bossHorizOverlap ? Math.floor(bossTopClearY - 2) : Number.NaN;
+            break;
+          case 5:
+            c = bossHorizOverlap ? Math.ceil(bossBottomClearY + 2) : Number.NaN;
+            break;
+          case 6:
+            c = bossWarnVisible ? 298 : Number.NaN;
+            break;
+          case 7:
+            c = bossWarnVisible ? warnAvoidTop : Number.NaN;
+            break;
+          case 8:
+            c = hintActive ? hintY - 24 : Number.NaN;
+            break;
+          case 9:
+            c = hintActive ? hintY + 24 : Number.NaN;
+            break;
+          case 10:
+            c = minY;
+            break;
+          case 11:
+            c = maxY;
+            break;
+        }
+      } else {
+        switch (i) {
+          case 0:
+            c = Math.ceil(reticleY + 24);
+            break;
+          case 1:
+            c = Math.floor(reticleY - 24);
+            break;
+          case 2:
+            c = reticleY + 24;
+            break;
+          case 3:
+            c = reticleY - 24;
+            break;
+          case 4:
+            c = calloutHorizOverlap ? Math.floor(calloutY - calloutClearPx) : Number.NaN;
+            break;
+          case 5:
+            c = calloutHorizOverlap ? Math.ceil(calloutY + calloutClearPx) : Number.NaN;
+            break;
+          case 6:
+            c = calloutHorizOverlap ? calloutY - calloutClearPx : Number.NaN;
+            break;
+          case 7:
+            c = calloutHorizOverlap ? calloutY + calloutClearPx : Number.NaN;
+            break;
+          case 8:
+            c = bossHorizOverlap ? bossTopClearY : Number.NaN;
+            break;
+          case 9:
+            c = bossHorizOverlap ? bossBottomClearY : Number.NaN;
+            break;
+          case 10:
+            c = bossHorizOverlap ? Math.floor(bossTopClearY) : Number.NaN;
+            break;
+          case 11:
+            c = bossHorizOverlap ? Math.ceil(bossBottomClearY) : Number.NaN;
+            break;
+          case 12:
+            c = hintActive ? Math.floor(hintY - 22) : Number.NaN;
+            break;
+          case 13:
+            c = hintActive ? Math.ceil(hintY + 22) : Number.NaN;
+            break;
+          case 14:
+            c = hintActive ? hintY - 22 : Number.NaN;
+            break;
+          case 15:
+            c = hintActive ? hintY + 22 : Number.NaN;
+            break;
+        }
+      }
+      if (
+        isOverheatLabelCandidateClean(
+          c,
+          minY,
+          maxY,
+          reticleY,
+          bossWarnVisible,
+          warnAvoidTop,
+          hintActive,
+          hintY,
+          calloutHorizOverlap,
+          calloutY,
+          calloutClearPx,
+          bossHorizOverlap,
+          bossTopClearY,
+          bossBottomClearY,
+          requireReticleClearance,
+        )
+      ) {
+        const dist = Math.abs(c - reticleY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestY = c;
+        }
+      }
+    }
+    if (Number.isFinite(bestY)) {
+      return bestY;
+    }
+  }
+  return bestY;
+}
+
+function selectFallbackOverheatLabelY(
+  minY: number,
+  maxY: number,
+  reticleY: number,
+  bossWarnVisible: boolean,
+  warnAvoidTop: number,
+  hintActive: boolean,
+  hintY: number,
+  calloutHorizOverlap: boolean,
+  calloutY: number,
+  calloutClearPx: number,
+  bossHorizOverlap: boolean,
+  bossY: number,
+  bossTopClearY: number,
+  bossBottomClearY: number,
+): number {
+  const effMinY =
+    bossWarnVisible && minY > warnAvoidTop && minY < 298
+      ? clamp(298, minY, maxY)
+      : minY;
+  let bestY = effMinY;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  let bestClearDist = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < 14; i += 1) {
+    let raw = Number.NaN;
+    switch (i) {
+      case 0:
+        raw = maxY;
+        break;
+      case 1:
+        raw = effMinY;
+        break;
+      case 2:
+        raw = minY;
+        break;
+      case 3:
+        raw = bossWarnVisible ? 298 : Number.NaN;
+        break;
+      case 4:
+        raw = bossWarnVisible ? warnAvoidTop : Number.NaN;
+        break;
+      case 5:
+        raw = bossHorizOverlap ? bossTopClearY : Number.NaN;
+        break;
+      case 6:
+        raw = bossHorizOverlap ? bossBottomClearY : Number.NaN;
+        break;
+      case 7:
+        raw = calloutHorizOverlap ? Math.floor(calloutY - (calloutClearPx + 2)) : Number.NaN;
+        break;
+      case 8:
+        raw = calloutHorizOverlap ? Math.ceil(calloutY + (calloutClearPx + 2)) : Number.NaN;
+        break;
+      case 9:
+        raw = hintActive ? hintY - 24 : Number.NaN;
+        break;
+      case 10:
+        raw = hintActive ? hintY + 24 : Number.NaN;
+        break;
+      case 11:
+        raw = reticleY - 28;
+        break;
+      case 12:
+        raw = reticleY + 28;
+        break;
+      case 13:
+        raw = (effMinY + maxY) * 0.5;
+        break;
+    }
+    if (!Number.isFinite(raw)) {
+      continue;
+    }
+    const c = clamp(raw, minY, maxY);
+    let penalty = 0;
+    if (bossHorizOverlap && c > bossTopClearY && c < bossBottomClearY) {
+      penalty += 16;
+    }
+    if (bossWarnVisible && c > warnAvoidTop && c < 298) {
+      penalty += 8;
+    }
+    if (calloutHorizOverlap && Math.abs(c - calloutY) < calloutClearPx) {
+      penalty += 4;
+    }
+    if (hintActive && Math.abs(c - hintY) < 22) {
+      penalty += 2;
+    }
+    if (Math.abs(c - reticleY) < 24) {
+      penalty += 1;
+    }
+    const clearDist = bossHorizOverlap ? Math.abs(c - bossY) : Math.abs(c - reticleY);
+    if (penalty < bestPenalty || (penalty === bestPenalty && clearDist > bestClearDist)) {
+      bestPenalty = penalty;
+      bestClearDist = clearDist;
+      bestY = c;
+    }
+  }
+  return bestY;
+}
+
 /**
  * Pure, zero-allocation vertical layout solver for the overheat reticle countdown label.
  * Preserves top/bottom HUD, Boss Warning, onboarding hint, and sweep callout clearances while
  * cleanly flipping opposite to any overlapping live Boss hull and Boss counterplay callout.
  */
 export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutParams): number {
-  const labelX = clamp(params.reticleX, 46, WORLD_WIDTH - 46);
-  const minY = params.minY;
-  const maxY = Math.max(minY, params.maxY);
-  const reticleY = params.reticleY;
+  const safeReticleX = Number.isFinite(params.reticleX) ? params.reticleX : WORLD_WIDTH * 0.5;
+  const labelX = clamp(safeReticleX, 46, WORLD_WIDTH - 46);
+  const minY = Number.isFinite(params.minY) ? params.minY : 82;
+  const rawMaxY = Number.isFinite(params.maxY) ? params.maxY : DEFENSE_LINE_Y - 6;
+  const maxY = Math.max(minY, rawMaxY);
+  const reticleY = Number.isFinite(params.reticleY) ? params.reticleY : minY;
+  const labelHalfW = Number.isFinite(params.labelHalfW) ? Math.max(0, params.labelHalfW) : 40;
   const bossWarnVisible = params.bossWarnVisible;
-  const warnAvoidTop = params.warnAvoidTop;
-  const hintActive = params.hintActive;
+  const warnAvoidTop = Number.isFinite(params.warnAvoidTop) ? params.warnAvoidTop : 202;
   const hintY = params.hintY;
+  const hintActive = params.hintActive && Number.isFinite(hintY);
 
   let labelY = clamp(reticleY + 28, minY, WORLD_HEIGHT - 68);
   // Flip overheat reticle label ABOVE reticle near lower defense line so it never collides with turretTagLabel (y=852..872) or turret cap
@@ -2625,7 +2876,9 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     labelY =
       reticleY < 250 && aboveY >= minY && aboveY <= warnAvoidTop
         ? aboveY
-        : 298;
+        : 298 >= minY && 298 <= maxY
+          ? 298
+          : clamp(warnAvoidTop, minY, maxY);
   }
   // Dodge visible onboarding hint pill (centered at y=772, height=20) AND clear the r=18px reticle ring (>= 24px)
   if (hintActive && Math.abs(labelY - hintY) < 22) {
@@ -2647,18 +2900,29 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
       labelY = belowHint;
     } else if (aboveHintValid) {
       labelY = aboveHint;
+    } else if (belowHintValid) {
+      labelY = belowHint;
     } else {
-      labelY = clamp(belowHint, minY, maxY);
+      const cleanHintY = selectCleanOverheatLabelY(
+        minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+        hintActive, hintY, false, 0, 22, false, 0, 0, true,
+      );
+      labelY = Number.isFinite(cleanHintY) ? cleanHintY : clamp(belowHint, minY, maxY);
     }
   }
   // Dodge visible sweep / Boss counterplay callout banner without pushing onto Boss warning plate,
   // onboarding hint pill, or the r=18px overheat reticle ring/lock-X crosshair
-  const sweepCalloutDodgeX = Math.max(100, params.calloutHalfW + params.labelHalfW + 6);
+  const calloutHalfW = Number.isFinite(params.calloutHalfW) ? Math.max(0, params.calloutHalfW) : 52;
+  const sweepCalloutDodgeX = Math.max(100, calloutHalfW + labelHalfW + 6);
+  const calloutY = params.calloutY;
   const calloutHorizOverlap =
-    params.calloutActive && Math.abs(labelX - params.calloutX) < sweepCalloutDodgeX;
-  if (calloutHorizOverlap && Math.abs(labelY - params.calloutY) < 22) {
-    const aboveCallout = params.calloutY - 24;
-    const belowCallout = params.calloutY + 24;
+    params.calloutActive &&
+    Number.isFinite(params.calloutX) &&
+    Number.isFinite(calloutY) &&
+    Math.abs(labelX - params.calloutX) < sweepCalloutDodgeX;
+  if (calloutHorizOverlap && Math.abs(labelY - calloutY) < 22) {
+    const aboveCallout = calloutY - 24;
+    const belowCallout = calloutY + 24;
     const aboveCalloutHitsBoss =
       bossWarnVisible && aboveCallout > warnAvoidTop && aboveCallout < 298;
     const aboveCalloutHitsHint = hintActive && Math.abs(aboveCallout - hintY) < 22;
@@ -2669,23 +2933,25 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     const aboveBothValid =
       aboveBoth >= minY &&
       aboveBoth <= maxY &&
-      !(bossWarnVisible && aboveBoth > warnAvoidTop && aboveBoth < 298);
+      !(bossWarnVisible && aboveBoth > warnAvoidTop && aboveBoth < 298) &&
+      Math.abs(aboveBoth - calloutY) >= 22;
     const belowBoth = hintActive ? Math.max(belowCallout, hintY + 24) : belowCallout;
     const belowBothValid =
       belowBoth >= minY &&
       belowBoth <= maxY &&
-      !(bossWarnVisible && belowBoth > warnAvoidTop && belowBoth < 298);
+      !(bossWarnVisible && belowBoth > warnAvoidTop && belowBoth < 298) &&
+      Math.abs(belowBoth - calloutY) >= 22;
     const candAbove =
-      aboveCallout >= minY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint
+      aboveCallout >= minY && aboveCallout <= maxY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint
         ? aboveCallout
         : aboveCalloutHitsHint && aboveBothValid
           ? aboveBoth
           : Number.NaN;
     const candBelow =
-      belowCallout <= maxY && !belowCalloutHitsBoss && !belowCalloutHitsHint
-        ? clamp(belowCallout, minY, maxY)
+      belowCallout >= minY && belowCallout <= maxY && !belowCalloutHitsBoss && !belowCalloutHitsHint
+        ? belowCallout
         : belowCalloutHitsHint && belowBothValid
-          ? clamp(belowBoth, minY, maxY)
+          ? belowBoth
           : Number.NaN;
     const aboveValid = Number.isFinite(candAbove);
     const belowValid = Number.isFinite(candBelow);
@@ -2695,14 +2961,33 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
       labelY = candAbove;
     } else if (belowClearsReticle) {
       labelY = candBelow;
-    } else if (aboveValid) {
-      labelY = candAbove;
-    } else if (belowValid) {
-      labelY = candBelow;
-    } else if (aboveBothValid) {
-      labelY = aboveBoth;
     } else {
-      labelY = clamp(belowCallout, minY, maxY);
+      const cleanPreBossY = selectCleanOverheatLabelY(
+        minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+        hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, true,
+      );
+      if (Number.isFinite(cleanPreBossY)) {
+        labelY = cleanPreBossY;
+      } else if (aboveValid) {
+        labelY = candAbove;
+      } else if (belowValid) {
+        labelY = candBelow;
+      } else if (aboveBothValid) {
+        labelY = aboveBoth;
+      } else if (belowBothValid) {
+        labelY = belowBoth;
+      } else {
+        const relaxedPreBossY = selectCleanOverheatLabelY(
+          minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+          hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, false,
+        );
+        labelY = Number.isFinite(relaxedPreBossY)
+          ? relaxedPreBossY
+          : selectFallbackOverheatLabelY(
+              minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+              hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, 0,
+            );
+      }
     }
   }
 
@@ -2715,26 +3000,78 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     Number.isFinite(params.bossVisualRadius) &&
     params.bossVisualRadius > 0
   ) {
-    const bossHalfW = params.bossVisualRadius + params.labelHalfW + 8;
+    const bossHalfW = params.bossVisualRadius + labelHalfW + 8;
     if (Math.abs(labelX - params.bossX) < bossHalfW) {
       const bossTopClearY = params.bossY - params.bossVisualRadius - 16;
       const bossBottomClearY = params.bossY + params.bossVisualRadius + 16;
       const hitsBossHull = labelY > bossTopClearY && labelY < bossBottomClearY;
-      const hitsBossCallout = calloutHorizOverlap && Math.abs(labelY - params.calloutY) < 24;
+      const hitsBossCallout = calloutHorizOverlap && Math.abs(labelY - calloutY) < 24;
       if (hitsBossHull || hitsBossCallout) {
-        const effBossMaxY = Math.max(minY, Math.min(maxY, params.bossMaxY));
+        const rawBossMaxY = Number.isFinite(params.bossMaxY) ? params.bossMaxY : maxY;
+        const effBossMaxY = Math.max(minY, Math.min(maxY, rawBossMaxY));
+
+        // When Boss hull is clear and only the callout collided (e.g., distant Boss 400-650px away),
+        // prefer local callout/reticle dodge candidates before flipping across the distant Boss.
+        if (!hitsBossHull && hitsBossCallout) {
+          const calloutAboveY = Math.floor(calloutY - 26);
+          const calloutBelowY = Math.ceil(calloutY + 26);
+          const reticleAboveY = reticleY - 28;
+          const reticleBelowY = reticleY + 28;
+          const preferCalloutAbove = reticleY <= calloutY;
+          const c1 = preferCalloutAbove ? calloutAboveY : calloutBelowY;
+          const c2 = preferCalloutAbove ? calloutBelowY : calloutAboveY;
+          const c3 = preferCalloutAbove ? reticleAboveY : reticleBelowY;
+          const c4 = preferCalloutAbove ? reticleBelowY : reticleAboveY;
+          if (
+            isOverheatLabelCandidateClean(
+              c1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              true, bossTopClearY, bossBottomClearY, true,
+            )
+          ) {
+            return c1;
+          }
+          if (
+            isOverheatLabelCandidateClean(
+              c2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              true, bossTopClearY, bossBottomClearY, true,
+            )
+          ) {
+            return c2;
+          }
+          if (
+            isOverheatLabelCandidateClean(
+              c3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              true, bossTopClearY, bossBottomClearY, true,
+            )
+          ) {
+            return c3;
+          }
+          if (
+            isOverheatLabelCandidateClean(
+              c4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              true, bossTopClearY, bossBottomClearY, true,
+            )
+          ) {
+            return c4;
+          }
+        }
+
         const aboveBossY = Math.min(reticleY - 28, Math.floor(params.bossY - params.bossVisualRadius - 18));
         const belowBossY = Math.max(reticleY + 28, Math.ceil(params.bossY + params.bossVisualRadius + 18));
         const aboveBothY = calloutHorizOverlap
-          ? Math.min(aboveBossY, Math.floor(params.calloutY - 26))
+          ? Math.min(aboveBossY, Math.floor(calloutY - 26))
           : aboveBossY;
         const belowBothY = calloutHorizOverlap
-          ? Math.max(belowBossY, Math.ceil(params.calloutY + 26))
+          ? Math.max(belowBossY, Math.ceil(calloutY + 26))
           : belowBossY;
 
         // Prefer the opposite side of the Boss from an active callout; otherwise prefer the nearer clear side
         const preferBelowFirst = calloutHorizOverlap
-          ? params.calloutY <= params.bossY
+          ? calloutY <= params.bossY
           : reticleY > params.bossY;
         const p1 = preferBelowFirst ? belowBossY : aboveBossY;
         const p2 = preferBelowFirst ? aboveBossY : belowBossY;
@@ -2742,37 +3079,37 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         const p4 = preferBelowFirst ? aboveBothY : belowBothY;
 
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, true,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
           return p1;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, true,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
           return p2;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, true,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
           return p3;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, true,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
           return p4;
@@ -2781,63 +3118,81 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           bossWarnVisible && belowBossY > warnAvoidTop && belowBossY < 298;
         if (
           warnBlockedBelowBoss &&
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, true,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
           return 298;
         }
+        const strictCleanY = selectCleanOverheatLabelY(
+          minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          true, bossTopClearY, bossBottomClearY, true,
+        );
+        if (Number.isFinite(strictCleanY)) {
+          return strictCleanY;
+        }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, false,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
           return p1;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, false,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
           return p2;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, false,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
           return p3;
         }
         if (
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             p4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, false,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
           return p4;
         }
         if (
           warnBlockedBelowBoss &&
-          isBossOverheatDodgeCandidateClean(
+          isOverheatLabelCandidateClean(
             298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, params.calloutY,
-            bossTopClearY, bossBottomClearY, false,
+            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
           return 298;
         }
-        const topDist = Math.abs(minY - params.bossY);
-        const botDist = Math.abs(effBossMaxY - params.bossY);
-        return botDist >= topDist ? effBossMaxY : minY;
+        const relaxedCleanY = selectCleanOverheatLabelY(
+          minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          true, bossTopClearY, bossBottomClearY, false,
+        );
+        if (Number.isFinite(relaxedCleanY)) {
+          return relaxedCleanY;
+        }
+        return selectFallbackOverheatLabelY(
+          minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          true, params.bossY, bossTopClearY, bossBottomClearY,
+        );
       }
     }
   }
@@ -6097,6 +6452,8 @@ export class AshtideScene extends Phaser.Scene {
             this.syncLastKnownThrottleTierToSim();
             if (this.lastKnownThrottleTier !== prevKnownTier) {
               this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+              this.reticleThrottleShiftMs = 0;
+              this.reticleThrottleShiftDir = 0;
             }
           }
           this.detectAshlingShieldShatters();
@@ -10912,6 +11269,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.pendingThrottleDelta = 0;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+    this.reticleThrottleShiftMs = 0;
+    this.reticleThrottleShiftDir = 0;
     this.syncLastKnownThrottleTierToSim();
   }
 
