@@ -67,6 +67,8 @@ export class HitFlashController {
   // Separate same-frame AoE bright concurrency (<= 8 distinct targets sharing lastGlobalBrightBurstMs)
   // from staggered temporal bright onset rate (>= RAPID_HIT_WINDOW_MS = 340ms => <= 2.94 Hz).
   private lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private _brightBurstGeneration = 0;
   private currentBurstBrightCount = 0;
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
@@ -174,6 +176,10 @@ export class HitFlashController {
         this.currentBurstBrightCount = 1;
       } else {
         this.currentBurstBrightCount += 1;
+      }
+      if (this.lastOwnBrightBurstMs !== this.clockMs) {
+        this.lastOwnBrightBurstMs = this.clockMs;
+        this._brightBurstGeneration = (this._brightBurstGeneration + 1) >>> 0;
       }
     }
     if (existing !== undefined) {
@@ -317,8 +323,48 @@ export class HitFlashController {
     this.lastTriggerMs.clear();
     this.lastBrightFlashMs.clear();
     this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this._brightBurstGeneration = 0;
     this.currentBurstBrightCount = 0;
     this.clockMs = 0;
+  }
+
+  get brightBurstGeneration(): number {
+    return this._brightBurstGeneration;
+  }
+
+  get globalBrightCooldownRemainingMs(): number {
+    const elapsed = this.clockMs - this.lastGlobalBrightBurstMs;
+    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+      return 0;
+    }
+    return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
+  }
+
+  get ownBrightCooldownRemainingMs(): number {
+    const elapsed = this.clockMs - this.lastOwnBrightBurstMs;
+    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+      return 0;
+    }
+    return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
+  }
+
+  get isBrightBurstActiveThisTick(): boolean {
+    return this.clockMs === this.lastGlobalBrightBurstMs;
+  }
+
+  notifyExternalBrightBurst(cooldownMs = RAPID_HIT_WINDOW_MS): void {
+    const remaining = Number.isFinite(cooldownMs)
+      ? Math.max(0, Math.min(RAPID_HIT_WINDOW_MS, cooldownMs))
+      : 0;
+    if (remaining <= 0) {
+      return;
+    }
+    const burstMs = this.clockMs - (RAPID_HIT_WINDOW_MS - remaining);
+    if (burstMs > this.lastGlobalBrightBurstMs) {
+      this.lastGlobalBrightBurstMs = burstMs;
+      this.currentBurstBrightCount = 0;
+    }
   }
 
   get activeCount(): number {

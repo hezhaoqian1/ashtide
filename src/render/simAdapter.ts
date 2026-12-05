@@ -95,9 +95,6 @@ export function mapKillEnemyKind(
   if (isBoss) {
     return 'boss';
   }
-  if (isSplit) {
-    return 'splitter';
-  }
   const normalized = kind.toLowerCase();
   if (
     normalized.includes('warden') ||
@@ -142,6 +139,9 @@ export function mapKillEnemyKind(
     normalized.includes('kiln')
   ) {
     return 'crawler';
+  }
+  if (isSplit) {
+    return 'splitter';
   }
   return 'crawler';
 }
@@ -296,31 +296,63 @@ function resolveEventContextScratch(
   return source;
 }
 
-function extractContext(
-  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
-): SimEventAdapterContext | undefined {
-  if (!source) {
-    return undefined;
+interface AdapterContextSlot {
+  populated: boolean;
+  turretX: number;
+  turretY: number;
+  heat: number;
+  maxHeat: number;
+  tide: number;
+  totalTides: number;
+  readonly enemyKinds: Map<number, EnemyArchetype>;
+  readonly enemyAnchors: Map<number, MutableSimEnemyAnchor>;
+  readonly anchorPool: MutableSimEnemyAnchor[];
+}
+
+function createAdapterContextSlot(): AdapterContextSlot {
+  return {
+    populated: false,
+    turretX: 0,
+    turretY: 0,
+    heat: 0,
+    maxHeat: 100,
+    tide: 1,
+    totalTides: 20,
+    enemyKinds: new Map<number, EnemyArchetype>(),
+    enemyAnchors: new Map<number, MutableSimEnemyAnchor>(),
+    anchorPool: [],
+  };
+}
+
+function fillAdapterContextSlot(slot: AdapterContextSlot, state: SimState): void {
+  slot.populated = true;
+  slot.turretX = state.turret.x;
+  slot.turretY = state.turret.y;
+  slot.heat = state.turret.heat;
+  slot.maxHeat = state.turret.spec.maxHeat;
+  slot.tide = state.tide;
+  slot.totalTides = state.totalTides;
+  if (slot.enemyKinds.size > 0) {
+    slot.enemyKinds.clear();
   }
-  if ('turret' in source) {
-    const enemyKinds = new Map<number, EnemyArchetype>();
-    const enemyAnchors = new Map<number, SimEnemyAnchor>();
-    for (const asher of source.ashers) {
-      enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
-      enemyAnchors.set(asher.id, { x: asher.x, y: asher.y, radius: asher.radius });
+  if (slot.enemyAnchors.size > 0) {
+    slot.enemyAnchors.clear();
+  }
+  const ashers = state.ashers;
+  const pool = slot.anchorPool;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    slot.enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+    let anchorSlot = pool[i];
+    if (anchorSlot === undefined) {
+      anchorSlot = { x: 0, y: 0, radius: 0 };
+      pool.push(anchorSlot);
     }
-    return {
-      turretX: source.turret.x,
-      turretY: source.turret.y,
-      heat: source.turret.heat,
-      maxHeat: source.turret.spec.maxHeat,
-      tide: source.tide,
-      totalTides: source.totalTides,
-      enemyKinds,
-      enemyAnchors,
-    };
+    anchorSlot.x = asher.x;
+    anchorSlot.y = asher.y;
+    anchorSlot.radius = asher.radius;
+    slot.enemyAnchors.set(asher.id, anchorSlot);
   }
-  return source;
 }
 
 export interface RenderAsherSnapshot extends RenderEnemySnapshot {
@@ -1070,69 +1102,134 @@ export function adaptSimEventsToRenderEvents(
 }
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
-  let lastContext: SimEventAdapterContext | undefined;
+  // Per-instance reusable triple-buffered context slots & merge scratch (zero per-frame Map/Set/object allocations)
+  let prevSlot = createAdapterContextSlot();
+  let currSlot = createAdapterContextSlot();
+  let spareSlot = createAdapterContextSlot();
   let lastContextTick: number | undefined;
-  let prevEnemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
-  let prevEnemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
+  const mergedKinds = new Map<number, EnemyArchetype>();
+  const mergedAnchors = new Map<number, SimEnemyAnchor>();
+  const killAnchorPool: MutableSimEnemyAnchor[] = [];
+  const mergedCtx: MutableSimEventAdapterContext = {
+    turretX: 0,
+    turretY: 0,
+    heat: 0,
+    maxHeat: 100,
+    tide: 1,
+    totalTides: 20,
+    enemyKinds: undefined,
+    enemyAnchors: undefined,
+  };
+  const copyKind = (kind: EnemyArchetype, id: number): void => {
+    mergedKinds.set(id, kind);
+  };
+  const copyAnchor = (anchor: MutableSimEnemyAnchor, id: number): void => {
+    mergedAnchors.set(id, anchor);
+  };
+  const pushSnapshotSlot = (simState: SimState): void => {
+    fillAdapterContextSlot(spareSlot, simState);
+    const recycled = prevSlot;
+    prevSlot = currSlot;
+    currSlot = spareSlot;
+    spareSlot = recycled;
+    lastContextTick = simState.tick;
+  };
 
   return {
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
-      prevEnemyKinds = lastContext?.enemyKinds;
-      prevEnemyAnchors = lastContext?.enemyAnchors;
-      lastContext = extractContext(simState);
-      lastContextTick = simState.tick;
+      pushSnapshotSlot(simState);
       return adaptSimStateToRenderSnapshot(simState);
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
       if (simEvents.length === 0) {
         if (simSnapshot && simSnapshot.tick !== lastContextTick) {
-          prevEnemyKinds = lastContext?.enemyKinds;
-          prevEnemyAnchors = lastContext?.enemyAnchors;
-          lastContext = extractContext(simSnapshot);
-          lastContextTick = simSnapshot.tick;
+          pushSnapshotSlot(simSnapshot);
         }
         return [];
       }
-      const freshCtx = simSnapshot ? extractContext(simSnapshot) : undefined;
-      const mergedKinds = new Map<number, EnemyArchetype>(prevEnemyKinds);
-      const mergedAnchors = new Map<number, SimEnemyAnchor>(prevEnemyAnchors);
-      if (lastContext?.enemyKinds) {
-        for (const [id, kind] of lastContext.enemyKinds) {
-          mergedKinds.set(id, kind);
+      const hasFresh = simSnapshot !== undefined;
+      if (hasFresh) {
+        fillAdapterContextSlot(spareSlot, simSnapshot);
+      }
+      try {
+        if (mergedKinds.size > 0) {
+          mergedKinds.clear();
         }
-      }
-      if (lastContext?.enemyAnchors) {
-        for (const [id, anchor] of lastContext.enemyAnchors) {
-          mergedAnchors.set(id, anchor);
+        if (mergedAnchors.size > 0) {
+          mergedAnchors.clear();
         }
-      }
-      if (freshCtx?.enemyKinds) {
-        for (const [id, kind] of freshCtx.enemyKinds) {
-          mergedKinds.set(id, kind);
+        if (prevSlot.populated) {
+          if (prevSlot.enemyKinds.size > 0) {
+            prevSlot.enemyKinds.forEach(copyKind);
+          }
+          if (prevSlot.enemyAnchors.size > 0) {
+            prevSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
-      }
-      if (freshCtx?.enemyAnchors) {
-        for (const [id, anchor] of freshCtx.enemyAnchors) {
-          mergedAnchors.set(id, anchor);
+        if (currSlot.populated) {
+          if (currSlot.enemyKinds.size > 0) {
+            currSlot.enemyKinds.forEach(copyKind);
+          }
+          if (currSlot.enemyAnchors.size > 0) {
+            currSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
-      }
-      // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
-      for (const ev of simEvents) {
-        if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
-          mergedAnchors.set(ev.targetId, { x: ev.x, y: ev.y, radius: ev.radius });
+        if (hasFresh) {
+          if (spareSlot.enemyKinds.size > 0) {
+            spareSlot.enemyKinds.forEach(copyKind);
+          }
+          if (spareSlot.enemyAnchors.size > 0) {
+            spareSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
+        // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+        let killAnchorCursor = 0;
+        for (let i = 0; i < simEvents.length; i += 1) {
+          const ev = simEvents[i]!;
+          if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+            let anchorSlot = killAnchorPool[killAnchorCursor];
+            if (anchorSlot === undefined) {
+              anchorSlot = { x: 0, y: 0, radius: 0 };
+              killAnchorPool.push(anchorSlot);
+            }
+            anchorSlot.x = ev.x;
+            anchorSlot.y = ev.y;
+            anchorSlot.radius = ev.radius;
+            mergedAnchors.set(ev.targetId, anchorSlot);
+            killAnchorCursor += 1;
+          }
+        }
+        const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
+        let ctx: SimEventAdapterContext | undefined;
+        if (baseSlot !== undefined) {
+          mergedCtx.turretX = baseSlot.turretX;
+          mergedCtx.turretY = baseSlot.turretY;
+          mergedCtx.heat = baseSlot.heat;
+          mergedCtx.maxHeat = baseSlot.maxHeat;
+          mergedCtx.tide = baseSlot.tide;
+          mergedCtx.totalTides = baseSlot.totalTides;
+          mergedCtx.enemyKinds = mergedKinds;
+          mergedCtx.enemyAnchors = mergedAnchors;
+          ctx = mergedCtx;
+        }
+        if (hasFresh) {
+          const recycled = prevSlot;
+          prevSlot = currSlot;
+          currSlot = spareSlot;
+          spareSlot = recycled;
+          lastContextTick = simSnapshot.tick;
+        }
+        return adaptSimEventsToRenderEvents(simEvents, ctx);
+      } finally {
+        if (mergedKinds.size > 0) {
+          mergedKinds.clear();
+        }
+        if (mergedAnchors.size > 0) {
+          mergedAnchors.clear();
+        }
+        mergedCtx.enemyKinds = undefined;
+        mergedCtx.enemyAnchors = undefined;
       }
-      const baseCtx = freshCtx ?? lastContext;
-      const ctx = baseCtx
-        ? { ...baseCtx, enemyKinds: mergedKinds, enemyAnchors: mergedAnchors }
-        : undefined;
-      if (freshCtx) {
-        prevEnemyKinds = lastContext?.enemyKinds;
-        prevEnemyAnchors = lastContext?.enemyAnchors;
-        lastContext = freshCtx;
-        lastContextTick = simSnapshot?.tick;
-      }
-      return adaptSimEventsToRenderEvents(simEvents, ctx);
     },
   };
 }

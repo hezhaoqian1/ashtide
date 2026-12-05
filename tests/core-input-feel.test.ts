@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretId } from '../src/data/types.ts';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
+import { computeBossVisualRadius } from '../src/render/bossPresentation.ts';
 import { THROTTLE_SWITCH_FLASH_MS, type ThrottleRedlineState } from '../src/render/throttleRedline.ts';
 import {
   DEFAULT_ASHER_SPEC,
+  DEFENSE_LINE_Y,
   TICK_RATE,
   TURRET_X,
   TURRET_Y,
@@ -10,6 +14,8 @@ import {
   WORLD_WIDTH,
   createSimState,
   rollUpgradeChoices,
+  turretDefToCreateSimOptions,
+  type Asher,
   type AsherSpec,
   type SimEvent,
   type SimState,
@@ -285,7 +291,10 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  computeOverheatReticleLabelY,
+} from '../src/game/AshtideScene.ts';
 
 type SceneProbe = InstanceType<typeof MockSceneBase> & {
   sim: SimState;
@@ -296,14 +305,45 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   heldDesktopAimPointerId: number | null;
   pointerDownLeft: boolean;
   pointerDownRight: boolean;
+  leftClickBuffered: boolean;
+  fireInputBufferMs: number;
   suppressLeftFireUntilRelease: boolean;
+  armoryOpen: boolean;
   upgradeInputLockMs: number;
   pendingCardIndex: number | null;
   pendingThrottleDelta: number;
   throttleSwitchFlashMs: number;
+  reticleThrottleShiftMs: number;
+  reticleThrottleShiftDir: -1 | 0 | 1;
+  prefersReducedMotion: boolean;
   overheatUnlockReticleMs: number;
   overheatUnlockBrightCooldownMs: number;
-  accessibility: AccessibilitySettings;
+  bossBarBoundsApplied: boolean;
+  bossLawBadgeVisible: boolean;
+  sweepCalloutTimerMs: number;
+  sweepCalloutLabel: {
+    x: number;
+    y: number;
+    width: number;
+    text: string;
+    visible: boolean;
+    setPosition(x: number, y: number): unknown;
+    setVisible(v: boolean): unknown;
+  };
+  overheatReticleLabel: {
+    x: number;
+    y: number;
+    width: number;
+    text: string;
+    visible: boolean;
+  };
+  lastHeatMode: string;
+  heatStatusLabel: {
+    text: string;
+    visible: boolean;
+  };
+  spaceKey?: { isDown: boolean; emit: (ev: string, ...args: unknown[]) => void };
+  accessibility: AccessibilitySettings & { reducedMotion?: boolean };
   impactRings: Array<{ active: boolean; color: number }>;
   hitstopController: {
     trigger(
@@ -340,10 +380,22 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
     }>;
   };
   enterUpgradePhase(): void;
+  openArmory(inputLockMs?: number): void;
+  openTurretShowcase(turretId: TurretId, mode: 'unlock' | 'preview', applyEntryInputLock?: boolean): void;
   freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
+  computeHoldFire(): boolean;
   consumeSimEvents(events: readonly SimEvent[], overheatedBeforeTick?: boolean): boolean;
   sampleThrottleRedlineState(): ThrottleRedlineState;
+  showBossCounterplayCallout(
+    text: string,
+    worldX: number,
+    worldY: number,
+    colorCss: string,
+    durationMs: number,
+    bossKind: 'interrupt' | 'tether',
+  ): void;
   renderWorld(alpha?: number): void;
+  renderHud(): void;
   startNewRun(seed: number): void;
 };
 
@@ -1244,6 +1296,904 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
       }
       expect(s.overheatUnlockReticleMs).toBe(0);
       expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+    });
+  });
+
+  describe('4. R3 120ms Wall-Clock Non-Overheat Refire-Cooldown Fire-Input Buffer (zero swallowed clicks & anti-surprise-fire safe)', () => {
+    const makeHeavyCombatSim = (turretId: TurretId, seed: number): SimState => {
+      const sim = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+        totalTides: 1,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 1, startDelayTicks: 9999 },
+        ),
+      });
+      sim.phase = 'combat';
+      sim.ashers = [];
+      sim.turret.overheated = false;
+      sim.turret.heat = 0;
+      sim.turret.shotsFired = 0;
+      return sim;
+    };
+
+    it('snaps off frame-0 chamber-ready shot after early LMB release during non-overheat refire cooldown, decays monotonically via wallSafeDt (immune to spoofed/backwards/NaN/huge dt), and never surprise-fires from overheated quick taps', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        // 1. Early LMB tap (released immediately) 80ms before ridgebreaker refire ready -> fires exact 1 shot on frame-0 ready & clears buffer
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7301);
+        s.sim.turret.fireCooldown = 0.08;
+        scene.update(1000, fixedDtMs); // seed wall clock cleanly
+        s.sim.turret.fireCooldown = 0.08;
+
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.fireInputBufferMs).toBe(120);
+
+        let nowMs = 1000;
+        for (let tick = 0; tick < 4; tick += 1) {
+          nowMs += fixedDtMs;
+          scene.update(nowMs, fixedDtMs);
+          expect(s.sim.turret.shotsFired, `tick ${tick + 1} still chambering`).toBe(0);
+          expect(s.fireInputBufferMs, `tick ${tick + 1} buffer still armed`).toBeGreaterThan(0);
+        }
+        nowMs += fixedDtMs;
+        scene.update(nowMs, fixedDtMs);
+        expect(s.sim.turret.shotsFired).toBe(1);
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // 2. Wall-safe decay invariants (120Hz sub-tick, spoofed delta, backwards time, NaN/Infinity/negative dt, huge dt cap)
+        s.sim = makeHeavyCombatSim('cinderlob', 7302);
+        s.sim.turret.fireCooldown = 0.9;
+        nowMs = 2000;
+        scene.update(nowMs, fixedDtMs); // seed clock
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.fireInputBufferMs).toBe(120);
+
+        // 120Hz sub-tick (8ms, ticksRan === 0): decays strictly by 8ms
+        nowMs += 8;
+        scene.update(nowMs, 8);
+        expect(s.fireInputBufferMs).toBeCloseTo(112, 5);
+
+        // Spoofed/inflated delta (wall +4ms, delta = 50ms): decays strictly by 4ms
+        nowMs += 4;
+        scene.update(nowMs, 50);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        // Backwards timestamp (wall -20ms): decays by 0ms
+        scene.update(nowMs - 20, 50);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        // NaN / Infinity / negative delta or NaN time: decays by 0ms & stays finite
+        scene.update(nowMs + 16, Number.NaN);
+        expect(Number.isFinite(s.fireInputBufferMs)).toBe(true);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        scene.update(Number.NaN, 16.67);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        scene.update(nowMs + 16, -25);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        scene.update(nowMs + 16, Number.POSITIVE_INFINITY);
+        expect(s.fireInputBufferMs).toBeCloseTo(108, 5);
+
+        // Huge finite delta jump (5000ms): capped at MAX_FRAME_DELTA_MS (50ms), never wipes 108ms buffer in 1 frame
+        nowMs += 5000;
+        scene.update(nowMs, 5000);
+        expect(s.fireInputBufferMs).toBeCloseTo(58, 5);
+
+        // 3. Anti-surprise-fire overheat contract: clicking LMB while overheated NEVER arms fireInputBufferMs,
+        // and produces 0 surprise shots when overheat unlocks 2 ticks later; holding LMB across unlock still fires seamlessly!
+        s.sim = makeHeavyCombatSim('ashlance', 7303);
+        s.sim.turret.overheated = true;
+        s.sim.turret.overheatExtraLockTicks = 0;
+        const unlockThreshold =
+          s.sim.turret.spec.maxHeat * s.sim.turret.spec.overheatUnlockRatio;
+        s.sim.turret.heat = unlockThreshold + (s.sim.turret.spec.overheatCoolRate / TICK_RATE) * 1.5;
+
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.fireInputBufferMs).toBe(0);
+        expect(s.leftClickBuffered).toBe(false);
+        for (let i = 0; i < 5; i += 1) {
+          nowMs += fixedDtMs;
+          scene.update(nowMs, fixedDtMs);
+        }
+        expect(s.sim.turret.overheated).toBe(false);
+        expect(s.sim.turret.shotsFired).toBe(0);
+
+        // Entering overheat while fireInputBufferMs > 0 clears it immediately
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7304);
+        s.sim.turret.fireCooldown = 0.08;
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.fireInputBufferMs).toBe(120);
+        s.sim.turret.overheated = true;
+        s.consumeSimEvents([{ type: 'overheat', tick: 10, entered: true }]);
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Continuously holding LMB across overheat unlock still fires immediately once unlocked
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7305);
+        s.sim.turret.overheated = true;
+        s.sim.turret.overheatExtraLockTicks = 0;
+        s.sim.turret.heat =
+          s.sim.turret.spec.maxHeat * s.sim.turret.spec.overheatUnlockRatio +
+          (s.sim.turret.spec.overheatCoolRate / TICK_RATE) * 1.5;
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.fireInputBufferMs).toBe(0);
+        for (let i = 0; i < 4; i += 1) {
+          nowMs += fixedDtMs;
+          scene.update(nowMs, fixedDtMs);
+        }
+        expect(s.sim.turret.overheated).toBe(false);
+        expect(s.sim.turret.shotsFired).toBeGreaterThanOrEqual(1);
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('clears fireInputBufferMs immediately on Space cooling (held or pressed), RMB cooling, Armory, Showcase, Upgrade, non-combat transitions, restart, blur, pointercancel, and shutdown', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      const armBuffer = () => {
+        s.armoryOpen = false;
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7310);
+        s.sim.turret.fireCooldown = 0.08;
+        s.pointerDownRight = false;
+        if (s.spaceKey) s.spaceKey.isDown = false;
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.fireInputBufferMs).toBe(120);
+      };
+
+      try {
+        // Space held while clicking LMB MUST NOT arm fireInputBufferMs (cooling wins!)
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7311);
+        s.sim.turret.fireCooldown = 0.08;
+        s.spaceKey!.isDown = true;
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 0, true));
+        s.input.emit('pointerup', makeMousePointer(270, 380, 0, false));
+        expect(s.fireInputBufferMs).toBe(0);
+        expect(s.computeHoldFire()).toBe(false);
+        s.spaceKey!.isDown = false;
+
+        // Pressing Space clears already-armed fireInputBufferMs immediately
+        armBuffer();
+        s.spaceKey!.isDown = true;
+        s.spaceKey!.emit('down', s.spaceKey, { repeat: false });
+        expect(s.fireInputBufferMs).toBe(0);
+        expect(s.computeHoldFire()).toBe(false);
+        s.spaceKey!.isDown = false;
+
+        // Even if spaceKey.isDown is flipped without down event, computeHoldFire() & update() honor cooling
+        armBuffer();
+        s.spaceKey!.isDown = true;
+        expect(s.computeHoldFire()).toBe(false);
+        scene.update(100, fixedDtMs);
+        expect(s.fireInputBufferMs).toBe(0);
+        s.spaceKey!.isDown = false;
+
+        // R3 R2 [P2] renderHud() Space-cool parity: matches computeHoldFire() 1:1 when leftClickBuffered is true without held LMB
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7313);
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.4;
+        s.pointerDownLeft = false;
+        s.pointerDownRight = false;
+        s.leftClickBuffered = true;
+        s.spaceKey!.isDown = true;
+        expect(s.computeHoldFire()).toBe(false);
+        s.renderHud();
+        expect(s.lastHeatMode).toBe('manual_pause');
+        expect(s.heatStatusLabel.text).toContain('停火散热');
+
+        // Active held LMB still overrides Space in both computeHoldFire() and renderHud()
+        s.pointerDownLeft = true;
+        s.leftClickBuffered = false;
+        expect(s.computeHoldFire()).toBe(true);
+        s.renderHud();
+        expect(s.lastHeatMode).toBe('normal');
+        s.pointerDownLeft = false;
+        s.spaceKey!.isDown = false;
+
+        // Pressing RMB clears fireInputBufferMs immediately
+        armBuffer();
+        s.input.emit('pointerdown', makeMousePointer(270, 380, 2, false, true));
+        expect(s.fireInputBufferMs).toBe(0);
+        s.input.emit('pointerup', makeMousePointer(270, 380, 2, false, false));
+
+        // Opening Armory clears fireInputBufferMs
+        armBuffer();
+        s.openArmory(0);
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Opening Showcase clears fireInputBufferMs
+        s.fireInputBufferMs = 120;
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        expect(s.fireInputBufferMs).toBe(0);
+        s.armoryOpen = false;
+
+        // Entering Upgrade clears fireInputBufferMs
+        armBuffer();
+        s.enterUpgradePhase();
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Non-combat transition (intermission) clears fireInputBufferMs on update
+        armBuffer();
+        s.sim.phase = 'intermission';
+        scene.update(140, fixedDtMs);
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Victory / defeat clears fireInputBufferMs
+        armBuffer();
+        s.freezeEndPhaseVisuals('victory');
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Restart / startNewRun clears fireInputBufferMs
+        armBuffer();
+        s.startNewRun(7312);
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Window blur clears fireInputBufferMs
+        armBuffer();
+        emitWindow('blur');
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // pointercancel clears fireInputBufferMs
+        armBuffer();
+        emitWindow('pointercancel', { pointerId: 0, pointerType: 'mouse' });
+        expect(s.fireInputBufferMs).toBe(0);
+
+        // Armed before shutdown -> shutdown clears fireInputBufferMs
+        armBuffer();
+      } finally {
+        scene.events.emit('shutdown');
+      }
+      expect(s.fireInputBufferMs).toBe(0);
+    });
+  });
+
+  describe('5. R3 Smart Overheat-Reticle Boss-Callout Dodge (R48 Breachfang P3)', () => {
+    it('pure computeOverheatReticleLabelY preserves normal placement, flips clear of Boss hull & Boss counterplay callout, and clamps cleanly inside [minY, DEFENSE_LINE_Y - 18]', () => {
+      const base = {
+        reticleX: 270,
+        reticleY: 380,
+        labelHalfW: 40,
+        minY: 124,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: false,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: false,
+        calloutX: 270,
+        calloutY: 318,
+        calloutHalfW: 52,
+        bossActive: false,
+        bossX: 270,
+        bossY: 380,
+        bossVisualRadius: 48,
+      };
+
+      // 1. Normal position (no Boss overlap): reticleY + 28
+      expect(computeOverheatReticleLabelY(base)).toBe(408);
+
+      // 2. Boss hull present, aiming off to left lane (x=90, outside Boss horizontal span) -> normal position
+      expect(computeOverheatReticleLabelY({ ...base, bossActive: true, reticleX: 90 })).toBe(408);
+
+      // 3. Aiming directly on Breachfang hull (270, 380, r=48) -> flips cleanly OUTSIDE Boss hull [316..444]
+      const hullOnlyY = computeOverheatReticleLabelY({ ...base, bossActive: true });
+      expect(Math.abs(hullOnlyY - 380)).toBeGreaterThanOrEqual(48 + 16);
+      expect(hullOnlyY).toBeGreaterThanOrEqual(base.minY);
+      expect(hullOnlyY).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+
+      // 4. R48 Breachfang + cyan "冲锋打断!" callout ABOVE Boss (y=318): flips BELOW Boss hull (>= 444) so BOTH stay unobstructed!
+      const withCalloutAbove = computeOverheatReticleLabelY({
+        ...base,
+        bossActive: true,
+        calloutActive: true,
+        calloutY: 318,
+      });
+      expect(withCalloutAbove).toBeGreaterThanOrEqual(380 + 48 + 16);
+      expect(Math.abs(withCalloutAbove - 318)).toBeGreaterThanOrEqual(24);
+      expect(withCalloutAbove).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+
+      // 5. Boss + callout BELOW Boss (y=438): flips ABOVE Boss hull (<= 316) so BOTH stay unobstructed!
+      const withCalloutBelow = computeOverheatReticleLabelY({
+        ...base,
+        bossActive: true,
+        calloutActive: true,
+        calloutY: 438,
+      });
+      expect(withCalloutBelow).toBeLessThanOrEqual(380 - 48 - 16);
+      expect(Math.abs(withCalloutBelow - 438)).toBeGreaterThanOrEqual(24);
+      expect(withCalloutBelow).toBeGreaterThanOrEqual(base.minY);
+
+      // 6. Top HUD clamping: Boss high on highway (bossY=172, minY=142) -> above Boss out of bounds, flips BELOW Boss!
+      const topClampedY = computeOverheatReticleLabelY({
+        ...base,
+        bossActive: true,
+        minY: 142,
+        reticleY: 172,
+        bossY: 172,
+      });
+      expect(topClampedY).toBeGreaterThanOrEqual(172 + 48 + 16);
+      expect(topClampedY).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+
+      // 7. Bottom clamping: Boss near defense line (bossY=756, bossMaxY=DEFENSE_LINE_Y-18=802) -> flips ABOVE Boss!
+      const bottomClampedY = computeOverheatReticleLabelY({
+        ...base,
+        bossActive: true,
+        reticleY: 756,
+        bossY: 756,
+      });
+      expect(bottomClampedY).toBeLessThanOrEqual(756 - 48 - 16);
+      expect(bottomClampedY).toBeGreaterThanOrEqual(base.minY);
+      expect(bottomClampedY).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+    });
+
+    it('guards non-finite bossX/bossY with calloutActive: true without corrupting layout or snapping to minY', () => {
+      const base = {
+        reticleX: 270,
+        reticleY: 380,
+        labelHalfW: 40,
+        minY: 124,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: false,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: true,
+        calloutX: 270,
+        calloutY: 385,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 380,
+        bossVisualRadius: 48,
+      };
+
+      const nanBossY = computeOverheatReticleLabelY({ ...base, bossY: Number.NaN });
+      expect(Number.isFinite(nanBossY)).toBe(true);
+      expect(nanBossY).toBe(408);
+
+      const infBossY = computeOverheatReticleLabelY({ ...base, bossY: Number.POSITIVE_INFINITY });
+      expect(Number.isFinite(infBossY)).toBe(true);
+      expect(infBossY).toBe(408);
+
+      const nanBossX = computeOverheatReticleLabelY({ ...base, bossX: Number.NaN });
+      expect(Number.isFinite(nanBossX)).toBe(true);
+      expect(nanBossX).toBe(408);
+    });
+
+    it('lands cleanly at y=298 below Boss Warning banner when bossWarnVisible blocks belowBossY and aboveBossY < minY instead of jumping to 802', () => {
+      const y = computeOverheatReticleLabelY({
+        reticleX: 270,
+        reticleY: 190,
+        labelHalfW: 40,
+        minY: 142,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: true,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: false,
+        calloutX: 270,
+        calloutY: 318,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 190,
+        bossVisualRadius: 50,
+      });
+      expect(y).toBe(298);
+
+      // If Boss hull or active callout also occupies y=298, y=298 is NOT chosen erroneously
+      const calloutOn298Y = computeOverheatReticleLabelY({
+        reticleX: 270,
+        reticleY: 190,
+        labelHalfW: 40,
+        minY: 142,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: true,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: true,
+        calloutX: 270,
+        calloutY: 294,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 190,
+        bossVisualRadius: 50,
+      });
+      expect(Math.abs(calloutOn298Y - 294)).toBeGreaterThanOrEqual(24);
+      expect(calloutOn298Y).toBeGreaterThanOrEqual(298);
+    });
+
+    it('live renderWorld with Breachfang + "冲锋打断!" keeps overheatReticleLabel 100% clear of BOTH Boss hull and callout', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = createSimState(7320, {
+          totalTides: 15,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        s.sim.phase = 'combat';
+        const breachfang: Asher = {
+          id: 9001,
+          kind: 'tidebringer-breachfang',
+          name: '执潮者 · 蚀壁',
+          tidebringerId: 'tidebringer-breachfang',
+          archetype: 'warden',
+          isBoss: true,
+          x: 270,
+          y: 380,
+          vx: 0,
+          vy: 0,
+          radius: 48,
+          hp: 5000,
+          maxHp: 5000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.35,
+          speed: 0,
+          contactDamage: 20,
+          reward: 0,
+          formIndex: 1,
+          hitFlashMs: 0,
+          entranceComplete: true,
+          phaseTransitionTicks: 0,
+          chargeInterruptStaggerTicks: 90,
+        };
+        s.sim.ashers = [breachfang];
+        s.sim.turret.overheated = true;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.bossBarBoundsApplied = true;
+        s.aimX = 270;
+        s.aimY = 380;
+
+        // Trigger active Boss counterplay callout ("冲锋打断!") right above Breachfang
+        s.showBossCounterplayCallout('冲锋打断!', 270, 380, '#67e8f9', 1200, 'interrupt');
+        expect(s.sweepCalloutTimerMs).toBeGreaterThan(0);
+        expect(s.sweepCalloutLabel.visible).toBe(true);
+
+        s.renderWorld(1);
+        const visualRadius = computeBossVisualRadius(breachfang.radius);
+        expect(s.overheatReticleLabel.visible).toBe(true);
+        expect(Math.abs(s.overheatReticleLabel.y - 380)).toBeGreaterThanOrEqual(visualRadius + 16);
+        expect(
+          Math.abs(s.overheatReticleLabel.y - s.sweepCalloutLabel.y),
+        ).toBeGreaterThanOrEqual(24);
+        expect(s.overheatReticleLabel.y).toBeGreaterThanOrEqual(124);
+        expect(s.overheatReticleLabel.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+
+        // Aiming clear of Breachfang on far-left lane returns to normal reticleY + 28
+        s.aimX = 90;
+        s.aimY = 380;
+        s.renderWorld(1);
+        expect(s.overheatReticleLabel.y).toBe(408);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('6. R3 Subtle Non-Strobing Reticle Throttle Gear-Shift Micro-Cue (160ms, WCAG |ΔL| < 0.085, zero-GC)', () => {
+    it('arms directional 160ms peripheral chevron cue on combat W/S/Up/Down/wheel shifts, decays via monotonic wallSafeDt, and clears on reset/non-combat', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+      const mkWheel = (deltaY: number) => ({ deltaY, deltaMode: 0, preventDefault: vi.fn() });
+
+      try {
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        scene.update(1000, fixedDtMs); // seed clock
+
+        // W upshift -> arms 160ms dir=+1
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        expect(s.reticleThrottleShiftDir).toBe(1);
+
+        // Spoofed inflated delta (wall +4ms, delta = 50ms) decays strictly by 4ms
+        scene.update(1004, 50);
+        expect(s.reticleThrottleShiftMs).toBeCloseTo(156, 5);
+        expect(s.reticleThrottleShiftDir).toBe(1);
+
+        // Backwards timestamp decays by 0ms
+        scene.update(990, 50);
+        expect(s.reticleThrottleShiftMs).toBeCloseTo(156, 5);
+
+        // Downshift via wheel down (+120px) switches cleanly to dir=-1, 160ms
+        s.game.canvas.dispatch('wheel', mkWheel(120));
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        expect(s.reticleThrottleShiftDir).toBe(-1);
+
+        // Decays cleanly to 0 after >= 160ms wall time & resets dir to 0
+        for (let t = 1044; t <= 1204; t += 40) {
+          scene.update(t, 40);
+        }
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+
+        // Clamped boundary no-op (tier=0 + S downshift) does NOT arm cue
+        s.sim.turret.throttleTier = 0;
+        s.keysByCode.get(83)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+
+        // Non-combat (intermission) does NOT arm cue
+        s.sim.phase = 'intermission';
+        s.sim.turret.throttleTier = 1;
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+
+        // Lifecycle resets clear cue immediately
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        s.keysByCode.get(38)?.emit('down', {}, { repeat: false }); // ArrowUp
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        s.openArmory(0);
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+        s.armoryOpen = false;
+
+        s.keysByCode.get(40)?.emit('down', {}, { repeat: false }); // ArrowDown
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        s.enterUpgradePhase();
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        s.freezeEndPhaseVisuals('defeat');
+        expect(s.reticleThrottleShiftMs).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(160);
+        s.startNewRun(7330);
+        expect(s.reticleThrottleShiftMs).toBe(0);
+        expect(s.reticleThrottleShiftDir).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.sim.turret.throttleTier = 1;
+        s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+        expect(s.reticleThrottleShiftMs).toBe(160);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+      expect(s.reticleThrottleShiftMs).toBe(0);
+      expect(s.reticleThrottleShiftDir).toBe(0);
+    });
+
+    it('renders zero-strokePath peripheral chevrons with directional nudge, steady alpha <= 0.32 for Flash-OFF & reducedMotion, monotonic Flash 0%..100%, and strict |ΔL| < 0.085 across all surfaces', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      const srgbToLin = (c: number) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const rgbLum = (rgb: readonly [number, number, number]) =>
+        0.2126 * srgbToLin(rgb[0]) + 0.7152 * srgbToLin(rgb[1]) + 0.0722 * srgbToLin(rgb[2]);
+      const unpack = (h: number) => [(h >>> 16) & 255, (h >>> 8) & 255, h & 255] as const;
+      const blendF = (fg: number, a: number, bg: readonly [number, number, number]) => {
+        const [r, g, b] = unpack(fg);
+        return [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a)] as const;
+      };
+      const blend8 = (fg: number, a: number, bg: readonly [number, number, number]) => {
+        const [r, g, b] = unpack(fg);
+        return [
+          Math.round(r * a + bg[0] * (1 - a)),
+          Math.round(g * a + bg[1] * (1 - a)),
+          Math.round(b * a + bg[2] * (1 - a)),
+        ] as const;
+      };
+
+      type Pt = { readonly x: number; readonly y: number };
+      const cross2 = (ax: number, ay: number, bx: number, by: number) => ax * by - ay * bx;
+      const toCcwTri = (t: {
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }): [Pt, Pt, Pt] | null => {
+        const p0: Pt = { x: t.x0, y: t.y0 };
+        const p1: Pt = { x: t.x1, y: t.y1 };
+        const p2: Pt = { x: t.x2, y: t.y2 };
+        const area2 = cross2(p1.x - p0.x, p1.y - p0.y, p2.x - p0.x, p2.y - p0.y);
+        if (Math.abs(area2) <= 1e-12) return null;
+        return area2 > 0 ? [p0, p1, p2] : [p0, p2, p1];
+      };
+      const triIntersectionArea = (
+        a: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number },
+        b: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number },
+      ): number => {
+        const triA = toCcwTri(a);
+        const triB = toCcwTri(b);
+        if (!triA || !triB) return 0;
+        let poly: Pt[] = [triA[0], triA[1], triA[2]];
+        for (let e = 0; e < 3; e += 1) {
+          const c0 = triB[e]!;
+          const c1 = triB[(e + 1) % 3]!;
+          const cx = c1.x - c0.x;
+          const cy = c1.y - c0.y;
+          const input = poly;
+          poly = [];
+          if (input.length === 0) return 0;
+          for (let i = 0; i < input.length; i += 1) {
+            const sPt = input[i]!;
+            const ePt = input[(i + 1) % input.length]!;
+            const sIn = cross2(cx, cy, sPt.x - c0.x, sPt.y - c0.y) >= 0;
+            const eIn = cross2(cx, cy, ePt.x - c0.x, ePt.y - c0.y) >= 0;
+            const clipHit = (): Pt => {
+              const dx = ePt.x - sPt.x;
+              const dy = ePt.y - sPt.y;
+              const denom = cross2(dx, dy, cx, cy);
+              if (Math.abs(denom) <= 1e-15) return sPt;
+              const t = cross2(c0.x - sPt.x, c0.y - sPt.y, cx, cy) / denom;
+              return { x: sPt.x + t * dx, y: sPt.y + t * dy };
+            };
+            if (eIn) {
+              if (!sIn) poly.push(clipHit());
+              poly.push(ePt);
+            } else if (sIn) {
+              poly.push(clipHit());
+            }
+          }
+        }
+        if (poly.length < 3) return 0;
+        let area2 = 0;
+        for (let i = 0; i < poly.length; i += 1) {
+          const p = poly[i]!;
+          const q = poly[(i + 1) % poly.length]!;
+          area2 += p.x * q.y - q.x * p.y;
+        }
+        return Math.abs(area2) * 0.5;
+      };
+      const totalTriArea = (
+        tris: ReadonlyArray<{
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+        }>,
+      ): number =>
+        tris.reduce(
+          (acc, t) =>
+            acc + Math.abs(cross2(t.x1 - t.x0, t.y1 - t.y0, t.x2 - t.x0, t.y2 - t.y0)) * 0.5,
+          0,
+        );
+      const totalTriOverlapArea = (
+        tris: ReadonlyArray<{
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+        }>,
+      ): number => {
+        let sum = 0;
+        for (let i = 0; i < tris.length; i += 1) {
+          for (let j = i + 1; j < tris.length; j += 1) {
+            sum += triIntersectionArea(tris[i]!, tris[j]!);
+          }
+        }
+        return sum;
+      };
+
+      try {
+        s.sim.phase = 'combat';
+        s.sim.ashers = [];
+        s.sim.turret.overheated = false;
+        s.aimX = 270;
+        s.aimY = 360;
+        s.fxGfx.recordTriangles = true;
+
+        const collectShiftTris = () =>
+          s.fxGfx.triangles.filter((tri) => {
+            const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+            const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+            const dx = Math.abs(cx - 270);
+            const dy = Math.abs(cy - 360);
+            return dx >= 19 && dx <= 28 && dy <= 10;
+          });
+
+        // 1. Directional nudge: upshift (+1) sits above reticleY, downshift (-1) sits below reticleY, reducedMotion stays centered
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.prefersReducedMotion = false;
+        s.reticleThrottleShiftMs = 160;
+        s.reticleThrottleShiftDir = 1;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.fxGfx.strokePathCalls).toBe(0);
+        const upTris = collectShiftTris();
+        expect(upTris).toHaveLength(8);
+        expect(totalTriArea(upTris)).toBeCloseTo(43.9436, 2);
+        expect(totalTriOverlapArea(upTris), 'upshift chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
+        const upMeanY =
+          upTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / upTris.length;
+        expect(upMeanY).toBeLessThan(360);
+
+        s.reticleThrottleShiftMs = 160;
+        s.reticleThrottleShiftDir = -1;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.fxGfx.strokePathCalls).toBe(0);
+        const downTris = collectShiftTris();
+        expect(downTris).toHaveLength(8);
+        expect(totalTriArea(downTris)).toBeCloseTo(43.9436, 2);
+        expect(totalTriOverlapArea(downTris), 'downshift chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
+        const downMeanY =
+          downTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / downTris.length;
+        expect(downMeanY).toBeGreaterThan(360);
+        expect(upTris[0]!.color).not.toBe(downTris[0]!.color);
+
+        // reducedMotion = true: steady calm alpha <= 0.32 AND zero vertical motion nudge (centered at 360)
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: true,
+        };
+        s.reticleThrottleShiftMs = 160;
+        s.reticleThrottleShiftDir = 1;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const rmTris = collectShiftTris();
+        expect(rmTris).toHaveLength(8);
+        expect(totalTriOverlapArea(rmTris), 'reducedMotion chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
+        const rmMeanY =
+          rmTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmTris.length;
+        expect(rmMeanY).toBeCloseTo(360, 0);
+        for (const t of rmTris) {
+          expect(t.alpha).toBeLessThanOrEqual(0.32);
+        }
+
+        // 2. WCAG 2.1 SC 2.3.1 audit across Flash 0%..100%, reducedMotion, ALL 6+ road surfaces, #bc8025 hazard stripe, & 1x/2x Warder/Bulwark/emerald-teal auras
+        const flashLevels = [
+          { flashEnabled: false, flashIntensity: 0, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.01, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.25, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.5, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 1.0, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 1.0, reducedMotion: true },
+        ] as const;
+        const auraLayers = [
+          { tag: 'warder', hex: 0x67e8f9, alpha: 0.14 },
+          { tag: 'bulwarkBlue', hex: 0x38bdf8, alpha: 0.14 },
+          { tag: 'bulwarkAmber', hex: 0xfbbf24, alpha: 0.18 },
+          { tag: 'emeraldTeal', hex: 0x2dd4bf, alpha: 0.14 },
+        ] as const;
+        const surfaces: Array<{
+          label: string;
+          rgbF: readonly [number, number, number];
+          rgb8: readonly [number, number, number];
+        }> = [];
+        for (const hex of [
+          0x181c23,
+          0x1e2027,
+          0x25282f,
+          0x2f343e,
+          0x333845,
+          0x464b56,
+          0x4e5460,
+          0xbc8025,
+        ] as const) {
+          const baseRgb = unpack(hex);
+          surfaces.push({ label: `#${hex.toString(16)}`, rgbF: baseRgb, rgb8: baseRgb });
+          for (const aura of auraLayers) {
+            const f1 = blendF(aura.hex, aura.alpha, baseRgb);
+            const b1 = blend8(aura.hex, aura.alpha, baseRgb);
+            surfaces.push({ label: `#${hex.toString(16)}+1x${aura.tag}`, rgbF: f1, rgb8: b1 });
+            const f2 = blendF(aura.hex, aura.alpha, f1);
+            const b2 = blend8(aura.hex, aura.alpha, b1);
+            surfaces.push({ label: `#${hex.toString(16)}+2x${aura.tag}`, rgbF: f2, rgb8: b2 });
+          }
+        }
+
+        for (const dir of [1, -1] as const) {
+          const sampled: Array<{
+            fi: number;
+            reducedMotion: boolean;
+            color: number;
+            alpha: number;
+          }> = [];
+          for (const lvl of flashLevels) {
+            s.accessibility = {
+              ...DEFAULT_ACCESSIBILITY,
+              flashEnabled: lvl.flashEnabled,
+              flashIntensity: lvl.flashIntensity,
+              reducedMotion: lvl.reducedMotion,
+            };
+            s.prefersReducedMotion = false;
+            s.reticleThrottleShiftMs = 160;
+            s.reticleThrottleShiftDir = dir;
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            expect(s.fxGfx.strokePathCalls).toBe(0);
+            const tris = collectShiftTris();
+            expect(tris).toHaveLength(8);
+            expect(
+              totalTriOverlapArea(tris),
+              `dir=${dir} fi=${lvl.flashIntensity} rm=${lvl.reducedMotion} zero self-overlap`,
+            ).toBeLessThanOrEqual(1e-6);
+            if (!lvl.flashEnabled || lvl.reducedMotion) {
+              expect(tris[0]!.alpha).toBeLessThanOrEqual(0.32);
+            }
+            sampled.push({
+              fi: lvl.flashIntensity,
+              reducedMotion: lvl.reducedMotion,
+              color: tris[0]!.color,
+              alpha: tris[0]!.alpha,
+            });
+          }
+
+          for (const surf of surfaces) {
+            const bgLumF = rgbLum(surf.rgbF);
+            const bgLum8 = rgbLum(surf.rgb8);
+            let prevF = -1;
+            let prev8 = -1;
+            for (const pt of sampled) {
+              const lf = rgbLum(blendF(pt.color, pt.alpha, surf.rgbF));
+              const l8 = rgbLum(blend8(pt.color, pt.alpha, surf.rgb8));
+              expect(
+                Math.abs(lf - bgLumF),
+                `dir=${dir} ${surf.label} fi=${pt.fi} rm=${pt.reducedMotion} float |ΔL| < 0.085`,
+              ).toBeLessThan(0.085);
+              expect(
+                Math.abs(l8 - bgLum8),
+                `dir=${dir} ${surf.label} fi=${pt.fi} rm=${pt.reducedMotion} 8-bit |ΔL| < 0.085`,
+              ).toBeLessThan(0.085);
+              if (!pt.reducedMotion && !surf.label.startsWith('#bc8025+')) {
+                expect(lf).toBeGreaterThanOrEqual(prevF - 1e-9);
+                expect(l8).toBeGreaterThanOrEqual(prev8 - 1e-9);
+                prevF = lf;
+                prev8 = l8;
+              }
+            }
+          }
+        }
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
     });
   });
 });
