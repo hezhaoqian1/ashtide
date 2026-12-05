@@ -1051,16 +1051,27 @@ const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
   cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
 };
 
+const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
+  id: 'ash-warder-surge',
+  baseAshlingId: 'ash-warder',
+  affixId: 'surge',
+  name: '疾袭灰幕护卫',
+  debutTide: 12,
+  cue: '提速22%紧跟前排撑开32%减伤灰幕 · 先狙断幕',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
  * - Commit E2: #7 slag-aegis (`slag-aegis-bastion`, bastion T11+)
  * - Commit E3: #10 flare-skitter (`flare-skitter-surge`, surge T11+)
+ * - Commit E4: #9 ash-warder (`ash-warder-surge`, surge T12+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
   SLAG_AEGIS_BASTION,
   FLARE_SKITTER_SURGE_VARIANT,
+  ASH_WARDER_SURGE,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1069,6 +1080,7 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [CINDER_BROOD_FISSION_VARIANT.id]: CINDER_BROOD_FISSION_VARIANT,
   [SLAG_AEGIS_BASTION.id]: SLAG_AEGIS_BASTION,
   [FLARE_SKITTER_SURGE_VARIANT.id]: FLARE_SKITTER_SURGE_VARIANT,
+  [ASH_WARDER_SURGE.id]: ASH_WARDER_SURGE,
 };
 
 /**
@@ -1077,6 +1089,7 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
  * - Commit E1: #11 cinder-brood (`fission`) on T12/T14/T16/T19
  * - Commit E2: #7 slag-aegis (`bastion`) on T11/T14/T17/T19
  * - Commit E3: #10 flare-skitter (`surge`) on T11/T13/T16/T18
+ * - Commit E4: #9 ash-warder (`surge`) on T12/T14/T17/T18
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1108,6 +1121,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 3.0,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 5.5,
+      intervalSec: 4.4,
+      replaceBaseCount: 1,
+    },
   ],
   13: [
     {
@@ -1134,6 +1155,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 5.1,
       intervalSec: 4.6,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 6.1,
+      intervalSec: 4.8,
       replaceBaseCount: 1,
     },
   ],
@@ -1164,6 +1193,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 3.8,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 9.6,
+      intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
   ],
   18: [
     {
@@ -1173,6 +1210,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 3.0,
       intervalSec: 3.4,
       replaceBaseCount: 2,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 9.3,
+      intervalSec: 4.1,
+      replaceBaseCount: 1,
     },
   ],
   19: [
