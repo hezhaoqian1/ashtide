@@ -3245,7 +3245,11 @@ function applyDamageToAsher(
     state.scrap += earnedReward;
     state.score += earnedReward * 10;
 
-    events.push({
+    const nativeIsSplit =
+      asher.archetype === 'splitter' ||
+      (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0);
+    const killEventIdx = events.length;
+    const killEvent: Extract<SimEvent, { type: 'kill' }> = {
       type: 'kill',
       tick: state.tick,
       targetId: asher.id,
@@ -3257,12 +3261,10 @@ function applyDamageToAsher(
       overkillDamage,
       isCrit: params.isCrit,
       isBoss: asher.isBoss,
-      isSplit:
-        asher.archetype === 'splitter' ||
-        (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) ||
-        (!asher.isBoss && asher.eliteAffix === 'fission'),
+      isSplit: nativeIsSplit,
       reward: earnedReward,
-    });
+    };
+    events.push(killEvent);
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
     notifySummonedEscortKilled(state, asher, events);
@@ -3499,7 +3501,10 @@ function applyDamageToAsher(
       splitSpawned = spawnSplitOffspring(state, asher, events);
     }
     if (asher.eliteAffix === 'fission') {
-      spawnFissionAffixOffspring(state, asher, events, splitSpawned);
+      const fissionSpawned = spawnFissionAffixOffspring(state, asher, events, splitSpawned);
+      if (fissionSpawned > 0 && !nativeIsSplit) {
+        events[killEventIdx] = { ...killEvent, isSplit: true };
+      }
     }
   }
 }
