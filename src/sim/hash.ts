@@ -819,6 +819,13 @@ export function hashSimState(state: SimState): string {
 
   h = hashString(h, state.activeDraftKind ?? '');
 
+  if (Array.isArray(state.recentOfferedCardIds) && state.recentOfferedCardIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x44524631), state.recentOfferedCardIds.length);
+    for (let i = 0; i < state.recentOfferedCardIds.length; i += 1) {
+      h = hashString(h, state.recentOfferedCardIds[i] ?? '');
+    }
+  }
+
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     h = hashString(h, state.appliedUpgrades[i]!);

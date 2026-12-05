@@ -1158,18 +1158,38 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
         .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
         .filter((g): g is string => typeof g === 'string' && g.length > 0),
     );
+    const appliedDevIds = new Set(devInternals.sim.appliedUpgrades);
+    const appliedConflictBlockedIds = new Set<string>();
+    for (const id of appliedDevIds) {
+      const appliedDef = ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id);
+      if (
+        appliedDef !== undefined &&
+        'conflictsWithCardIds' in appliedDef.draftPolicy &&
+        appliedDef.draftPolicy.conflictsWithCardIds !== undefined
+      ) {
+        for (const cid of appliedDef.draftPolicy.conflictsWithCardIds) {
+          appliedConflictBlockedIds.add(cid);
+        }
+      }
+    }
+    const conflictsWithApplied = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+      appliedConflictBlockedIds.has(c.id) ||
+      ('conflictsWithCardIds' in c.draftPolicy &&
+        (c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedDevIds.has(cid)));
     const cardRequiresBurn = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
       'requiresBurnSource' in c.draftPolicy && c.draftPolicy.requiresBurnSource === true;
     const simHasBurnSource = (sim: SimState): boolean =>
-      (sim.turret.spec.burnDurationSec ?? 0) > 0 || sim.expansionMods?.hasEmberDetonator === true;
+      (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
+      sim.expansionMods?.hasEmberDetonator === true ||
+      sim.expansionMods?.hasSlagMineStake === true;
     const devHasBurn = simHasBurnSource(devInternals.sim);
     const expectedFullTidereelCards = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
       (c) =>
         !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
         (!cardRequiresBurn(c) || devHasBurn || devEligibleUnion.has(c.id)) &&
         (devEligibleUnion.has(c.id) ||
-          !c.draftPolicy.exclusiveGroup ||
-          !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
+          ((!c.draftPolicy.exclusiveGroup || !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
+            !conflictsWithApplied(c))),
     );
 
     expect(devEligibleUnion.size).toBe(expectedFullTidereelCards.length);

@@ -7,13 +7,21 @@ import {
   type AnyUpgradeCardDef,
   type ExpansionUpgradeCardDef,
 } from '../data/cardsExpansion.ts';
-import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
+import {
+  canDraftCard,
+  filterEligibleCards,
+  generateDraftOffer,
+  generateFieldTuningOffer,
+  getTideDraftKind,
+  hasBuildBurnSource,
+} from '../data/draft.ts';
 import { FIELD_TUNINGS } from '../data/tunings.ts';
 import type {
   CardCategory,
   CardEffect,
   FieldTuningDef,
   TideDraftKind,
+  TurretId,
   UpgradeCardDef,
 } from '../data/types.ts';
 import {
@@ -44,7 +52,7 @@ export {
 } from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
-export { getTideDraftKind } from '../data/draft.ts';
+export { canDraftCard, getTideDraftKind, hasBuildBurnSource } from '../data/draft.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
@@ -374,6 +382,82 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
   return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 }
 
+const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
+  EXPANSION_UPGRADE_CARDS.map((card) => card.id),
+);
+
+interface SimDraftContext {
+  readonly turretId: TurretId;
+  readonly upcomingTide: number;
+  readonly ownedStacks: Map<string, number>;
+  readonly ownedCardIds: Set<string>;
+  readonly catalog: readonly AnyUpgradeCardDef[];
+  readonly hasBurnSource: boolean;
+}
+
+function buildSimDraftContext(
+  state: SimState,
+  pool: readonly AnyUpgradeCardDef[],
+): SimDraftContext {
+  const ownedStacks = new Map<string, number>();
+  const ownedCardIds = new Set<string>();
+  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+    const id = state.appliedUpgrades[i]!;
+    ownedStacks.set(id, (ownedStacks.get(id) ?? 0) + 1);
+    ownedCardIds.add(id);
+  }
+
+  let catalog: readonly AnyUpgradeCardDef[] = pool;
+  if (ownedCardIds.size > 0) {
+    let poolIds: Set<string> | null = null;
+    let extraDefs: AnyUpgradeCardDef[] | null = null;
+    for (const appliedId of ownedCardIds) {
+      if (poolIds === null) {
+        poolIds = new Set<string>();
+        for (let i = 0; i < pool.length; i += 1) {
+          poolIds.add(pool[i]!.id);
+        }
+      }
+      if (poolIds.has(appliedId)) {
+        continue;
+      }
+      const def = ALL_CARD_BY_ID[appliedId];
+      if (def !== undefined) {
+        if (extraDefs === null) {
+          extraDefs = [];
+        }
+        extraDefs.push(def);
+      }
+    }
+    if (extraDefs !== null) {
+      catalog = pool.concat(extraDefs);
+    }
+  }
+
+  const turretId = state.turret.spec.id as TurretId;
+  const specBurnDur = state.turret.spec.burnDurationSec;
+  const specBurnDps = state.turret.spec.burnDps;
+  const hasNativeSpecBurn =
+    typeof specBurnDur === 'number' &&
+    Number.isFinite(specBurnDur) &&
+    specBurnDur > 0 &&
+    (specBurnDps === undefined || (Number.isFinite(specBurnDps) && specBurnDps > 0));
+  const hasBurnSource =
+    hasNativeSpecBurn ||
+    state.expansionMods?.hasEmberDetonator === true ||
+    state.expansionMods?.hasSlagMineStake === true ||
+    hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
+
+  return {
+    turretId,
+    upcomingTide: state.tide + 1,
+    ownedStacks,
+    ownedCardIds,
+    catalog,
+    hasBurnSource,
+  };
+}
+
 function isCardEligible(
   state: SimState,
   card: AnyUpgradeCardDef,
@@ -383,106 +467,25 @@ function isCardEligible(
     return false;
   }
 
-  const policy = card.draftPolicy;
-  const upcomingTide = state.tide + 1;
-  const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
-  if (!Number.isFinite(upcomingTide) || upcomingTide < minTide) {
+  const ctx = buildSimDraftContext(state, pool);
+  if (!Number.isFinite(ctx.upcomingTide)) {
     return false;
   }
 
-  const maxStacks = Math.trunc(sanitizeFinite(policy.maxStacks, 1, 0, 1_000));
-  if (getUpgradeStackCount(state, card.id) >= maxStacks) {
-    return false;
-  }
-
-  if (
-    policy.excludedTurrets !== undefined &&
-    policy.excludedTurrets.some((tid) => tid === state.turret.spec.id)
-  ) {
-    return false;
-  }
-
-  if (
-    'requiresBurnSource' in policy &&
-    policy.requiresBurnSource === true &&
-    !(
-      (state.turret.spec.burnDurationSec ?? 0) > 0 ||
-      state.expansionMods?.hasEmberDetonator === true ||
-      state.expansionMods?.hasSlagMineStake === true
-    )
-  ) {
-    return false;
-  }
-
-  if (policy.exclusiveGroup !== undefined) {
-    for (let i = 0; i < pool.length; i += 1) {
-      const other = pool[i]!;
-      if (
-        other.id !== card.id &&
-        other.draftPolicy.exclusiveGroup === policy.exclusiveGroup &&
-        getUpgradeStackCount(state, other.id) > 0
-      ) {
-        return false;
-      }
-    }
-  }
-
-  if (
-    'conflictsWithCardIds' in policy &&
-    policy.conflictsWithCardIds !== undefined &&
-    policy.conflictsWithCardIds.length > 0
-  ) {
-    for (let i = 0; i < policy.conflictsWithCardIds.length; i += 1) {
-      const conflictId = policy.conflictsWithCardIds[i]!;
-      if (conflictId !== card.id && getUpgradeStackCount(state, conflictId) > 0) {
-        return false;
-      }
-    }
-  }
-
-  if (state.appliedUpgrades.length > 0) {
-    for (let i = 0; i < pool.length; i += 1) {
-      const other = pool[i]!;
-      if (other.id === card.id || getUpgradeStackCount(state, other.id) <= 0) {
-        continue;
-      }
-      const otherPolicy = other.draftPolicy;
-      if (
-        'conflictsWithCardIds' in otherPolicy &&
-        otherPolicy.conflictsWithCardIds !== undefined &&
-        otherPolicy.conflictsWithCardIds.includes(card.id)
-      ) {
-        return false;
-      }
-    }
-    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-      const appliedId = state.appliedUpgrades[i]!;
-      if (appliedId === card.id) {
-        continue;
-      }
-      let inPool = false;
-      for (let j = 0; j < pool.length; j += 1) {
-        if (pool[j]!.id === appliedId) {
-          inPool = true;
-          break;
-        }
-      }
-      if (inPool) {
-        continue;
-      }
-      const def = ALL_CARD_BY_ID[appliedId];
-      if (
-        def !== undefined &&
-        'conflictsWithCardIds' in def.draftPolicy &&
-        def.draftPolicy.conflictsWithCardIds !== undefined &&
-        def.draftPolicy.conflictsWithCardIds.includes(card.id)
-      ) {
-        return false;
-      }
-    }
-  }
-
-  return true;
+  return canDraftCard(
+    card,
+    ctx.catalog,
+    ctx.turretId,
+    ctx.upcomingTide,
+    ctx.ownedStacks,
+    undefined,
+    {
+      hasBurnSource: ctx.hasBurnSource,
+      ownedCardIds: ctx.ownedCardIds,
+      allCards: ctx.catalog,
+      canDraftCard: (candidate) => isCardImplemented(candidate as AnyUpgradeCardDef),
+    },
+  );
 }
 
 export function countEligibleUpgrades(
@@ -490,19 +493,35 @@ export function countEligibleUpgrades(
   cardPool?: readonly AnyUpgradeCardDef[],
 ): number {
   const pool = resolveCardPool(state, cardPool);
+  const ctx = buildSimDraftContext(state, pool);
+  if (!Number.isFinite(ctx.upcomingTide)) {
+    return 0;
+  }
   const seen = new Set<string>();
-  let count = 0;
+  const uniqueImplemented: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < pool.length; i += 1) {
     const card = pool[i]!;
-    if (seen.has(card.id)) {
+    if (seen.has(card.id) || !isCardImplemented(card)) {
       continue;
     }
     seen.add(card.id);
-    if (isCardEligible(state, card, pool)) {
-      count += 1;
-    }
+    uniqueImplemented.push(card);
   }
-  return count;
+  if (uniqueImplemented.length === 0) {
+    return 0;
+  }
+  return filterEligibleCards(
+    uniqueImplemented,
+    ctx.turretId,
+    ctx.upcomingTide,
+    ctx.ownedStacks,
+    undefined,
+    {
+      hasBurnSource: ctx.hasBurnSource,
+      ownedCardIds: ctx.ownedCardIds,
+      allCards: ctx.catalog,
+    },
+  ).length;
 }
 
 function isExpansionCardId(cardId: string): boolean {
@@ -518,15 +537,6 @@ function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
   return false;
 }
 
-function shuffleDeterministic(state: SimState, items: AnyUpgradeCardDef[]): void {
-  for (let i = items.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(nextFloat(state) * (i + 1));
-    const tmp = items[i]!;
-    items[i] = items[j]!;
-    items[j] = tmp;
-  }
-}
-
 export function recordOfferedRuleCards(
   state: SimState,
   choices: readonly UpgradeChoiceView[],
@@ -535,11 +545,6 @@ export function recordOfferedRuleCards(
   if (choices.length === 0) {
     return;
   }
-  const pool = resolveCardPool(state, cardPool);
-  if (!poolHasExpansionCards(pool)) {
-    return;
-  }
-  const em = getOrCreateExpansionMods(state);
   const offeredIds: string[] = [];
   let offeredExpansion = false;
   for (let i = 0; i < choices.length; i += 1) {
@@ -549,7 +554,14 @@ export function recordOfferedRuleCards(
       offeredExpansion = true;
     }
   }
-  em.lastOfferedRuleCardIds = offeredIds;
+  state.recentOfferedCardIds = offeredIds;
+
+  const pool = resolveCardPool(state, cardPool);
+  if (!poolHasExpansionCards(pool)) {
+    return;
+  }
+  const em = getOrCreateExpansionMods(state);
+  em.lastOfferedRuleCardIds = offeredIds.slice();
   const prevDry = Number.isFinite(em.consecutiveNoExpansionDrafts)
     ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
     : 0;
@@ -567,76 +579,80 @@ export function rollUpgradeChoices(
   }
 
   const pool = resolveCardPool(state, cardPool);
-  const eligible: AnyUpgradeCardDef[] = [];
-  const seenIds = new Set<string>();
-  for (let i = 0; i < pool.length; i += 1) {
-    const card = pool[i]!;
-    if (seenIds.has(card.id)) {
-      continue;
-    }
-    seenIds.add(card.id);
-    if (isCardEligible(state, card, pool)) {
-      eligible.push(card);
-    }
-  }
-
-  if (eligible.length === 0) {
+  const ctx = buildSimDraftContext(state, pool);
+  if (!Number.isFinite(ctx.upcomingTide)) {
     return [];
   }
 
-  const take = Math.min(targetCount, eligible.length);
-  let ordered: AnyUpgradeCardDef[];
-
-  if (take < eligible.length && poolHasExpansionCards(pool)) {
-    const em = state.expansionMods;
-    const recentIds = em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
-      ? em.lastOfferedRuleCardIds
-      : [];
-    const fresh: AnyUpgradeCardDef[] = [];
-    const recent: AnyUpgradeCardDef[] = [];
-    for (let i = 0; i < eligible.length; i += 1) {
-      const card = eligible[i]!;
-      if (recentIds.includes(card.id)) {
-        recent.push(card);
-      } else {
-        fresh.push(card);
-      }
+  // Deduplicate and drop unimplemented stubs BEFORE generateDraftOffer so stubs
+  // never distort 'auto' category-imbalance detection.
+  const seenIds = new Set<string>();
+  const implementedPool: AnyUpgradeCardDef[] = [];
+  for (let i = 0; i < pool.length; i += 1) {
+    const card = pool[i]!;
+    if (seenIds.has(card.id) || !isCardImplemented(card)) {
+      continue;
     }
-    shuffleDeterministic(state, fresh);
-    shuffleDeterministic(state, recent);
-    ordered = fresh.concat(recent);
+    seenIds.add(card.id);
+    implementedPool.push(card);
+  }
 
-    const dryStreak =
-      em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
-        ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
-        : 0;
-    if (dryStreak >= 1) {
-      let hasExpInTake = false;
-      for (let i = 0; i < take; i += 1) {
-        if (isExpansionCardId(ordered[i]!.id)) {
-          hasExpInTake = true;
-          break;
-        }
-      }
-      if (!hasExpInTake) {
-        for (let k = take; k < ordered.length; k += 1) {
-          if (isExpansionCardId(ordered[k]!.id)) {
-            const swapIdx = Math.floor(nextFloat(state) * take);
-            const tmp = ordered[swapIdx]!;
-            ordered[swapIdx] = ordered[k]!;
-            ordered[k] = tmp;
-            break;
-          }
-        }
-      }
+  if (implementedPool.length === 0) {
+    return [];
+  }
+
+  const em = state.expansionMods;
+  const recentOfferedCardIds =
+    state.recentOfferedCardIds !== undefined
+      ? state.recentOfferedCardIds.length > 0
+        ? state.recentOfferedCardIds
+        : undefined
+      : em !== undefined &&
+          Array.isArray(em.lastOfferedRuleCardIds) &&
+          em.lastOfferedRuleCardIds.length > 0
+        ? em.lastOfferedRuleCardIds
+        : undefined;
+
+  const dryStreak =
+    em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
+      ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+      : 0;
+  const preferredCardIds =
+    dryStreak >= 1 && poolHasExpansionCards(implementedPool) ? EXPANSION_CARD_ID_SET : undefined;
+
+  const offer = generateDraftOffer<AnyUpgradeCardDef>({
+    cards: implementedPool,
+    turretId: ctx.turretId,
+    tideNumber: ctx.upcomingTide,
+    ownedStacks: ctx.ownedStacks,
+    offerCount: targetCount,
+    rng: { next: () => nextFloat(state) },
+    hasBurnSource: ctx.hasBurnSource,
+    ownedCardIds: ctx.ownedCardIds,
+    allCards: ctx.catalog,
+    recentOfferedCardIds,
+    preferredCardIds,
+    categoryBalanceMode: 'auto',
+  });
+
+  if (offer.choices.length === 0) {
+    return [];
+  }
+
+  const ordered: AnyUpgradeCardDef[] = [...offer.choices];
+  // When dry-streak pity pins a preferred expansion card as anchor (slot 0),
+  // swap slot 0 uniformly across offered slots so slot placement stays unbiased.
+  if (preferredCardIds !== undefined && ordered.length > 1) {
+    const swapIdx = Math.floor(nextFloat(state) * ordered.length);
+    if (swapIdx > 0) {
+      const tmp = ordered[0]!;
+      ordered[0] = ordered[swapIdx]!;
+      ordered[swapIdx] = tmp;
     }
-  } else {
-    shuffleDeterministic(state, eligible);
-    ordered = eligible;
   }
 
   const choices: UpgradeChoiceView[] = [];
-  for (let i = 0; i < take; i += 1) {
+  for (let i = 0; i < ordered.length; i += 1) {
     const card = ordered[i]!;
     const visualMeta = getCardVisualMeta(card.id);
     choices.push({
