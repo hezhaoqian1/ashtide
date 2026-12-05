@@ -44,6 +44,14 @@ export interface BotControllerState {
   aegisEmpoweredShotsLeft: number;
 }
 
+export interface CardConflictCatalogEntry {
+  readonly id: string;
+  readonly draftPolicy?: {
+    readonly exclusiveGroup?: string;
+    readonly conflictsWithCardIds?: readonly string[];
+  };
+}
+
 export interface BotCardConstants {
   readonly adrenalineFireRatePer10PctMissing?: number;
   readonly adrenalineHeatPer10PctMissing?: number;
@@ -63,6 +71,11 @@ export interface BotCardConstants {
   readonly trifurcateDamageMult?: number;
   readonly slagMineMortarFuseAddSec?: number;
   readonly vacuumSlipstreamHeatMult?: number;
+  readonly coldBoreColdThreshold?: number;
+  readonly coldBoreHotThreshold?: number;
+  readonly coldBorePassiveCoolMult?: number;
+  readonly aegisShieldCost?: number;
+  readonly cardConflicts?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface BotColdBoreCardConstants {
@@ -190,6 +203,93 @@ export interface BotPolicyRuntime {
 }
 
 /**
+ * Pure SSOT helper deriving a canonical, symmetric, lexicographically sorted
+ * card-conflict map from BOTH `draftPolicy.exclusiveGroup` and
+ * `draftPolicy.conflictsWithCardIds` across a card catalog without mutating inputs.
+ */
+export function buildCardConflictMap(
+  cards: readonly CardConflictCatalogEntry[],
+): Readonly<Record<string, readonly string[]>> {
+  const isSafeKey = (k: string): boolean =>
+    k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+  const adjacency = new Map<string, Set<string>>();
+  const byExclusiveGroup = new Map<string, string[]>();
+  const addSymmetricEdge = (a: string, b: string): void => {
+    if (!isSafeKey(a) || !isSafeKey(b) || a === b) {
+      return;
+    }
+    let setA = adjacency.get(a);
+    if (!setA) {
+      setA = new Set<string>();
+      adjacency.set(a, setA);
+    }
+    setA.add(b);
+    let setB = adjacency.get(b);
+    if (!setB) {
+      setB = new Set<string>();
+      adjacency.set(b, setB);
+    }
+    setB.add(a);
+  };
+
+  for (let i = 0; i < cards.length; i += 1) {
+    const card = cards[i];
+    if (!card || typeof card.id !== 'string' || !isSafeKey(card.id)) {
+      continue;
+    }
+    const policy = card.draftPolicy;
+    if (!policy) {
+      continue;
+    }
+    if (typeof policy.exclusiveGroup === 'string' && policy.exclusiveGroup.length > 0) {
+      let members = byExclusiveGroup.get(policy.exclusiveGroup);
+      if (!members) {
+        members = [];
+        byExclusiveGroup.set(policy.exclusiveGroup, members);
+      }
+      members.push(card.id);
+    }
+    if (Array.isArray(policy.conflictsWithCardIds)) {
+      for (let j = 0; j < policy.conflictsWithCardIds.length; j += 1) {
+        const otherId = policy.conflictsWithCardIds[j];
+        if (typeof otherId === 'string') {
+          addSymmetricEdge(card.id, otherId);
+        }
+      }
+    }
+  }
+
+  for (const members of byExclusiveGroup.values()) {
+    for (let i = 0; i < members.length; i += 1) {
+      const a = members[i];
+      if (!a) {
+        continue;
+      }
+      for (let j = i + 1; j < members.length; j += 1) {
+        const b = members[j];
+        if (b) {
+          addSymmetricEdge(a, b);
+        }
+      }
+    }
+  }
+
+  const out: Record<string, readonly string[]> = {};
+  const sortedIds = Array.from(adjacency.keys()).sort();
+  for (let i = 0; i < sortedIds.length; i += 1) {
+    const id = sortedIds[i];
+    if (!id) {
+      continue;
+    }
+    const peers = adjacency.get(id);
+    if (peers && peers.size > 0) {
+      out[id] = Array.from(peers).sort();
+    }
+  }
+  return out;
+}
+
+/**
  * Pure, self-contained bot policy runtime factory with ZERO external runtime imports
  * or outer-scope variable captures. Because its function body has no free variables,
  * `(${createBotPolicyRuntime.toString()})()` can be injected directly into
@@ -301,7 +401,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
       : 1.12;
-  // [R46-5] Commit 5B #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 54% hot, 0.90x passive cool)
+  // [R46-5 / R47-A] Commit 5B #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 54% hot, 0.90x passive cool)
   const COLD_BORE_COLD_THRESHOLD =
     typeof cardConstants?.coldBoreColdThreshold === 'number' &&
     Number.isFinite(cardConstants.coldBoreColdThreshold)
@@ -317,6 +417,101 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.coldBorePassiveCoolMult)
       ? Math.min(2, Math.max(0.1, cardConstants.coldBorePassiveCoolMult))
       : 0.9;
+  // [R47-A] #49 survival-aegis-discharge shieldCostPerTrigger SSOT default (4 on main@af78093)
+  const AEGIS_SHIELD_COST =
+    typeof cardConstants?.aegisShieldCost === 'number' &&
+    Number.isFinite(cardConstants.aegisShieldCost)
+      ? Math.min(48, Math.max(1, cardConstants.aegisShieldCost))
+      : 4;
+  // [R47-A] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
+  // synced 1:1 with ALL_UPGRADE_CARDS on main@af78093 (including #24 <-> #22).
+  const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
+    'ballistics-casing-bypass': ['tide-armor-salvage-bounty'],
+    'ballistics-trifurcate-prism': ['tide-narrow-choke'],
+    'chassis-cold-bore-chamber': ['chassis-redline-governor'],
+    'chassis-furnace-overpressure': [
+      'chassis-overheat-blast',
+      'chassis-redline-governor',
+      'survival-emergency-purge-shield',
+    ],
+    'chassis-overheat-blast': [
+      'chassis-furnace-overpressure',
+      'survival-emergency-purge-shield',
+    ],
+    'chassis-redline-governor': [
+      'chassis-cold-bore-chamber',
+      'chassis-furnace-overpressure',
+    ],
+    'survival-aegis-discharge': ['survival-kinetic-bulwark-slam'],
+    'survival-emergency-purge-shield': [
+      'chassis-furnace-overpressure',
+      'chassis-overheat-blast',
+    ],
+    'survival-kinetic-bulwark-slam': ['survival-aegis-discharge'],
+    'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
+    'tide-narrow-choke': ['ballistics-trifurcate-prism'],
+  };
+  const normalizeCardConflicts = (
+    raw: Readonly<Record<string, readonly string[]>>,
+  ): Readonly<Record<string, readonly string[]>> => {
+    const isSafeKey = (k: string): boolean =>
+      k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+    const adj = new Map<string, Set<string>>();
+    const addEdge = (a: string, b: string): void => {
+      if (!isSafeKey(a) || !isSafeKey(b) || a === b) {
+        return;
+      }
+      let setA = adj.get(a);
+      if (!setA) {
+        setA = new Set<string>();
+        adj.set(a, setA);
+      }
+      setA.add(b);
+      let setB = adj.get(b);
+      if (!setB) {
+        setB = new Set<string>();
+        adj.set(b, setB);
+      }
+      setB.add(a);
+    };
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k || !Object.prototype.hasOwnProperty.call(raw, k)) {
+        continue;
+      }
+      const list = raw[k];
+      if (!Array.isArray(list)) {
+        continue;
+      }
+      for (let j = 0; j < list.length; j += 1) {
+        const other = list[j];
+        if (typeof other === 'string') {
+          addEdge(k, other);
+        }
+      }
+    }
+    const normalized: Record<string, readonly string[]> = {};
+    const sortedKeys = Array.from(adj.keys()).sort();
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+      const k = sortedKeys[i];
+      if (!k) {
+        continue;
+      }
+      const peers = adj.get(k);
+      if (peers && peers.size > 0) {
+        normalized[k] = Array.from(peers).sort();
+      }
+    }
+    return normalized;
+  };
+  const CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> =
+    cardConstants?.cardConflicts !== undefined &&
+    typeof cardConstants.cardConflicts === 'object' &&
+    cardConstants.cardConflicts !== null &&
+    !Array.isArray(cardConstants.cardConflicts)
+      ? normalizeCardConflicts(cardConstants.cardConflicts)
+      : normalizeCardConflicts(DEFAULT_CARD_CONFLICTS);
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -2134,10 +2329,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
               controller.aegisForgedShots = 0;
             }
           } else if (
-            controller.aegisBarrierBudget >= 6 &&
+            controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
             tick >= controller.aegisDischargeCooldownUntilTick
           ) {
-            controller.aegisBarrierBudget = Math.max(0, controller.aegisBarrierBudget - 6);
+            controller.aegisBarrierBudget = Math.max(
+              0,
+              controller.aegisBarrierBudget - AEGIS_SHIELD_COST,
+            );
             controller.aegisDischargeCooldownUntilTick = tick + 18;
             // [R41-A4] stepExpansionTickTimers decrements aegisEmpoweredRemainingTicks BEFORE stepTurret fires,
             // so Shot 1 at tick T empowers T+1..T+23 and expires on tick T+24.
@@ -2739,21 +2937,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ) - 0.04,
       );
 
-    // [R34-1C / R36-2 / R37-2 / R39-2 / R40-2] Hoist #49 aegis-discharge T2 retention above fast-climb and
-    // retain Tier 2 across the full 24t / 4-shot empowered window after spending 6 shield on Shot 1.
+    // [R34-1C / R36-2 / R37-2 / R39-2 / R40-2 / R47-A] Hoist #49 aegis-discharge T2 retention above fast-climb and
+    // retain Tier 2 across the full 24t / 4-shot empowered window after spending AEGIS_SHIELD_COST (4) shield on Shot 1.
     const aegisHoldBuf = hasRedlineGov ? 0.012 : 0.025;
     const aegisUpshiftBuf = hasRedlineGov ? 0.018 : 0.032;
     const hasActiveAegisEmpoweredWindow =
       controller.aegisEmpoweredShotsLeft > 0 && tick <= controller.aegisEmpoweredEndTick;
     const holdTier2ForAegisDischarge =
       hasAegisDischarge &&
-      ((controller.aegisForgedShots >= 2 && controller.aegisBarrierBudget >= 6) ||
+      ((controller.aegisForgedShots >= 2 && controller.aegisBarrierBudget >= AEGIS_SHIELD_COST) ||
         hasActiveAegisEmpoweredWindow) &&
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
 
     // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1 / R45-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
-    // (0.65x heat, 1.12x dmg, +18% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
+    // (0.65x heat, 1.12x dmg, +14% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     // Guard T1->T2 by rescaled Tier-2 remaining reload (< 40t) so long-reload combos (#21+charge-capacitor) never
     // upshift only for surge to expire before a Tier-2 shot can fire.
     const wantProactiveGearshiftBeat =
@@ -2916,7 +3114,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       (hasActiveAegisEmpoweredWindow
         ? aegisEmpoweredTicksLeft > worstT2WaitTicks + 2
         : controller.aegisForgedShots >= 2 &&
-          controller.aegisBarrierBudget >= 6 &&
+          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
           tick + worstT2WaitTicks >= controller.aegisDischargeCooldownUntilTick) &&
       heatRatio < 0.81 &&
       postSurchargeHeatT2 + nextShot2ForAegis + flareMargin < overheatLimit - aegisUpshiftBuf;
@@ -2950,14 +3148,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       hasBossInterruptTelegraph ? 0.84 : 0.79,
       safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.016),
     );
-    // [R40-2] #49 forges +4 shield on projectile HIT (~30t after T0 fire); when the latest T0 forge is what
-    // crossed >= 6 shield (budget 6..9), hold Tier 0 a few extra ticks while comfortably inside Redline (>0.73)
+    // [R40-2 / R47-A] #49 forges +4 shield on projectile HIT (~30t after T0 fire); when the latest T0 forge is what
+    // crossed >= AEGIS_SHIELD_COST (budget in [cost, cost + 4)), hold Tier 0 a few extra ticks while comfortably inside Redline (>0.73)
     // so the T0 bullet lands before T0->T1->T2 AND we enter Tier 2 cooler with full 4-shot headroom.
     const waitAegisForgeLandingInT0 =
       hasAegisDischarge &&
       controller.aegisForgedShots >= 2 &&
-      controller.aegisBarrierBudget >= 6 &&
-      controller.aegisBarrierBudget < 10 &&
+      controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+      controller.aegisBarrierBudget < AEGIS_SHIELD_COST + 4 &&
       tick < controller.aegisForgeCooldownUntilTick + 4 &&
       heatRatio > 0.73 &&
       !hasBossInterruptTelegraph &&
@@ -3027,35 +3225,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     const owned = Array.isArray(context.appliedCardIds) ? context.appliedCardIds : [];
-    // [R46-6] Live SSOT exclusiveGroup & conflictsWithCardIds mutual-exclusion guard -> score 5
-    const EXCLUSIVE_GROUP_BY_CARD: Readonly<Record<string, string>> = {
-      'ballistics-trifurcate-prism': 'corridor_geometry',
-      'tide-narrow-choke': 'corridor_geometry',
-      'chassis-overheat-blast': 'overheat_stance',
-      'survival-emergency-purge-shield': 'overheat_stance',
-      'chassis-furnace-overpressure': 'overheat_stance',
-      'survival-aegis-discharge': 'barrier_engine',
-      'survival-kinetic-bulwark-slam': 'barrier_engine',
-      'chassis-redline-governor': 'redline_window_override',
-    };
-    const CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
-      'ballistics-casing-bypass': ['tide-armor-salvage-bounty'],
-      'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
-      'chassis-redline-governor': ['chassis-cold-bore-chamber'],
-      'chassis-cold-bore-chamber': ['chassis-redline-governor'],
-    };
-    const choiceExclGroup = EXCLUSIVE_GROUP_BY_CARD[id];
-    const choiceConflicts = CARD_CONFLICTS[id];
-    for (let i = 0; i < owned.length; i += 1) {
-      const ownedId = owned[i];
-      if (!ownedId || ownedId === id) {
-        continue;
-      }
-      if (choiceExclGroup !== undefined && EXCLUSIVE_GROUP_BY_CARD[ownedId] === choiceExclGroup) {
-        return 5;
-      }
-      if (choiceConflicts !== undefined && choiceConflicts.indexOf(ownedId) >= 0) {
-        return 5;
+    // [R46-6 / R47-A] Dynamic SSOT exclusiveGroup & conflictsWithCardIds mutual-exclusion guard -> score 5
+    const choiceConflicts = Object.prototype.hasOwnProperty.call(CARD_CONFLICTS, id)
+      ? CARD_CONFLICTS[id]
+      : undefined;
+    if (choiceConflicts !== undefined) {
+      for (let i = 0; i < owned.length; i += 1) {
+        const ownedId = owned[i];
+        if (!ownedId || ownedId === id) {
+          continue;
+        }
+        if (choiceConflicts.indexOf(ownedId) >= 0) {
+          return 5;
+        }
       }
     }
     const ownsColdBore = hasCard(owned, 'chassis-cold-bore-chamber');
@@ -3227,7 +3409,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
           return 5;
         }
-        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat);
+        // High-value Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat);
         // #07 cold-bore conflict returns 5 via CARD_CONFLICTS above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
         if (ownsQuench) {
           return 18;
@@ -3337,7 +3519,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
-        // [R44-3] Without deployable-stake telemetry to manually empower mines (82 dmg + burn), passive proximity value is moderate
+        // [R44-3 / R47-A] Without deployable-stake telemetry to manually empower mines (98 dmg + burn), passive proximity value is moderate
         if (turretId === 'cinderlob') return 5;
         return (turretId === 'mawbore' ? 56 : 42) - directTaxPenalty;
       default:
@@ -3404,6 +3586,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       trifurcateDamageMult: TRIFURCATE_DMG_MULT,
       slagMineMortarFuseAddSec: SLAG_MINE_MORTAR_FUSE_ADD_SEC,
       vacuumSlipstreamHeatMult: VACUUM_SLIPSTREAM_HEAT_MULT,
+      coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,
+      coldBoreHotThreshold: COLD_BORE_HOT_THRESHOLD,
+      coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
+      aegisShieldCost: AEGIS_SHIELD_COST,
+      cardConflicts: CARD_CONFLICTS,
     },
     COLD_BORE_CONSTANTS: {
       coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,

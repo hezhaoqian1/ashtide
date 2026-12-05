@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createContext, Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
 import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
@@ -41,7 +42,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
 } from '../../src/sim/upgrades.ts';
-import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
+import { buildCardConflictMap, createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
 import {
   buildBrowserHarnessScript,
   computeVirtualNowMs,
@@ -10570,11 +10571,11 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2] verifies all 18 BotCardConstants defaults 1:1 plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
+    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2 / R47-A] verifies all 23 BotCardConstants defaults 1:1 plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, #07 cold-bore / #49 aegisShieldCost / dynamic cardConflicts, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveConsts = readLiveBotCardConstants();
-      // (a) Exact 18-field SSOT parity check (catches drift on every injected constant including #57 fuse, #30 heat, #23 cooldown/recovery, kill-vent, cooling-fins, trifurcate, feed-servo, FR scales, #37)
-      expect(Object.keys(liveConsts)).toHaveLength(18);
+      // (a) Exact 23-field SSOT parity check (catches drift on every injected constant including #07 cold-bore, #49 aegisShieldCost, dynamic cardConflicts, #57 fuse, #30 heat, #23 cooldown/recovery, kill-vent, cooling-fins, trifurcate, feed-servo, FR scales, #37)
+      expect(Object.keys(liveConsts)).toHaveLength(23);
       expect(defaultBot.CARD_CONSTANTS).toEqual(liveConsts);
       const baseHeat = defaultBot.computeEffectiveHeatPerShot('cinderlob', [], 100, 100, 0, 0.75);
       const servoHeat = defaultBot.computeEffectiveHeatPerShot(
@@ -11652,7 +11653,8 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('[R39-2] respects #49 survival-aegis-discharge 36/tide cap & 27t forge cooldown so unempowered T2 upshifts stay near zero', () => {
-      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
       const sim = createSimState(20261129, {
         ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
         enableUpgrades: false,
@@ -11697,7 +11699,7 @@ describe('Playtest Harness Regression Suite', () => {
         const nextTier =
           dec.action === 'up' ? Math.min(3, prevTier + 1) : dec.action === 'down' ? Math.max(0, prevTier - 1) : prevTier;
         if (prevTier === 1 && nextTier === 2 && sim.turret.heat >= 68) {
-          if (sim.cardMods.ventBarrierHp >= 6) {
+          if (sim.cardMods.ventBarrierHp >= liveConsts.aegisShieldCost) {
             empoweredUpshifts += 1;
           } else {
             unempoweredUpshifts += 1;
@@ -14531,7 +14533,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
       expect(sim.turret.overheated).toBe(false);
 
-      // Fire exactly 2 Tier-0 barrel shots so sim forges +4 barrier (< 6 threshold)
+      // Fire exactly 2 Tier-0 barrel shots so sim forges +4 barrier (not phantom 18)
       const shotsAtUnlock = sim.turret.shotsFired;
       for (let t = 0; t < 200; t += 1) {
         target.y = 320;
@@ -14565,40 +14567,55 @@ describe('Playtest Harness Regression Suite', () => {
           break;
         }
       }
+      const liveAegisCost = readLiveBotCardConstants().aegisShieldCost;
+      expect(liveAegisCost).toBe(4);
       expect(sim.turret.shotsFired - shotsAtUnlock).toBe(2);
       expect(sim.cardMods.ventBarrierHp).toBe(4);
       expect(ctrl.aegisForgedShots).toBe(2);
       expect(ctrl.aegisBarrierBudget, 'after overheat + 2 T0 shots, budget must be 4 (not 18)').toBe(4);
 
-      // At Tier 1 in Redline with only 4 real barrier (< 6), bot MUST NOT emit phantom T1->T2 upshift
-      ctrl.lastThrottleTick = sim.tick - 30;
-      ctrl.pendingTargetTier = null;
-      const t1NoPhantomDec = bot.decideThrottleAction(
-        'tactical',
-        'ashlance',
-        {
-          tick: sim.tick + 1,
-          tide: sim.tide,
-          hitstopMs: 0,
-          hp: sim.hp,
-          maxHp: sim.maxHp,
-          hasEngageable: true,
-          ashers: makeTargetSnap(),
-          turret: {
-            heat: 74,
-            maxHeat: 100,
-            overheated: false,
-            throttleTier: 1,
-            inRedlineZone: true,
+      // At Tier 1 in Redline with sub-cost barrier (0 or cost-1 = 3 < 4), bot MUST NOT emit phantom T1->T2 upshift
+      for (const subCostBudget of [0, liveAegisCost - 1] as const) {
+        const subCostCtrl = {
+          ...ctrl,
+          aegisBarrierBudget: subCostBudget,
+          lastThrottleTick: sim.tick - 30,
+          pendingTargetTier: null,
+        };
+        const t1NoPhantomDec = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: sim.tick + 1,
+            tide: sim.tide,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: true,
+            ashers: makeTargetSnap(),
+            turret: {
+              heat: 74,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: true,
+            },
           },
-        },
-        ctrl,
-        cards,
-      );
-      expect(t1NoPhantomDec.action, 'ashlance with 4 < 6 barrier must NOT emit phantom T1->T2 upshift').not.toBe('up');
+          subCostCtrl,
+          cards,
+        );
+        expect(
+          t1NoPhantomDec.action,
+          `ashlance with ${subCostBudget} < ${liveAegisCost} barrier must NOT emit phantom T1->T2 upshift`,
+        ).not.toBe('up');
+      }
 
-      // Non-vacuity control: with budget = 8 >= 6 at identical T1 state, bot DOES emit T1->T2 upshift
-      const controlCtrl = { ...ctrl, aegisBarrierBudget: 8, lastThrottleTick: sim.tick - 30, pendingTargetTier: null };
+      // Non-vacuity control: with real post-overheat forged budget = 4 >= 4 at identical T1 state, bot DOES emit T1->T2 upshift
+      const controlCtrl = {
+        ...ctrl,
+        lastThrottleTick: sim.tick - 30,
+        pendingTargetTier: null,
+      };
       const t1ControlDec = bot.decideThrottleAction(
         'tactical',
         'ashlance',
@@ -14621,7 +14638,10 @@ describe('Playtest Harness Regression Suite', () => {
         controlCtrl,
         cards,
       );
-      expect(t1ControlDec.action, 'control with 8 >= 6 barrier must emit T1->T2 upshift').toBe('up');
+      expect(
+        t1ControlDec.action,
+        `control with ${ctrl.aegisBarrierBudget} >= ${liveAegisCost} barrier must emit T1->T2 upshift`,
+      ).toBe('up');
 
       // Cross-tide carryover after overheat MUST floor at 14 (not carry phantom 24 / 36) in both hitstop & normal frames
       for (const hitstopMs of [0, 48] as const) {
@@ -15608,6 +15628,273 @@ describe('Playtest Harness Regression Suite', () => {
           `${tid} calibrated #35 (74) must rank below survival-kinetic-bulwark-slam (76)`,
         ).toBe(1);
       }
+    });
+  });
+
+  describe('37. R47-A Dynamic SSOT Card Conflicts, #49 aegisShieldCost & #07 Cold-Bore Parity (R47-A)', () => {
+    it('[R47-A] derives symmetric SSOT cardConflicts from ALL_UPGRADE_CARDS (exclusiveGroup + conflictsWithCardIds) matching readLiveBotCardConstants and DEFAULT fallback 1:1 (including #24 <-> #22)', () => {
+      const catalogConflicts = buildCardConflictMap(ALL_UPGRADE_CARDS);
+      const liveConsts = readLiveBotCardConstants();
+      const defaultBot = createBotPolicyRuntime();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+
+      expect(liveConsts.cardConflicts).toEqual(catalogConflicts);
+      expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(catalogConflicts);
+      expect(liveBot.CARD_CONSTANTS.cardConflicts).toEqual(catalogConflicts);
+
+      // Explicitly assert #24 chassis-furnace-overpressure <-> #22 chassis-redline-governor symmetry
+      expect(catalogConflicts['chassis-furnace-overpressure']).toContain('chassis-redline-governor');
+      expect(catalogConflicts['chassis-redline-governor']).toContain('chassis-furnace-overpressure');
+
+      // Exhaustive symmetry, non-self-loop, and sorted-order invariants across all keys
+      const keys = Object.keys(catalogConflicts);
+      expect(keys).toEqual([...keys].sort());
+      expect(keys.length).toBeGreaterThanOrEqual(11);
+      let directedEdgeCount = 0;
+      for (const a of keys) {
+        const peers = catalogConflicts[a] ?? [];
+        expect(peers.length, `card ${a} conflict list must be non-empty`).toBeGreaterThan(0);
+        expect(peers, `card ${a} conflict list must be sorted`).toEqual([...peers].sort());
+        expect(peers, `card ${a} must not conflict with itself`).not.toContain(a);
+        for (const b of peers) {
+          directedEdgeCount += 1;
+          expect(
+            catalogConflicts[b],
+            `conflict edge ${a} -> ${b} must be symmetric (${b} -> ${a})`,
+          ).toContain(a);
+        }
+      }
+      // 8 unordered canonical pairs on main@af78093 (16 directed edges)
+      expect(directedEdgeCount / 2).toBeGreaterThanOrEqual(8);
+
+      // Verify both defaultBot and liveBot reject #24 <-> #22 in both directions
+      const ctx = { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] as string[] };
+      for (const bot of [defaultBot, liveBot] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashlance',
+            [
+              { id: 'chassis-furnace-overpressure', name: '熔压蓄能膛', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { ...ctx, appliedCardIds: ['chassis-redline-governor'] },
+          ),
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashlance',
+            [
+              { id: 'chassis-redline-governor', name: '红线稳压阀', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { ...ctx, appliedCardIds: ['chassis-furnace-overpressure'] },
+          ),
+        ).toBe(1);
+      }
+    });
+
+    it('[R47-A] honors injected synthetic/future cardConflicts symmetrically (score=5) without code changes to bot-policy.ts or mutating caller objects', () => {
+      // Synthetic asymmetric input frozen deeply to prove zero mutation
+      const syntheticConflicts: Readonly<Record<string, readonly string[]>> = Object.freeze({
+        'chassis-gearshift-surge': Object.freeze(['ballistics-arc-conductor']),
+      });
+      const syntheticBot = createBotPolicyRuntime({
+        ...readLiveBotCardConstants(),
+        cardConflicts: syntheticConflicts,
+      });
+      const defaultBot = createBotPolicyRuntime();
+      const ctx = { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] as string[] };
+
+      // Non-vacuous control: without the synthetic conflict, #21 (78) and #42 (84) both crush #14 recoil-bulwark (10)
+      expect(
+        defaultBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'ballistics-arc-conductor', name: '弧导连击', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { ...ctx, appliedCardIds: ['chassis-gearshift-surge'] },
+        ),
+        'baseline defaultBot must prefer #42 (84) over #14 (10) when owning #21',
+      ).toBe(0);
+
+      // With synthetic cardConflicts injected (asymmetric input!), BOTH directions immediately drop to score 5 (< 10)
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'ballistics-arc-conductor', name: '弧导连击', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { ...ctx, appliedCardIds: ['chassis-gearshift-surge'] },
+        ),
+        'injected synthetic conflict must drop #42 to score 5 (< 10) when owning #21',
+      ).toBe(1);
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'chassis-gearshift-surge', name: '换档脉涌', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { ...ctx, appliedCardIds: ['ballistics-arc-conductor'] },
+        ),
+        'injected synthetic conflict must symmetrize and drop #21 to score 5 (< 10) when owning #42',
+      ).toBe(1);
+
+      // Caller object remained untouched (still asymmetric 1 key) while runtime stored canonical symmetric map
+      expect(Object.keys(syntheticConflicts)).toEqual(['chassis-gearshift-surge']);
+      expect(syntheticBot.CARD_CONSTANTS.cardConflicts).toEqual({
+        'ballistics-arc-conductor': ['chassis-gearshift-surge'],
+        'chassis-gearshift-surge': ['ballistics-arc-conductor'],
+      });
+
+      // Pure buildCardConflictMap derives both exclusiveGroup and conflictsWithCardIds on synthetic future catalogs
+      const syntheticCatalog = Object.freeze([
+        Object.freeze({ id: 'future-a', draftPolicy: Object.freeze({ exclusiveGroup: 'g1' }) }),
+        Object.freeze({
+          id: 'future-b',
+          draftPolicy: Object.freeze({ exclusiveGroup: 'g1', conflictsWithCardIds: Object.freeze(['future-c']) }),
+        }),
+        Object.freeze({ id: 'future-c', draftPolicy: Object.freeze({}) }),
+      ]);
+      expect(buildCardConflictMap(syntheticCatalog)).toEqual({
+        'future-a': ['future-b'],
+        'future-b': ['future-a', 'future-c'],
+        'future-c': ['future-b'],
+      });
+    });
+
+    it('[R47-A] verifies #49 aegisShieldCost=4 parity, #07 cold-bore 3-constant injection parity, and zero-free-variable blank-VM compilation', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const defaultBot = createBotPolicyRuntime();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+
+      // (a) #49 survival-aegis-discharge shieldCostPerTrigger SSOT parity (4)
+      const liveAegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
+        (e) => e.kind === 'aegis_shield_discharge',
+      );
+      expect(liveAegis?.kind).toBe('aegis_shield_discharge');
+      if (liveAegis?.kind === 'aegis_shield_discharge') {
+        expect(liveAegis.shieldCostPerTrigger).toBe(4);
+        expect(liveConsts.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
+        expect(defaultBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
+        expect(liveBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
+      }
+
+      // Behavioral verification: T2 shot spends 4 shield (14 -> 10), and custom aegisShieldCost=6 blocks T1->T2 upshift at budget=4
+      const spendCtrl = liveBot.createControllerState();
+      spendCtrl.aegisTide = 10;
+      spendCtrl.aegisBarrierBudget = 14;
+      spendCtrl.lastObservedTier = 2;
+      spendCtrl.lastHeatRatio = 0.72;
+      spendCtrl.lastShotTick = 80;
+      spendCtrl.lastShotTier = 2;
+      liveBot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 120,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4701, kind: 'slag-carapace', simX: TURRET_X, simY: 320 })],
+          turret: { heat: 82, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        spendCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(spendCtrl.aegisBarrierBudget, '#49 T2 discharge must spend 4 shield (14 -> 10)').toBe(10);
+
+      const legacyCostBot = createBotPolicyRuntime({ ...liveConsts, aegisShieldCost: 6 });
+      const makeBudget4Ctrl = (b: ReturnType<typeof createBotPolicyRuntime>) => {
+        const c = b.createControllerState();
+        c.aegisTide = 10;
+        c.aegisForgedShots = 2;
+        c.aegisBarrierBudget = 4;
+        c.lastThrottleTick = 50;
+        return c;
+      };
+      const t1Input = {
+        tick: 120,
+        tide: 10,
+        hitstopMs: 0,
+        hp: 120,
+        maxHp: 120,
+        hasEngageable: true,
+        ashers: [makeAsher({ id: 4702, kind: 'slag-carapace', simX: TURRET_X, simY: 320 })],
+        turret: { heat: 74, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+      };
+      expect(
+        liveBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(liveBot), ['survival-aegis-discharge']).action,
+        'live aegisShieldCost=4 must upshift T1->T2 at budget=4',
+      ).toBe('up');
+      expect(
+        legacyCostBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(legacyCostBot), ['survival-aegis-discharge']).action,
+        'injected aegisShieldCost=6 override must NOT upshift T1->T2 at budget=4',
+      ).not.toBe('up');
+
+      // (b) #07 chassis-cold-bore-chamber 3 constants folded into BotCardConstants & readLiveBotCardConstants
+      const liveColdBore = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
+        (e) => e.kind === 'cold_bore_burst',
+      );
+      expect(liveColdBore?.kind).toBe('cold_bore_burst');
+      if (liveColdBore?.kind === 'cold_bore_burst') {
+        expect(liveConsts.coldBoreColdThreshold).toBe(liveColdBore.coldThreshold);
+        expect(liveConsts.coldBoreHotThreshold).toBe(liveColdBore.hotThreshold);
+        expect(liveConsts.coldBorePassiveCoolMult).toBeCloseTo(liveColdBore.passiveCoolMultiplier, 6);
+        expect(liveBot.CARD_CONSTANTS.coldBoreColdThreshold).toBe(liveColdBore.coldThreshold);
+        expect(liveBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(liveColdBore.hotThreshold);
+        expect(liveBot.CARD_CONSTANTS.coldBorePassiveCoolMult).toBeCloseTo(liveColdBore.passiveCoolMultiplier, 6);
+        expect(liveBot.COLD_BORE_CONSTANTS.coldBoreColdThreshold).toBe(liveColdBore.coldThreshold);
+        expect(liveBot.COLD_BORE_CONSTANTS.coldBoreHotThreshold).toBe(liveColdBore.hotThreshold);
+        expect(liveBot.COLD_BORE_CONSTANTS.coldBorePassiveCoolMult).toBeCloseTo(liveColdBore.passiveCoolMultiplier, 6);
+      }
+
+      // (c) Blank-VM isolation proof: createBotPolicyRuntime.toString() runs with ZERO outer free variables
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory({
+        ...liveConsts,
+        cardConflicts: { 'chassis-gearshift-surge': ['ballistics-arc-conductor'] },
+      });
+      expect(vmBot.CARD_CONSTANTS.aegisShieldCost).toBe(4);
+      expect(vmBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(54);
+      expect(
+        vmBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'chassis-gearshift-surge', name: '换档脉涌', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 10, appliedCardIds: ['ballistics-arc-conductor'] },
+        ),
+      ).toBe(1);
+
+      // (d) Browser harness embeds live aegisShieldCost, #07 cold-bore constants, and cardConflicts
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 120,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: buildPlaytestMetaStoragePayload('ashlance'),
+      });
+      expect(harnessScript).toContain('"aegisShieldCost":4');
+      expect(harnessScript).toContain('"coldBoreHotThreshold":54');
+      expect(harnessScript).toContain('"cardConflicts":');
+      expect(harnessScript).toContain('"chassis-furnace-overpressure":["chassis-overheat-blast","chassis-redline-governor","survival-emergency-purge-shield"]');
     });
   });
 });

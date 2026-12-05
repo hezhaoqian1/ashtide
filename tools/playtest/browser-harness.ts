@@ -1,9 +1,13 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
-import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
-import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
+import {
+  buildCardConflictMap,
+  createBotPolicyRuntime,
+  type BotCardConstants,
+} from './bot-policy.ts';
 import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
@@ -43,6 +47,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   );
   const vacuumSlip = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
     (e) => e.kind === 'vacuum_slipstream_lane',
+  );
+  const coldBore = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
+    (e) => e.kind === 'cold_bore_burst',
+  );
+  const aegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
+    (e) => e.kind === 'aegis_shield_discharge',
   );
   return {
     adrenalineFireRatePer10PctMissing:
@@ -85,6 +95,15 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
       vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+    coldBoreColdThreshold:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
+    coldBoreHotThreshold:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 54,
+    coldBorePassiveCoolMult:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
+    aegisShieldCost:
+      aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
+    cardConflicts: buildCardConflictMap(ALL_UPGRADE_CARDS),
   };
 }
 
