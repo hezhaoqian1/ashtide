@@ -1,5 +1,6 @@
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
 import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
+import { BOSS_ENGAGE_Y } from '../sim/constants';
 import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
@@ -52,6 +53,8 @@ export const BOSS_BAR_PANEL_Y = 66;
 export const BOSS_BAR_PANEL_H = 42;
 /** Combined bottom edge of top HUD + Boss HP bar panel (66 + 42 = 108). */
 export const DEFAULT_BOSS_TOP_CLEAR_Y = BOSS_BAR_PANEL_Y + BOSS_BAR_PANEL_H;
+/** Combined bottom edge of top HUD + Boss HP bar + live Law Badge for rule-override Bosses (130px). */
+export const DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y = 130;
 /** Starting simY where walk-in entryProgress begins climbing from 0. */
 export const BOSS_WALK_IN_START_Y = 24;
 /** Target simY where a 44px-radius Boss is completely clear below the Boss HP bar (108 + 44 = 152). */
@@ -197,6 +200,7 @@ export interface BossSnapshot {
   readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly phaseTransitionTicks?: number;
   readonly entranceComplete?: boolean;
+  readonly activeRuleOverride?: TidebringerRuleOverride | null;
   readonly lawCycleTicksLeft?: number;
   readonly nextLawKind?: AshencrownLawKind | null;
 }
@@ -391,6 +395,7 @@ const CN_FORM_PREFIXES: readonly [string, string, string] = ['形态一', '形�
 
 // Precompute data-driven notch ratios, labels, callouts, and form visual profiles once at module load (zero 60Hz allocations).
 const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = {};
+const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = {};
 const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
 const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
 const FORM_PROFILES_FLASH_BY_ID: Record<
@@ -413,6 +418,9 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
     }
   }
   NOTCHES_BY_TIDEBRINGER_ID[id] = notches;
+  HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID[id] = def.phases.some(
+    (phase) => phase?.ruleOverride !== undefined,
+  );
 
   const p0 = def.phases[0].name;
   const p1 = def.phases[1].name;
@@ -918,6 +926,17 @@ export function getBossPhaseNotches(tidebringerId?: string): readonly number[] {
   return EMPTY_NOTCHES;
 }
 
+function hasBossRuleOverride(boss: BossSnapshot): boolean {
+  if (boss.activeRuleOverride != null) {
+    return true;
+  }
+  const tbId = boss.tidebringerId;
+  if (tbId !== undefined && HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID[tbId] === true) {
+    return true;
+  }
+  return false;
+}
+
 function getBossFormLabel(formIndex: BossFormIndex, tidebringerId?: string): string {
   if (tidebringerId !== undefined) {
     const labels = FORM_LABELS_BY_TIDEBRINGER_ID[tidebringerId];
@@ -1417,7 +1436,6 @@ export class BossPresentationController {
     const roadLeft = rawRoadRight > rawRoadLeft ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
     const roadRight = rawRoadRight > rawRoadLeft ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
     const roadCenterX = (roadLeft + roadRight) * 0.5;
-    const topClearY = sanitizeFinite(input.topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
 
     // Detect tide changes or run restarts (tideTick rewound) and reset per-tide latches cleanly.
     if (
@@ -1460,6 +1478,11 @@ export class BossPresentationController {
     const bossAlive = activeBoss !== null && sanitizeFinite(activeBoss.hp, 0) > 0;
 
     if (bossAlive) {
+      const hasRuleOverride = hasBossRuleOverride(activeBoss);
+      const defaultTopClearY = hasRuleOverride
+        ? DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y
+        : DEFAULT_BOSS_TOP_CLEAR_Y;
+      const topClearY = sanitizeFinite(input.topHudBottomY, defaultTopClearY);
       const visualRadius = computeBossVisualRadius(activeBoss.radius);
       const walk = computeBossWalkInRenderY(
         activeBoss.y,
@@ -1467,13 +1490,39 @@ export class BossPresentationController {
         topClearY,
         this.walkInScratch,
       );
+      const safeSimY = sanitizeFinite(activeBoss.y, 0);
+      const safeSimRadius =
+        Number.isFinite(activeBoss.radius) && activeBoss.radius > 0
+          ? Math.min(200, activeBoss.radius)
+          : 0;
+      const simEngageY = Math.max(BOSS_ENGAGE_Y, defaultTopClearY + safeSimRadius);
+      // [R35-C1-1] Align walkIn.fullyInFrame with sim isBossEntering & rule-override topClearY (130px):
+      // explicit entranceComplete === true marks fullyInFrame immediately; explicit entranceComplete === false
+      // below simEngageY prevents premature walkInCompletedBossId latching even if a caller passes topHudBottomY=108.
+      const isSimStillEntering = activeBoss.entranceComplete === false && safeSimY < simEngageY;
+      const fullyInFrame =
+        activeBoss.entranceComplete === true
+          ? true
+          : isSimStillEntering
+            ? false
+            : walk.fullyInFrame;
+      let entryProgress = walk.entryProgress;
+      if (fullyInFrame) {
+        entryProgress = 1;
+      } else if (isSimStillEntering) {
+        const simSpan = Math.max(1, simEngageY - BOSS_WALK_IN_START_Y);
+        const simProgress = clamp01((safeSimY - BOSS_WALK_IN_START_Y) / simSpan);
+        entryProgress = Math.min(entryProgress, simProgress, 0.99);
+      } else if (entryProgress >= 1) {
+        entryProgress = 0.99;
+      }
       this.walkInState.active = true;
-      this.walkInState.simY = sanitizeFinite(activeBoss.y, 0);
+      this.walkInState.simY = safeSimY;
       this.walkInState.renderY = walk.renderY;
       this.walkInState.visualRadius = visualRadius;
-      this.walkInState.entryProgress = walk.entryProgress;
-      this.walkInState.fullyInFrame = walk.fullyInFrame;
-      if (walk.fullyInFrame) {
+      this.walkInState.entryProgress = entryProgress;
+      this.walkInState.fullyInFrame = fullyInFrame;
+      if (fullyInFrame) {
         this.walkInCompletedBossId = activeBoss.id;
       }
     } else {
@@ -1839,15 +1888,9 @@ export class BossPresentationController {
       ltIn.formIndex = formIndex;
       ltIn.hpRatio = hpRatio;
       ltIn.bossAlive = true;
-      // [Commit #70 / R34-4] Honor explicit entranceComplete === false (e.g., T20 ruleOverride Boss in simY [152, 174)
-      // where walkInState.fullyInFrame is true at 152 yet sim getBossEngageY is 174) and explicit true,
-      // falling back to !walkInState.fullyInFrame only when entranceComplete is omitted.
-      ltIn.isEntering =
-        activeBoss.entranceComplete === false
-          ? true
-          : activeBoss.entranceComplete === true
-            ? false
-            : !this.walkInState.fullyInFrame;
+      // [R34-4 / R35-C1-1] walkInState.fullyInFrame already reconciles entranceComplete with simEngageY
+      // (including rule-override topClearY=130px) so !fullyInFrame stays 100% aligned with sim isBossEntering().
+      ltIn.isEntering = !this.walkInState.fullyInFrame;
       ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
       ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
       ltIn.lawCycleRemainingSec = undefined;

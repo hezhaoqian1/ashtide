@@ -1060,18 +1060,40 @@ const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
   cue: '提速22%紧跟前排撑开32%减伤灰幕 · 先狙断幕',
 };
 
+const KILN_RAM_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
+  id: 'kiln-ram-scorch-wake',
+  baseAshlingId: 'kiln-ram',
+  affixId: 'scorch-wake',
+  name: '灼尾窑锤',
+  debutTide: 13,
+  cue: '半血2.2×狂暴冲线 · 触线+5炮热，集火收尾禁近身',
+};
+
+const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {
+  id: 'scorch-hexer-bastion',
+  baseAshlingId: 'scorch-hexer',
+  affixId: 'bastion',
+  name: '磐甲炙喉热蚀',
+  debutTide: 12,
+  cue: '附生35%减伤磐甲盾护+9炮热远吐 · 破盾抢杀止热',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
  * - Commit E2: #7 slag-aegis (`slag-aegis-bastion`, bastion T11+)
  * - Commit E3: #10 flare-skitter (`flare-skitter-surge`, surge T11+)
  * - Commit E4: #9 ash-warder (`ash-warder-surge`, surge T12+)
+ * - Commit E5: #12 kiln-ram (`kiln-ram-scorch-wake`, scorch-wake T13+)
+ * - Commit E6: #8 scorch-hexer (`scorch-hexer-bastion`, bastion T12+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
   SLAG_AEGIS_BASTION,
   FLARE_SKITTER_SURGE_VARIANT,
   ASH_WARDER_SURGE,
+  KILN_RAM_SCORCH_WAKE_VARIANT,
+  SCORCH_HEXER_BASTION,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1081,6 +1103,8 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [SLAG_AEGIS_BASTION.id]: SLAG_AEGIS_BASTION,
   [FLARE_SKITTER_SURGE_VARIANT.id]: FLARE_SKITTER_SURGE_VARIANT,
   [ASH_WARDER_SURGE.id]: ASH_WARDER_SURGE,
+  [KILN_RAM_SCORCH_WAKE_VARIANT.id]: KILN_RAM_SCORCH_WAKE_VARIANT,
+  [SCORCH_HEXER_BASTION.id]: SCORCH_HEXER_BASTION,
 };
 
 /**
@@ -1090,6 +1114,8 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
  * - Commit E2: #7 slag-aegis (`bastion`) on T11/T14/T17/T19
  * - Commit E3: #10 flare-skitter (`surge`) on T11/T13/T16/T18
  * - Commit E4: #9 ash-warder (`surge`) on T12/T14/T17/T18
+ * - Commit E5: #12 kiln-ram (`scorch-wake`) on T13/T16/T18/T19
+ * - Commit E6: #8 scorch-hexer (`bastion`) on T12/T13/T17/T19
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1129,6 +1155,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.4,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'scorch-hexer',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 4.2,
+      intervalSec: 1.5,
+      replaceBaseCount: 1,
+    },
   ],
   13: [
     {
@@ -1137,6 +1171,22 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 3.8,
       intervalSec: 1.8,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'kiln-ram',
+      affixId: 'scorch-wake',
+      count: 1,
+      startDelaySec: 8.6,
+      intervalSec: 4.0,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'scorch-hexer',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 3.5,
+      intervalSec: 2.1,
       replaceBaseCount: 1,
     },
   ],
@@ -1183,6 +1233,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 3.1,
       replaceBaseCount: 2,
     },
+    {
+      ashlingId: 'kiln-ram',
+      affixId: 'scorch-wake',
+      count: 1,
+      startDelaySec: 9.4,
+      intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
   ],
   17: [
     {
@@ -1199,6 +1257,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 9.6,
       intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'scorch-hexer',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 5.4,
+      intervalSec: 2.0,
       replaceBaseCount: 1,
     },
   ],
@@ -1219,6 +1285,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.1,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'kiln-ram',
+      affixId: 'scorch-wake',
+      count: 1,
+      startDelaySec: 8.6,
+      intervalSec: 3.9,
+      replaceBaseCount: 1,
+    },
   ],
   19: [
     {
@@ -1235,6 +1309,22 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 7.6,
       intervalSec: 3.6,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'kiln-ram',
+      affixId: 'scorch-wake',
+      count: 1,
+      startDelaySec: 11.3,
+      intervalSec: 3.5,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'scorch-hexer',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 5.1,
+      intervalSec: 1.9,
       replaceBaseCount: 1,
     },
   ],

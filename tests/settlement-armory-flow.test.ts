@@ -24,12 +24,14 @@ import {
   SHOWCASE_PREV_BTN,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
+  ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
   computeShowcaseActionState,
+  estimateCjk11PxWidth,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
   formatArmoryPostPurchaseNotice,
@@ -584,6 +586,7 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     playHit: (opts: { isCrit: boolean; armorMitigated: boolean }) => boolean;
     playMortarDetonate: (radius?: number) => boolean;
     playBladeHoverOrReturn: (phase?: 'hover' | 'return') => boolean;
+    playOverheatLockedClick: () => boolean;
   };
   hpLabel: { text: string; visible: boolean; style: { color: string } };
   heatStatusLabel: { text: string; visible: boolean; style: { color: string } };
@@ -6196,10 +6199,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
     expect(s.overlayGfx.clearCalls).toBe(clearsAfterPurchase);
 
-    // Clearing notice at 0 Ash restores exact calm touch default notice in #cbd5e1
+    // Clearing notice at 0 Ash surfaces calm next-milestone + try-before-you-buy touch notice in #cbd5e1
     s.armoryNotice = '';
     s.renderOverlays();
-    expect(s.armoryNoticeLabel.text).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(s.armoryNoticeLabel.text).toBe('距「散热歧管」还差 20 灰烬 · 轻点未解锁炮型试射');
     expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
 
     // --- Part C: High Ash (100 Ash) highlights affordable turret + cards + bonuses across ALL 3 sections ---
@@ -9427,5 +9430,766 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim).toBe(simOnSettlement);
 
     s.events.emit('shutdown');
+  });
+
+  it('49. [Wave-21A Feature 1] Armory affordableTotal===0 next-milestone + try-before-you-buy guidance in computeArmoryGuidanceView & live renderArmoryOverlay (touch/desktop, width fallbacks, suppressors, 0 idle redraws)', () => {
+    const baseInput: ArmoryGuidanceInput = {
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 0,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: false,
+      activeMidRunProgress: false,
+      saveFailed: false,
+      devCardsReadOnly: false,
+    };
+
+    // 1. Omitting nextCheapestUnlock or passing null preserves legacy default notices byte-for-byte
+    expect(computeArmoryGuidanceView({ ...baseInput, isTouchMode: true }).defaultNotice).toBe(
+      '轻点炮型装配或试射 · 轻点解锁规则卡与改装',
+    );
+    expect(
+      computeArmoryGuidanceView({ ...baseInput, isTouchMode: true, nextCheapestUnlock: null })
+        .defaultNotice,
+    ).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(
+      computeArmoryGuidanceView({ ...baseInput, nextCheapestUnlock: null }).defaultNotice,
+    ).toBe('1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击');
+
+    // 2. Valid nextCheapestUnlock when affordableTotal === 0 surfaces goal-pulling touch & desktop copy in calm state
+    const touchMilestone = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: true,
+      nextCheapestUnlock: { name: '  壁垒补强  ', missingAsh: 8 },
+    });
+    expect(touchMilestone.hasActionableGuidance).toBe(false);
+    expect(touchMilestone.noticeIsHighlighted).toBe(false);
+    expect(touchMilestone.affordableTotal).toBe(0);
+    expect(touchMilestone.defaultNotice).toBe('距「壁垒补强」还差 8 灰烬 · 轻点未解锁炮型试射');
+    expect(estimateCjk12PxWidth(touchMilestone.defaultNotice)).toBeLessThanOrEqual(
+      ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+    );
+    expect(touchMilestone.turretsHeaderColor).toBe('#93c5fd');
+    expect(touchMilestone.cardsHeaderColor).toBe('#7cc7e8');
+    expect(touchMilestone.bonusesHeaderColor).toBe('#8fb88a');
+
+    const desktopMilestone = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: false,
+      nextCheapestUnlock: { name: '灰烬收集器', missingAsh: 25 },
+    });
+    expect(desktopMilestone.hasActionableGuidance).toBe(false);
+    expect(desktopMilestone.noticeIsHighlighted).toBe(false);
+    expect(desktopMilestone.defaultNotice).toBe('距「灰烬收集器」还差 25 灰烬 · 点击未解锁炮型试射');
+    expect(estimateCjk12PxWidth(desktopMilestone.defaultNotice)).toBeLessThanOrEqual(
+      ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+    );
+
+    // 2b. [P2-1] When all 6 turrets are already unlocked (hasLockedTurret === false), avoid contradictory "未解锁炮型" copy
+    const touchAllTurretsUnlocked = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: true,
+      hasLockedTurret: false,
+      nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+    });
+    expect(touchAllTurretsUnlocked.hasActionableGuidance).toBe(false);
+    expect(touchAllTurretsUnlocked.noticeIsHighlighted).toBe(false);
+    expect(touchAllTurretsUnlocked.defaultNotice).toBe('距「壁垒补强」还差 8 灰烬 · 轻点「试射当前炮」试射');
+    expect(touchAllTurretsUnlocked.defaultNotice).not.toContain('未解锁炮型');
+    expect(estimateCjk12PxWidth(touchAllTurretsUnlocked.defaultNotice)).toBeLessThanOrEqual(
+      ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+    );
+
+    const desktopAllTurretsUnlocked = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: false,
+      hasLockedTurret: false,
+      nextCheapestUnlock: { name: '灰烬收集器', missingAsh: 25 },
+    });
+    expect(desktopAllTurretsUnlocked.hasActionableGuidance).toBe(false);
+    expect(desktopAllTurretsUnlocked.noticeIsHighlighted).toBe(false);
+    expect(desktopAllTurretsUnlocked.defaultNotice).toBe('距「灰烬收集器」还差 25 灰烬 · 点「试射当前炮」试射');
+    expect(desktopAllTurretsUnlocked.defaultNotice).not.toContain('未解锁炮型');
+    expect(estimateCjk12PxWidth(desktopAllTurretsUnlocked.defaultNotice)).toBeLessThanOrEqual(
+      ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+    );
+
+    // Explicit hasLockedTurret: true matches omitted default
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        isTouchMode: true,
+        hasLockedTurret: true,
+        nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+      }).defaultNotice,
+    ).toBe('距「壁垒补强」还差 8 灰烬 · 轻点未解锁炮型试射');
+
+    // Width guard still drops suffix cleanly when hasLockedTurret === false with abnormally long name
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        isTouchMode: true,
+        hasLockedTurret: false,
+        nextCheapestUnlock: { name: '超长测试改装名称一二三四五六七八九十甲乙丙丁戊己', missingAsh: 12 },
+      }).defaultNotice,
+    ).toBe('距「超长测试改装名称一二三四五六七八九十甲乙丙丁戊己」还差 12 灰烬');
+
+    // 3. Invalid / blank / non-positive / non-finite nextCheapestUnlock falls back cleanly to legacy default
+    for (const bad of [
+      { name: '', missingAsh: 10 },
+      { name: '   ', missingAsh: 10 },
+      { name: '壁垒补强', missingAsh: 0 },
+      { name: '壁垒补强', missingAsh: -5 },
+      { name: '壁垒补强', missingAsh: Number.NaN },
+      { name: '壁垒补强', missingAsh: Number.POSITIVE_INFINITY },
+      { name: '壁垒补强', missingAsh: 0.4 },
+    ]) {
+      expect(
+        computeArmoryGuidanceView({ ...baseInput, isTouchMode: true, nextCheapestUnlock: bad })
+          .defaultNotice,
+      ).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    }
+
+    // 4. Width guard: abnormally long name drops suffix first, and ultra-long name falls back to default notice
+    const longNameFitsBaseOnly = '超长测试改装名称一二三四五六七八九十甲乙丙丁戊己';
+    const longNameView = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: true,
+      nextCheapestUnlock: { name: longNameFitsBaseOnly, missingAsh: 12 },
+    });
+    expect(longNameView.defaultNotice).toBe(`距「${longNameFitsBaseOnly}」还差 12 灰烬`);
+    expect(estimateCjk12PxWidth(longNameView.defaultNotice)).toBeLessThanOrEqual(
+      ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+    );
+
+    const ultraLongName = '超长测试改装名称一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳';
+    const ultraLongView = computeArmoryGuidanceView({
+      ...baseInput,
+      isTouchMode: true,
+      nextCheapestUnlock: { name: ultraLongName, missingAsh: 12 },
+    });
+    expect(ultraLongView.defaultNotice).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+
+    // 5. Suppressed when saveFailed, midRunChanged, devCardsReadOnly, or affordableTotal > 0
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        saveFailed: true,
+        nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+      }).defaultNotice,
+    ).toBe('存档写入失败（可能处于无痕模式或空间不足）');
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        isFromEndScreen: false,
+        midRunChanged: true,
+        nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+      }).defaultNotice,
+    ).toBe('新装备/改装将于下局生效 · [Esc] / [H] 返回战斗');
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        isTouchMode: true,
+        devCardsReadOnly: true,
+        nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+      }).defaultNotice,
+    ).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(
+      computeArmoryGuidanceView({
+        ...baseInput,
+        affordableBonuses: 1,
+        isTouchMode: true,
+        nextCheapestUnlock: { name: '壁垒补强', missingAsh: 8 },
+      }).defaultNotice,
+    ).toBe('▼ 下方永久改装可解锁 1 项 · 轻点金框强化');
+
+    // 6. Live AshtideScene renderArmoryOverlay integration: desktop + touch + maxed fallback + 0 idle redraws
+    const storage = createMemoryStorage();
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = storage;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 12,
+      totalAshEarned: 12,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe('距「壁垒补强」还差 8 灰烬 · 点击未解锁炮型试射');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+    expect(contrastRatioHex(cssHexToInt('#cbd5e1'), 1, 0x11151d)).toBeGreaterThanOrEqual(4.5);
+
+    // 60 steady idle frames produce 0 redraws
+    const idleClearsDesktop = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(1000 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleClearsDesktop);
+
+    // Switch to touch mode -> updates cleanly to touch copy
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe('距「壁垒补强」还差 8 灰烬 · 轻点未解锁炮型试射');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+
+    // [P2-1] All 6 turrets unlocked (炮型 6/6) with remaining bonuses at affordableTotal === 0 -> non-contradictory touch & desktop copy
+    scene.getMetaStore().resetForTesting({
+      ash: 12,
+      totalAshEarned: 1000,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99800);
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe('距「壁垒补强」还差 8 灰烬 · 轻点「试射当前炮」试射');
+    expect(s.armoryNoticeLabel.text).not.toContain('未解锁炮型');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+
+    // Fully maxed Armory (nextCheapestUnlock === null, matching active run loadout) falls back cleanly to calm touch default notice
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      totalAshEarned: 5000,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+      unlockedCardIds: [
+        'ballistics-trifurcate-prism',
+        'chassis-kill-vent',
+        'survival-redline-adrenaline',
+        'chassis-overheat-blast',
+        'ballistics-ricochet-edge',
+        'tide-blood-surge',
+        'chassis-cold-bore-chamber',
+        'survival-recoil-bulwark',
+        'ballistics-shrapnel-deathburst',
+        'tide-glass-bounty',
+      ],
+      bonusLevels: {
+        hull_reinforce: 5,
+        barrel_calibration: 5,
+        cooling_manifold: 5,
+        ash_salvage: 4,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.startNewRun(99801);
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+
+    s.events.emit('shutdown');
+
+    // [P2-1] Live desktop check with all 6 turrets unlocked (炮型 6/6) + remaining bonuses at affordableTotal === 0
+    const desktopAllTurretsScene = new AshtideScene();
+    desktopAllTurretsScene.getMetaStore().resetForTesting({
+      ash: 12,
+      totalAshEarned: 1000,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    desktopAllTurretsScene.create();
+    const ds = desktopAllTurretsScene as unknown as SceneTestAccess;
+    ds.openArmory(0);
+    ds.renderOverlays();
+    expect(ds.armoryNoticeLabel.text).toBe('距「壁垒补强」还差 8 灰烬 · 点「试射当前炮」试射');
+    expect(ds.armoryNoticeLabel.text).not.toContain('未解锁炮型');
+    expect(ds.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+    ds.events.emit('shutdown');
+  });
+
+  it('50. [Wave-21A Feature 2] Showcase locked_insufficient plays tactile audio + 2200ms amber guidance hint (with affordableCount branching, wallSafeDt expiry, lifecycle clear, warning precedence, readOnly suppression) + Armory touch copy parity', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    win.location.search = '';
+    const storage = createMemoryStorage();
+    win.localStorage = storage;
+
+    type Feature2SceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      armoryInputLockMs: number;
+      armoryMidRunRestartArmed: boolean;
+      showcaseInsufficientHintText: string;
+      showcaseInsufficientHintMs: number;
+      getArmoryTurretSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+      closeTurretShowcase: () => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+    };
+
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    // --- Part A: 20 Ash (2 affordable Lv.1 bonuses) -> locked ridgebreaker (cost 80, missing 60) ---
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Feature2SceneAccess;
+
+      // Already-selected turret copy parity: desktop stays exact '点「试射当前炮」试射', touch uses '轻点「试射当前炮」试射'
+      s.openArmory(0);
+      const slot0 = s.getArmoryTurretSlotRect(0);
+      leftClick(s, slot0.x + slot0.w * 0.5, slot0.y + slot0.h * 0.5);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('· 点「试射当前炮」试射');
+      expect(s.armoryNoticeLabel.text).not.toContain('轻点「试射当前炮」试射');
+
+      s.input.emit('pointerdown', {
+        id: 10,
+        x: slot0.x + slot0.w * 0.5,
+        y: slot0.y + slot0.h * 0.5,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 10,
+        x: slot0.x + slot0.w * 0.5,
+        y: slot0.y + slot0.h * 0.5,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('· 轻点「试射当前炮」试射');
+      expect(estimateCjk12PxWidth(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+
+      // Open Showcase on locked ridgebreaker (cost 80, ash 20 -> missing 60, affordableCount = 2)
+      s.armoryNotice = '';
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(nextCx, nextCy, false);
+      scene.update(300, 16.67);
+      expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道抢先试射 · 攒够灰烬即可解锁出战');
+
+      const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+      expect(s.armoryNotice).toBe(''); // zero hidden armoryNotice pollution
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      expect(s.showcaseInsufficientHintText).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
+      expect(estimateCjk11PxWidth(s.showcaseInsufficientHintText)).toBeLessThanOrEqual(428);
+
+      scene.update(316, 16);
+      expect(s.showcaseHintLabel.text).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
+      expect(s.showcaseHintLabel.style.color).toBe('#fbbf24');
+      expect(contrastRatioHex(cssHexToInt('#fbbf24'), 1, 0x11151d)).toBeGreaterThan(9.0);
+
+      // Non-monotonic backwards timestamp (wallSafeDt === 0) must NOT prematurely expire hint
+      const hintMsBeforeBackwards = s.showcaseInsufficientHintMs;
+      scene.update(100, 50);
+      expect(s.showcaseInsufficientHintMs).toBe(hintMsBeforeBackwards);
+
+      // Advance 1000ms forward (< 2200ms) -> hint remains active in amber
+      for (let i = 0; i < 20; i += 1) {
+        scene.update(366 + i * 50, 50);
+      }
+      expect(s.showcaseInsufficientHintMs).toBeGreaterThan(0);
+      expect(s.showcaseHintLabel.text).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
+      expect(s.showcaseHintLabel.style.color).toBe('#fbbf24');
+
+      // Advance remaining 1300ms -> expires cleanly back to default hintText & #cbd5e1
+      for (let i = 0; i < 26; i += 1) {
+        scene.update(1400 + i * 50, 50);
+      }
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道抢先试射 · 攒够灰烬即可解锁出战');
+      expect(s.showcaseHintLabel.style.color).toBe('#cbd5e1');
+
+      // --- Part B: 5 Ash (affordableCount === 0) -> alternative guidance copy + lifecycle clears ---
+      scene.getMetaStore().resetForTesting({
+        ash: 5,
+        totalAshEarned: 5,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.update(3000, 16);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(2);
+      expect(s.showcaseInsufficientHintText).toBe('还差 75 灰烬 · 返回军械库出击再攒灰烬');
+      scene.update(3016, 16);
+      expect(s.showcaseHintLabel.text).toBe('还差 75 灰烬 · 返回军械库出击再攒灰烬');
+      expect(s.showcaseHintLabel.style.color).toBe('#fbbf24');
+
+      // [P2-2] Mid-run progress (activeMidRunProgress === true) avoids "出击" and surfaces "继续战斗攒灰烬"
+      s.sim.kills = 12;
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(3);
+      expect(s.showcaseInsufficientHintText).toBe('还差 75 灰烬 · 返回军械库继续战斗攒灰烬');
+      expect(s.showcaseInsufficientHintText).not.toContain('出击');
+      expect(estimateCjk11PxWidth(s.showcaseInsufficientHintText)).toBeLessThanOrEqual(428);
+      scene.update(3032, 16);
+      expect(s.showcaseHintLabel.text).toBe('还差 75 灰烬 · 返回军械库继续战斗攒灰烬');
+      expect(s.showcaseHintLabel.style.color).toBe('#fbbf24');
+      s.sim.kills = 0;
+
+      // Stepping to next turret clears transient hint immediately
+      s.handleArmoryClick(nextCx, nextCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+
+      // Re-trigger and verify closeTurretShowcase clears
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      s.closeTurretShowcase();
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+
+      // Re-open, trigger, and verify closeArmoryResumeRun clears
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(nextCx, nextCy, false);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      s.closeArmoryResumeRun(false);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+
+      // Re-open, trigger, and verify openArmory & closeArmoryAndLaunch & shutdown clear
+      s.openArmory(0);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(nextCx, nextCy, false);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      s.openArmory(0);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(nextCx, nextCy, false);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      s.closeArmoryAndLaunch(false);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+
+      // Re-open, trigger, verify shutdown clears cleanly
+      s.openArmory(0);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(scene, 200, 50);
+      s.handleArmoryClick(nextCx, nextCy, false);
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      lockedClickSpy.mockRestore();
+      s.events.emit('shutdown');
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+    }
+
+    // --- Part C: saveFailedWarning takes visual precedence (#fca5a5) over transient amber hint ---
+    {
+      const backing = createMemoryStorage();
+      let blockWrites = false;
+      win.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const failScene = new AshtideScene();
+      failScene.getMetaStore().resetForTesting({
+        ash: 5,
+        totalAshEarned: 5,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      failScene.create();
+      const fs = failScene as unknown as Feature2SceneAccess;
+
+      blockWrites = true;
+      failScene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 1, kills: 0 });
+      expect(failScene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+      fs.openArmory(0);
+      fs.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(failScene, 200, 50);
+      fs.handleArmoryClick(nextCx, nextCy, false);
+      fs.handleArmoryClick(launchCx, launchCy, false);
+      failScene.update(400, 16);
+      expect(fs.showcaseHintLabel.text).toBe('⚠ 存档写入失败：本次解锁仅留当前会话');
+      expect(fs.showcaseHintLabel.style.color).toBe('#fca5a5');
+      fs.events.emit('shutdown');
+    }
+
+    // --- Part D: ?cards=all (readOnly) stays silent and does NOT trigger insufficient-ash audio or amber hint ---
+    win.location.search = '?cards=all';
+    win.localStorage = createMemoryStorage();
+    try {
+      const roScene = new AshtideScene();
+      roScene.create();
+      const rs = roScene as unknown as Feature2SceneAccess;
+      rs.openArmory(0);
+      rs.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      advanceMs(roScene, 200, 50);
+      rs.handleArmoryClick(nextCx, nextCy, false);
+      roScene.update(300, 16);
+      expect(rs.showcaseLaunchLabel.text).toBe('测试模式只读');
+
+      const roClickSpy = vi.spyOn(rs.soundEngine, 'playOverheatLockedClick');
+      rs.handleArmoryClick(launchCx, launchCy, false);
+      expect(roClickSpy).toHaveBeenCalledTimes(0);
+      expect(rs.showcaseInsufficientHintMs).toBe(0);
+      expect(rs.showcaseInsufficientHintText).toBe('');
+      roScene.update(320, 16);
+      expect(rs.showcaseHintLabel.text).toBe('测试卡池模式不可消耗灰烬 · 仅限实弹试射');
+      expect(rs.showcaseHintLabel.style.color).toBe('#cbd5e1');
+      roClickSpy.mockRestore();
+      rs.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('51. [Wave-21A Feature 3] Settlement saveFailed early warning in buildRunSettlementViewState & live renderEndOverlay (touch/desktop widths, #fca5a5 WCAG AA, stress suppression, storage-heal cache reset)', () => {
+    const baseViewInput = {
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat' as const,
+      tideReached: 5,
+      kills: 45,
+      scrap: 240,
+      score: 1200,
+      runDurationMs: 52_000,
+      settlement: {
+        outcome: 'defeat' as const,
+        finalTide: 5,
+        kills: 45,
+        tideAsh: 20,
+        killAsh: 1,
+        victoryBonusAsh: 0,
+        salvageLevel: 0,
+        salvageMultiplier: 1,
+        totalAshEarned: 21,
+        previousAsh: 0,
+        newAshBalance: 21,
+        isNewBestTide: true,
+        prevBestTide: 0,
+        newBestTide: 5,
+      },
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    };
+
+    // 1. Pure buildRunSettlementViewState contract: omitted/false, desktop/touch saveFailed, width bounds, stress clamp
+    const omitted = buildRunSettlementViewState(baseViewInput);
+    const explicitFalse = buildRunSettlementViewState({ ...baseViewInput, saveFailed: false });
+    expect(omitted.saveFailed).toBe(false);
+    expect(explicitFalse).toEqual(omitted);
+
+    const desktopWarn = buildRunSettlementViewState({
+      ...baseViewInput,
+      isTouchMode: false,
+      saveFailed: true,
+    });
+    expect(desktopWarn.saveFailed).toBe(true);
+    expect(desktopWarn.secondaryHintText).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续');
+    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText)).toBeLessThanOrEqual(420);
+    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText) * (14 / 13)).toBeLessThanOrEqual(420);
+
+    const touchWarn = buildRunSettlementViewState({
+      ...baseViewInput,
+      isTouchMode: true,
+      saveFailed: true,
+    });
+    expect(touchWarn.saveFailed).toBe(true);
+    expect(touchWarn.secondaryHintText).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续');
+    expect(touchWarn.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]/);
+    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText)).toBeLessThanOrEqual(420);
+    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText) * (14 / 13)).toBeLessThanOrEqual(420);
+
+    const stressSuppressed = buildRunSettlementViewState({
+      ...baseViewInput,
+      isStressMode: true,
+      isTouchMode: false,
+      saveFailed: true,
+    });
+    expect(stressSuppressed.saveFailed).toBe(false);
+    expect(stressSuppressed.secondaryHintText).toBe('点击画布或按 R 立即重开');
+
+    // 2. Live AshtideScene Settlement: .bak write failure surfaces #fca5a5 overlayHint (desktop & touch) and heals cleanly on visibilitychange retryBackupMirror()
+    const META_BAK_KEY = 'ashtide.meta.save.bak';
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (event: string, fn: () => void) => {
+        let set = docListeners.get(event);
+        if (!set) {
+          set = new Set();
+          docListeners.set(event, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        docListeners.get(event)?.delete(fn);
+      },
+    };
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = mockDoc;
+
+    const backing = createMemoryStorage();
+    let blockBackup = true;
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockBackup && k === META_BAK_KEY) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 5, kills: 45, score: 1200 },
+      ]);
+      advanceMs(scene, 950, 50);
+
+      // Desktop saveFailed warning on Settlement view + overlayHint (#fca5a5 WCAG AA)
+      const desktopLiveView = scene.getRunSettlementViewState()!;
+      expect(desktopLiveView.saveFailed).toBe(true);
+      expect(desktopLiveView.secondaryHintText).toBe(
+        '⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续',
+      );
+      expect(s.overlayHint.text).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续');
+      expect(s.overlayHint.style.color).toBe('#fca5a5');
+      expect(contrastRatioHex(cssHexToInt('#fca5a5'), 1, 0x161922)).toBeGreaterThanOrEqual(4.5);
+
+      // Steady-state post-roll frames stay strictly 0 redraws
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 40; f += 1) {
+        scene.update(2000 + f * 16.67, 16.67);
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // Touch mode updates warning copy to touch variant cleanly
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 270,
+        y: 300,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 1,
+        x: 270,
+        y: 300,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      scene.update(3000, 16.67);
+      expect(scene.getRunSettlementViewState()!.secondaryHintText).toBe(
+        '⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续',
+      );
+      expect(s.overlayHint.text).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续');
+      expect(s.overlayHint.style.color).toBe('#fca5a5');
+
+      // Storage quota recovers -> visibilitychange triggers retryBackupMirror() -> Settlement cache invalidates and restores normal #fbbf24 hint!
+      blockBackup = false;
+      mockDoc.hidden = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      scene.update(3050, 16.67);
+      expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
+      expect(scene.getRunSettlementViewState()!.saveFailed).toBe(false);
+      expect(s.overlayHint.text).toBe('轻点上方「前往军械库」或「再来一局」');
+      expect(s.overlayHint.style.color).toBe('#fbbf24');
+
+      s.events.emit('shutdown');
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDoc;
+    }
   });
 });

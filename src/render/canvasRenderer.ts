@@ -391,6 +391,8 @@ function resolveHitSparkColor(
 
 /** WCAG 2.1 SC 2.3.1 anti-strobe refractory cooldown (`>= 340ms` => `<= 2.94 Hz < 3.0 Hz`). */
 export const CANVAS_BRIGHT_COOLDOWN_MS = 340;
+/** Max single-frame sim step tolerance (`ingest() -> step(dt) -> render()`) for claiming an unclaimed burst. */
+const SAME_FRAME_STEP_COBURST_MAX_MS = 35;
 
 const THROTTLED_CRIT_SLASH_ALPHA = 0.06;
 const THROTTLED_NORMAL_BASELINE_ALPHA = 0.07;
@@ -398,6 +400,8 @@ const THROTTLED_PARTICLE_CORE_ALPHA = 0.06;
 const THROTTLED_SHELL_SHARD_ALPHA = 0.04;
 const THROTTLED_SHELL_SHARD_FRAME_BUDGET = 0.1;
 const THROTTLED_ASH_RING_INNER_ALPHA = 0.05;
+const THROTTLED_SUPPRESSED_CUE_CAP_ON = 0.055;
+const THROTTLED_SUPPRESSED_CUE_CAP_OFF = 0.1;
 const MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME = 8;
 const CRIT_BACKING_ALPHA = 0.88;
 const CRIT_BACKING_WIDTH_PAD_PX = 2.0;
@@ -424,6 +428,8 @@ interface CanvasStrobeGate {
   readonly throttledHitSparkAlpha: number;
   readonly throttledCritSlashAlpha: number;
   readonly throttledNormalBaselineAlpha: number;
+  readonly throttledSuppressedWhiteScale: number;
+  readonly throttledSuppressedCueCap: number;
 }
 
 export interface RenderCanvasOptions {
@@ -1726,7 +1732,12 @@ function drawExpansionBastionShieldArc(
     Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
       ? clamp01(enemy.shield / enemy.maxShield)
       : 1;
-  const shieldR = r + 5;
+  const shieldR =
+    enemy.species === 'kiln-ram'
+      ? Math.max(r + 5, r * 1.48)
+      : enemy.species === 'scorch-hexer'
+        ? Math.max(r + 5, r * 1.56)
+        : r + 6;
   const fgWidth = 2.4 + shieldRatio * 1.1;
   const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
   ctx.save();
@@ -1940,19 +1951,31 @@ function drawEnemyDetails(
     ctx.restore();
   }
 
-  // Ice-gray faceted shield carapace when enemy carries active shield
-  if (enemy.shield > 0 && enemy.maxShield > 0) {
-    const shieldRatio = clamp01(enemy.shield / enemy.maxShield);
+  // Dark-backed aegis-cyan faceted shield carapace when enemy carries active shield
+  if (Number.isFinite(enemy.shield) && enemy.shield > 0) {
+    const shieldRatio =
+      Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+        ? clamp01(enemy.shield / enemy.maxShield)
+        : 1;
     const shieldR = r + 5;
+    const fgWidth = 3 + shieldRatio * 1.5;
+    const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
     ctx.save();
-    ctx.strokeStyle = palette.shield;
-    ctx.lineWidth = 3 + shieldRatio * 1.5;
-    ctx.globalAlpha = 0.45 + shieldRatio * 0.45;
+    ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.lineWidth = bkWidth;
     ctx.beginPath();
     ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
     ctx.stroke();
 
-    ctx.fillStyle = palette.shield;
+    ctx.strokeStyle = colors.aegisCyan;
+    ctx.lineWidth = fgWidth;
+    ctx.globalAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+    ctx.beginPath();
+    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
+    ctx.stroke();
+
+    ctx.fillStyle = colors.aegisCyan;
     ctx.globalAlpha = 0.14 + shieldRatio * 0.12;
     ctx.beginPath();
     ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
@@ -2259,6 +2282,7 @@ function drawEnemy(
   showBars: boolean,
   flashIntensity = 1,
   elapsedMs = 0,
+  strobeGate?: CanvasStrobeGate,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -2371,10 +2395,20 @@ function drawEnemy(
   }
 
   const suppressed = flash.suppressedStrobe === true;
+  const suppressedWhiteScale =
+    strobeGate !== undefined ? strobeGate.throttledSuppressedWhiteScale : 1;
+  const suppressedCueCap =
+    strobeGate !== undefined
+      ? strobeGate.throttledSuppressedCueCap
+      : safeFlash > 0
+        ? THROTTLED_SUPPRESSED_CUE_CAP_ON
+        : THROTTLED_SUPPRESSED_CUE_CAP_OFF;
 
   // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
-  if (flash.active && flash.alpha > 0) {
-    const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
+  if (flash.active && (suppressed ? flash.alpha > 0.01 : flash.alpha > 0)) {
+    const baseCappedAlpha =
+      isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
+    const cappedAlpha = suppressed ? baseCappedAlpha * suppressedWhiteScale : baseCappedAlpha;
     ctx.save();
     ctx.rotate(heading);
     traceEnemySilhouette(ctx, enemy.kind, r, species);
@@ -2396,8 +2430,7 @@ function drawEnemy(
       ? PALETTE.feedback.nonFlashHardCue
       : PALETTE.feedback.nonFlashSoftCue;
     const rawCueAlpha = clamp01(flash.nonFlashCueAlpha);
-    const cueAlpha =
-      suppressed && flash.alpha > 0.01 ? Math.min(rawCueAlpha, 0.055) : rawCueAlpha;
+    const cueAlpha = suppressed ? Math.min(rawCueAlpha, suppressedCueCap) : rawCueAlpha;
     const shrinkR = Math.max(4, 14 - 10 * flash.progress);
 
     ctx.save();
@@ -2664,6 +2697,7 @@ function drawProjectiles(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  // Pass 1: ALL #0D1015 @ 0.85 (+2.0px) tracer & silhouette dark backings (never slice over prior foreground cores)
   for (let i = 0; i < projectiles.length; i += 1) {
     const proj = projectiles[i]!;
     const px = finiteOr(proj.x, 0);
@@ -2675,11 +2709,9 @@ function drawProjectiles(
     const dy = py - prevY;
     const angle = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : -Math.PI / 2;
     const r = Math.max(2.5, finiteOr(proj.radius, 4));
-
-    // Tracer streak with #0D1015 @ 0.85 (+2.0px) dark backing for WCAG >= 3.0:1 over #bc8025 & flash floors
     const isLance = proj.weaponId === 'pierce_lance';
-    const useOverPenStreak = isOverPen || isLance;
     const streakWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
+
     ctx.beginPath();
     ctx.moveTo(prevX, prevY);
     ctx.lineTo(px, py);
@@ -2688,6 +2720,68 @@ function drawProjectiles(
     ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
     ctx.stroke();
 
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(angle);
+    ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+    ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+
+    if (proj.weaponId === 'boomerang_blade') {
+      const spin = (px + py) * 0.08;
+      ctx.rotate(spin);
+      ctx.beginPath();
+      ctx.moveTo(r * 1.9, 0);
+      ctx.lineTo(0, r * 1.1);
+      ctx.lineTo(-r * 1.9, 0);
+      ctx.lineTo(0, -r * 1.1);
+      ctx.closePath();
+      ctx.lineWidth = 1.6 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+      ctx.fill();
+      ctx.stroke();
+    } else if (proj.weaponId === 'incendiary_mortar') {
+      traceRoundedRect(ctx, -r * 1.4, -r * 0.95, r * 2.8, r * 1.9, r * 0.45);
+      ctx.lineWidth = 1.4 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+      ctx.stroke();
+    } else if (isLance) {
+      ctx.beginPath();
+      ctx.moveTo(r * 2.8, 0);
+      ctx.lineTo(-r * 1.6, r * 0.65);
+      ctx.lineTo(-r * 1.0, 0);
+      ctx.lineTo(-r * 1.6, -r * 0.65);
+      ctx.closePath();
+      ctx.lineWidth = CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 1.9, r * 0.82, 0, 0, Math.PI * 2);
+      ctx.lineWidth = CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Pass 2: ALL colored foreground tracer streaks & weapon-differentiated heads
+  for (let i = 0; i < projectiles.length; i += 1) {
+    const proj = projectiles[i]!;
+    const px = finiteOr(proj.x, 0);
+    const py = finiteOr(proj.y, 0);
+    const prevX = finiteOr(proj.prevX, px);
+    const prevY = finiteOr(proj.prevY, py);
+    const isOverPen = Number.isFinite(proj.piercedCount) && proj.piercedCount > 0;
+    const dx = px - prevX;
+    const dy = py - prevY;
+    const angle = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : -Math.PI / 2;
+    const r = Math.max(2.5, finiteOr(proj.radius, 4));
+    const isLance = proj.weaponId === 'pierce_lance';
+    const useOverPenStreak = isOverPen || isLance;
+    const streakWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
+
+    ctx.beginPath();
+    ctx.moveTo(prevX, prevY);
+    ctx.lineTo(px, py);
     ctx.strokeStyle = useOverPenStreak ? colors.projOverPen : PALETTE.projectile.ember;
     ctx.lineWidth = streakWidth;
     ctx.globalAlpha =
@@ -2698,7 +2792,6 @@ function drawProjectiles(
           : 0.85;
     ctx.stroke();
 
-    // Weapon-differentiated projectile silhouette with #0D1015 @ 0.85 (+2.0px) dark backing
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(angle);
@@ -2713,13 +2806,6 @@ function drawProjectiles(
       ctx.lineTo(-r * 1.9, 0);
       ctx.lineTo(0, -r * 1.1);
       ctx.closePath();
-      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-      ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.lineWidth = 1.6 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-      ctx.fill();
-      ctx.stroke();
-
       ctx.fillStyle = colors.projBoomerangFill;
       ctx.strokeStyle = isOverPen ? colors.projOverPen : colors.projCore;
       ctx.lineWidth = 1.6;
@@ -2729,11 +2815,6 @@ function drawProjectiles(
       ctx.stroke();
     } else if (proj.weaponId === 'incendiary_mortar') {
       traceRoundedRect(ctx, -r * 1.4, -r * 0.95, r * 2.8, r * 1.9, r * 0.45);
-      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.lineWidth = 1.4 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-      ctx.stroke();
-
       ctx.globalAlpha = 1;
       ctx.fillStyle = PALETTE.enemies.armored.shell;
       ctx.strokeStyle = PALETTE.turret.steel;
@@ -2741,6 +2822,7 @@ function drawProjectiles(
       ctx.fill();
       ctx.stroke();
 
+      // Retain internal nose-dot dark backing over its own armored mortar shell
       const noseR = Math.max(2, r * 0.45);
       ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
       ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
@@ -2760,26 +2842,12 @@ function drawProjectiles(
       ctx.lineTo(-r * 1.0, 0);
       ctx.lineTo(-r * 1.6, -r * 0.65);
       ctx.closePath();
-      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-      ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.lineWidth = CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-      ctx.fill();
-      ctx.stroke();
-
       ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
       ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
       ctx.fill();
     } else {
       ctx.beginPath();
       ctx.ellipse(0, 0, r * 1.9, r * 0.82, 0, 0, Math.PI * 2);
-      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-      ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.lineWidth = CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-      ctx.fill();
-      ctx.stroke();
-
       ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
       ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
       ctx.fill();
@@ -3591,16 +3659,22 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private lastPipelineRef: WeakRef<FeedbackPipeline> | null = null;
   private lastPipelineResetGeneration = -1;
   private lastHitFlashBrightBurstGen = -1;
+  private lastHitFlashGlobalBurstGen = -1;
+  private lastAnchoredOwnBurstGen = -1;
+  private pendingUnanchoredOwnBurst = false;
+  private pendingUnanchoredOwnBurstGen = -1;
+  private shouldNotifyExternalBrightBurstThisFrame = false;
   private renderFrameGen = 0;
   private particleBurstOpenedThisFrame = false;
 
-  // Zero-GC cross-category throttled FX counters & precomputed alpha budgets (all 6 categories)
+  // Zero-GC cross-category throttled FX counters & precomputed alpha budgets (all 7 categories)
   private _throttledOverPenCount = 0;
   private _throttledAshRingCount = 0;
   private _throttledShellShardCount = 0;
   private _throttledHitSparkCount = 0;
   private _throttledCritSlashCount = 0;
   private _throttledNormalBaselineCount = 0;
+  private _throttledSuppressedFlashCount = 0;
   private _throttledCategoryInv = 1;
   private _throttledOverPenAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
   private _throttledAshRingOuterAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
@@ -3609,6 +3683,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private _throttledHitSparkAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
   private _throttledCritSlashAlpha = THROTTLED_CRIT_SLASH_ALPHA;
   private _throttledNormalBaselineAlpha = THROTTLED_NORMAL_BASELINE_ALPHA;
+  private _throttledSuppressedWhiteScale = 1;
+  private _throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP_OFF;
 
   private readonly slashDecisionIds = new Int32Array(DECISION_RING_CAPACITY).fill(-1);
   private readonly slashDecisionBright = new Uint8Array(DECISION_RING_CAPACITY);
@@ -3694,6 +3770,14 @@ export class CanvasRenderer implements CanvasStrobeGate {
     return this._throttledNormalBaselineAlpha;
   }
 
+  get throttledSuppressedWhiteScale(): number {
+    return this._throttledSuppressedWhiteScale;
+  }
+
+  get throttledSuppressedCueCap(): number {
+    return this._throttledSuppressedCueCap;
+  }
+
   reset(): void {
     this._globalBrightCooldownMs = 0;
     this._globalBrightBurstOpenedThisFrame = false;
@@ -3705,6 +3789,11 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.lastPipelineRef = null;
     this.lastPipelineResetGeneration = -1;
     this.lastHitFlashBrightBurstGen = -1;
+    this.lastHitFlashGlobalBurstGen = -1;
+    this.lastAnchoredOwnBurstGen = -1;
+    this.pendingUnanchoredOwnBurst = false;
+    this.pendingUnanchoredOwnBurstGen = -1;
+    this.shouldNotifyExternalBrightBurstThisFrame = false;
     this.renderFrameGen = 0;
     this.particleBurstOpenedThisFrame = false;
     this._throttledOverPenCount = 0;
@@ -3713,6 +3802,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._throttledHitSparkCount = 0;
     this._throttledCritSlashCount = 0;
     this._throttledNormalBaselineCount = 0;
+    this._throttledSuppressedFlashCount = 0;
     this._throttledCategoryInv = 1;
     this._throttledOverPenAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
     this._throttledAshRingOuterAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
@@ -3721,6 +3811,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._throttledHitSparkAlpha = THROTTLED_PARTICLE_CORE_ALPHA;
     this._throttledCritSlashAlpha = THROTTLED_CRIT_SLASH_ALPHA;
     this._throttledNormalBaselineAlpha = THROTTLED_NORMAL_BASELINE_ALPHA;
+    this._throttledSuppressedWhiteScale = 1;
+    this._throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP_OFF;
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.slashDecisionIds.fill(-1);
@@ -4051,7 +4143,11 @@ export class CanvasRenderer implements CanvasStrobeGate {
   }
 
   private syncHitFlashGateBeforeFrame(pipeline: FeedbackPipeline): void {
+    this.pendingUnanchoredOwnBurst = false;
+    this.pendingUnanchoredOwnBurstGen = -1;
     const hitFlash = pipeline.hitFlash;
+    const isGlobalBurstLocked = hitFlash.isGlobalBurstLocked === true;
+    const coBurstFloorMs = CANVAS_BRIGHT_COOLDOWN_MS - SAME_FRAME_STEP_COBURST_MAX_MS;
     const ownRemainingMs =
       typeof hitFlash.ownBrightCooldownRemainingMs === 'number'
         ? hitFlash.ownBrightCooldownRemainingMs
@@ -4063,19 +4159,51 @@ export class CanvasRenderer implements CanvasStrobeGate {
     if (ownRemainingMs > 0) {
       if (
         burstGen !== this.lastHitFlashBrightBurstGen &&
-        ownRemainingMs >= CANVAS_BRIGHT_COOLDOWN_MS &&
+        !isGlobalBurstLocked &&
+        ownRemainingMs >= coBurstFloorMs &&
         this._globalBrightCooldownMs <= 0
       ) {
         this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
         this._globalBrightBurstOpenedThisFrame = true;
-      } else if (ownRemainingMs > this._globalBrightCooldownMs) {
-        this._globalBrightCooldownMs = ownRemainingMs;
+        this.lastAnchoredOwnBurstGen = burstGen;
+      } else {
+        if (ownRemainingMs > this._globalBrightCooldownMs) {
+          this._globalBrightCooldownMs = ownRemainingMs;
+        }
+        if (!isGlobalBurstLocked && burstGen !== this.lastAnchoredOwnBurstGen) {
+          this.pendingUnanchoredOwnBurst = true;
+          this.pendingUnanchoredOwnBurstGen = burstGen;
+        }
       }
     }
     this.lastHitFlashBrightBurstGen = burstGen;
+
+    const globalRemainingMs =
+      typeof hitFlash.globalBrightCooldownRemainingMs === 'number'
+        ? hitFlash.globalBrightCooldownRemainingMs
+        : 0;
+    const globalBurstGen =
+      typeof hitFlash.globalBrightBurstGeneration === 'number'
+        ? hitFlash.globalBrightBurstGeneration
+        : -1;
+    if (globalRemainingMs > 0 && globalBurstGen !== this.lastHitFlashGlobalBurstGen) {
+      if (
+        !isGlobalBurstLocked &&
+        globalRemainingMs >= coBurstFloorMs &&
+        this._globalBrightCooldownMs <= 0
+      ) {
+        this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
+        this._globalBrightBurstOpenedThisFrame = true;
+      } else if (globalRemainingMs > this._globalBrightCooldownMs) {
+        this._globalBrightCooldownMs = globalRemainingMs;
+      }
+    }
+    this.lastHitFlashGlobalBurstGen = globalBurstGen;
   }
 
   private prepareStrobeDecisionsAndBudgets(
+    enemies: readonly RenderEnemySnapshot[],
+    pipeline: FeedbackPipeline,
     particles: readonly ParticleItem[],
     items: readonly DamageNumberItem[],
     pendingSlashes: readonly PendingImpactSlash[],
@@ -4088,6 +4216,31 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._throttledHitSparkCount = 0;
     this._throttledCritSlashCount = 0;
     this._throttledNormalBaselineCount = 0;
+    this._throttledSuppressedFlashCount = 0;
+
+    let hasUnsuppressedEnemyFlash = false;
+    for (let e = 0; e < enemies.length; e += 1) {
+      const enemy = enemies[e]!;
+      const flash = pipeline.hitFlash.getFlashState(
+        enemy.id,
+        pipeline.accessibility,
+        CANVAS_FLASH_SCRATCH,
+      );
+      if (flash.active) {
+        if (flash.suppressedStrobe === true) {
+          if (flash.alpha > 0.01 || flash.nonFlashCueAlpha > 0) {
+            this._throttledSuppressedFlashCount += 1;
+          }
+        } else if (flash.alpha > 0 || flash.nonFlashCueAlpha > 0) {
+          hasUnsuppressedEnemyFlash = true;
+        }
+      }
+    }
+    if (this.pendingUnanchoredOwnBurst && hasUnsuppressedEnemyFlash) {
+      this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
+      this.lastAnchoredOwnBurstGen = this.pendingUnanchoredOwnBurstGen;
+      this.shouldNotifyExternalBrightBurstThisFrame = true;
+    }
 
     const particleScratchCap = PARTICLE_BRIGHT_SCRATCH.length;
     for (let i = 0; i < particles.length; i += 1) {
@@ -4186,7 +4339,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
       (this._throttledShellShardCount > 0 ? 1 : 0) +
       (this._throttledHitSparkCount > 0 ? 1 : 0) +
       (this._throttledCritSlashCount > 0 ? 1 : 0) +
-      (this._throttledNormalBaselineCount > 0 ? 1 : 0);
+      (this._throttledNormalBaselineCount > 0 ? 1 : 0) +
+      (this._throttledSuppressedFlashCount > 0 ? 1 : 0);
     const inv = activeThrottledCategories > 1 ? 1 / activeThrottledCategories : 1;
     this._throttledCategoryInv = inv;
 
@@ -4211,6 +4365,11 @@ export class CanvasRenderer implements CanvasStrobeGate {
       (THROTTLED_CRIT_SLASH_ALPHA / Math.max(1, this._throttledCritSlashCount)) * inv;
     this._throttledNormalBaselineAlpha =
       (THROTTLED_NORMAL_BASELINE_ALPHA / Math.max(1, this._throttledNormalBaselineCount)) * inv;
+    const suppressedCueBaseCap =
+      safeFlash > 0 ? THROTTLED_SUPPRESSED_CUE_CAP_ON : THROTTLED_SUPPRESSED_CUE_CAP_OFF;
+    this._throttledSuppressedWhiteScale = inv;
+    this._throttledSuppressedCueCap =
+      (suppressedCueBaseCap / Math.max(1, this._throttledSuppressedFlashCount)) * inv;
   }
 
   render(
@@ -4261,22 +4420,28 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.advanceCooldowns(snapshot, activeDamageNumbers, activeParticles, options.dtMs);
     this.particleBurstOpenedThisFrame = false;
     this._globalBrightBurstOpenedThisFrame = false;
+    this.shouldNotifyExternalBrightBurstThisFrame = false;
     this.syncHitFlashGateBeforeFrame(pipeline);
 
     const effectiveFlashIntensity = pipeline.accessibility.flashEnabled
       ? pipeline.accessibility.flashIntensity
       : 0;
     this.prepareStrobeDecisionsAndBudgets(
+      snapshot.enemies,
+      pipeline,
       activeParticles,
       activeDamageNumbers,
       pendingCritSlashes,
       effectiveFlashIntensity,
     );
     if (
-      this._globalBrightBurstOpenedThisFrame &&
+      (this._globalBrightBurstOpenedThisFrame || this.shouldNotifyExternalBrightBurstThisFrame) &&
       typeof pipeline.hitFlash.notifyExternalBrightBurst === 'function'
     ) {
       pipeline.hitFlash.notifyExternalBrightBurst(this._globalBrightCooldownMs);
+      if (typeof pipeline.hitFlash.globalBrightBurstGeneration === 'number') {
+        this.lastHitFlashGlobalBurstGen = pipeline.hitFlash.globalBrightBurstGeneration;
+      }
     }
 
     ctx.save();
@@ -4322,6 +4487,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         showEnemyBars,
         effectiveFlashIntensity,
         safeElapsedMs,
+        this,
       );
     }
 

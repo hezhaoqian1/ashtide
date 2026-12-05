@@ -365,36 +365,17 @@ function inspectAndMigrateMetaSave(
   }
 
   const knownCardSet = new Set<string>(STARTER_CARD_IDS);
-  let canonicalCardSet = new Set<string>();
-  let extraCardSet = new Set<string>();
+  const canonicalCardSet = new Set<string>();
+  const extraCardSet = new Set<string>();
   let anyKnownCard = false;
   if (hasOwn(src, 'unlockedCardIds')) {
-    anyKnownCard = collectValidCards(
-      src.unlockedCardIds,
-      knownCardSet,
-      canonicalCardSet,
-      extraCardSet,
-    );
+    if (collectValidCards(src.unlockedCardIds, knownCardSet, canonicalCardSet, extraCardSet)) {
+      anyKnownCard = true;
+    }
   }
   if (hasOwn(src, 'unlockedCards')) {
-    if (anyKnownCard) {
-      collectValidCards(src.unlockedCards, knownCardSet, canonicalCardSet, extraCardSet);
-    } else {
-      const fallbackCanonicalCardSet = new Set<string>();
-      const fallbackExtraCardSet = new Set<string>();
-      const fallbackAnyKnownCard = collectValidCards(
-        src.unlockedCards,
-        knownCardSet,
-        fallbackCanonicalCardSet,
-        fallbackExtraCardSet,
-      );
-      if (fallbackAnyKnownCard) {
-        anyKnownCard = true;
-        canonicalCardSet = fallbackCanonicalCardSet;
-        extraCardSet = fallbackExtraCardSet;
-      } else if (extraCardSet.size === 0 && fallbackExtraCardSet.size > 0) {
-        extraCardSet = fallbackExtraCardSet;
-      }
+    if (collectValidCards(src.unlockedCards, knownCardSet, canonicalCardSet, extraCardSet)) {
+      anyKnownCard = true;
     }
   }
   if (anyKnownCard) {
@@ -1043,6 +1024,13 @@ export function readMetaSavePrimaryRaw(storage: StorageLike | null): StorageRead
  */
 export function readMetaSaveBackupRaw(storage: StorageLike | null): StorageReadResult {
   return tryGetItem(storage, META_SAVE_BACKUP_KEY);
+}
+
+/**
+ * Reads the exact raw future-archive save string from `META_SAVE_FUTURE_BACKUP_KEY` without throwing.
+ */
+export function readMetaSaveFutureBackupRaw(storage: StorageLike | null): StorageReadResult {
+  return tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
 }
 
 /**

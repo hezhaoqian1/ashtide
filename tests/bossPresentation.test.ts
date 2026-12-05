@@ -1300,8 +1300,9 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(arrivedNoFlag.bar.lawTelegraph.active).toBe(true);
       expect(arrivedNoFlag.bar.lawTelegraph.imminentLawKind).toBe('swarm_tempo_surge');
 
-      // Root Cause B3 ([R34-4]): explicit entranceComplete === false at simY in [152, 174) (walkIn.fullyInFrame === true
-      // yet T20 ruleOverride Boss is still entering in sim: getBossEngageY = 174) MUST honor explicit false and suppress telegraph
+      // Root Cause B3 ([R34-4] + [R35-C1-1]): explicit entranceComplete === false at simY in [159, 181)
+      // (T20 ruleOverride Boss r=51 is still entering in sim: getBossEngageY = 181) keeps both
+      // walkIn.fullyInFrame === false and bar.lawTelegraph.active === false.
       const midEntryFalseFlag = walkCtrl.update(
         makeInput({
           tide: 20,
@@ -1315,7 +1316,7 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         }),
         BOSS_FIXED_DT_MS,
       );
-      expect(midEntryFalseFlag.walkIn.fullyInFrame).toBe(true);
+      expect(midEntryFalseFlag.walkIn.fullyInFrame).toBe(false);
       expect(midEntryFalseFlag.bar.lawTelegraph.active).toBe(false);
 
       // Root Cause B4: explicit entranceComplete === true overrides walk-in even at small y
@@ -1333,6 +1334,242 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         BOSS_FIXED_DT_MS,
       );
       expect(forcedComplete.bar.lawTelegraph.active).toBe(true);
+    });
+
+    it('[R35-C1-1] auto-resolves topClearY=130 for rule-override Bosses, honors entranceComplete in walkIn.fullyInFrame, and preserves warning/corridor parting until engaged', () => {
+      // A. Omitted topHudBottomY + T20 Ashencrown (r=51, engageY=181) at y=165 in [159, 181) with entranceComplete=false:
+      // must keep fullyInFrame=false, entryProgress<1, warningActive=true, corridor parting active, and NOT latch walkInCompletedBossId.
+      const ctrlA = new BossPresentationController();
+      const s165 = ctrlA.update(
+        makeInput({
+          tide: 20,
+          tideTick: 185,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2051,
+            y: 165,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s165.walkIn.fullyInFrame).toBe(false);
+      expect(s165.walkIn.entryProgress).toBeLessThan(1);
+      expect(s165.warning.warningActive).toBe(true);
+      expect(s165.warning.warningIntensity).toBeGreaterThan(0);
+      expect(s165.warning.corridorAlpha).toBeGreaterThan(0);
+      expect(
+        Math.abs(
+          computePartingVisualOffsetX(
+            270,
+            320,
+            false,
+            s165.warning.corridorLaneX,
+            s165.warning.warningIntensity,
+          ),
+        ),
+      ).toBeGreaterThan(0);
+
+      // Next tick still below engageY=181 (y=172): warning & corridor remain active (proves walkInCompletedBossId was NOT latched!)
+      const s172 = ctrlA.update(
+        makeInput({
+          tide: 20,
+          tideTick: 186,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2051,
+            y: 172,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s172.walkIn.fullyInFrame).toBe(false);
+      expect(s172.walkIn.entryProgress).toBeLessThan(1);
+      expect(s172.warning.warningActive).toBe(true);
+      expect(s172.warning.corridorAlpha).toBeGreaterThan(0);
+
+      // Transition via entranceComplete=true -> transitions cleanly to fullyInFrame=true and latches walkInCompletedBossId
+      const sComplete = ctrlA.update(
+        makeInput({
+          tide: 20,
+          tideTick: 187,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2051,
+            y: 172,
+            radius: 51,
+            entranceComplete: true,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sComplete.walkIn.fullyInFrame).toBe(true);
+      expect(sComplete.walkIn.entryProgress).toBe(1);
+      expect(sComplete.warning.warningActive).toBe(false);
+      expect(sComplete.warning.corridorAlpha).toBe(0);
+
+      // Subsequent knockback (even with entranceComplete omitted) NEVER re-triggers warning or corridor parting
+      const sKnockbackA = ctrlA.update(
+        makeInput({
+          tide: 20,
+          tideTick: 188,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2051,
+            y: 140,
+            radius: 51,
+            entranceComplete: undefined,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sKnockbackA.warning.warningActive).toBe(false);
+      expect(sKnockbackA.warning.corridorAlpha).toBe(0);
+
+      // B. Transition via crossing y >= 181 (even before entranceComplete flips) -> cleanly completes & latches
+      const ctrlB = new BossPresentationController();
+      const sBefore = ctrlB.update(
+        makeInput({
+          tide: 20,
+          tideTick: 190,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2052,
+            y: 165,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sBefore.walkIn.fullyInFrame).toBe(false);
+      expect(sBefore.warning.warningActive).toBe(true);
+
+      const sAtEngage = ctrlB.update(
+        makeInput({
+          tide: 20,
+          tideTick: 195,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2052,
+            y: 181,
+            radius: 51,
+            hp: Math.round(7200 * 0.68),
+            formIndex: 1,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sAtEngage.walkIn.fullyInFrame).toBe(true);
+      expect(sAtEngage.walkIn.entryProgress).toBe(1);
+      expect(sAtEngage.warning.warningActive).toBe(false);
+      // [R35-C1-1 R2] bar.lawTelegraph stays aligned with walkIn.fullyInFrame & sim isBossEntering() once y >= simEngageY
+      expect(sAtEngage.bar.lawTelegraph.active).toBe(true);
+
+      const sKnockbackB = ctrlB.update(
+        makeInput({
+          tide: 20,
+          tideTick: 196,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2052,
+            y: 145,
+            radius: 51,
+            entranceComplete: undefined,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sKnockbackB.warning.warningActive).toBe(false);
+      expect(sKnockbackB.warning.corridorAlpha).toBe(0);
+
+      // C. Explicit legacy topHudBottomY=108 with entranceComplete=false across y=158->159->165 (< 181):
+      // honors entranceComplete=false AND keeps entryProgress strictly monotonic with zero backward jump / alpha spike
+      const ctrlC = new BossPresentationController();
+      const sLegacy158 = ctrlC.update(
+        makeInput({
+          tide: 20,
+          tideTick: 188,
+          topHudBottomY: 108,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2053,
+            y: 158,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      const legacy158FullyInFrame = sLegacy158.walkIn.fullyInFrame;
+      const legacy158Progress = sLegacy158.walkIn.entryProgress;
+      const legacy158CorridorAlpha = sLegacy158.warning.corridorAlpha;
+
+      const sLegacy159 = ctrlC.update(
+        makeInput({
+          tide: 20,
+          tideTick: 189,
+          topHudBottomY: 108,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2053,
+            y: 159,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      const legacy159FullyInFrame = sLegacy159.walkIn.fullyInFrame;
+      const legacy159Progress = sLegacy159.walkIn.entryProgress;
+      const legacy159CorridorAlpha = sLegacy159.warning.corridorAlpha;
+
+      const sLegacyTop = ctrlC.update(
+        makeInput({
+          tide: 20,
+          tideTick: 190,
+          topHudBottomY: 108,
+          activeBoss: makeAshencrownSnapshot({
+            id: 2053,
+            y: 165,
+            radius: 51,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(legacy158FullyInFrame).toBe(false);
+      expect(legacy159FullyInFrame).toBe(false);
+      expect(sLegacyTop.walkIn.fullyInFrame).toBe(false);
+      expect(legacy159Progress).toBeGreaterThan(legacy158Progress);
+      expect(sLegacyTop.walkIn.entryProgress).toBeGreaterThan(legacy159Progress);
+      expect(sLegacyTop.walkIn.entryProgress).toBeLessThan(1);
+      expect(legacy159CorridorAlpha).toBeLessThanOrEqual(legacy158CorridorAlpha + 1e-6);
+      expect(sLegacyTop.warning.warningActive).toBe(true);
+      expect(sLegacyTop.warning.corridorAlpha).toBeGreaterThan(0);
+
+      // D. Non-rule-override Bosses (Ironspine r=44, Veilcaster r=46, Breachfang r=49) retain default topHudBottomY=108
+      const nonRuleCases: readonly { id: number; tide: number; tbId: string; name: string; r: number }[] = [
+        { id: 3001, tide: 5, tbId: 'tidebringer-ironspine', name: '铁脊执潮者', r: 44 },
+        { id: 3002, tide: 10, tbId: 'tidebringer-veilcaster', name: '灰幕铸潮者', r: 46 },
+        { id: 3003, tide: 15, tbId: 'tidebringer-breachfang', name: '熔牙冲潮者', r: 49 },
+      ];
+      for (const c of nonRuleCases) {
+        const ctrlNonRule = new BossPresentationController();
+        const fullY = 108 + c.r;
+        const sNonRule = ctrlNonRule.update(
+          makeInput({
+            tide: c.tide,
+            tideTick: 210,
+            activeBoss: makeIronspineBoss({
+              id: c.id,
+              name: c.name,
+              tidebringerId: c.tbId,
+              radius: c.r,
+              y: fullY,
+              entranceComplete: undefined,
+            }),
+          }),
+          BOSS_FIXED_DT_MS,
+        );
+        expect(sNonRule.walkIn.fullyInFrame, `${c.tbId} reaches fullFrame at 108+${c.r}=${fullY}`).toBe(true);
+        expect(sNonRule.warning.warningActive).toBe(false);
+      }
     });
   });
 
@@ -1760,6 +1997,201 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       sim.ashers = ashers.filter((a) => a.id !== 42);
       const afterRemove = adaptSimEventsToRenderEvents([combatEvents[0]!], sim);
       expect(afterRemove[0]?.type === 'hit' && afterRemove[0].entityX).toBeUndefined();
+    });
+
+    it('[R35-C4-1] caches targetId strings via resolveCachedNumericIdString in adaptSimEventsToRenderEvents across hit/kill/boss_spawn/boss_phase_change/boss_ability bursts (zero String() calls)', () => {
+      const sim = createSimState(3541, { enableUpgrades: false });
+      const BOSS_ID = 51_100;
+      sim.ashers = [
+        makeSimAsherForAdapter(51_001, { x: 160, y: 240, radius: 17 }),
+        makeSimAsherForAdapter(51_002, { x: 240, y: 280, radius: 17, archetype: 'sprinter' }),
+        makeSimAsherForAdapter(51_003, { x: 320, y: 300, radius: 19, archetype: 'armored' }),
+        makeSimAsherForAdapter(BOSS_ID, {
+          kind: 'tidebringer-veilcaster',
+          name: '灰幕铸潮者',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 1,
+          x: 270,
+          y: 220,
+          radius: 46,
+          hp: 1140,
+          maxHp: 1140,
+          shield: 285,
+          maxShield: 285,
+        }),
+      ];
+
+      // Warm direct-mapped ID string ring cache via adaptSimStateToRenderSnapshot
+      const warmSnap = adaptSimStateToRenderSnapshot(sim);
+      expect(warmSnap.enemies.map((e) => e.id)).toEqual(['51001', '51002', '51003', '51100']);
+
+      const burst: readonly SimEvent[] = [
+        {
+          type: 'hit',
+          tick: 300,
+          targetId: 51_001,
+          x: 160,
+          y: 240,
+          damage: 32,
+          isCrit: true,
+          shieldDamage: 0,
+          hpDamage: 32,
+          armorMitigated: 0,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+        {
+          type: 'kill',
+          tick: 300,
+          targetId: 51_002,
+          kind: 'cinder-dart',
+          x: 240,
+          y: 280,
+          radius: 17,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 12,
+        },
+        {
+          type: 'boss_spawn',
+          tick: 300,
+          bossId: BOSS_ID,
+          name: '灰幕铸潮者',
+          x: 270,
+          y: 220,
+          formIndex: 1,
+        },
+        {
+          type: 'boss_phase_change',
+          tick: 300,
+          targetId: BOSS_ID,
+          kind: 'tidebringer-veilcaster',
+          name: '灰幕铸潮者',
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '交叉火力',
+          shieldGranted: 114,
+        },
+        {
+          type: 'boss_ability',
+          tick: 300,
+          targetId: BOSS_ID,
+          kind: 'tidebringer-veilcaster',
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: 270,
+          y: 220,
+          value: 0,
+          backfireShieldDamage: 71,
+        },
+        {
+          type: 'hit',
+          tick: 300,
+          targetId: 51_003,
+          x: 320,
+          y: 300,
+          damage: 18,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 18,
+          armorMitigated: 4,
+          hardness: 0.6,
+          piercedCount: 1,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+      ];
+
+      // Processing burst of warmed IDs must invoke String() 0 times
+      const stringSpy = vi.spyOn(globalThis, 'String');
+      let burstStringCalls = -1;
+      let rendered: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      try {
+        rendered = adaptSimEventsToRenderEvents(burst, sim);
+        burstStringCalls = stringSpy.mock.calls.length;
+      } finally {
+        stringSpy.mockRestore();
+      }
+      expect(
+        burstStringCalls,
+        '[R35-C4-1] adaptSimEventsToRenderEvents must incur 0 String() calls for warmed targetIds',
+      ).toBe(0);
+      expect(rendered.map((e) => ('targetId' in e ? e.targetId : undefined))).toEqual([
+        '51001',
+        '51002',
+        '51100',
+        '51100',
+        '51100',
+        '51003',
+      ]);
+
+      // Warming directly through an initial adaptSimEventsToRenderEvents pass also gives 0 String() calls on subsequent ticks
+      const coldBurst: readonly SimEvent[] = [
+        {
+          type: 'boss_spawn',
+          tick: 301,
+          bossId: 52_200,
+          name: '铁脊执潮者',
+          x: 270,
+          y: 160,
+          formIndex: 1,
+        },
+        {
+          type: 'boss_ability',
+          tick: 301,
+          targetId: 52_200,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'heat_flare',
+          phase: 'telegraph',
+          x: 270,
+          y: 160,
+          value: 20,
+        },
+        {
+          type: 'hit',
+          tick: 301,
+          targetId: 52_201,
+          x: 200,
+          y: 260,
+          damage: 14,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 14,
+          armorMitigated: 0,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+      ];
+      const warmPass = adaptSimEventsToRenderEvents(coldBurst, sim);
+      expect(warmPass.map((e) => ('targetId' in e ? e.targetId : undefined))).toEqual([
+        '52200',
+        '52200',
+        '52201',
+      ]);
+
+      const repeatSpy = vi.spyOn(globalThis, 'String');
+      let repeatCalls = -1;
+      let repeatOut: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      try {
+        repeatOut = adaptSimEventsToRenderEvents(coldBurst, sim);
+        repeatCalls = repeatSpy.mock.calls.length;
+      } finally {
+        repeatSpy.mockRestore();
+      }
+      expect(repeatCalls).toBe(0);
+      expect(repeatOut.map((e) => ('targetId' in e ? e.targetId : undefined))).toEqual([
+        '52200',
+        '52200',
+        '52201',
+      ]);
     });
   });
 });
