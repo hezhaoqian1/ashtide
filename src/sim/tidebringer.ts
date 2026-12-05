@@ -927,7 +927,8 @@ export function transitionTidebringerPhase(
     const useOpeningLead =
       nextPhase.pressure?.kind === 'ranged_barrage' ||
       def.id === 'tidebringer-breachfang' ||
-      def.id === 'tidebringer-ashencrown';
+      def.id === 'tidebringer-ashencrown' ||
+      (def.id === 'tidebringer-ironspine' && nextPhase.pressure?.kind === 'lunge_surge');
     asher.pressureCooldownTicks =
       nextPhase.pressure?.kind === 'ranged_barrage' ||
       nextPhase.pressure?.kind === 'heat_flare' ||

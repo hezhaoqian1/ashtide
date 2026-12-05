@@ -98,6 +98,7 @@ export class FeedbackPipeline {
   private currentAccessibility: AccessibilitySettings;
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
+  private _resetGeneration = 0;
   private muzzleFlashCooldownMs = 0;
   private normalTraumaBudgetUsed = 0;
   private heavyTraumaBudgetUsed = 0;
@@ -207,6 +208,10 @@ export class FeedbackPipeline {
 
   get recoilOffset(): number {
     return this.currentRecoilOffset;
+  }
+
+  get resetGeneration(): number {
+    return this._resetGeneration;
   }
 
   get overPenTrails(): readonly OverPenTrailSegment[] {
@@ -600,5 +605,6 @@ export class FeedbackPipeline {
     this.stepResultScratch.frozen = false;
     this.stepResultScratch.effectiveDtMs = 0;
     this.stepResultScratch.shakeOffset = ZERO_SHAKE;
+    this._resetGeneration += 1;
   }
 }

@@ -2466,7 +2466,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Commit 12 P0-2a | Class 5] Breachfang P1/P2/P3 use 0.35x opening pressure lead while post-trigger resets stay 1.0x and Ironspine stays locked', () => {
+  it('[Commit 12 P0-2a / Commit #63 | Class 5] Breachfang P1/P2/P3 and Ironspine P3 lunge_surge use 0.35x opening lead while post-trigger resets stay 1.0x and Ironspine P2 stays locked', () => {
     const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
     const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
     const state = createSimState(1203, {
@@ -2522,12 +2522,12 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(maybeTriggerTidebringerChargeInterrupt(state, bf, 0, 150, intrEvs)).toBe(true);
     expect(bf.pressureCooldownTicks).toBe(Math.round(4.4 * TICK_RATE));
 
-    // Ironspine P2 & P3 MUST remain full 1.0x (unchanged locked timing!)
+    // Ironspine P2 heat_flare MUST remain full 1.0x (330 ticks), while Commit #63 enables 0.35x opening lead on P3 lunge_surge (95 ticks)
     const iron = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 300);
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[1]!, [], dummyHelpers);
     expect(iron.pressureCooldownTicks).toBe(Math.round(5.5 * TICK_RATE));
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[2]!, [], dummyHelpers);
-    expect(iron.pressureCooldownTicks).toBe(Math.round(4.5 * TICK_RATE));
+    expect(iron.pressureCooldownTicks).toBe(Math.max(1, Math.round(4.5 * 0.35 * TICK_RATE)));
   });
 
   it('[Commit 12 P1-4 | Class 5] Breachfang widened P1(1.15s)/P3(1.05s) telegraphs and 7% (147 dmg) P3 threshold let T15-scaled cinderlob 1-shot interrupt P3 and tidereel break P1', () => {
