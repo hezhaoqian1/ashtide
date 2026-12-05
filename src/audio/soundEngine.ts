@@ -879,6 +879,14 @@ export class ProceduralSoundEngine {
     let maxFuelAirRadius = 0;
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
+    let hasFurnaceBlast = false;
+    let maxFurnaceStacks = 0;
+    let hasResonanceCrater = false;
+    let maxResonanceHitCount = 0;
+    let hasCapacitorStrike = false;
+    let maxCapacitorHopCount = 0;
+    let hasSlagMineDetonate = false;
+    let slagMineEmpowered = false;
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
@@ -1007,7 +1015,7 @@ export class ProceduralSoundEngine {
         case 'arc_chain':
           if (event.arcSource === 'shackle') {
             hasPainShackle = true;
-          } else {
+          } else if (event.arcSource !== 'capacitor') {
             hasArcChain = true;
             if (event.viaPylon || event.arcSource === 'pylon') {
               arcChainViaPylon = true;
@@ -1060,6 +1068,32 @@ export class ProceduralSoundEngine {
           );
           hasBulwarkSlam = true;
           break;
+        case 'furnace_blast':
+          maxFurnaceStacks = coalesceMaxFinite(hasFurnaceBlast, maxFurnaceStacks, event.stacks);
+          hasFurnaceBlast = true;
+          break;
+        case 'resonance_crater':
+          maxResonanceHitCount = coalesceMaxFinite(
+            hasResonanceCrater,
+            maxResonanceHitCount,
+            event.hitCount,
+          );
+          hasResonanceCrater = true;
+          break;
+        case 'capacitor_strike':
+          maxCapacitorHopCount = coalesceMaxFinite(
+            hasCapacitorStrike,
+            maxCapacitorHopCount,
+            event.hopCount,
+          );
+          hasCapacitorStrike = true;
+          break;
+        case 'slag_mine_detonate':
+          hasSlagMineDetonate = true;
+          if (event.empowered === true) {
+            slagMineEmpowered = true;
+          }
+          break;
         case 'upgrade_offered':
         case 'run_end':
           break;
@@ -1075,6 +1109,12 @@ export class ProceduralSoundEngine {
     if (hasBulwarkSlam) {
       this.playBulwarkSlam(maxBulwarkSlamRadius);
     }
+    if (hasFurnaceBlast) {
+      this.playFurnaceBlast(maxFurnaceStacks);
+    }
+    if (hasResonanceCrater) {
+      this.playResonanceCrater(maxResonanceHitCount);
+    }
     if (hasShieldDischarge) {
       this.playShieldDischarge(maxShieldSpent);
     }
@@ -1083,6 +1123,9 @@ export class ProceduralSoundEngine {
     }
     if (hasEmberDetonate) {
       this.playEmberDetonate(maxEmberCharges);
+    }
+    if (hasSlagMineDetonate) {
+      this.playSlagMineDetonate(slagMineEmpowered);
     }
     if (normalKillCount > 0 && this.canSynthesize()) {
       if (normalKillCount >= 3) {
@@ -1098,6 +1141,9 @@ export class ProceduralSoundEngine {
     }
     if (hasArcChain) {
       this.playArcChain(arcChainViaPylon);
+    }
+    if (hasCapacitorStrike) {
+      this.playCapacitorStrike(maxCapacitorHopCount);
     }
     if (hasPainShackle) {
       this.playPainShackleLink();
@@ -2812,6 +2858,19 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    if (abilityKind === 'charge_interrupt' && phase !== 'telegraph') {
+      return this.playBossInterruptStagger();
+    }
+    if (
+      abilityKind === 'shield_tether' &&
+      phase !== 'telegraph' &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value <= 0
+    ) {
+      return this.playBossTetherBreak();
+    }
+
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
     const throttleMs = abilityCooldown?.[phase] ?? 100;
     const priority: VoicePriority =
@@ -3196,136 +3255,48 @@ export class ProceduralSoundEngine {
       }
 
       case 'charge_interrupt': {
-        if (phase === 'telegraph') {
-          // Hydraulic pressure vent + low iron groan
-          return this.renderVoice(
-            [
-              {
-                shape: 'sawtooth',
-                startHz: 108,
-                endHz: 76,
-                durationSec: 0.3,
-                attackSec: 0.022,
-                sustainSec: 0.04,
-                peakGain: base * 0.44,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 380,
-                  midHz: 520,
-                  midRatio: 0.45,
-                  endHz: 210,
-                  q: 2.8,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 72,
-                endHz: 54,
-                durationSec: 0.28,
-                attackSec: 0.018,
-                peakGain: base * 0.4,
-              },
-            ],
-            [
-              {
-                color: 'white',
-                startOffsetSec: 0.01,
-                durationSec: 0.26,
-                attackSec: 0.006,
-                peakGain: base * 0.42,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 2600,
-                  endHz: 940,
-                  q: 2.6,
-                },
-              },
-            ],
-            slot,
-          );
-        }
-        // Impactful metallic hydraulic slam + descending 3-step clang stagger reward cue
+        // Non-telegraph trigger phase delegates above to zero-GC playBossInterruptStagger().
+        // Hydraulic pressure vent + low iron groan (telegraph)
         return this.renderVoice(
           [
             {
-              shape: 'sine',
-              startHz: 128,
-              endHz: 38,
-              startOffsetSec: 0,
-              durationSec: 0.24,
-              attackSec: 0.002,
-              peakGain: base * 0.65,
-            },
-            {
-              shape: 'square',
-              startHz: 1120,
-              endHz: 740,
-              startOffsetSec: 0.012,
-              durationSec: 0.15,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
+              shape: 'sawtooth',
+              startHz: 108,
+              endHz: 76,
+              durationSec: 0.3,
+              attackSec: 0.022,
+              sustainSec: 0.04,
+              peakGain: base * 0.44,
               filter: {
-                type: 'bandpass',
-                startHz: 1750,
-                endHz: 980,
-                q: 4.2,
+                type: 'lowpass',
+                startHz: 380,
+                midHz: 520,
+                midRatio: 0.45,
+                endHz: 210,
+                q: 2.8,
               },
             },
             {
               shape: 'triangle',
-              startHz: 840,
-              endHz: 520,
-              startOffsetSec: 0.095,
-              durationSec: 0.16,
-              attackSec: 0.001,
-              peakGain: base * 0.3,
-              filter: {
-                type: 'bandpass',
-                startHz: 1320,
-                endHz: 720,
-                q: 4.0,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 590,
-              endHz: 330,
-              startOffsetSec: 0.185,
-              durationSec: 0.18,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'highpass',
-                startHz: 420,
-                q: 2.2,
-              },
+              startHz: 72,
+              endHz: 54,
+              durationSec: 0.28,
+              attackSec: 0.018,
+              peakGain: base * 0.4,
             },
           ],
           [
             {
-              color: 'pink',
-              startOffsetSec: 0,
-              durationSec: 0.16,
-              attackSec: 0.002,
-              peakGain: base * 0.4,
-              filter: {
-                type: 'lowpass',
-                startHz: 740,
-                endHz: 180,
-                q: 1.4,
-              },
-            },
-            {
               color: 'white',
-              startOffsetSec: 0.02,
-              durationSec: 0.14,
-              attackSec: 0.003,
-              peakGain: base * 0.24,
+              startOffsetSec: 0.01,
+              durationSec: 0.26,
+              attackSec: 0.006,
+              peakGain: base * 0.42,
               filter: {
                 type: 'bandpass',
-                startHz: 2400,
-                endHz: 860,
-                q: 2.8,
+                startHz: 2600,
+                endHz: 940,
+                q: 2.6,
               },
             },
           ],
