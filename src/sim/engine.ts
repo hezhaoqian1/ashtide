@@ -3014,6 +3014,16 @@ function triggerArmorBreakSalvage(
   }
 }
 
+function handleBossTetherShieldBroken(
+  state: SimState,
+  boss: Asher,
+  events: SimEvent[],
+): void {
+  if (!isShieldBreakSuppressedExpansion(state)) {
+    triggerArmorBreakSalvage(state, boss, events, 0);
+  }
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -3267,7 +3277,7 @@ function applyDamageToAsher(
     events.push(killEvent);
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
-    notifySummonedEscortKilled(state, asher, events);
+    notifySummonedEscortKilled(state, asher, events, handleBossTetherShieldBroken);
     notifyTidebringerKilled(state, asher);
 
     // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
