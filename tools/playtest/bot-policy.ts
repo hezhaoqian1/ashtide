@@ -25,6 +25,8 @@ export interface BotControllerState {
   gearshiftCooldownUntilTick: number;
   gearshiftSurgeEndTick: number;
   gearshiftSurgeOriginTier: number;
+  gearshiftSurgeStartedDownshift: boolean;
+  gearshiftSurgeStartTick: number;
   gearshiftSurgeShotsUsed: number;
   gearshiftStaleStartTick: number;
   gearshiftSameTierFireTicks: number;
@@ -462,6 +464,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       gearshiftCooldownUntilTick: -1000,
       gearshiftSurgeEndTick: -1000,
       gearshiftSurgeOriginTier: -1,
+      gearshiftSurgeStartedDownshift: false,
+      gearshiftSurgeStartTick: -1000,
       gearshiftSurgeShotsUsed: 0,
       gearshiftStaleStartTick: -1,
       gearshiftSameTierFireTicks: 0,
@@ -1897,6 +1901,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.gearshiftCooldownUntilTick = -1000;
         controller.gearshiftSurgeEndTick = -1000;
         controller.gearshiftSurgeOriginTier = -1;
+        controller.gearshiftSurgeStartedDownshift = false;
+        controller.gearshiftSurgeStartTick = -1000;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1905,6 +1911,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       if (turret.overheated) {
         controller.gearshiftSurgeEndTick = -1000;
         controller.gearshiftSurgeOriginTier = -1;
+        controller.gearshiftSurgeStartedDownshift = false;
+        controller.gearshiftSurgeStartTick = -1000;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = -1;
         controller.gearshiftSameTierFireTicks = 0;
@@ -1918,18 +1926,25 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.gearshiftCooldownUntilTick = tick + 156;
         controller.gearshiftSurgeEndTick = tick + 48;
         controller.gearshiftSurgeOriginTier = prevObservedTier;
+        controller.gearshiftSurgeStartedDownshift = currentTier < prevObservedTier;
+        controller.gearshiftSurgeStartTick = tick;
         controller.gearshiftSurgeShotsUsed = 0;
         controller.gearshiftStaleStartTick = tick;
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (tickDelta > 0) {
-        // [R45-1] Sim keeps gearshiftSurgeActive & originTier alive up to 180t (past 48t window) while shotsUsed===0;
-        // retain originTier until >= 1 surge shot fires or the 156t cooldown ends so >48t reloads/flares never strip.
+        // [R45-1 / R46-C] Mirror cardsExpansion.ts:2374-2380 (346aeae R63-D3):
+        // retain originTier until cooldown expires OR >=2 shots fired OR (>=1 shot fired AND
+        // either surge was upshift-initiated or >=18 ticks have elapsed since downshift start).
         if (
-          controller.gearshiftSurgeShotsUsed >= 1 ||
-          tick >= controller.gearshiftCooldownUntilTick
+          tick >= controller.gearshiftCooldownUntilTick ||
+          controller.gearshiftSurgeShotsUsed >= 2 ||
+          (controller.gearshiftSurgeShotsUsed >= 1 &&
+            (!controller.gearshiftSurgeStartedDownshift ||
+              tick - controller.gearshiftSurgeStartTick >= 18))
         ) {
           controller.gearshiftSurgeOriginTier = -1;
+          controller.gearshiftSurgeStartedDownshift = false;
         }
         // Frozen hitstop frames have tickDelta === 0 (advance 0), while hitstop-trigger frames executed
         // stepSim and advanced sim.tick (+1) + em.sameTierFiringTicks (+1), so counting tickDelta > 0
@@ -1962,6 +1977,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.gearshiftCooldownUntilTick = -1000;
       controller.gearshiftSurgeEndTick = -1000;
       controller.gearshiftSurgeOriginTier = -1;
+      controller.gearshiftSurgeStartedDownshift = false;
+      controller.gearshiftSurgeStartTick = -1000;
       controller.gearshiftSurgeShotsUsed = 0;
       controller.gearshiftStaleStartTick = -1;
       controller.gearshiftSameTierFireTicks = 0;
@@ -2088,7 +2105,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             tick <= controller.gearshiftSurgeEndTick + 132))
       ) {
         controller.gearshiftSurgeShotsUsed += 1;
-        controller.gearshiftSurgeOriginTier = -1;
+        if (
+          controller.gearshiftSurgeShotsUsed >= 2 ||
+          !controller.gearshiftSurgeStartedDownshift ||
+          tick - controller.gearshiftSurgeStartTick >= 18
+        ) {
+          controller.gearshiftSurgeOriginTier = -1;
+          controller.gearshiftSurgeStartedDownshift = false;
+        }
       }
       if (hasAegisDischarge) {
         if (currentTier === 0) {
@@ -2480,15 +2504,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       );
     };
 
-    // [R45-1] Align #21 0-shot origin-strip guard margin with canSafelyUpshiftTo (0.01 under #22, 0.04 default)
-    // and keep originTier active across the full 156t cooldown while 0 surge shots have fired (sim expireTicks=180t).
+    // [R45-1 / R46-C] Align #21 origin-strip guard with 346aeae R63-D3 (0 shots fired in any direction,
+    // OR downshift-initiated surge returning to origin with <=1 shot within <18 ticks / 0.30s).
     const stripGuardOhBuf = hasRedlineGov ? 0.01 : 0.04;
     const wouldStripGearshiftOrigin = (targetTier: number): boolean =>
       hasGearshiftSurge &&
       tick < controller.gearshiftCooldownUntilTick &&
-      controller.gearshiftSurgeShotsUsed === 0 &&
       controller.gearshiftSurgeOriginTier >= 0 &&
-      targetTier === controller.gearshiftSurgeOriginTier;
+      targetTier === controller.gearshiftSurgeOriginTier &&
+      (controller.gearshiftSurgeShotsUsed === 0 ||
+        (controller.gearshiftSurgeShotsUsed <= 1 &&
+          controller.gearshiftSurgeStartedDownshift &&
+          tick - controller.gearshiftSurgeStartTick < 18));
 
     // [R36-1 / R36-2 / R37-2 / R45-1] Under 1-tick key latency, releasing RMB on the same tick KeyE is queued can
     // fire an unsurged currentTier shot on tick T followed by a full-cooldown surcharge on tick T+1,
@@ -3014,6 +3041,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
       'ballistics-casing-bypass': ['tide-armor-salvage-bounty'],
       'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
+      'chassis-redline-governor': ['chassis-cold-bore-chamber'],
+      'chassis-cold-bore-chamber': ['chassis-redline-governor'],
     };
     const choiceExclGroup = EXCLUSIVE_GROUP_BY_CARD[id];
     const choiceConflicts = CARD_CONFLICTS[id];
@@ -3191,15 +3220,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         if (turretId === 'ridgebreaker') return 5;
         return 32;
       case 'chassis-cold-bore-chamber':
-        return ownsKillVent || ownsRedlineGov ? 2 : 8;
+        // [R46-C] Conflict with #22 redline-governor returns 5 via CARD_CONFLICTS above
+        return ownsKillVent ? 2 : 8;
       // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3)
       case 'chassis-redline-governor':
         if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
           return 5;
         }
         // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.88x redline heat);
-        // keep stronger cold-bore / quench anti-synergy (18) strictly before ashlance #30 guard (34) for monotonic stacking.
-        if (ownsColdBore || ownsQuench) {
+        // #07 cold-bore conflict returns 5 via CARD_CONFLICTS above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
+        if (ownsQuench) {
           return 18;
         }
         if (turretId === 'ashlance' && ownsVacuumSlipstream) {
