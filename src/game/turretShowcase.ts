@@ -876,6 +876,8 @@ export class TurretShowcaseController {
   private venting = false;
   private muzzleFlashAlpha = 0;
   private muzzleBrightCooldownMs = 0;
+  private hitBrightCooldownFloorMs = 0;
+  private hitBrightBurstThisStep = false;
   private elapsedMs = 0;
   private fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
   private burnTickAccumMs = 0;
@@ -924,13 +926,20 @@ export class TurretShowcaseController {
     this.manualTargetY = 334;
     this.autoAimX = SHOWCASE_TURRET_X;
     this.autoAimY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.4;
-    this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.muzzleBrightCooldownMs = this.elapsedMs = this.burnTickAccumMs = 0;
+    this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.elapsedMs = this.burnTickAccumMs = 0;
     this.venting = false;
+    this.hitBrightBurstThisStep = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
     this.sparkSeed = 1;
     this.nextBladeFlankSign = 1;
     this.spawnSeq = 0;
+    for (let i = 0; i < this.dummies.length; i += 1) {
+      const dummyCooldown = this.dummies[i]!.hitBrightCooldownMs;
+      if (dummyCooldown > this.hitBrightCooldownFloorMs) {
+        this.hitBrightCooldownFloorMs = dummyCooldown;
+      }
+    }
     this.dummies.length = 0;
     for (let i = 0; i < this.projectiles.length; i += 1) {
       const p = this.projectiles[i]!;
@@ -988,7 +997,7 @@ export class TurretShowcaseController {
         hp: bp.maxHp, maxHp: bp.maxHp,
         shield: maxShield, maxShield,
         shieldDamageReduction: bp.shieldDamageReduction ?? 0,
-        flashAlpha: 0, hitBrightCooldownMs: 0, alive: true, respawnMs: 0,
+        flashAlpha: 0, hitBrightCooldownMs: this.hitBrightCooldownFloorMs, alive: true, respawnMs: 0,
       };
       clampDummyPosition(dummy);
       this.dummies.push(dummy);
@@ -1056,10 +1065,34 @@ export class TurretShowcaseController {
     }
   }
 
+  private decayControllerBrightCooldowns(clampedDtMs: number): void {
+    if (this.muzzleBrightCooldownMs > 0) {
+      this.muzzleBrightCooldownMs = Math.max(0, this.muzzleBrightCooldownMs - clampedDtMs);
+    }
+    if (this.hitBrightCooldownFloorMs > 0) {
+      this.hitBrightCooldownFloorMs = Math.max(0, this.hitBrightCooldownFloorMs - clampedDtMs);
+    }
+  }
+
+  /**
+   * Decays controller-level WCAG 2.1 SC 2.3.1 (< 3 Hz) bright-flash cooldowns using wall-safe dtMs
+   * while closed so reopening after >= 350ms wall time fires full-bright while rapid close/reopen stays clamped.
+   * No-op while Showcase is open (where `stepInto()` already owns cooldown decay).
+   */
+  public decayBrightCooldowns(dtMs: number): void {
+    if (this.openState || !Number.isFinite(dtMs) || dtMs <= 0) return;
+    this.decayControllerBrightCooldowns(Math.min(MAX_STEP_DT_MS, dtMs));
+  }
+
   public stepInto(dtMs: number, outCues: ShowcaseAudioCue[]): readonly ShowcaseAudioCue[] {
     outCues.length = 0;
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
-    if (!this.openState || this.turretDef === null || !Number.isFinite(dtMs) || dtMs <= 0) {
+    this.hitBrightBurstThisStep = false;
+    if (!Number.isFinite(dtMs) || dtMs <= 0) {
+      return outCues;
+    }
+    if (!this.openState || this.turretDef === null) {
+      this.decayBrightCooldowns(dtMs);
       return outCues;
     }
 
@@ -1070,9 +1103,7 @@ export class TurretShowcaseController {
 
     this.recoilPx = Math.max(0, this.recoilPx - this.recoilPx * Math.min(1, dtSec * 14) - dtSec * 12);
     this.muzzleFlashAlpha = Math.max(0, this.muzzleFlashAlpha - dtSec * 11);
-    if (this.muzzleBrightCooldownMs > 0) {
-      this.muzzleBrightCooldownMs = Math.max(0, this.muzzleBrightCooldownMs - clampedDtMs);
-    }
+    this.decayControllerBrightCooldowns(clampedDtMs);
     if (this.venting) {
       this.heatRatio = clamp(this.heatRatio - HEAT_VENT_COOL_PER_SEC * dtSec, 0, 0.88);
       if (this.heatRatio <= HEAT_VENT_RESUME_THRESHOLD) this.venting = false;
@@ -1436,7 +1467,6 @@ export class TurretShowcaseController {
           dummy.x = dummy.anchorX;
           dummy.y = dummy.anchorY;
           dummy.flashAlpha = SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA;
-          dummy.hitBrightCooldownMs = 0;
           clampDummyPosition(dummy);
         }
         continue;
@@ -1765,9 +1795,14 @@ export class TurretShowcaseController {
       dummy.hp = Math.max(0, dummy.hp - appliedDamage);
     }
 
-    if (dummy.hitBrightCooldownMs <= 0) {
+    const canFlashBright =
+      dummy.hitBrightCooldownMs <= 0 &&
+      (this.hitBrightCooldownFloorMs <= 0 || this.hitBrightBurstThisStep);
+    if (canFlashBright) {
       dummy.flashAlpha = isBurn ? Math.max(dummy.flashAlpha, 0.55) : 1;
       dummy.hitBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+      this.hitBrightCooldownFloorMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+      this.hitBrightBurstThisStep = true;
     } else {
       dummy.flashAlpha = Math.max(dummy.flashAlpha, SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA);
     }
