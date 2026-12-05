@@ -942,7 +942,7 @@ export function adaptSimEventsToRenderEvents(
           }
           out.push({
             type: 'hit',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             x: ev.x,
             y: ev.y,
             damage: ev.damage,
@@ -978,7 +978,7 @@ export function adaptSimEventsToRenderEvents(
             lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
           out.push({
             type: 'kill',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: mappedKind,
             x: ev.x,
             y: ev.y,
@@ -1071,7 +1071,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_spawn':
           out.push({
             type: 'boss_spawn',
-            targetId: String(ev.bossId),
+            targetId: resolveCachedNumericIdString(ev.bossId),
             x: ev.x,
             y: ev.y,
             tide: ctx?.tide ?? 5,
@@ -1080,7 +1080,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_phase_change':
           out.push({
             type: 'boss_phase_change',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             name: ev.name,
             fromForm: ev.fromForm,
@@ -1092,7 +1092,7 @@ export function adaptSimEventsToRenderEvents(
         case 'boss_ability':
           out.push({
             type: 'boss_ability',
-            targetId: String(ev.targetId),
+            targetId: resolveCachedNumericIdString(ev.targetId),
             kind: ev.kind,
             abilityKind: ev.abilityKind,
             phase: ev.phase,
