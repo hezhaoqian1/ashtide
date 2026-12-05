@@ -410,6 +410,16 @@ const RETICLE_HIT_KILL_OFF_COLOR = 0xc67c6a;
 const RETICLE_HIT_KILL_ON_COLOR = 0xd88974;
 const WHEEL_TRIGGER_THRESHOLD_PX = 32;
 const WHEEL_NOTCH_PX = 100;
+// Manual cool-vent immediate pneumatic engagement feel (<= 2.94 Hz, WCAG max |ΔL| <= 0.073 < 0.085, zero-GC)
+const MANUAL_COOL_ENGAGE_MS = 160;
+const MANUAL_COOL_STEAM_COOLDOWN_MS = 340;
+const MANUAL_COOL_BARREL_TWITCH_MS = 95;
+const MANUAL_COOL_BARREL_TWITCH_MAX_PX = 1.5;
+const MANUAL_COOL_VENT_SOUND_MIN_HEAT = 10;
+const MANUAL_COOL_STEAM_RISING_MIN_HEAT = 15;
+const MANUAL_COOL_STEAM_HOLD_MIN_HEAT = 25;
+const MANUAL_COOL_CHEVRON_OFF_COLOR = 0x6ca2bd;
+const MANUAL_COOL_CHEVRON_ON_COLOR = 0x7ab4d1;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -4551,6 +4561,11 @@ export class AshtideScene extends Phaser.Scene {
   };
   private heavyFireShakeCooldownMs = 0;
   private heavyFireShakeLastDelivery = '';
+  // Manual cool-vent engagement feel scalar state (zero-GC)
+  private wasManualCoolActive = false;
+  private manualCoolEngageMs = 0;
+  private manualCoolSteamCooldownMs = 0;
+  private manualCoolBarrelTwitchMs = 0;
   private readonly killedEntityPool: Array<{
     x: number;
     y: number;
@@ -5462,6 +5477,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.lastReticleRecoilKickPx = 0;
+    this.resetManualCoolFeelState();
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
@@ -5701,6 +5717,7 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleThrottleShiftDir = 0;
       this.reticleHitConfirmMs = 0;
       this.reticleHitConfirmKind = 0;
+      this.resetManualCoolFeelState();
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
       this.cameraShake.reset();
@@ -6442,6 +6459,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmMs = 0;
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
+    this.resetManualCoolFeelState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -6598,6 +6616,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmMs = 0;
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
+    this.resetManualCoolFeelState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7908,6 +7927,31 @@ export class AshtideScene extends Phaser.Scene {
     return this.hasEngageableAsher();
   }
 
+  private isManualCoolInputHeld(): boolean {
+    return (
+      this.touchTracker.isCoolPadHeld() ||
+      this.pointerDownRight ||
+      ((this.spaceKey?.isDown ?? false) && !this.pointerDownLeft)
+    );
+  }
+
+  private isManualCoolEngaged(): boolean {
+    return (
+      Boolean(this.sim) &&
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
+      !this.sim.turret.overheated &&
+      this.isManualCoolInputHeld()
+    );
+  }
+
+  private resetManualCoolFeelState(): void {
+    this.wasManualCoolActive = false;
+    this.manualCoolEngageMs = 0;
+    this.manualCoolSteamCooldownMs = 0;
+    this.manualCoolBarrelTwitchMs = 0;
+  }
+
   private resetHeldInputs(): void {
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
@@ -7923,6 +7967,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchTracker.resetAllPointers();
     this.wheelDeltaAccum = 0;
     this.discardPendingThrottleDelta();
+    this.resetManualCoolFeelState();
     this.input.keyboard?.resetKeys();
   }
 
@@ -10760,6 +10805,7 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleHitConfirmMs = 0;
       this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
       this.reticleHitConfirmKind = 0;
+      this.resetManualCoolFeelState();
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -11333,6 +11379,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmMs = 0;
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
+    this.resetManualCoolFeelState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -13005,6 +13052,38 @@ export class AshtideScene extends Phaser.Scene {
         i === 0 ? 0xa1aebf : 0x94a3b8,
         320 + this.nextVisualRand() * 110,
         'steam',
+      );
+    }
+  }
+
+  private emitManualCoolSteamPuff(): void {
+    const turret = this.sim.turret;
+    const angle = this.renderInterp.getTurretAngle(turret.aimAngle, this.currentRenderAlpha);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
+    const along = TURRET_MUZZLE_LENGTH * 0.48;
+
+    // Twin cool-grey pneumatic steam wisps vented laterally from barrel side louvers (isSootPuff -> zero 0xf8fafc core)
+    for (let i = 0; i < 2; i += 1) {
+      const side = i === 0 ? -1 : 1;
+      const sx = turret.x + cos * along + perpX * side * 10;
+      const sy = turret.y + sin * along + perpY * side * 10;
+      const outSpeed = 30 + this.nextVisualRand() * 24;
+      const vx = perpX * side * outSpeed + (this.nextVisualRand() - 0.5) * 14;
+      const vy = perpY * side * (outSpeed * 0.55) - (38 + this.nextVisualRand() * 24);
+      this.spawnParticle(
+        sx,
+        sy,
+        vx,
+        vy,
+        4.8 + this.nextVisualRand() * 2.2,
+        i === 0 ? 0xa1aebf : 0x94a3b8,
+        340 + this.nextVisualRand() * 100,
+        'steam',
+        false,
+        false,
       );
     }
   }
@@ -18070,6 +18149,53 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       this.discardPendingThrottleDelta();
     }
+    if (
+      !this.sim ||
+      this.sim.phase !== 'combat' ||
+      this.armoryOpen ||
+      this.sim.turret.overheated
+    ) {
+      this.resetManualCoolFeelState();
+    } else {
+      const coolDecayMs =
+        Number.isFinite(safeStrobeDtMs) && safeStrobeDtMs > 0 ? safeStrobeDtMs : 0;
+      this.manualCoolEngageMs = Number.isFinite(this.manualCoolEngageMs)
+        ? Math.max(0, this.manualCoolEngageMs - coolDecayMs)
+        : 0;
+      this.manualCoolSteamCooldownMs = Number.isFinite(this.manualCoolSteamCooldownMs)
+        ? Math.max(0, this.manualCoolSteamCooldownMs - coolDecayMs)
+        : 0;
+      this.manualCoolBarrelTwitchMs = Number.isFinite(this.manualCoolBarrelTwitchMs)
+        ? Math.max(0, this.manualCoolBarrelTwitchMs - coolDecayMs)
+        : 0;
+
+      const manualCoolActive = this.isManualCoolEngaged();
+      const turretHeat = Number.isFinite(this.sim.turret.heat) ? this.sim.turret.heat : 0;
+      if (manualCoolActive) {
+        if (!this.wasManualCoolActive) {
+          this.manualCoolEngageMs = MANUAL_COOL_ENGAGE_MS;
+          this.manualCoolBarrelTwitchMs = MANUAL_COOL_BARREL_TWITCH_MS;
+          if (turretHeat >= MANUAL_COOL_VENT_SOUND_MIN_HEAT) {
+            this.soundEngine.playHeatVent(false);
+            this.wasActivelyCooling = true;
+          }
+          if (
+            turretHeat >= MANUAL_COOL_STEAM_RISING_MIN_HEAT &&
+            this.manualCoolSteamCooldownMs <= 0
+          ) {
+            this.emitManualCoolSteamPuff();
+            this.manualCoolSteamCooldownMs = MANUAL_COOL_STEAM_COOLDOWN_MS;
+          }
+        } else if (
+          turretHeat >= MANUAL_COOL_STEAM_HOLD_MIN_HEAT &&
+          this.manualCoolSteamCooldownMs <= 0
+        ) {
+          this.emitManualCoolSteamPuff();
+          this.manualCoolSteamCooldownMs = MANUAL_COOL_STEAM_COOLDOWN_MS;
+        }
+      }
+      this.wasManualCoolActive = manualCoolActive;
+    }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
       if (this.lastKnownThrottleTier === null) {
@@ -22491,6 +22617,42 @@ export class AshtideScene extends Phaser.Scene {
             fx.lineTo(rightCx + 3.5, wingY);
             fx.strokePath();
           }
+        }
+      }
+
+      if (this.isManualCoolEngaged()) {
+        const reducedMotion = this.isReducedMotionActive();
+        const calmMode = !flashVisible || reducedMotion;
+        const ventColor = calmMode
+          ? MANUAL_COOL_CHEVRON_OFF_COLOR
+          : lerpColor(MANUAL_COOL_CHEVRON_OFF_COLOR, MANUAL_COOL_CHEVRON_ON_COLOR, flashIntensity);
+        const ventAlpha = calmMode ? 0.24 : 0.24 + 0.07 * flashIntensity;
+        const engageRatio = Number.isFinite(this.manualCoolEngageMs)
+          ? clamp(this.manualCoolEngageMs / MANUAL_COOL_ENGAGE_MS, 0, 1)
+          : 0;
+        const snapOffsetPx = reducedMotion ? 0 : 2.5 * engageRatio;
+        const centerOffset = 19 + snapOffsetPx;
+        const topCenterY = clampedReticleY - centerOffset;
+        const botCenterY = clampedReticleY + centerOffset;
+        // Top chevron points downward (inward toward reticle); bottom chevron points upward (inward)
+        const topApexY = topCenterY + 2.0;
+        const topWingY = topCenterY - 2.0;
+        const botApexY = botCenterY - 2.0;
+        const botWingY = botCenterY + 2.0;
+        if (fxFastPath) {
+          fx.fillStyle(ventColor, ventAlpha);
+          fillMiteredChevronFast(fx, reticleX, topApexY, topWingY, 3.5, 1.8, ventColor, ventAlpha, true);
+          fillMiteredChevronFast(fx, reticleX, botApexY, botWingY, 3.5, 1.8, ventColor, ventAlpha, true);
+        } else {
+          fx.lineStyle(1.8, ventColor, ventAlpha);
+          fx.beginPath();
+          fx.moveTo(reticleX - 3.5, topWingY);
+          fx.lineTo(reticleX, topApexY);
+          fx.lineTo(reticleX + 3.5, topWingY);
+          fx.moveTo(reticleX - 3.5, botWingY);
+          fx.lineTo(reticleX, botApexY);
+          fx.lineTo(reticleX + 3.5, botWingY);
+          fx.strokePath();
         }
       }
 
@@ -27842,7 +28004,22 @@ export class AshtideScene extends Phaser.Scene {
           2.4 *
           misfireTwitchScale
         : 0;
-    const totalRetract = recoilOffset + redlineState.overheatBarrelRetractPx - misfireTwitchPx;
+    const ventTwitchPx =
+      !turret.overheated &&
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
+      allowLocalJitter &&
+      !this.isReducedMotionActive() &&
+      Number.isFinite(this.manualCoolBarrelTwitchMs) &&
+      this.manualCoolBarrelTwitchMs > 0
+        ? Math.sin(
+            clamp(this.manualCoolBarrelTwitchMs / MANUAL_COOL_BARREL_TWITCH_MS, 0, 1) *
+              Math.PI *
+              0.5,
+          ) * MANUAL_COOL_BARREL_TWITCH_MAX_PX
+        : 0;
+    const totalRetract =
+      recoilOffset + redlineState.overheatBarrelRetractPx - misfireTwitchPx + ventTwitchPx;
     const barrelStart = 6 - totalRetract;
     const barrelEnd = TURRET_MUZZLE_LENGTH - totalRetract;
     const turretDelivery = turret.spec.delivery ?? 'rapid_stream';
@@ -27851,7 +28028,8 @@ export class AshtideScene extends Phaser.Scene {
       turretDelivery !== 'rapid_stream'
         ? clamp(recoilOffset * (turretFeel.recoilImpulsePx / 10), 0, 14) +
           redlineState.overheatBarrelRetractPx -
-          misfireTwitchPx
+          misfireTwitchPx +
+          ventTwitchPx
         : totalRetract;
 
     // Fiery red-orange outer barrel heat aura sheath on worldGfx BEHIND barrel silhouette & outside r=15 turret cap,
@@ -28524,10 +28702,7 @@ export class AshtideScene extends Phaser.Scene {
         ? clamp(this.sim.turret.heat / this.sim.turret.spec.maxHeat, 0, 1)
         : 0;
     const heatPct = quantizeHudPercent(heatRatio * 100, 0);
-    const manualPause =
-      this.touchTracker.isCoolPadHeld() ||
-      this.pointerDownRight ||
-      ((this.spaceKey?.isDown ?? false) && !this.pointerDownLeft);
+    const manualPause = this.isManualCoolInputHeld();
     const autoStandby = !manualPause && !this.computeHoldFire();
     const specName =
       this.armoryOpen && this.stressTargetCount === 0 && !this.isDevJumpMode()
@@ -34403,6 +34578,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmMs = 0;
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
+    this.resetManualCoolFeelState();
     this.clearArmoryRestartConfirm();
     if (applyEntryInputLock && (mode === 'unlock' || this.touchTracker.isTouchModeActive())) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
@@ -34728,6 +34904,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.lastReticleRecoilKickPx = 0;
+    this.resetManualCoolFeelState();
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
