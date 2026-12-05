@@ -3871,13 +3871,33 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(ironSliver.interrupted).toBe(false);
     expect(ironSliver.boss.telegraphKind).toBe('lunge_surge');
 
-    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt ([R29-S1] 27t default stagger)
+    // 2b. Meaningful shield break (12 >= 10) on Ironspine P3 DOES trigger charge_interrupt (Commit #74B explicit 0.75s = 45t stagger)
     const ironMeaningful = runIronspineShieldCase(12, 15);
     expect(ironMeaningful.hitLanded).toBe(true);
     expect(ironMeaningful.boss.shield).toBe(0);
     expect(ironMeaningful.interrupted).toBe(true);
     expect(ironMeaningful.boss.telegraphKind).toBeNull();
-    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(27);
+    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(Math.round(0.75 * TICK_RATE));
+
+    // 2c. Synthetic non-phaseCi Boss fallback still grants 27t default stagger on meaningful shield shatter
+    const synthFallbackState = createSimState(7402, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const synthBoss = spawnAsherFromSpec(synthFallbackState, makeWardenSpec(5), TURRET_X, [], 450);
+    synthBoss.entranceComplete = true;
+    synthBoss.tidebringerId = undefined;
+    synthBoss.chargeInterruptThresholdRatio = 0.1;
+    synthBoss.chargeInterruptPushbackPx = 0;
+    synthBoss.shield = 0;
+    synthBoss.telegraphKind = 'lunge_surge';
+    synthBoss.telegraphTicksLeft = 30;
+    synthBoss.telegraphTotalTicks = 45;
+    expect(maybeTriggerTidebringerChargeInterrupt(synthFallbackState, synthBoss, 15, 15, [])).toBe(
+      true,
+    );
+    expect(synthBoss.chargeInterruptStaggerTicks ?? 0).toBe(27);
 
     // 3. tools/balance/sim.ts parity:
     //    (a) 0.10 fallback charge_interrupt on ranged_barrage without explicit chargeInterrupt

@@ -1124,9 +1124,8 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     ).toContain(pickedLance?.id);
 
     // 3. selectBotTarget Priority 1 interrupt gate:
-    //    - Canonical phase with resolveTidebringerPhaseInterruptThresholdRatio === 0 (Ironspine P3)
-    //      does NOT preempt an urgent near-wall threat
-    //    - Ashencrown P3 (explicit chargeInterrupt 0.045) DOES preempt to Priority 1
+    //    - Non-interruptible heat_flare telegraph (Ironspine P2) does NOT preempt an urgent near-wall threat
+    //    - Explicit chargeInterrupt Ironspine P3 (Commit #74B, 0.06) & Ashencrown P3 (0.045) DO preempt to Priority 1
     const gateState = makeManualState('ashrain');
     const nearWall = makeAsher({
       id: 6810,
@@ -1135,6 +1134,29 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       x: TURRET_X + 50,
       y: 720,
     });
+    const ironP2Flare = makeAsher({
+      id: 6813,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 44,
+      hp: 300,
+      maxHp: 560,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+    gateState.ashers = [nearWall, ironP2Flare];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #68] non-interruptible Ironspine P2 heat_flare does NOT preempt urgent near-wall threat',
+    ).toBe(nearWall.id);
+
     const ironP3 = makeAsher({
       id: 6811,
       kind: 'tidebringer-ironspine',
@@ -1150,13 +1172,13 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       entranceComplete: true,
       telegraphKind: 'lunge_surge',
       telegraphTicksLeft: 30,
-      chargeInterruptThresholdRatio: 0,
+      chargeInterruptThresholdRatio: 0.06,
     });
     gateState.ashers = [nearWall, ironP3];
     expect(
       selectBotTarget(gateState)?.id,
-      '[Commit #68] non-configured fallback-only Ironspine P3 lunge_surge does NOT preempt urgent near-wall threat',
-    ).toBe(nearWall.id);
+      '[Commit #74B] explicit chargeInterrupt Ironspine P3 lunge_surge DOES preempt to Priority 1',
+    ).toBe(ironP3.id);
 
     const ashenP3 = makeAsher({
       id: 6812,
