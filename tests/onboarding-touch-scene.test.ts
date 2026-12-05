@@ -572,6 +572,7 @@ interface SceneTestAccess {
   touchArmoryPillDownPointerId: number | null;
   touchA11yPillDownPointerId: number | null;
   touchThrottleDownPointerId: number | null;
+  touchThrottleDownDir: 'down' | 'up' | 'cycle' | null;
   pendingThrottleDelta: number;
   touchSettlementDownPointerId: number | null;
   touchSettlementDownX: number;
@@ -1616,20 +1617,33 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayHint.style.wordWrap?.width).toBe(428);
 
     // Open Armory in desktop mode -> verify all 4 unlockable meta rule cards use formatArmoryCardTileSubtext (0 ellipsis!)
-    const glassExclNames: string[] = [];
-    for (const tid of CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets ?? []) {
-      const name = TURRET_BY_ID[tid]?.name;
-      if (name && !glassExclNames.includes(name)) {
-        glassExclNames.push(name);
+    const formatExpectedExclTag = (
+      excludedTurrets?: readonly (keyof typeof TURRET_BY_ID)[],
+    ): string => {
+      if (!excludedTurrets || excludedTurrets.length === 0) {
+        return '';
       }
-    }
-    const glassExclTag = `不适${glassExclNames.join('/')}`;
+      const names: string[] = [];
+      for (const tid of excludedTurrets) {
+        const name = TURRET_BY_ID[tid]?.name;
+        if (name && !names.includes(name)) {
+          names.push(name);
+        }
+      }
+      return names.length > 0 ? `不适${names.join('/')}` : '';
+    };
+    const coldBoreExclTag = formatExpectedExclTag(
+      CARD_BY_ID['chassis-cold-bore-chamber']?.draftPolicy.excludedTurrets,
+    );
+    const glassExclTag = formatExpectedExclTag(
+      CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets,
+    );
     expect(glassExclTag).toContain('不适断脊');
 
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     scene.update(100, 16.67);
     expect(s.armoryCardSlots.map((slot) => slot.subText.text)).toEqual([
-      '65灰 · 冷枪首弹增伤',
+      coldBoreExclTag ? `65灰 · ${coldBoreExclTag} · 冷枪首弹增伤` : '65灰 · 冷枪首弹增伤',
       '75灰 · 停火缓慢修墙',
       '85灰 · 不适余烬 · 击杀溅射爆炸',
       `95灰 · ${glassExclTag} · 脆皮高回报`,
@@ -8773,6 +8787,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     type Bug1Access = SceneTestAccess & {
       lastKnownThrottleTier: number | null;
       throttleSwitchFlashMs: number;
+      accumulatorMs: number;
       hitstopController: {
         trigger(kind: string, durationMs?: number): boolean;
         readonly isFrozen: boolean;
@@ -9079,5 +9094,379 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
 
     s.events.emit('shutdown');
+  });
+
+  it('52. [Wave-21B] Center throttle badge one-tap 4-tier cycling (1->2->3->0->1), Onboarding Step-2 instant clear, tactile press highlight (zero earcut), drag-off/cancel/modal discard guards, and multi-touch aim independence', () => {
+    const storage = (
+      (globalThis as Record<string, unknown>).window as { localStorage: StorageLike }
+    ).localStorage;
+    saveMetaSave(storage, {
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    type Wave21BAccess = SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      reticleThrottleShiftMs: number;
+      reticleThrottleShiftDir: -1 | 0 | 1;
+      accumulatorMs: number;
+      hitstopController: {
+        trigger(kind: string, durationMs?: number): boolean;
+        readonly isFrozen: boolean;
+      };
+      soundEngine: {
+        playThrottleChange(tier: number, prevTier?: number): boolean;
+        consumeSimEvents(events: readonly unknown[]): void;
+      };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        getProgressSnapshot(): {
+          readonly completed: boolean;
+          readonly aimed: boolean;
+          readonly shiftedThrottle: boolean;
+          readonly pickedCard: boolean;
+        };
+      };
+      sampleThrottleRedlineState(): {
+        readonly tier: number;
+        readonly tierLabel: string;
+      };
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    };
+
+    const s = scene as unknown as Wave21BAccess;
+    const playThrottleSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+
+    const stepOneTick = (): void => {
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+    };
+
+    const readPersistedShiftedThrottle = (): boolean => {
+      const raw = storage.getItem(META_SAVE_KEY);
+      if (!raw) {
+        return false;
+      }
+      return migrateAndSanitizeMetaSave(JSON.parse(raw)).onboarding.shiftedThrottle;
+    };
+
+    try {
+      // Advance past intro banner so combat sim steps normally at Tier 1 (标准)
+      advanceMs(scene, 1600, 50);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      stepOneTick();
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      const badge = DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge;
+      const badgeCx = badge.x + badge.w * 0.5; // 311
+      const badgeCy = badge.y + badge.h * 0.5; // 933
+
+      // 1. Touch tap #1 on center [标准] (311, 933):
+      //    pointerdown arms 'cycle' (does NOT shift yet) & renders tactile press highlight with zero earcut
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(1, badgeCx, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(1);
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      expect(s.pendingThrottleDelta).toBe(0);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      // Verify tactile pressed highlight rendered cleanly inside badge bounds with zero earcut/strokePath
+      const pressedBadgeFill = s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === badge.x &&
+          r.y === badge.y &&
+          r.w === badge.w &&
+          r.h === badge.h &&
+          r.color === 0x1e2634,
+      );
+      expect(pressedBadgeFill).toBeDefined();
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+
+      // Clean pointerup inside badge touch rect confirms 1 -> 2 (标准 -> 急射), clearing Onboarding Step 2!
+      s.input.emit('pointerup', makePointer(1, badgeCx + 4, badgeCy + 6, true, false));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('急射');
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+      expect(readPersistedShiftedThrottle()).toBe(true);
+      const idleBadgeFillAfterRelease = s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === badge.x &&
+          r.y === badge.y &&
+          r.w === badge.w &&
+          r.h === badge.h &&
+          r.color === 0x1e2634,
+      );
+      expect(idleBadgeFillAfterRelease).toBeUndefined();
+
+      // 2. Touch tap #2 on badge: 2 -> 3 (急射 -> 超频)
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(2, badgeCx, 955, true, true));
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointerup', makePointer(2, badgeCx, 955, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('超频');
+
+      // 3. Touch tap #3 on badge at Tier 3 (超频): single-tick vent 3 -> 0 (delta = -3),
+      //    immediate HUD preview even during hitstop freeze, then single throttle_change(0, 3) event!
+      consumeAudioSpy.mockClear();
+      playThrottleSpy.mockClear();
+      expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(3, badgeCx, 910, true, true));
+      s.input.emit('pointerup', makePointer(3, badgeCx, 910, true, false));
+      expect(s.pendingThrottleDelta).toBe(-3);
+      expect(s.lastKnownThrottleTier).toBe(0);
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.hitstopController.isFrozen).toBe(true);
+      expect(s.sim.turret.throttleTier).toBe(3); // sim still frozen during hitstop
+      expect(s.sampleThrottleRedlineState().tier).toBe(0); // HUD immediately previews 省热!
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('省热');
+
+      // Release hitstop -> sim commits 3 -> 0 in a SINGLE tick with exact throttle_change { tier: 0, prevTier: 3 }
+      nowClockMs += 60;
+      scene.update(nowClockMs, 60);
+      expect(s.hitstopController.isFrozen).toBe(false);
+      expect(s.sim.turret.throttleTier).toBe(0);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('省热');
+      const ventEvents = consumeAudioSpy.mock.calls
+        .flatMap((c) => c[0] as Array<{ type?: string; tier?: number; prevTier?: number }>)
+        .filter((e) => e?.type === 'throttle_change');
+      expect(ventEvents).toHaveLength(1);
+      expect(ventEvents[0]).toMatchObject({ type: 'throttle_change', tier: 0, prevTier: 3 });
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+
+      // 4. Touch tap #4 on badge: 0 -> 1 (省热 -> 标准) completes full 1->2->3->0->1 cycle!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(4, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(4, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('标准');
+
+      // 5. Discarded -3 vent preview (Armory opens during 120Hz sub-tick before commit) fires ZERO backwards audio and clears R64-D6 reticle shift cue!
+      s.sim.turret.throttleTier = 3;
+      stepOneTick();
+      s.accumulatorMs = 0;
+      playThrottleSpy.mockClear();
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(5, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(5, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(-3);
+      expect(s.lastKnownThrottleTier).toBe(0);
+      expect(s.reticleThrottleShiftMs).toBeGreaterThan(0);
+      expect(s.reticleThrottleShiftDir).toBe(-1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.sampleThrottleRedlineState().tier).toBe(0);
+      s.openArmory(0);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(3);
+      expect(s.reticleThrottleShiftMs).toBe(0);
+      expect(s.reticleThrottleShiftDir).toBe(0);
+      s.closeArmoryResumeRun(false);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.reticleThrottleShiftMs).toBe(0);
+      expect(s.reticleThrottleShiftDir).toBe(0);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+
+      // 5b. Rapid sub-tick double-tap on badge (1 -> 2 -> 3 before stepSim runs) reads live previewed tier accurately
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      s.accumulatorMs = 0;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(51, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(51, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 4;
+      scene.update(nowClockMs, 4);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.sampleThrottleRedlineState().tier).toBe(2);
+      s.input.emit('pointerdown', makePointer(52, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(52, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(2);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      // 5c. Tactile press highlight renders cleanly on [-] and [+] with zero earcut and clears on release
+      const downRect = DEFAULT_THROTTLE_CONTROLS_LAYOUT.down;
+      const upRect = DEFAULT_THROTTLE_CONTROLS_LAYOUT.up;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(53, downRect.x + 10, downRect.y + 10, true, true));
+      expect(s.touchThrottleDownDir).toBe('down');
+      stepOneTick();
+      expect(
+        s.hudGfx.fillRects.some(
+          (r) =>
+            r.x === downRect.x &&
+            r.y === downRect.y &&
+            r.w === downRect.w &&
+            r.h === downRect.h &&
+            r.color === 0x222a36,
+        ),
+      ).toBe(true);
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      s.input.emit('pointerup', makePointer(53, downRect.x + 10, downRect.y + 10, true, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(54, upRect.x + 10, upRect.y + 10, true, true));
+      expect(s.touchThrottleDownDir).toBe('up');
+      stepOneTick();
+      expect(
+        s.hudGfx.fillRects.some(
+          (r) =>
+            r.x === upRect.x &&
+            r.y === upRect.y &&
+            r.w === upRect.w &&
+            r.h === upRect.h &&
+            r.color === 0x222a36,
+        ),
+      ).toBe(true);
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      s.input.emit('pointerup', makePointer(54, upRect.x + 10, upRect.y + 10, true, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      // 6. Drag-off cancellation rules match [-]/[+]:
+      //    6a. Horizontal drag off badge into dead-zone (299) / [-] (270) and back -> cancelled!
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(6, badgeCx, badgeCy, true, true));
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointermove', makePointer(6, 299, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.input.emit('pointermove', makePointer(6, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(6, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6b. Vertical drag above badge touch rect (y=880) and back -> cancelled!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(7, badgeCx, badgeCy, true, true));
+      s.input.emit('pointermove', makePointer(7, badgeCx, 880, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      s.input.emit('pointermove', makePointer(7, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(7, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6c. Travel > TOUCH_UPGRADE_TAP_MAX_MOVE_PX (28px) while staying inside badge touch rect (910 -> 955 = 45px) -> cancelled!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(8, badgeCx, 910, true, true));
+      s.input.emit('pointermove', makePointer(8, badgeCx, 955, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(8, badgeCx, 955, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6d. Cancel/blur/modal interruption guards clear 'cycle' cleanly with 0 shift
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(9, badgeCx, badgeCy, true, true));
+      s.input.emit('pointercancel', makePointer(9, badgeCx, badgeCy, true, false));
+      expect(s.touchThrottleDownDir).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(10, badgeCx, badgeCy, true, true));
+      emitWindowEvent('blur');
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.input.emit('pointerup', makePointer(10, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(11, badgeCx, badgeCy, true, true));
+      s.openArmory(0);
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.closeArmoryResumeRun(false);
+      s.input.emit('pointerup', makePointer(11, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      // 7. Multi-touch independence + single-finger throttle lock:
+      //    Finger #1 holds highway aim (260, 500 -> aim 260, 458) while Finger #2 taps badge -> aim & fire uninterrupted!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(20, 260, 500, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(20);
+      expect(s.aimX).toBe(260);
+      expect(s.aimY).toBe(458);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.input.emit('pointerdown', makePointer(21, badgeCx, badgeCy, true, true));
+      // Finger #3 brushing [+] while Finger #2 holds badge is blocked by single-finger lock
+      s.input.emit('pointerdown', makePointer(22, 353, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(22, 353, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+      s.input.emit('pointerup', makePointer(21, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      expect(s.touchTracker.getAimPointerId()).toBe(20);
+      expect(s.aimX).toBe(260);
+      expect(s.aimY).toBe(458);
+      expect(s.pointerDownLeft).toBe(true);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      s.input.emit('pointerup', makePointer(20, 260, 500, true, false));
+
+      // 8. Desktop mouse click on badge (after quiet window exits touch mode) cycles immediately on pointerdown!
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(1); // immediate on mouse down
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+
+      // Mouse clicks continue cycling 2 -> 3 -> 0 -> 1 cleanly
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(0);
+
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+    } finally {
+      playThrottleSpy.mockRestore();
+      consumeAudioSpy.mockRestore();
+      scene.events.emit('shutdown');
+    }
   });
 });
