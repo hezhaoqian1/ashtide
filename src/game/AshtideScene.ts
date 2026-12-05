@@ -8,6 +8,8 @@ import {
   META_BONUS_BY_ID,
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
+  META_TURRET_UNLOCKS,
+  META_TURRET_UNLOCK_BY_ID,
   MetaProgressionStore,
   computeMetaMilestones,
   getMetaBonusNextCost,
@@ -25,12 +27,15 @@ import {
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawSettlementMilestoneExtras,
   drawTurretShowcaseModal,
   getShowcaseStatBarRect,
   type Rect,
+  type ShowcaseLaunchButtonTone,
 } from './armoryShowcaseRenderer.ts';
 import {
   CLIMAX_VICTORY_SUBTITLE_TEXT,
@@ -39,11 +44,13 @@ import {
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
+  computeShowcaseActionState,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   formatRunStartLoadoutCue,
   type RunSettlementViewState,
   type RunStartLoadoutChange,
+  type ShowcaseActionState,
 } from './settlementFlow.ts';
 import {
   DEFAULT_ONBOARDING_PROGRESS,
@@ -451,6 +458,19 @@ const TOUCH_ARMORY_PREVIEW_HIT_RECT: TouchRect = Object.freeze({
   y: 138,
   w: 124,
   h: 42,
+});
+const SHOWCASE_SWITCHER_TOUCH_SLOP_PX = 6;
+const TOUCH_SHOWCASE_PREV_HIT_RECT: TouchRect = Object.freeze({
+  x: SHOWCASE_PREV_BTN.x - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
+  y: SHOWCASE_PREV_BTN.y - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
+  w: SHOWCASE_PREV_BTN.w + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
+  h: SHOWCASE_PREV_BTN.h + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
+});
+const TOUCH_SHOWCASE_NEXT_HIT_RECT: TouchRect = Object.freeze({
+  x: SHOWCASE_NEXT_BTN.x - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
+  y: SHOWCASE_NEXT_BTN.y - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
+  w: SHOWCASE_NEXT_BTN.w + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
+  h: SHOWCASE_NEXT_BTN.h + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
 });
 const SETTLEMENT_CARD_Y = 288;
 const SETTLEMENT_CARD_H = 430;
@@ -3617,16 +3637,33 @@ export class AshtideScene extends Phaser.Scene {
   private readonly showcaseRenderScratch: TurretShowcaseRenderScratch =
     createTurretShowcaseRenderScratch();
   private readonly showcaseCuesScratch: ShowcaseAudioCue[] = [];
-  private readonly showcaseRenderOptsScratch = {
+  private readonly showcaseRenderOptsScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    visualTimeMs: number;
+    launchButtonTone: ShowcaseLaunchButtonTone;
+    showTurretSwitchers: boolean;
+  } = {
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
+    launchButtonTone: 'amber',
+    showTurretSwitchers: true,
   };
   private readonly showcaseHitAudioScratch = {
     isCrit: false,
     armorMitigated: false,
   };
   private lastShowcaseTitleTurretId: TurretId | null = null;
+  private cleanupShowcaseKeyboardListeners: (() => void) | null = null;
+  private cachedShowcaseActionState: ShowcaseActionState | null = null;
+  private cachedShowcaseActionTurretId: TurretId | null = null;
+  private cachedShowcaseActionMode: 'unlock' | 'preview' | null = null;
+  private cachedShowcaseActionMetaRevision = -1;
+  private cachedShowcaseActionActiveMidRun = false;
+  private cachedShowcaseActionRestartArmed = false;
+  private cachedShowcaseActionReadOnly = false;
+  private cachedShowcaseActionDevTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
   private settlementRollMs = 0;
@@ -4716,6 +4753,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     this.showcaseCuesScratch.length = 0;
     this.lastShowcaseTitleTurretId = null;
+    this.resetShowcaseActionCache();
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
     this.settlementRollMs = 0;
@@ -4756,6 +4794,7 @@ export class AshtideScene extends Phaser.Scene {
     this.createBlastBandPool();
     this.createChainSweepPool();
     this.createExpansionFxPools();
+    this.bindShowcaseKeyboardInput();
     this.bindInput();
     this.touchTracker.resetAllPointers();
     this.clearPendingTouchModalTaps();
@@ -9583,6 +9622,8 @@ export class AshtideScene extends Phaser.Scene {
 
       this.cleanupInputListeners?.();
       this.cleanupInputListeners = null;
+      this.cleanupShowcaseKeyboardListeners?.();
+      this.cleanupShowcaseKeyboardListeners = null;
       this.cleanupViewportListeners?.();
       this.cleanupViewportListeners = null;
       this.cleanupTelemetry?.();
@@ -9592,6 +9633,7 @@ export class AshtideScene extends Phaser.Scene {
       this.turretShowcase.close();
       this.showcaseCuesScratch.length = 0;
       this.lastShowcaseTitleTurretId = null;
+      this.resetShowcaseActionCache();
       this.damageNumberRenderer?.destroy();
       this.hideAshlingDebutLabels();
       this.resetClimaxVictoryOutroState();
@@ -10203,6 +10245,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastReticleValid = false;
     this.prevHeatRatioForRedline = 0;
     this.resetUpgradeOverlayCache();
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.lastShowcaseTitleTurretId = null;
@@ -18349,8 +18392,9 @@ export class AshtideScene extends Phaser.Scene {
       .setVisible(false);
 
     // Live 6-Turret Test-Fire Showcase Modal labels (depth 67 above Armory depth 65)
+    // Header text band x=100..440 clears SHOWCASE_PREV_BTN (right=88) and SHOWCASE_NEXT_BTN (left=452) by >= 12px.
     this.showcaseBadgeLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + 20,
+      100,
       SHOWCASE_MODAL_RECT.y + 20,
       '',
       {
@@ -18366,7 +18410,7 @@ export class AshtideScene extends Phaser.Scene {
       .setVisible(false);
 
     this.showcaseTitleLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + 20,
+      100,
       SHOWCASE_MODAL_RECT.y + 46,
       '',
       {
@@ -18382,7 +18426,7 @@ export class AshtideScene extends Phaser.Scene {
       .setVisible(false);
 
     this.showcaseDeliveryLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w - 20,
+      440,
       SHOWCASE_MODAL_RECT.y + 46,
       '',
       {
@@ -31722,7 +31766,118 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private openTurretShowcase(turretId: TurretId, mode: 'unlock' | 'preview'): void {
+  private bindShowcaseKeyboardInput(): void {
+    this.cleanupShowcaseKeyboardListeners?.();
+    this.cleanupShowcaseKeyboardListeners = null;
+
+    const keyboard = this.input?.keyboard ?? null;
+    if (keyboard === null || typeof keyboard.addKey !== 'function') {
+      return;
+    }
+
+    const keyCodes = Phaser.Input.Keyboard.KeyCodes as Partial<
+      typeof Phaser.Input.Keyboard.KeyCodes
+    >;
+    const bindings: ReadonlyArray<{ readonly code: number; readonly delta: -1 | 1 }> = [
+      { code: keyCodes.LEFT ?? 37, delta: -1 },
+      { code: keyCodes.RIGHT ?? 39, delta: 1 },
+      { code: keyCodes.A ?? 65, delta: -1 },
+      { code: keyCodes.D ?? 68, delta: 1 },
+    ];
+    const cleanups: Array<() => void> = [];
+    for (let i = 0; i < bindings.length; i += 1) {
+      const binding = bindings[i]!;
+      const key = keyboard.addKey(binding.code);
+      if (!key || typeof key.on !== 'function') {
+        continue;
+      }
+      const onShowcaseStepKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (
+          event?.repeat === true ||
+          !this.armoryOpen ||
+          !this.turretShowcase.isOpen() ||
+          this.armoryInputLockMs > 0
+        ) {
+          return;
+        }
+        this.soundEngine.unlock();
+        this.stepTurretShowcase(binding.delta);
+      };
+      key.on('down', onShowcaseStepKeyDown);
+      cleanups.push(() => {
+        key.off?.('down', onShowcaseStepKeyDown);
+      });
+    }
+
+    this.cleanupShowcaseKeyboardListeners = () => {
+      for (let i = 0; i < cleanups.length; i += 1) {
+        cleanups[i]!();
+      }
+      cleanups.length = 0;
+    };
+  }
+
+  private resetShowcaseActionCache(): void {
+    this.cachedShowcaseActionState = null;
+    this.cachedShowcaseActionTurretId = null;
+    this.cachedShowcaseActionMode = null;
+    this.cachedShowcaseActionMetaRevision = -1;
+    this.cachedShowcaseActionActiveMidRun = false;
+    this.cachedShowcaseActionRestartArmed = false;
+    this.cachedShowcaseActionReadOnly = false;
+    this.cachedShowcaseActionDevTurretId = null;
+  }
+
+  private getShowcaseActionState(
+    turretId: TurretId,
+    mode: 'unlock' | 'preview',
+    activeMidRunProgress: boolean,
+    restartArmed: boolean,
+  ): ShowcaseActionState {
+    const readOnly = this.isMetaPersistenceDisabled();
+    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    if (
+      this.cachedShowcaseActionState !== null &&
+      this.cachedShowcaseActionTurretId === turretId &&
+      this.cachedShowcaseActionMode === mode &&
+      this.cachedShowcaseActionMetaRevision === this.metaStoreRevision &&
+      this.cachedShowcaseActionActiveMidRun === activeMidRunProgress &&
+      this.cachedShowcaseActionRestartArmed === restartArmed &&
+      this.cachedShowcaseActionReadOnly === readOnly &&
+      this.cachedShowcaseActionDevTurretId === devTurretId
+    ) {
+      return this.cachedShowcaseActionState;
+    }
+    const metaState = this.getMetaStore().getState();
+    const selectedTurretId = devTurretId ?? metaState.selectedTurretId;
+    const unlocked = metaState.unlockedTurretIds.includes(turretId);
+    const cost = META_TURRET_UNLOCK_BY_ID[turretId]?.cost ?? 0;
+    const actionState = computeShowcaseActionState({
+      mode,
+      unlocked,
+      equipped: unlocked && selectedTurretId === turretId,
+      ash: metaState.ash,
+      cost,
+      activeMidRunProgress,
+      restartArmed,
+      readOnly,
+    });
+    this.cachedShowcaseActionState = actionState;
+    this.cachedShowcaseActionTurretId = turretId;
+    this.cachedShowcaseActionMode = mode;
+    this.cachedShowcaseActionMetaRevision = this.metaStoreRevision;
+    this.cachedShowcaseActionActiveMidRun = activeMidRunProgress;
+    this.cachedShowcaseActionRestartArmed = restartArmed;
+    this.cachedShowcaseActionReadOnly = readOnly;
+    this.cachedShowcaseActionDevTurretId = devTurretId;
+    return actionState;
+  }
+
+  private openTurretShowcase(
+    turretId: TurretId,
+    mode: 'unlock' | 'preview',
+    applyEntryInputLock = true,
+  ): void {
     if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
       return;
     }
@@ -31731,7 +31886,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
     this.clearArmoryRestartConfirm();
-    if (mode === 'unlock' || this.touchTracker.isTouchModeActive()) {
+    if (applyEntryInputLock && (mode === 'unlock' || this.touchTracker.isTouchModeActive())) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
     }
     const { damageBonusRatio, coolRateBonusRatio } = this.getMetaStore().buildSimOptions();
@@ -31740,6 +31895,212 @@ export class AshtideScene extends Phaser.Scene {
       coolRateBonusRatio,
     });
     this.resetArmoryOverlayCache();
+  }
+
+  private stepTurretShowcase(delta: -1 | 1): void {
+    if (!this.armoryOpen || !this.turretShowcase.isOpen()) {
+      return;
+    }
+    const len = META_TURRET_UNLOCKS.length;
+    if (len <= 0) {
+      return;
+    }
+    this.getMetaStore().syncFromStorage();
+    const currentId =
+      this.turretShowcase.fillRenderState(this.showcaseRenderScratch).turretDef?.id ??
+      this.getSelectedArmoryTurretId();
+    const currentIdx = META_TURRET_UNLOCKS.findIndex((entry) => entry.id === currentId);
+    const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+    const nextEntry = META_TURRET_UNLOCKS[(baseIdx + delta + len) % len]!;
+    this.clearArmoryRestartConfirm();
+    this.openTurretShowcase(nextEntry.id, 'preview', false);
+  }
+
+  private handleAlreadyUnlockedInShowcase(
+    store: MetaProgressionStore,
+    turretId: TurretId,
+    def: { readonly name: string; readonly subtitle: string },
+  ): void {
+    this.clearArmoryRestartConfirm();
+    this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+    this.resetArmoryOverlayCache();
+    this.resetPausedBackdropCache();
+    if (!this.isMetaPersistenceDisabled()) {
+      const liveState = store.getState();
+      if (liveState.selectedTurretId === turretId) {
+        this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.recordPendingRunStartLoadoutChange({
+          kind: 'equip_turret',
+          id: turretId,
+          label: `${def.name} · ${def.subtitle}`,
+          shortLabel: def.name,
+        });
+        this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+      } else {
+        const selectRes = store.selectTurret(turretId);
+        if (selectRes.ok) {
+          this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.recordPendingRunStartLoadoutChange({
+            kind: 'equip_turret',
+            id: turretId,
+            label: `${def.name} · ${def.subtitle}`,
+            shortLabel: def.name,
+          });
+          this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+        }
+      }
+    }
+    this.appendSaveFailureNoticeIfNeeded();
+  }
+
+  private handleShowcaseLaunchAction(fromPointerClick: boolean): void {
+    if (!this.armoryOpen || !this.turretShowcase.isOpen()) {
+      return;
+    }
+    const renderState = this.turretShowcase.fillRenderState(this.showcaseRenderScratch);
+    const def = renderState.turretDef;
+    if (!renderState.open || def === null) {
+      return;
+    }
+    const turretId = def.id;
+    const activeMidRunProgress = this.isActiveMidRunProgress();
+    const restartArmed = activeMidRunProgress && this.armoryMidRunRestartArmed;
+    const preSyncActionKind =
+      this.cachedShowcaseActionState !== null &&
+      this.cachedShowcaseActionTurretId === turretId
+        ? this.cachedShowcaseActionState.actionKind
+        : this.getShowcaseActionState(
+            turretId,
+            renderState.mode,
+            activeMidRunProgress,
+            restartArmed,
+          ).actionKind;
+
+    const store = this.getMetaStore();
+    store.syncFromStorage();
+    const actionState = this.getShowcaseActionState(
+      turretId,
+      renderState.mode,
+      activeMidRunProgress,
+      restartArmed,
+    );
+
+    // Cross-tab race guard #1: if user clicked a disabled 'locked_insufficient' CTA and
+    // another tab earned Ash / unlocked the turret, NEVER silently spend or launch — refresh CTA first.
+    if (
+      preSyncActionKind === 'locked_insufficient' &&
+      actionState.actionKind !== 'locked_insufficient'
+    ) {
+      this.clearArmoryRestartConfirm();
+      this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+      this.resetArmoryOverlayCache();
+      return;
+    }
+
+    // Cross-tab race guard #2: if user clicked 'unlock' and another tab already unlocked the turret,
+    // NEVER unexpectedly close Showcase and launch a run — equip cleanly & stay in Showcase.
+    if (
+      preSyncActionKind === 'unlock' &&
+      (actionState.actionKind === 'launch' || actionState.actionKind === 'equip_and_launch')
+    ) {
+      this.handleAlreadyUnlockedInShowcase(store, turretId, def);
+      return;
+    }
+
+    switch (actionState.actionKind) {
+      case 'launch': {
+        this.requestArmoryLaunch(fromPointerClick, true);
+        return;
+      }
+      case 'equip_and_launch': {
+        if (activeMidRunProgress && !this.armoryMidRunRestartArmed) {
+          this.requestArmoryLaunch(fromPointerClick, true);
+          return;
+        }
+        if (this.isMetaPersistenceDisabled()) {
+          this.devCardsSelectedTurretId = turretId;
+          this.cachedLoadoutSignatureRevision = -1;
+          this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.recordPendingRunStartLoadoutChange({
+            kind: 'equip_turret',
+            id: turretId,
+            label: `${def.name} · ${def.subtitle}`,
+            shortLabel: def.name,
+          });
+          this.resetArmoryOverlayCache();
+          this.resetPausedBackdropCache();
+        } else {
+          const selectRes = store.selectTurret(turretId);
+          if (!selectRes.ok) {
+            this.clearArmoryRestartConfirm();
+            this.resetArmoryOverlayCache();
+            this.appendSaveFailureNoticeIfNeeded();
+            return;
+          }
+          this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.recordPendingRunStartLoadoutChange({
+            kind: 'equip_turret',
+            id: turretId,
+            label: `${def.name} · ${def.subtitle}`,
+            shortLabel: def.name,
+          });
+          this.resetArmoryOverlayCache();
+          this.resetPausedBackdropCache();
+          this.appendSaveFailureNoticeIfNeeded();
+        }
+        this.requestArmoryLaunch(fromPointerClick, true);
+        return;
+      }
+      case 'unlock': {
+        this.clearArmoryRestartConfirm();
+        if (this.isMetaPersistenceDisabled()) {
+          this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+          this.resetArmoryOverlayCache();
+          return;
+        }
+        const res = store.purchaseTurret(turretId);
+        const isMidRun = this.canResumeMidRunFromArmory();
+        if (res.ok) {
+          this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.recordPendingRunStartLoadoutChange({
+            kind: 'unlock_turret',
+            id: turretId,
+            label: `${def.name} · ${def.subtitle}`,
+            shortLabel: def.name,
+          });
+          this.resetPausedBackdropCache();
+          this.soundEngine.playTideChime();
+          const slotIndex = META_TURRET_UNLOCKS.findIndex((entry) => entry.id === turretId);
+          if (slotIndex >= 0 && slotIndex < ARMORY_TURRET_SLOTS) {
+            this.armoryUnlockPulseRect = this.getArmoryTurretSlotRect(slotIndex);
+            this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+          }
+          this.armoryNotice = isMidRun
+            ? `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
+            : this.formatPostSettlementPurchaseNotice(
+                `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）`,
+                res.state,
+              );
+          this.appendSaveFailureNoticeIfNeeded();
+          this.openTurretShowcase(turretId, 'unlock');
+          return;
+        }
+        if (res.reason === 'already_unlocked') {
+          this.handleAlreadyUnlockedInShowcase(store, turretId, def);
+          return;
+        }
+        if (res.reason === 'insufficient_ash') {
+          this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+          this.resetArmoryOverlayCache();
+          this.appendSaveFailureNoticeIfNeeded();
+        }
+        return;
+      }
+      case 'locked_insufficient': {
+        this.clearArmoryRestartConfirm();
+        return;
+      }
+    }
   }
 
   private closeTurretShowcase(): void {
@@ -31754,6 +32115,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.turretShowcase.close();
     this.hideShowcaseOverlayTexts();
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
   }
 
@@ -31822,6 +32184,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideShowcaseOverlayTexts();
     this.hideEndOverlayTexts();
     this.resetSettlementOverlayCache();
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.breachFlashMs = 0;
@@ -31858,6 +32221,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.armoryNotice = '';
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.syncA11yToastPosition();
@@ -31873,7 +32237,11 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private requestArmoryLaunch(fromPointerClick = false): void {
+  private requestArmoryLaunch(fromPointerClick = false, bypassShowcaseAction = false): void {
+    if (!bypassShowcaseAction && this.turretShowcase.isOpen()) {
+      this.handleShowcaseLaunchAction(fromPointerClick);
+      return;
+    }
     if (this.isActiveMidRunProgress() && !this.armoryMidRunRestartArmed) {
       this.touchArmoryDownPointerId = null;
       this.touchArmoryDownTargetId = null;
@@ -31928,6 +32296,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.armoryNotice = '';
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.resetSettlementOverlayCache();
@@ -32252,6 +32621,14 @@ export class AshtideScene extends Phaser.Scene {
 
   private getArmoryHitTargetId(px: number, py: number, isTouch: boolean): string | null {
     if (this.turretShowcase.isOpen()) {
+      const prevHitRect = isTouch ? TOUCH_SHOWCASE_PREV_HIT_RECT : SHOWCASE_PREV_BTN;
+      if (this.isPointInRect(px, py, prevHitRect)) {
+        return 'showcase_prev';
+      }
+      const nextHitRect = isTouch ? TOUCH_SHOWCASE_NEXT_HIT_RECT : SHOWCASE_NEXT_BTN;
+      if (this.isPointInRect(px, py, nextHitRect)) {
+        return 'showcase_next';
+      }
       if (this.isPointInRect(px, py, SHOWCASE_LAUNCH_BTN)) {
         return 'showcase_launch';
       }
@@ -32295,10 +32672,20 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private handleArmoryClick(px: number, py: number, isTouch = false): void {
+    if (this.turretShowcase.isOpen() && this.isPointInRect(px, py, SHOWCASE_LAUNCH_BTN)) {
+      this.handleShowcaseLaunchAction(true);
+      return;
+    }
     this.getMetaStore().syncFromStorage();
     if (this.turretShowcase.isOpen()) {
-      if (this.isPointInRect(px, py, SHOWCASE_LAUNCH_BTN)) {
-        this.requestArmoryLaunch(true);
+      const prevHitRect = isTouch ? TOUCH_SHOWCASE_PREV_HIT_RECT : SHOWCASE_PREV_BTN;
+      if (this.isPointInRect(px, py, prevHitRect)) {
+        this.stepTurretShowcase(-1);
+        return;
+      }
+      const nextHitRect = isTouch ? TOUCH_SHOWCASE_NEXT_HIT_RECT : SHOWCASE_NEXT_BTN;
+      if (this.isPointInRect(px, py, nextHitRect)) {
+        this.stepTurretShowcase(1);
         return;
       }
       if (this.isPointInRect(px, py, SHOWCASE_CLOSE_BTN)) {
@@ -32462,42 +32849,34 @@ export class AshtideScene extends Phaser.Scene {
       0.95,
     );
 
+    const def = state.turretDef;
+    const activeMidRunProgress = this.isActiveMidRunProgress();
+    const restartArmed = activeMidRunProgress && this.armoryMidRunRestartArmed;
+    const actionState = this.getShowcaseActionState(
+      def.id,
+      state.mode,
+      activeMidRunProgress,
+      restartArmed,
+    );
+
     this.showcaseRenderOptsScratch.flashEnabled = this.accessibility.flashEnabled;
     this.showcaseRenderOptsScratch.flashIntensity = this.accessibility.flashIntensity;
     this.showcaseRenderOptsScratch.visualTimeMs = state.elapsedMs;
+    this.showcaseRenderOptsScratch.launchButtonTone = actionState.launchTone;
+    this.showcaseRenderOptsScratch.showTurretSwitchers = true;
     drawTurretShowcaseModal(g, state, this.showcaseRenderOptsScratch);
-
-    const activeMidRunProgress = this.isActiveMidRunProgress();
-    const restartArmed = activeMidRunProgress && this.armoryMidRunRestartArmed;
-    if (restartArmed) {
-      g.fillStyle(0xf87171, 0.98);
-      g.fillRect(
-        SHOWCASE_LAUNCH_BTN.x,
-        SHOWCASE_LAUNCH_BTN.y,
-        SHOWCASE_LAUNCH_BTN.w,
-        SHOWCASE_LAUNCH_BTN.h,
-      );
-      drawRectTrimFast(
-        g,
-        SHOWCASE_LAUNCH_BTN.x,
-        SHOWCASE_LAUNCH_BTN.y,
-        SHOWCASE_LAUNCH_BTN.w,
-        SHOWCASE_LAUNCH_BTN.h,
-        2,
-        0xfecaca,
-        1,
-      );
-    }
 
     // Touch tactile press feedback on Showcase buttons (0 earcut, 0 alloc, WCAG >= 3.0:1 UI & >= 4.5:1 text)
     if (
       this.touchTracker.isTouchModeActive() &&
       this.armoryInputLockMs <= 0 &&
       (this.touchArmoryPressedTargetId === 'showcase_launch' ||
-        this.touchArmoryPressedTargetId === 'showcase_close')
+        this.touchArmoryPressedTargetId === 'showcase_close' ||
+        this.touchArmoryPressedTargetId === 'showcase_prev' ||
+        this.touchArmoryPressedTargetId === 'showcase_next')
     ) {
       if (this.touchArmoryPressedTargetId === 'showcase_launch') {
-        g.fillStyle(0x0b0e14, 0.2);
+        g.fillStyle(0x0b0e14, actionState.launchTone === 'emerald' ? 0.1 : 0.2);
         g.fillRect(
           SHOWCASE_LAUNCH_BTN.x,
           SHOWCASE_LAUNCH_BTN.y,
@@ -32514,7 +32893,7 @@ export class AshtideScene extends Phaser.Scene {
           0xffffff,
           1,
         );
-      } else {
+      } else if (this.touchArmoryPressedTargetId === 'showcase_close') {
         g.fillStyle(0x38bdf8, 0.14);
         g.fillRect(
           SHOWCASE_CLOSE_BTN.x,
@@ -32532,16 +32911,28 @@ export class AshtideScene extends Phaser.Scene {
           0x38bdf8,
           0.96,
         );
+      } else {
+        const switcherRect =
+          this.touchArmoryPressedTargetId === 'showcase_prev'
+            ? SHOWCASE_PREV_BTN
+            : SHOWCASE_NEXT_BTN;
+        g.fillStyle(0x38bdf8, 0.16);
+        g.fillRect(switcherRect.x, switcherRect.y, switcherRect.w, switcherRect.h);
+        drawRectTrimFast(
+          g,
+          switcherRect.x,
+          switcherRect.y,
+          switcherRect.w,
+          switcherRect.h,
+          2,
+          0x38bdf8,
+          0.96,
+        );
       }
     }
 
-    const def = state.turretDef;
-    const isUnlock = state.mode === 'unlock';
-    this.setTextIfChanged(
-      this.showcaseBadgeLabel,
-      isUnlock ? '新炮解锁 · 实弹试射' : '实弹靶场预览',
-    );
-    this.setColorIfChanged(this.showcaseBadgeLabel, isUnlock ? '#fde047' : '#7dd3fc');
+    this.setTextIfChanged(this.showcaseBadgeLabel, actionState.badgeText);
+    this.setColorIfChanged(this.showcaseBadgeLabel, actionState.badgeColor);
     this.showcaseBadgeLabel.setVisible(true);
 
     if (this.lastShowcaseTitleTurretId !== def.id) {
@@ -32560,11 +32951,11 @@ export class AshtideScene extends Phaser.Scene {
         ? ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE
         : saveFailedWarning
           ? '⚠ 存档写入失败：本次解锁仅留当前会话'
-          : '拖动或点击靶道实弹瞄准 · 观察弹道与控温表现',
+          : actionState.hintText,
     );
     this.setColorIfChanged(
       this.showcaseHintLabel,
-      restartArmed || saveFailedWarning ? '#fca5a5' : '#cbd5e1',
+      restartArmed || saveFailedWarning ? '#fca5a5' : actionState.hintColor,
     );
     this.showcaseHintLabel.setVisible(true);
 
@@ -32613,10 +33004,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    this.setTextIfChanged(
-      this.showcaseLaunchLabel,
-      activeMidRunProgress ? (restartArmed ? '确认重开' : '放弃重开') : '立即出击',
-    );
+    this.setTextIfChanged(this.showcaseLaunchLabel, actionState.launchLabel);
+    this.setColorIfChanged(this.showcaseLaunchLabel, actionState.launchTextColor);
     this.showcaseLaunchLabel.setVisible(true);
     this.showcaseCloseLabel.setVisible(true);
   }
