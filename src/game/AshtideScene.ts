@@ -22650,26 +22650,29 @@ export class AshtideScene extends Phaser.Scene {
           ? clamp(this.manualCoolEngageMs / MANUAL_COOL_ENGAGE_MS, 0, 1)
           : 0;
         const snapOffsetPx = reducedMotion ? 0 : 2.2 * engageRatio;
-        // Twin upward-pointing cool-vent chevrons stacked strictly BELOW reticle:
-        // inner top miter >= +19.209px (+0.709px clear of max 3.00px Redline recoil bottom tick @ +18.50px),
-        // 0% occlusion behind Top HUD/Boss HP/Law Badge/Banners, outer gap >= +0.582px, bottom <= +33.91px (< 850 at clamp 808)
-        const innerApexY = clampedReticleY + 20.5 + snapOffsetPx;
-        const innerWingY = innerApexY + 3.6;
-        const outerApexY = innerApexY + 6.1 + snapOffsetPx * 0.4;
-        const outerWingY = outerApexY + 3.6;
+        // Symmetric bottom-flanking horizontal pair of upward-pointing cool-vent chevrons:
+        // |dx| in [7.355, 15.645] clears hudGfx Touch Aim Tether ticks (|dx| <= 2.0) & contact diamond (|dx| <= 6.8)
+        // across all dy in [8, 42], clears throttle-shift chevrons (|dx| in [18.76, 27.24], |dy| <= 10),
+        // minRadius = hypot(7.355, 19.209) = 20.568 > 20.10 clears overheat-unlock snap ring (r=18, w=4.2),
+        // minDy = +19.209 clears max 3.00px Redline recoil bottom tick (+18.50) & diagonal hit ticks (<= 12.52),
+        // maxDy = +26.927 clears touch bunker (808 + 26.93 = 834.93 < 850) & bottom bar (844 + 26.93 = 870.93 < 906)
+        const leftCx = reticleX - 11.5;
+        const rightCx = reticleX + 11.5;
+        const apexY = clampedReticleY + 20.5 + snapOffsetPx;
+        const wingY = apexY + 3.6;
         if (fxFastPath) {
           fx.fillStyle(ventColor, ventAlpha);
-          fillMiteredChevronFast(fx, reticleX, innerApexY, innerWingY, 3.5, 1.8, ventColor, ventAlpha, true);
-          fillMiteredChevronFast(fx, reticleX, outerApexY, outerWingY, 3.5, 1.8, ventColor, ventAlpha, true);
+          fillMiteredChevronFast(fx, leftCx, apexY, wingY, 3.5, 1.8, ventColor, ventAlpha, true);
+          fillMiteredChevronFast(fx, rightCx, apexY, wingY, 3.5, 1.8, ventColor, ventAlpha, true);
         } else {
           fx.lineStyle(1.8, ventColor, ventAlpha);
           fx.beginPath();
-          fx.moveTo(reticleX - 3.5, innerWingY);
-          fx.lineTo(reticleX, innerApexY);
-          fx.lineTo(reticleX + 3.5, innerWingY);
-          fx.moveTo(reticleX - 3.5, outerWingY);
-          fx.lineTo(reticleX, outerApexY);
-          fx.lineTo(reticleX + 3.5, outerWingY);
+          fx.moveTo(leftCx - 3.5, wingY);
+          fx.lineTo(leftCx, apexY);
+          fx.lineTo(leftCx + 3.5, wingY);
+          fx.moveTo(rightCx - 3.5, wingY);
+          fx.lineTo(rightCx, apexY);
+          fx.lineTo(rightCx + 3.5, wingY);
           fx.strokePath();
         }
       }
