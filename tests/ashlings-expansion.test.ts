@@ -38670,4 +38670,1085 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(minPair, '[P2-1] dual-Boss crossingNose clearance must stay >= 0.65').toBeGreaterThanOrEqual(0.65);
     });
   });
+
+  describe('48. Commit E7 — #6 fissure-husk「疾袭·裂腔母灰」(surge)', () => {
+    const SCHEDULED_E7_TIDES = [11, 13, 17, 18] as const;
+    const UNTOUCHED_E7_TIDES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 19, 20] as const;
+
+    it('48.1 Registry, canonical name, originality, 1:1 conservation on T11/T13/T17/T18 alongside E1..E6, zero #6 elites on other tides, zero elites on T1-T10/T15/T20 & validateGameData clean', () => {
+      // 1. Registry & lookup contract: first base-species elite (#6 fissure-husk from ASHLINGS) registered alongside E1..E6
+      const baseDef = ASHLINGS.find((a) => a.id === 'fissure-husk');
+      expect(baseDef, '#6 fissure-husk must exist in base ASHLINGS').toBeDefined();
+      expect(baseDef!.name).toBe('裂腔母灰');
+      expect(EXPANSION_ASHLING_BY_ID['fissure-husk']).toBeUndefined();
+
+      for (const existingId of [
+        'cinder-brood-fission',
+        'slag-aegis-bastion',
+        'flare-skitter-surge',
+        'ash-warder-surge',
+        'kiln-ram-scorch-wake',
+        'scorch-hexer-bastion',
+      ] as const) {
+        const existing = EXPANSION_ELITE_VARIANT_BY_ID[existingId];
+        expect(existing, `existing variant ${existingId} must remain intact`).toBeDefined();
+        expect(EXPANSION_ELITE_VARIANTS).toContain(existing);
+      }
+
+      const variant = EXPANSION_ELITE_VARIANT_BY_ID['fissure-husk-surge'];
+      expect(
+        variant,
+        'fissure-husk-surge must be registered in EXPANSION_ELITE_VARIANT_BY_ID',
+      ).toBeDefined();
+      expect(EXPANSION_ELITE_VARIANTS).toContain(variant);
+      const canonicalName = `${ASHLING_ELITE_AFFIX_BY_ID.surge.name}·${baseDef!.name}`;
+      expect(canonicalName).toBe('疾袭·裂腔母灰');
+      expect(variant).toMatchObject({
+        id: 'fissure-husk-surge',
+        baseAshlingId: 'fissure-husk',
+        affixId: 'surge',
+        name: canonicalName,
+        debutTide: 11,
+      });
+      expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
+      expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 11)).toBe(true);
+
+      // 2. Concise tactical cue (<= 28 chars) & originality (zero forbidden terms, distinct from Tidebringers & all 12 species)
+      const cue = variant!.cue ?? '';
+      expect(cue.trim().length).toBeGreaterThanOrEqual(8);
+      expect(cue.trim().length).toBeLessThanOrEqual(28);
+      expect(cue).toContain('22%');
+      expect(cue).toContain('35%');
+      expect(cue).toContain('3幼体');
+      const originalityPattern = new RegExp(
+        [
+          '\u50f5\u5c38',
+          '\u4e27\u5c38',
+          '\u6ce2\u6b21',
+          `(?<![a-z])(?:${'zom' + 'bie'}s?|${'pl' + 'ant'}s?|${'ze' + 'rg'}s?|${'wa' + 've'}s?|${'bo' + 'ss'}(?:es)?)(?![a-z])`,
+        ].join('|'),
+        'iu',
+      );
+      expect(originalityPattern.test(variant!.id)).toBe(false);
+      expect(originalityPattern.test(variant!.name)).toBe(false);
+      expect(originalityPattern.test(cue)).toBe(false);
+      expect(TIDEBRINGERS.some((tb) => tb.name === variant!.name)).toBe(false);
+      const allBaseAshlingNames = new Set([
+        ...ASHLINGS.map((a) => a.name),
+        ...EXPANSION_ASHLINGS.map((a) => a.name),
+      ]);
+      expect(allBaseAshlingNames.has(variant!.name)).toBe(false);
+
+      // 3. Scheduled tides strictly T11/T13/T17/T18 with exact 1:1 replaceBaseCount & final-slot stagger + <+1.0% marginal EHP delta
+      const scheduledHuskTides = Object.entries(EXPANSION_ELITE_SCHEDULE)
+        .filter(([, entries]) => entries.some((e) => e.ashlingId === 'fissure-husk'))
+        .map(([k]) => Number(k))
+        .sort((a, b) => a - b);
+      expect(scheduledHuskTides).toEqual([...SCHEDULED_E7_TIDES]);
+
+      const expectedSchedule: Readonly<
+        Record<
+          (typeof SCHEDULED_E7_TIDES)[number],
+          {
+            readonly totalHusk: number;
+            readonly regularHusk: number;
+            readonly eliteHusk: number;
+            readonly startDelaySec: number;
+            readonly intervalSec: number;
+          }
+        >
+      > = {
+        11: { totalHusk: 8, regularHusk: 7, eliteHusk: 1, startDelaySec: 7.95, intervalSec: 1.05 },
+        13: { totalHusk: 6, regularHusk: 5, eliteHusk: 1, startDelaySec: 6.0, intervalSec: 1.0 },
+        17: { totalHusk: 6, regularHusk: 5, eliteHusk: 1, startDelaySec: 5.5, intervalSec: 0.9 },
+        18: { totalHusk: 6, regularHusk: 4, eliteHusk: 2, startDelaySec: 4.52, intervalSec: 0.88 },
+      };
+
+      const computeGroupEhp = (spec: ReturnType<typeof makeDataAsherSpec>): number => {
+        const shieldDr = spec.shieldDamageReduction ?? 0;
+        const shieldEhp = spec.maxShield > 0 ? spec.maxShield / Math.max(0.05, 1 - shieldDr) : 0;
+        return spec.maxHp + shieldEhp;
+      };
+
+      for (const tide of SCHEDULED_E7_TIDES) {
+        const exp = expectedSchedule[tide];
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+        const huskEntries = entries.filter(
+          (e) => e.ashlingId === 'fissure-husk' && e.affixId === 'surge',
+        );
+        expect(huskEntries, `Tide ${tide} must schedule exactly 1 fissure-husk surge entry`).toHaveLength(1);
+        const entry = huskEntries[0]!;
+        expect(entry.count).toBe(exp.eliteHusk);
+        expect(entry.replaceBaseCount).toBe(exp.eliteHusk);
+        expect(entry.startDelaySec).toBeCloseTo(exp.startDelaySec, 6);
+        expect(entry.intervalSec).toBeCloseTo(exp.intervalSec, 6);
+
+        const baseTide = TIDES.find((t) => t.tideNumber === tide)!;
+        const preEliteGroups = resolveExpansionTideSpawnGroups(tide, baseTide.groups);
+        const preEliteTotal = preEliteGroups.reduce((acc, g) => acc + g.count, 0);
+        const baseHuskGroup = preEliteGroups.find((g) => g.ashlingId === 'fissure-husk')!;
+        expect(baseHuskGroup).toBeDefined();
+        expect(baseHuskGroup.count).toBe(exp.totalHusk);
+        const expectedFinalSlotStart = Number(
+          (baseHuskGroup.startDelaySec + (baseHuskGroup.count - entry.count) * baseHuskGroup.intervalSec).toFixed(4),
+        );
+        expect(
+          entry.startDelaySec,
+          `Tide ${tide} elite #6 startDelaySec must match exact replaced final slot(s)`,
+        ).toBeCloseTo(expectedFinalSlotStart, 4);
+        expect(entry.intervalSec).toBeCloseTo(baseHuskGroup.intervalSec, 6);
+
+        const cfg = getDefaultTideConfig(tide);
+        const nonTidebringerGroups = cfg.groups.filter((g) => !g.spec.isBoss);
+        const postEliteTotal = nonTidebringerGroups.reduce((acc, g) => acc + g.count, 0);
+        expect(postEliteTotal, `Tide ${tide} must preserve exact total raw count (zero unit bloat)`).toBe(
+          preEliteTotal,
+        );
+
+        const regularHuskCount = nonTidebringerGroups
+          .filter((g) => g.spec.id === 'fissure-husk' && g.spec.eliteAffix === undefined)
+          .reduce((acc, g) => acc + g.count, 0);
+        const surgeHuskGroups = nonTidebringerGroups.filter(
+          (g) => g.spec.id === 'fissure-husk' && g.spec.eliteAffix === 'surge',
+        );
+        const eliteHuskCount = surgeHuskGroups.reduce((acc, g) => acc + g.count, 0);
+        expect(regularHuskCount).toBe(exp.regularHusk);
+        expect(eliteHuskCount).toBe(exp.eliteHusk);
+        expect(regularHuskCount + eliteHuskCount).toBe(exp.totalHusk);
+        expect(surgeHuskGroups).toHaveLength(1);
+
+        const sg = surgeHuskGroups[0]!;
+        expect(sg.startDelayTicks).toBe(Math.round(exp.startDelaySec * 60));
+        expect(sg.spawnIntervalTicks).toBe(Math.round(exp.intervalSec * 60));
+
+        const baseSpec = makeDataAsherSpec('fissure-husk', baseTide.hpScale);
+        expect(sg.spec.name).toBe('疾袭·裂腔母灰');
+        expect(sg.spec.eliteAffix).toBe('surge');
+        expect(sg.spec.maxHp).toBe(Math.round(baseSpec.maxHp * 1.1));
+        expect(sg.spec.maxShield).toBe(0);
+        expect(sg.spec.speed).toBe(Number((baseSpec.speed * 1.22).toFixed(2)));
+        expect(sg.spec.speed / ROAD_TO_WORLD_SCALE).toBeCloseTo(61, 4);
+        expect(baseSpec.speed / ROAD_TO_WORLD_SCALE).toBeCloseTo(50, 4);
+        expect(sg.spec.kbResist).toBeCloseTo(0.35, 6);
+        expect(baseSpec.kbResist).toBeCloseTo(0.25, 6);
+        expect(sg.spec.hardness).toBeCloseTo(0.28, 6);
+        expect(sg.spec.contactDamage).toBe(7);
+        expect(sg.spec.splitIntoId).toBe('ash-mite');
+        expect(sg.spec.splitCount).toBe(3);
+        expect(sg.spec.radius).toBe(15);
+
+        // Marginal EHP delta of replacing base #6 with surge #6 must remain tiny (< +1.0% per tide)
+        const tideBaseEhp = preEliteGroups.reduce(
+          (acc, g) => acc + g.count * computeGroupEhp(makeDataAsherSpec(g.ashlingId, baseTide.hpScale)),
+          0,
+        );
+        const deltaEhp = exp.eliteHusk * (computeGroupEhp(sg.spec) - computeGroupEhp(baseSpec));
+        const marginalPct = (deltaEhp / tideBaseEhp) * 100;
+        expect(marginalPct, `Tide ${tide} E7 marginal EHP delta (${marginalPct.toFixed(3)}%)`).toBeGreaterThan(0);
+        expect(marginalPct, `Tide ${tide} E7 marginal EHP delta (${marginalPct.toFixed(3)}%)`).toBeLessThan(1.0);
+      }
+
+      // 4. Coexistence check with E1..E6 on shared tides
+      const hasScheduled = (tide: number, id: string, affix: AshlingEliteAffixId): boolean =>
+        (EXPANSION_ELITE_SCHEDULE[tide] ?? []).some((e) => e.ashlingId === id && e.affixId === affix);
+      // T11: E2 (#7 bastion) + E3 (#10 surge) + E7 (#6 surge)
+      expect(hasScheduled(11, 'slag-aegis', 'bastion')).toBe(true);
+      expect(hasScheduled(11, 'flare-skitter', 'surge')).toBe(true);
+      expect(hasScheduled(11, 'fissure-husk', 'surge')).toBe(true);
+      // T13: E3 (#10 surge) + E5 (#12 scorch-wake) + E6 (#8 bastion) + E7 (#6 surge)
+      expect(hasScheduled(13, 'flare-skitter', 'surge')).toBe(true);
+      expect(hasScheduled(13, 'kiln-ram', 'scorch-wake')).toBe(true);
+      expect(hasScheduled(13, 'scorch-hexer', 'bastion')).toBe(true);
+      expect(hasScheduled(13, 'fissure-husk', 'surge')).toBe(true);
+      // T17: E2 (#7 bastion) + E4 (#9 surge) + E6 (#8 bastion) + E7 (#6 surge)
+      expect(hasScheduled(17, 'slag-aegis', 'bastion')).toBe(true);
+      expect(hasScheduled(17, 'ash-warder', 'surge')).toBe(true);
+      expect(hasScheduled(17, 'scorch-hexer', 'bastion')).toBe(true);
+      expect(hasScheduled(17, 'fissure-husk', 'surge')).toBe(true);
+      // T18: E3 (#10 surge) + E4 (#9 surge) + E5 (#12 scorch-wake) + E7 (#6 surge)
+      expect(hasScheduled(18, 'flare-skitter', 'surge')).toBe(true);
+      expect(hasScheduled(18, 'ash-warder', 'surge')).toBe(true);
+      expect(hasScheduled(18, 'kiln-ram', 'scorch-wake')).toBe(true);
+      expect(hasScheduled(18, 'fissure-husk', 'surge')).toBe(true);
+
+      // 5. Untouched tides: ZERO #6 elites; T1-T10, T15, T20 strictly 0 elites overall (preserving T20 golden hash 01ae6b67 & T1 7fba545d)
+      for (const tide of UNTOUCHED_E7_TIDES) {
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+        expect(
+          entries.filter((e) => e.ashlingId === 'fissure-husk'),
+          `Tide ${tide} must have zero fissure-husk elite schedule entries`,
+        ).toHaveLength(0);
+        const cfg = getDefaultTideConfig(tide);
+        expect(
+          cfg.groups.filter((g) => g.spec.id === 'fissure-husk' && g.spec.eliteAffix !== undefined),
+        ).toHaveLength(0);
+        if (tide <= 10 || tide === 15 || tide === 20) {
+          expect(EXPANSION_ELITE_SCHEDULE[tide]).toBeUndefined();
+          expect(cfg.groups.filter((g) => g.spec.eliteAffix !== undefined)).toHaveLength(0);
+        }
+      }
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1)).toBe('7fba545d');
+
+      // 6. validateGameData returns 0 errors & 0 new warnings
+      const validation = validateGameData({
+        turrets: TURRETS,
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: TIDES,
+        tunings: FIELD_TUNINGS,
+        tidebringers: TIDEBRINGERS,
+        expansionCards: EXPANSION_UPGRADE_CARDS,
+        cardVisualMeta: CARD_VISUAL_META_BY_ID,
+        expansionAshlings: EXPANSION_ASHLINGS,
+        ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+        expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+        eliteAffixes: ASHLING_ELITE_AFFIXES,
+        eliteVariants: EXPANSION_ELITE_VARIANTS,
+        eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+      });
+      expect(validation.ok).toBe(true);
+      expect(validation.errors).toEqual([]);
+      expect(
+        validation.warnings.filter(
+          (w) =>
+            w.includes('expansionTideReplacements') ||
+            w.includes('fissure-husk') ||
+            w.includes('fissure-husk-surge') ||
+            w.includes('elite') ||
+            w.includes('EHP'),
+        ),
+      ).toEqual([]);
+    });
+
+    it('48.2 Live T11 & T18 spawn contrast: speed 50->61 (37.5->45.75 px/s), kbResist 0.25->0.35, +10% HP, intact 3x ash-mite split (isSplit=true), real knockback-resistance & early-intercept breach-timing counterplay', () => {
+      // 1. Live natural T11 (1 elite) & T18 (2 elites) spawn verification
+      for (const [tide, expectedElites, spawnSteps] of [
+        [11, 1, 510],
+        [18, 2, 360],
+      ] as const) {
+        const hpScale = getTideHpScale(tide);
+        const baseSpec = makeDataAsherSpec('fissure-husk', hpScale);
+        const st = createSimState(48200 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        for (let t = 0; t < spawnSteps; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const liveSurgeHusks = st.ashers.filter(
+          (a) => a.kind === 'fissure-husk' && a.eliteAffix === 'surge',
+        );
+        const liveBaseHusks = st.ashers.filter(
+          (a) => a.kind === 'fissure-husk' && a.eliteAffix === undefined,
+        );
+        expect(liveSurgeHusks, `Tide ${tide} must spawn ${expectedElites} live fissure-husk-surge`).toHaveLength(
+          expectedElites,
+        );
+        expect(liveBaseHusks.length, `Tide ${tide} must contrast with live base fissure-husks`).toBeGreaterThanOrEqual(
+          4,
+        );
+
+        const expectedHp = Math.round(baseSpec.maxHp * 1.1);
+        const expectedSpeed = Number((baseSpec.speed * 1.22).toFixed(2));
+        for (const elite of liveSurgeHusks) {
+          expect(elite.name).toBe('疾袭·裂腔母灰');
+          expect(elite.maxHp).toBe(expectedHp);
+          expect(elite.maxShield).toBe(0);
+          expect(elite.speed).toBeCloseTo(expectedSpeed, 4);
+          expect(elite.speed / ROAD_TO_WORLD_SCALE).toBeCloseTo(61, 4);
+          expect(elite.kbResist).toBeCloseTo(0.35, 6);
+          expect(elite.hardness).toBeCloseTo(0.28, 6);
+          expect(elite.splitIntoId).toBe('ash-mite');
+          expect(elite.splitCount).toBe(3);
+          expect(elite.radius).toBe(15);
+          expect(elite.x).toBeGreaterThanOrEqual(ROAD_LEFT + elite.radius - 1e-6);
+          expect(elite.x).toBeLessThanOrEqual(ROAD_RIGHT - elite.radius + 1e-6);
+        }
+        for (const base of liveBaseHusks) {
+          expect(base.speed / ROAD_TO_WORLD_SCALE).toBeCloseTo(50, 4);
+          expect(base.kbResist).toBeCloseTo(0.25, 6);
+          expect(base.maxHp).toBe(baseSpec.maxHp);
+        }
+        if (liveSurgeHusks.length === 2) {
+          const pairDist = Math.hypot(
+            liveSurgeHusks[0]!.x - liveSurgeHusks[1]!.x,
+            liveSurgeHusks[0]!.y - liveSurgeHusks[1]!.y,
+          );
+          expect(pairDist, 'T18 twin fissure-husk-surge spawns must separate cleanly').toBeGreaterThanOrEqual(
+            (liveSurgeHusks[0]!.radius + liveSurgeHusks[1]!.radius) * 0.9,
+          );
+        }
+      }
+
+      const t11BaseHuskSpec = makeDataAsherSpec('fissure-husk', getTideHpScale(11));
+      const t11SurgeHuskSpec = getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === 'fissure-husk' && g.spec.eliteAffix === 'surge',
+      )!.spec;
+
+      const makeHuskSandbox = (
+        seed: number,
+        turretOverrides: Partial<TurretSpec> = {},
+      ): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 32,
+            pierce: 0,
+            fireRate: 6,
+            knockback: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            coolRate: 60,
+            projectileSpeed: 24_000,
+            ...turretOverrides,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.turret.heat = 0;
+        return st;
+      };
+
+      // 2. Intact 3x ash-mite death split with isSplit === true (and mites are non-elite, non-splitting)
+      const stSplit = makeHuskSandbox(48210, { damage: 200, fireRate: 10 });
+      const doomedSurge = spawnAsherFromSpec(stSplit, t11SurgeHuskSpec, TURRET_X, [], 300);
+      let splitKillEv: KillEvent | undefined;
+      for (let t = 0; t < 15 && !splitKillEv; t += 1) {
+        const evs = stepSim(stSplit, { aimX: doomedSurge.x, aimY: doomedSurge.y, holdFire: t === 0 });
+        splitKillEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === doomedSurge.id);
+      }
+      expect(splitKillEv, 'killing fissure-husk-surge must emit KillEvent').toBeDefined();
+      expect(splitKillEv!.kind).toBe('fissure-husk');
+      expect(splitKillEv!.isSplit, 'fissure-husk-surge death must set isSplit=true').toBe(true);
+      const spawnedMites = stSplit.ashers.filter((a) => a.hp > 0 && a.kind === 'ash-mite');
+      expect(spawnedMites, 'fissure-husk-surge must spawn exactly 3 ash-mite offspring').toHaveLength(3);
+      for (const mite of spawnedMites) {
+        expect(mite.eliteAffix).toBeUndefined();
+        expect(mite.splitCount).toBeUndefined();
+        expect(mite.x).toBeGreaterThanOrEqual(ROAD_LEFT + mite.radius - 1e-6);
+        expect(mite.x).toBeLessThanOrEqual(ROAD_RIGHT - mite.radius + 1e-6);
+      }
+
+      // 3. Real knockback-resistance contrast: 0.25 -> 0.35 floor yields 13.33% less knockback pushback!
+      const stKbBase = makeHuskSandbox(48211, { damage: 8, knockback: 180, fireRate: 6 });
+      const stKbElite = makeHuskSandbox(48211, { damage: 8, knockback: 180, fireRate: 6 });
+      const kbBaseUnit = spawnAsherFromSpec(stKbBase, { ...t11BaseHuskSpec, speed: 0 }, TURRET_X, [], 340);
+      const kbEliteUnit = spawnAsherFromSpec(stKbElite, { ...t11SurgeHuskSpec, speed: 0 }, TURRET_X, [], 340);
+      kbBaseUnit.vy = 0;
+      kbEliteUnit.vy = 0;
+      for (let t = 0; t < 10; t += 1) {
+        stepSim(stKbBase, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+        stepSim(stKbElite, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+      }
+      const basePush = 340 - kbBaseUnit.y;
+      const elitePush = 340 - kbEliteUnit.y;
+      expect(basePush, 'base #6 must take measurable knockback').toBeGreaterThan(20);
+      expect(elitePush, 'surge #6 must take strictly less knockback than base #6').toBeLessThan(basePush);
+      expect(elitePush / basePush, 'kbResist 0.25->0.35 yields exact (0.65/0.75) = 0.8667 push ratio').toBeCloseTo(
+        (1 - 0.35) / (1 - 0.25),
+        2,
+      );
+
+      // 4. Real breach-timing & early-intercept tactical shift (NOT a stat sponge!):
+      //    4a. Free march from y=120: surge #6 reaches DEFENSE_LINE_Y strictly faster (~18% fewer ticks, >3.0s earlier!)
+      const measureBreachTick = (spec: typeof t11BaseHuskSpec): number => {
+        const st = makeHuskSandbox(48212, { damage: 0 });
+        spawnAsherFromSpec(st, spec, TURRET_X, [], 120);
+        for (let t = 1; t <= 1600; t += 1) {
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          if (evs.some((e) => e.type === 'turret_hit')) {
+            return t;
+          }
+        }
+        return -1;
+      };
+      const baseBreachTick = measureBreachTick(t11BaseHuskSpec);
+      const surgeBreachTick = measureBreachTick(t11SurgeHuskSpec);
+      expect(baseBreachTick).toBeGreaterThan(1000);
+      expect(surgeBreachTick).toBeGreaterThan(800);
+      expect(
+        baseBreachTick - surgeBreachTick,
+        `surge #6 (${surgeBreachTick}t) must breach >180 ticks (>3s) earlier than base #6 (${baseBreachTick}t)`,
+      ).toBeGreaterThan(180);
+
+      //    4b. Early upper-road intercept vs delayed focus contrast (base #6 vs surge #6):
+      //        With identical modest single-target fire (22 dmg @ 2.2/s, kb=20):
+      //        - Engaging surge #6 early on the upper road (tick 0) wipes husk + 3 mites with 0 hull loss;
+      //        - After an identical 12.8s (770-tick) delay switching from another lane, base #6 is still mid-road
+      //          (0 hull loss), whereas surge #6 (+22% speed + 35% KB resist) has already sprinted to the defense
+      //          line and drops 3x ash-mite point-blank, inflicting real hull damage!
+      const runDelayedFocusScenario = (
+        spec: typeof t11BaseHuskSpec,
+        delayTicks: number,
+      ): { hullLoss: number; cleared: boolean } => {
+        const st = makeHuskSandbox(48213, {
+          damage: 22,
+          fireRate: 2.2,
+          projectileSpeed: 2400,
+          knockback: 20,
+        });
+        const initialHp = st.hp;
+        spawnAsherFromSpec(st, spec, TURRET_X, [], 140);
+        for (let t = 0; t < 1800 && st.ashers.some((a) => a.hp > 0); t += 1) {
+          const alive = st.ashers.filter((a) => a.hp > 0);
+          const deepest = alive.reduce((best, cur) => (cur.y > best.y ? cur : best), alive[0]!);
+          stepSim(st, { aimX: deepest.x, aimY: deepest.y, holdFire: t >= delayTicks });
+        }
+        return {
+          hullLoss: initialHp - st.hp,
+          cleared: st.ashers.every((a) => a.hp <= 0),
+        };
+      };
+      const earlySurge = runDelayedFocusScenario(t11SurgeHuskSpec, 0);
+      const delayedBase = runDelayedFocusScenario(t11BaseHuskSpec, 770);
+      const delayedSurge = runDelayedFocusScenario(t11SurgeHuskSpec, 770);
+      expect(earlySurge.cleared, 'early upper-road focus cleanly wipes surge #6 + 3 mites').toBe(true);
+      expect(earlySurge.hullLoss, 'early upper-road intercept on surge #6 takes 0 hull damage').toBe(0);
+      expect(delayedBase.cleared).toBe(true);
+      expect(
+        delayedBase.hullLoss,
+        'after 770-tick focus delay, slower base #6 is still mid-road and causes 0 hull damage',
+      ).toBe(0);
+      expect(delayedSurge.cleared).toBe(true);
+      expect(
+        delayedSurge.hullLoss,
+        'after identical 770-tick focus delay, surge #6 sprints to defense line and drops 3x ash-mite point-blank for real hull damage',
+      ).toBeGreaterThan(0);
+    });
+
+    it('48.3 Twin-replay determinism, mid-combat JSON save/load round-trip & full crowd pathing stress on live T11/T13/T17/T18 with #44/#30/#38 + knockback (0 stalls, 0 <0.55 crushes, 0 <0.65 spitter penetrations, 0 OOB)', () => {
+      const fullCardPool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+
+      const runLiveTideStress = (
+        targetTide: 11 | 13 | 17 | 18,
+        expectedSurgeHusks: number,
+        seed: number,
+        useVacuumTurret: boolean,
+      ): void => {
+        const makeState = () => {
+          const baseOpts = turretDefToCreateSimOptions(
+            TURRET_BY_ID[useVacuumTurret ? 'ashlance' : 'ridgebreaker']!,
+          );
+          const st = createSimState(seed, {
+            ...baseOpts,
+            startTide: targetTide,
+            totalTides: targetTide,
+            enableUpgrades: false,
+            maxHp: 1200,
+            turretSpec: {
+              ...baseOpts.turretSpec,
+              damage: useVacuumTurret ? 66 : 60,
+              fireRate: useVacuumTurret ? 8 : 10,
+              projectileSpeed: 2200,
+              spreadRad: 0,
+              critChance: 0.15,
+              pierce: useVacuumTurret ? 3 : 0,
+              knockback: useVacuumTurret ? 0 : 65,
+              heatPerShot: 0,
+              coolRate: 60,
+            },
+          });
+          // Equip #44 Capacitor Strike & #38 Resonance Crater (+ #30 Vacuum Slipstream on piercing ashlance tides)
+          expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', fullCardPool)).toBe(true);
+          expect(applyUpgradeCard(st, 'ballistics-resonance-crater', fullCardPool)).toBe(true);
+          if (useVacuumTurret) {
+            expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', fullCardPool)).toBe(true);
+          }
+          return st;
+        };
+
+        const sA = makeState();
+        const sB = makeState();
+        let restored: SimState | null = null;
+        expect(hashSimState(sB)).toBe(hashSimState(sA));
+
+        const seenSurgeHuskIds = new Set<number>();
+        const killedSurgeHuskIds = new Set<number>();
+        const prevYById = new Map<number, number>();
+        const stallStreakById = new Map<number, number>();
+        let maxStallStreak = 0;
+        let worstStallInfo = '';
+        let minMoveRatio = Number.POSITIVE_INFINITY;
+        let worstMoveInfo = '';
+        let minSpitterRatio = Number.POSITIVE_INFINITY;
+        let worstSpitterInfo = '';
+        let oobViolations = 0;
+        let worstOobInfo = '';
+        let observedCardActivity = 0;
+
+        for (let t = 0; t < 4600 && sA.phase === 'combat'; t += 1) {
+          const preAliveSurgeHuskIds = new Set<number>();
+          prevYById.clear();
+          for (const a of sA.ashers) {
+            if (a.hp > 0) {
+              prevYById.set(a.id, a.y);
+              if (a.kind === 'fissure-husk' && a.eliteAffix === 'surge') {
+                seenSurgeHuskIds.add(a.id);
+                preAliveSurgeHuskIds.add(a.id);
+              }
+            }
+          }
+
+          // Mid-combat JSON save/load snapshot once live fissure-husk-surge enters engage zone
+          if (restored === null) {
+            const liveSurge = sA.ashers.find(
+              (a) =>
+                a.hp > 0 &&
+                a.kind === 'fissure-husk' &&
+                a.eliteAffix === 'surge' &&
+                a.y + a.radius > TOP_ENGAGE_Y,
+            );
+            if (liveSurge !== undefined) {
+              const midHash = hashSimState(sA);
+              expect(hashSimState(sB), `T${targetTide} twin hash at surge #6 arrival`).toBe(midHash);
+              restored = JSON.parse(JSON.stringify(sA)) as SimState;
+              expect(hashSimState(restored), `T${targetTide} JSON restore hash`).toBe(midHash);
+              const restoredHusk = restored.ashers.find((a) => a.id === liveSurge.id);
+              expect(restoredHusk).toBeDefined();
+              expect(restoredHusk!.eliteAffix).toBe('surge');
+              expect(restoredHusk!.maxHp).toBe(liveSurge.maxHp);
+              expect(restoredHusk!.speed).toBeCloseTo(liveSurge.speed, 4);
+              expect(restoredHusk!.kbResist).toBeCloseTo(0.35, 6);
+              expect(restoredHusk!.splitIntoId).toBe('ash-mite');
+              expect(restoredHusk!.splitCount).toBe(3);
+            }
+          }
+
+          // Focus-fire deepest engageable enemy (prioritizing live fissure-husk-surge after snapshot)
+          const engageable = sA.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          const surgeTarget =
+            restored !== null
+              ? engageable.find(
+                  (a) => a.kind === 'fissure-husk' && a.eliteAffix === 'surge' && a.y > TOP_ENGAGE_Y + 35,
+                )
+              : undefined;
+          const deepestTarget =
+            engageable.length > 0
+              ? engageable.reduce((best, cur) => (cur.y > best.y ? cur : best), engageable[0]!)
+              : null;
+          const target = surgeTarget ?? deepestTarget;
+          const input = {
+            aimX: target ? target.x : TURRET_X,
+            aimY: target ? target.y : 240,
+            holdFire: target !== null,
+          };
+
+          const evsA = stepSim(sA, input, undefined, fullCardPool);
+          stepSim(sB, input, undefined, fullCardPool);
+          if (restored !== null) {
+            stepSim(restored, input, undefined, fullCardPool);
+          }
+
+          if ((sA.vacuumLanes?.length ?? 0) > 0) {
+            observedCardActivity += 1;
+          }
+
+          const hitIdsThisTick = new Set<number>();
+          for (const ev of evsA) {
+            if (ev.type === 'hit') {
+              hitIdsThisTick.add(ev.targetId);
+            } else if (ev.type === 'resonance_crater' || ev.type === 'capacitor_strike') {
+              observedCardActivity += 1;
+            } else if (ev.type === 'kill' && preAliveSurgeHuskIds.has(ev.targetId)) {
+              killedSurgeHuskIds.add(ev.targetId);
+              expect(ev.kind).toBe('fissure-husk');
+              expect(ev.isSplit).toBe(true);
+            }
+          }
+
+          for (const a of sA.ashers) {
+            if (a.hp <= 0) continue;
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              a.x < ROAD_LEFT - 1e-6 ||
+              a.x > ROAD_RIGHT + 1e-6 ||
+              a.y > DEFENSE_LINE_Y + 1
+            ) {
+              oobViolations += 1;
+              worstOobInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) x=${a.x} y=${a.y}`;
+            }
+            const prevY = prevYById.get(a.id);
+            if (
+              prevY !== undefined &&
+              a.archetype !== 'spitter' &&
+              a.speed > 0 &&
+              (a.stunTicksLeft ?? 0) === 0 &&
+              !hitIdsThisTick.has(a.id) &&
+              a.y < DEFENSE_LINE_Y - a.radius - 2
+            ) {
+              if (a.y - prevY <= 1e-4) {
+                const nextStreak = (stallStreakById.get(a.id) ?? 0) + 1;
+                stallStreakById.set(a.id, nextStreak);
+                if (nextStreak > maxStallStreak) {
+                  maxStallStreak = nextStreak;
+                  worstStallInfo = `T${targetTide} t=${t} id=${a.id}(${a.kind}) y=${a.y.toFixed(2)} streak=${nextStreak}`;
+                }
+              } else {
+                stallStreakById.set(a.id, 0);
+              }
+            }
+          }
+
+          const onScreenMoving = sA.ashers.filter(
+            (a) => a.hp > 0 && a.vy > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+          );
+          for (let i = 0; i < onScreenMoving.length; i += 1) {
+            const a = onScreenMoving[i]!;
+            for (let j = i + 1; j < onScreenMoving.length; j += 1) {
+              const b = onScreenMoving[j]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minMoveRatio) {
+                minMoveRatio = ratio;
+                worstMoveInfo = `T${targetTide} t=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+          const haltedSpitters = sA.ashers.filter(
+            (sp) => sp.hp > 0 && sp.archetype === 'spitter' && sp.vy === 0 && sp.y + sp.radius > TOP_ENGAGE_Y,
+          );
+          for (const m of onScreenMoving) {
+            for (const sp of haltedSpitters) {
+              const ratio = Math.hypot(m.x - sp.x, m.y - sp.y) / (m.radius + sp.radius);
+              if (ratio < minSpitterRatio) {
+                minSpitterRatio = ratio;
+                worstSpitterInfo = `T${targetTide} t=${t} mover=${m.id}(${m.kind}) spitter=${sp.id} ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+        }
+
+        const finalHashA = hashSimState(sA);
+        expect(sA.phase, `T${targetTide} must reach clean victory`).toBe('victory');
+        expect(sB.phase).toBe('victory');
+        expect(
+          restored,
+          `T${targetTide} must capture mid-combat JSON snapshot with live surge #6`,
+        ).not.toBeNull();
+        expect(restored!.phase).toBe('victory');
+        expect(hashSimState(sB), `T${targetTide} twin replay must be bit-identical`).toBe(finalHashA);
+        expect(
+          hashSimState(restored!),
+          `T${targetTide} JSON save/load continuation must be bit-identical`,
+        ).toBe(finalHashA);
+        expect(seenSurgeHuskIds.size, `T${targetTide} spawned fissure-husk-surge count`).toBe(expectedSurgeHusks);
+        expect(killedSurgeHuskIds.size, `T${targetTide} killed fissure-husk-surge count`).toBe(expectedSurgeHusks);
+        expect(observedCardActivity, `T${targetTide} #30/#38 active lanes/craters`).toBeGreaterThan(0);
+        expect(oobViolations, `T${targetTide} OOB: ${worstOobInfo}`).toBe(0);
+        expect(maxStallStreak, `T${targetTide} stall: ${worstStallInfo}`).toBeLessThan(60);
+        expect(minMoveRatio, `T${targetTide} <0.55 crush: ${worstMoveInfo}`).toBeGreaterThanOrEqual(0.55);
+        expect(minSpitterRatio, `T${targetTide} <0.65 spitter pen: ${worstSpitterInfo}`).toBeGreaterThanOrEqual(0.65);
+      };
+
+      runLiveTideStress(11, 1, 20261107, true);
+      runLiveTideStress(13, 1, 20261307, false);
+      runLiveTideStress(17, 1, 20261707, true);
+      runLiveTideStress(18, 2, 20261807, false);
+    });
+
+    it('48.4 Visual & render contract on live #6 fissure-husk-surge: surge chevrons (0xfb7185 / 0xe05d72), WCAG float & 8-bit >= 3.0:1 across 5 surfaces x 6 flash tiers, 0 strokePath, <= 2 fillStyle, exact 2D SAT 0-overlap vs #6 splitter hull/pods/bars/brackets, elite & swarm_lod parity & Boss Top-HUD 74/110/131 clipping', () => {
+      // 1. Capture live spawned T11 & T18 fissure-husk-surge samples
+      const captureLiveSurgeHusk = (tide: 11 | 18): Asher => {
+        const st = createSimState(48400 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        const steps = tide === 11 ? 510 : 360;
+        for (let t = 0; t < steps; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        const live = st.ashers.find(
+          (a) => a.hp > 0 && a.kind === 'fissure-husk' && a.eliteAffix === 'surge',
+        );
+        expect(live, `Tide ${tide} must yield live fissure-husk-surge sample`).toBeDefined();
+        return structuredClone(live!);
+      };
+
+      const liveSamples = [captureLiveSurgeHusk(11), captureLiveSurgeHusk(18)] as const;
+      const SURGE_FLASH_HEX = ASHLING_ELITE_AFFIX_BY_ID.surge.accentHex;
+      const SURGE_STEADY_HEX = ASHLING_ELITE_AFFIX_BY_ID.surge.steadyAccentHex;
+      expect(SURGE_FLASH_HEX).toBe(0xfb7185);
+      expect(SURGE_STEADY_HEX).toBe(0xe05d72);
+
+      // 2. WCAG 1.4.11 float & 8-bit >= 3.05:1 across 5 highway surfaces (+ 2xWarder) x 6 flash tiers
+      const SIX_FLASH_TIERS = [
+        [false, 0],
+        [true, 0.05],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 0.75],
+        [true, 1.0],
+      ] as const;
+      const FIVE_SURFACES = [
+        { label: '#25282f(asphalt)', hex: 0x25282f },
+        { label: '#2c303a(shoulder)', hex: 0x2c303a },
+        { label: '#333845(laneLine)', hex: 0x333845 },
+        { label: '#3a3f4c(curb)', hex: 0x3a3f4c },
+        { label: '#bc8025(stripe)', hex: 0xbc8025 },
+      ] as const;
+      const unpackRgb = (hex: number): readonly [number, number, number] => [
+        (hex >>> 16) & 0xff,
+        (hex >>> 8) & 0xff,
+        hex & 0xff,
+      ];
+      const rgbLum = (rgb: readonly [number, number, number]): number =>
+        0.2126 * srgbToLinear(rgb[0]) +
+        0.7152 * srgbToLinear(rgb[1]) +
+        0.0722 * srgbToLinear(rgb[2]);
+      const crPair = (l1: number, l2: number): number =>
+        (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      const blendF = (
+        fgHex: number,
+        alpha: number,
+        bg: readonly [number, number, number],
+      ): readonly [number, number, number] => {
+        const fg = unpackRgb(fgHex);
+        const a = Math.max(0, Math.min(1, alpha));
+        return [
+          fg[0] * a + bg[0] * (1 - a),
+          fg[1] * a + bg[1] * (1 - a),
+          fg[2] * a + bg[2] * (1 - a),
+        ];
+      };
+      const blend8 = (fgHex: number, alpha: number, bgHex: number): number => {
+        const fg = unpackRgb(fgHex);
+        const bg = unpackRgb(bgHex);
+        const a = Math.max(0, Math.min(1, alpha));
+        return (
+          ((Math.round(fg[0] * a + bg[0] * (1 - a)) << 16) |
+            (Math.round(fg[1] * a + bg[1] * (1 - a)) << 8) |
+            Math.round(fg[2] * a + bg[2] * (1 - a))) >>>
+          0
+        );
+      };
+
+      const wcagGfx = new RecordingWebGLGraphics();
+      const prevLumF = new Map<string, number>();
+      const prevLum8 = new Map<string, number>();
+      for (const [fOn, fInt] of SIX_FLASH_TIERS) {
+        const effFlash = fOn ? fInt : 0;
+        wcagGfx.clear();
+        drawAshlingEliteAffixSigil(wcagGfx, 270, 360, 15, 'surge', fOn, fInt, 167);
+        expect(wcagGfx.strokePathCount).toBe(0);
+        expect(wcagGfx.fillStyleCallCount).toBeLessThanOrEqual(2);
+        const backTri = wcagGfx.triangles.find((t) => t.color === ASHLING_ELITE_BACKING_HEX)!;
+        const fgTri = wcagGfx.triangles.find((t) => t.color !== ASHLING_ELITE_BACKING_HEX)!;
+        expect(backTri).toBeDefined();
+        expect(fgTri).toBeDefined();
+        if (effFlash === 0) {
+          expect(fgTri.color).toBe(SURGE_STEADY_HEX);
+          expect(hexRelLum(fgTri.color)).toBeLessThanOrEqual(0.55);
+        } else if (effFlash === 1) {
+          expect(fgTri.color).toBe(SURGE_FLASH_HEX);
+        }
+        const warderHex = effFlash > 0 ? ASH_WARDER_FLASH_TEAL_HEX : ASH_WARDER_STEADY_TEAL_HEX;
+        const warderAlpha = Math.min(0.14, 0.06 + 0.08 * effFlash);
+        for (const surf of FIVE_SURFACES) {
+          const baseF = unpackRgb(surf.hex);
+          const bgs = [
+            { label: surf.label, f: baseF, h8: surf.hex, fixed: true },
+            {
+              label: `${surf.label}+2xWarder`,
+              f: blendF(warderHex, warderAlpha, blendF(warderHex, warderAlpha, baseF)),
+              h8: blend8(warderHex, warderAlpha, blend8(warderHex, warderAlpha, surf.hex)),
+              fixed: false,
+            },
+          ] as const;
+          for (const bg of bgs) {
+            const bkF = blendF(ASHLING_ELITE_BACKING_HEX, backTri.alpha, bg.f);
+            const bk8 = blend8(ASHLING_ELITE_BACKING_HEX, backTri.alpha, bg.h8);
+            const outF = blendF(fgTri.color, fgTri.alpha, bkF);
+            const out8 = blend8(fgTri.color, fgTri.alpha, bk8);
+            const crF = crPair(rgbLum(outF), rgbLum(bkF));
+            const cr8 = crPair(rgbLum(unpackRgb(out8)), rgbLum(unpackRgb(bk8)));
+            expect(crF, `surge float CR=${crF.toFixed(3)} over ${bg.label} @f=${effFlash}`).toBeGreaterThanOrEqual(
+              3.05,
+            );
+            expect(cr8, `surge 8-bit CR=${cr8.toFixed(3)} over ${bg.label} @f=${effFlash}`).toBeGreaterThanOrEqual(
+              3.05,
+            );
+            if (bg.fixed) {
+              const lF = rgbLum(outF);
+              const l8 = rgbLum(unpackRgb(out8));
+              const pf = prevLumF.get(bg.label);
+              const p8 = prevLum8.get(bg.label);
+              if (pf !== undefined) {
+                expect(lF, `surge float mono over ${bg.label} @f=${effFlash}`).toBeGreaterThanOrEqual(pf - 1e-12);
+              }
+              if (p8 !== undefined) {
+                expect(l8, `surge 8-bit mono over ${bg.label} @f=${effFlash}`).toBeGreaterThanOrEqual(p8 - 1e-12);
+              }
+              prevLumF.set(bg.label, lF);
+              prevLum8.set(bg.label, l8);
+            }
+          }
+        }
+      }
+
+      // 3. Exact 2D SAT 0-overlap against #6 fissure-husk splitter hull, dorsal carapace, 3 pod blisters, HP bar & elite brackets
+      type Pt2 = readonly [number, number];
+      const satOverlap = (polyA: readonly Pt2[], polyB: readonly Pt2[]): boolean => {
+        for (const poly of [polyA, polyB]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const a = poly[i]!;
+            const b = poly[(i + 1) % poly.length]!;
+            const nx = -(b[1] - a[1]);
+            const ny = b[0] - a[0];
+            if (nx * nx + ny * ny < 1e-12) continue;
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const v of polyA) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const v of polyB) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const rectPoly = (x: number, y: number, w: number, h: number): Pt2[] => [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+      const segQuad = (x0: number, y0: number, x1: number, y1: number, w: number): Pt2[] => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        const nx = (-dy / len) * (w * 0.5);
+        const ny = (dx / len) * (w * 0.5);
+        return [
+          [x0 + nx, y0 + ny],
+          [x1 + nx, y1 + ny],
+          [x1 - nx, y1 - ny],
+          [x0 - nx, y0 - ny],
+        ];
+      };
+      const hexDiskPoly = (hx: number, hy: number, hr: number): Pt2[] => {
+        const pts: Pt2[] = [];
+        for (let i = 0; i < 6; i += 1) {
+          const ang = (i * Math.PI) / 3;
+          pts.push([hx + Math.cos(ang) * hr, hy + Math.sin(ang) * hr]);
+        }
+        return pts;
+      };
+
+      const buildFissureHuskObstaclesAt = (cx: number, cy: number, r: number): Array<readonly [string, Pt2[]]> => {
+        const obs: Array<readonly [string, Pt2[]]> = [];
+
+        // 3a. Overhead HP bar (barW = max(36, 15*2.25) = 36, barY = cy - r - 15)
+        const barW = Math.max(36, r * 2.25);
+        const barY = cy - r - 15;
+        obs.push(['HUSK_HP_BAR', rectPoly(cx - barW / 2 - 1.5, barY - 1.5, barW + 3, 9)]);
+
+        // 3b. #6 fissure-husk 9-vert splitter hull (outer rim rs = r + 2, star-triangulated across ±max stride=2.4)
+        const rs = r + 2;
+        for (const stride of [-2.4, 2.4] as const) {
+          const hull: Pt2[] = [
+            [cx - rs * 0.72, cy - rs * 0.88],
+            [cx + rs * 0.72, cy - rs * 0.88],
+            [cx + rs * 0.98, cy - rs * 0.16 + stride * 0.45],
+            [cx + rs * 0.78, cy + rs * 0.94 + stride * 0.65],
+            [cx + rs * 0.38, cy + rs * 0.7],
+            [cx, cy + rs * 1.14],
+            [cx - rs * 0.38, cy + rs * 0.7],
+            [cx - rs * 0.78, cy + rs * 0.94 - stride * 0.65],
+            [cx - rs * 0.98, cy - rs * 0.16 - stride * 0.45],
+          ];
+          for (let i = 0; i < hull.length; i += 1) {
+            const j = (i + 1) % hull.length;
+            obs.push([`HUSK_HULL_${stride > 0 ? 'POS' : 'NEG'}_${i}`, [[cx, cy], hull[i]!, hull[j]!]]);
+          }
+        }
+
+        // 3c. Dorsal cracked obsidian-violet carapace, fissure lines & 3 violet-magenta pod blisters
+        obs.push([
+          'HUSK_CARAPACE',
+          [
+            [cx - r * 0.56, cy - r * 0.66],
+            [cx + r * 0.56, cy - r * 0.66],
+            [cx + r * 0.62, cy + r * 0.12],
+            [cx, cy + r * 0.58],
+            [cx - r * 0.62, cy + r * 0.12],
+          ],
+        ]);
+        const podR = Math.max(2.4, r * 0.16);
+        obs.push(['HUSK_POD_L', hexDiskPoly(cx - r * 0.34, cy - r * 0.24, podR)]);
+        obs.push(['HUSK_POD_R', hexDiskPoly(cx + r * 0.34, cy - r * 0.24, podR)]);
+        obs.push(['HUSK_POD_C', hexDiskPoly(cx, cy + r * 0.02, podR * 1.1)]);
+
+        // 3d. Elite corner brackets & top chevron
+        const ringR = r * 1.18;
+        const b = ringR * 0.96;
+        const arm = Math.max(5, ringR * 0.34);
+        for (const side of [-1, 1] as const) {
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b + arm, cx + side * b, cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy - b, cx + side * (b - arm), cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b - arm, cx + side * b, cy + b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad(cx + side * b, cy + b, cx + side * (b - arm), cy + b, 3.8)]);
+        }
+        obs.push(['ELITE_CHEV_L', segQuad(cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8)]);
+        obs.push(['ELITE_CHEV_R', segQuad(cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8)]);
+        return obs;
+      };
+
+      const roadClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      const sigilGfx = new RecordingWebGLGraphics();
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        for (const liveSample of liveSamples) {
+          expect(liveSample.kind).toBe('fissure-husk');
+          expect(liveSample.eliteAffix).toBe('surge');
+          expect(liveSample.radius).toBe(15);
+          expect(liveSample.splitCount).toBe(3);
+
+          const cx = 270;
+          const cy = 360;
+          const r = liveSample.radius;
+          const huskObstacles = buildFissureHuskObstaclesAt(cx, cy, r);
+
+          for (const [fOn, fInt, expectedHex] of [
+            [true, 1.0, SURGE_FLASH_HEX],
+            [false, 0, SURGE_STEADY_HEX],
+          ] as const) {
+            sigilGfx.clear();
+            drawAshlingEliteAffixSigil(sigilGfx, cx, cy, r, 'surge', fOn, fInt, 167, roadClip);
+            expect(sigilGfx.strokePathCount).toBe(0);
+            expect(sigilGfx.fillStyleCallCount).toBeLessThanOrEqual(2);
+            const backTris = sigilGfx.triangles.filter((t) => t.color === ASHLING_ELITE_BACKING_HEX);
+            const fgTris = sigilGfx.triangles.filter((t) => t.color === expectedHex);
+            expect(backTris, `surge backing tris (flash=${fOn})`).toHaveLength(8);
+            expect(fgTris, `surge chevron tris (flash=${fOn})`).toHaveLength(8);
+            expect(sigilGfx.triangles.findIndex((t) => t.color === expectedHex)).toBe(8);
+
+            if (!fOn) {
+              const snap0 = structuredClone(sigilGfx.triangles);
+              sigilGfx.clear();
+              drawAshlingEliteAffixSigil(sigilGfx, cx, cy, r, 'surge', false, 0, 500, roadClip);
+              expect(sigilGfx.triangles).toEqual(snap0);
+            }
+
+            for (const tri of sigilGfx.triangles) {
+              expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(roadClip.minX - 1e-6);
+              expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(roadClip.maxX + 1e-6);
+              expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(roadClip.minY - 1e-6);
+              expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(roadClip.maxY + 1e-6);
+              const triPoly: Pt2[] = [
+                [tri.x0, tri.y0],
+                [tri.x1, tri.y1],
+                [tri.x2, tri.y2],
+              ];
+              for (const [obsName, obsPoly] of huskObstacles) {
+                expect(
+                  satOverlap(triPoly, obsPoly),
+                  `live #6 surge chevron must not overlap ${obsName}`,
+                ).toBe(false);
+              }
+            }
+          }
+
+          // 4. Full AshtideScene.drawAsher integration: elite & swarm_lod parity across Flash-ON & Flash-OFF
+          for (const [fOn, fInt, expectedHex] of [
+            [true, 1.0, SURGE_FLASH_HEX],
+            [false, 0, SURGE_STEADY_HEX],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            const unit: Asher = { ...liveSample, x: cx, y: cy };
+
+            // Elite LOD: full 36x6 HP bar + 3 violet-magenta pods (0xe879f9) + 8 surge chevron tris
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, unit, cx, cy, 80, 'elite');
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            expect(
+              s.worldGfx.triangles.filter((t) => t.color === expectedHex),
+              `#6 fissure-husk-surge (flash=${fOn}, elite) must emit 8 surge chevron tris`,
+            ).toHaveLength(8);
+            expect(
+              s.worldGfx.triangles.filter((t) => t.color === 0xe879f9).length,
+              '#6 fissure-husk-surge must preserve 3 dorsal violet-magenta pod blisters (12 hex-fan tris)',
+            ).toBe(12);
+            expect(
+              s.worldGfx.rects.some((rc) => Math.abs(rc.w - 36) < 1e-6 && rc.h === 6),
+              '#6 fissure-husk-surge must render 36x6 HP bar under elite LOD',
+            ).toBe(true);
+
+            // Swarm LOD parity: surge chevron sigil stays rendered with 0 strokePath
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, unit, cx, cy, 80, 'swarm_lod');
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            expect(
+              s.worldGfx.triangles.filter((t) => t.color === expectedHex),
+              `#6 fissure-husk-surge (flash=${fOn}, swarm_lod) must preserve 8 surge chevron tris`,
+            ).toHaveLength(8);
+          }
+        }
+
+        // 5. Boss Top-HUD safe clipping across all 3 HUD modes: normal (74), bossBar (110), lawBadge (131)
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const clipUnit = liveSamples[0];
+        for (const [label, bossBar, lawVis, minY, straddleY] of [
+          ['normal(74)', false, false, TOP_ENGAGE_Y, 88],
+          ['bossBar(110)', true, false, 110, 124],
+          ['lawBadge(131)', true, true, 131, 145],
+        ] as const) {
+          s.bossBarBoundsApplied = bossBar;
+          s.bossLawBadgeVisible = lawVis;
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, { ...clipUnit, x: 270, y: straddleY }, 270, straddleY, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const surgeTris = s.worldGfx.triangles.filter((t) => t.color === SURGE_FLASH_HEX);
+          expect(surgeTris.length, `${label} #6 surge chevron tris visible`).toBeGreaterThan(0);
+          for (const stTri of surgeTris) {
+            expect(Math.min(stTri.y0, stTri.y1, stTri.y2), `${label} chevron minY`).toBeGreaterThanOrEqual(
+              minY - 1e-6,
+            );
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
