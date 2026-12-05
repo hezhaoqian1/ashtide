@@ -5,7 +5,7 @@ import {
   MAX_BUCKETS,
   formatAggregatedBadge,
 } from '../src/render/damageAggregator';
-import { DamageNumberPool } from '../src/render/damageNumbers';
+import { DamageNumberPool, MAX_ENTITY_BAR_CLEARANCE_PX } from '../src/render/damageNumbers';
 import type { DamageNumberSpawnParams } from '../src/render/damageNumbers';
 
 function makeHit(
@@ -1020,5 +1020,544 @@ describe('DenseDamageAggregator', () => {
     const traceB = runSequence(false);
     expect(traceA.length).toBeGreaterThan(0);
     expect(traceA).toBe(traceB);
+  });
+
+  it('[R58-F2] preserves and sanitizes entityTopClearancePx & entityBottomClearancePx in sparse passthrough and ignores Boss (r >= 30)', () => {
+    const aggregator = new DenseDamageAggregator();
+
+    const sparseHits: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 200,
+        y: 300,
+        damage: 28,
+        targetId: 'escort-shielded',
+        entityX: 200,
+        entityY: 316,
+        entityRadius: 16,
+        entityTopClearancePx: 18,
+        entityBottomClearancePx: 10,
+      }),
+      makeHit({
+        x: 260,
+        y: 310,
+        damage: 36,
+        targetId: 'escort-clamped-r29',
+        entityX: 260,
+        entityY: 324,
+        entityRadius: 29,
+        entityTopClearancePx: 112,
+        entityBottomClearancePx: 64.5,
+      }),
+      makeHit({
+        x: 320,
+        y: 320,
+        damage: 90,
+        targetId: 'boss-r30',
+        entityX: 320,
+        entityY: 340,
+        entityRadius: 30,
+        entityTopClearancePx: 24,
+        entityBottomClearancePx: 16,
+      }),
+    ];
+
+    const emitted = aggregator.aggregateBatch(sparseHits, 1);
+    expect(emitted).toHaveLength(3);
+    expect(emitted[0]?.entityTopClearancePx).toBe(18);
+    expect(emitted[0]?.entityBottomClearancePx).toBe(10);
+    expect(emitted[1]?.entityTopClearancePx).toBe(MAX_ENTITY_BAR_CLEARANCE_PX);
+    expect(emitted[1]?.entityBottomClearancePx).toBe(MAX_ENTITY_BAR_CLEARANCE_PX);
+    expect(emitted[2]?.entityTopClearancePx).toBeUndefined();
+    expect(emitted[2]?.entityBottomClearancePx).toBeUndefined();
+
+    // Sanitize invalid (0, -5, NaN, Infinity) and Boss r=54 in sparse aggregateBatch + sparse enqueue/flush
+    const invalidAndBoss: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 180,
+        y: 280,
+        damage: 20,
+        entityX: 180,
+        entityY: 294,
+        entityRadius: 14,
+        entityTopClearancePx: 0,
+        entityBottomClearancePx: -5,
+      }),
+      makeHit({
+        x: 210,
+        y: 285,
+        damage: 24,
+        entityX: 210,
+        entityY: 299,
+        entityRadius: 14,
+        entityTopClearancePx: Number.NaN,
+        entityBottomClearancePx: Number.POSITIVE_INFINITY,
+      }),
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 140,
+        targetId: 'boss-titan',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 54,
+        entityTopClearancePx: 30,
+        entityBottomClearancePx: 18,
+      }),
+    ];
+
+    const sanitizedBatch = aggregator.aggregateBatch(invalidAndBoss, 0);
+    expect(sanitizedBatch).toHaveLength(3);
+    for (const item of sanitizedBatch) {
+      expect(item.entityTopClearancePx).toBeUndefined();
+      expect(item.entityBottomClearancePx).toBeUndefined();
+    }
+
+    // Sparse enqueue + immediate flush(0, 1) uses pendingRaw -> copyRawHitToOutput
+    expect(aggregator.enqueue(sparseHits[0]!)).toBe(true);
+    expect(aggregator.enqueue(sparseHits[2]!)).toBe(true);
+    const sparseFlushed = aggregator.flush(0, 1);
+    expect(sparseFlushed).toHaveLength(2);
+    expect(sparseFlushed[0]?.entityTopClearancePx).toBe(18);
+    expect(sparseFlushed[0]?.entityBottomClearancePx).toBe(10);
+    expect(sparseFlushed[1]?.entityTopClearancePx).toBeUndefined();
+    expect(sparseFlushed[1]?.entityBottomClearancePx).toBeUndefined();
+  });
+
+  it('[R58-F2] preserves max bar clearances across dense non-Boss merges, overflow bucket folding, and pool compaction while ignoring Boss', () => {
+    const aggregator = new DenseDamageAggregator();
+
+    // Cluster merge: unbarred hit first, then two barred hits with distinct max top/bottom, plus clamped > 64,
+    // plus adjacent Boss (r=54) with clearances that must be ignored.
+    const denseHits: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 220,
+        y: 300,
+        damage: 20,
+        targetId: 'escort-unbarred',
+        entityX: 220,
+        entityY: 314,
+        entityRadius: 14,
+      }),
+      makeHit({
+        x: 232,
+        y: 306,
+        damage: 25,
+        targetId: 'escort-top-bar',
+        entityX: 232,
+        entityY: 320,
+        entityRadius: 16,
+        entityTopClearancePx: 22,
+        entityBottomClearancePx: 6,
+      }),
+      makeHit({
+        x: 238,
+        y: 308,
+        damage: 30,
+        targetId: 'escort-bot-bar',
+        entityX: 238,
+        entityY: 324,
+        entityRadius: 18,
+        entityTopClearancePx: 12,
+        entityBottomClearancePx: 19,
+      }),
+      makeHit({
+        x: 242,
+        y: 310,
+        damage: 15,
+        targetId: 'escort-invalid-clear',
+        entityX: 242,
+        entityY: 324,
+        entityRadius: 15,
+        entityTopClearancePx: -5,
+        entityBottomClearancePx: Number.NaN,
+      }),
+      makeHit({
+        x: 225,
+        y: 302,
+        damage: 110,
+        targetId: 'boss-r54',
+        entityX: 225,
+        entityY: 302,
+        entityRadius: 54,
+        entityTopClearancePx: 32,
+        entityBottomClearancePx: 20,
+      }),
+    ];
+
+    const emitted = aggregator.aggregateBatch(denseHits, 14);
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]?.targetId).toBe('boss-r54');
+    expect(emitted[0]?.entityTopClearancePx).toBeUndefined();
+    expect(emitted[0]?.entityBottomClearancePx).toBeUndefined();
+    expect(emitted[1]?.hitCount).toBe(4);
+    expect(emitted[1]?.entityTopClearancePx).toBe(22);
+    expect(emitted[1]?.entityBottomClearancePx).toBe(19);
+
+    // Same-targetId non-Boss multi-hit merge keeps targetId and takes max of both clearances
+    const sameTargetEmitted = aggregator.aggregateBatch(
+      [
+        makeHit({
+          x: 240,
+          y: 310,
+          damage: 25,
+          targetId: 'escort-same',
+          entityX: 240,
+          entityY: 326,
+          entityRadius: 17,
+          entityTopClearancePx: 20,
+          entityBottomClearancePx: 8,
+        }),
+        makeHit({
+          x: 244,
+          y: 312,
+          damage: 35,
+          targetId: 'escort-same',
+          entityX: 244,
+          entityY: 328,
+          entityRadius: 17,
+          entityTopClearancePx: 12,
+          entityBottomClearancePx: 16,
+        }),
+      ],
+      14,
+    );
+    expect(sameTargetEmitted).toHaveLength(1);
+    expect(sameTargetEmitted[0]?.targetId).toBe('escort-same');
+    expect(sameTargetEmitted[0]?.hitCount).toBe(2);
+    expect(sameTargetEmitted[0]?.entityTopClearancePx).toBe(20);
+    expect(sameTargetEmitted[0]?.entityBottomClearancePx).toBe(16);
+
+    // Overflow folding (mergeBucketInto via Pass 3) + pool compaction (> MAX_BUCKETS) preserves max clearances clamped to 64
+    const cappedAgg = new DenseDamageAggregator({ maxEmitPerFlush: 2 });
+    const overflowHits: DamageNumberSpawnParams[] = [];
+    for (let i = 0; i < MAX_BUCKETS + 4; i += 1) {
+      overflowHits.push(
+        makeHit({
+          x: 80 + (i % 6) * 150,
+          y: 90 + Math.floor(i / 6) * 150,
+          damage: 20 + i,
+          isCrit: false,
+          armorMitigated: false,
+          targetId: `cluster-${i}`,
+          entityX: 80 + (i % 6) * 150,
+          entityY: 90 + Math.floor(i / 6) * 150,
+          entityRadius: 15,
+          entityTopClearancePx: i === 5 ? 90 : i === 12 ? 26 : 0,
+          entityBottomClearancePx: i === 18 ? 31 : -4,
+        }),
+      );
+    }
+    // Late crit forces compactClosestSameTierPair when all 32 buckets are already full
+    overflowHits.push(
+      makeHit({
+        x: 320,
+        y: 320,
+        damage: 160,
+        isCrit: true,
+        targetId: 'late-crit',
+        entityX: 320,
+        entityY: 320,
+        entityRadius: 17,
+        entityTopClearancePx: 15,
+        entityBottomClearancePx: 9,
+      }),
+    );
+
+    const overflowEmitted = cappedAgg.aggregateBatch(overflowHits, 24);
+    expect(overflowEmitted).toHaveLength(2);
+    const critOut = overflowEmitted.find((item) => item.isCrit);
+    const normalOut = overflowEmitted.find((item) => !item.isCrit);
+    expect(critOut?.entityTopClearancePx).toBe(15);
+    expect(critOut?.entityBottomClearancePx).toBe(9);
+    // All 36 normal buckets folded into 1 kept normal bucket -> max top clamped to 64, max bottom = 31
+    expect(normalOut?.entityTopClearancePx).toBe(MAX_ENTITY_BAR_CLEARANCE_PX);
+    expect(normalOut?.entityBottomClearancePx).toBe(31);
+  });
+
+  it('[R58-F2] preserves max clearances across windowed enqueue/flush and never leaks stale clearances on reuse or clear()', () => {
+    const aggregator = new DenseDamageAggregator();
+
+    // Frame 1..2: first 3 hits stage in pendingRaw, 4th promotes pendingRaw -> pendingBuckets
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 240,
+          y: 340,
+          damage: 30,
+          targetId: 'escort-a',
+          entityX: 240,
+          entityY: 355,
+          entityRadius: 16,
+          entityTopClearancePx: 14,
+          entityBottomClearancePx: 8,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 246,
+          y: 344,
+          damage: 32,
+          targetId: 'escort-b',
+          entityX: 246,
+          entityY: 360,
+          entityRadius: 18,
+          entityTopClearancePx: 27,
+          entityBottomClearancePx: 0,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 250,
+          y: 346,
+          damage: 95,
+          targetId: 'boss-win',
+          entityX: 250,
+          entityY: 346,
+          entityRadius: 54,
+          entityTopClearancePx: 40,
+          entityBottomClearancePx: 25,
+        }),
+      ),
+    ).toBe(true);
+    expect(aggregator.flush(20, 14)).toHaveLength(0);
+
+    // 4th & 5th hits trigger raw->bucket promotion + direct bucket ingestion
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 248,
+          y: 345,
+          damage: 28,
+          targetId: 'escort-c',
+          entityX: 248,
+          entityY: 361,
+          entityRadius: 17,
+          entityTopClearancePx: 10,
+          entityBottomClearancePx: 88,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 252,
+          y: 348,
+          damage: 110,
+          targetId: 'boss-win',
+          entityX: 252,
+          entityY: 348,
+          entityRadius: 54,
+          entityTopClearancePx: 36,
+          entityBottomClearancePx: 22,
+        }),
+      ),
+    ).toBe(true);
+
+    const flushed = aggregator.flush(60, 14);
+    expect(flushed).toHaveLength(2);
+    const bossOut = flushed.find((item) => item.targetId === 'boss-win');
+    const escortOut = flushed.find((item) => item.targetId === undefined);
+    expect(bossOut?.entityTopClearancePx).toBeUndefined();
+    expect(bossOut?.entityBottomClearancePx).toBeUndefined();
+    expect(escortOut?.hitCount).toBe(3);
+    expect(escortOut?.entityTopClearancePx).toBe(27);
+    expect(escortOut?.entityBottomClearancePx).toBe(MAX_ENTITY_BAR_CLEARANCE_PX);
+
+    // Bucket & output-slot reuse: subsequent unbarred dense batch must yield undefined, undefined (no stale leak!)
+    const unbarredDense = aggregator.aggregateBatch(
+      [
+        makeHit({ x: 240, y: 340, damage: 18, targetId: 'plain-1', entityX: 240, entityY: 354, entityRadius: 15 }),
+        makeHit({ x: 244, y: 342, damage: 22, targetId: 'plain-2', entityX: 244, entityY: 356, entityRadius: 15 }),
+        makeHit({ x: 248, y: 344, damage: 25, targetId: 'plain-3', entityX: 248, entityY: 358, entityRadius: 15 }),
+        makeHit({ x: 252, y: 346, damage: 20, targetId: 'plain-4', entityX: 252, entityY: 360, entityRadius: 15 }),
+      ],
+      14,
+    );
+    expect(unbarredDense).toHaveLength(1);
+    expect(unbarredDense[0]?.entityTopClearancePx).toBeUndefined();
+    expect(unbarredDense[0]?.entityBottomClearancePx).toBeUndefined();
+
+    // Stage a barred hit, clear(), then enqueue an unbarred hit in sparse mode -> no stale leak from pendingRaw
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 200,
+          y: 260,
+          damage: 30,
+          entityX: 200,
+          entityY: 276,
+          entityRadius: 16,
+          entityTopClearancePx: 25,
+          entityBottomClearancePx: 14,
+        }),
+      ),
+    ).toBe(true);
+    aggregator.clear();
+    expect(
+      aggregator.enqueue(
+        makeHit({
+          x: 200,
+          y: 260,
+          damage: 30,
+          entityX: 200,
+          entityY: 276,
+          entityRadius: 16,
+        }),
+      ),
+    ).toBe(true);
+    const postClearSparse = aggregator.flush(0, 1);
+    expect(postClearSparse).toHaveLength(1);
+    expect(postClearSparse[0]?.entityTopClearancePx).toBeUndefined();
+    expect(postClearSparse[0]?.entityBottomClearancePx).toBeUndefined();
+  });
+
+  it('[R58-F2] incurs 0 Array.prototype.{filter,map,slice,sort} calls, reuses slots, and stays 100% deterministic with bar clearances', () => {
+    const hits: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 210,
+        y: 300,
+        damage: 40,
+        targetId: 'e-bar-1',
+        entityX: 210,
+        entityY: 316,
+        entityRadius: 16,
+        entityTopClearancePx: 20,
+        entityBottomClearancePx: 6,
+      }),
+      makeHit({
+        x: 222,
+        y: 306,
+        damage: 55,
+        targetId: 'e-bar-2',
+        entityX: 222,
+        entityY: 322,
+        entityRadius: 18,
+        entityTopClearancePx: 12,
+        entityBottomClearancePx: 15,
+      }),
+      makeHit({
+        x: 215,
+        y: 302,
+        damage: 130,
+        isCrit: true,
+        targetId: 'boss-bar',
+        entityX: 215,
+        entityY: 302,
+        entityRadius: 54,
+        entityTopClearancePx: 30,
+        entityBottomClearancePx: 18,
+      }),
+      makeHit({
+        x: 380,
+        y: 410,
+        damage: 72,
+        isCrit: true,
+        targetId: 'e-crit-bar',
+        entityX: 380,
+        entityY: 426,
+        entityRadius: 17,
+        entityTopClearancePx: 75,
+        entityBottomClearancePx: -3,
+      }),
+      makeHit({
+        x: 388,
+        y: 414,
+        damage: 24,
+        armorMitigated: true,
+        targetId: 'e-arm-bar',
+        entityX: 388,
+        entityY: 430,
+        entityRadius: 16,
+        entityTopClearancePx: 0,
+        entityBottomClearancePx: 29,
+      }),
+    ];
+
+    const run = (spyArrays: boolean): string => {
+      const agg = new DenseDamageAggregator({ maxEmitPerFlush: 3 });
+      const baseView = agg.aggregateBatch(hits, 14);
+      const slot0 = baseView[0];
+      expect(slot0).toBeDefined();
+      agg.clear();
+
+      const filterSpy = spyArrays ? vi.spyOn(Array.prototype, 'filter') : null;
+      const mapSpy = spyArrays ? vi.spyOn(Array.prototype, 'map') : null;
+      const sliceSpy = spyArrays ? vi.spyOn(Array.prototype, 'slice') : null;
+      const sortSpy = spyArrays ? vi.spyOn(Array.prototype, 'sort') : null;
+
+      try {
+        const parts: string[] = [];
+
+        const sparseView = agg.aggregateBatch([hits[0]!, hits[2]!], 1);
+        expect(sparseView).toBe(baseView);
+        expect(sparseView[0]).toBe(slot0);
+        for (let i = 0; i < sparseView.length; i += 1) {
+          const item = sparseView[i];
+          if (item) {
+            parts.push(
+              `S:${i}:${item.entityTopClearancePx ?? -1}:${item.entityBottomClearancePx ?? -1}:${item.damage}`,
+            );
+          }
+        }
+
+        const denseView = agg.aggregateBatch(hits, 24);
+        expect(denseView).toBe(baseView);
+        expect(denseView[0]).toBe(slot0);
+        for (let i = 0; i < denseView.length; i += 1) {
+          const item = denseView[i];
+          if (item) {
+            parts.push(
+              `D:${i}:${item.entityTopClearancePx ?? -1}:${item.entityBottomClearancePx ?? -1}:${item.damage}:${item.hitCount}`,
+            );
+          }
+        }
+
+        for (let i = 0; i < hits.length; i += 1) {
+          agg.enqueue(hits[i]!);
+        }
+        expect(agg.flush(20, 14)).toHaveLength(0);
+        const winView = agg.flush(60, 14);
+        expect(winView).toBe(baseView);
+        expect(winView[0]).toBe(slot0);
+        for (let i = 0; i < winView.length; i += 1) {
+          const item = winView[i];
+          if (item) {
+            parts.push(
+              `W:${i}:${item.entityTopClearancePx ?? -1}:${item.entityBottomClearancePx ?? -1}:${item.damage}:${item.hitCount}`,
+            );
+          }
+        }
+
+        if (spyArrays) {
+          expect(filterSpy).not.toHaveBeenCalled();
+          expect(mapSpy).not.toHaveBeenCalled();
+          expect(sliceSpy).not.toHaveBeenCalled();
+          expect(sortSpy).not.toHaveBeenCalled();
+        }
+
+        return parts.join('|');
+      } finally {
+        filterSpy?.mockRestore();
+        mapSpy?.mockRestore();
+        sliceSpy?.mockRestore();
+        sortSpy?.mockRestore();
+      }
+    };
+
+    const traceA = run(true);
+    const traceB = run(false);
+    expect(traceA).toBe(traceB);
+    expect(traceA).toContain('S:0:20:6:40');
+    expect(traceA).toContain('S:1:-1:-1:130');
+    expect(traceA).toContain('D:0:-1:-1:130:1');
+    expect(traceA).toContain('D:1:64:-1:72:1');
+    expect(traceA).toContain('D:2:20:29:119:3');
+    expect(traceA).toContain('W:0:-1:-1:130:1');
+    expect(traceA).toContain('W:1:64:-1:72:1');
+    expect(traceA).toContain('W:2:20:29:119:3');
   });
 });

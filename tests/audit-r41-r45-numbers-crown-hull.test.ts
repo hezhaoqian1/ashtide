@@ -2932,4 +2932,222 @@ describe('R41-C / R45 DamageNumbers Boss Crown Past-120ms & Non-Boss Full-Hull A
       expect(concatSpy).not.toHaveBeenCalled();
     }
   });
+
+  it('[R57-F1 / R58-D1 · P1 · 60Hz Smooth Moving Boss Cumulative Backoff Reset] 1.5px/frame smooth Boss locomotion resets bossSilhouetteBackoffFrames after >4px cumulative travel while ±2px anchor micro-jitter preserves 12-frame backoff with zero GC', () => {
+    const compactBounds: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 220,
+      bottom: 560,
+      orientation: 'vertical',
+    };
+
+    // 1. Stationary / micro-jitter (±2px oscillation around anchor) MUST preserve 12-frame backoff 100%
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265701,
+        compactBounds,
+      );
+      const anchorX = 270;
+      const anchorY = 380;
+      const bossR = 44;
+      pool.setBossSilhouetteExclusion(anchorX, anchorY, bossR);
+
+      for (let i = 0; i < 58; i += 1) {
+        const col = i % 8;
+        const row = Math.floor(i / 8);
+        const x = 82 + col * 54;
+        const y = 256 + row * 40;
+        pool.spawn({
+          x,
+          y,
+          damage: 35 + (i % 9) * 4,
+          isCrit: i % 11 === 0,
+          armorMitigated: i % 7 === 0,
+          targetId: `jitter-mob-${i}`,
+          entityX: x,
+          entityY: y,
+          entityRadius: 12,
+        });
+      }
+
+      pool.update(16.67);
+      const warmupView = pool.getActiveView();
+      const overlappingIds: number[] = [];
+      for (const it of warmupView) {
+        if (overlapsBossSilhouette(it, anchorX, anchorY, bossR)) {
+          overlappingIds.push(it.id);
+        }
+      }
+      expect(overlappingIds.length).toBeGreaterThanOrEqual(3);
+
+      const internals = pool as unknown as {
+        bossSilhouetteBackoffFrames: Uint8Array;
+        slots: Array<{ active: boolean; id: number }>;
+      };
+      const getMaxBackoff = (): number => {
+        let maxB = 0;
+        for (let i = 0; i < internals.slots.length; i += 1) {
+          const s = internals.slots[i];
+          if (s && s.active && overlappingIds.includes(s.id)) {
+            const b = internals.bossSilhouetteBackoffFrames[i] ?? 0;
+            if (b > maxB) {
+              maxB = b;
+            }
+          }
+        }
+        return maxB;
+      };
+      const startBackoff = getMaxBackoff();
+      expect(startBackoff).toBeGreaterThanOrEqual(11);
+
+      const evictSpy = vi.spyOn(
+        pool as unknown as { tryRelocateSlotOutOfBossSilhouette: (...args: unknown[]) => boolean },
+        'tryRelocateSlotOutOfBossSilhouette',
+      );
+      const jitterOffsets: ReadonlyArray<readonly [number, number]> = [
+        [0, 2],
+        [0, -2],
+        [2, 0],
+        [-2, 0],
+        [1.5, 1.5],
+        [-1.5, -1.5],
+      ];
+      let expectedBackoff = startBackoff;
+      for (let f = 0; f < jitterOffsets.length; f += 1) {
+        const [ox, oy] = jitterOffsets[f]!;
+        pool.setBossSilhouetteExclusion(anchorX + ox, anchorY + oy, bossR);
+        expect(
+          getMaxBackoff(),
+          `R57-F1 micro-jitter step ${f} (${ox},${oy}) must NOT reset backoff before update`,
+        ).toBe(expectedBackoff);
+        pool.update(16.67);
+        pool.getActiveView();
+        expectedBackoff -= 1;
+        expect(
+          getMaxBackoff(),
+          `R57-F1 micro-jitter step ${f} must preserve smooth backoff countdown`,
+        ).toBe(expectedBackoff);
+      }
+      expect(
+        evictSpy.mock.calls.length,
+        'R57-F1 ±2px micro-jitter around anchor must preserve full 12-frame backoff without premature eviction',
+      ).toBe(0);
+    }
+
+    // 2. Smooth 60 FPS Boss locomotion at 1.5 px/frame (< 4px/frame Ironspine P3 lunge speed) across
+    //    4 frames (6.0px cumulative) MUST reset bossSilhouetteBackoffFrames to 0 and immediately vacate hull!
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265702,
+        TOP_66_BOUNDS,
+      );
+      const bossX = 270;
+      let bossY = 260;
+      const bossR = 44;
+      const solo = pool.spawn({
+        x: bossX,
+        y: bossY + 44,
+        damage: 42,
+        isCrit: false,
+        armorMitigated: false,
+        entityX: bossX,
+        entityY: bossY + 44,
+        entityRadius: 14,
+      });
+      pool.update(130);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+
+      const internals = pool as unknown as {
+        bossSilhouetteBackoffFrames: Uint8Array;
+        slots: Array<{ active: boolean; id: number; x: number; y: number; startX: number; startY: number }>;
+      };
+      const soloIdx = internals.slots.findIndex((s) => s.active && s.id === solo.id);
+      expect(soloIdx).toBeGreaterThanOrEqual(0);
+      const soloSlot = internals.slots[soloIdx]!;
+      soloSlot.x = bossX;
+      soloSlot.y = bossY;
+      soloSlot.startX = bossX;
+      soloSlot.startY = bossY;
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 12;
+
+      const filterSpy = vi.spyOn(Array.prototype, 'filter');
+      const mapSpy = vi.spyOn(Array.prototype, 'map');
+      const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+      const concatSpy = vi.spyOn(Array.prototype, 'concat');
+
+      // Frame 1: +1.5px (cumulative 1.5px <= 4px) -> still backed off
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(12);
+
+      // Frame 2: +1.5px (cumulative 3.0px <= 4px) -> still backed off
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(12);
+
+      // Frame 3: +1.5px (cumulative 4.5px > 4px) -> MUST reset backoff to 0 AND re-anchor!
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      expect(
+        internals.bossSilhouetteBackoffFrames[soloIdx],
+        'R57-F1: 3x 1.5px/frame (4.5px cumulative > 4px) MUST reset bossSilhouetteBackoffFrames to 0',
+      ).toBe(0);
+
+      // Frame 4: +1.5px (6.0px total, 1.5px from new anchor) -> slot immediately escapes moving Boss hull
+      bossY += 1.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+      pool.update(16.67);
+      const view = pool.getActiveView();
+      const escaped = view.find((it) => it.id === solo.id)!;
+      assertInsideBounds(escaped, TOP_66_BOUNDS, 'R57-F1 smooth 1.5px/frame escaped');
+      expect(
+        overlapsBossSilhouette(escaped, bossX, bossY, bossR),
+        `R57-F1: smooth 1.5px/frame Boss locomotion must let backed-off popup (${escaped.x.toFixed(1)},${escaped.y.toFixed(1)}) vacate Boss (${bossX},${bossY})`,
+      ).toBe(false);
+
+      // Cumulative extent expansion (+1.5px/frame on halfWidth across 3 frames = 4.5px > 4px) also resets backoff
+      const baseHalfW = bossR * 0.9;
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 10;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 1.5 });
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(10);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 3.0 });
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(10);
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, { halfWidth: baseHalfW + 4.5 });
+      expect(
+        internals.bossSilhouetteBackoffFrames[soloIdx],
+        'R57-F1: cumulative >4px halfWidth extent growth must reset bossSilhouetteBackoffFrames to 0',
+      ).toBe(0);
+
+      // clearBossSilhouetteExclusion() and clear() cleanly reset backoff anchor so reactivation starts fresh
+      pool.clearBossSilhouetteExclusion();
+      pool.setBossSilhouetteExclusion(bossX, 400, bossR);
+      internals.bossSilhouetteBackoffFrames[soloIdx] = 9;
+      pool.setBossSilhouetteExclusion(bossX, 402, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[soloIdx]).toBe(9);
+
+      pool.clear();
+      pool.setBossSilhouetteExclusion(bossX, 500, bossR);
+      const fresh = pool.spawn({
+        x: bossX,
+        y: 500,
+        damage: 24,
+        isCrit: false,
+        armorMitigated: false,
+      });
+      const freshIdx = internals.slots.findIndex((s) => s.active && s.id === fresh.id);
+      internals.bossSilhouetteBackoffFrames[freshIdx] = 8;
+      pool.setBossSilhouetteExclusion(bossX, 502, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[freshIdx]).toBe(8);
+      pool.setBossSilhouetteExclusion(bossX, 504.5, bossR);
+      expect(internals.bossSilhouetteBackoffFrames[freshIdx]).toBe(0);
+
+      expect(filterSpy).not.toHaveBeenCalled();
+      expect(mapSpy).not.toHaveBeenCalled();
+      expect(sliceSpy).not.toHaveBeenCalled();
+      expect(concatSpy).not.toHaveBeenCalled();
+    }
+  });
 });
