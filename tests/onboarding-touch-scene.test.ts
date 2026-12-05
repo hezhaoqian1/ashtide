@@ -491,6 +491,8 @@ import {
   AshtideScene,
   SETTLEMENT_CTA_BTN,
   SETTLEMENT_QUICK_RESTART_BTN,
+  computeOverheatReticleLabelY,
+  type OverheatReticleLabelLayoutParams,
 } from '../src/game/AshtideScene.ts';
 
 interface StubTextView {
@@ -9468,5 +9470,230 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       consumeAudioSpy.mockRestore();
       scene.events.emit('shutdown');
     }
+  });
+
+  it('53. [Wave-21C R5 BUG-4] overheatReticleLabel clears Step-1 deferred ONBOARDING_ROAD_HINT_RECT (y=498..522) on Frame 0 and across pure layout sweeps without colliding with Boss/warning/callout/reticle', () => {
+    const roadHintCenterX = ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w * 0.5; // 270
+    const roadHintCenterY = ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5; // 510
+    const ROAD_HINT_CLEAR_PX = 24; // 12px half-height of 24px pill + 10px label half-height + 2px gap
+
+    // --- Part A: Live AshtideScene Frame-0 Step-1 deferred road-hint + overheat clearance ---
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const winLoc = win.location as { search: string };
+    const savedMatchMedia = win.matchMedia;
+    const savedInnerWidth = win.innerWidth;
+    const savedNavigator = win.navigator;
+    const savedSearch = winLoc.search;
+
+    try {
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+      winLoc.search = '';
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Cold-boot Frame 0: bannerTimerMs > 0 defers top banner; onboardingRoadHintLabel.visible is still false BEFORE update()!
+      expect(s.bannerTimerMs).toBeGreaterThan(0);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+      expect(s.onboardingRoadHintLabel).toBeDefined();
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+
+      // Overheat at the exact R5 BUG-4 repro coordinate (x=270, y=482 -> naive labelY = 482+28 = 510 directly under 498..522 pill!)
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+
+      // Single Frame-0 update() executes renderWorld() BEFORE renderHud()/renderOnboardingHud()!
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(Math.abs(s.overheatReticleLabel.y - roadHintCenterY)).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(s.overheatReticleLabel.y - 482)).toBeGreaterThanOrEqual(24);
+      // Label vertical footprint (half-height ~10px) strictly clears ONBOARDING_ROAD_HINT_RECT (498..522)
+      expect(
+        s.overheatReticleLabel.y + 10 < ONBOARDING_ROAD_HINT_RECT.y ||
+          s.overheatReticleLabel.y - 10 >
+            ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h,
+      ).toBe(true);
+
+      // Sweep reticleY = 440..560 across center and left/right edges of ONBOARDING_ROAD_HINT_RECT (x=185, 270, 355)
+      for (const aimX of [185, 270, 355] as const) {
+        for (let aimY = 440; aimY <= 560; aimY += 2) {
+          s.sim.turret.overheated = true;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+          s.aimX = aimX;
+          s.aimY = aimY;
+          s.renderWorld(1);
+          expect(s.overheatReticleLabel.visible).toBe(true);
+          expect(
+            Math.abs(s.overheatReticleLabel.y - roadHintCenterY),
+            `aim=(${aimX},${aimY}) -> labelY=${s.overheatReticleLabel.y}`,
+          ).toBeGreaterThanOrEqual(ROAD_HINT_CLEAR_PX);
+          expect(
+            Math.abs(s.overheatReticleLabel.y - aimY),
+            `aim=(${aimX},${aimY}) -> labelY=${s.overheatReticleLabel.y}`,
+          ).toBeGreaterThanOrEqual(24);
+        }
+      }
+
+      // Horizontally clear of road hint (|110 - 270| = 160 >= 130): does NOT dodge unnecessarily
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = 110;
+      s.aimY = 482;
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.y).toBe(510);
+
+      // When opening tide banner expires (bannerTimerMs = 0), road hint hides on that EXACT frame with 0-frame stale dodge lag!
+      s.bannerTimerMs = 0;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.y).toBe(510);
+      s.renderHud();
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+
+      // Frame 0 of AshlingDebutBanner during Step 1 combat re-defers top banner & shows road hint -> dodges immediately on Frame 0!
+      expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false); // still false before Frame 0 update()!
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(Math.abs(s.overheatReticleLabel.y - roadHintCenterY)).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(s.overheatReticleLabel.y - 482)).toBeGreaterThanOrEqual(24);
+      s.ashlingDebutBanner.dismiss();
+
+      scene.events.emit('shutdown');
+    } finally {
+      win.matchMedia = savedMatchMedia;
+      win.innerWidth = savedInnerWidth;
+      win.navigator = savedNavigator;
+      winLoc.search = savedSearch;
+    }
+
+    // --- Part B: Pure computeOverheatReticleLabelY sweep with roadHintActive ---
+    const base: OverheatReticleLabelLayoutParams = {
+      reticleX: 270,
+      reticleY: 482,
+      labelHalfW: 40,
+      minY: 124,
+      maxY: DEFENSE_LINE_Y - 6,
+      bossMaxY: DEFENSE_LINE_Y - 18,
+      bossWarnVisible: false,
+      warnAvoidTop: 202,
+      hintActive: false,
+      hintY: 772,
+      calloutActive: false,
+      calloutX: 270,
+      calloutY: 454,
+      calloutHalfW: 52,
+      bossActive: false,
+      bossX: 270,
+      bossY: 470,
+      bossVisualRadius: 48,
+    };
+
+    // Omitting roadHintActive or passing roadHintActive: false preserves exact backwards-compatible default (482 + 28 = 510)
+    expect(computeOverheatReticleLabelY(base)).toBe(510);
+    expect(
+      computeOverheatReticleLabelY({
+        ...base,
+        roadHintActive: false,
+        roadHintY: roadHintCenterY,
+      }),
+    ).toBe(510);
+
+    // 1px resolution sweep across reticleY=440..560 with roadHintActive: true
+    for (let reticleY = 440; reticleY <= 560; reticleY += 1) {
+      const y = computeOverheatReticleLabelY({
+        ...base,
+        reticleY,
+        roadHintActive: true,
+        roadHintY: roadHintCenterY,
+      });
+      expect(y).toBeGreaterThanOrEqual(base.minY);
+      expect(y).toBeLessThanOrEqual(base.maxY);
+      expect(Math.abs(y - roadHintCenterY), `reticleY=${reticleY} -> y=${y}`).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(y - reticleY), `reticleY=${reticleY} -> y=${y}`).toBeGreaterThanOrEqual(24);
+    }
+
+    // Exhaustive pure sweep across reticleY=440..560 x Boss x warning x callout x hint
+    const calloutYs = [454, 484, 510, 536, 560] as const;
+    const bossYs = [320, 470, 510, 560] as const;
+    let violations = 0;
+    const samples: string[] = [];
+
+    for (let reticleY = 440; reticleY <= 560; reticleY += 4) {
+      for (const bossWarnVisible of [false, true] as const) {
+        for (const hintActive of [false, true] as const) {
+          for (const calloutActive of [false, true] as const) {
+            const cYs = calloutActive ? calloutYs : ([454] as const);
+            for (const calloutY of cYs) {
+              for (const bossActive of [false, true] as const) {
+                const bYs = bossActive ? bossYs : ([470] as const);
+                for (const bossY of bYs) {
+                  const params: OverheatReticleLabelLayoutParams = {
+                    ...base,
+                    reticleY,
+                    bossWarnVisible,
+                    hintActive,
+                    calloutActive,
+                    calloutY,
+                    bossActive,
+                    bossY,
+                    roadHintActive: true,
+                    roadHintY: roadHintCenterY,
+                  };
+                  const y = computeOverheatReticleLabelY(params);
+                  const bossTop = bossY - base.bossVisualRadius - 16;
+                  const bossBot = bossY + base.bossVisualRadius + 16;
+                  const calloutClear = bossActive ? 24 : 22;
+                  const badBounds = !Number.isFinite(y) || y < base.minY || y > base.maxY;
+                  const badRoadHint = Math.abs(y - roadHintCenterY) < ROAD_HINT_CLEAR_PX;
+                  const badWarn = bossWarnVisible && y > base.warnAvoidTop && y < 298;
+                  const badHint = hintActive && Math.abs(y - base.hintY) < 22;
+                  const badCallout = calloutActive && Math.abs(y - calloutY) < calloutClear;
+                  const badBoss = bossActive && y > bossTop && y < bossBot;
+                  const badReticle = Math.abs(y - reticleY) < 24;
+                  if (
+                    badBounds ||
+                    badRoadHint ||
+                    badWarn ||
+                    badHint ||
+                    badCallout ||
+                    badBoss ||
+                    badReticle
+                  ) {
+                    violations += 1;
+                    if (samples.length < 8) {
+                      samples.push(
+                        `reticleY=${reticleY} warn=${bossWarnVisible} hint=${hintActive} callout=${calloutActive ? calloutY : 'off'} boss=${bossActive ? bossY : 'off'} -> y=${y} [bounds=${badBounds} road=${badRoadHint} warn=${badWarn} hint=${badHint} callout=${badCallout} boss=${badBoss} reticle=${badReticle}]`,
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect({ violations, samples }).toEqual({ violations: 0, samples: [] });
   });
 });

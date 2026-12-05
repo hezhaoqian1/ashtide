@@ -2666,6 +2666,8 @@ export interface OverheatReticleLabelLayoutParams {
   readonly warnAvoidTop: number;
   readonly hintActive: boolean;
   readonly hintY: number;
+  readonly roadHintActive?: boolean;
+  readonly roadHintY?: number;
   readonly calloutActive: boolean;
   readonly calloutX: number;
   readonly calloutY: number;
@@ -2676,6 +2678,8 @@ export interface OverheatReticleLabelLayoutParams {
   readonly bossVisualRadius: number;
 }
 
+const OVERHEAT_ROAD_HINT_CLEAR_PX = 24;
+
 function isOverheatLabelCandidateClean(
   y: number,
   minY: number,
@@ -2685,6 +2689,8 @@ function isOverheatLabelCandidateClean(
   warnAvoidTop: number,
   hintActive: boolean,
   hintY: number,
+  roadHintActive: boolean,
+  roadHintY: number,
   calloutHorizOverlap: boolean,
   calloutY: number,
   calloutClearPx: number,
@@ -2700,6 +2706,9 @@ function isOverheatLabelCandidateClean(
     return false;
   }
   if (hintActive && Math.abs(y - hintY) < 22) {
+    return false;
+  }
+  if (roadHintActive && Math.abs(y - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX) {
     return false;
   }
   if (calloutHorizOverlap && Math.abs(y - calloutY) < calloutClearPx) {
@@ -2722,6 +2731,8 @@ function selectCleanOverheatLabelY(
   warnAvoidTop: number,
   hintActive: boolean,
   hintY: number,
+  roadHintActive: boolean,
+  roadHintY: number,
   calloutHorizOverlap: boolean,
   calloutY: number,
   calloutClearPx: number,
@@ -2734,7 +2745,7 @@ function selectCleanOverheatLabelY(
   let bestDist = Number.POSITIVE_INFINITY;
   // Pass 0 prefers comfortable padded boundaries; Pass 1 checks exact 1D interval complement endpoints
   for (let pass = 0; pass < 2; pass += 1) {
-    const count = pass === 0 ? 12 : 16;
+    const count = pass === 0 ? 14 : 20;
     for (let i = 0; i < count; i += 1) {
       let c = Number.NaN;
       if (pass === 0) {
@@ -2774,6 +2785,12 @@ function selectCleanOverheatLabelY(
             break;
           case 11:
             c = maxY;
+            break;
+          case 12:
+            c = roadHintActive ? roadHintY - (OVERHEAT_ROAD_HINT_CLEAR_PX + 2) : Number.NaN;
+            break;
+          case 13:
+            c = roadHintActive ? roadHintY + (OVERHEAT_ROAD_HINT_CLEAR_PX + 2) : Number.NaN;
             break;
         }
       } else {
@@ -2826,6 +2843,18 @@ function selectCleanOverheatLabelY(
           case 15:
             c = hintActive ? hintY + 22 : Number.NaN;
             break;
+          case 16:
+            c = roadHintActive ? Math.floor(roadHintY - OVERHEAT_ROAD_HINT_CLEAR_PX) : Number.NaN;
+            break;
+          case 17:
+            c = roadHintActive ? Math.ceil(roadHintY + OVERHEAT_ROAD_HINT_CLEAR_PX) : Number.NaN;
+            break;
+          case 18:
+            c = roadHintActive ? roadHintY - OVERHEAT_ROAD_HINT_CLEAR_PX : Number.NaN;
+            break;
+          case 19:
+            c = roadHintActive ? roadHintY + OVERHEAT_ROAD_HINT_CLEAR_PX : Number.NaN;
+            break;
         }
       }
       if (
@@ -2838,6 +2867,8 @@ function selectCleanOverheatLabelY(
           warnAvoidTop,
           hintActive,
           hintY,
+          roadHintActive,
+          roadHintY,
           calloutHorizOverlap,
           calloutY,
           calloutClearPx,
@@ -2869,6 +2900,8 @@ function selectFallbackOverheatLabelY(
   warnAvoidTop: number,
   hintActive: boolean,
   hintY: number,
+  roadHintActive: boolean,
+  roadHintY: number,
   calloutHorizOverlap: boolean,
   calloutY: number,
   calloutClearPx: number,
@@ -2884,7 +2917,7 @@ function selectFallbackOverheatLabelY(
   let bestY = effMinY;
   let bestPenalty = Number.POSITIVE_INFINITY;
   let bestClearDist = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < 14; i += 1) {
+  for (let i = 0; i < 16; i += 1) {
     let raw = Number.NaN;
     switch (i) {
       case 0:
@@ -2929,6 +2962,12 @@ function selectFallbackOverheatLabelY(
       case 13:
         raw = (effMinY + maxY) * 0.5;
         break;
+      case 14:
+        raw = roadHintActive ? roadHintY - (OVERHEAT_ROAD_HINT_CLEAR_PX + 2) : Number.NaN;
+        break;
+      case 15:
+        raw = roadHintActive ? roadHintY + (OVERHEAT_ROAD_HINT_CLEAR_PX + 2) : Number.NaN;
+        break;
     }
     if (!Number.isFinite(raw)) {
       continue;
@@ -2943,6 +2982,9 @@ function selectFallbackOverheatLabelY(
     }
     if (calloutHorizOverlap && Math.abs(c - calloutY) < calloutClearPx) {
       penalty += 4;
+    }
+    if (roadHintActive && Math.abs(c - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX) {
+      penalty += 2;
     }
     if (hintActive && Math.abs(c - hintY) < 22) {
       penalty += 2;
@@ -2962,8 +3004,9 @@ function selectFallbackOverheatLabelY(
 
 /**
  * Pure, zero-allocation vertical layout solver for the overheat reticle countdown label.
- * Preserves top/bottom HUD, Boss Warning, onboarding hint, and sweep callout clearances while
- * cleanly flipping opposite to any overlapping live Boss hull and Boss counterplay callout.
+ * Preserves top/bottom HUD, Boss Warning, onboarding hint, deferred Step 1 road hint, and
+ * sweep callout clearances while cleanly flipping opposite to any overlapping live Boss hull
+ * and Boss counterplay callout.
  */
 export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutParams): number {
   const safeReticleX = Number.isFinite(params.reticleX) ? params.reticleX : WORLD_WIDTH * 0.5;
@@ -2977,6 +3020,8 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
   const warnAvoidTop = Number.isFinite(params.warnAvoidTop) ? params.warnAvoidTop : 202;
   const hintY = params.hintY;
   const hintActive = params.hintActive && Number.isFinite(hintY);
+  const roadHintY = params.roadHintY ?? Number.NaN;
+  const roadHintActive = params.roadHintActive === true && Number.isFinite(roadHintY);
 
   let labelY = clamp(reticleY + 28, minY, WORLD_HEIGHT - 68);
   // Flip overheat reticle label ABOVE reticle near lower defense line so it never collides with turretTagLabel (y=852..872) or turret cap
@@ -3018,13 +3063,38 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     } else {
       const cleanHintY = selectCleanOverheatLabelY(
         minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
-        hintActive, hintY, false, 0, 22, false, 0, 0, true,
+        hintActive, hintY, roadHintActive, roadHintY,
+        false, 0, 22, false, 0, 0, true,
       );
       labelY = Number.isFinite(cleanHintY) ? cleanHintY : clamp(belowHint, minY, maxY);
     }
   }
+  // Dodge visible deferred Step 1 road hint pill (ONBOARDING_ROAD_HINT_RECT: y=498..522, center 510, depth 49)
+  if (roadHintActive && Math.abs(labelY - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX) {
+    const cleanRoadHintY = selectCleanOverheatLabelY(
+      minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+      hintActive, hintY, roadHintActive, roadHintY,
+      false, 0, 22, false, 0, 0, true,
+    );
+    if (Number.isFinite(cleanRoadHintY)) {
+      labelY = cleanRoadHintY;
+    } else {
+      const relaxedRoadHintY = selectCleanOverheatLabelY(
+        minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+        hintActive, hintY, roadHintActive, roadHintY,
+        false, 0, 22, false, 0, 0, false,
+      );
+      labelY = Number.isFinite(relaxedRoadHintY)
+        ? relaxedRoadHintY
+        : selectFallbackOverheatLabelY(
+            minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
+            hintActive, hintY, roadHintActive, roadHintY,
+            false, 0, 22, false, 0, 0, 0,
+          );
+    }
+  }
   // Dodge visible sweep / Boss counterplay callout banner without pushing onto Boss warning plate,
-  // onboarding hint pill, or the r=18px overheat reticle ring/lock-X crosshair
+  // onboarding hint pill, deferred road hint pill, or the r=18px overheat reticle ring/lock-X crosshair
   const calloutHalfW = Number.isFinite(params.calloutHalfW) ? Math.max(0, params.calloutHalfW) : 52;
   const sweepCalloutDodgeX = Math.max(100, calloutHalfW + labelHalfW + 6);
   const calloutY = params.calloutY;
@@ -3039,29 +3109,43 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     const aboveCalloutHitsBoss =
       bossWarnVisible && aboveCallout > warnAvoidTop && aboveCallout < 298;
     const aboveCalloutHitsHint = hintActive && Math.abs(aboveCallout - hintY) < 22;
+    const aboveCalloutHitsRoadHint =
+      roadHintActive && Math.abs(aboveCallout - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX;
     const belowCalloutHitsBoss =
       bossWarnVisible && belowCallout > warnAvoidTop && belowCallout < 298;
     const belowCalloutHitsHint = hintActive && Math.abs(belowCallout - hintY) < 22;
+    const belowCalloutHitsRoadHint =
+      roadHintActive && Math.abs(belowCallout - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX;
     const aboveBoth = hintActive ? Math.min(aboveCallout, hintY - 24) : aboveCallout;
     const aboveBothValid =
       aboveBoth >= minY &&
       aboveBoth <= maxY &&
       !(bossWarnVisible && aboveBoth > warnAvoidTop && aboveBoth < 298) &&
+      !(roadHintActive && Math.abs(aboveBoth - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX) &&
       Math.abs(aboveBoth - calloutY) >= 22;
     const belowBoth = hintActive ? Math.max(belowCallout, hintY + 24) : belowCallout;
     const belowBothValid =
       belowBoth >= minY &&
       belowBoth <= maxY &&
       !(bossWarnVisible && belowBoth > warnAvoidTop && belowBoth < 298) &&
+      !(roadHintActive && Math.abs(belowBoth - roadHintY) < OVERHEAT_ROAD_HINT_CLEAR_PX) &&
       Math.abs(belowBoth - calloutY) >= 22;
     const candAbove =
-      aboveCallout >= minY && aboveCallout <= maxY && !aboveCalloutHitsBoss && !aboveCalloutHitsHint
+      aboveCallout >= minY &&
+      aboveCallout <= maxY &&
+      !aboveCalloutHitsBoss &&
+      !aboveCalloutHitsHint &&
+      !aboveCalloutHitsRoadHint
         ? aboveCallout
         : aboveCalloutHitsHint && aboveBothValid
           ? aboveBoth
           : Number.NaN;
     const candBelow =
-      belowCallout >= minY && belowCallout <= maxY && !belowCalloutHitsBoss && !belowCalloutHitsHint
+      belowCallout >= minY &&
+      belowCallout <= maxY &&
+      !belowCalloutHitsBoss &&
+      !belowCalloutHitsHint &&
+      !belowCalloutHitsRoadHint
         ? belowCallout
         : belowCalloutHitsHint && belowBothValid
           ? belowBoth
@@ -3077,7 +3161,8 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
     } else {
       const cleanPreBossY = selectCleanOverheatLabelY(
         minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
-        hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, true,
+        hintActive, hintY, roadHintActive, roadHintY,
+        calloutHorizOverlap, calloutY, 22, false, 0, 0, true,
       );
       if (Number.isFinite(cleanPreBossY)) {
         labelY = cleanPreBossY;
@@ -3092,13 +3177,15 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
       } else {
         const relaxedPreBossY = selectCleanOverheatLabelY(
           minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
-          hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, false,
+          hintActive, hintY, roadHintActive, roadHintY,
+          calloutHorizOverlap, calloutY, 22, false, 0, 0, false,
         );
         labelY = Number.isFinite(relaxedPreBossY)
           ? relaxedPreBossY
           : selectFallbackOverheatLabelY(
               minY, maxY, reticleY, bossWarnVisible, warnAvoidTop,
-              hintActive, hintY, calloutHorizOverlap, calloutY, 22, false, 0, 0, 0,
+              hintActive, hintY, roadHintActive, roadHintY,
+              calloutHorizOverlap, calloutY, 22, false, 0, 0, 0,
             );
       }
     }
@@ -3138,7 +3225,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           if (
             isOverheatLabelCandidateClean(
               c1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
               true, bossTopClearY, bossBottomClearY, true,
             )
           ) {
@@ -3147,7 +3234,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           if (
             isOverheatLabelCandidateClean(
               c2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
               true, bossTopClearY, bossBottomClearY, true,
             )
           ) {
@@ -3156,7 +3243,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           if (
             isOverheatLabelCandidateClean(
               c3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
               true, bossTopClearY, bossBottomClearY, true,
             )
           ) {
@@ -3165,7 +3252,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           if (
             isOverheatLabelCandidateClean(
               c4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-              hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+              hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
               true, bossTopClearY, bossBottomClearY, true,
             )
           ) {
@@ -3194,7 +3281,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
@@ -3203,7 +3290,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
@@ -3212,7 +3299,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
@@ -3221,7 +3308,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
@@ -3233,7 +3320,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           warnBlockedBelowBoss &&
           isOverheatLabelCandidateClean(
             298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, true,
           )
         ) {
@@ -3241,7 +3328,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         }
         const strictCleanY = selectCleanOverheatLabelY(
           minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
           true, bossTopClearY, bossBottomClearY, true,
         );
         if (Number.isFinite(strictCleanY)) {
@@ -3250,7 +3337,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
@@ -3259,7 +3346,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p2, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
@@ -3268,7 +3355,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p3, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
@@ -3277,7 +3364,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         if (
           isOverheatLabelCandidateClean(
             p4, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
@@ -3287,7 +3374,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           warnBlockedBelowBoss &&
           isOverheatLabelCandidateClean(
             298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-            hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+            hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
             true, bossTopClearY, bossBottomClearY, false,
           )
         ) {
@@ -3295,7 +3382,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         }
         const relaxedCleanY = selectCleanOverheatLabelY(
           minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
           true, bossTopClearY, bossBottomClearY, false,
         );
         if (Number.isFinite(relaxedCleanY)) {
@@ -3303,7 +3390,7 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         }
         return selectFallbackOverheatLabelY(
           minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
-          hintActive, hintY, calloutHorizOverlap, calloutY, 24,
+          hintActive, hintY, roadHintActive, roadHintY, calloutHorizOverlap, calloutY, 24,
           true, params.bossY, bossTopClearY, bossBottomClearY,
         );
       }
@@ -5036,6 +5123,8 @@ export class AshtideScene extends Phaser.Scene {
     warnAvoidTop: 202,
     hintActive: false,
     hintY: 772,
+    roadHintActive: false,
+    roadHintY: ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5,
     calloutActive: false,
     calloutX: TURRET_X,
     calloutY: 300,
@@ -23970,6 +24059,37 @@ export class AshtideScene extends Phaser.Scene {
           40,
           Math.ceil((this.overheatReticleLabel?.width || 0) * 0.5),
         );
+        // Evaluate deferred Step 1 road hint live before renderHud()/renderOnboardingHud() so Frame 0 & expiry frames have 0-frame lag
+        const roadHintCenterX =
+          this.onboardingRoadHintLabel?.x ??
+          ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w * 0.5;
+        const roadHintCenterY =
+          this.onboardingRoadHintLabel?.y ??
+          ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5;
+        let roadHintVisibleNow = false;
+        if (
+          this.onboardingRoadHintLabel !== undefined &&
+          !this.armoryOpen &&
+          this.sim.phase === 'combat' &&
+          !this.isMetaPersistenceDisabled() &&
+          this.onboardingFlow &&
+          !this.onboardingFlow.isDisabled() &&
+          typeof this.hudGfx?.fillTriangle === 'function' &&
+          (shouldDeferOnboardingBanner(this.bannerTimerMs) || debutBottom > 0)
+        ) {
+          const viewIn = this.onboardingViewInputScratch;
+          viewIn.phase = this.sim.phase;
+          viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
+          viewIn.visualTimeMs = this.visualTimeMs;
+          viewIn.flashEnabled = this.accessibility.flashEnabled;
+          viewIn.flashIntensity = this.accessibility.flashIntensity;
+          const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
+          roadHintVisibleNow = view.active && view.cueTarget === 'road_aim';
+        }
+        const roadHintActive =
+          roadHintVisibleNow &&
+          Math.abs(labelX - roadHintCenterX) <
+            Math.max(130, ONBOARDING_ROAD_HINT_RECT.w * 0.5 + overheatLabelHalfW + 5);
         // Zero-GC lookup of closest overlapping live Boss hull from Pass-0 activeBossScratch (O(1) vs 200-asher full scan)
         let bossActive = false;
         let bossX = TURRET_X;
@@ -24009,6 +24129,8 @@ export class AshtideScene extends Phaser.Scene {
         layout.warnAvoidTop = warnAvoidTop;
         layout.hintActive = hintActive;
         layout.hintY = this.onboardingHintLabel.y;
+        layout.roadHintActive = roadHintActive;
+        layout.roadHintY = roadHintCenterY;
         layout.calloutActive =
           this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel.visible;
         layout.calloutX = this.sweepCalloutLabel.x;
