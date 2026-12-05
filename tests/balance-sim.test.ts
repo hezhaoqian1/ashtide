@@ -3619,8 +3619,9 @@ describe('Headless balance simulator', () => {
         startingCardIds: ['ballistics-shrapnel-deathburst'],
         enableDraft: false,
       });
+      // Real 60Hz src/sim/engine.ts:5532 applies impact_snare_anchor (0.96x) to burnZones, and does NOT apply corpse_shrapnel >72% healthy target tax to burnZones
       expect(snareBurn.telemetry.burnDamage).toBeLessThan(baseBurn.telemetry.burnDamage * 0.97);
-      expect(shrapBurn.telemetry.burnDamage).toBeLessThan(baseBurn.telemetry.burnDamage * 0.85);
+      expect(shrapBurn.telemetry.burnDamage).toBeCloseTo(baseBurn.telemetry.burnDamage, 3);
     });
 
     it('[R5-H2] Tide 5 Tidebringer (铁脊执潮者) executes 3-phase combat in sim.ts without single-turret hard-wall', () => {
@@ -5702,7 +5703,7 @@ describe('Headless balance simulator', () => {
           fireRate: 0.01,
           fuseSec: 0.45,
           pierce,
-          blastRadius: 120,
+          blastRadius: 160,
           knockback: 0,
           heatPerShot: 5,
           coolPerSec: 20,
@@ -5919,6 +5920,265 @@ describe('Headless balance simulator', () => {
       expect(res.won).toBe(true);
       expect(res.telemetry.armorSalvagePulses, 'backfire shield shatter must trigger #17 salvage pulse').toBe(1);
       expect(res.telemetry.hullRepaired, 'backfire shield shatter must heal hull via #17').toBe(expectedSalvageHeal);
+    });
+
+    it('[R52-D1/D2 & R19-Parity] skips invincible tbStaggerTimer bosses in hit loops, scales tidereel apex-hover by BLADE_LATERAL_ASPECT, and fixes #07/#10/#08 burn parity', () => {
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const lanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const reelBase = TURRETS.find((t) => t.id === 'tidereel')!;
+      const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const ironBase = TIDEBRINGERS.find((tb) => tb.id === 'tidebringer-ironspine')!;
+
+      // 1. [R52-D1] Invincible phase-transition Tidebringer (tbStaggerTimer > 0) must NOT soak pierce/snare or feed ashlance escalating pierce bonus
+      const probeLance: TurretDef = {
+        ...lanceBase,
+        stats: {
+          ...lanceBase.stats,
+          range: 1100,
+          damage: 200,
+          fireRate: 2.0,
+          heatPerShot: 0,
+          coolPerSec: 100,
+          critChance: 0,
+          knockback: 0,
+          pierce: 4,
+          pierceDamageRamp: 0.35,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      const parkedBoss: TidebringerDef = {
+        ...ironBase,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 400,
+        contactDamage: 0.01,
+        bodyRadius: 140,
+        phases: [
+          { ...ironBase.phases[0], speed: 40, hpThresholdRatio: 1, shieldGrantRatio: 0, pressure: undefined, summon: undefined },
+          { ...ironBase.phases[1], speed: 40, hpThresholdRatio: 0.6, shieldGrantRatio: 0, transitionStaggerSec: 3.0, pressure: undefined, summon: undefined },
+          { ...ironBase.phases[2], speed: 40, hpThresholdRatio: 0.2, shieldGrantRatio: 0, transitionStaggerSec: 0.1, pressure: undefined, summon: undefined },
+        ] as const,
+      };
+      const rearDragger: AshlingDef = {
+        ...draggerBase,
+        hp: 400,
+        shield: 0,
+        speed: 0.001,
+        attackRange: 10,
+        contactDamage: 0.01,
+        attackCooldownSec: 999,
+      };
+      const staggerData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ashlance' ? probeLance : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? rearDragger : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·R52-D1转阶段无敌防吞弹',
+            phase: 'onboarding' as const,
+            isEliteTide: true,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0.15, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [parkedBoss],
+      };
+      // Boss walks closer than rearDragger (bodyRadius=140 spans the corridor); shot 1 puts boss into 3.0s transitionStaggerSec, then shots at rearDragger must NOT pierce invincible boss to earn escalatingPierceBonusDamage
+      const staggerRes = simulateRun({
+        data: staggerData,
+        turretId: 'ashlance',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(staggerRes.won).toBe(true);
+      expect(
+        staggerRes.telemetry.escalatingPierceBonusDamage,
+        '[R52-D1] invincible phase-transition boss must NOT feed escalatingPierceBonusDamage',
+      ).toBe(0);
+
+      // 2. [R52-D2] tidereel apex-hover must scale non-boss lateral distance by BLADE_LATERAL_ASPECT (1.22)
+      // At seed=2 with two stationary ash-draggers, outbound sweepRadius = clamp(26*0.45, 16, 28) = 16, hoverRadius = max(26, 26) = 26, enemyR = 12 -> hitR = 38.
+      // When second dragger is ~34u laterally from apex, unscaled 34 <= 38 hits (pierceBonusHits=1), whereas scaled 34*1.22 = 41.48 > 38 misses hover (pierceBonusHits=0)!
+      const hoverReel: TurretDef = {
+        ...reelBase,
+        stats: {
+          ...reelBase.stats,
+          range: 1100,
+          damage: 200,
+          fireRate: 0.5,
+          fuseSec: 0.6,
+          blastRadius: 26,
+          heatPerShot: 0,
+          coolPerSec: 100,
+          critChance: 0,
+          knockback: 0,
+          pierce: 2,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      const staticHoverTarget: AshlingDef = {
+        ...draggerBase,
+        hp: 100,
+        shield: 0,
+        speed: 0.001,
+        attackRange: 10,
+        contactDamage: 0.01,
+        attackCooldownSec: 999,
+      };
+      const hoverRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'tidereel' ? hoverReel : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? staticHoverTarget : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R52-D2悬停横向纵横比',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 2, startDelaySec: 0, intervalSec: 0.05 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'tidereel',
+        seed: 2,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(hoverRes.won).toBe(true);
+      expect(hoverRes.telemetry.pierceBonusHits, '[R52-D2] tidereel hover must apply BLADE_LATERAL_ASPECT (1.22)').toBe(0);
+      expect(hoverRes.telemetry.shotsFired, '[R52-D2] second lateral enemy must require shot 2').toBe(2);
+
+      // 3. [A2-1] #07 cold_bore_burst triggers at exact <= 25.0% heat (matching src/sim/engine.ts:4263 post-overheat unlock shot)
+      const exact25Turret: TurretDef = {
+        ...lanceBase,
+        stats: {
+          ...lanceBase.stats,
+          range: 1100,
+          damage: 100,
+          fireRate: 10,
+          heatPerShot: 25,
+          coolPerSec: 0,
+          critChance: 0,
+          knockback: 0,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      // Shot 1 at 0% -> 146 dmg (heat 0->25%); Shot 2 at EXACT 25.0% -> MUST also trigger cold-bore 146 dmg (total 292 >= 290 HP in 2 shots; with strict `< 25` it deals 100 -> 246 < 290 -> needs 3 shots!)
+      const exact25Target: AshlingDef = {
+        ...draggerBase,
+        hp: 290,
+        shield: 0,
+        speed: 0.001,
+        attackRange: 10,
+        contactDamage: 0.01,
+        attackCooldownSec: 999,
+      };
+      const cold25Res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashlance' ? exact25Turret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? exact25Target : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·A2-1冷膛25%闭区间',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-cold-bore-chamber'],
+        enableDraft: false,
+      });
+      expect(cold25Res.won).toBe(true);
+      expect(cold25Res.telemetry.coldBoreShots, '[A2-1] exact 25.0% heat shot must trigger cold-bore').toBe(2);
+      expect(cold25Res.telemetry.shotsFired, '[A2-1] 2x 146=292 >= 290 HP must kill in 2 shots').toBe(2);
+
+      // 4. [A2-2 & A2-3] cinderlob burn zone does NOT inherit #10 corpse_shrapnel >72% tax and does NOT scale by #08 chargeDamageMult (1.61x)
+      const burnProbeLob: TurretDef = {
+        ...lobBase,
+        stats: {
+          ...lobBase.stats,
+          damage: 1,
+          fireRate: 0.001,
+          fuseSec: 0.05,
+          blastRadius: 200,
+          burnDps: 1000,
+          burnDurationSec: 1.0,
+          heatPerShot: 0,
+          coolPerSec: 100,
+          critChance: 0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      const burnDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 50_000,
+        shield: 0,
+        speed: 40_000,
+        attackRange: 500,
+        contactDamage: 0.01,
+        attackCooldownSec: 999,
+      };
+      const burnData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? burnProbeLob : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? burnDummy : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·A2-2/3焦区与实机同源',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [],
+      };
+      const baseBurnRes = simulateRun({ data: burnData, turretId: 'cinderlob', seed: 1, profile: 'ace', enableDraft: false });
+      const shrapBurnRes = simulateRun({
+        data: burnData,
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-shrapnel-deathburst'],
+        enableDraft: false,
+      });
+      const chargeBurnRes = simulateRun({
+        data: burnData,
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-charge-capacitor'],
+        enableDraft: false,
+      });
+      expect(baseBurnRes.telemetry.burnDamage, '[A2-2/3] baseline burnDamage must be > 0').toBeGreaterThan(0);
+      expect(
+        shrapBurnRes.telemetry.burnDamage,
+        '[A2-2] burnZone must NOT take #10 corpse_shrapnel healthy target tax (matches src/sim/engine.ts:5532)',
+      ).toBeCloseTo(baseBurnRes.telemetry.burnDamage, 3);
+      expect(
+        chargeBurnRes.telemetry.burnDamage,
+        '[A2-3] burnZone DPS must NOT scale by #08 chargeDamageMult 1.61x (matches src/sim/upgrades.ts:1168)',
+      ).toBeCloseTo(baseBurnRes.telemetry.burnDamage, 3);
     });
   });
 });

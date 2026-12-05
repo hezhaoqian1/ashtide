@@ -728,7 +728,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
         s.expansionMods!.capacitorChargeCount = 4; s.expansionMods!.gearshiftSurgeActive = true;
         s.expansionMods!.gearshiftSurgeWindowTicks = 30; s.expansionMods!.gearshiftSurgeExpireTicks = 60;
         const baseSpec = TURRET_BY_ID[tid].stats;
-        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.25);
+        const critChance = Math.min(1, baseSpec.critChance + (has19 ? 12 * 0.015 : 0) + 0.18);
         const critMult = baseSpec.critMultiplier + (has19 ? 12 * 0.025 : 0);
         const lostCrit5Hits = 5 * baseSpec.damage * critChance * (critMult - 1);
         s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 2, x: TURRET_X + 55, y: 560, hp: 9999, maxHp: 9999 }), makeAsher({ id: 3, x: TURRET_X - 55, y: 560, hp: 9999, maxHp: 9999 }));

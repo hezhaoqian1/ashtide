@@ -2221,14 +2221,14 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-scorch-fuel-air':
-      // Balanced turret fit (+0.35 on cinderlob, +0.20 with #36/#57) to avoid AUTO_PICK inflation
+      // Value #37 strongly when a burn source (cinderlob / #36 / #57) is present while staying selective (<100% locked)
       if (stats.burnDps > 0) {
         affinity += 0.35;
       } else if (
         state.expansionMods?.hasEmberDetonator === true ||
         state.expansionMods?.hasSlagMineStake === true
       ) {
-        affinity += 0.2;
+        affinity += 0.12;
       } else {
         affinity -= 0.15;
       }
@@ -2365,7 +2365,7 @@ export function chooseDraftCardIndex(
         effectivePartnerCount += 1;
       }
       const synergyBonusPerPartner =
-        choice.id === 'ballistics-scorch-fuel-air' ? 1.1 : 2.5;
+        choice.id === 'ballistics-scorch-fuel-air' ? 1.2 : 2.5;
       const synergyBonus = effectivePartnerCount * synergyBonusPerPartner;
 
       // Mild archetype cohesion bonus

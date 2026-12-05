@@ -7653,7 +7653,6 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         totalAshEarned: 640,
         unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
         selectedTurretId: 'mawbore',
-        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
       });
       backing.setItem(META_SAVE_BACKUP_KEY, bakV2Third); // primary unchanged ('{corrupt-primary')
       expect(tabA.syncFromStorage()).toBe(true);
@@ -7667,7 +7666,6 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         totalAshEarned: 900,
         unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'cinderlob'],
         selectedTurretId: 'mawbore',
-        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
       });
       backing.setItem(META_SAVE_BACKUP_KEY, bakV2Fourth);
       const selectRes = tabA.selectTurret('cinderlob');
@@ -7766,7 +7764,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         META_SAVE_BACKUP_KEY,
         makeV2Raw({
           ash: 100,
-          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+          onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
         }),
       );
       expect(freshTab.syncFromStorage()).toBe(true);
@@ -11644,6 +11642,470 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       );
       expect(rTrunc.data.ash).toBe(500);
       expect(rTrunc.data.selectedTurretId).toBe('mawbore');
+    }
+  });
+
+  it('Wave-17 [AUDIT-1 & AUDIT-3]: divergent cross-tab merge persists to disk (surviving reload while readOnly stays 0-write) & corrupted/non-meta card IDs in stale primary cannot bypass R54-D3 anti-duplication', () => {
+    // --- AUDIT-1: Cross-tab divergent monotonic merge MUST flush to storage so reload never drops local unlocks/stats ---
+    const backing = createMemoryStorage();
+    const tabA = new MetaProgressionStore(backing);
+    tabA.settleRun({ outcome: 'victory', finalTide: 12, kills: 220 });
+    expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(tabA.getState().stats.bestTide).toBe(12);
+
+    // Tab B writes a valid divergent snapshot (hull_reinforce Lv.1, bestTide 5, NO ridgebreaker)
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 80,
+        totalAshEarned: 100,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        bonusLevels: { hull_reinforce: 1 },
+        stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 60 },
+      }),
+    );
+
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(tabA.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(tabA.getState().stats.bestTide).toBe(12);
+
+    // Reload from disk -> MUST retain BOTH Tab A's ridgebreaker/bestTide:12 AND Tab B's hull_reinforce:1!
+    const reloaded = new MetaProgressionStore(backing);
+    expect(reloaded.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(reloaded.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(reloaded.getState().stats.bestTide).toBe(12);
+
+    // Verify steady-state O(1) after divergent flush: 0 writes & 0 JSON.parse on next syncFromStorage()
+    let spyWrites = 0;
+    const spyAfter = {
+      getItem: (k: string) => backing.getItem(k),
+      setItem: (k: string, v: string) => {
+        spyWrites += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k: string) => backing.removeItem(k),
+    };
+    const tabSteady = new MetaProgressionStore(spyAfter);
+    spyWrites = 0;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      expect(tabSteady.syncFromStorage()).toBe(false);
+      expect(spyWrites).toBe(0);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // readOnly divergent sync still performs 0 disk writes
+    let roWrites = 0;
+    const roBacking = createMemoryStorage();
+    saveMetaSave(
+      roBacking,
+      migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+      }),
+    );
+    const roStore = new MetaProgressionStore(
+      {
+        getItem: (k: string) => roBacking.getItem(k),
+        setItem: (k: string, v: string) => {
+          roWrites += 1;
+          roBacking.setItem(k, v);
+        },
+        removeItem: (k: string) => roBacking.removeItem(k),
+      },
+      { readOnly: true },
+    );
+    saveMetaSave(
+      roBacking,
+      migrateAndSanitizeMetaSave({
+        ash: 80,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        bonusLevels: { hull_reinforce: 1 },
+      }),
+    );
+    roWrites = 0;
+    expect(roStore.syncFromStorage()).toBe(true);
+    expect(roWrites).toBe(0);
+
+    // --- AUDIT-3: Corrupted/unknown extraCardSet string or non-meta canonical card in stale corrupted primary cannot bypass R54-D3 ---
+    const nonMetaCanonicalCardId = 'chassis-charge-capacitor';
+    expect(CARD_BY_ID[nonMetaCanonicalCardId]).toBeDefined();
+    expect(STARTER_CARD_IDS.includes(nonMetaCanonicalCardId)).toBe(false);
+    expect(META_GATED_CARD_IDS.has(nonMetaCanonicalCardId)).toBe(false);
+    expect(META_CARD_UNLOCK_BY_ID[nonMetaCanonicalCardId]).toBeUndefined();
+    for (const staleCards of [
+      ['ballistics-trifurcate-pri', 'unknown_corrupt_card'],
+      [nonMetaCanonicalCardId], // genuine non-meta canonical card absent from backup
+    ]) {
+      const corruptPrimaryWithArtifact = JSON.stringify({
+        v: 2,
+        checksum: 'bad_pri_artifact',
+        payload: {
+          schemaVersion: 2,
+          ash: 200,
+          totalAshEarned: 200,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: staleCards,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+        },
+      });
+      const corruptBackupPostBuy = JSON.stringify({
+        v: 2,
+        checksum: 'bad_bak_post_buy',
+        payload: {
+          schemaVersion: 2,
+          ash: 120, // 200 - 80 (ridgebreaker)
+          totalAshEarned: 200,
+          selectedTurretId: 'ridgebreaker',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          stats: { runsCompleted: 3, victories: 0, bestTide: 8, totalKills: 120 },
+        },
+      });
+      const salvaged = loadMetaSave(
+        createMemoryStorage({
+          [META_SAVE_KEY]: corruptPrimaryWithArtifact,
+          [META_SAVE_BACKUP_KEY]: corruptBackupPostBuy,
+        }),
+      );
+      expect(salvaged.status).toBe('repaired_corrupt');
+      expect(salvaged.data.ash).toBe(120); // MUST NOT duplicate +80 Ash back to 200!
+      expect(salvaged.data.selectedTurretId).toBe('ridgebreaker');
+    }
+
+    // --- Wave-17 R1 #1 [P1]: recoverFromReadError() metaGatedCardsOnly parity (Repro A & Repro B) ---
+    for (const artifactCard of ['corrupt-card-id', nonMetaCanonicalCardId] as const) {
+      // Repro A: verified primary at boot + transient backup SecurityError -> both keys corrupt with card artifact & ash:0 -> MUST keep verified ash:500 & ridgebreaker!
+      const backingA = createMemoryStorage();
+      saveMetaSave(
+        backingA,
+        migrateAndSanitizeMetaSave({
+          ash: 500,
+          totalAshEarned: 500,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          stats: { runsCompleted: 10, victories: 2, bestTide: 15, totalKills: 300 },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        }),
+      );
+      let blockBackupA = true;
+      const storeA = new MetaProgressionStore({
+        getItem: (key: string) => {
+          if (blockBackupA && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Transient backup SecurityError', 'SecurityError');
+          }
+          return backingA.getItem(key);
+        },
+        setItem: (k: string, v: string) => backingA.setItem(k, v),
+        removeItem: (k: string) => backingA.removeItem(k),
+      });
+      expect(storeA.getLoadStatus()).toBe('ok');
+      expect(storeA.getLastSaveResult().ok).toBe(false);
+      expect(storeA.getState().ash).toBe(500);
+      expect(storeA.getState().selectedTurretId).toBe('ridgebreaker');
+
+      backingA.setItem(META_SAVE_KEY, '{corrupt');
+      backingA.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify({
+          v: 2,
+          checksum: 'bad_bak_wipe_attempt',
+          payload: {
+            schemaVersion: 2,
+            ash: 0,
+            totalAshEarned: 500,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ashrain',
+            unlockedCardIds: [artifactCard],
+            stats: { runsCompleted: 10, victories: 2, bestTide: 15, totalKills: 300 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          },
+        }),
+      );
+      blockBackupA = false;
+      storeA.syncFromStorage();
+      expect(storeA.getState().ash).toBe(500);
+      expect(storeA.getState().selectedTurretId).toBe('ridgebreaker');
+      const reloadA = new MetaProgressionStore(backingA);
+      expect(reloadA.getState().ash).toBe(500);
+      expect(reloadA.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // Repro B: unverified repaired_corrupt boot (hadVerifiedBootState === false, pendingMutations === 0) with ash:500/ridgebreaker/runs:10 ->
+      // stale corrupt .bak (ash:20/ashrain/runs:1) carrying artifactCard MUST trigger salvagedStrictlyOlder and preserve exact ash:500 & ridgebreaker!
+      const backingB2 = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 2,
+          checksum: 'bad_boot_repaired_primary',
+          payload: {
+            schemaVersion: 2,
+            ash: 500,
+            totalAshEarned: 500,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ridgebreaker',
+            stats: { runsCompleted: 10, victories: 2, bestTide: 15, totalKills: 300 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          },
+        }),
+      });
+      let blockBackupB2 = true;
+      const storeB2 = new MetaProgressionStore({
+        getItem: (key: string) => {
+          if (blockBackupB2 && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Transient backup SecurityError', 'SecurityError');
+          }
+          return backingB2.getItem(key);
+        },
+        setItem: (k: string, v: string) => backingB2.setItem(k, v),
+        removeItem: (k: string) => backingB2.removeItem(k),
+      });
+      expect(storeB2.getLoadStatus()).toBe('repaired_corrupt');
+      expect(storeB2.getLastSaveResult().ok).toBe(false);
+      expect(storeB2.getState().ash).toBe(500);
+      expect(storeB2.getState().selectedTurretId).toBe('ridgebreaker');
+
+      backingB2.setItem(META_SAVE_KEY, '{corrupt');
+      backingB2.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify({
+          v: 2,
+          checksum: 'bad_stale_bak',
+          payload: {
+            schemaVersion: 2,
+            ash: 20,
+            totalAshEarned: 20,
+            unlockedTurretIds: ['ashrain'],
+            selectedTurretId: 'ashrain',
+            unlockedCardIds: [artifactCard],
+            stats: { runsCompleted: 1, victories: 0, bestTide: 3, totalKills: 20 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          },
+        }),
+      );
+      blockBackupB2 = false;
+      storeB2.syncFromStorage();
+      expect(storeB2.getState().ash).toBe(500);
+      expect(storeB2.getState().selectedTurretId).toBe('ridgebreaker');
+      const reloadB2 = new MetaProgressionStore(backingB2);
+      expect(reloadB2.getState().ash).toBe(500);
+      expect(reloadB2.getState().selectedTurretId).toBe('ridgebreaker');
+    }
+
+    // --- Wave-17 R1 #2 [P1]: recoverFromReadError() persists divergent cross-tab merge (0-write on healthy non-divergent & readOnly) ---
+    {
+      const backingRec = createMemoryStorage();
+      saveMetaSave(
+        backingRec,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          stats: { runsCompleted: 1, victories: 1, bestTide: 12, totalKills: 220 },
+        }),
+      );
+      let blockFutureRec = true;
+      const storeRec = new MetaProgressionStore({
+        getItem: (key: string) => {
+          if (blockFutureRec && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future key SecurityError', 'SecurityError');
+          }
+          return backingRec.getItem(key);
+        },
+        setItem: (k: string, v: string) => backingRec.setItem(k, v),
+        removeItem: (k: string) => backingRec.removeItem(k),
+      });
+      expect(storeRec.getLastSaveResult().ok).toBe(false);
+      // Tab B saves healthy divergent v2 snapshot (hull_reinforce: 1, missing ridgebreaker & bestTide: 12)
+      saveMetaSave(
+        backingRec,
+        migrateAndSanitizeMetaSave({
+          ash: 80,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: { hull_reinforce: 1 },
+          stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 60 },
+        }),
+      );
+      blockFutureRec = false;
+      expect(storeRec.syncFromStorage()).toBe(true);
+      expect(storeRec.getLastSaveResult().ok).toBe(true);
+      expect(storeRec.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(storeRec.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(storeRec.getState().stats.bestTide).toBe(12);
+      // Reload MUST preserve both Tab A's ridgebreaker/bestTide:12 AND Tab B's hull_reinforce:1
+      const reloadRec = new MetaProgressionStore(backingRec);
+      expect(reloadRec.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(reloadRec.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(reloadRec.getState().stats.bestTide).toBe(12);
+      expect(reloadRec.getState().stats.victories).toBe(1);
+
+      // Healthy non-divergent readError recovery performs 0 writes
+      const backingNonDiv = createMemoryStorage();
+      const nonDivSnap = migrateAndSanitizeMetaSave({
+        ash: 80,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        bonusLevels: { hull_reinforce: 1 },
+      });
+      saveMetaSave(backingNonDiv, nonDivSnap);
+      let blockNonDiv = true;
+      let nonDivWrites = 0;
+      const storeNonDiv = new MetaProgressionStore({
+        getItem: (key: string) => {
+          if (blockNonDiv && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future key SecurityError', 'SecurityError');
+          }
+          return backingNonDiv.getItem(key);
+        },
+        setItem: (k: string, v: string) => {
+          nonDivWrites += 1;
+          backingNonDiv.setItem(k, v);
+        },
+        removeItem: (k: string) => backingNonDiv.removeItem(k),
+      });
+      blockNonDiv = false;
+      nonDivWrites = 0;
+      storeNonDiv.syncFromStorage();
+      expect(nonDivWrites).toBe(0);
+      expect(storeNonDiv.getLastSaveResult().ok).toBe(true);
+
+      // readOnly divergent readError recovery performs 0 writes
+      const backingRoRec = createMemoryStorage();
+      saveMetaSave(
+        backingRoRec,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+        }),
+      );
+      let blockRoRec = true;
+      let roRecWrites = 0;
+      const storeRoRec = new MetaProgressionStore(
+        {
+          getItem: (key: string) => {
+            if (blockRoRec && key === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Transient future key SecurityError', 'SecurityError');
+            }
+            return backingRoRec.getItem(key);
+          },
+          setItem: (k: string, v: string) => {
+            roRecWrites += 1;
+            backingRoRec.setItem(k, v);
+          },
+          removeItem: (k: string) => backingRoRec.removeItem(k),
+        },
+        { readOnly: true },
+      );
+      saveMetaSave(
+        backingRoRec,
+        migrateAndSanitizeMetaSave({
+          ash: 80,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          bonusLevels: { hull_reinforce: 1 },
+        }),
+      );
+      blockRoRec = false;
+      roRecWrites = 0;
+      expect(storeRoRec.syncFromStorage()).toBe(true);
+      expect(roRecWrites).toBe(0);
+    }
+
+    // --- Wave-17 R1 #3 [P1]: divergent corrupt-primary + valid .bak merge heals to disk and survives reload ---
+    {
+      const backingBakDiv = createMemoryStorage();
+      saveMetaSave(
+        backingBakDiv,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          stats: { runsCompleted: 1, victories: 1, bestTide: 12, totalKills: 220 },
+        }),
+      );
+      const tabABak = new MetaProgressionStore(backingBakDiv);
+      // Primary corrupts while .bak holds Tab B's divergent valid v2 save
+      backingBakDiv.setItem(META_SAVE_KEY, '{corrupt-primary');
+      backingBakDiv.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify(
+          createMetaSaveEnvelope(
+            migrateAndSanitizeMetaSave({
+              ash: 80,
+              totalAshEarned: 100,
+              unlockedTurretIds: ['ashrain'],
+              selectedTurretId: 'ashrain',
+              bonusLevels: { hull_reinforce: 1 },
+              stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 60 },
+            }),
+          ),
+        ),
+      );
+      expect(tabABak.syncFromStorage()).toBe(true);
+      expect(tabABak.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(tabABak.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(tabABak.getState().stats.bestTide).toBe(12);
+      expect(tabABak.getState().stats.victories).toBe(1);
+      // Reload MUST preserve all merged progress from both Tab A and .bak!
+      const reloadBakDiv = new MetaProgressionStore(backingBakDiv);
+      expect(reloadBakDiv.getLoadStatus()).toBe('ok');
+      expect(reloadBakDiv.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(reloadBakDiv.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(reloadBakDiv.getState().stats.bestTide).toBe(12);
+      expect(reloadBakDiv.getState().stats.victories).toBe(1);
+
+      // readOnly corrupt-primary + divergent .bak performs 0 writes
+      const backingRoBak = createMemoryStorage();
+      saveMetaSave(
+        backingRoBak,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+        }),
+      );
+      let roBakWrites = 0;
+      const roBakStore = new MetaProgressionStore(
+        {
+          getItem: (k: string) => backingRoBak.getItem(k),
+          setItem: (k: string, v: string) => {
+            roBakWrites += 1;
+            backingRoBak.setItem(k, v);
+          },
+          removeItem: (k: string) => backingRoBak.removeItem(k),
+        },
+        { readOnly: true },
+      );
+      backingRoBak.setItem(META_SAVE_KEY, '{corrupt-primary');
+      backingRoBak.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify(
+          createMetaSaveEnvelope(
+            migrateAndSanitizeMetaSave({
+              ash: 80,
+              totalAshEarned: 100,
+              unlockedTurretIds: ['ashrain'],
+              bonusLevels: { hull_reinforce: 1 },
+            }),
+          ),
+        ),
+      );
+      roBakWrites = 0;
+      expect(roBakStore.syncFromStorage()).toBe(true);
+      expect(roBakWrites).toBe(0);
     }
   });
 });

@@ -1788,4 +1788,538 @@ describe('R41-C / R45 DamageNumbers Boss Crown Past-120ms & Non-Boss Full-Hull A
       'Precondition: Boss encroachment must trigger tryRelocateSlotOutOfBossSilhouette() eviction',
     ).toBe(true);
   });
+
+  it('[R48-J3a · Moving Boss Backoff Reset] Boss moving > 4px immediately resets bossSilhouetteBackoffFrames to re-evade hull, while stationary/micro-drift (<= 4px) preserves 12-frame backoff', () => {
+    const compactBounds: RenderRoadBounds = {
+      left: 50,
+      right: 490,
+      top: 220,
+      bottom: 560,
+      orientation: 'vertical',
+    };
+    const pool = new DamageNumberPool(
+      { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+      20264801,
+      compactBounds,
+    );
+    const bossX = 270;
+    let bossY = 380;
+    const bossR = 44;
+    pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+
+    // Fill compact road with 58 popups so saturation forces >= 3 slots to rest inside Boss
+    // silhouette and stamp bossSilhouetteBackoffFrames = 12 (matching R40-E7b saturation state).
+    const blockerTargets = new Map<string, { x: number; y: number }>();
+    for (let i = 0; i < 58; i += 1) {
+      const col = i % 8;
+      const row = Math.floor(i / 8);
+      const x = 82 + col * 54;
+      const y = 256 + row * 40;
+      const tid = `backoff-mob-${i}`;
+      blockerTargets.set(tid, { x, y });
+      pool.spawn({
+        x,
+        y,
+        damage: 35 + (i % 9) * 4,
+        isCrit: i % 11 === 0,
+        armorMitigated: i % 7 === 0,
+        targetId: tid,
+        entityX: x,
+        entityY: y,
+        entityRadius: 12,
+      });
+    }
+
+    pool.update(16.67);
+    const warmupView = pool.getActiveView();
+    const overlappingIds: number[] = [];
+    for (const it of warmupView) {
+      if (overlapsBossSilhouette(it, bossX, bossY, bossR)) {
+        overlappingIds.push(it.id);
+      }
+    }
+    expect(
+      overlappingIds.length,
+      'Precondition: saturated warmup must leave >= 3 slots in Boss silhouette backoff',
+    ).toBeGreaterThanOrEqual(3);
+
+    const internals = pool as unknown as {
+      bossSilhouetteBackoffFrames: Uint8Array;
+      slots: Array<{ active: boolean; id: number }>;
+    };
+    const getMaxBackoffForOverlapping = (): number => {
+      let maxB = 0;
+      for (let i = 0; i < internals.slots.length; i += 1) {
+        const s = internals.slots[i];
+        if (s && s.active && overlappingIds.includes(s.id)) {
+          const b = internals.bossSilhouetteBackoffFrames[i] ?? 0;
+          if (b > maxB) {
+            maxB = b;
+          }
+        }
+      }
+      return maxB;
+    };
+    expect(
+      getMaxBackoffForOverlapping(),
+      'Precondition: saturated Boss-overlapping slots must hold active 12-frame backoff (11 after warmup tick)',
+    ).toBeGreaterThanOrEqual(11);
+    const backoffBeforeMicro = getMaxBackoffForOverlapping();
+
+    // 1. Stationary / micro-drift (<= 4px, e.g. +2px) MUST preserve backoff (no premature reset)
+    const evictSpy = vi.spyOn(
+      pool as unknown as { tryRelocateSlotOutOfBossSilhouette: (...args: unknown[]) => boolean },
+      'tryRelocateSlotOutOfBossSilhouette',
+    );
+    bossY += 2;
+    pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+    expect(
+      getMaxBackoffForOverlapping(),
+      'R48-J3a: micro-drift <= 4px must preserve backoff without resetting to 0',
+    ).toBe(backoffBeforeMicro);
+    pool.update(16.67);
+    pool.getActiveView();
+    expect(
+      evictSpy.mock.calls.length,
+      'R48-J3a: backed-off slots must stay throttled when Boss moves <= 4px',
+    ).toBe(0);
+    expect(
+      getMaxBackoffForOverlapping(),
+      'R48-J3a: backoff decrements by 1 after 1 tick of <= 4px drift',
+    ).toBe(backoffBeforeMicro - 1);
+
+    // 2. Live Boss moving > 4px (+10px) MUST immediately reset bossSilhouetteBackoffFrames to 0
+    //    and attempt immediate eviction instead of sleeping through 11 remaining frames!
+    evictSpy.mockClear();
+    bossY += 10;
+    pool.setBossSilhouetteExclusion(bossX, bossY, bossR);
+    expect(
+      getMaxBackoffForOverlapping(),
+      'R48-J3a: Boss move > 4px must immediately reset bossSilhouetteBackoffFrames to 0',
+    ).toBe(0);
+    pool.update(16.67);
+    const afterMoveView = pool.getActiveView();
+    expect(
+      evictSpy.mock.calls.length,
+      'R48-J3a: moving Boss (> 4px) must immediately invoke Boss-silhouette eviction',
+    ).toBeGreaterThan(0);
+    for (const it of afterMoveView) {
+      assertInsideBounds(it, compactBounds, `R48-J3a compact afterMove id=${it.id}`);
+    }
+
+    // 3. Dedicated unblocked re-evasion proof: once a backed-off slot has open flank space and
+    //    the Boss moves > 4px, it immediately escapes with 0 Boss silhouette overlap on that frame!
+    const livePool = new DamageNumberPool(
+      { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+      20264802,
+      TOP_66_BOUNDS,
+    );
+    const liveBossX = 270;
+    let liveBossY = 260;
+    const liveBossR = 44;
+    const solo = livePool.spawn({
+      x: liveBossX,
+      y: liveBossY + 44,
+      damage: 42,
+      isCrit: false,
+      armorMitigated: false,
+      entityX: liveBossX,
+      entityY: liveBossY + 44,
+      entityRadius: 14,
+    });
+    livePool.update(130);
+    // Activate Boss directly over solo, then simulate solo currently being inside 12-frame backoff
+    livePool.setBossSilhouetteExclusion(liveBossX, liveBossY, liveBossR);
+    const liveInternals = livePool as unknown as {
+      bossSilhouetteBackoffFrames: Uint8Array;
+      slots: Array<{ active: boolean; id: number; x: number; y: number; startX: number; startY: number }>;
+    };
+    const soloIdx = liveInternals.slots.findIndex((s) => s.active && s.id === solo.id);
+    expect(soloIdx).toBeGreaterThanOrEqual(0);
+    const soloSlot = liveInternals.slots[soloIdx]!;
+    soloSlot.x = liveBossX;
+    soloSlot.y = liveBossY;
+    soloSlot.startX = liveBossX;
+    soloSlot.startY = liveBossY;
+    liveInternals.bossSilhouetteBackoffFrames[soloIdx] = 10;
+
+    // Micro-move (2px <= 4px) keeps backoff active; large move (8px > 4px) clears backoff and immediately evicts!
+    liveBossY += 2;
+    livePool.setBossSilhouetteExclusion(liveBossX, liveBossY, liveBossR);
+    expect(liveInternals.bossSilhouetteBackoffFrames[soloIdx]).toBe(10);
+
+    liveBossY += 8;
+    livePool.setBossSilhouetteExclusion(liveBossX, liveBossY, liveBossR);
+    expect(liveInternals.bossSilhouetteBackoffFrames[soloIdx]).toBe(0);
+    livePool.update(16.67);
+    const escapedView = livePool.getActiveView();
+    const escaped = escapedView.find((it) => it.id === solo.id)!;
+    assertInsideBounds(escaped, TOP_66_BOUNDS, 'R48-J3a moving Boss escaped');
+    expect(
+      overlapsBossSilhouette(escaped, liveBossX, liveBossY, liveBossR),
+      `R48-J3a: slot (${escaped.x.toFixed(1)},${escaped.y.toFixed(1)}) must immediately vacate moving Boss (${liveBossX},${liveBossY})`,
+    ).toBe(false);
+  });
+
+  it('[R48-J3b · Wall-Clamped Boss Silhouette Escape] Boss squeezing a left/right/corner wall-clamped popup immediately shifts it vertically above crown / below jaw / opposite flank with 0 hull penetration and 0 OOB', () => {
+    const bossR = 46;
+    const realExtents = {
+      halfWidth: bossR * 1.12,
+      topExtent: bossR * 1.08,
+      bottomExtent: bossR * 1.18,
+    } as const;
+    const overlapsRealHull = (
+      x: number,
+      y: number,
+      boxWidth: number,
+      boxHeight: number,
+      bx: number,
+      by: number,
+    ): boolean => {
+      const halfW = boxWidth * 0.5;
+      const halfH = boxHeight * 0.5;
+      return (
+        Math.abs(x - bx) < halfW + realExtents.halfWidth - 1e-4 &&
+        y + halfH > by - realExtents.topExtent + 1e-4 &&
+        y - halfH < by + realExtents.bottomExtent - 1e-4
+      );
+    };
+
+    // Test both left-wall & right-wall squeezes (including top-left corner forcing downward below-jaw escape!)
+    const wallScenarios = [
+      { label: 'left-wall-mid', bounds: TOP_66_BOUNDS, startBx: 215, stepBx: -10, by: 280, popupX: 104, isCrit: true },
+      { label: 'right-wall-mid', bounds: TOP_66_BOUNDS, startBx: 325, stepBx: 10, by: 280, popupX: 436, isCrit: true },
+      { label: 'left-top-corner', bounds: TOP_134_BOUNDS, startBx: 195, stepBx: -10, by: 198, popupX: 88, isCrit: false },
+      { label: 'right-top-corner', bounds: TOP_134_BOUNDS, startBx: 345, stepBx: 10, by: 198, popupX: 452, isCrit: false },
+    ] as const;
+
+    for (const sc of wallScenarios) {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20264810 + sc.startBx,
+        sc.bounds,
+      );
+      let bx = sc.startBx;
+      pool.setBossSilhouetteExclusion(bx, sc.by, bossR, realExtents);
+
+      const spawned = pool.spawn({
+        x: sc.popupX,
+        y: sc.by + 44,
+        damage: sc.isCrit ? 128 : 44,
+        isCrit: sc.isCrit,
+        armorMitigated: false,
+      });
+      pool.update(130);
+      const initView = pool.getActiveView();
+      const initItem = initView.find((it) => it.id === spawned.id)!;
+      expect(
+        overlapsRealHull(initItem.x, initItem.y, initItem.boxWidth, initItem.boxHeight, bx, sc.by),
+        `Precondition ${sc.label}: popup starts clear between wall and Boss`,
+      ).toBe(false);
+
+      let prevX = initItem.x;
+      let prevY = initItem.y;
+      let maxJump = 0;
+
+      for (let f = 0; f < 10; f += 1) {
+        bx += sc.stepBx;
+        pool.setBossSilhouetteExclusion(bx, sc.by, bossR, realExtents);
+
+        // Inspect immediate post-setBossSilhouetteExclusion slot state (before resolveActiveCollisions)
+        // to confirm holdSlotOutsideBossSilhouette itself executes wall-clamped vertical/flank escape!
+        const internals = pool as unknown as {
+          slots: Array<{ active: boolean; id: number; x: number; y: number; boxWidth: number; boxHeight: number }>;
+        };
+        const rawSlot = internals.slots.find((s) => s.active && s.id === spawned.id)!;
+        expect(
+          overlapsRealHull(rawSlot.x, rawSlot.y, rawSlot.boxWidth, rawSlot.boxHeight, bx, sc.by),
+          `R48-J3b ${sc.label} f=${f}: immediate holdSlotOutsideBossSilhouette left slot (${rawSlot.x.toFixed(1)},${rawSlot.y.toFixed(1)}) pinned inside wall-hugging Boss (${bx},${sc.by})`,
+        ).toBe(false);
+
+        pool.update(16.67);
+        const view = pool.getActiveView();
+        expect(countDamageNumberOverlaps(view), `R48-J3b ${sc.label} f=${f} overlaps`).toBe(0);
+        const live = view.find((it) => it.id === spawned.id)!;
+        assertInsideBounds(live, sc.bounds, `R48-J3b ${sc.label} f=${f}`);
+        expect(
+          overlapsRealHull(live.x, live.y, live.boxWidth, live.boxHeight, bx, sc.by),
+          `R48-J3b ${sc.label} f=${f}: settled popup (${live.x.toFixed(1)},${live.y.toFixed(1)}) penetrated wall-hugging Boss (${bx},${sc.by})`,
+        ).toBe(false);
+        const jump = Math.hypot(live.x - prevX, live.y - prevY);
+        if (jump > maxJump) {
+          maxJump = jump;
+        }
+        prevX = live.x;
+        prevY = live.y;
+      }
+
+      expect(
+        maxJump,
+        `R48-J3b ${sc.label}: wall-clamped escape max single-frame jump (${maxJump.toFixed(1)}px) must stay <= 145px`,
+      ).toBeLessThanOrEqual(145);
+    }
+  });
+
+  it('[R48-J3a · Real Boss Hull Silhouette Extents (1.12r / 1.08r / 1.18r)] optional hull extents keep 0 overlap across armor wings, crown spikes, and lower jaw at spawn & live flight while preserving default fallback', () => {
+    const bossR = 46;
+    const extents = {
+      halfWidth: bossR * 1.12,
+      topExtent: bossR * 1.08,
+      bottomExtent: bossR * 1.18,
+    } as const;
+    const overlapsExtended = (item: DamageNumberItem, bx: number, by: number): boolean => {
+      const halfW = item.boxWidth * 0.5;
+      const halfH = item.boxHeight * 0.5;
+      return (
+        Math.abs(item.x - bx) < halfW + extents.halfWidth - 1e-4 &&
+        item.y + halfH > by - extents.topExtent + 1e-4 &&
+        item.y - halfH < by + extents.bottomExtent - 1e-4
+      );
+    };
+
+    const pool = new DamageNumberPool(
+      { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+      20264820,
+      TOP_66_BOUNDS,
+    );
+    let bossX = 270;
+    let bossY = 260;
+    pool.setBossSilhouetteExclusion(bossX, bossY, bossR, extents);
+
+    // Probe escorts positioned specifically inside the delta bands between legacy (0.9 / 1.0 / 0.85)
+    // and real Boss hull (1.12r wings, 1.08r crown spikes, 1.18r lower jaw)!
+    const probes = [
+      { id: 'wing-l', x: bossX - bossR * 1.02, y: bossY + 12 },
+      { id: 'wing-r', x: bossX + bossR * 1.02, y: bossY + 12 },
+      { id: 'crown-top', x: bossX, y: bossY - bossR * 1.04 + 28 },
+      { id: 'jaw-bot', x: bossX, y: bossY + bossR * 1.02 + 28 },
+    ] as const;
+
+    for (const p of probes) {
+      const spawned = pool.spawn({
+        x: p.x,
+        y: p.y,
+        damage: 48,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: p.id,
+        entityX: p.x,
+        entityY: p.y,
+        entityRadius: 14,
+      });
+      assertInsideBounds(spawned, TOP_66_BOUNDS, `R48-J3a hull spawn ${p.id}`);
+      expect(
+        overlapsExtended(spawned, bossX, bossY),
+        `R48-J3a hull spawn ${p.id}: (${spawned.x.toFixed(1)},${spawned.y.toFixed(1)}) overlapped 1.12r/1.08r/1.18r real hull`,
+      ).toBe(false);
+    }
+
+    // Track 24 frames of weaving & advancing Boss with continuous spawns
+    const prevPos = new Map<number, { x: number; y: number }>();
+    for (const it of pool.getActiveView()) {
+      prevPos.set(it.id, { x: it.x, y: it.y });
+    }
+    for (let f = 0; f < 24; f += 1) {
+      bossX = 270 + Math.sin(f * 0.35) * 30;
+      bossY += 4.5;
+      pool.setBossSilhouetteExclusion(bossX, bossY, bossR, extents);
+      if (f % 4 === 0) {
+        pool.spawn({
+          x: bossX + (f % 8 === 0 ? -bossR * 1.04 : bossR * 1.04),
+          y: bossY + 16,
+          damage: f % 8 === 0 ? 118 : 42,
+          isCrit: f % 8 === 0,
+          armorMitigated: false,
+          entityX: bossX + (f % 8 === 0 ? -bossR * 1.04 : bossR * 1.04),
+          entityY: bossY + 16,
+          entityRadius: 14,
+        });
+      }
+      pool.update(16.67);
+      const view = pool.getActiveView();
+      expect(countDamageNumberOverlaps(view), `R48-J3a hull flight f=${f} overlaps`).toBe(0);
+      for (const it of view) {
+        assertInsideBounds(it, TOP_66_BOUNDS, `R48-J3a hull flight f=${f} id=${it.id}`);
+        expect(
+          overlapsExtended(it, bossX, bossY),
+          `R48-J3a hull flight f=${f} id=${it.id}: (${it.x.toFixed(1)},${it.y.toFixed(1)}) overlapped real hull (${bossX.toFixed(1)},${bossY.toFixed(1)})`,
+        ).toBe(false);
+        const prev = prevPos.get(it.id);
+        if (prev !== undefined) {
+          expect(
+            Math.hypot(it.x - prev.x, it.y - prev.y),
+            `R48-J3a hull flight f=${f} id=${it.id} jump <= 145px`,
+          ).toBeLessThanOrEqual(145);
+        }
+        prevPos.set(it.id, { x: it.x, y: it.y });
+      }
+    }
+
+    // Verify invalid extent fields safely fall back to default ratios (zero NaN/OOB)
+    pool.clear();
+    pool.setBossSilhouetteExclusion(270, 260, bossR, {
+      halfWidth: Number.NaN,
+      topExtent: -10,
+      bottomExtent: 0,
+    });
+    const fallbackItem = pool.spawn({
+      x: 270,
+      y: 260,
+      damage: 40,
+      isCrit: false,
+      armorMitigated: false,
+    });
+    assertInsideBounds(fallbackItem, TOP_66_BOUNDS, 'R48-J3a invalid extents fallback');
+    expect(overlapsBossSilhouette(fallbackItem, 270, 260, bossR)).toBe(false);
+  });
+
+  it('[R50-J3 · frameSyncOrigin Jump Cap on Boss Silhouette Repositioning] sudden Boss teleport and compound Boss-push + neighbor-collision both enforce single-frame jump <= 145px while escaping cleanly', () => {
+    // Part A: Sudden Boss vertical teleport (+260px) directly onto a mid-lifetime crit popup
+    // previously below the Boss (wasBot = true). Without jump-capped holdSlotOutsideBossSilhouette,
+    // holding the stale bottom side flings the popup > 152px (> 145px) instead of escaping ~6px above crown!
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265001,
+        TOP_66_BOUNDS,
+      );
+      const bossR = 52;
+      pool.setBossSilhouetteExclusion(270, 120, bossR);
+
+      const critPopup = pool.spawn({
+        x: 270,
+        y: 355,
+        damage: 128,
+        isCrit: true,
+        armorMitigated: false,
+      });
+      pool.update(130);
+      const before = pool.getActiveView().find((it) => it.id === critPopup.id)!;
+      const beforeX = before.x;
+      const beforeY = before.y;
+      const beforeHalfH = before.boxHeight * 0.5;
+      expect(beforeY, 'Precondition: crit starts well below initial Boss at y=120').toBeGreaterThan(260);
+
+      // Teleport Boss so crit sits just inside new Boss top crown (nearest edge ~6px up, stale bottom > 152px down!)
+      const teleportBossY = beforeY + bossR + beforeHalfH - 5;
+      pool.setBossSilhouetteExclusion(270, teleportBossY, bossR);
+      pool.update(16.67);
+      const after = pool.getActiveView().find((it) => it.id === critPopup.id)!;
+      assertInsideBounds(after, TOP_66_BOUNDS, 'R50-J3 PartA teleport');
+      expect(
+        overlapsBossSilhouette(after, 270, teleportBossY, bossR),
+        `R50-J3 PartA: crit (${after.x.toFixed(1)},${after.y.toFixed(1)}) must vacate teleported Boss (270,${teleportBossY.toFixed(1)})`,
+      ).toBe(false);
+      const jump = Math.hypot(after.x - beforeX, after.y - beforeY);
+      expect(
+        jump,
+        `R50-J3 PartA: sudden Boss teleport single-frame jump (${jump.toFixed(1)}px) must stay <= 145px`,
+      ).toBeLessThanOrEqual(145);
+    }
+
+    // Part B: Compound setBossSilhouetteExclusion push (+85px) landing on a dense neighbor column,
+    // followed by same-frame update() + resolveActiveCollisions(). Verifies setBossSilhouetteExclusion
+    // records frameSyncOrigin so resolveActiveCollisions() enforces the combined <= 145px jump cap!
+    {
+      const pool = new DamageNumberPool(
+        { maxActive: 64, handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20265002,
+        TOP_134_BOUNDS,
+      );
+      const bossR = 50;
+      const hullExtents = {
+        halfWidth: bossR * 1.12,
+        topExtent: bossR * 1.08,
+        bottomExtent: bossR * 1.18,
+      } as const;
+      const startBossY = 178;
+      pool.setBossSilhouetteExclusion(270, startBossY, bossR, hullExtents);
+
+      // Crit popup A sits cleanly right below Boss lower jaw (startBossY + 59 = 237 -> crit center ~ 282 after rise)
+      const popupA = pool.spawn({
+        x: 270,
+        y: 312,
+        damage: 128,
+        isCrit: true,
+        armorMitigated: false,
+      });
+
+      // Place a dense wall of neighbors directly in A's downward push landing zone (y = 355..475)
+      for (const nx of [210, 270, 330]) {
+        for (const ny of [380, 418, 456, 494]) {
+          pool.spawn({
+            x: nx,
+            y: ny,
+            damage: 52,
+            isCrit: false,
+            armorMitigated: false,
+          });
+        }
+      }
+
+      pool.update(130);
+      const beforeView = pool.getActiveView();
+      expect(countDamageNumberOverlaps(beforeView)).toBe(0);
+      const prevPos = new Map<number, { x: number; y: number }>();
+      for (const it of beforeView) {
+        prevPos.set(it.id, { x: it.x, y: it.y });
+      }
+      const beforeA = beforeView.find((it) => it.id === popupA.id)!;
+      const beforeAX = beforeA.x;
+      const beforeAY = beforeA.y;
+      expect(beforeAY, 'Precondition: popupA rests directly below Boss lower jaw').toBeGreaterThan(
+        startBossY + hullExtents.bottomExtent,
+      );
+
+      // Surge Boss downward +85px (nextBossY = 263): top crown escape (263 - 54 - 38.5 = 170.5 < minY ~ 194.5)
+      // is blocked by TOP_134_BOUNDS and horizontal flanks are > 105px away, so holdSlotOutsideBossSilhouette
+      // pushes A ~+85px straight down onto the neighbor wall and records frameSyncOrigin!
+      const nextBossY = startBossY + 85;
+      pool.setBossSilhouetteExclusion(270, nextBossY, bossR, hullExtents);
+
+      const internals = pool as unknown as {
+        hasFrameSyncOrigin: Uint8Array;
+        slots: Array<{ active: boolean; id: number }>;
+      };
+      const slotIdxA = internals.slots.findIndex((s) => s.active && s.id === popupA.id);
+      expect(slotIdxA).toBeGreaterThanOrEqual(0);
+      expect(
+        internals.hasFrameSyncOrigin[slotIdxA],
+        'R50-J3 PartB: setBossSilhouetteExclusion must record frameSyncOrigin when repositioning a slot',
+      ).toBe(1);
+
+      pool.update(16.67);
+      const afterView = pool.getActiveView();
+      expect(countDamageNumberOverlaps(afterView), 'R50-J3 PartB 0 overlaps').toBe(0);
+
+      let maxJump = 0;
+      let worstDetail = '';
+      for (const it of afterView) {
+        assertInsideBounds(it, TOP_134_BOUNDS, `R50-J3 PartB id=${it.id}`);
+        const prev = prevPos.get(it.id);
+        if (prev !== undefined) {
+          const jump = Math.hypot(it.x - prev.x, it.y - prev.y);
+          if (jump > maxJump) {
+            maxJump = jump;
+            worstDetail = `id=${it.id} (${prev.x.toFixed(1)},${prev.y.toFixed(1)})->(${it.x.toFixed(1)},${it.y.toFixed(1)}) jump=${jump.toFixed(1)}px`;
+          }
+        }
+      }
+      const afterA = afterView.find((it) => it.id === popupA.id)!;
+      expect(
+        Math.hypot(afterA.x - beforeAX, afterA.y - beforeAY),
+        'Precondition: Boss surge must actively displace popupA',
+      ).toBeGreaterThan(20);
+      expect(
+        Math.abs(afterA.x - 270) < afterA.boxWidth * 0.5 + hullExtents.halfWidth - 1e-4 &&
+          afterA.y + afterA.boxHeight * 0.5 > nextBossY - hullExtents.topExtent + 1e-4 &&
+          afterA.y - afterA.boxHeight * 0.5 < nextBossY + hullExtents.bottomExtent - 1e-4,
+        `R50-J3 PartB: popupA (${afterA.x.toFixed(1)},${afterA.y.toFixed(1)}) must stay clear of surged Boss hull`,
+      ).toBe(false);
+      expect(
+        maxJump,
+        `R50-J3 PartB: combined setBossSilhouetteExclusion + resolveActiveCollisions single-frame jump must stay <= 145px (got ${worstDetail})`,
+      ).toBeLessThanOrEqual(145);
+    }
+  });
 });

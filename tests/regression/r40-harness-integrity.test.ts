@@ -1718,6 +1718,217 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R43-4] evaluateComparableMultiRunSpread environment/seed/outcome/metaLoadStatus parity', () => {
+    const makeComparableStress = (
+      p50: number,
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport => {
+      const {
+        environment: envOverride,
+        gameplay: gameplayOverride,
+        performance: perfOverride,
+        ...restOverrides
+      } = overrides ?? {};
+      return makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        ...restOverrides,
+        environment: {
+          screenshotsEnabled: false,
+          ...envOverride,
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          ...gameplayOverride,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          combatFrameWorkMs: {
+            count: 1000,
+            min: p50 * 0.7,
+            avg: p50,
+            p50,
+            p95: p50 * 1.4,
+            p99: p50 * 1.8,
+            max: p50 * 2,
+          },
+          ...perfOverride,
+        },
+      });
+    };
+
+    it('normalizes ephemeral per-session chromeFlags (--user-data-dir / --remote-debugging-port) while rejecting substantive chromeVersion, platform, and chromeFlags mismatches', () => {
+      const makeRealisticFlags = (
+        profileSuffix: string,
+        debugPort: number,
+        extraFlags: readonly string[] = [],
+      ): readonly string[] => [
+        '--headless=new',
+        `--remote-debugging-port=${debugPort}`,
+        '--remote-debugging-address=127.0.0.1',
+        `--user-data-dir=D:\\learn-data\\.tmp\\ashtide-qa-chrome-${profileSuffix}`,
+        '--window-size=1280,720',
+        '--enable-precise-memory-info',
+        '--disable-frame-rate-limit',
+        ...extraFlags,
+        'about:blank',
+      ];
+
+      // Real multi-run Chrome sessions always generate unique --user-data-dir & debug port values;
+      // both single-token (--flag=val) and two-token (--flag val) forms must pass comparability.
+      const base = makeComparableStress(1.725, {
+        environment: { chromeFlags: makeRealisticFlags('1796186695015-40544-f02z', 0) },
+      });
+      const cleanPeer = makeComparableStress(1.73, {
+        environment: { chromeFlags: makeRealisticFlags('1796186699899-22992-h9in', 9222) },
+      });
+      const twoTokenPeer = makeComparableStress(1.645, {
+        environment: {
+          chromeFlags: [
+            '--headless=new',
+            '--remote-debugging-port',
+            '9333',
+            '--remote-debugging-address=127.0.0.1',
+            '--user-data-dir',
+            'D:\\learn-data\\.tmp\\ashtide-qa-chrome-1796186704469-44188-b4mq',
+            '--window-size=1280,720',
+            '--enable-precise-memory-info',
+            '--disable-frame-rate-limit',
+            'about:blank',
+          ],
+        },
+      });
+      const cleanRes = evaluateComparableMultiRunSpread([base, cleanPeer, twoTokenPeer]);
+      expect(cleanRes.comparable).toBe(true);
+      expect(cleanRes.issues).toEqual([]);
+
+      const diffChromeVersion = makeComparableStress(1.73, {
+        environment: {
+          chromeVersion: 'HeadlessChrome/159.0.0.1',
+          chromeFlags: makeRealisticFlags('ver-check', 0),
+        },
+      });
+      const verRes = evaluateComparableMultiRunSpread([base, diffChromeVersion]);
+      expect(verRes.comparable).toBe(false);
+      expect(verRes.issues).toHaveLength(1);
+      expect(verRes.issues[0]).toContain('environment.chromeVersion');
+
+      const diffPlatform = makeComparableStress(1.73, {
+        environment: {
+          platform: 'linux',
+          chromeFlags: makeRealisticFlags('plat-check', 0),
+        },
+      });
+      const platRes = evaluateComparableMultiRunSpread([base, diffPlatform]);
+      expect(platRes.comparable).toBe(false);
+      expect(platRes.issues).toHaveLength(1);
+      expect(platRes.issues[0]).toContain('environment.platform');
+
+      // Substantive rendering/pacing flag differences MUST still fail
+      const diffRendererFlags = makeComparableStress(1.73, {
+        environment: {
+          chromeFlags: makeRealisticFlags('sw-gl', 0, ['--use-gl=swiftshader']),
+        },
+      });
+      const flagsRes = evaluateComparableMultiRunSpread([base, diffRendererFlags]);
+      expect(flagsRes.comparable).toBe(false);
+      expect(flagsRes.issues).toHaveLength(1);
+      expect(flagsRes.issues[0]).toContain('environment.chromeFlags');
+
+      const missingFramerateLimit = makeComparableStress(1.73, {
+        environment: {
+          chromeFlags: makeRealisticFlags('no-limit', 0).filter(
+            (flag) => flag !== '--disable-frame-rate-limit',
+          ),
+        },
+      });
+      const pacingRes = evaluateComparableMultiRunSpread([base, missingFramerateLimit]);
+      expect(pacingRes.comparable).toBe(false);
+      expect(pacingRes.issues).toHaveLength(1);
+      expect(pacingRes.issues[0]).toContain('environment.chromeFlags');
+
+      // undefined chromeFlags MUST fail against populated or empty arrays, and dual undefined MUST not throw
+      const missingChromeFlagsA = makeComparableStress(1.725, {
+        environment: { chromeFlags: undefined as unknown as readonly string[] },
+      });
+      const missingChromeFlagsB = makeComparableStress(1.73, {
+        environment: { chromeFlags: undefined as unknown as readonly string[] },
+      });
+      const emptyChromeFlags = makeComparableStress(1.73, {
+        environment: { chromeFlags: [] },
+      });
+      const missingVsBaseRes = evaluateComparableMultiRunSpread([base, missingChromeFlagsB]);
+      expect(missingVsBaseRes.comparable).toBe(false);
+      expect(missingVsBaseRes.issues).toHaveLength(1);
+      expect(missingVsBaseRes.issues[0]).toContain('environment.chromeFlags');
+
+      const missingVsEmptyRes = evaluateComparableMultiRunSpread([emptyChromeFlags, missingChromeFlagsB]);
+      expect(missingVsEmptyRes.comparable).toBe(false);
+      expect(missingVsEmptyRes.issues).toHaveLength(1);
+      expect(missingVsEmptyRes.issues[0]).toContain('environment.chromeFlags');
+
+      expect(() =>
+        evaluateComparableMultiRunSpread([missingChromeFlagsA, missingChromeFlagsB]),
+      ).not.toThrow();
+    });
+
+    it('rejects dual seed:null, seed !== requestedSeed, outcome:timeout, cross-run outcome mismatch, and non-ok metaLoadStatus', () => {
+      const base = makeComparableStress(1.725);
+
+      // Dual seed: null must fail even though null === null across runs
+      const nullSeedA = makeComparableStress(1.725, { gameplay: { seed: null } });
+      const nullSeedB = makeComparableStress(1.73, { gameplay: { seed: null } });
+      const dualNullSeedRes = evaluateComparableMultiRunSpread([nullSeedA, nullSeedB]);
+      expect(dualNullSeedRes.comparable).toBe(false);
+      expect(dualNullSeedRes.issues.filter((i) => i.includes('gameplay.seed'))).toHaveLength(2);
+
+      // seed !== requestedSeed must fail even when both runs share the same drifted seed
+      const driftedSeedA = makeComparableStress(1.725, {
+        gameplay: { requestedSeed: 20261129, seed: 999999 },
+      });
+      const driftedSeedB = makeComparableStress(1.73, {
+        gameplay: { requestedSeed: 20261129, seed: 999999 },
+      });
+      const driftedSeedRes = evaluateComparableMultiRunSpread([driftedSeedA, driftedSeedB]);
+      expect(driftedSeedRes.comparable).toBe(false);
+      expect(driftedSeedRes.issues.filter((i) => i.includes('gameplay.seed'))).toHaveLength(2);
+
+      // Dual outcome: 'timeout' must fail per-run even though 'timeout' === 'timeout'
+      const timeoutA = makeComparableStress(1.725, { gameplay: { outcome: 'timeout' } });
+      const timeoutB = makeComparableStress(1.73, { gameplay: { outcome: 'timeout' } });
+      const dualTimeoutRes = evaluateComparableMultiRunSpread([timeoutA, timeoutB]);
+      expect(dualTimeoutRes.comparable).toBe(false);
+      expect(dualTimeoutRes.issues.filter((i) => i.includes('timeout'))).toHaveLength(2);
+
+      // Cross-run outcome mismatch ('stress_complete' vs 'defeat') must fail
+      const defeatRun = makeComparableStress(1.73, { gameplay: { outcome: 'defeat' } });
+      const outcomeMismatchRes = evaluateComparableMultiRunSpread([base, defeatRun]);
+      expect(outcomeMismatchRes.comparable).toBe(false);
+      expect(outcomeMismatchRes.issues).toHaveLength(1);
+      expect(outcomeMismatchRes.issues[0]).toContain('gameplay.outcome');
+
+      // Single and dual metaLoadStatus: 'repaired_corrupt' must fail
+      const repairedA = makeComparableStress(1.725, {
+        gameplay: { metaLoadStatus: 'repaired_corrupt' },
+      });
+      const repairedB = makeComparableStress(1.73, {
+        gameplay: { metaLoadStatus: 'repaired_corrupt' },
+      });
+      const singleRepairedRes = evaluateComparableMultiRunSpread([base, repairedB]);
+      expect(singleRepairedRes.comparable).toBe(false);
+      expect(singleRepairedRes.issues).toHaveLength(1);
+      expect(singleRepairedRes.issues[0]).toContain('gameplay.metaLoadStatus');
+      expect(singleRepairedRes.issues[0]).toContain('repaired_corrupt');
+
+      const dualRepairedRes = evaluateComparableMultiRunSpread([repairedA, repairedB]);
+      expect(dualRepairedRes.comparable).toBe(false);
+      expect(
+        dualRepairedRes.issues.filter((i) => i.includes('gameplay.metaLoadStatus')),
+      ).toHaveLength(2);
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {

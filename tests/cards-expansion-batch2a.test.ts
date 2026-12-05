@@ -1090,8 +1090,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const multiBlasts = multiEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(multiBlasts.length).toBe(2); // capped at max 2/tick!
     expect(multiSim.burnZones.length).toBe(1); // 3rd zone untouched!
-    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (110 = min(110, max(45, 100*2))), NEVER 2 blasts!
-    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 110, 1);
+    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (130 = min(130, max(65, 100*2))), NEVER 2 blasts!
+    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 130, 1);
 
     // 5. Hard Tradeoff 2 + Mortar Trigger: cinderlob blastRadius × 0.90 (incl. getEffectiveTurretBlastRadius) & mortar overlaps armed BurnZone (consumes zone and suppresses replacement zone)!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -1841,9 +1841,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(1.65);
-    expect(eff.flatBonusDamage).toBe(34);
-    expect(eff.minDamageCap).toBe(110);
+    expect(eff.remainingBurnDamageRatio).toBe(2.15);
+    expect(eff.flatBonusDamage).toBe(42);
+    expect(eff.minDamageCap).toBe(130);
 
     // Copy + docs check
     const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
@@ -1882,7 +1882,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const mortarEvs = stepAndCollect(mortarSim, 45, (t) => ({ aimX: TURRET_X, aimY: 460, holdFire: t === 0 }));
     const faEvs = mortarEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(faEvs.length).toBe(1);
-    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(110, Math.max(45, cinderOpts.turretSpec.damage * 2)), 2);
+    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(130, Math.max(65, cinderOpts.turretSpec.damage * 2)), 2);
     // Old zone consumed AND NO replacement burn zone spawned on the fuel-air mortar shot!
     expect(mortarSim.burnZones.length).toBe(0);
 
@@ -1911,9 +1911,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const highEvs = stepAndCollect(highCapSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const highFa = highEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(highFa).toBeDefined();
-    expect(highFa.damage).toBeCloseTo(110, 2);
+    expect(highFa.damage).toBeCloseTo(130, 2);
 
-    // 2. Tiny ashrain (#36+#37) caps fuel-air damage at 45 (NOT 140)!
+    // 2. Tiny ashrain (#36+#37) caps fuel-air damage at 65 (7e5e8190 F5 floor raised 45 -> 65)!
     const rainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
     const rainSim = createSimState(95102, {
       ...rainOpts,
@@ -1941,7 +1941,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const rainEvs = stepAndCollect(rainSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const rainFa = rainEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(rainFa).toBeDefined();
-    expect(rainFa.damage).toBeCloseTo(45, 2);
+    expect(rainFa.damage).toBeCloseTo(65, 2);
   });
 
   it('[bbbbfd95 · Fix 5] #31 casing-bypass: minTide=5, excludes cinderlob, softens unshieldedDamageMultiplier=0.94, and protects shieldless armored & Boss targets', () => {

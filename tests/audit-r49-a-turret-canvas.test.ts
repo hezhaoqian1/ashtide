@@ -2041,3 +2041,1577 @@ describe('R49-A Closure: Turret Ground Cue Dark Backing ([R49-J7]) & Canvas2D An
     }
   });
 });
+
+// ===========================================================================
+// R53 Audit Closure: [R53-P1-1] Throttled Particle Composited |ΔL| & [R53-P1-2] Cross-Channel Refractory Gate
+// ===========================================================================
+
+describe('R53 Canvas2D Strobe Closure: Throttled Particle Colors/Cap ([R53-P1-1]) & Global Cross-Channel Refractory Gate ([R53-P1-2])', () => {
+  const fullAuditSurfaces = buildAuditSurfaces(true);
+
+  function assertStackedLayersDeltaL(
+    label: string,
+    layers: ReadonlyArray<{ readonly hex: number; readonly alpha: number }>,
+    surfaces: readonly AuditSurface[],
+  ): { readonly maxFloat: number; readonly max8Bit: number; readonly worstLabel: string } {
+    let maxFloat = 0;
+    let max8Bit = 0;
+    let worstLabel = '';
+    for (const surf of surfaces) {
+      let cf = surf.f;
+      let c8 = surf.b8;
+      for (let i = 0; i < layers.length; i += 1) {
+        const layer = layers[i]!;
+        const fg = unpackHex(layer.hex);
+        cf = blendFloat(fg, layer.alpha, cf);
+        c8 = blend8Bit(fg, layer.alpha, c8);
+      }
+      const dlF = Math.abs(rgbLum(cf) - rgbLum(surf.f));
+      const dl8 = Math.abs(rgbLum(c8) - rgbLum(surf.b8));
+      if (dlF > maxFloat) {
+        maxFloat = dlF;
+        worstLabel = surf.label;
+      }
+      if (dl8 > max8Bit) {
+        max8Bit = dl8;
+      }
+      expect(
+        dlF,
+        `${label} (${layers.length} layers) float |ΔL|=${dlF.toFixed(5)} over ${surf.label} < ${MAX_THROTTLED_DELTA_L}`,
+      ).toBeLessThan(MAX_THROTTLED_DELTA_L);
+      expect(
+        dl8,
+        `${label} (${layers.length} layers) 8-bit |ΔL|=${dl8.toFixed(5)} over ${surf.label} < ${MAX_THROTTLED_DELTA_L}`,
+      ).toBeLessThan(MAX_THROTTLED_DELTA_L);
+    }
+    return { maxFloat, max8Bit, worstLabel };
+  }
+
+  it('5. [R53-P1-1] forces muted Flash-OFF colors on throttled (!isBright) hit_spark / overpen_trail / ash_ring / shell_shard and caps throttled hit_spark strokes <= 8/frame so single & multi-hit composited |ΔL| < 0.09 across #181c23..#4e5460, 2x Bulwark/Warder, and #bc8025', () => {
+    const MUTED_SPARK = '#D99226';
+    const MUTED_OVERPEN = '#8FA8BE';
+    const MUTED_ASH_OUTER = '#B5A692';
+    const BRIGHT_WHITE_CORES = new Set([
+      PALETTE.projectile.core.toUpperCase(),
+      PALETTE.damageNumber.crit.toUpperCase(),
+    ]);
+
+    for (const [modeLabel, flashEnabled, flashIntensity] of [
+      ['Flash-ON-100%', true, 1.0],
+      ['Flash-ON-50%', true, 0.5],
+      ['Flash-OFF', false, 0],
+    ] as const) {
+      // 5A. Single throttled crit hit (4 co-located sparks) & single throttled normal hit (3 co-located sparks)
+      for (const [hitLabel, isCrit, expectedCount] of [
+        ['single-crit-hit', true, 4],
+        ['single-normal-hit', false, 3],
+      ] as const) {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5301,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        // Prime refractory cooldown at t=0 far away
+        pipe.particles.emitHitSparks(340, 200, -Math.PI / 2, { isCrit: true });
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        // Emit single throttled hit at (640, 320)
+        const hx = 640;
+        const hy = 320;
+        pipe.particles.emitHitSparks(hx, hy, -Math.PI / 2, { isCrit });
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const hitStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[1]![0] - hx, st.points[1]![1] - hy) < 2,
+        );
+        expect(
+          hitStrokes.length,
+          `${modeLabel}/${hitLabel}: expected ${expectedCount} throttled spark strokes`,
+        ).toBe(expectedCount);
+
+        // Composite ALL co-located strokes meeting at impact origin (hx, hy) together!
+        assertStackedLayersDeltaL(
+          `R53-P1-1:${modeLabel}/${hitLabel}`,
+          hitStrokes.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        for (const st of hitStrokes) {
+          expect(
+            BRIGHT_WHITE_CORES.has(st.color),
+            `${modeLabel}/${hitLabel}: throttled hit_spark leaked near-white Flash-ON color ${st.color}`,
+          ).toBe(false);
+          expect(st.color, `${modeLabel}/${hitLabel}: throttled hit_spark must use muted ${MUTED_SPARK}`).toBe(
+            MUTED_SPARK,
+          );
+          expect(st.alpha).toBeLessThanOrEqual(0.07);
+        }
+      }
+
+      // 5B. Multi-hit co-located storm (3 throttled crit hits = 12 sparks at identical origin): capped <= 8 strokes & |ΔL| < 0.09
+      {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5302,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        pipe.particles.emitHitSparks(340, 200, -Math.PI / 2, { isCrit: true });
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        const hx = 640;
+        const hy = 360;
+        pipe.particles.emitHitSparks(hx, hy, -Math.PI / 2, { isCrit: true });
+        pipe.particles.emitHitSparks(hx, hy, -Math.PI / 2, { isCrit: true });
+        pipe.particles.emitHitSparks(hx, hy, -Math.PI / 2, { isCrit: true });
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const stormStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[1]![0] - hx, st.points[1]![1] - hy) < 2,
+        );
+        expect(
+          stormStrokes.length,
+          `${modeLabel}/3x-crit-storm: throttled hit_spark strokes must be capped <= 8`,
+        ).toBeLessThanOrEqual(8);
+        expect(stormStrokes.length).toBeGreaterThanOrEqual(4);
+
+        for (const st of stormStrokes) {
+          expect(st.color).toBe(MUTED_SPARK);
+        }
+
+        assertStackedLayersDeltaL(
+          `R53-P1-1:${modeLabel}/multi-hit-capped(${stormStrokes.length})`,
+          stormStrokes.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        // Advance renderer cooldown >= 340ms WITHOUT retiring the 12 throttled sparks:
+        // even the 9th..12th skipped sparks must NEVER be promoted to bright mid-life!
+        const spyLater = createCanvas2DSpy();
+        renderer.render(spyLater.ctx, makeCanvasSnapshot(500), pipe, {
+          dtMs: 340,
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        const promotedSparks = spyLater.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[1]![0] - hx, st.points[1]![1] - hy) < 2 &&
+            st.alpha > 0.15,
+        );
+        expect(
+          promotedSparks.length,
+          `${modeLabel}: skipped throttled sparks must NEVER promote to bright after cooldown expires`,
+        ).toBe(0);
+      }
+
+      // 5C. Throttled overpen_trail, ash_ring, and shell_shard force muted colors & stay strictly < 0.09
+      {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5303,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        // Prime cooldown at t=0
+        pipe.particles.emitOverPenTrail(340, 260, 340, 180, 2);
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        const ox = 580;
+        const oy = 320;
+        const kx = 700;
+        const ky = 320;
+        pipe.particles.emitOverPenTrail(ox, oy + 40, ox, oy - 40, 2);
+        pipe.particles.emitOverPenTrail(ox, oy + 40, ox, oy - 40, 2);
+        pipe.particles.emitKillBurst(kx, ky, 20, -Math.PI / 2, { isBoss: false });
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const overPenStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[0]![0] - ox, st.points[0]![1] - (oy + 40)) < 2 &&
+            Math.hypot(st.points[1]![0] - ox, st.points[1]![1] - (oy - 40)) < 2,
+        );
+        expect(overPenStrokes.length).toBe(2);
+        for (const st of overPenStrokes) {
+          expect(st.color, `${modeLabel}: throttled overpen_trail must use ${MUTED_OVERPEN}`).toBe(
+            MUTED_OVERPEN,
+          );
+        }
+        assertStackedLayersDeltaL(
+          `R53-P1-1:${modeLabel}/2x-overpen_trail`,
+          overPenStrokes.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        const ringStrokes = spy.strokes.filter(
+          (st) =>
+            st.arcs.length === 1 &&
+            Math.hypot(st.arcs[0]![0] - kx, st.arcs[0]![1] - ky) < 2,
+        );
+        expect(ringStrokes.length).toBe(2);
+        expect(
+          ringStrokes[0]!.color,
+          `${modeLabel}: throttled ash_ring outer must use muted ${MUTED_ASH_OUTER}`,
+        ).toBe(MUTED_ASH_OUTER);
+        assertStackedLayersDeltaL(
+          `R53-P1-1:${modeLabel}/2x-ash_ring_outer`,
+          [
+            { hex: parseCssHex(ringStrokes[0]!.color), alpha: ringStrokes[0]!.alpha },
+            { hex: parseCssHex(ringStrokes[0]!.color), alpha: ringStrokes[0]!.alpha },
+          ],
+          fullAuditSurfaces,
+        );
+
+        const shardStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 4 &&
+            Math.abs(st.lineWidth - 1.2) < 0.05 &&
+            Math.hypot(st.points[0]![0] - kx, st.points[0]![1] - ky) < 24,
+        );
+        const shardFills = spy.fills.filter(
+          (fl) =>
+            fl.points.length === 4 &&
+            fl.color === PALETTE.feedback.shellShardFill.toUpperCase() &&
+            Math.hypot(fl.points[0]![0] - kx, fl.points[0]![1] - ky) < 24,
+        );
+        expect(shardStrokes.length).toBe(5);
+        expect(shardFills.length).toBe(5);
+        for (const st of shardStrokes) {
+          expect(
+            st.color,
+            `${modeLabel}: throttled shell_shard rim must use muted ${MUTED_ASH_OUTER}`,
+          ).toBe(MUTED_ASH_OUTER);
+        }
+        const allShardLayers: Array<{ readonly hex: number; readonly alpha: number }> = [];
+        for (let i = 0; i < shardFills.length; i += 1) {
+          allShardLayers.push({ hex: parseCssHex(shardFills[i]!.color), alpha: shardFills[i]!.alpha });
+          allShardLayers.push({ hex: parseCssHex(shardStrokes[i]!.color), alpha: shardStrokes[i]!.alpha });
+        }
+        assertStackedLayersDeltaL(
+          `R53-P1-1:${modeLabel}/5x-shell_shard(fill+rim)`,
+          allShardLayers,
+          fullAuditSurfaces,
+        );
+      }
+    }
+  });
+
+  it('6. [R53-P1-2] enforces shared cross-channel global 340ms refractory gate across muzzle_flash / normal_baseline / crit_slash / particle (<= 3 bright onset frames/1000ms at Flash-ON & Flash-OFF) while keeping same-frame multi-channel hits bright together', () => {
+    const CRIT_GOLD = PALETTE.damageNumber.critGold.toUpperCase();
+    const NORMAL_FILL = PALETTE.damageNumber.normal.toUpperCase();
+    const PROJ_CORE = PALETTE.projectile.core.toUpperCase();
+    const PROJ_EMBER = PALETTE.projectile.ember.toUpperCase();
+
+    // 6A. Staggered 4-channel cross-channel storm at Flash-ON (12 frames @ 90ms = 990ms) -> reproduces 12 Hz unpatched, strictly <= 3 bright onset frames patched
+    {
+      const renderer = new CanvasRenderer();
+      const pipe = new FeedbackPipeline({
+        seed: 5310,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+
+      const brightOnsetFrames: number[] = [];
+      for (let i = 0; i < 12; i += 1) {
+        const tMs = i * 90;
+        const slot = i % 4;
+        const px = 340 + (i % 6) * 110;
+        const py = 260 + Math.floor(i / 6) * 200;
+
+        let spawnedNormal: ReturnType<typeof pipe.damageNumbers.spawn> | null = null;
+        let spawnedCrit: ReturnType<typeof pipe.damageNumbers.spawn> | null = null;
+        if (slot === 0) {
+          pipe.particles.emitHitSparks(px, py, -Math.PI / 2, { isCrit: true });
+        } else if (slot === 1) {
+          spawnedNormal = pipe.damageNumbers.spawn({
+            x: px,
+            y: py,
+            damage: 45 + i,
+            isCrit: false,
+            armorMitigated: false,
+            targetId: `stagger-n-${i}`,
+            revealDelayMs: 0,
+          });
+        } else if (slot === 2) {
+          spawnedCrit = pipe.damageNumbers.spawn({
+            x: px,
+            y: py,
+            entityX: px,
+            entityY: py,
+            entityRadius: 22,
+            damage: 240 + i,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `stagger-c-${i}`,
+            revealDelayMs: 0,
+          });
+        } else {
+          pipe.particles.emitMuzzleFlash(px, py, -Math.PI / 2, true);
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(tMs), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        let isBrightOnset = false;
+        if (slot === 0) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.points.length === 2 &&
+              Math.hypot(st.points[1]![0] - px, st.points[1]![1] - py) < 2 &&
+              st.alpha > 0.15,
+          );
+        } else if (slot === 1 && spawnedNormal !== null) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.color === NORMAL_FILL &&
+              Math.abs(st.lineWidth - 2) < 0.15 &&
+              st.points.length === 2 &&
+              Math.abs((st.points[0]![0] + st.points[1]![0]) * 0.5 - spawnedNormal!.x) < 16 &&
+              Math.abs(
+                (st.points[0]![1] + st.points[1]![1]) * 0.5 -
+                  (spawnedNormal!.y + spawnedNormal!.fontSizePx * 0.54 * spawnedNormal!.scale),
+              ) < 12 &&
+              st.alpha > 0.2,
+          );
+        } else if (slot === 2 && spawnedCrit !== null) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.color === CRIT_GOLD &&
+              Math.abs(st.lineWidth - 2.8) < 0.15 &&
+              st.points.length === 2 &&
+              Math.hypot(
+                (st.points[0]![0] + st.points[1]![0]) * 0.5 - spawnedCrit!.originX,
+                (st.points[0]![1] + st.points[1]![1]) * 0.5 - spawnedCrit!.originY,
+              ) < 8 &&
+              st.alpha > 0.2,
+          );
+        } else if (slot === 3) {
+          isBrightOnset = spy.fills.some(
+            (fl) =>
+              fl.points.length === 3 &&
+              (fl.color === PROJ_CORE || fl.color === PROJ_EMBER) &&
+              Math.hypot(fl.points[0]![0] - px, fl.points[0]![1] - py) < 20 &&
+              fl.alpha > 0.15,
+          );
+        }
+
+        if (isBrightOnset) {
+          brightOnsetFrames.push(tMs);
+        }
+        pipe.step(90);
+      }
+
+      expect(
+        brightOnsetFrames.length,
+        `Flash-ON staggered 4-channel storm must emit <= 3 bright onset frames/1000ms (got ${brightOnsetFrames.length}: [${brightOnsetFrames.join(', ')}])`,
+      ).toBeLessThanOrEqual(3);
+      expect(brightOnsetFrames.length).toBeGreaterThanOrEqual(2);
+      for (let k = 1; k < brightOnsetFrames.length; k += 1) {
+        expect(brightOnsetFrames[k]! - brightOnsetFrames[k - 1]!).toBeGreaterThanOrEqual(340);
+      }
+    }
+
+    // 6B. Staggered 3-channel storm at Flash-OFF (normal_baseline -> crit_slash -> particle @ 100ms = 900ms) -> strictly <= 3 bright onset frames
+    {
+      const renderer = new CanvasRenderer();
+      const pipe = new FeedbackPipeline({
+        seed: 5311,
+        accessibility: { flashEnabled: false, flashIntensity: 0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+
+      const brightOnsetFrames: number[] = [];
+      for (let i = 0; i < 10; i += 1) {
+        const tMs = i * 100;
+        const slot = i % 3;
+        const px = 340 + (i % 5) * 130;
+        const py = 260 + Math.floor(i / 5) * 200;
+
+        let spawnedNormal: ReturnType<typeof pipe.damageNumbers.spawn> | null = null;
+        let spawnedCrit: ReturnType<typeof pipe.damageNumbers.spawn> | null = null;
+        if (slot === 0) {
+          spawnedNormal = pipe.damageNumbers.spawn({
+            x: px,
+            y: py,
+            damage: 50 + i,
+            isCrit: false,
+            armorMitigated: false,
+            targetId: `off-n-${i}`,
+            revealDelayMs: 0,
+          });
+        } else if (slot === 1) {
+          spawnedCrit = pipe.damageNumbers.spawn({
+            x: px,
+            y: py,
+            entityX: px,
+            entityY: py,
+            entityRadius: 22,
+            damage: 250 + i,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `off-c-${i}`,
+            revealDelayMs: 0,
+          });
+        } else {
+          pipe.particles.emitHitSparks(px, py, -Math.PI / 2, { isCrit: true });
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(tMs), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        let isBrightOnset = false;
+        if (slot === 0 && spawnedNormal !== null) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.color === NORMAL_FILL &&
+              Math.abs(st.lineWidth - 2) < 0.15 &&
+              st.points.length === 2 &&
+              Math.abs((st.points[0]![0] + st.points[1]![0]) * 0.5 - spawnedNormal!.x) < 16 &&
+              Math.abs(
+                (st.points[0]![1] + st.points[1]![1]) * 0.5 -
+                  (spawnedNormal!.y + spawnedNormal!.fontSizePx * 0.54 * spawnedNormal!.scale),
+              ) < 12 &&
+              st.alpha > 0.2,
+          );
+        } else if (slot === 1 && spawnedCrit !== null) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.color === CRIT_GOLD &&
+              Math.abs(st.lineWidth - 2.8) < 0.15 &&
+              st.points.length === 2 &&
+              Math.hypot(
+                (st.points[0]![0] + st.points[1]![0]) * 0.5 - spawnedCrit!.originX,
+                (st.points[0]![1] + st.points[1]![1]) * 0.5 - spawnedCrit!.originY,
+              ) < 8 &&
+              st.alpha > 0.2,
+          );
+        } else if (slot === 2) {
+          isBrightOnset = spy.strokes.some(
+            (st) =>
+              st.points.length === 2 &&
+              Math.hypot(st.points[1]![0] - px, st.points[1]![1] - py) < 2 &&
+              st.alpha > 0.15,
+          );
+        }
+
+        if (isBrightOnset) {
+          brightOnsetFrames.push(tMs);
+        }
+        pipe.step(100);
+      }
+
+      expect(
+        brightOnsetFrames.length,
+        `Flash-OFF staggered 3-channel storm must emit <= 3 bright onset frames/1000ms (got ${brightOnsetFrames.length}: [${brightOnsetFrames.join(', ')}])`,
+      ).toBeLessThanOrEqual(3);
+      expect(brightOnsetFrames.length).toBeGreaterThanOrEqual(2);
+      for (let k = 1; k < brightOnsetFrames.length; k += 1) {
+        expect(brightOnsetFrames[k]! - brightOnsetFrames[k - 1]!).toBeGreaterThanOrEqual(340);
+      }
+    }
+
+    // 6C. Same-frame multi-channel impact burst stays bright TOGETHER across ALL 4 channels, then blocks cross-channel onsets (including dtMs=0 / non-monotonic) until 340ms elapse or reset()
+    {
+      const renderer = new CanvasRenderer();
+      const pipe = new FeedbackPipeline({
+        seed: 5312,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+
+      const mx = 520;
+      const my = 540;
+      const sx = 540;
+      const sy = 340;
+      pipe.particles.emitMuzzleFlash(mx, my, -Math.PI / 2, true);
+      pipe.particles.emitHitSparks(sx, sy, -Math.PI / 2, { isCrit: true });
+      const norm = pipe.damageNumbers.spawn({
+        x: 640,
+        y: 300,
+        damage: 55,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'same-n',
+        revealDelayMs: 0,
+      });
+      const crit = pipe.damageNumbers.spawn({
+        x: 420,
+        y: 300,
+        entityX: 420,
+        entityY: 300,
+        entityRadius: 24,
+        damage: 280,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: 'same-c',
+        revealDelayMs: 0,
+      });
+      expect(norm).not.toBeNull();
+      expect(crit).not.toBeNull();
+
+      const spy = createCanvas2DSpy();
+      renderer.render(spy.ctx, makeCanvasSnapshot(0), pipe, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+
+      const muzzleBright = spy.fills.some(
+        (fl) =>
+          fl.points.length === 3 &&
+          (fl.color === PROJ_CORE || fl.color === PROJ_EMBER) &&
+          Math.hypot(fl.points[0]![0] - mx, fl.points[0]![1] - my) < 20 &&
+          fl.alpha > 0.5,
+      );
+      const sparkBright = spy.strokes.some(
+        (st) =>
+          st.points.length === 2 &&
+          Math.hypot(st.points[1]![0] - sx, st.points[1]![1] - sy) < 2 &&
+          st.alpha > 0.5,
+      );
+      const normalBright = spy.strokes.some(
+        (st) =>
+          st.color === NORMAL_FILL &&
+          Math.abs(st.lineWidth - 2) < 0.15 &&
+          st.points.length === 2 &&
+          Math.abs((st.points[0]![0] + st.points[1]![0]) * 0.5 - norm!.x) < 16 &&
+          st.alpha > 0.5,
+      );
+      const critBright = spy.strokes.some(
+        (st) =>
+          st.color === CRIT_GOLD &&
+          Math.abs(st.lineWidth - 2.8) < 0.15 &&
+          st.points.length === 2 &&
+          Math.hypot(
+            (st.points[0]![0] + st.points[1]![0]) * 0.5 - crit!.originX,
+            (st.points[0]![1] + st.points[1]![1]) * 0.5 - crit!.originY,
+          ) < 8 &&
+          st.alpha > 0.5,
+      );
+
+      expect(muzzleBright, 'same-frame muzzle_flash must remain bright').toBe(true);
+      expect(sparkBright, 'same-frame hit_spark must remain bright').toBe(true);
+      expect(normalBright, 'same-frame normal_baseline must remain bright').toBe(true);
+      expect(critBright, 'same-frame crit_slash must remain bright').toBe(true);
+      expect(renderer.globalBrightCooldownMs).toBe(340);
+
+      // Separate renderer: fire ONLY crit_slash at t=100ms, then verify another unused channel (normal_baseline)
+      // fails closed on same-timestamp repeat render (dtMs=0), non-monotonic elapsedMs=50, and bad dtMs=NaN/-16
+      const isoRenderer = new CanvasRenderer();
+      const isoPipe = new FeedbackPipeline({
+        seed: 5313,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+      isoPipe.damageNumbers.spawn({
+        x: 420,
+        y: 300,
+        entityX: 420,
+        entityY: 300,
+        entityRadius: 24,
+        damage: 260,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: 'iso-c0',
+        revealDelayMs: 0,
+      });
+      isoRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(100), isoPipe, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(isoRenderer.globalBrightCooldownMs).toBe(340);
+      expect(isoRenderer.normalBaselineBrightCooldownMs).toBe(0);
+
+      // Repeat render on frozen frame (dtMs=0) & non-monotonic (50) with fresh normal_baseline must stay throttled!
+      const blockedNorm = isoPipe.damageNumbers.spawn({
+        x: 680,
+        y: 300,
+        damage: 52,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: 'iso-n1',
+        revealDelayMs: 0,
+      });
+      expect(blockedNorm).not.toBeNull();
+      const spyFrozen = createCanvas2DSpy();
+      isoRenderer.render(spyFrozen.ctx, makeCanvasSnapshot(100), isoPipe, {
+        dtMs: 0,
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(isoRenderer.globalBrightCooldownMs).toBe(340);
+      const leakedNormFrozen = spyFrozen.strokes.filter(
+        (st) =>
+          st.color === NORMAL_FILL &&
+          Math.abs(st.lineWidth - 2) < 0.15 &&
+          st.points.length === 2 &&
+          Math.abs((st.points[0]![0] + st.points[1]![0]) * 0.5 - blockedNorm!.x) < 16 &&
+          st.alpha > 0.2,
+      );
+      expect(leakedNormFrozen.length, 'cross-channel normal_baseline on frozen frame must fail closed').toBe(0);
+
+      // Non-monotonic elapsedMs=50 & invalid dtMs must NOT decrement globalBrightCooldownMs
+      isoRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(50), isoPipe, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(isoRenderer.globalBrightCooldownMs).toBe(340);
+      isoRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(900), isoPipe, {
+        dtMs: Number.NaN,
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(isoRenderer.globalBrightCooldownMs).toBe(340);
+
+      // reset() immediately clears globalBrightCooldownMs
+      isoRenderer.reset();
+      expect(isoRenderer.globalBrightCooldownMs).toBe(0);
+    }
+  });
+});
+
+// ===========================================================================
+// R55 Audit Closure: [R55-D2 · P1] Cross-Run Cooldown Lockout,
+// [R55-D1 · P1] Concurrent Throttled Overlap Budgets, & [R55-D3 · P2] Zero-GC Strobe Gate
+// ===========================================================================
+
+describe('R55 Canvas2D Closure: Cross-Run Reset ([R55-D2]), Concurrent Throttled Budgets ([R55-D1]), & Zero-GC Strobe Gate ([R55-D3])', () => {
+  const fullAuditSurfaces = buildAuditSurfaces(true);
+
+  function assertStackedLayersDeltaL(
+    label: string,
+    layers: ReadonlyArray<{ readonly hex: number; readonly alpha: number }>,
+    surfaces: readonly AuditSurface[],
+  ): { readonly maxFloat: number; readonly max8Bit: number; readonly worstLabel: string } {
+    let maxFloat = 0;
+    let max8Bit = 0;
+    let worstLabel = '';
+    for (const surf of surfaces) {
+      let cf = surf.f;
+      let c8 = surf.b8;
+      for (let i = 0; i < layers.length; i += 1) {
+        const layer = layers[i]!;
+        const fg = unpackHex(layer.hex);
+        cf = blendFloat(fg, layer.alpha, cf);
+        c8 = blend8Bit(fg, layer.alpha, c8);
+      }
+      const dlF = Math.abs(rgbLum(cf) - rgbLum(surf.f));
+      const dl8 = Math.abs(rgbLum(c8) - rgbLum(surf.b8));
+      if (dlF > maxFloat) {
+        maxFloat = dlF;
+        worstLabel = surf.label;
+      }
+      if (dl8 > max8Bit) {
+        max8Bit = dl8;
+      }
+      expect(
+        dlF,
+        `${label} (${layers.length} layers) float |ΔL|=${dlF.toFixed(5)} over ${surf.label} < ${MAX_THROTTLED_DELTA_L}`,
+      ).toBeLessThan(MAX_THROTTLED_DELTA_L);
+      expect(
+        dl8,
+        `${label} (${layers.length} layers) 8-bit |ΔL|=${dl8.toFixed(5)} over ${surf.label} < ${MAX_THROTTLED_DELTA_L}`,
+      ).toBeLessThan(MAX_THROTTLED_DELTA_L);
+    }
+    return { maxFloat, max8Bit, worstLabel };
+  }
+
+  it('7. [R55-D2 · P1] auto-resets CanvasRenderer strobe cooldowns on FeedbackPipeline.reset() across runs while preserving fail-closed backwards elapsedMs without reset()', () => {
+    const CRIT_GOLD = PALETTE.damageNumber.critGold.toUpperCase();
+    const NORMAL_FILL = PALETTE.damageNumber.normal.toUpperCase();
+    const PROJ_CORE = PALETTE.projectile.core.toUpperCase();
+    const PROJ_EMBER = PALETTE.projectile.ember.toUpperCase();
+
+    const pipe = new FeedbackPipeline({
+      seed: 5501,
+      accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+      roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+    });
+    expect(pipe.resetGeneration).toBe(0);
+
+    const emitAllFourChannels = (
+      targetPipe: FeedbackPipeline,
+      tag: string,
+      cx: number,
+      cy: number,
+    ) => {
+      const crit = targetPipe.damageNumbers.spawn({
+        x: cx,
+        y: cy,
+        entityX: cx,
+        entityY: cy,
+        entityRadius: 24,
+        damage: 260,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: `${tag}-crit`,
+        revealDelayMs: 0,
+      });
+      const norm = targetPipe.damageNumbers.spawn({
+        x: cx + 110,
+        y: cy,
+        damage: 55,
+        isCrit: false,
+        armorMitigated: false,
+        targetId: `${tag}-norm`,
+        revealDelayMs: 0,
+      });
+      targetPipe.particles.emitHitSparks(cx + 200, cy + 40, -Math.PI / 2, { isCrit: true });
+      targetPipe.particles.emitMuzzleFlash(cx + 260, cy + 160, -Math.PI / 2, true);
+      expect(crit).not.toBeNull();
+      expect(norm).not.toBeNull();
+      return {
+        crit: crit!,
+        norm: norm!,
+        sx: cx + 200,
+        sy: cy + 40,
+        mx: cx + 260,
+        my: cy + 160,
+      };
+    };
+
+    const detectBrightChannels = (
+      spy: ReturnType<typeof createCanvas2DSpy>,
+      refs: ReturnType<typeof emitAllFourChannels>,
+    ) => ({
+      crit: spy.strokes.some(
+        (st) =>
+          st.color === CRIT_GOLD &&
+          Math.abs(st.lineWidth - 2.8) < 0.15 &&
+          st.points.length === 2 &&
+          Math.hypot(
+            (st.points[0]![0] + st.points[1]![0]) * 0.5 - refs.crit.originX,
+            (st.points[0]![1] + st.points[1]![1]) * 0.5 - refs.crit.originY,
+          ) < 8 &&
+          st.alpha > 0.5,
+      ),
+      normal: spy.strokes.some(
+        (st) =>
+          st.color === NORMAL_FILL &&
+          Math.abs(st.lineWidth - 2) < 0.15 &&
+          st.points.length === 2 &&
+          Math.abs((st.points[0]![0] + st.points[1]![0]) * 0.5 - refs.norm.x) < 16 &&
+          st.alpha > 0.5,
+      ),
+      particle: spy.strokes.some(
+        (st) =>
+          st.points.length === 2 &&
+          Math.hypot(st.points[1]![0] - refs.sx, st.points[1]![1] - refs.sy) < 2 &&
+          st.alpha > 0.5,
+      ),
+      muzzle: spy.fills.some(
+        (fl) =>
+          fl.points.length === 3 &&
+          (fl.color === PROJ_CORE || fl.color === PROJ_EMBER) &&
+          Math.hypot(fl.points[0]![0] - refs.mx, fl.points[0]![1] - refs.my) < 20 &&
+          fl.alpha > 0.5,
+      ),
+    });
+
+    // Run 1: advance up to elapsedMs = 5000ms through WeakMap-cached renderBattleCanvas
+    renderBattleCanvas(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    const run1Refs = emitAllFourChannels(pipe, 'run1-end', 420, 300);
+    const spyRun1 = createCanvas2DSpy();
+    renderBattleCanvas(spyRun1.ctx, makeCanvasSnapshot(5000), pipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(detectBrightChannels(spyRun1, run1Refs)).toEqual({
+      crit: true,
+      normal: true,
+      particle: true,
+      muzzle: true,
+    });
+
+    // Run 2: pipeline.reset() increments resetGeneration and immediately unblocks ALL 4 channels at elapsedMs = 0, 350, 700
+    pipe.reset();
+    expect(pipe.resetGeneration).toBe(1);
+
+    for (const tMs of [0, 350, 700]) {
+      const refs = emitAllFourChannels(pipe, `run2-${tMs}`, 420, 300);
+      const spy = createCanvas2DSpy();
+      renderBattleCanvas(spy.ctx, makeCanvasSnapshot(tMs), pipe, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(
+        detectBrightChannels(spy, refs),
+        `Run 2 @ elapsedMs=${tMs}ms after pipe.reset() must fire all 4 bright channels immediately`,
+      ).toEqual({
+        crit: true,
+        normal: true,
+        particle: true,
+        muzzle: true,
+      });
+      pipe.step(350);
+    }
+
+    // Backwards elapsedMs WITHOUT pipe.reset() MUST STILL fail closed (never auto-reset cooldowns!)
+    const blockedRefs = emitAllFourChannels(pipe, 'backwards-no-reset', 420, 320);
+    const spyBack0 = createCanvas2DSpy();
+    renderBattleCanvas(spyBack0.ctx, makeCanvasSnapshot(0), pipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(
+      detectBrightChannels(spyBack0, blockedRefs),
+      'backwards elapsedMs=0 WITHOUT pipe.reset() must fail closed across all 4 channels',
+    ).toEqual({
+      crit: false,
+      normal: false,
+      particle: false,
+      muzzle: false,
+    });
+
+    const blockedRefs2 = emitAllFourChannels(pipe, 'backwards-rebound', 460, 320);
+    const spyBack350 = createCanvas2DSpy();
+    renderBattleCanvas(spyBack350.ctx, makeCanvasSnapshot(350), pipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(
+      detectBrightChannels(spyBack350, blockedRefs2),
+      'rebound elapsedMs=350 (< 700) WITHOUT pipe.reset() must remain locked closed',
+    ).toEqual({
+      crit: false,
+      normal: false,
+      particle: false,
+      muzzle: false,
+    });
+
+    // Direct CanvasRenderer instance also auto-resets on pipe.reset() and preserves backwards fail-closed
+    const directRenderer = new CanvasRenderer();
+    const directPipe = new FeedbackPipeline({
+      seed: 5502,
+      accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+      roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+    });
+    emitAllFourChannels(directPipe, 'dir-run1', 420, 300);
+    directRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(5000), directPipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(directRenderer.globalBrightCooldownMs).toBe(340);
+
+    directPipe.reset();
+    expect(directPipe.resetGeneration).toBe(1);
+    const directRun2Refs = emitAllFourChannels(directPipe, 'dir-run2', 420, 300);
+    const spyDirectRun2 = createCanvas2DSpy();
+    directRenderer.render(spyDirectRun2.ctx, makeCanvasSnapshot(0), directPipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(detectBrightChannels(spyDirectRun2, directRun2Refs)).toEqual({
+      crit: true,
+      normal: true,
+      particle: true,
+      muzzle: true,
+    });
+    expect(directRenderer.globalBrightCooldownMs).toBe(340);
+
+    // Non-monotonic backwards elapsedMs without pipe.reset() keeps cooldown locked at 340
+    directRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(-50), directPipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(directRenderer.globalBrightCooldownMs).toBe(340);
+
+    // Subcase A: Reusing ONE CanvasRenderer across pipeA (t=5000ms, resetGeneration=0) ->
+    //            fresh pipeB (t=0ms, resetGeneration=0) immediately unlocks all 4 bright channels
+    //            at t=0 (and t=350) without cooldown lockout OR decision-ring ID collisions!
+    {
+      const sharedRenderer = new CanvasRenderer();
+      const pipeA = new FeedbackPipeline({
+        seed: 5503,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+      expect(pipeA.resetGeneration).toBe(0);
+
+      // Prime cooldown at t=4900ms via particle so pipeA's damageNumbers IDs start at 1, 2 at t=5000ms
+      pipeA.particles.emitHitSparks(360, 220, -Math.PI / 2, { isCrit: true });
+      sharedRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(4900), pipeA, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(sharedRenderer.globalBrightCooldownMs).toBe(340);
+
+      // Step 100ms to t=5000ms: emit all 4 channels on pipeA (all throttled, cooldown=240ms,
+      // and decision rings record pipeA's crit.id=1 & norm.id=2 as bright=0!)
+      pipeA.step(100);
+      const pipeARefs = emitAllFourChannels(pipeA, 'pipeA-t5000', 420, 300);
+      const spyPipeA = createCanvas2DSpy();
+      sharedRenderer.render(spyPipeA.ctx, makeCanvasSnapshot(5000), pipeA, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(detectBrightChannels(spyPipeA, pipeARefs)).toEqual({
+        crit: false,
+        normal: false,
+        particle: false,
+        muzzle: false,
+      });
+      expect(sharedRenderer.globalBrightCooldownMs).toBe(240);
+
+      // Switch to brand-new pipeB (also resetGeneration=0, fresh IDs colliding with pipeA's 1 & 2)
+      const pipeB = new FeedbackPipeline({
+        seed: 5504,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+      expect(pipeB.resetGeneration).toBe(0);
+      const pipeBRefs0 = emitAllFourChannels(pipeB, 'pipeB-t0', 420, 300);
+      expect(pipeBRefs0.crit.id, 'fresh pipeB crit.id collides with pipeA throttled ring entry').toBe(
+        pipeARefs.crit.id,
+      );
+      expect(pipeBRefs0.norm.id, 'fresh pipeB norm.id collides with pipeA throttled ring entry').toBe(
+        pipeARefs.norm.id,
+      );
+
+      const spyPipeB0 = createCanvas2DSpy();
+      sharedRenderer.render(spyPipeB0.ctx, makeCanvasSnapshot(0), pipeB, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(
+        detectBrightChannels(spyPipeB0, pipeBRefs0),
+        'switching CanvasRenderer from pipeA(t=5000,gen=0) to fresh pipeB(t=0,gen=0) must unlock all 4 bright channels without ID collision',
+      ).toEqual({
+        crit: true,
+        normal: true,
+        particle: true,
+        muzzle: true,
+      });
+      expect(sharedRenderer.globalBrightCooldownMs).toBe(340);
+
+      // Verify lastElapsedMs also reset from 5000ms to 0ms: advancing pipeB to t=350ms unlocks again
+      pipeB.step(350);
+      const pipeBRefs350 = emitAllFourChannels(pipeB, 'pipeB-t350', 420, 300);
+      const spyPipeB350 = createCanvas2DSpy();
+      sharedRenderer.render(spyPipeB350.ctx, makeCanvasSnapshot(350), pipeB, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(
+        detectBrightChannels(spyPipeB350, pipeBRefs350),
+        'pipeB @ t=350ms must advance monotonically from 0ms (not stuck behind pipeA 5000ms)',
+      ).toEqual({
+        crit: true,
+        normal: true,
+        particle: true,
+        muzzle: true,
+      });
+    }
+
+    // Subcase B: Manual renderer.reset() followed by render(pipeA) re-binds lastPipelineRef
+    //            cleanly and still detects a subsequent pipeA.reset()!
+    {
+      const manualRenderer = new CanvasRenderer();
+      const pipeM = new FeedbackPipeline({
+        seed: 5505,
+        accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+        roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+      });
+      expect(pipeM.resetGeneration).toBe(0);
+
+      // Initial render binds pipeM, then explicit manual renderer.reset() clears tracking state
+      manualRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(1000), pipeM, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      manualRenderer.reset();
+      expect(manualRenderer.globalBrightCooldownMs).toBe(0);
+
+      // Re-bind pipeM at t=5000ms after manual reset()
+      const rebindRefs = emitAllFourChannels(pipeM, 'manual-rebind', 420, 300);
+      const spyRebind = createCanvas2DSpy();
+      manualRenderer.render(spyRebind.ctx, makeCanvasSnapshot(5000), pipeM, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(detectBrightChannels(spyRebind, rebindRefs)).toEqual({
+        crit: true,
+        normal: true,
+        particle: true,
+        muzzle: true,
+      });
+      expect(manualRenderer.globalBrightCooldownMs).toBe(340);
+
+      // Subsequent pipeM.reset() MUST still be detected after manual renderer.reset() re-bind!
+      pipeM.reset();
+      expect(pipeM.resetGeneration).toBe(1);
+      const postResetRefs = emitAllFourChannels(pipeM, 'manual-post-reset', 420, 300);
+      const spyPostReset = createCanvas2DSpy();
+      manualRenderer.render(spyPostReset.ctx, makeCanvasSnapshot(0), pipeM, {
+        showAimReticle: false,
+        showMinimalHud: false,
+      });
+      expect(
+        detectBrightChannels(spyPostReset, postResetRefs),
+        'after manual renderer.reset() + render(pipeM), subsequent pipeM.reset() must still auto-reset all 4 channels',
+      ).toEqual({
+        crit: true,
+        normal: true,
+        particle: true,
+        muzzle: true,
+      });
+      expect(manualRenderer.globalBrightCooldownMs).toBe(340);
+    }
+  });
+
+  it('8. [R55-D1 · P1] scales concurrent throttled (!isBright) budgets for critSlash (4x/8x), normalBaseline (4x/8x), shell_shard (6x Boss & 12x multi-kill), ash_ring (6x), and overpen_trail (6x) strictly < 0.09 (float & 8-bit) across all 64 surfaces without mid-life promotion', () => {
+    const CRIT_GOLD = PALETTE.damageNumber.critGold.toUpperCase();
+    const CRIT_ACCENT = PALETTE.damageNumber.critAccent.toUpperCase();
+    const NORMAL_FILL = PALETTE.damageNumber.normal.toUpperCase();
+    const STROKE_DARK = PALETTE.damageNumber.stroke.toUpperCase();
+    const MUTED_OVERPEN = '#8FA8BE';
+    const MUTED_ASH_OUTER = '#B5A692';
+
+    for (const [modeLabel, flashEnabled, flashIntensity] of [
+      ['Flash-ON-100%', true, 1.0],
+      ['Flash-OFF', false, 0],
+    ] as const) {
+      // 8A. 4x and 8x co-located throttled critSlash X-intersections (active + pending mix)
+      for (const slashCount of [4, 8] as const) {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5510 + slashCount,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        // Prime refractory cooldown at t=0 far away
+        pipe.damageNumbers.spawn({
+          x: 360,
+          y: 220,
+          entityX: 360,
+          entityY: 220,
+          entityRadius: 24,
+          damage: 250,
+          isCrit: true,
+          armorMitigated: false,
+          targetId: 'prime-c',
+          revealDelayMs: 0,
+        });
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        const ox = 640;
+        const oy = 320;
+        for (let i = 0; i < slashCount; i += 1) {
+          pipe.damageNumbers.spawn({
+            x: ox,
+            y: oy,
+            entityX: ox,
+            entityY: oy,
+            entityRadius: 24,
+            damage: 260 + i,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `co-crit-${i}`,
+            revealDelayMs: i < slashCount / 2 ? 0 : 40,
+          });
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const goldArms = spy.strokes.filter(
+          (st) =>
+            st.color === CRIT_GOLD &&
+            Math.abs(st.lineWidth - 2.8) < 0.15 &&
+            st.points.length === 2 &&
+            Math.hypot((st.points[0]![0] + st.points[1]![0]) * 0.5 - ox, (st.points[0]![1] + st.points[1]![1]) * 0.5 - oy) < 40,
+        );
+        const accentArms = spy.strokes.filter(
+          (st) =>
+            st.color === CRIT_ACCENT &&
+            Math.abs(st.lineWidth - 2.2) < 0.15 &&
+            st.points.length === 2 &&
+            Math.hypot((st.points[0]![0] + st.points[1]![0]) * 0.5 - ox, (st.points[0]![1] + st.points[1]![1]) * 0.5 - oy) < 40,
+        );
+        const darkBackArms = spy.strokes.filter(
+          (st) =>
+            st.color === STROKE_DARK &&
+            st.lineWidth >= 4.0 &&
+            st.points.length === 2 &&
+            Math.hypot((st.points[0]![0] + st.points[1]![0]) * 0.5 - ox, (st.points[0]![1] + st.points[1]![1]) * 0.5 - oy) < 40,
+        );
+
+        expect(goldArms.length, `${modeLabel}/${slashCount}x-critSlash gold arms`).toBe(slashCount);
+        expect(accentArms.length, `${modeLabel}/${slashCount}x-critSlash accent arms`).toBe(slashCount);
+        expect(darkBackArms.length, `${modeLabel}/${slashCount}x-critSlash unbacked`).toBe(0);
+
+        const xLayers: Array<{ readonly hex: number; readonly alpha: number }> = [];
+        for (let i = 0; i < slashCount; i += 1) {
+          xLayers.push({ hex: parseCssHex(goldArms[i]!.color), alpha: goldArms[i]!.alpha });
+          xLayers.push({ hex: parseCssHex(accentArms[i]!.color), alpha: accentArms[i]!.alpha });
+        }
+        assertStackedLayersDeltaL(
+          `R55-D1:${modeLabel}/${slashCount}x-critSlash-X`,
+          xLayers,
+          fullAuditSurfaces,
+        );
+
+        // Cooldown expiry mid-life must NEVER promote any of the concurrent throttled slashes!
+        const spyLater = createCanvas2DSpy();
+        renderer.render(spyLater.ctx, makeCanvasSnapshot(500), pipe, {
+          dtMs: 340,
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        const promoted = spyLater.strokes.filter(
+          (st) =>
+            st.color === CRIT_GOLD &&
+            Math.abs(st.lineWidth - 2.8) < 0.15 &&
+            st.points.length === 2 &&
+            Math.hypot((st.points[0]![0] + st.points[1]![0]) * 0.5 - ox, (st.points[0]![1] + st.points[1]![1]) * 0.5 - oy) < 40 &&
+            st.alpha > 0.15,
+        );
+        expect(promoted.length, `${modeLabel}/${slashCount}x-critSlash must not promote mid-life`).toBe(0);
+      }
+
+      // 8B. 4x and 8x concurrent throttled normalBaseline strokes
+      for (const baseCount of [4, 8] as const) {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5520 + baseCount,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        pipe.damageNumbers.spawn({
+          x: 360,
+          y: 220,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: false,
+          targetId: 'prime-n',
+          revealDelayMs: 0,
+        });
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100); // expires prime-n's 100ms baseline
+
+        for (let i = 0; i < baseCount; i += 1) {
+          pipe.damageNumbers.spawn({
+            x: 640,
+            y: 320,
+            damage: 50 + i,
+            isCrit: false,
+            armorMitigated: false,
+            targetId: `co-norm-${i}`,
+            revealDelayMs: 0,
+          });
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const baselines = spy.strokes.filter(
+          (st) => st.color === NORMAL_FILL && Math.abs(st.lineWidth - 2) < 0.15 && st.points.length === 2,
+        );
+        const darkBackBaselines = spy.strokes.filter(
+          (st) => st.color === STROKE_DARK && Math.abs(st.lineWidth - 3.4) < 0.15 && st.points.length === 2,
+        );
+        expect(baselines.length, `${modeLabel}/${baseCount}x-normalBaseline count`).toBe(baseCount);
+        expect(darkBackBaselines.length, `${modeLabel}/${baseCount}x-normalBaseline unbacked`).toBe(0);
+
+        assertStackedLayersDeltaL(
+          `R55-D1:${modeLabel}/${baseCount}x-normalBaseline`,
+          baselines.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        const spyLater = createCanvas2DSpy();
+        renderer.render(spyLater.ctx, makeCanvasSnapshot(500), pipe, {
+          dtMs: 340,
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        const promotedNorm = spyLater.strokes.filter(
+          (st) =>
+            st.color === NORMAL_FILL &&
+            Math.abs(st.lineWidth - 2) < 0.15 &&
+            st.points.length === 2 &&
+            st.alpha > 0.15,
+        );
+        expect(promotedNorm.length, `${modeLabel}/${baseCount}x-normalBaseline must not promote mid-life`).toBe(0);
+      }
+
+      // 8C. 6x Boss default-color shell_shard & 12x multi-kill shell_shard (fill + rim)
+      for (const [burstLabel, bossKills, expectedShards] of [
+        ['6x-boss-default-shell_shard', 1, 6],
+        ['12x-multikill-shell_shard', 2, 12],
+      ] as const) {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5530 + expectedShards,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        pipe.particles.emitHitSparks(340, 200, -Math.PI / 2, { isCrit: true });
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        const kx = 640;
+        const ky = 320;
+        for (let b = 0; b < bossKills; b += 1) {
+          pipe.particles.emitKillBurst(kx, ky, 24, -Math.PI / 2, { isBoss: true });
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const shardStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 4 &&
+            Math.abs(st.lineWidth - 1.2) < 0.05 &&
+            Math.hypot(st.points[0]![0] - kx, st.points[0]![1] - ky) < 32,
+        );
+        const shardFills = spy.fills.filter(
+          (fl) =>
+            fl.points.length === 4 &&
+            fl.color === PALETTE.feedback.shellShardFill.toUpperCase() &&
+            Math.hypot(fl.points[0]![0] - kx, fl.points[0]![1] - ky) < 32,
+        );
+        expect(shardStrokes.length, `${modeLabel}/${burstLabel} rim count`).toBe(expectedShards);
+        expect(shardFills.length, `${modeLabel}/${burstLabel} fill count`).toBe(expectedShards);
+
+        const shardLayers: Array<{ readonly hex: number; readonly alpha: number }> = [];
+        for (let i = 0; i < expectedShards; i += 1) {
+          expect(shardStrokes[i]!.color).toBe(MUTED_ASH_OUTER);
+          shardLayers.push({ hex: parseCssHex(shardFills[i]!.color), alpha: shardFills[i]!.alpha });
+          shardLayers.push({ hex: parseCssHex(shardStrokes[i]!.color), alpha: shardStrokes[i]!.alpha });
+        }
+        assertStackedLayersDeltaL(
+          `R55-D1:${modeLabel}/${burstLabel}`,
+          shardLayers,
+          fullAuditSurfaces,
+        );
+      }
+
+      // 8D. 6x co-located throttled ash_ring & 6x co-located throttled overpen_trail
+      {
+        const renderer = new CanvasRenderer();
+        const pipe = new FeedbackPipeline({
+          seed: 5540,
+          accessibility: { flashEnabled, flashIntensity },
+          roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+        });
+
+        pipe.particles.emitOverPenTrail(340, 260, 340, 180, 2);
+        renderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        pipe.step(100);
+
+        const rx = 680;
+        const ry = 320;
+        const tx = 540;
+        const ty = 320;
+        for (let i = 0; i < 6; i += 1) {
+          pipe.particles.emitKillBurst(rx, ry, 20, -Math.PI / 2, { isBoss: false });
+          pipe.particles.emitOverPenTrail(tx, ty + 40, tx, ty - 40, 2);
+        }
+
+        const spy = createCanvas2DSpy();
+        renderer.render(spy.ctx, makeCanvasSnapshot(100), pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+
+        const ringStrokes = spy.strokes.filter(
+          (st) => st.arcs.length === 1 && Math.hypot(st.arcs[0]![0] - rx, st.arcs[0]![1] - ry) < 2,
+        );
+        expect(ringStrokes.length, `${modeLabel}/6x-ash_ring outer+inner strokes`).toBe(12);
+        assertStackedLayersDeltaL(
+          `R55-D1:${modeLabel}/6x-ash_ring(outer+inner)`,
+          ringStrokes.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        const overPenStrokes = spy.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[0]![0] - tx, st.points[0]![1] - (ty + 40)) < 2 &&
+            Math.hypot(st.points[1]![0] - tx, st.points[1]![1] - (ty - 40)) < 2,
+        );
+        expect(overPenStrokes.length, `${modeLabel}/6x-overpen_trail strokes`).toBe(6);
+        for (const st of overPenStrokes) {
+          expect(st.color).toBe(MUTED_OVERPEN);
+        }
+        assertStackedLayersDeltaL(
+          `R55-D1:${modeLabel}/6x-overpen_trail`,
+          overPenStrokes.map((st) => ({ hex: parseCssHex(st.color), alpha: st.alpha })),
+          fullAuditSurfaces,
+        );
+
+        // Advance cooldown >= 340ms: none of the 6 throttled rings/trails/shards may promote mid-life
+        const spyLater = createCanvas2DSpy();
+        renderer.render(spyLater.ctx, makeCanvasSnapshot(500), pipe, {
+          dtMs: 340,
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        const promotedRing = spyLater.strokes.filter(
+          (st) =>
+            st.arcs.length === 1 &&
+            Math.hypot(st.arcs[0]![0] - rx, st.arcs[0]![1] - ry) < 2 &&
+            st.alpha > 0.15,
+        );
+        const promotedTrail = spyLater.strokes.filter(
+          (st) =>
+            st.points.length === 2 &&
+            Math.hypot(st.points[0]![0] - tx, st.points[0]![1] - (ty + 40)) < 2 &&
+            st.alpha > 0.15,
+        );
+        expect(promotedRing.length, `${modeLabel}/6x-ash_ring must not promote mid-life`).toBe(0);
+        expect(promotedTrail.length, `${modeLabel}/6x-overpen_trail must not promote mid-life`).toBe(0);
+      }
+    }
+  });
+
+  it('9. [R55-D3 · P2] eliminates per-frame Set.clear()/Set.add() churn across 120 frames in CanvasRenderer while preserving stale decision pruning', () => {
+    const renderer = new CanvasRenderer();
+    const pipe = new FeedbackPipeline({
+      seed: 5550,
+      accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+      roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+    });
+    const spy = createCanvas2DSpy();
+
+    // 9A. Hot render path over 120 frames (60Hz x 2s) must make ZERO Set.clear() / Set.add() calls
+    let setClearCount = 0;
+    let setAddCount = 0;
+    const origSetClear = Set.prototype.clear;
+    const origSetAdd = Set.prototype.add;
+    let countingRender = false;
+    Set.prototype.clear = function patchedClear(this: Set<unknown>): void {
+      if (countingRender) {
+        setClearCount += 1;
+      }
+      origSetClear.call(this);
+    };
+    Set.prototype.add = function patchedAdd(this: Set<unknown>, value: unknown): Set<unknown> {
+      if (countingRender) {
+        setAddCount += 1;
+      }
+      return origSetAdd.call(this, value);
+    };
+
+    try {
+      for (let frame = 0; frame < 120; frame += 1) {
+        const tMs = frame * 16.67;
+        if (frame % 3 === 0) {
+          pipe.damageNumbers.spawn({
+            x: 420 + (frame % 7) * 60,
+            y: 300,
+            entityX: 420 + (frame % 7) * 60,
+            entityY: 300,
+            entityRadius: 22,
+            damage: 240 + frame,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `gc-c-${frame}`,
+            revealDelayMs: 0,
+          });
+          pipe.damageNumbers.spawn({
+            x: 440 + (frame % 7) * 60,
+            y: 340,
+            damage: 45 + frame,
+            isCrit: false,
+            armorMitigated: false,
+            targetId: `gc-n-${frame}`,
+            revealDelayMs: 0,
+          });
+          pipe.particles.emitHitSparks(500 + (frame % 5) * 40, 320, -Math.PI / 2, { isCrit: true });
+          pipe.particles.emitKillBurst(560 + (frame % 5) * 40, 320, 20, -Math.PI / 2, { isBoss: false });
+          pipe.particles.emitOverPenTrail(600, 360, 600, 280, 2);
+          pipe.particles.emitMuzzleFlash(640, 540, -Math.PI / 2, true);
+        }
+
+        const snap = makeCanvasSnapshot(tMs);
+        countingRender = true;
+        renderer.render(spy.ctx, snap, pipe, {
+          showAimReticle: false,
+          showMinimalHud: false,
+        });
+        countingRender = false;
+        pipe.step(16.67);
+      }
+    } finally {
+      countingRender = false;
+      Set.prototype.clear = origSetClear;
+      Set.prototype.add = origSetAdd;
+    }
+
+    expect(setClearCount, 'CanvasRenderer.render() must invoke Set.prototype.clear 0 times over 120 frames').toBe(0);
+    expect(setAddCount, 'CanvasRenderer.render() must invoke Set.prototype.add 0 times over 120 frames').toBe(0);
+
+    // 9B. Stale decision pruning: once an active throttled ID expires and a frame renders without it,
+    //     it must be pruned (and NOT retained indefinitely), whereas still-active IDs stay locked!
+    const pruneRenderer = new CanvasRenderer();
+    const prunePipe = new FeedbackPipeline({
+      seed: 5551,
+      accessibility: { flashEnabled: true, flashIntensity: 1.0 },
+      roadBounds: { left: 280, right: 1000, top: 0, bottom: 720, orientation: 'vertical' },
+    });
+
+    // Frame 1 (t=0): prime cooldown on all 4 channels
+    prunePipe.damageNumbers.spawn({
+      x: 380,
+      y: 300,
+      entityX: 380,
+      entityY: 300,
+      entityRadius: 22,
+      damage: 250,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'p-c0',
+      revealDelayMs: 0,
+    });
+    prunePipe.damageNumbers.spawn({
+      x: 460,
+      y: 300,
+      damage: 45,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'p-n0',
+      revealDelayMs: 0,
+    });
+    prunePipe.particles.emitHitSparks(540, 320, -Math.PI / 2, { isCrit: true });
+    prunePipe.particles.emitMuzzleFlash(620, 520, -Math.PI / 2, true);
+    pruneRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(0), prunePipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+
+    // Frame 2 (t=100): spawn throttled crit, normal, particle, and muzzle_flash
+    prunePipe.step(100);
+    const thCrit = prunePipe.damageNumbers.spawn({
+      x: 420,
+      y: 320,
+      entityX: 420,
+      entityY: 320,
+      entityRadius: 22,
+      damage: 260,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'p-c1',
+      revealDelayMs: 0,
+    })!;
+    const thNorm = prunePipe.damageNumbers.spawn({
+      x: 500,
+      y: 320,
+      damage: 50,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'p-n1',
+      revealDelayMs: 0,
+    })!;
+    prunePipe.particles.emitHitSparks(580, 320, -Math.PI / 2, { isCrit: true });
+    prunePipe.particles.emitMuzzleFlash(660, 520, -Math.PI / 2, true);
+    const activeParticlesAt100 = prunePipe.particles.getActiveView();
+    const thSparkId = activeParticlesAt100.find((p) => p.kind === 'hit_spark' && Math.abs(p.x - 580) < 2)!.id;
+    const thMuzzleId = activeParticlesAt100.find((p) => p.kind === 'muzzle_flash' && Math.abs(p.x - 660) < 2)!.id;
+
+    pruneRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(100), prunePipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+
+    // Frame 3 (t=500, cooldown expired): items still alive in pool -> MUST stay locked throttled (NOT pruned!)
+    pruneRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(500), prunePipe, {
+      dtMs: 340,
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(pruneRenderer.resolveCritSlashBright(thCrit.id)).toBe(false);
+    expect(pruneRenderer.resolveNormalBaselineBright(thNorm.id)).toBe(false);
+    expect(pruneRenderer.resolveParticleBright(thSparkId)).toBe(false);
+    expect(pruneRenderer.resolveMuzzleFlashBright(thMuzzleId)).toBe(false);
+
+    // Frame 4 (t=2500): advance pool so all items expire, render empty frame -> stale IDs MUST be pruned!
+    prunePipe.step(2000);
+    expect(prunePipe.damageNumbers.getActiveView().length).toBe(0);
+    expect(prunePipe.particles.getActiveView().length).toBe(0);
+    pruneRenderer.render(createCanvas2DSpy().ctx, makeCanvasSnapshot(2500), prunePipe, {
+      showAimReticle: false,
+      showMinimalHud: false,
+    });
+    expect(pruneRenderer.globalBrightCooldownMs).toBe(0);
+
+    // Now that all stale IDs are pruned and cooldowns are 0, each recycled ID gets a fresh bright decision!
+    expect(pruneRenderer.resolveCritSlashBright(thCrit.id)).toBe(true);
+    expect(pruneRenderer.resolveNormalBaselineBright(thNorm.id)).toBe(true);
+    expect(pruneRenderer.resolveParticleBright(thSparkId)).toBe(true);
+    expect(pruneRenderer.resolveMuzzleFlashBright(thMuzzleId)).toBe(true);
+
+    // Static check: canvasRenderer.ts has zero Set allocations
+    const canvasSrc = readFileSync(resolve(process.cwd(), 'src/render/canvasRenderer.ts'), 'utf8');
+    expect(canvasSrc.match(/\bnew\s+Set\b/g), 'src/render/canvasRenderer.ts must contain zero new Set').toBeNull();
+  });
+});

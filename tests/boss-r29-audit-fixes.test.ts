@@ -671,3 +671,172 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     }
   });
 });
+
+describe('Commit #63: T5 Ironspine P3 lunge_surge Opening Lead', () => {
+  it('opens Ironspine P3 lunge_surge with 0.35x lead (95 ticks / 1.575s), preserves P2 heat_flare 1.0x interval, telegraphs within 2.2s, and stays deterministic', () => {
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const p2 = ironDef.phases[1]!;
+    const p3 = ironDef.phases[2]!;
+    expect(p2.pressure?.kind).toBe('heat_flare');
+    expect(p3.pressure?.kind).toBe('lunge_surge');
+    if (p2.pressure?.kind !== 'heat_flare' || p3.pressure?.kind !== 'lunge_surge') {
+      throw new Error('Expected Ironspine P2 heat_flare and P3 lunge_surge');
+    }
+
+    const expectedP2Full = Math.round(p2.pressure.intervalSec * TICK_RATE); // 330 ticks (5.5s)
+    const expectedP3Lead = Math.max(1, Math.round(p3.pressure.intervalSec * 0.35 * TICK_RATE)); // 95 ticks (1.575s)
+    const expectedP3Full = Math.round(p3.pressure.intervalSec * TICK_RATE); // 270 ticks (4.5s)
+    expect(expectedP2Full).toBe(330);
+    expect(expectedP3Lead).toBe(95);
+    expect(expectedP3Full).toBe(270);
+
+    const dummyHelpers = {
+      findBestLateralX: (baseX: number) => baseX,
+      minClearanceToAshers: () => 50,
+    };
+
+    // 1. Direct phase transitions: P2 heat_flare stays 1.0x (330 ticks), P3 lunge_surge uses 0.35x opening lead (95 ticks)
+    const state = createSimState(6301, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 260);
+    boss.entranceComplete = true;
+
+    transitionTidebringerPhase(state, boss, ironDef, p2, [], dummyHelpers);
+    expect(boss.pressureCooldownTicks, 'Ironspine P2 heat_flare MUST remain full 1.0x (330 ticks)').toBe(
+      expectedP2Full,
+    );
+
+    transitionTidebringerPhase(state, boss, ironDef, p3, [], dummyHelpers);
+    expect(
+      boss.pressureCooldownTicks,
+      'Ironspine P3 lunge_surge MUST open with 0.35x lead (95 ticks / 1.575s instead of 270 ticks)',
+    ).toBe(expectedP3Lead);
+    expect(boss.phaseTransitionTicks).toBe(Math.round(p3.transitionStaggerSec * TICK_RATE)); // 30 ticks
+
+    // 2. Stepping from P3 entry executes first lunge_surge telegraph within ~2.2s (stagger 29 + lead 95 = 124 ticks = 2.07s)
+    state.ashers = [boss];
+    boss.y = 220;
+    const p3EntryTick = state.tick;
+    let firstTeleTick = -1;
+    let firstTriggerTick = -1;
+    const maxStepTicks = Math.ceil(3.2 * TICK_RATE);
+
+    for (let t = 0; t < maxStepTicks; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'lunge_surge') {
+          if (ev.phase === 'telegraph' && firstTeleTick < 0) {
+            firstTeleTick = ev.tick;
+          } else if (ev.phase === 'trigger' && firstTriggerTick < 0) {
+            firstTriggerTick = ev.tick;
+          }
+        }
+      }
+      if (firstTriggerTick > 0 && (boss.surgeTicksLeft ?? 0) === 0) {
+        break;
+      }
+    }
+
+    const staggerTicks = Math.round(p3.transitionStaggerSec * TICK_RATE);
+    expect(firstTeleTick, 'Ironspine P3 must telegraph lunge_surge early').toBeGreaterThan(0);
+    expect(firstTeleTick - p3EntryTick).toBe(staggerTicks - 1 + expectedP3Lead);
+    expect((firstTeleTick - p3EntryTick) / TICK_RATE).toBeLessThanOrEqual(2.2);
+    expect(firstTriggerTick - firstTeleTick).toBe(Math.round(p3.pressure.telegraphSec * TICK_RATE));
+
+    // Step through remaining surge duration -> post-surge cooldown resets to FULL 1.0x (270 ticks)
+    for (let t = 0; t < 80 && (boss.surgeTicksLeft ?? 0) > 0; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(boss.surgeTicksLeft).toBe(0);
+    expect(boss.pressureCooldownTicks, 'Post-surge cooldown must reset to full 1.0x (270 ticks)').toBe(
+      expectedP3Full,
+    );
+
+    // 3. Early P3 telegraph teaches interrupt -> 27-tick stagger + full 270-tick cooldown reset
+    const intrState = createSimState(6302, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 120 }),
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const intrBoss = spawnAsherFromSpec(intrState, makeWardenSpec(5), TURRET_X, [], 220);
+    intrBoss.entranceComplete = true;
+    transitionTidebringerPhase(intrState, intrBoss, ironDef, p3, [], dummyHelpers);
+    intrState.ashers = [intrBoss];
+
+    let sawEarlyTelegraph = false;
+    let sawInterrupt = false;
+    for (let t = 0; t < Math.ceil(2.5 * TICK_RATE) && !sawInterrupt; t += 1) {
+      const evs = stepSim(intrState, {
+        aimX: intrBoss.x,
+        aimY: intrBoss.y,
+        holdFire: sawEarlyTelegraph,
+      });
+      for (const ev of evs) {
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'lunge_surge' &&
+          ev.phase === 'telegraph'
+        ) {
+          sawEarlyTelegraph = true;
+        } else if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'charge_interrupt' &&
+          ev.phase === 'trigger'
+        ) {
+          sawInterrupt = true;
+        }
+      }
+    }
+    expect(sawEarlyTelegraph).toBe(true);
+    expect(sawInterrupt).toBe(true);
+    expect(intrBoss.chargeInterruptStaggerTicks).toBe(DEFAULT_INTERRUPT_STAGGER_TICKS);
+    expect(intrBoss.pressureCooldownTicks).toBe(expectedP3Full);
+
+    // 4. Twin-run determinism + JSON round-trip parity across Tide 5 Ironspine P3 lunge_surge battle
+    const runTwin = () => {
+      const s = createSimState(6303, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 60, fireRate: 6 }),
+        tideProvider: makeBossSoloTide(5),
+      });
+      const hashes: string[] = [hashSimState(s)];
+      let sawP3LungeTelegraph = false;
+      for (let t = 0; t < 480 && s.phase === 'combat'; t += 1) {
+        const b = s.ashers.find((a) => a.isBoss);
+        const holdFire = b !== undefined && b.formIndex < 3;
+        const evs = stepSim(s, {
+          aimX: b?.x ?? TURRET_X,
+          aimY: b?.y ?? 260,
+          holdFire,
+        });
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'lunge_surge' &&
+              e.phase === 'telegraph',
+          )
+        ) {
+          sawP3LungeTelegraph = true;
+        }
+        hashes.push(hashSimState(s));
+      }
+      const roundTripped = JSON.parse(JSON.stringify(s)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashSimState(s));
+      return { hashes, sawP3LungeTelegraph };
+    };
+
+    const twinA = runTwin();
+    const twinB = runTwin();
+    expect(twinA.sawP3LungeTelegraph).toBe(true);
+    expect(twinA.hashes).toEqual(twinB.hashes);
+  });
+});

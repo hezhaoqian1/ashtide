@@ -999,7 +999,7 @@ function scoreCardForAi(
             score += 0.15;
             break;
           case 'returning_blade':
-            score += 0.12;
+            score -= 0.02;
             break;
           case 'pierce_slug':
             score += 0.13;
@@ -1260,7 +1260,7 @@ function scoreCardForAi(
             score += 0.17;
             break;
           case 'returning_blade':
-            score += 0.16;
+            score -= 0.04;
             break;
           case 'rapid_stream':
             score += 0.18;
@@ -1520,7 +1520,7 @@ function scoreCardForAi(
   const noise =
     profile === 'ace'
       ? turret.delivery === 'returning_blade'
-        ? 0.88
+        ? 0.94
         : 0.81
       : 0.68;
   return score + rng.range(-noise, noise);
@@ -1576,7 +1576,7 @@ function scoreFieldTuningForAi(
       void _exhaustive;
     }
   }
-  const noise = profile === 'ace' ? 0.12 : 0.35;
+  const noise = profile === 'ace' ? 0.12 : 0.25;
   return score + rng.range(-noise, noise);
 }
 
@@ -1829,7 +1829,7 @@ function selectTargetForTurret(
                 continue;
               }
               const other = enemies[j];
-              if (other === undefined || !other.alive || other.x > 360) {
+              if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.x > 360) {
                 continue;
               }
               const diff = Math.abs(Math.atan2(other.y, Math.max(1, other.x)) - baseAngle);
@@ -1853,13 +1853,13 @@ function selectTargetForTurret(
               const ux = e.x / len;
               const uy = e.y / len;
               let extraInLine = 0;
-              const maxExtra = Math.min(2, effectivePierce - 1);
+              const maxExtra = Math.min(isLance ? 4 : 3, effectivePierce - 1);
               for (let j = 0; j < enemies.length; j++) {
                 if (j === i) {
                   continue;
                 }
                 const other = enemies[j];
-                if (other === undefined || !other.alive || !isWithinTurretRange(other, range)) {
+                if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
                   continue;
                 }
                 const proj = other.x * ux + other.y * uy;
@@ -1874,7 +1874,7 @@ function selectTargetForTurret(
                   }
                 }
               }
-              score *= 1 + extraInLine * (isLance ? 0.35 : 0.25);
+              score *= 1 + extraInLine * (isLance ? 0.5 : 0.35);
             }
           }
           break;
@@ -1946,7 +1946,7 @@ function selectTargetForTurret(
             lineScratch.length = 0;
             for (let j = 0; j < enemies.length; j++) {
               const other = enemies[j];
-              if (other === undefined || !other.alive) {
+              if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
                 continue;
               }
               const proj = other.x * cosA + other.y * sinA;
@@ -2072,7 +2072,7 @@ function selectTargetForTurret(
           lineScratch.length = 0;
           for (let j = 0; j < enemies.length; j++) {
             const other = enemies[j];
-            if (other === undefined || !other.alive) {
+            if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
               continue;
             }
             const proj = other.x * cosA + other.y * sinA;
@@ -2176,7 +2176,7 @@ function selectTargetForTurret(
         let burnPathScore = 0;
         for (let j = 0; j < enemies.length; j++) {
           const other = enemies[j];
-          if (other === undefined || !other.alive) {
+          if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
             continue;
           }
           const otherSnare = getEffectiveSnareMult(other);
@@ -2239,7 +2239,7 @@ function selectTargetForTurret(
         let coversImminent = false;
         for (let j = 0; j < enemies.length; j++) {
           const other = enemies[j];
-          if (other === undefined || !other.alive || other.x > range) {
+          if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.x > range) {
             continue;
           }
           const dist = Math.hypot(other.x, other.y);
@@ -2330,7 +2330,7 @@ function selectTargetForTurret(
         returnCandidates.length = 0;
         for (let j = 0; j < enemies.length; j++) {
           const other = enemies[j];
-          if (other === undefined || !other.alive) {
+          if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
             continue;
           }
           const hitR = sweepRadius + getBladeEnemyRadius(other);
@@ -3202,7 +3202,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const snapshotLen = enemies.length;
           for (let k = 0; k < snapshotLen; k++) {
             const other = enemies[k];
-            if (other === undefined || !other.alive || other.id === target.id) {
+            if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.id === target.id) {
               continue;
             }
             if (Math.hypot(other.x - target.x, (other.y - target.y) * SHRAPNEL_LATERAL_ASPECT) <= shrapnelR) {
@@ -3250,7 +3250,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       knockback: number,
       isDirectHit: boolean,
     ): number => {
-      if (!target.alive || prePenaltyBaseDamage <= 0) {
+      if (!target.alive || target.tbStaggerTimer > 0 || prePenaltyBaseDamage <= 0) {
         return 0;
       }
       let dmg = prePenaltyBaseDamage;
@@ -3325,7 +3325,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
         for (let i = 0; i < enemies.length; i++) {
           const cand = enemies[i];
-          if (cand === undefined || !cand.alive) {
+          if (cand === undefined || !cand.alive || cand.tbStaggerTimer > 0) {
             continue;
           }
           if (ricochetVisitedScratch.includes(cand.id)) {
@@ -3415,7 +3415,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         try {
           for (let i = 0; i < snapshotLen; i++) {
             const e = enemies[i];
-            if (e === undefined || !e.alive || e.x > mods.shockwaveRadius) {
+            if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || e.x > mods.shockwaveRadius) {
               continue;
             }
             telemetry.shockwaveHits += 1;
@@ -3442,15 +3442,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   : 0.85
         : profile === 'tactical'
           ? turret.delivery === 'delayed_mortar'
-            ? 2.95
+            ? 2.4
             : turret.delivery === 'returning_blade'
               ? 1.05
               : turret.delivery === 'pierce_slug'
-                ? 0.65
+                ? 0.5
                 : turret.delivery === 'escalating_lance'
-                  ? 0.75
+                  ? 0.55
                   : turret.delivery === 'rapid_stream'
-                    ? 3.15
+                    ? 0.85
                     : 2.35
           : turret.delivery === 'returning_blade'
             ? 1.0
@@ -3518,15 +3518,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             // Match src/sim/engine.ts:7135-7162: resolve counter target ONCE before the salvo loop
             // (fallback to nearest living enemy in range only when attacker is already dead; never retarget mid-salvo).
             let counterTarget: ActiveEnemy | undefined;
-            if (attacker.alive) {
+            if (attacker.alive && attacker.tbStaggerTimer <= 0) {
               if (isWithinTurretRange(attacker, turret.stats.range)) {
                 counterTarget = attacker;
               }
-            } else {
+            } else if (!attacker.alive) {
               let bestDistSq = Number.POSITIVE_INFINITY;
               const rangeSq = turret.stats.range * turret.stats.range;
               for (const candidate of enemies) {
-                if (!candidate.alive || candidate.id === attacker.id) {
+                if (!candidate.alive || candidate.tbStaggerTimer > 0 || candidate.id === attacker.id) {
                   continue;
                 }
                 const distSq = candidate.x * candidate.x + candidate.y * candidate.y;
@@ -3564,7 +3564,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 mods.chargeKnockbackMult *
                 mods.snareKnockbackMult;
               for (let cs = 0; cs < mods.counterSalvoShots; cs++) {
-                if (!counterTarget.alive) {
+                if (!counterTarget.alive || counterTarget.tbStaggerTimer > 0) {
                   break;
                 }
                 firedCounterSalvoThisTick = true;
@@ -3874,7 +3874,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
           for (let j = 0; j < snapshotLen; j++) {
             const e = enemies[j];
-            if (e === undefined || !e.alive) {
+            if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
               continue;
             }
             const dist = Math.hypot(e.x - shell.tx, (e.y - shell.ty) * MORTAR_LATERAL_ASPECT);
@@ -3931,7 +3931,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const invApexDist = 1 / Math.max(1, blade.apexDist);
           for (let j = 0; j < enemies.length; j++) {
             const e = enemies[j];
-            if (e === undefined || !e.alive) {
+            if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
               continue;
             }
             const hitR = blade.sweepRadius + getBladeEnemyRadius(e);
@@ -3961,6 +3961,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             if (
               hitEnemy === undefined ||
               !hitEnemy.alive ||
+              hitEnemy.tbStaggerTimer > 0 ||
               (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
             ) {
               continue;
@@ -3997,11 +3998,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             rayHitsScratch.length = 0;
             for (let j = 0; j < enemies.length; j++) {
               const e = enemies[j];
-              if (e === undefined || !e.alive || blade.outboundHitIds.includes(e.id)) {
+              if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || blade.outboundHitIds.includes(e.id)) {
                 continue;
               }
               const hitR = blade.hoverRadius + getBladeEnemyRadius(e);
-              if (Math.hypot(e.x - apexX, e.y - apexY) <= hitR) {
+              const bladeAspect = e.tidebringer !== undefined ? 1.0 : BLADE_LATERAL_ASPECT;
+              if (Math.hypot(e.x - apexX, (e.y - apexY) * bladeAspect) <= hitR) {
                 rayHitsScratch.push(e);
               }
             }
@@ -4010,7 +4012,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             for (let idx = 0; idx < rayHitsScratch.length && blade.outboundPierceLeft > 0; idx++) {
               const hitEnemy = rayHitsScratch[idx];
-              if (hitEnemy === undefined || !hitEnemy.alive) {
+              if (hitEnemy === undefined || !hitEnemy.alive || hitEnemy.tbStaggerTimer > 0) {
                 continue;
               }
               blade.outboundHitIds.push(hitEnemy.id);
@@ -4031,7 +4033,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const snapshotLen = enemies.length;
         for (let j = 0; j < snapshotLen; j++) {
           const e = enemies[j];
-          if (e === undefined || !e.alive) {
+          if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
             continue;
           }
           let bestTickDmg = 0;
@@ -4053,10 +4055,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
           }
           if (bestTickDmg > 0) {
-            let burnTickDmg = bestTickDmg * mods.snareDirectDamageMult;
-            if (mods.hasCorpseShrapnel && e.hp / e.maxHp > mods.corpseHealthyThreshold) {
-              burnTickDmg *= mods.corpseHealthyDamageMult;
-            }
+            const burnTickDmg = bestTickDmg * mods.snareDirectDamageMult;
             applyDamage(e, burnTickDmg, bestShred, 0, false, true);
           }
         }
@@ -4338,7 +4337,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     Math.min(redlineMaxPct - 2.5, overheatSafeLimit - baseShotHeatPct - 0.5),
                   )
               : Math.min(
-                  baseShotHeatPct < 6 ? redlineMinPct - 5.5 : redlineMaxPct - 6.5,
+                  baseShotHeatPct < 6 ? redlineMinPct + 1.0 : redlineMaxPct - 4.5,
                   overheatSafeLimit,
                 );
 
@@ -4785,7 +4784,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             let coldBoreShotMult = 1;
             if (mods.hasColdBore) {
               const shotHeatPct = toHeatPct(heat);
-              if (shotHeatPct < mods.coldBoreColdThreshold) {
+              if (shotHeatPct <= mods.coldBoreColdThreshold + 1e-6) {
                 coldBoreShotMult = mods.coldBoreColdDamageMult;
                 shotDamageMult *= coldBoreShotMult;
                 shotArmorShred = Math.min(1, shotArmorShred + mods.coldBoreColdArmorShredBonus);
@@ -4832,8 +4831,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 const spreadRad = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5) * DEG_TO_RAD;
                 const centerAngle = Math.atan2(targetInfo.aimY, targetInfo.aimX) + jitterRad + spreadRad;
                 const fanSpanDeg = mods.spreadAddDeg > 0 ? mods.spreadAddDeg : currentSpreadDeg;
-                // Ground burn pool reflects Redline, Law 3 & cold-bore thermal state while staying decoupled from barrel polarity
-                const burnDpsScaled = turret.stats.burnDps * baseShotDamageMult * coldBoreShotMult;
+                // Ground burn pool reflects Redline, Law 3 & cold-bore thermal state while staying decoupled from barrel polarity and chargeDamageMult (matches src/sim/upgrades.ts:1168 & engine.ts:4441)
+                const burnBaseDamageMult =
+                  tuningMods.damageMult *
+                  mods.splitDamageMult *
+                  redlineDamageMult *
+                  lawHotDamageMult *
+                  (1 + activeOverclockDamageBonus);
+                const burnDpsScaled = turret.stats.burnDps * burnBaseDamageMult * coldBoreShotMult;
 
                 for (let p = 0; p < projCount; p++) {
                   const fanOffsetDeg =
@@ -4890,7 +4895,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
-                    if (e === undefined || !e.alive) {
+                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
                       continue;
                     }
                     const hitR = sweepRadius + getBladeEnemyRadius(e);
@@ -4923,6 +4928,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     if (
                       hitEnemy === undefined ||
                       !hitEnemy.alive ||
+                      hitEnemy.tbStaggerTimer > 0 ||
                       (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
                     ) {
                       continue;
@@ -4995,7 +5001,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
-                    if (e === undefined || !e.alive) {
+                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
                       continue;
                     }
                     const proj = e.x * cosA + e.y * sinA;
@@ -5032,6 +5038,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     if (
                       hitEnemy === undefined ||
                       !hitEnemy.alive ||
+                      hitEnemy.tbStaggerTimer > 0 ||
                       (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
                     ) {
                       continue;
@@ -5101,7 +5108,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
-                    if (e === undefined || !e.alive) {
+                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
                       continue;
                     }
                     const proj = e.x * cosA + e.y * sinA;
@@ -5142,6 +5149,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     if (
                       hitEnemy === undefined ||
                       !hitEnemy.alive ||
+                      hitEnemy.tbStaggerTimer > 0 ||
                       (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
                     ) {
                       continue;

@@ -2581,4 +2581,49 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     expect(upgradedCtrl.getStatBars()[0]!.valueText).toBe('18.0');
     expect(upgradedCtrl.getStatBars()[3]!.valueText).toBe('22.4/s');
   });
+
+  it('Wave-17 [AUDIT-4]: syncMetaBonuses updates open Showcase statBars & live damage/cooling in-place without resetting lane elapsedMs or returning true on unchanged bonuses', () => {
+    const ctrl = new TurretShowcaseController();
+    // Closed controller returns false cleanly
+    expect(ctrl.syncMetaBonuses({ damageBonusRatio: 0.125, coolRateBonusRatio: 0.15 })).toBe(false);
+
+    ctrl.open('ashrain', 'preview');
+    for (let i = 0; i < 10; i += 1) {
+      ctrl.step(16);
+    }
+    const elapsedBefore = ctrl.getRenderState().elapsedMs;
+    expect(elapsedBefore).toBeGreaterThanOrEqual(160);
+    expect(ctrl.getStatBars()[0]!.valueText).toBe('18.0');
+    expect(ctrl.getStatBars()[3]!.valueText).toBe('22.4/s');
+
+    // Identical Lv.0 bonuses -> no-op (returns false, keeps exact statBars identity)
+    const barsBefore = ctrl.getStatBars();
+    expect(ctrl.syncMetaBonuses({ damageBonusRatio: 0, coolRateBonusRatio: 0 })).toBe(false);
+    expect(ctrl.getStatBars()).toBe(barsBefore);
+
+    // Cross-tab upgrade to barrel_calibration Lv.5 (+12.5%) & cooling_manifold Lv.5 (+15%) -> updates in-place!
+    expect(ctrl.syncMetaBonuses({ damageBonusRatio: 0.125, coolRateBonusRatio: 0.15 })).toBe(true);
+    expect(ctrl.getRenderState().elapsedMs).toBe(elapsedBefore); // Lane state preserved!
+    expect(ctrl.getStatBars()[0]!.valueText).toBe('20');
+    expect(ctrl.getStatBars()[3]!.valueText).toBe('25.8/s');
+
+    // Repeated sync with same upgraded ratios -> no-op (0 churn)
+    const upgradedBarsRef = ctrl.getStatBars();
+    expect(ctrl.syncMetaBonuses({ damageBonusRatio: 0.125, coolRateBonusRatio: 0.15 })).toBe(false);
+    expect(ctrl.getStatBars()).toBe(upgradedBarsRef);
+
+    // Newly fired shots after syncMetaBonuses deal 20.25 damage (after any mid-flight Lv.0 18.0 projectile clears)
+    const target = ctrl.getRenderState().dummies[0]!;
+    let maxHitAfterSync = 0;
+    for (let tick = 0; tick < 100; tick += 1) {
+      ctrl.setManualAim(target.x, target.y);
+      const cues = ctrl.step(16);
+      for (const c of cues) {
+        if (c.kind === 'hit' && !c.isCrit && c.damage > maxHitAfterSync) {
+          maxHitAfterSync = c.damage;
+        }
+      }
+    }
+    expect(maxHitAfterSync).toBeCloseTo(20.25, 2);
+  });
 });

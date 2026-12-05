@@ -2058,6 +2058,18 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
         contactDamage: Math.max(bulwarkStartShield, bulwarkThreshold) + 2,
         meleeAttackCooldownTicks: 0,
       }),
+      // Live target inside 260u semicircle so #50's pre-scan (7e5e8190 F8) triggers a real slam (hitCount >= 1)
+      makeAsher({
+        id: 501,
+        x: TURRET_X + 40,
+        y: bulwarkState.world.defenseLineY - 90,
+        vy: 30,
+        speed: 30,
+        hp: 300,
+        maxHp: 300,
+        contactDamage: 8,
+        meleeAttackCooldownTicks: 0,
+      }),
     ];
     const bulwarkOwned = new Set<string>(['survival-kinetic-bulwark-slam']);
     const bulwarkCounts = new Map<string, number>();
