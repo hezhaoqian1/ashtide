@@ -813,6 +813,9 @@ export function hashSimState(state: SimState): string {
     if ((em.capacitorDecayTicks ?? 0) > 0) {
       h = hashInt32(hashInt32(h, 0x2b1e), em.capacitorDecayTicks!);
     }
+    if ((em.capacitorLastTargetId ?? 0) > 0) {
+      h = hashInt32(hashInt32(h, 0x2b1f), em.capacitorLastTargetId!);
+    }
     if (Array.isArray(em.capacitorVolleyIds) && em.capacitorVolleyIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x2b1c), em.capacitorVolleyIds.length);
       for (let i = 0; i < em.capacitorVolleyIds.length; i += 1) h = hashInt32(h, em.capacitorVolleyIds[i] ?? 0);
