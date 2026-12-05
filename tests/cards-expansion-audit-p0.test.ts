@@ -3146,15 +3146,92 @@ describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green 
       const bCraters = swEvs.filter((e) => e.type === 'resonance_crater' && Math.abs(e.x - 370) <= 30);
       expect(bCraters.length, `${tid} must commit target-switch anchor at B and detonate >=1 crater before 2.20s expiry`).toBeGreaterThanOrEqual(1);
     }
+
+    // fe403607 P1-2: piercing projectile already past ay into upper hemisphere [ay-60, ay) heading for rear enemy inside anchor disk
+    // MUST still hold pendingVolleyId against an overlapping newer volley front-blocker hit (clamped t = Math.max(0, ...))!
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    const hemi = createSimState(75019, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(hemi);
+    expect(applyUpgradeCard(hemi, 'ballistics-resonance-crater')).toBe(true);
+    hemi.expansionMods!.resonanceAnchorX = TURRET_X;
+    hemi.expansionMods!.resonanceAnchorY = 500;
+    hemi.expansionMods!.resonanceAnchorStacks = 2;
+    hemi.expansionMods!.resonanceAnchorExpireTick = hemi.tick + 120;
+    hemi.expansionMods!.resonanceMatchedVolleyId = 9;
+    hemi.expansionMods!.resonancePendingVolleyId = 10;
+    hemi.expansionMods!.resonancePendingX = TURRET_X;
+    hemi.expansionMods!.resonancePendingY = 700;
+    // Volley 10 piercing shot already passed ay=500 -> at y=475 heading up toward rear enemy inside anchor disk at (TURRET_X, 455)!
+    hemi.projectiles.push({
+      id: 9010,
+      weaponId: 'ashlance',
+      x: TURRET_X,
+      y: 475,
+      prevX: TURRET_X,
+      prevY: 495,
+      vx: 0,
+      vy: -1200,
+      radius: 5,
+      damage: 10,
+      baseDamage: 10,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 1,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [750191],
+      lifeTicks: 10,
+      volleyId: 10,
+    });
+    // Overlapping Volley 11 shot hits front blocker at y=700 on the very same tick!
+    hemi.projectiles.push({
+      id: 9011,
+      weaponId: 'ashlance',
+      x: TURRET_X,
+      y: 710,
+      prevX: TURRET_X,
+      prevY: 730,
+      vx: 0,
+      vy: -1200,
+      radius: 5,
+      damage: 10,
+      baseDamage: 10,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 1,
+      volleyId: 11,
+    });
+    const frontBlocker = makeTestAsher({ id: 750191, x: TURRET_X, y: 700, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+    const rearUpper = makeTestAsher({ id: 750192, x: TURRET_X, y: 455, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+    hemi.ashers = [frontBlocker, rearUpper];
+    const hemiEvs = stepAndCollect(hemi, 5, { aimX: TURRET_X, aimY: 455, holdFire: false, throttleTier: 1 });
+    expect(
+      hemiEvs.some((e) => e.type === 'resonance_crater' && Math.abs(e.y - 500) <= 60),
+      'upper-hemisphere piercing shot inside anchor disk must detonate 3rd stack instead of losing anchor to overlapping volley',
+    ).toBe(true);
   });
 
-  it('[7e5e8190 F2 | P1] #21 gearshift-surge cancels active surge on 1-tick flick away from triggered tier, hashes gearshiftSurgeTier conditionally, and trims payoff (1.12x / +18%)', () => {
-    const eff21 = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']!.ruleHook.effects[0]!;
+  it('[7e5e8190 F2 | P1] #21 gearshift-surge strips offensive dmg/crit on 0-shot flick-back to origin (sentinel=4, preserving 0.65x heat), syncs UI detailSummary, hashes conditionally, and trims payoff (1.12x / +18%)', () => {
+    const card21 = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']!;
+    const eff21 = card21.ruleHook.effects[0]!;
     expect(eff21.kind).toBe('throttle_gearshift_surge');
     if (eff21.kind === 'throttle_gearshift_surge') {
       expect(eff21.surgeDamageMultiplier).toBe(1.12);
       expect(eff21.bonusCritChance).toBe(0.18);
     }
+    const detail21 = getCardVisualMeta('chassis-gearshift-surge')!.detailSummary;
+    expect(detail21).toContain('未开火即切回原档剥离增伤与暴击');
+    expect(detail21).not.toContain('中途切离所选档位立即终止');
 
     const s = createSimState(75021, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 6, heatPerShot: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
@@ -3178,11 +3255,41 @@ describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green 
     expect(hashSimState(s)).not.toBe(hT1);
     s.expansionMods!.gearshiftSurgeOriginTier = 1;
 
-    // 1-tick flick back T0 -> T1 (origin tier, 0 shots fired in T0) MUST strip offensive 1.12x dmg & +18% crit (sentinel=4) while keeping defensive 0.65x heat vent!
+    // 1-tick flick back T0 -> T1 (origin tier, 0 shots fired in T0) MUST set sentinel=4 stripping offensive 1.12x dmg & +18% crit while keeping defensive 0.65x heat vent!
+    const heatBeforeFlick = s.turret.heat;
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    expect(s.expansionMods!.gearshiftSurgeOriginTier, '0-shot flick back to origin must stamp sentinel 4').toBe(4);
     const flickEvs = stepAndCollect(s, 35, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
+    expect(s.turret.heat - heatBeforeFlick, 'defensive 0.65x heat vent must stay preserved on flick-back').toBeCloseTo(6.5, 2);
     const hit = flickEvs.find((e) => e.type === 'hit');
     expect(hit && hit.type === 'hit' ? hit.damage : 0, 'flicked-back T1 shot must deal 1.0x (100), not 1.12x').toBeCloseTo(100, 1);
     expect(hit && hit.type === 'hit' ? hit.isCrit : true, 'flicked-back T1 shot must get 0 bonus crit').toBe(false);
+
+    // #44 capacitor-strike crit conversion must also ignore #21 bonusCrit when sentinel=4 vs include +18% on real tier shift!
+    const capProbe = (flickBack: boolean): number => {
+      const c = createSimState(75022, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 6, heatPerShot: 10, critChance: 0, critMultiplier: 2, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(c);
+      expect(applyUpgradeCard(c, 'chassis-gearshift-surge')).toBe(true);
+      expect(applyUpgradeCard(c, 'ballistics-capacitor-strike')).toBe(true);
+      c.expansionMods!.capacitorChargeCount = 4;
+      c.ashers = [makeTestAsher({ id: 750221, x: TURRET_X, y: 500, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 })];
+      stepSim(c, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+      if (flickBack) {
+        stepSim(c, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+        expect(c.expansionMods!.gearshiftSurgeOriginTier).toBe(4);
+      }
+      const evs = stepAndCollect(c, 35, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: flickBack ? 1 : 0 }));
+      const bolt = evs.find((e) => e.type === 'capacitor_strike');
+      return bolt && 'damage' in bolt ? bolt.damage : 0;
+    };
+    const capNormal = capProbe(false);
+    const capFlicked = capProbe(true);
+    expect(capNormal).toBeGreaterThan(capFlicked + 5);
 
     // Genuine multi-step upshift T0 -> T1 -> T2 (nextTier=2 !== origin=0) MUST keep full offensive surge alive!
     s.expansionMods!.gearshiftCooldownTicks = 0;
@@ -3315,6 +3422,17 @@ describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green 
     const slams = evs2.filter((e) => e.type === 'bulwark_slam');
     expect(slams.length).toBe(1);
     expect(slams[0]!.type === 'bulwark_slam' && slams[0]!.hitCount).toBe(1);
+
+    // Empty-semicircle shatter (nextBarrier <= 0) must clear bulwarkAbsorbedAccum to 0 and burn 0 CD / emit 0 slam
+    s.ashers = [spitter];
+    s.cardMods.ventBarrierHp = 12;
+    s.expansionMods!.bulwarkCooldownTicks = 0;
+    s.expansionMods!.bulwarkAbsorbedAccum = 0;
+    spitter.rangedCooldownTicks = 1;
+    const evs3 = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+    expect(evs3.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
+    expect(s.expansionMods!.bulwarkCooldownTicks).toBe(0);
+    expect(s.expansionMods!.bulwarkAbsorbedAccum).toBe(0);
   });
 
   it('[7e5e8190 F9 | P2] docs/CARDS.md syncs #37 burn sources (incl. #57) and exact #38/#44/#57 oneLiners 1:1 with src/data/cardsExpansion.ts', () => {

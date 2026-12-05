@@ -7452,7 +7452,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   ? clamp(
                       sanitizeFinite(
                         state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
-                        0.1,
+                        0.05,
                         0,
                         1,
                       ),
@@ -7539,7 +7539,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const bankedShredToStrip = clamp(
                 sanitizeFinite(
                   state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
-                  0.1,
+                  0.05,
                   0,
                   1,
                 ),

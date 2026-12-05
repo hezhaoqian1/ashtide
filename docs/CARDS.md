@@ -289,7 +289,7 @@
 #### #44 `ballistics-capacitor-strike` — 蓄荷五击雷 ★ Batch 2B
 - **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`
 - **它改变什么（24字）**：每累计命中5次降落雷并链跳2名近邻，暴击归零转雷伤
-- **核心规则与精确数值**：主炮有效命中（`shrapnelDepth = 0`、非跳弹）累计满 5 次（**单轮齐射至多计 +2 次**，内置冷却 0.85 秒 = 51 ticks 内**不计层**防无脑连劈；若第 5 击击杀孤立目标且周围无存活近邻则保留 4/5 层、不进冷却、不放空劈特效）时，在受击灰者处降下 1 道落雷并向 135 路距内至多 2 名未雷击近邻链跳（共 3 击链雷），每击造成 `min(120, (8 + 0.28 × 未通胀整轮基伤) × (1 + 整备增伤) × (1 + 原总暴击率 × (有效暴伤倍率 - 1) × 1.9))` 伤害（不受 `#01` 0.42× 折裂腰斩，35% 破甲、`shrapnelDepth = 2`，完整吸收 `#19` 暴率与暴伤倍率、开火时烙印于弹体的 `#21` 脉涌 +25% 暴率以及 `#12` 远距实距暴率）并施加 `0.35 × (1 - 0.6 × kbResist)` 秒麻痹停顿（单目标 1.80 秒免疫，停顿结束次帧立即恢复推进，执潮者免疫停顿）；主炮常规暴击率强制归零。
+- **核心规则与精确数值**：主炮有效命中（`shrapnelDepth = 0`、非跳弹）累计满 5 次（**单轮齐射至多计 +2 次**，内置冷却 0.85 秒 = 51 ticks 内**不计层**防无脑连劈；若第 5 击击杀孤立目标且周围无存活近邻则保留 4/5 层、不进冷却、不放空劈特效）时，在受击灰者处降下 1 道落雷并向 135 路距内至多 2 名未雷击近邻链跳（共 3 击链雷），每击造成 `min(120, (8 + 0.28 × 未通胀整轮基伤) × (1 + 整备增伤) × (1 + 原总暴击率 × (有效暴伤倍率 - 1) × 1.9))` 伤害（不受 `#01` 0.42× 折裂腰斩，35% 破甲、`shrapnelDepth = 2`，完整吸收 `#19` 暴率与暴伤倍率、开火时烙印于弹体的 `#21` 脉涌 +18% 暴率以及 `#12` 远距实距暴率）并施加 `0.35 × (1 - 0.6 × kbResist)` 秒麻痹停顿（单目标 1.80 秒免疫，停顿结束次帧立即恢复推进，执潮者免疫停顿）；主炮常规暴击率强制归零。
 - **打法转向**：放弃暴击随机波动，将炮台暴击倍率与 `#19`/`#21` 暴击构筑稳定转化为「五击一雷」破甲三击链雷与短控麻痹节奏。
 - **硬代价**：彻底失去常规单目标随机暴击爆发且 0.85 秒冷却内不累计层数（排除余烬迫炮与裂口霰炮）。
 
@@ -446,7 +446,7 @@
 | **7** | **灰疫痛链传染网** | `#43 痛觉铁链` + `#45 灰疫传裂` + `#11 滞灰锚索` *(或 `#42 导弧磁锚`)* | 纯连锁闭环 | 滞速、导弧锚与易伤经 `#45` 随首个小怪死亡瞬间传染满屏，同时用 `#43` 把厚盾重甲拴在满身异常的脆皮上，轰碎脆皮同步把 40% 破甲穿透电弧传死重甲并二次引爆传染！ | `ashrain` 骤雨、`tidereel` 折潮、`ashlance` 贯灰 | 全局无击退、挂链产热 +12%，开潮第一只怪无异常时吃 -15% 减伤启动慢。 |
 | **8** | **零暴铸盾工程阵** | `#51 熔壳铸盾炉` + `#59 焊修机蜂坞` + `#50 破罩反震壁` *(或 `#49 蓄盾重轰`)* | 护盾 × 召唤 | `#59` 机蜂每 1.75–3.5 秒源源不断补盾，配合 `#51` 把潮间修复以 1.8 倍全部铸成跨潮厚罩并加速散热；满厚护罩既能喂给 `#49` 无限重轰，又能硬吃贴脸触发 `#50` 260 距震退清场！ | `mawbore` 裂口、`cinderlob` 余烬、`tidereel` 折潮 | 全局零暴击 + 普攻击退减半 + 本体真血几乎不可逆，遇到执潮者高压持久战极考验盾量精算。 |
 | **9** | **绝境冷膛窑压炮** | `#24 窑压蓄爆膛` + `#07 冷膛首弹` + `#53 绝境铁闸` *(可配 `#02 杀烬急冷`)* | 控温 × 护盾 | 挂 3 档连射耗热叠满 `#24` 5 层熔压强行过热，过热解锁恰好回到 `≤25%` 低温窗口，首弹零产热免 3 档散射同时叠加 `#07` 146% 伤与 +18% 破甲砸出核爆重击；配合 `#02` 击杀截短锁死或 `#53` 锁 1 血瞬清过热，瞬间完成反杀清屏！ | `ridgebreaker` 断脊、`ashlance` 贯灰 | 走钢丝天花板：3 档失红线且变散、高热期吃 `#07` 73% 减伤，每次爆发前须扛住完整过热空窗（`#24` 与 `#04`/`#16` 互斥）。 |
-| **10** | **硝雷集束暴击雨** | `#39 集束裂渣子雷` + `#19 裂殖悬赏` + `#21 换档脉涌` *(可配 `#41 硝灰爆燃潮`)* | 爆炸 × 控温 | `#19` 满层 +18% 暴率叠加 `#21` 换档 +25% 暴率令暴击率直冲 55%+，虽然 `#39` 锁死暴伤 1.35x，但几乎每发暴击都爆出 3 枚延时微雷铺满整条公路，瞬间淹没四分裂幼潮并顺手远程点爆 `#41` 携硝怪！ | `ashrain` 骤雨、`mawbore` 裂口、`tidereel` 折潮 | 四分裂幼潮 + 携硝自爆怪令防线容错极低，暴伤锁死导致单体执潮者输出极度依赖微雷全吃。 |
+| **10** | **硝雷集束暴击雨** | `#39 集束裂渣子雷` + `#19 裂殖悬赏` + `#21 换档脉涌` *(可配 `#41 硝灰爆燃潮`)* | 爆炸 × 控温 | `#19` 满层 +18% 暴率叠加 `#21` 换档 +18% 暴率令暴击率直冲 50%+，虽然 `#39` 锁死暴伤 1.35x，但几乎每发暴击都爆出 3 枚延时微雷铺满整条公路，瞬间淹没四分裂幼潮并顺手远程点爆 `#41` 携硝怪！ | `ashrain` 骤雨、`mawbore` 裂口、`tidereel` 折潮 | 四分裂幼潮 + 携硝自爆怪令防线容错极低，暴伤锁死导致单体执潮者输出极度依赖微雷全吃。 |
 
 ---
 
@@ -769,11 +769,11 @@ export interface DeployableEntity {
   - `wallBouncesLeft?: number`、`hasWallBounced?: boolean`、`falloffMaxRange?: number`（#29，保留反弹前距离衰减基准曲线）
   - `isShieldEmpowered?: boolean`、`isAegisForgeShot?: boolean`（#49，区分 2/3 档烧盾强化发与 0 档命中蓄盾发；跳弹子体与内联跳弹均清零 `isAegisForgeShot` 保持对称）
   - `isDeployableShot?: boolean`（#55 哨炮弹体标识，全链路独立 30% 破甲、零暴击、免疫 `#10/#11/#12` 修正且不触发主炮产热/埋雷/挂锚/建塔）
-  - `isRicochetShot?: boolean`（#05 跳弹标识，剥离 `#29` 折返 1.12x 增伤与 +10% 破甲，并禁止触发 `#35` 溢伤震爆、`#56` 导电塔折射与植入/触发 `#42` 导弧锚）
+  - `isRicochetShot?: boolean`（#05 跳弹标识，剥离 `#29` 折返 1.05x 增伤与 +5% 破甲，并禁止触发 `#35` 溢伤震爆、`#56` 导电塔折射与植入/触发 `#42` 导弧锚）
 - **`BurnZone` 增量字段**：
   - `armorShred?: number`（#36 灰雷焦区独立携带 `0.35` 破甲，不继承主炮高破甲）
 - **`ExpansionCardModifiers` 增量字段**（独立挂载于 `state.expansionMods`，与基线 `cardMods` 92 字段完全隔离，未启用扩编时 `undefined` 与默认值哈希 100% 一致）：
-  - `#21`: `gearshiftCooldownTicks`, `gearshiftSurgeActive`, `gearshiftSurgeWindowTicks`, `gearshiftSurgeExpireTicks`, `gearshiftSurgeShotsUsed`, `sameTierFiringTicks`, `gearshiftHoldReleaseTicks`
+  - `#21`: `gearshiftCooldownTicks`, `gearshiftSurgeActive`, `gearshiftSurgeOriginTier`, `gearshiftSurgeWindowTicks`, `gearshiftSurgeExpireTicks`, `gearshiftSurgeShotsUsed`, `sameTierFiringTicks`, `gearshiftHoldReleaseTicks`
   - `#35`: `overkillConeHalfAngleDeg`, `overkillMaxTriggersPerTick`, `overkillTriggersThisTick`
   - `#36`: `emberAutoOverloadDamageMult`, `emberHoldFireTicks`, `globalEmberChargeCount`
   - `#42`: `arcDischargeCooldownTicks`, `lastArcDischargeTick`
@@ -806,24 +806,24 @@ export interface DeployableEntity {
     minShots: 1,
     maxShots: 4,
     surgeHeatMultiplier: 0.65,
-    surgeDamageMultiplier: 1.18,
-    bonusCritChance: 0.25,
+    surgeDamageMultiplier: 1.12,
+    bonusCritChance: 0.18,
     staleTierThresholdSec: 2.2,
     staleTierHeatMultiplier: 1.3,
   }
   ```
 - **60Hz 结算时序**：
   1. 当 `state.phase === 'combat'` 且 `!turret.overheated`，检测到 `throttle_change`（`newTier !== prevTier`）：
-     - **仅当 `gearshiftCooldownTicks === 0`（成功触发新一轮脉涌）时**，重置 `sameTierFiringTicks = 0`、`gearshiftHoldReleaseTicks = 0`，并设置 `gearshiftCooldownTicks = 156`（2.60s）、`gearshiftSurgeActive = true`、`gearshiftSurgeWindowTicks = 48`（0.80s）、`gearshiftSurgeExpireTicks = 180`（3.0s 停火上限）、`gearshiftSurgeShotsUsed = 0`。
-     - 若 `gearshiftCooldownTicks > 0`（冷却期内切档）：**不清除 `sameTierFiringTicks`**，彻底杜绝冷却中反复切档白嫖规避滞档增热税。
-  2. 每 tick 衰减计时：每 tick 无条件递减 `gearshiftCooldownTicks = Math.max(0, gearshiftCooldownTicks - 1)`；若 `gearshiftSurgeActive` 为 `true`，先递减 `gearshiftSurgeWindowTicks = Math.max(0, gearshiftSurgeWindowTicks - 1)`；若本 tick 未开火则递减 `gearshiftSurgeExpireTicks = Math.max(0, gearshiftSurgeExpireTicks - 1)`，开火则重置 `gearshiftSurgeExpireTicks = 180`；当 `gearshiftSurgeExpireTicks === 0`、或 `gearshiftSurgeShotsUsed >= 4`、或 `(gearshiftSurgeWindowTicks === 0 && gearshiftSurgeShotsUsed >= 1)` 时，立即置 `gearshiftSurgeActive = false`。
+     - **仅当 `gearshiftCooldownTicks === 0`（成功触发新一轮脉涌）时**，重置 `sameTierFiringTicks = 0`、`gearshiftHoldReleaseTicks = 0`，并设置 `gearshiftCooldownTicks = 156`（2.60s）、`gearshiftSurgeActive = true`、`gearshiftSurgeOriginTier = prevTier`、`gearshiftSurgeWindowTicks = 48`（0.80s）、`gearshiftSurgeExpireTicks = 180`（3.0s 停火上限）、`gearshiftSurgeShotsUsed = 0`。
+     - 若 `gearshiftCooldownTicks > 0`（冷却期内切档）：**不清除 `sameTierFiringTicks`**，彻底杜绝冷却中反复切档白嫖规避滞档增热税；若此时脉涌仍激活且尚未开火（`gearshiftSurgeShotsUsed === 0`）便立刻切回原档（`newTier === gearshiftSurgeOriginTier`），则将 `gearshiftSurgeOriginTier` 置为哨兵 `4`，剥离增伤与暴击收益（仅保留 0.65x 降热用于合理散热切档，彻底封堵 1 帧闪切白嫖增伤暴击）。
+  2. 每 tick 衰减计时：每 tick 无条件递减 `gearshiftCooldownTicks = Math.max(0, gearshiftCooldownTicks - 1)`；若 `gearshiftSurgeActive` 为 `true`，先递减 `gearshiftSurgeWindowTicks = Math.max(0, gearshiftSurgeWindowTicks - 1)`；若本 tick 未开火则递减 `gearshiftSurgeExpireTicks = Math.max(0, gearshiftSurgeExpireTicks - 1)`，开火则重置 `gearshiftSurgeExpireTicks = 180`；当 `gearshiftSurgeExpireTicks === 0`、或 `gearshiftSurgeShotsUsed >= 4`、或 `(gearshiftSurgeWindowTicks === 0 && gearshiftSurgeShotsUsed >= 1)` 时，立即置 `gearshiftSurgeActive = false` 与 `gearshiftSurgeOriginTier = -1`。
   3. 每次主炮击发判定：
      - 脉涌激活条件：`gearshiftSurgeActive && gearshiftSurgeExpireTicks > 0 && gearshiftSurgeShotsUsed < 4 && (gearshiftSurgeWindowTicks > 0 || gearshiftSurgeShotsUsed < 1)`（未触发过换档时 `gearshiftSurgeActive === false`，绝不会开潮白嫖）。
-     - 若激活：`heatAdded *= 0.65`（保持正产热，无零热白嫖，与 `#22` 合并产热下限钳制 `>= 0.65`），直击/回旋/迫炮主爆伤害乘以 `1.18`（**绝不在低于 70% 热量时强制触发红线增伤**），`critChance += 0.25`，`gearshiftSurgeShotsUsed += 1`；若随后 `gearshiftSurgeShotsUsed >= 4 || (gearshiftSurgeWindowTicks === 0 && gearshiftSurgeShotsUsed >= 1)` 则立即置 `gearshiftSurgeActive = false`。
+     - 若激活：`heatAdded *= 0.65`（保持正产热，无零热白嫖，与 `#22` 合并产热下限钳制 `>= 0.65`）；若 `gearshiftSurgeOriginTier !== 4`，直击/回旋/迫炮主爆伤害乘以 `1.12`（**绝不在低于 70% 热量时强制触发红线增伤**），`critChance += 0.18`（哨兵 `4` 时无增伤无暴击且 `#44` 暴击转雷伤同步不计入）；`gearshiftSurgeShotsUsed += 1`，随后若 `gearshiftSurgeShotsUsed >= 4 || (gearshiftSurgeWindowTicks === 0 && gearshiftSurgeShotsUsed >= 1)` 则立即置 `gearshiftSurgeActive = false`、`gearshiftSurgeOriginTier = -1`。
      - 若未激活且 `sameTierFiringTicks >= 132`（2.20s）：本次 `heatAdded *= 1.30`。
   4. 每 tick 若主炮处于持续按火且未过热：`sameTierFiringTicks += 1`；停火超过 0.50s（30 ticks）后每 tick 衰减 `sameTierFiringTicks = Math.max(0, sameTierFiringTicks - 2)`。
 - **6 炮交互**：
-  - `ashrain`（8.9/s）：0.80s 窗内受 `maxShots = 4` 封顶，爆发 4 发 65% 低热 118% 增伤高暴子弹，且后续 2.20s 滞档税窗确保纯按火产热高于基线。
+  - `ashrain`（8.9/s）：0.80s 窗内受 `maxShots = 4` 封顶，爆发 4 发 65% 低热 112% 增伤高暴子弹，且后续 2.20s 滞档税窗确保纯按火产热高于基线。
   - `cinderlob` 等慢速炮：`minShots = 1` 与 `triggerCooldownSec = 2.6s`、`surgeHeatMultiplier = 0.65` 消除慢炮零热循环漏洞，确保每次击发均有真实正产热。
 - **边界防护**：过热锁死期间切档不触发脉涌；脉涌期间升档按 `#21 × #22` 钳制下限 `>= 0.65` 折算补扣 `heatUpgradeDelta`（杜绝 `0 -> 3` 零热绕过漏洞）；进入 `intermission` / `upgrade` 时清零脉涌窗口与滞档计数。
 
@@ -838,18 +838,18 @@ export interface DeployableEntity {
     redlineHeatMultiplier: 0.88,
     redlinePierceBonus: 1,
     redlineMortarBlastMult: 1.15,
-    redlineArmorShredBonus: 0.08,
+    redlineArmorShredBonus: 0.04,
     forcedOverheatRatio: 0.9,
-    subRedlineDamageMultiplier: 0.82,
+    subRedlineDamageMultiplier: 0.74,
   }
   ```
 - **60Hz 结算时序**：
   1. 主炮击发前读取 `heatRatio = turret.heat / turret.spec.maxHeat`：
-     - 若 `heatRatio < 0.70`：本次射击直击伤害乘以 `0.82` 伤害倍率。
-     - 若 `heatRatio >= 0.70 && heatRatio < 0.90`（真实处于红线区）：本次 `heatAdded *= 0.88`（与 `#21` 合并下限钳制 `>= 0.65`），`armorShred += 0.08`（钳制 `<= 1.0`）；非 `delayed_mortar` 弹体 `pierceLeft += 1`（`returning_blade` 同步 `bladeMaxPierce += 1` 以保证回程同享 +1 贯穿）；`delayed_mortar` 改为 `blastRadius *= 1.15`。
-  2. 产热结算后（含执潮者 `heat_flare` 热涌加温与热蚀/爆燃灰者灌热）：一旦 `turret.heat >= turret.spec.maxHeat * 0.90` 且 `!turret.overheated`，立即将 `turret.heat = turret.spec.maxHeat` 并执行标准过热锁死流程。
+     - 若 `heatRatio < 0.70`：本次射击直击伤害乘以 `0.74` 伤害倍率。
+     - 若 `heatRatio >= 0.70 && heatRatio < 0.90`（真实处于红线区）：本次 `heatAdded *= 0.88`（与 `#21` 合并下限钳制 `>= 0.65`），`armorShred += 0.04`（钳制 `<= 1.0`）；非 `delayed_mortar` 弹体 `pierceLeft += 1`（`returning_blade` 同步 `bladeMaxPierce += 1` 以保证回程同享 +1 贯穿）；`delayed_mortar` 改为 `blastRadius *= 1.15`。
+  2. 产热结算后（含执潮者 `heat_flare` 热涌加温与热蚀/爆燃灰者灌热）：一旦 `turret.heat >= turret.spec.maxHeat * 0.90` 且 `!turret.overheated`，立即将 `turret.heat = turret.spec.maxHeat` 并执行标准过热锁死流程（持有本卡时触发 `#04 熔芯泄爆` 伤害统一阻尼至 `0.72x`，防止 `tidereel` 90% 提前炸膛突破 72 AoE DPS 上限）。
 - **6 炮交互**：排除 `cinderlob`、`mawbore` 与 `ridgebreaker`（单发温升过高难以悬停于 `[70%, 90%)` 红线狭缝）；其余 3 炮 1 档红线净温升严格为正，`tidereel` 去程与回程均享 `+1 贯穿`。
-- **边界防护**：`exclusiveGroup: 'redline_window_override'` 阻止与未来 #26《逆温淬冷芯》同局冲突；与 #21《换档脉涌》并用时，本卡的 `0.88x` 产热/+1贯穿/+8%破甲严格校验真实 `heatRatio >= 0.70` 且合并产热倍率下限钳制 `>= 0.65`。
+- **边界防护**：`exclusiveGroup: 'redline_window_override'` 阻止与未来 #26《逆温淬冷芯》同局冲突；与 #21《换档脉涌》并用时，本卡的 `0.88x` 产热/+1贯穿/+4%破甲严格校验真实 `heatRatio >= 0.70` 且合并产热倍率下限钳制 `>= 0.65`。
 
 ---
 
@@ -887,10 +887,10 @@ export interface DeployableEntity {
     kind: 'guardrail_bankshot_ricochet',
     maxWallBounces: 1,
     unbankedDamageMultiplier: 0.8,
-    bankedDamageMultiplier: 1.12,
+    bankedDamageMultiplier: 1.05,
     bankedPierceBonus: 1,
-    bankedArmorShredBonus: 0.1,
-    bankedRangeMultiplier: 1.25,
+    bankedArmorShredBonus: 0.05,
+    bankedRangeMultiplier: 1.12,
   }
   ```
 - **60Hz 结算时序**：
@@ -899,10 +899,10 @@ export interface DeployableEntity {
      - 钳制 `proj.x` 至边界（`50` 或 `490`），记录 `side = proj.x <= world.roadLeft ? 'left' : 'right'`；
      - 反转水平速度 `proj.vx = -proj.vx`，并强制保持向上纵向分量 `proj.vy = Math.min(proj.vy, -Math.abs(proj.vx) * 0.15)`（归一化保留原弹速大小，杜绝纯水平死循环）；
      - `proj.wallBouncesLeft -= 1`、`proj.hasWallBounced = true`；
-     - **保留 `proj.hitIds` 不清空**（杜绝贴栏单目标被折返前 0.80 + 折返后 1.12 二次连击），仅**重置 `proj.piercedCount = 0`**（防止把反弹前积攒的贯穿递增层数跨墙继承至折返段）；
-     - 追加 `proj.pierceLeft += 1`，保留 `proj.falloffMaxRange = proj.maxRange` 后刷新 `proj.maxRange *= 1.25`（按折返路径距离走 `mawbore` `[220, 760]` 衰减曲线，防止近炮折返绕过衰减），追加 `proj.armorShredBonus += 0.10`；
+     - **保留 `proj.hitIds` 不清空**（杜绝贴栏单目标被折返前 0.80 + 折返后 1.05 二次连击），仅**重置 `proj.piercedCount = 0`**（防止把反弹前积攒的贯穿递增层数跨墙继承至折返段）；
+     - 追加 `proj.pierceLeft += 1`，保留 `proj.falloffMaxRange = proj.maxRange` 后刷新 `proj.maxRange *= 1.12`（按折返路径距离走 `mawbore` `[220, 760]` 衰减曲线，防止近炮折返绕过衰减），追加 `proj.armorShredBonus += 0.05`；
      - 发出 `guardrail_bounce` 事件。
-  3. 命中结算：若 `!proj.hasWallBounced` 乘以 `0.80`；若 `proj.hasWallBounced` 乘以 `1.12`；由 `#05 路障跳弹` 派生的跳弹（`isRicochetShot === true`）自动剥离折返 `1.12x` 增伤与 `+0.10` 破甲，回归未折返基伤与原破甲结算。
+  3. 命中结算：若 `!proj.hasWallBounced` 乘以 `0.80`；若 `proj.hasWallBounced` 乘以 `1.05`；由 `#05 路障跳弹` 派生的跳弹（`isRicochetShot === true`）自动剥离折返 `1.05x` 增伤与 `+0.05` 破甲，回归未折返基伤与原破甲结算。
 - **6 炮交互**：
   - `excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']`（迫炮落点抛射、折潮回旋弧线均不适配直墙镜面反弹，同时排除高频低穿 `ashrain`）。
   - `ridgebreaker` / `ashlance` / `mawbore` 全面支持，且 `mawbore` 19° 宽扇贴护栏射击时外侧弹片自动折轨扫回中路同时严格保留原始距离衰减曲线！
@@ -917,12 +917,12 @@ export interface DeployableEntity {
   {
     kind: 'overkill_concussion_blast',
     directDamageMultiplier: 0.88,
-    overkillTransferRatio: 0.65,
+    overkillTransferRatio: 0.55,
     radiusRoadUnits: 65,
     coneHalfAngleDeg: 45,
     armorShred: 0.4,
     knockbackRoadUnits: 24,
-    maxBlastBaseDamageMult: 1.5,
+    maxBlastBaseDamageMult: 1.15,
     maxTriggersPerTick: 2,
   }
   ```
@@ -930,7 +930,7 @@ export interface DeployableEntity {
   1. 主炮直击与回旋伤害结算时乘以 `0.88`。
   2. 当且仅当击杀来源为非跳弹的 `direct_projectile | returning_blade`（`!isRicochetShot`，严禁由 `overkill_blast | corpse_shrapnel | burn_zone | arc_chain` 或 `#05` 跳弹触发）、税前溢出伤害 `preCritOverkill = isCrit ? overkillDamage / effectiveCritMult : overkillDamage >= 1` 且当帧触发计数 `overkillTriggersThisTick < 2`：
      - 递增 `overkillTriggersThisTick += 1`；
-     - `blastDmg = Math.min(preCritOverkill * 0.65, turret.spec.damage * 1.50)`；
+     - `blastDmg = Math.min(preCritOverkill * 0.55, turret.spec.damage * 1.15)`；
      - `radiusPx = 65 * ROAD_TO_WORLD_SCALE`（`48.75 px`）；
      - 定向锥角 `coneAngle`：取击杀弹体行进方向 `hitAngle`，半角 `45°`（总张角 `90°`）；
      - 遍历同屏存活灰者（不含刚死亡者且跳过 `other.lastOverkillHitTick === state.tick` 的目标，确保**每名目标同帧至多承受 1 次溢伤冲击锥**），凡欧氏距离 `<= radiusPx + asher.radius` 且位于 `coneAngle ± 45°` 扇锥内者，按 `id` 升序标记 `lastOverkillHitTick = state.tick` 并承受 `blastDmg`（40% 破甲，吃目标贯裂易伤，附带 `shrapnelDepth = 2` 防止与 `#10 碎壳殉爆` 叠出二层连环风暴）并沿 `-y` 击退 `24 * ROAD_TO_WORLD_SCALE * (1 - kbResist)`；
@@ -938,7 +938,7 @@ export interface DeployableEntity {
 - **6 炮交互**：
   - `excludedTurrets: ['ashrain', 'cinderlob']`（骤雨低单发伤溢出低；迫炮大面积群爆排除以免同屏连环超标）。
   - `ridgebreaker` / `mawbore` / `ashlance` / `tidereel` 全部生效。
-- **边界防护**：**零递归 + 税前 1.50x 封顶 + 同帧上限 2 次 + 单目标同帧至多受击 1 次 + `shrapnelDepth = 2` 五重护栏**。
+- **边界防护**：**零递归 + 税前 1.15x 封顶 + 同帧上限 2 次 + 单目标同帧至多受击 1 次 + `shrapnelDepth = 2` 五重护栏**。
 
 ---
 
@@ -1134,8 +1134,8 @@ export interface DeployableEntity {
 2. **确定性重放测试**：同种子、同输入序列下，携带全部 10 张 Batch 1 卡跑满多潮两次，每帧 `hashSimState(state)` 100% 逐字节一致，且 `ExpansionCardModifiers` 每个字段均影响哈希、基线未启用扩编时哈希 100% 向后兼容。
 3. **部署上限与性能红线**：在 200 灰者压力测试场景同时激活 `#55 路肩自律哨炮` + `#56 公路导电塔` + `#36 埋信引燃栓`，校验全程 `state.deployables.length <= 6`、`globalEmberChargeCount <= 40`、`burnZones.length <= 16`，且零 `NaN`。
 4. **防死循环、防核爆与 0 伤防线**：
-   - `#29 护栏折轨` 单发弹体反弹次数严格 `<= 1`、保留 `hitIds` 禁单目标双 hit、反弹重置 `piercedCount = 0`、按折返路径保留 `mawbore` 衰减曲线、`#05` 跳弹剥离折返 `1.12x` 增伤与 `+10%` 破甲、排除 `ashrain` 且绝不水平死循环；全局扩编叠伤经防核爆软上限稳定控制在 `<= 5.5x` 非暴击倍伤；
-   - `#35 溢伤震爆` 严格 90° 定向冲击锥（65 路距 / 24 击退 / 税前 1.50x 封顶 / 同帧最多 2 次 / 单目标同帧至多受击 1 次 / `shrapnelDepth = 2` / `!isRicochetShot`），击杀邻近幼体绝不递归二次触发，排除 `ashrain` 与 `cinderlob`；
+   - `#29 护栏折轨` 单发弹体反弹次数严格 `<= 1`、保留 `hitIds` 禁单目标双 hit、反弹重置 `piercedCount = 0`、按折返路径保留 `mawbore` 衰减曲线、`#05` 跳弹剥离折返 `1.05x` 增伤与 `+5%` 破甲、排除 `ashrain` 且绝不水平死循环；全局扩编叠伤经防核爆软上限稳定控制在 `<= 5.5x` 非暴击倍伤；
+   - `#35 溢伤震爆` 严格 90° 定向冲击锥（65 路距 / 24 击退 / 税前 1.15x 封顶 / 同帧最多 2 次 / 单目标同帧至多受击 1 次 / `shrapnelDepth = 2` / `!isRicochetShot`），击杀邻近幼体绝不递归二次触发，排除 `ashrain` 与 `cinderlob`；
    - `#42 导弧磁锚` + `#56 公路导电塔` 双塔并排时，穿塔不耗贯穿，受全局共享 `0.40s` 中继冷却、税前 `<= 2.0x` 封顶（防 `#42 + #56` 双重折减）与 `PYLON_RELAY_SHARED_ARC_BUDGET = 5` 共享总弧预算约束，单次中继合计总电弧严格 `<= 5`，且 `#05` 跳弹绝不植入或触发 `#42` 导弧锚；
    - `#22 红线稳压阀` 在热量达到 `90.0%` 瞬间立刻锁死，绝不漏过危险区；`#21 换档脉涌` 脉涌保持 65% 正产热且不强制触发红线，冷却中切档绝不清除 2.20s 滞档税，脉涌期升档按 `#21 × #22` 钳制下限 `>= 0.65` 补扣 `heatUpgradeDelta`。
 5. **四组 Batch 1 协同与 6 炮交互矩阵验证**：分别用 Headless 模拟跑通「红线换档轨针」「高压电网阵地」「静默爆盾循环」「折轨溢伤清屏」4 套构筑及 `tidereel` / `cinderlob` / `mawbore` / `ashlance` / 执潮者中断回归矩阵，同时在平衡工具（`tools/balance/cards-expansion-sim.ts`）中无单卡突破必选或死卡红线。

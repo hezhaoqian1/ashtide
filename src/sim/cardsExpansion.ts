@@ -2230,8 +2230,8 @@ export function onThrottleChangeExpansion(
 
   let gearshiftTriggered = false;
   // #21 换档脉涌: only a successful surge trigger resets stale-tier tax; shifting during cooldown cannot cheese it,
-  // and flicking straight back to the origin tier with 0 shots fired cancels active surge immediately (7e5e8190 F2:
-  // blocks 1-tick T1->T0->T1 flick macros while keeping genuine multi-step T0->T1->T2 shifts & post-shot downshifts intact).
+  // and flicking straight back to the origin tier with 0 shots fired strips offensive damage/crit while preserving 0.65x heat vent (7e5e8190 F2:
+  // blocks 1-tick T1->T0->T1 offensive flick macros while keeping genuine multi-step T0->T1->T2 shifts & post-shot downshifts intact).
   if (em.hasGearshiftSurge === true) {
     if ((em.gearshiftCooldownTicks ?? 0) <= 0) {
       em.sameTierFiringTicks = 0;
@@ -2537,7 +2537,7 @@ export function computeExpansionShotMods(
     }
   }
 
-  // #21 换档脉涌: positive 0.65x heat & +18% surge direct/return/mortar-main damage (never forces redline)
+  // #21 换档脉涌: positive 0.65x heat & +12% surge direct/return/mortar-main damage / +18% crit (never forces redline; stripped if sentinel 4)
   if (em.hasGearshiftSurge === true) {
     const minShots = em.gearshiftMinShots ?? 1;
     const maxShots = em.gearshiftMaxShots ?? 4;
@@ -6245,8 +6245,7 @@ function canProjectileReachResonanceAnchor(state: SimState, p: Projectile, ax: n
   }
   const vx = p.vx; const vy = p.vy; const vSq = vx * vx + vy * vy;
   if (vSq <= 1e-9) { const dx = ax - p.x; const dy = ay - p.y; return dx * dx + dy * dy <= reachSq; }
-  const t = ((ax - p.x) * vx + (ay - p.y) * vy) / vSq;
-  if (t < 0) return false;
+  const t = Math.max(0, ((ax - p.x) * vx + (ay - p.y) * vy) / vSq);
   const cx = p.x + vx * t; const cy = p.y + vy * t;
   const dx = ax - cx; const dy = ay - cy;
   return dx * dx + dy * dy <= reachSq;
