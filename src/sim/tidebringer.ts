@@ -5,6 +5,7 @@ import type {
   TidebringerRuleOverride,
   TidebringerSummonDef,
 } from '../data/types.ts';
+import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -75,6 +76,49 @@ export interface TidebringerPhaseTransitionPending {
 }
 
 export const DEFAULT_INTERRUPT_STAGGER_TICKS = 27;
+export const BARRAGE_CORE_EXPOSED_HARDNESS = 0.12;
+export const BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06;
+export const TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO = 0.1;
+export const TETHER_BREAK_SHIELD_BACKFIRE_RATIO = 0.25;
+export const TETHER_BREAK_STAGGER_TICKS = 18;
+
+function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
+  return asher.tidebringerId === 'tidebringer-ashencrown';
+}
+
+function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): void {
+  if (!isBarrageCoreExposureBoss(asher)) {
+    return;
+  }
+  const baseHardness = clamp(sanitizeFinite(phase.armorHardness, 0, 0, 1), 0, 1);
+  const baseShieldDr = clamp(sanitizeFinite(phase.shieldDamageReduction, 0, 0, 0.95), 0, 0.95);
+  asher.baseHardness = baseHardness;
+  asher.hardness = Math.min(baseHardness, BARRAGE_CORE_EXPOSED_HARDNESS);
+  asher.shieldDamageReduction = Math.min(baseShieldDr, BARRAGE_CORE_EXPOSED_SHIELD_DR);
+}
+
+function restoreTidebringerPhaseDefenseStats(
+  asher: Asher,
+  phase?: TidebringerPhaseDef,
+): void {
+  if (!isBarrageCoreExposureBoss(asher) || asher.tidebringerId === undefined) {
+    return;
+  }
+  const resolvedPhase =
+    phase ?? TIDEBRINGER_BY_ID[asher.tidebringerId]?.phases[Math.max(0, asher.formIndex - 1)];
+  if (resolvedPhase === undefined) {
+    return;
+  }
+  const baseHardness = clamp(sanitizeFinite(resolvedPhase.armorHardness, 0, 0, 1), 0, 1);
+  const baseShieldDr = clamp(
+    sanitizeFinite(resolvedPhase.shieldDamageReduction, 0, 0, 0.95),
+    0,
+    0.95,
+  );
+  asher.hardness = baseHardness;
+  asher.baseHardness = baseHardness;
+  asher.shieldDamageReduction = baseShieldDr;
+}
 
 const tidebringerScratch: Asher[] = [];
 const tetherEscortScratch: Asher[] = [];
@@ -228,9 +272,26 @@ export function computeShieldTetherReduction(
   return countLiveShieldTethers(state, boss) > 0 ? tetherDr : 0;
 }
 
+function wasEscortKilledByPlayerThisTick(
+  events: readonly SimEvent[],
+  tick: number,
+  escortId: number | undefined,
+): boolean {
+  if (escortId === undefined) {
+    return false;
+  }
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type === 'kill' && ev.targetId === escortId && ev.tick === tick) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function notifySummonedEscortKilled(
   state: SimState,
-  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'>,
+  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'> & Partial<Pick<Asher, 'id'>>,
   events: SimEvent[],
 ): void {
   if (deadEscort.isBoss || deadEscort.summonerBossId === undefined) {
@@ -257,7 +318,56 @@ export function notifySummonedEscortKilled(
     );
     const nextCount = tetherDr > 0 ? countLiveShieldTethers(state, boss) : 0;
     boss.activeTetherCount = nextCount;
+    const isPlayerTetherCounterplay =
+      tetherDr > 0 &&
+      !isBossEntering(boss) &&
+      (boss.phaseTransitionTicks ?? 0) <= 0 &&
+      wasEscortKilledByPlayerThisTick(events, state.tick, deadEscort.id);
+
+    if (prevCount > nextCount && nextCount > 0) {
+      if (
+        isPlayerTetherCounterplay &&
+        Number.isFinite(boss.shield) &&
+        boss.shield > 0 &&
+        Number.isFinite(boss.maxShield) &&
+        boss.maxShield > 0
+      ) {
+        const singleBackfire = Math.round(
+          sanitizeFinite(boss.maxShield, 0, 0, 1_000_000_000) *
+            TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
+        );
+        if (singleBackfire > 0) {
+          boss.shield = Math.max(0, boss.shield - Math.min(boss.shield, singleBackfire));
+        }
+      }
+      return;
+    }
+
     if (prevCount > 0 && nextCount === 0 && tetherDr > 0) {
+      let actualBackfire = 0;
+      if (isPlayerTetherCounterplay) {
+        if (
+          Number.isFinite(boss.shield) &&
+          boss.shield > 0 &&
+          Number.isFinite(boss.maxShield) &&
+          boss.maxShield > 0
+        ) {
+          const breakBackfire = Math.round(
+            sanitizeFinite(boss.maxShield, 0, 0, 1_000_000_000) *
+              TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
+          );
+          if (breakBackfire > 0) {
+            const shieldBeforeBackfire = boss.shield;
+            boss.shield = Math.max(0, shieldBeforeBackfire - breakBackfire);
+            actualBackfire = Math.round(Math.max(0, shieldBeforeBackfire - boss.shield));
+          }
+        }
+        const prevStagger = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(boss.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000)),
+        );
+        boss.chargeInterruptStaggerTicks = Math.max(prevStagger, TETHER_BREAK_STAGGER_TICKS);
+      }
       events.push({
         type: 'boss_ability',
         tick: state.tick,
@@ -268,6 +378,7 @@ export function notifySummonedEscortKilled(
         x: boss.x,
         y: boss.y,
         value: 0,
+        ...(actualBackfire > 0 ? { backfireShieldDamage: actualBackfire } : {}),
       });
     }
     return;
@@ -278,6 +389,7 @@ export function notifyTidebringerKilled(state: SimState, deadBoss: Asher): void 
   if (!deadBoss.isBoss) {
     return;
   }
+  const wasBarrageTelegraph = deadBoss.telegraphKind === 'ranged_barrage';
   deadBoss.telegraphKind = null;
   deadBoss.telegraphTicksLeft = 0;
   deadBoss.telegraphTotalTicks = 0;
@@ -286,6 +398,9 @@ export function notifyTidebringerKilled(state: SimState, deadBoss: Asher): void 
   deadBoss.chargeInterruptStaggerTicks = 0;
   deadBoss.surgeTicksLeft = 0;
   deadBoss.activeTetherCount = 0;
+  if (wasBarrageTelegraph) {
+    restoreTidebringerPhaseDefenseStats(deadBoss);
+  }
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const other = ashers[i]!;
@@ -322,7 +437,15 @@ export function spawnTidebringerSummons(
   const flank = sanitizeFinite(summon.flankOffset, 65, 0, 220);
   const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
   const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + escortSpec.radius + 2;
-  const maxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
+  const baseMaxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
+  // [R52-BUG-2] Never spawn ranged escorts (stopRange > 0, e.g. ember-spitter at stopY=325)
+  // past their own stopY: prevents both forward Boss-prow meatshield drops and tight rear-of-Boss
+  // stationary V-pinch deadlocks when the Boss is parked below the escort's firing line.
+  const escortStopRange = sanitizeFinite(escortSpec.stopRange ?? 0, 0, 0, state.world.defenseLineY);
+  const maxY =
+    escortStopRange > 0
+      ? Math.max(minY, Math.min(baseMaxY, state.world.defenseLineY - escortStopRange))
+      : baseMaxY;
 
   summonOffsetsScratch.length = 0;
   summonOccupiedScratch.length = 0;
@@ -336,11 +459,12 @@ export function spawnTidebringerSummons(
 
   try {
     if (count === 1) {
-      // [R22-1] Honor flankOffset for Phase 2/3 & tethered single-escort summons (alternating left/right flanks,
-      // flipping to the open road side when Boss hugs a guardrail) so #9 ash-warder / #10 flare-skitter clear
-      // Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving Phase 1 non-tethered
-      // single summons (T20 P1 ember-spitter) bit-identical for golden-hash & anti-stall parity.
-      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0)) {
+      // [R22-1][R52-BUG-2] Honor flankOffset for Phase 2/3, tethered, and periodic Phase 1 single-escort summons
+      // (alternating left/right flanks, flipping to the open road side when Boss hugs a guardrail) so escorts
+      // clear Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving the initial
+      // Phase 1 non-tethered entrance summon (alreadySummoned === 0, e.g. T20 P1 ember-spitter) at dx=0 for
+      // golden-hash & anti-stall parity.
+      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0 || alreadySummoned > 0)) {
         const preferredDx = (alreadySummoned & 1) === 0 ? -flank : flank;
         const preferredX = clampRoadX(
           boss.x + preferredDx,
@@ -487,6 +611,12 @@ export function spawnTidebringerSummons(
       const rawRearY56 = boss.y - boss.radius - escortSpec.radius - 56;
       if (rawRearY56 >= minY) {
         pushUniqueRow(summonCandidateRowsScratch, clamp(rawRearY56, minY, maxY));
+      }
+      if (escortStopRange > 0 && maxY < boss.y) {
+        const stepY = escortSpec.radius * 2 + 4;
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY, minY, maxY));
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY * 2, minY, maxY));
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY * 3, minY, maxY));
       }
 
       let spawnX = desiredX;
@@ -716,6 +846,8 @@ function clearOverlappedAshersAfterBossRecoil(
       if (hasStopRange) {
         belowMaxY = Math.min(belowMaxY, Math.max(other.y, stopY));
       }
+      const origX = other.x;
+      const origY = other.y;
       const baseY = clamp(other.y, minY, maxY);
       const bossClearDist = (boss.radius + r) * 0.95;
       const bossClearY = boss.radius + r + 4;
@@ -828,6 +960,17 @@ function clearOverlappedAshersAfterBossRecoil(
 
       other.x = placedX;
       other.y = placedY;
+      if (
+        isHeatRanged &&
+        (placedY < stopY - 1e-6 ||
+          Math.abs(placedX - origX) > 1e-3 ||
+          Math.abs(placedY - origY) > 1e-3)
+      ) {
+        other.rangedCooldownTicks = clampRangedReentryCooldown(
+          other.rangedCooldownTicks ?? other.rangedAttackIntervalTicks!,
+          other.rangedAttackIntervalTicks!,
+        );
+      }
       const occupiedIdx = summonOccupiedScratch.length;
       summonOccupiedScratch.push(other);
       helpers.recordPlacedAsher?.(occupiedIdx, other);
@@ -1197,6 +1340,9 @@ export function maybeTriggerTidebringerChargeInterrupt(
   asher.surgeTicksLeft = 0;
   asher.vx = 0;
   asher.vy = 0;
+  if (interruptedKind === 'ranged_barrage') {
+    restoreTidebringerPhaseDefenseStats(asher, phase);
+  }
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter)
   let actualBackfireShieldDamage = 0;
@@ -1603,6 +1749,7 @@ export function stepTidebringerAbilities(
             asher.telegraphTotalTicks = 0;
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
+            restoreTidebringerPhaseDefenseStats(asher, phase);
             if (
               ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
               state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
@@ -1638,6 +1785,8 @@ export function stepTidebringerAbilities(
                 Math.round(pressure.telegraphSec * TICK_RATE),
               );
             }
+          } else {
+            applyBarrageCoreExposure(asher, phase);
           }
         } else {
           const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
@@ -1653,6 +1802,7 @@ export function stepTidebringerAbilities(
             asher.telegraphTotalTicks = totalTicks;
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
+            applyBarrageCoreExposure(asher, phase);
             events.push({
               type: 'boss_ability',
               tick: state.tick,

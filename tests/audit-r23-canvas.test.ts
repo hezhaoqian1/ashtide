@@ -398,10 +398,12 @@ describe('R23 Canvas & Particle Quality Audit Regressions', () => {
             ).toBe(false);
           }
 
-          // Exclude intentionally faint boomerang motion trail (0.30 alpha) from primary silhouette contrast
+          // Exclude intentionally faint boomerang motion trail (0.30 alpha) and [R57-F6] #0D1015
+          // dark contrast backing (drawn for contrast over bright #bc8025/flash floors) from asphalt CR loop
           const isFaintBoomerangTrail =
             variant.proj.weaponId === 'boomerang_blade' && op.op === 'stroke' && op.alpha <= 0.35;
-          if (!isFaintBoomerangTrail) {
+          const isDarkContrastBacking = op.color.toUpperCase() === '#0D1015';
+          if (!isFaintBoomerangTrail && !isDarkContrastBacking) {
             const cr = contrastRatioOverAsphalt(op.color, op.alpha);
             if (cr > peakBodyContrast) peakBodyContrast = cr;
             expect(

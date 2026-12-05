@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import {
+  ASH_WARDER_FLASH_CREST_HEX,
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
+} from '../src/render/ashlingVisuals';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config';
 import {
   ACID_SPIT_FADE_MS,
@@ -22,6 +27,7 @@ import {
   HEAT_SPIT_NON_FLASH_BOLT_COLOR,
   HEAT_SPIT_NON_FLASH_CORE_COLOR,
   HORDE_FX_ASPHALT_HEX,
+  HORDE_THROTTLED_PEAK_ALPHA,
   HordeSpecialFxController,
   MAX_ACID_SPIT_BOLTS,
   MAX_ENRAGE_IGNITIONS,
@@ -752,10 +758,10 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
         label: 'ash-warder',
         archetype: 'armored',
         kind: 'ash-warder',
-        expectedEye: 0x67e8f9,
-        expectedHighlight: 0xecfeff,
+        expectedEye: ASH_WARDER_FLASH_TEAL_HEX,
+        expectedHighlight: ASH_WARDER_FLASH_CREST_HEX,
         expectedSpine: 0x243442,
-        expectedAccent: 0x38bdf8,
+        expectedAccent: ASH_WARDER_STEADY_TEAL_HEX,
         expectedFlags: {
           isSpitter: false,
           isSplitter: false,
@@ -948,6 +954,178 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           wcagContrastRatio(style.accentColor, ASPHALT_HEX),
           `${item.label} accent vs asphalt`,
         ).toBeGreaterThanOrEqual(3.0);
+      }
+    });
+
+    it('matches live #9 ash-warder emerald-teal palette with WCAG >= 3.05:1 over #25282f/#4e5460/#bc8025/2x-WarderON, luminance <= 0.55, Flash 0%..100% monotonicity, and throttled |dL| < 0.09', () => {
+      const style = resolveSwarmLodStyle('armored', 'ash-warder');
+      const flagStyle = resolveSwarmLodStyle('crawler', 'custom-bulwark', { hasBulwarkAura: true });
+      expect(flagStyle).toBe(style);
+
+      // Exact live #9 ash-warder emerald-teal parity (zero legacy sky-blue drift)
+      expect(style.eyeColor).toBe(ASH_WARDER_FLASH_TEAL_HEX); // 0x2dd4bf
+      expect(style.eyeHighlightColor).toBe(ASH_WARDER_FLASH_CREST_HEX); // 0xccfbf1
+      expect(style.spineColor).toBe(0x243442);
+      expect(style.accentColor).toBe(ASH_WARDER_STEADY_TEAL_HEX); // 0x38a89d
+      expect(style.eyeColor).not.toBe(0x67e8f9);
+      expect(style.eyeHighlightColor).not.toBe(0xecfeff);
+      expect(style.accentColor).not.toBe(0x38bdf8);
+
+      // True emerald-teal hue signature (green channel strictly exceeds blue channel)
+      for (const hex of [style.eyeColor, style.eyeHighlightColor, style.accentColor]) {
+        const g = (hex >>> 8) & 0xff;
+        const b = hex & 0xff;
+        expect(g, `emerald-teal 0x${hex.toString(16)} must keep G > B`).toBeGreaterThan(b);
+      }
+
+      // Luminance cap <= 0.55 on steady/eye & accent colors
+      expect(relativeLuminance(style.eyeColor)).toBeLessThanOrEqual(0.55);
+      expect(relativeLuminance(style.accentColor)).toBeLessThanOrEqual(0.55);
+
+      const LIGHT_SHOULDER_HEX = 0x4e5460;
+      const ARMORED_HULL_HEX = 0x475569;
+      const HAZARD_STRIPE_HEX = 0xbc8025;
+      const DARK_BACKING_HEX = 0x0d1015;
+      const DARK_BACKING_ALPHA = 0.59;
+      const WARDER_ON_FILL_ALPHA = 0.14;
+
+      const warder2x = (baseHex: number): number =>
+        blendOverBg(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          WARDER_ON_FILL_ALPHA,
+          blendOverBg(ASH_WARDER_FLASH_TEAL_HEX, WARDER_ON_FILL_ALPHA, baseHex),
+        );
+
+      const warder2xAsphalt = warder2x(ASPHALT_HEX);
+      const warder2xLane = warder2x(0x333845);
+      const warder2xShoulder = warder2x(LIGHT_SHOULDER_HEX);
+
+      // Eye color: WCAG >= 3.05:1 directly over road/hulls/2x-WarderON and over dark backing on #bc8025 & 2x-WarderON@#4e5460
+      for (const [label, bg] of [
+        ['#25282f', ASPHALT_HEX],
+        ['#475569', ARMORED_HULL_HEX],
+        ['#4e5460', LIGHT_SHOULDER_HEX],
+        ['spine#243442', style.spineColor],
+        ['2x-WarderON@#25282f', warder2xAsphalt],
+        ['2x-WarderON@#333845', warder2xLane],
+        ['spine@#bc8025', blendOverBg(style.spineColor, 0.92, HAZARD_STRIPE_HEX)],
+        ['darkBack@#bc8025', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, HAZARD_STRIPE_HEX)],
+        ['darkBack@2x-WarderON@#4e5460', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, warder2xShoulder)],
+      ] as const) {
+        expect(
+          wcagContrastRatio(style.eyeColor, bg),
+          `bulwark eyeColor vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+        expect(
+          wcagContrastRatio(style.eyeHighlightColor, bg),
+          `bulwark eyeHighlightColor vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
+
+      // Accent color (rendered at 0.95 inside 0x243442 @ 0.92 dorsal spine): WCAG >= 3.05:1 across all surfaces + backings
+      for (const [label, bg] of [
+        ['#25282f', ASPHALT_HEX],
+        ['spine#243442', style.spineColor],
+        ['spine@#475569', blendOverBg(style.spineColor, 0.92, ARMORED_HULL_HEX)],
+        ['spine@#4e5460', blendOverBg(style.spineColor, 0.92, LIGHT_SHOULDER_HEX)],
+        ['spine@#bc8025', blendOverBg(style.spineColor, 0.92, HAZARD_STRIPE_HEX)],
+        ['spine@2x-WarderON@#25282f', blendOverBg(style.spineColor, 0.92, warder2xAsphalt)],
+        ['spine@2x-WarderON@#4e5460', blendOverBg(style.spineColor, 0.92, warder2xShoulder)],
+        ['darkBack@#bc8025', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, HAZARD_STRIPE_HEX)],
+        ['darkBack@2x-WarderON@#4e5460', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, warder2xShoulder)],
+      ] as const) {
+        expect(
+          blendedContrastRatio(style.accentColor, 0.95, bg),
+          `bulwark accentColor@0.95 vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
+
+      // Flash-OFF luminance <= 0.55 and strict 0%..100% monotonicity for Bulwark tone over #25282f & 2x-WarderON@#25282f
+      const peakMs = (1000 / BULWARK_AURA_PULSE_HZ) * 0.25;
+      const tiers: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 1.0],
+      ];
+      const bScratch = createBulwarkAuraToneScratch();
+      for (const bg of [ASPHALT_HEX, warder2xAsphalt]) {
+        let prevRimL = -1;
+        let prevMemberL = -1;
+        for (const [vis, fi] of tiers) {
+          const tone = fillBulwarkAuraVisualTone(bScratch, vis, fi, peakMs);
+          const rimL = relativeLuminance(blendOverBg(tone.rimColor, tone.rimAlpha, bg));
+          const memberL = relativeLuminance(blendOverBg(tone.memberRimColor, tone.memberRimAlpha, bg));
+          if (!vis) {
+            expect(rimL).toBeLessThanOrEqual(0.55);
+            expect(memberL).toBeLessThanOrEqual(0.55);
+          }
+          if (prevRimL >= 0) {
+            expect(rimL).toBeGreaterThanOrEqual(prevRimL - 1e-9);
+            expect(memberL).toBeGreaterThanOrEqual(prevMemberL - 1e-9);
+          }
+          prevRimL = rimL;
+          prevMemberL = memberL;
+        }
+      }
+
+      // Throttled (!bright) repeats across all 4 HordeSpecialFx pools stay strictly |dL| < 0.09 (1x & 2x stacked)
+      const fx = new HordeSpecialFxController();
+      const onA11y = makeA11y({ flashEnabled: true, flashIntensity: 1.0 });
+      // Prime global bright cooldown, then immediately fire throttled (!bright) repeats in all 4 pools
+      fx.triggerSpitterAttack(200, 180, 270, 820, onA11y, 'acid');
+      fx.update(16, onA11y);
+      fx.triggerSpitterAttack(205, 185, 270, 820, onA11y, 'acid');
+      fx.triggerSpitterAttack(210, 185, 270, 820, onA11y, 'heat');
+      fx.triggerSplitterRupture(240, 320, 16, onA11y, 3);
+      fx.triggerVolatileDetonation(280, 380, 16, onA11y, 12);
+      fx.triggerEnrageIgnition(310, 410, 18, onA11y);
+
+      const throttledSpits = fx.getActiveSpitsView().filter((b) => !b.bright);
+      const throttledSplit = fx.getActiveSplitsView().find((s) => !s.bright)!;
+      const throttledVolatile = fx.getActiveVolatileDetonationsView().find((v) => !v.bright)!;
+      const throttledEnrage = fx.getActiveEnrageIgnitionsView().find((e) => !e.bright)!;
+      expect(throttledSpits.length).toBe(2);
+      expect(throttledSplit).toBeDefined();
+      expect(throttledVolatile).toBeDefined();
+      expect(throttledEnrage).toBeDefined();
+
+      const throttledSamples: ReadonlyArray<readonly [string, number, number]> = [
+        ['acid-spit', throttledSpits[0]!.boltColor, throttledSpits[0]!.trailAlpha],
+        ['heat-spit', throttledSpits[1]!.boltColor, throttledSpits[1]!.trailAlpha],
+        ['split-pod', throttledSplit.ringColor, throttledSplit.alpha],
+        ['volatile-ring', throttledVolatile.ringColor, throttledVolatile.alpha],
+        ['volatile-heat', throttledVolatile.heatRingColor, throttledVolatile.heatAlpha],
+        ['enrage-ring', throttledEnrage.ringColor, throttledEnrage.alpha],
+        ['enrage-spark', throttledEnrage.sparkColor, throttledEnrage.alpha],
+      ];
+
+      const auditBgs: ReadonlyArray<readonly [string, number]> = [
+        ['#25282f', ASPHALT_HEX],
+        ['#4e5460', LIGHT_SHOULDER_HEX],
+        ['#bc8025', HAZARD_STRIPE_HEX],
+        ['2x-WarderON@#25282f', warder2xAsphalt],
+        ['2x-WarderON@#4e5460', warder2xShoulder],
+        ['2x-WarderON@#bc8025', warder2x(HAZARD_STRIPE_HEX)],
+      ];
+
+      for (const [sampleLabel, color, alpha] of throttledSamples) {
+        expect(alpha, `${sampleLabel} throttled alpha`).toBeLessThanOrEqual(
+          HORDE_THROTTLED_PEAK_ALPHA + 1e-9,
+        );
+        for (const [bgLabel, bg] of auditBgs) {
+          const baseL = relativeLuminance(bg);
+          const once = blendOverBg(color, alpha, bg);
+          const twice = blendOverBg(color, alpha, once);
+          expect(
+            Math.abs(relativeLuminance(once) - baseL),
+            `${sampleLabel} 1x throttled |dL| over ${bgLabel}`,
+          ).toBeLessThan(0.09);
+          expect(
+            Math.abs(relativeLuminance(twice) - baseL),
+            `${sampleLabel} 2x throttled |dL| over ${bgLabel}`,
+          ).toBeLessThan(0.09);
+        }
       }
     });
   });

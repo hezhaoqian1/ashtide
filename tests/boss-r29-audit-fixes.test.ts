@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretDef } from '../src/data/types.ts';
+import { SCORCH_HEXER_TELEGRAPH_TICKS } from '../src/sim/ashlings.ts';
 import {
   BARRAGE_INTERRUPT_THRESHOLD_RATIO,
   BOSS_CORRIDOR_HALF_WIDTH,
@@ -21,6 +22,7 @@ import {
   TOP_ENGAGE_Y,
   TURRET_X,
   computeShieldTetherReduction,
+  computeSpawnSlotMinRatio,
   createSimState,
   getBossEngageY,
   getDefaultTideConfig,
@@ -128,7 +130,7 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(resolveTidebringerPhaseInterruptThresholdRatio(bfDef.phases[2]!)).toBeCloseTo(0.07, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[1]!)).toBe(0);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[2]!)).toBe(0);
-    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBe(0);
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBeCloseTo(0.045, 6);
 
     // 2. Veilcaster P2 live barrage interrupt at 4.4% maxHp damage -> genuine 30% shield backfire + 27t stagger!
     const stateP2 = createSimState(2901, {
@@ -200,8 +202,8 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(veilP2Boss.shield).toBe(p3FullShield - hitDmgP3 - expectedP3Backfire);
     expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
 
-    // 4. Ironspine P3 & Ashencrown P3 (phaseCi === undefined) also receive 27t default stagger,
-    //    while Breachfang P1 (explicit phaseCi) retains 54t stagger!
+    // 4. Ironspine P3 (phaseCi === undefined) receives 27t default stagger,
+    //    while Ashencrown P3 (Commit #68 explicit phaseCi 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!
     const ironBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(5), TURRET_X, [], 420);
     ironBoss.entranceComplete = true;
     transitionTidebringerPhase(stateP2, ironBoss, ironDef, ironDef.phases[2]!, [], {
@@ -228,9 +230,9 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     ashBoss.telegraphTicksLeft = 30;
     ashBoss.telegraphTotalTicks = 60;
     expect(
-      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.12), []),
+      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.05), []),
     ).toBe(true);
-    expect(ashBoss.chargeInterruptStaggerTicks).toBe(27);
+    expect(ashBoss.chargeInterruptStaggerTicks).toBe(Math.round(0.85 * TICK_RATE));
 
     const bfBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(15), TURRET_X, [], 420);
     bfBoss.entranceComplete = true;
@@ -1228,6 +1230,8 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
     expect(boss.activeTetherCount).toBe(0);
 
     // Trigger periodic summon #3 -> 0 -> 1 MUST emit shield_tether(value:1)
+    // Clear Commit #70A tether-break stagger (18t) before exercising 1-tick periodic summon #3
+    boss.chargeInterruptStaggerTicks = 0;
     boss.summonCooldownTicks = 1;
     const relinkEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const relinkEv = relinkEvs.find(
@@ -1474,5 +1478,363 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
         (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.targetId === phaseBoss.id,
       ),
     ).toBe(false);
+  });
+
+  it('[R60-D4] clamps isHeatRanged reentry cooldown >= 39 ticks after Boss P1->P2 recoil displacement to prevent same-tick 0-telegraph snipe', () => {
+    expect(SCORCH_HEXER_TELEGRAPH_TICKS).toBe(39);
+
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const hexerSpec = makeDataAsherSpec('scorch-hexer');
+    const hexerStopY = DEFENSE_LINE_Y - hexerSpec.stopRange!;
+
+    // 1. Direct Boss recoil lateral displacement (~61px) along stopY:
+    //    #8 scorch-hexer with rangedCooldownTicks = 1 MUST be clamped to >= 39 ticks.
+    const lateralState = createSimState(60041, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const lateralBoss = spawnAsherFromSpec(
+      lateralState,
+      makeWardenSpec(5),
+      TURRET_X,
+      [],
+      DEFENSE_LINE_Y,
+    );
+    lateralBoss.entranceComplete = true;
+    const recoilAtStopPhase = {
+      ...ironDef.phases[1]!,
+      stopRange: ((DEFENSE_LINE_Y - hexerStopY) * 2) / ROAD_TO_WORLD_SCALE,
+    };
+    const displacedHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      TURRET_X,
+      [],
+      hexerStopY,
+    );
+    displacedHexer.rangedCooldownTicks = 1;
+
+    // Also place a longer-cooldown scorch-hexer (120t > 39t), an untouched scorch-hexer (far flank),
+    // and a non-heat ember-spitter (turretHeatOnHit=0) to verify exact parity guards.
+    const longCdHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      TURRET_X + 6,
+      [],
+      hexerStopY,
+    );
+    longCdHexer.rangedCooldownTicks = 120;
+
+    const untouchedHexer = spawnAsherFromSpec(
+      lateralState,
+      hexerSpec,
+      ROAD_LEFT + 30,
+      [],
+      hexerStopY,
+    );
+    untouchedHexer.rangedCooldownTicks = 1;
+
+    const spitterSpec = makeDataAsherSpec('ember-spitter');
+    const nonHeatSpitter = spawnAsherFromSpec(
+      lateralState,
+      spitterSpec,
+      TURRET_X - 6,
+      [],
+      hexerStopY,
+    );
+    nonHeatSpitter.rangedCooldownTicks = 1;
+
+    transitionTidebringerPhase(lateralState, lateralBoss, ironDef, recoilAtStopPhase, [], {
+      findBestLateralX: (baseX, candY, r, asherId) => {
+        if (Math.abs(candY - hexerStopY) <= 1e-6) {
+          if (asherId === displacedHexer.id) {
+            return baseX + 61;
+          }
+          if (asherId === longCdHexer.id) {
+            return baseX + 95;
+          }
+          if (asherId === nonHeatSpitter.id) {
+            return baseX - 64;
+          }
+        }
+        return baseX + r;
+      },
+      minClearanceToAshers: () => 50,
+    });
+
+    expect(lateralBoss.y).toBeCloseTo(hexerStopY, 4);
+    expect(Math.abs(displacedHexer.x - TURRET_X)).toBeCloseTo(61, 4);
+    expect(displacedHexer.y).toBeCloseTo(hexerStopY, 4);
+    expect(
+      displacedHexer.rangedCooldownTicks,
+      'laterally displaced #8 scorch-hexer must clamp rangedCooldownTicks >= 39 ticks',
+    ).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+    expect(
+      longCdHexer.rangedCooldownTicks,
+      'already-longer cooldown (120t > 39t) must never be shortened by reentry clamp',
+    ).toBe(120);
+    expect(
+      untouchedHexer.rangedCooldownTicks,
+      'non-overlapped scorch-hexer outside Boss recoil clearance stays untouched',
+    ).toBe(1);
+    expect(
+      nonHeatSpitter.rangedCooldownTicks,
+      'non-heat ember-spitter must remain unaffected by isHeatRanged reentry clamp',
+    ).toBe(1);
+
+    // 2. End-to-end live stepSim Boss P1->P2 recoil:
+    //    Wall-parked Breachfang crosses P1->P2 and recoils onto #8 scorch-hexer sitting at its firing line
+    //    with rangedCooldownTicks = 1. Hexer is laterally displaced (~62px) and MUST NOT fire on the recoil
+    //    tick (or during the full 39-tick telegraph duration), keeping turret heat at 0 and hull HP intact!
+    const liveState = createSimState(60042, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeBossSoloTide(15),
+    });
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const liveBoss = findBoss(liveState);
+    liveBoss.entranceComplete = true;
+    liveBoss.phase1SummonTriggered = true;
+    liveBoss.x = TURRET_X;
+    liveBoss.y = DEFENSE_LINE_Y;
+    liveBoss.shield = 0;
+
+    const bfP2StopRangeWorld =
+      TIDEBRINGER_BY_ID['tidebringer-breachfang'].phases[1]!.stopRange * ROAD_TO_WORLD_SCALE;
+    const bfSafeStandoffY = Math.max(
+      getBossEngageY(liveBoss),
+      DEFENSE_LINE_Y - Math.max(liveBoss.radius + 28, bfP2StopRangeWorld * 0.5),
+    );
+    const liveHexer = spawnAsherFromSpec(
+      liveState,
+      {
+        ...hexerSpec,
+        stopRange: DEFENSE_LINE_Y - bfSafeStandoffY,
+      },
+      TURRET_X,
+      [],
+      bfSafeStandoffY,
+    );
+    liveHexer.rangedCooldownTicks = 1;
+
+    const hpBefore = liveState.hp;
+    const heatBefore = liveState.turret.heat;
+    let transitioned = false;
+    let recoilTickEvents: readonly SimEvent[] = [];
+    for (let t = 0; t < 15 && !transitioned; t += 1) {
+      const evs = stepSim(liveState, { aimX: liveBoss.x, aimY: liveBoss.y, holdFire: t === 0 });
+      if (liveBoss.formIndex === 2) {
+        transitioned = true;
+        recoilTickEvents = evs;
+      } else {
+        // Keep hexer primed at 1 tick right until the Boss P1->P2 recoil tick fires
+        liveHexer.rangedCooldownTicks = 1;
+      }
+    }
+
+    expect(transitioned, 'Breachfang must transition P1->P2 and recoil').toBe(true);
+    expect(Math.hypot(liveHexer.x - TURRET_X, liveHexer.y - bfSafeStandoffY)).toBeGreaterThanOrEqual(
+      (liveBoss.radius + liveHexer.radius) * 0.95 - 1e-6,
+    );
+    expect(
+      recoilTickEvents.some(
+        (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+      ),
+      'displaced #8 scorch-hexer MUST NOT 0-telegraph snipe on the recoil tick',
+    ).toBe(false);
+    expect(liveState.hp).toBe(hpBefore);
+    expect(liveState.turret.heat).toBe(heatBefore);
+    // Clamped to 39 ticks during recoil, then ticked down once during the same frame's attack step -> 38 ticks left
+    expect(liveHexer.rangedCooldownTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS - 1);
+
+    // Next 37 ticks must remain silent (full telegraph phase), then spit fires cleanly on tick 38
+    for (let t = 0; t < SCORCH_HEXER_TELEGRAPH_TICKS - 2; t += 1) {
+      const evs = stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(
+        evs.some(
+          (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+        ),
+        `#8 scorch-hexer must stay inside telegraph on post-recoil tick ${t + 1}`,
+      ).toBe(false);
+    }
+    const fireEvs = stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      fireEvs.some(
+        (e) => e.type === 'turret_hit' && e.attackKind === 'spit' && e.targetId === liveHexer.id,
+      ),
+      '#8 scorch-hexer fires cleanly once full 39-tick telegraph finishes',
+    ).toBe(true);
+
+    // 3. Upward recoil push behind stopY (placedY < stopY - 1e-6) also clamps cooldown >= 39 ticks
+    const upwardState = createSimState(60043, {
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const upwardBoss = spawnAsherFromSpec(
+      upwardState,
+      makeWardenSpec(5),
+      TURRET_X,
+      [],
+      DEFENSE_LINE_Y,
+    );
+    upwardBoss.entranceComplete = true;
+    const upwardHexer = spawnAsherFromSpec(
+      upwardState,
+      hexerSpec,
+      TURRET_X,
+      [],
+      hexerStopY,
+    );
+    upwardHexer.rangedCooldownTicks = 1;
+    transitionTidebringerPhase(upwardState, upwardBoss, ironDef, recoilAtStopPhase, [], {
+      findBestLateralX: (baseX, candY) => (Math.abs(candY - hexerStopY) > 1 ? baseX : null),
+      minClearanceToAshers: () => 50,
+    });
+    expect(upwardHexer.y).toBeLessThan(hexerStopY - 1e-6);
+    expect(upwardHexer.rangedCooldownTicks).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+  });
+
+  it('[R33-5] computes exact spawn slot minRatio via squared distance with zero Math.hypot calls, <=1 Math.sqrt per call, and exact cutoff early-out parity', () => {
+    const makeNeighbor = (id: number, x: number, y: number, radius: number): Asher => ({
+      ...DEFAULT_ASHER_SPEC,
+      id,
+      kind: 'ash-dragger',
+      name: '拖行灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 40,
+      radius,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 5,
+      reward: 3,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    const hypotSpy = vi.spyOn(Math, 'hypot');
+    const sqrtSpy = vi.spyOn(Math, 'sqrt');
+    try {
+      // 1. Empty array -> Infinity with 0 Math.hypot and 0 Math.sqrt calls
+      expect(computeSpawnSlotMinRatio([], 200, -12, 12)).toBe(Number.POSITIVE_INFINITY);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // 2. Multiple close neighbors of varying radii -> exact parity with Math.hypot(dx, dy) / sumR and 1 Math.sqrt call
+      const candX = 200;
+      const candY = -12;
+      const radius = 12;
+      const closeNeighbors: Asher[] = [
+        makeNeighbor(1, 222, -12, 12), // dx=22, dy=0, sumR=24 -> 22/24 = 0.916666...
+        makeNeighbor(2, 200, 3, 18), // dx=0, dy=15, sumR=30 -> 15/30 = 0.5
+        makeNeighbor(3, 191, -4, 14), // dx=9, dy=-8, sumR=26 -> hypot(9,8)/26 = 12.0415945788/26 = 0.4631382530
+        makeNeighbor(4, 210, -2, 10), // dx=-10, dy=-10, sumR=22 -> hypot(10,10)/22 = 0.6428243465
+      ];
+      const expectedClose = Math.sqrt(9 * 9 + 8 * 8) / 26;
+      sqrtSpy.mockClear();
+      const gotClose = computeSpawnSlotMinRatio(closeNeighbors, candX, candY, radius);
+      expect(gotClose).toBeCloseTo(expectedClose, 12);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 3. Exact overlap (dx=0, dy=0) -> 0
+      sqrtSpy.mockClear();
+      expect(computeSpawnSlotMinRatio([makeNeighbor(5, candX, candY, 15)], candX, candY, radius)).toBe(0);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 4. AABB boundary at exact 1.05 * sumR (sumR=20 -> 21 exact in binary64) -> skipped (Infinity, 0 sqrt),
+      //    while 1.04 * sumR is included
+      const sumR = 20;
+      sqrtSpy.mockClear();
+      expect(
+        computeSpawnSlotMinRatio(
+          [
+            makeNeighbor(6, candX, candY + sumR * 1.05, 10),
+            makeNeighbor(7, candX - sumR * 1.05, candY, 10),
+          ],
+          candX,
+          candY,
+          10,
+        ),
+      ).toBe(Number.POSITIVE_INFINITY);
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // sumR <= 0 guard -> safely skipped
+      expect(computeSpawnSlotMinRatio([makeNeighbor(9, candX, candY, 0)], candX, candY, 0)).toBe(
+        Number.POSITIVE_INFINITY,
+      );
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // Diagonal inside AABB (1.04 * sumR on both axes) -> included (~1.47078)
+      const diagDelta = sumR * 1.04;
+      const expectedDiag = Math.sqrt(diagDelta * diagDelta * 2) / sumR;
+      expect(
+        computeSpawnSlotMinRatio([makeNeighbor(10, candX + diagDelta, candY - diagDelta, 10)], candX, candY, 10),
+      ).toBeCloseTo(expectedDiag, 12);
+
+      // 5. Cutoff early-out semantics (negative, 0, positive) verified via sentinel getter on trailing neighbor
+      const makeTrackedList = (firstRatio: number, secondRatio: number, thirdRatio: number) => {
+        let thirdReadCount = 0;
+        const a0 = makeNeighbor(11, candX + firstRatio * 24, candY, 12);
+        const a1 = makeNeighbor(12, candX + secondRatio * 24, candY, 12);
+        const a2 = makeNeighbor(13, candX + thirdRatio * 24, candY, 12);
+        const origY = a2.y;
+        Object.defineProperty(a2, 'y', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            thirdReadCount += 1;
+            return origY;
+          },
+        });
+        return { list: [a0, a1, a2], getThirdReads: () => thirdReadCount };
+      };
+
+      // Negative cutoff (-0.5) must NEVER early-out prematurely (even on 0 overlap)
+      const negCase = makeTrackedList(0.4, 0, 0.2);
+      expect(computeSpawnSlotMinRatio(negCase.list, candX, candY, 12, -0.5)).toBe(0);
+      expect(negCase.getThirdReads()).toBe(1);
+
+      // Zero cutoff (0): does NOT early-out on positive ratio (0.3), scans to find 0.1
+      const zeroNoBreak = makeTrackedList(0.3, 0.2, 0.1);
+      expect(computeSpawnSlotMinRatio(zeroNoBreak.list, candX, candY, 12, 0)).toBeCloseTo(0.1, 12);
+      expect(zeroNoBreak.getThirdReads()).toBe(1);
+
+      // Zero cutoff (0): DOES early-out immediately on exact 0 overlap without reading entry 2
+      const zeroBreak = makeTrackedList(0.3, 0, 0.05);
+      expect(computeSpawnSlotMinRatio(zeroBreak.list, candX, candY, 12, 0)).toBe(0);
+      expect(zeroBreak.getThirdReads()).toBe(0);
+
+      // Positive cutoff (0.6): entry 0 (0.9) continues, entry 1 (0.5 <= 0.6) breaks immediately before entry 2 (0.1)
+      const posBreak = makeTrackedList(0.9, 0.5, 0.1);
+      sqrtSpy.mockClear();
+      expect(computeSpawnSlotMinRatio(posBreak.list, candX, candY, 12, 0.6)).toBeCloseTo(0.5, 12);
+      expect(posBreak.getThirdReads()).toBe(0);
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 6. 20 close neighbors with no early-out -> 0 Math.hypot calls and strictly 1 Math.sqrt call
+      const dense20 = Array.from({ length: 20 }, (_, i) =>
+        makeNeighbor(100 + i, candX + (i + 1) * 0.9, candY + (i % 3) * 0.5, 12),
+      );
+      sqrtSpy.mockClear();
+      const denseMin = computeSpawnSlotMinRatio(dense20, candX, candY, 12);
+      expect(denseMin).toBeCloseTo(0.9 / 24, 12);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+    } finally {
+      hypotSpy.mockRestore();
+      sqrtSpy.mockRestore();
+    }
   });
 });

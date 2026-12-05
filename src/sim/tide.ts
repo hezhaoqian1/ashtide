@@ -89,37 +89,49 @@ const FAST_FORWARD_MS_PER_TIDE = 24_000;
 let forcedSpawnXScratch = 0;
 let forcedSpawnYScratch = 0;
 
-function computeSpawnSlotMinRatio(
+export function computeSpawnSlotMinRatio(
   ashers: readonly Asher[],
   candX: number,
   candY: number,
   radius: number,
   cutoffRatio = Number.NEGATIVE_INFINITY,
 ): number {
-  let minRatio = Number.POSITIVE_INFINITY;
+  let minRatioSq = Number.POSITIVE_INFINITY;
+  const cutoffRatioSq =
+    cutoffRatio > 0
+      ? cutoffRatio * cutoffRatio
+      : cutoffRatio === 0
+        ? 0
+        : Number.NEGATIVE_INFINITY;
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
     const sumR = radius + other.radius;
+    if (!(sumR > 0)) {
+      continue;
+    }
+    const maxAxis = sumR * 1.05;
     const dy = candY - other.y;
     const absDy = dy < 0 ? -dy : dy;
-    if (absDy >= sumR * 1.05) {
+    if (absDy >= maxAxis) {
       continue;
     }
     const dx = candX - other.x;
     const absDx = dx < 0 ? -dx : dx;
-    if (absDx >= sumR * 1.05) {
+    if (absDx >= maxAxis) {
       continue;
     }
-    const ratio = Math.hypot(dx, dy) / sumR;
-    if (ratio < minRatio) {
-      minRatio = ratio;
-      if (minRatio <= cutoffRatio) {
-        return minRatio;
+    const ratioSq = (dx * dx + dy * dy) / (sumR * sumR);
+    if (ratioSq < minRatioSq) {
+      minRatioSq = ratioSq;
+      if (minRatioSq <= cutoffRatioSq) {
+        return Math.sqrt(minRatioSq);
       }
     }
   }
-  return minRatio;
+  return minRatioSq < Number.POSITIVE_INFINITY
+    ? Math.sqrt(minRatioSq)
+    : Number.POSITIVE_INFINITY;
 }
 
 function resolveForcedTimeoutSpawnPos(
@@ -767,6 +779,7 @@ export function resolveExpansionEliteSpawnGroups(
   }
 
   const validEntries: AshlingEliteTideSchedule[] = [];
+  const validEliteSpecs: AsherSpec[] = [];
   const remainingReduce = Object.create(null) as Record<string, number>;
   const matchingGroupCounts = Object.create(null) as Record<string, number>;
   for (let i = 0; i < entries.length; i += 1) {
@@ -782,7 +795,20 @@ export function resolveExpansionEliteSpawnGroups(
     if (clampedCount <= 0) {
       continue;
     }
+    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
+    if (
+      entry.affixId === 'scorch-wake' &&
+      Number.isFinite(baseSpec.stopRange) &&
+      (baseSpec.stopRange ?? 0) > 0
+    ) {
+      continue;
+    }
+    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
+    if (eliteSpec.eliteAffix === undefined) {
+      continue;
+    }
     validEntries.push(entry);
+    validEliteSpecs.push(eliteSpec);
     if (
       entry.replaceBaseCount !== undefined &&
       Number.isFinite(entry.replaceBaseCount) &&
@@ -844,11 +870,7 @@ export function resolveExpansionEliteSpawnGroups(
 
   for (let i = 0; i < validEntries.length; i += 1) {
     const entry = validEntries[i]!;
-    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
-    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
-    if (eliteSpec.eliteAffix === undefined) {
-      continue;
-    }
+    const eliteSpec = validEliteSpecs[i]!;
     const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
     const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
     const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
@@ -1143,7 +1165,7 @@ export function spawnAsherFromSpec(
 
         let bestX = spawnCandidatesScratch[0] ?? baseX;
         let bestClearance = Number.NEGATIVE_INFINITY;
-        let bestMinPairRatio = Number.POSITIVE_INFINITY;
+        let bestMinPairRatio = Number.NEGATIVE_INFINITY;
         for (let ci = 0; ci < spawnCandidatesScratch.length; ci += 1) {
           const candX = spawnCandidatesScratch[ci]!;
           let minClearance = Number.POSITIVE_INFINITY;
@@ -1178,7 +1200,13 @@ export function spawnAsherFromSpec(
               minPairRatio = pairRatio;
             }
           }
-          if (minClearance > bestClearance + 1e-6) {
+          const betterCandidate =
+            (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+              minPairRatio > bestMinPairRatio + 1e-6) ||
+            (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              minClearance > bestClearance + 1e-6);
+          if (betterCandidate) {
             bestClearance = minClearance;
             bestMinPairRatio = minPairRatio;
             bestX = candX;

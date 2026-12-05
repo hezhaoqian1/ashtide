@@ -251,6 +251,38 @@ export const BOSS_ABILITY_COOLDOWN_MS: Readonly<
   charge_interrupt: { telegraph: 180, trigger: 200 },
   rule_override: { telegraph: 320, trigger: 360 },
 };
+const BOSS_ABILITY_THROTTLE_KEYS: Readonly<
+  Record<BossAbilityKind, Readonly<Record<BossAbilityPhase, string>>>
+> = {
+  heat_flare: {
+    telegraph: 'boss_ability:heat_flare:telegraph',
+    trigger: 'boss_ability:heat_flare:trigger',
+  },
+  lunge_surge: {
+    telegraph: 'boss_ability:lunge_surge:telegraph',
+    trigger: 'boss_ability:lunge_surge:trigger',
+  },
+  summon: {
+    telegraph: 'boss_ability:summon:telegraph',
+    trigger: 'boss_ability:summon:trigger',
+  },
+  ranged_barrage: {
+    telegraph: 'boss_ability:ranged_barrage:telegraph',
+    trigger: 'boss_ability:ranged_barrage:trigger',
+  },
+  shield_tether: {
+    telegraph: 'boss_ability:shield_tether:telegraph',
+    trigger: 'boss_ability:shield_tether:trigger',
+  },
+  charge_interrupt: {
+    telegraph: 'boss_ability:charge_interrupt:telegraph',
+    trigger: 'boss_ability:charge_interrupt:trigger',
+  },
+  rule_override: {
+    telegraph: 'boss_ability:rule_override:telegraph',
+    trigger: 'boss_ability:rule_override:trigger',
+  },
+};
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
@@ -418,6 +450,9 @@ interface MutableNoiseLayerSpec {
   peakGain: number;
   filter: MutableFilterSpec;
 }
+
+type ScratchToneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+type ScratchNoiseIndex = 0 | 1 | 2 | 3;
 
 function createMutableFilterScratch(): MutableFilterSpec {
   return {
@@ -639,7 +674,17 @@ export class ProceduralSoundEngine {
     MutableFilterSpec,
     MutableFilterSpec,
     MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
   ] = [
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
     createMutableFilterScratch(),
     createMutableFilterScratch(),
     createMutableFilterScratch(),
@@ -650,7 +695,17 @@ export class ProceduralSoundEngine {
     MutableToneLayerSpec,
     MutableToneLayerSpec,
     MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
   ] = [
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
     createMutableToneScratch(),
     createMutableToneScratch(),
     createMutableToneScratch(),
@@ -660,7 +715,9 @@ export class ProceduralSoundEngine {
     MutableNoiseLayerSpec,
     MutableNoiseLayerSpec,
     MutableNoiseLayerSpec,
+    MutableNoiseLayerSpec,
   ] = [
+    createMutableNoiseScratch(),
     createMutableNoiseScratch(),
     createMutableNoiseScratch(),
     createMutableNoiseScratch(),
@@ -671,6 +728,51 @@ export class ProceduralSoundEngine {
     readonly [MutableToneLayerSpec, MutableToneLayerSpec],
     readonly [MutableToneLayerSpec, MutableToneLayerSpec, MutableToneLayerSpec],
     readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
       MutableToneLayerSpec,
       MutableToneLayerSpec,
       MutableToneLayerSpec,
@@ -687,17 +789,74 @@ export class ProceduralSoundEngine {
       this.toneScratchPool[2],
       this.toneScratchPool[3],
     ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+      this.toneScratchPool[7],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+      this.toneScratchPool[7],
+      this.toneScratchPool[8],
+    ],
   ];
   private readonly noisesViews: readonly [
     readonly [],
     readonly [MutableNoiseLayerSpec],
     readonly [MutableNoiseLayerSpec, MutableNoiseLayerSpec],
     readonly [MutableNoiseLayerSpec, MutableNoiseLayerSpec, MutableNoiseLayerSpec],
+    readonly [
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+    ],
   ] = [
     [],
     [this.noiseScratchPool[0]],
     [this.noiseScratchPool[0], this.noiseScratchPool[1]],
     [this.noiseScratchPool[0], this.noiseScratchPool[1], this.noiseScratchPool[2]],
+    [
+      this.noiseScratchPool[0],
+      this.noiseScratchPool[1],
+      this.noiseScratchPool[2],
+      this.noiseScratchPool[3],
+    ],
   ];
 
   constructor(options: ProceduralSoundEngineOptions = {}) {
@@ -879,6 +1038,14 @@ export class ProceduralSoundEngine {
     let maxFuelAirRadius = 0;
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
+    let hasFurnaceBlast = false;
+    let maxFurnaceStacks = 0;
+    let hasResonanceCrater = false;
+    let maxResonanceHitCount = 0;
+    let hasCapacitorStrike = false;
+    let maxCapacitorHopCount = 0;
+    let hasSlagMineDetonate = false;
+    let slagMineEmpowered = false;
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
@@ -886,6 +1053,11 @@ export class ProceduralSoundEngine {
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
     let hasWarderKill = false;
+    let hasBossPhaseChange = false;
+    let hasTurretHit = false;
+    let hasAnyKill = false;
+    let hasBossTetherBreak = false;
+    let hasBossTetherLock = false;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -937,6 +1109,7 @@ export class ProceduralSoundEngine {
           break;
         }
         case 'kill':
+          hasAnyKill = true;
           if (event.isBoss) {
             this.playKill(true, event.kind);
           } else {
@@ -959,6 +1132,7 @@ export class ProceduralSoundEngine {
           this.playOverheatBlast();
           break;
         case 'turret_hit':
+          hasTurretHit = true;
           this.playTurretHit();
           break;
         case 'boss_warning':
@@ -970,9 +1144,22 @@ export class ProceduralSoundEngine {
           this.playBossSpawn(event.name);
           break;
         case 'boss_phase_change':
+          hasBossPhaseChange = true;
           this.playBossPhaseChange(event.toForm, event.kind);
           break;
         case 'boss_ability':
+          if (
+            event.abilityKind === 'shield_tether' &&
+            event.phase !== 'telegraph' &&
+            typeof event.value === 'number' &&
+            Number.isFinite(event.value)
+          ) {
+            if (event.value <= 0) {
+              hasBossTetherBreak = true;
+              break;
+            }
+            hasBossTetherLock = true;
+          }
           this.playBossAbility(event.abilityKind, event.phase, event.value);
           break;
         case 'tide_start':
@@ -1007,7 +1194,7 @@ export class ProceduralSoundEngine {
         case 'arc_chain':
           if (event.arcSource === 'shackle') {
             hasPainShackle = true;
-          } else {
+          } else if (event.arcSource !== 'capacitor') {
             hasArcChain = true;
             if (event.viaPylon || event.arcSource === 'pylon') {
               arcChainViaPylon = true;
@@ -1060,12 +1247,46 @@ export class ProceduralSoundEngine {
           );
           hasBulwarkSlam = true;
           break;
+        case 'furnace_blast':
+          maxFurnaceStacks = coalesceMaxFinite(hasFurnaceBlast, maxFurnaceStacks, event.stacks);
+          hasFurnaceBlast = true;
+          break;
+        case 'resonance_crater':
+          maxResonanceHitCount = coalesceMaxFinite(
+            hasResonanceCrater,
+            maxResonanceHitCount,
+            event.hitCount,
+          );
+          hasResonanceCrater = true;
+          break;
+        case 'capacitor_strike':
+          maxCapacitorHopCount = coalesceMaxFinite(
+            hasCapacitorStrike,
+            maxCapacitorHopCount,
+            event.hopCount,
+          );
+          hasCapacitorStrike = true;
+          break;
+        case 'slag_mine_detonate':
+          hasSlagMineDetonate = true;
+          if (event.empowered === true) {
+            slagMineEmpowered = true;
+          }
+          break;
         case 'upgrade_offered':
         case 'run_end':
           break;
       }
     }
 
+    if (
+      hasBossTetherBreak &&
+      !hasBossPhaseChange &&
+      !hasBossTetherLock &&
+      (!hasTurretHit || hasAnyKill)
+    ) {
+      this.playBossTetherBreak();
+    }
     if (hasQuenchCone) {
       this.playQuenchCone(maxQuenchVentedHeat);
     }
@@ -1075,6 +1296,12 @@ export class ProceduralSoundEngine {
     if (hasBulwarkSlam) {
       this.playBulwarkSlam(maxBulwarkSlamRadius);
     }
+    if (hasFurnaceBlast) {
+      this.playFurnaceBlast(maxFurnaceStacks);
+    }
+    if (hasResonanceCrater) {
+      this.playResonanceCrater(maxResonanceHitCount);
+    }
     if (hasShieldDischarge) {
       this.playShieldDischarge(maxShieldSpent);
     }
@@ -1083,6 +1310,9 @@ export class ProceduralSoundEngine {
     }
     if (hasEmberDetonate) {
       this.playEmberDetonate(maxEmberCharges);
+    }
+    if (hasSlagMineDetonate) {
+      this.playSlagMineDetonate(slagMineEmpowered);
     }
     if (normalKillCount > 0 && this.canSynthesize()) {
       if (normalKillCount >= 3) {
@@ -1098,6 +1328,9 @@ export class ProceduralSoundEngine {
     }
     if (hasArcChain) {
       this.playArcChain(arcChainViaPylon);
+    }
+    if (hasCapacitorStrike) {
+      this.playCapacitorStrike(maxCapacitorHopCount);
     }
     if (hasPainShackle) {
       this.playPainShackleLink();
@@ -2004,138 +2237,70 @@ export class ProceduralSoundEngine {
     const d3Start = isAbyssal ? 1120 : isHeavy ? 1880 : 1490;
     const d3End = isAbyssal ? 740 : isHeavy ? 1320 : 1080;
 
-    return this.renderVoice(
-      [
-        // Heavy primary sub-bass drop (Ironspine 68->26 / Veilcaster 74->28 / Breachfang 58->22)
-        {
-          shape: 'sine',
-          startHz: subStart,
-          endHz: subEnd,
-          startOffsetSec: 0,
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.72,
-        },
-        // Deep hull-collapse sub tail extending past secondary detonation
-        {
-          shape: 'sine',
-          startHz: tailStart,
-          endHz: tailEnd,
-          startOffsetSec: 0.06,
-          durationSec: 0.56,
-          attackSec: 0.02,
-          sustainSec: 0.08,
-          peakGain: base * 0.42,
-        },
-        // Staggered secondary blast core punch (+140ms)
-        {
-          shape: 'sawtooth',
-          startHz: coreStart,
-          endHz: coreEnd,
-          startOffsetSec: 0.14,
-          durationSec: 0.26,
-          attackSec: 0.002,
-          peakGain: base * 0.36,
-          filter: {
-            type: 'lowpass',
-            startHz: coreLpStart,
-            endHz: coreLpEnd,
-            q: 1.4,
-          },
-        },
-        // High-passed metallic/prism/anvil debris clatter transients (+260ms..+480ms)
-        {
-          shape: 'triangle',
-          startHz: d1Start,
-          endHz: d1End,
-          startOffsetSec: 0.26,
-          durationSec: 0.075,
-          attackSec: 0.001,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 820 : isHeavy ? 1350 : 1100,
-            q: 1.6,
-          },
-        },
-        {
-          shape: isHeavy ? 'sine' : 'square',
-          startHz: d2Start,
-          endHz: d2End,
-          startOffsetSec: 0.355,
-          durationSec: 0.08,
-          attackSec: 0.001,
-          peakGain: base * 0.13,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
-            q: 2.0,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: d3Start,
-          endHz: d3End,
-          startOffsetSec: 0.465,
-          durationSec: 0.095,
-          attackSec: 0.001,
-          peakGain: base * 0.15,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 760 : isHeavy ? 1250 : 1000,
-            q: 1.8,
-          },
-        },
-      ],
-      [
-        // Broadband explosion rumble burst
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.58,
-          attackSec: 0.004,
-          sustainSec: 0.06,
-          peakGain: base * 0.48,
-          filter: {
-            type: 'lowpass',
-            startHz: 1100,
-            midHz: 420,
-            midRatio: 0.4,
-            endHz: 140,
-            q: 0.9,
-          },
-        },
-        // Initial detonation shock crack
-        {
-          color: 'white',
-          startOffsetSec: 0,
-          durationSec: 0.19,
-          attackSec: 0.002,
-          peakGain: base * 0.34,
-          filter: {
-            type: 'bandpass',
-            startHz: 1500,
-            endHz: 380,
-            q: 0.8,
-          },
-        },
-        // Staggered secondary blast crack burst (+140ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.14,
-          durationSec: 0.22,
-          attackSec: 0.002,
-          peakGain: base * 0.38,
-          filter: {
-            type: 'bandpass',
-            startHz: 2100,
-            endHz: 460,
-            q: 1.1,
-          },
-        },
-      ],
-      slot,
+    // Heavy primary sub-bass drop (Ironspine 68->26 / Veilcaster 74->28 / Breachfang 58->22)
+    this.setScratchTone(0, 'sine', subStart, subEnd, 0.32, 0.003, base * 0.72, 0);
+    // Deep hull-collapse sub tail extending past secondary detonation
+    this.setScratchTone(1, 'sine', tailStart, tailEnd, 0.56, 0.02, base * 0.42, 0.06, 0.08);
+    // Staggered secondary blast core punch (+140ms)
+    this.setScratchTone(2, 'sawtooth', coreStart, coreEnd, 0.26, 0.002, base * 0.36, 0.14);
+    this.setScratchToneFilter(2, 'lowpass', coreLpStart, coreLpEnd, 1.4);
+    // High-passed metallic/prism/anvil debris clatter transients (+260ms..+480ms)
+    this.setScratchTone(3, 'triangle', d1Start, d1End, 0.075, 0.001, base * 0.18, 0.26);
+    this.setScratchToneFilter(
+      3,
+      'highpass',
+      isAbyssal ? 820 : isHeavy ? 1350 : 1100,
+      undefined,
+      1.6,
     );
+    this.setScratchTone(
+      4,
+      isHeavy ? 'sine' : 'square',
+      d2Start,
+      d2End,
+      0.08,
+      0.001,
+      base * 0.13,
+      0.355,
+    );
+    this.setScratchToneFilter(
+      4,
+      'highpass',
+      isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
+      undefined,
+      2.0,
+    );
+    this.setScratchTone(5, 'triangle', d3Start, d3End, 0.095, 0.001, base * 0.15, 0.465);
+    this.setScratchToneFilter(
+      5,
+      'highpass',
+      isAbyssal ? 760 : isHeavy ? 1250 : 1000,
+      undefined,
+      1.8,
+    );
+
+    // Broadband explosion rumble burst
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.58,
+      0.004,
+      base * 0.48,
+      'lowpass',
+      1100,
+      140,
+      0.9,
+      0,
+      0.06,
+      420,
+      0.4,
+    );
+    // Initial detonation shock crack
+    this.setScratchNoise(1, 'white', 0.19, 0.002, base * 0.34, 'bandpass', 1500, 380, 0.8, 0);
+    // Staggered secondary blast crack burst (+140ms)
+    this.setScratchNoise(2, 'white', 0.22, 0.002, base * 0.38, 'bandpass', 2100, 460, 1.1, 0.14);
+
+    return this.renderVoice(this.tonesViews[6], this.noisesViews[3], slot);
   }
 
   /**
@@ -2154,208 +2319,53 @@ export class ProceduralSoundEngine {
 
     const base = dbToGain(-4.2);
 
-    return this.renderVoice(
-      [
-        // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
-        {
-          shape: 'sine',
-          startHz: 64,
-          endHz: 22,
-          startOffsetSec: 0,
-          durationSec: 0.42,
-          attackSec: 0.003,
-          peakGain: base * 0.68,
-        },
-        // Stage 2 (+120ms): Carapace fracture sweep
-        {
-          shape: 'sawtooth',
-          startHz: 156,
-          endHz: 42,
-          startOffsetSec: 0.12,
-          durationSec: 0.24,
-          attackSec: 0.002,
-          peakGain: base * 0.3,
-          filter: {
-            type: 'lowpass',
-            startHz: 820,
-            endHz: 160,
-            q: 1.4,
-          },
-        },
-        // Stage 3 (+245ms): Metallic crown shatter clang
-        {
-          shape: 'triangle',
-          startHz: 1840,
-          endHz: 1220,
-          startOffsetSec: 0.245,
-          durationSec: 0.11,
-          attackSec: 0.001,
-          peakGain: base * 0.16,
-          filter: {
-            type: 'highpass',
-            startHz: 1050,
-            q: 1.8,
-          },
-        },
-        // Stage 4 (+380ms): Secondary abyssal rupture sub punch
-        {
-          shape: 'sawtooth',
-          startHz: 124,
-          endHz: 32,
-          startOffsetSec: 0.38,
-          durationSec: 0.26,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'lowpass',
-            startHz: 680,
-            endHz: 130,
-            q: 1.5,
-          },
-        },
-        // Stage 5 (+530ms): Final sovereign furnace collapse drop
-        {
-          shape: 'sine',
-          startHz: 82,
-          endHz: 26,
-          startOffsetSec: 0.53,
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.46,
-        },
-        // Stage 6 (+580ms): Resonant industrial brass victory fanfare chord (D3 + A3 + D4 + F#4)
-        {
-          shape: 'sawtooth',
-          startHz: 146.83,
-          startOffsetSec: 0.58,
-          durationSec: 0.78,
-          attackSec: 0.055,
-          sustainSec: 0.26,
-          peakGain: base * 0.22,
-          filter: {
-            type: 'lowpass',
-            startHz: 360,
-            midHz: 980,
-            midRatio: 0.45,
-            endHz: 420,
-            q: 1.5,
-          },
-        },
-        {
-          shape: 'sawtooth',
-          startHz: 220,
-          startOffsetSec: 0.59,
-          durationSec: 0.76,
-          attackSec: 0.06,
-          sustainSec: 0.24,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'lowpass',
-            startHz: 440,
-            midHz: 1180,
-            midRatio: 0.45,
-            endHz: 520,
-            q: 1.4,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 293.66,
-          startOffsetSec: 0.6,
-          durationSec: 0.75,
-          attackSec: 0.065,
-          sustainSec: 0.24,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'lowpass',
-            startHz: 620,
-            midHz: 1520,
-            midRatio: 0.45,
-            endHz: 760,
-            q: 1.2,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 369.99,
-          startOffsetSec: 0.615,
-          durationSec: 0.72,
-          attackSec: 0.07,
-          sustainSec: 0.22,
-          peakGain: base * 0.15,
-          filter: {
-            type: 'lowpass',
-            startHz: 760,
-            midHz: 1840,
-            midRatio: 0.45,
-            endHz: 880,
-            q: 1.2,
-          },
-        },
-      ],
-      [
-        // Deep sustained furnace rumble across stages 1..5
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.68,
-          attackSec: 0.004,
-          sustainSec: 0.14,
-          peakGain: base * 0.44,
-          filter: {
-            type: 'lowpass',
-            startHz: 1200,
-            midHz: 460,
-            midRatio: 0.48,
-            endHz: 140,
-            q: 0.9,
-          },
-        },
-        // Primary core crack (0ms)
-        {
-          color: 'white',
-          startOffsetSec: 0,
-          durationSec: 0.18,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'bandpass',
-            startHz: 1650,
-            endHz: 400,
-            q: 0.85,
-          },
-        },
-        // Secondary crown shatter blast (+245ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.245,
-          durationSec: 0.2,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'bandpass',
-            startHz: 2200,
-            endHz: 520,
-            q: 1.1,
-          },
-        },
-        // Final supernova rupture crack (+530ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.53,
-          durationSec: 0.24,
-          attackSec: 0.002,
-          peakGain: base * 0.34,
-          filter: {
-            type: 'bandpass',
-            startHz: 2450,
-            endHz: 480,
-            q: 1.0,
-          },
-        },
-      ],
-      slot,
+    // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
+    this.setScratchTone(0, 'sine', 64, 22, 0.42, 0.003, base * 0.68, 0);
+    // Stage 2 (+120ms): Carapace fracture sweep
+    this.setScratchTone(1, 'sawtooth', 156, 42, 0.24, 0.002, base * 0.3, 0.12);
+    this.setScratchToneFilter(1, 'lowpass', 820, 160, 1.4);
+    // Stage 3 (+245ms): Metallic crown shatter clang
+    this.setScratchTone(2, 'triangle', 1840, 1220, 0.11, 0.001, base * 0.16, 0.245);
+    this.setScratchToneFilter(2, 'highpass', 1050, undefined, 1.8);
+    // Stage 4 (+380ms): Secondary abyssal rupture sub punch
+    this.setScratchTone(3, 'sawtooth', 124, 32, 0.26, 0.002, base * 0.32, 0.38);
+    this.setScratchToneFilter(3, 'lowpass', 680, 130, 1.5);
+    // Stage 5 (+530ms): Final sovereign furnace collapse drop
+    this.setScratchTone(4, 'sine', 82, 26, 0.32, 0.003, base * 0.46, 0.53);
+    // Stage 6 (+580ms): Resonant industrial brass victory fanfare chord (D3 + A3 + D4 + F#4)
+    this.setScratchTone(5, 'sawtooth', 146.83, undefined, 0.78, 0.055, base * 0.22, 0.58, 0.26);
+    this.setScratchToneFilter(5, 'lowpass', 360, 420, 1.5, 980, 0.45);
+    this.setScratchTone(6, 'sawtooth', 220, undefined, 0.76, 0.06, base * 0.18, 0.59, 0.24);
+    this.setScratchToneFilter(6, 'lowpass', 440, 520, 1.4, 1180, 0.45);
+    this.setScratchTone(7, 'triangle', 293.66, undefined, 0.75, 0.065, base * 0.18, 0.6, 0.24);
+    this.setScratchToneFilter(7, 'lowpass', 620, 760, 1.2, 1520, 0.45);
+    this.setScratchTone(8, 'triangle', 369.99, undefined, 0.72, 0.07, base * 0.15, 0.615, 0.22);
+    this.setScratchToneFilter(8, 'lowpass', 760, 880, 1.2, 1840, 0.45);
+
+    // Deep sustained furnace rumble across stages 1..5
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.68,
+      0.004,
+      base * 0.44,
+      'lowpass',
+      1200,
+      140,
+      0.9,
+      0,
+      0.14,
+      460,
+      0.48,
     );
+    // Primary core crack (0ms)
+    this.setScratchNoise(1, 'white', 0.18, 0.002, base * 0.32, 'bandpass', 1650, 400, 0.85, 0);
+    // Secondary crown shatter blast (+245ms)
+    this.setScratchNoise(2, 'white', 0.2, 0.002, base * 0.32, 'bandpass', 2200, 520, 1.1, 0.245);
+    // Final supernova rupture crack (+530ms)
+    this.setScratchNoise(3, 'white', 0.24, 0.002, base * 0.34, 'bandpass', 2450, 480, 1.0, 0.53);
+
+    return this.renderVoice(this.tonesViews[9], this.noisesViews[4], slot);
   }
 
   playOverheat(entered: boolean): boolean {
@@ -2666,139 +2676,74 @@ export class ProceduralSoundEngine {
     const isForm3 = Number.isFinite(toForm) && toForm >= 3;
     const pm = BOSS_PHASE_PITCH_MULT[resolveBossAudioProfile(bossKind)];
 
-    const tones: ToneLayerSpec[] = [
-      // Deep pitch-drop sub impact
-      {
-        shape: 'sine',
-        startHz: (isForm3 ? 92 : 84) * pm,
-        endHz: 30 * pm,
-        startOffsetSec: 0,
-        durationSec: 0.46,
-        attackSec: 0.004,
-        peakGain: base * 0.58,
-      },
-      // Heavy armored hydraulic growl
-      {
-        shape: 'sawtooth',
-        startHz: (isForm3 ? 124 : 110) * pm,
-        endHz: 44 * pm,
-        startOffsetSec: 0,
-        durationSec: 0.48,
-        attackSec: 0.012,
-        peakGain: base * 0.38,
-        filter: {
-          type: 'lowpass',
-          startHz: (isForm3 ? 760 : 640) * pm,
-          endHz: 160 * pm,
-          q: 2.0,
-        },
-      },
-      // Metallic armor-shear clang pair
-      {
-        shape: 'square',
-        startHz: (isForm3 ? 1180 : 980) * pm,
-        endHz: (isForm3 ? 520 : 440) * pm,
-        startOffsetSec: 0.015,
-        durationSec: 0.16,
-        attackSec: 0.002,
-        peakGain: base * 0.2,
-        filter: {
-          type: 'bandpass',
-          startHz: 1850 * pm,
-          endHz: 780 * pm,
-          q: 3.6,
-        },
-      },
-      {
-        shape: 'triangle',
-        startHz: (isForm3 ? 1735 : 1440) * pm,
-        endHz: (isForm3 ? 860 : 720) * pm,
-        startOffsetSec: 0.02,
-        durationSec: 0.14,
-        attackSec: 0.002,
-        peakGain: base * 0.16,
-        filter: {
-          type: 'highpass',
-          startHz: 900 * pm,
-          q: 1.4,
-        },
-      },
-    ];
+    // Deep pitch-drop sub impact
+    this.setScratchTone(0, 'sine', (isForm3 ? 92 : 84) * pm, 30 * pm, 0.46, 0.004, base * 0.58, 0);
+    // Heavy armored hydraulic growl
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (isForm3 ? 124 : 110) * pm,
+      44 * pm,
+      0.48,
+      0.012,
+      base * 0.38,
+      0,
+    );
+    this.setScratchToneFilter(1, 'lowpass', (isForm3 ? 760 : 640) * pm, 160 * pm, 2.0);
+    // Metallic armor-shear clang pair
+    this.setScratchTone(
+      2,
+      'square',
+      (isForm3 ? 1180 : 980) * pm,
+      (isForm3 ? 520 : 440) * pm,
+      0.16,
+      0.002,
+      base * 0.2,
+      0.015,
+    );
+    this.setScratchToneFilter(2, 'bandpass', 1850 * pm, 780 * pm, 3.6);
+    this.setScratchTone(
+      3,
+      'triangle',
+      (isForm3 ? 1735 : 1440) * pm,
+      (isForm3 ? 860 : 720) * pm,
+      0.14,
+      0.002,
+      base * 0.16,
+      0.02,
+    );
+    this.setScratchToneFilter(3, 'highpass', 900 * pm, undefined, 1.4);
 
     if (isForm3) {
       // Rising molten core hum unique to Form 3
-      tones.push(
-        {
-          shape: 'sawtooth',
-          startHz: 74 * pm,
-          endHz: 148 * pm,
-          startOffsetSec: 0.12,
-          durationSec: 0.56,
-          attackSec: 0.14,
-          sustainSec: 0.08,
-          peakGain: base * 0.36,
-          filter: {
-            type: 'lowpass',
-            startHz: 220 * pm,
-            midHz: 540 * pm,
-            midRatio: 0.65,
-            endHz: 280 * pm,
-            q: 2.4,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 111 * pm,
-          endHz: 222 * pm,
-          startOffsetSec: 0.14,
-          durationSec: 0.52,
-          attackSec: 0.14,
-          sustainSec: 0.06,
-          peakGain: base * 0.24,
-          filter: {
-            type: 'bandpass',
-            startHz: 320 * pm,
-            endHz: 680 * pm,
-            q: 1.8,
-          },
-        },
-      );
+      this.setScratchTone(4, 'sawtooth', 74 * pm, 148 * pm, 0.56, 0.14, base * 0.36, 0.12, 0.08);
+      this.setScratchToneFilter(4, 'lowpass', 220 * pm, 280 * pm, 2.4, 540 * pm, 0.65);
+      this.setScratchTone(5, 'triangle', 111 * pm, 222 * pm, 0.52, 0.14, base * 0.24, 0.14, 0.06);
+      this.setScratchToneFilter(5, 'bandpass', 320 * pm, 680 * pm, 1.8);
     }
 
+    // Gritty metallic armor-shear crunch noise
+    this.setScratchNoise(
+      0,
+      'white',
+      0.24,
+      0.003,
+      base * 0.3,
+      'bandpass',
+      2400,
+      480,
+      2.2,
+      0.005,
+      0,
+      1100,
+      0.45,
+    );
+    // Heavy low armor body rumble
+    this.setScratchNoise(1, 'pink', 0.42, 0.01, base * 0.28, 'lowpass', 520, 180, 1.2, 0);
+
     return this.renderVoice(
-      tones,
-      [
-        // Gritty metallic armor-shear crunch noise
-        {
-          color: 'white',
-          startOffsetSec: 0.005,
-          durationSec: 0.24,
-          attackSec: 0.003,
-          peakGain: base * 0.3,
-          filter: {
-            type: 'bandpass',
-            startHz: 2400,
-            midHz: 1100,
-            midRatio: 0.45,
-            endHz: 480,
-            q: 2.2,
-          },
-        },
-        // Heavy low armor body rumble
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.42,
-          attackSec: 0.01,
-          peakGain: base * 0.28,
-          filter: {
-            type: 'lowpass',
-            startHz: 520,
-            endHz: 180,
-            q: 1.2,
-          },
-        },
-      ],
+      isForm3 ? this.tonesViews[6] : this.tonesViews[4],
+      this.noisesViews[2],
       slot,
     );
   }
@@ -2812,16 +2757,26 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    if (abilityKind === 'charge_interrupt' && phase !== 'telegraph') {
+      return this.playBossInterruptStagger();
+    }
+    if (
+      abilityKind === 'shield_tether' &&
+      phase !== 'telegraph' &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value <= 0
+    ) {
+      return this.playBossTetherBreak();
+    }
+
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
     const throttleMs = abilityCooldown?.[phase] ?? 100;
+    const throttleKey =
+      BOSS_ABILITY_THROTTLE_KEYS[abilityKind]?.[phase] ?? 'boss_ability:unknown';
     const priority: VoicePriority =
       phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
-    const slot = this.prepareVoiceSlot(
-      `boss_ability:${abilityKind}:${phase}`,
-      throttleMs,
-      priority,
-      true,
-    );
+    const slot = this.prepareVoiceSlot(throttleKey, throttleMs, priority, true);
     if (!slot) {
       return false;
     }
@@ -2830,724 +2785,231 @@ export class ProceduralSoundEngine {
     switch (abilityKind) {
       case 'heat_flare': {
         if (phase === 'telegraph') {
-          return this.renderVoice(
-            [
-              {
-                shape: 'sine',
-                startHz: 280,
-                endHz: 640,
-                durationSec: 0.32,
-                attackSec: 0.02,
-                peakGain: base * 0.65,
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'sine', 280, 640, 0.32, 0.02, base * 0.65);
+          return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
         }
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 420,
-              endHz: 130,
-              durationSec: 0.26,
-              attackSec: 0.004,
-              peakGain: base * 0.65,
-              filter: {
-                type: 'bandpass',
-                startHz: 1100,
-                endHz: 420,
-                q: 1.8,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              durationSec: 0.24,
-              attackSec: 0.005,
-              peakGain: base * 0.58,
-              filter: {
-                type: 'bandpass',
-                startHz: 2200,
-                endHz: 900,
-                q: 2.0,
-              },
-            },
-          ],
-          slot,
-        );
+        this.setScratchTone(0, 'sawtooth', 420, 130, 0.26, 0.004, base * 0.65);
+        this.setScratchToneFilter(0, 'bandpass', 1100, 420, 1.8);
+        this.setScratchNoise(0, 'white', 0.24, 0.005, base * 0.58, 'bandpass', 2200, 900, 2.0);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
       }
 
       case 'lunge_surge': {
         if (phase === 'telegraph') {
-          return this.renderVoice(
-            [
-              {
-                shape: 'triangle',
-                startHz: 150,
-                endHz: 240,
-                durationSec: 0.28,
-                attackSec: 0.015,
-                peakGain: base * 0.7,
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'triangle', 150, 240, 0.28, 0.015, base * 0.7);
+          return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
         }
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 165,
-              endHz: 58,
-              durationSec: 0.3,
-              attackSec: 0.004,
-              peakGain: base * 0.8,
-              filter: {
-                type: 'lowpass',
-                startHz: 540,
-                endHz: 160,
-                q: 1.6,
-              },
-            },
-          ],
-          [
-            {
-              color: 'pink',
-              durationSec: 0.24,
-              attackSec: 0.004,
-              peakGain: base * 0.55,
-              filter: {
-                type: 'lowpass',
-                startHz: 460,
-                q: 1.1,
-              },
-            },
-          ],
-          slot,
-        );
+        this.setScratchTone(0, 'sawtooth', 165, 58, 0.3, 0.004, base * 0.8);
+        this.setScratchToneFilter(0, 'lowpass', 540, 160, 1.6);
+        this.setScratchNoise(0, 'pink', 0.24, 0.004, base * 0.55, 'lowpass', 460, undefined, 1.1);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
       }
 
       case 'ranged_barrage': {
         if (phase === 'telegraph') {
           // Tense rising triple-pip harmonic chirp staircase (distinct from heat_flare)
-          return this.renderVoice(
-            [
-              {
-                shape: 'triangle',
-                startHz: 620,
-                endHz: 780,
-                startOffsetSec: 0,
-                durationSec: 0.062,
-                attackSec: 0.002,
-                peakGain: base * 0.4,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1100,
-                  endHz: 1450,
-                  q: 3.4,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 840,
-                endHz: 1060,
-                startOffsetSec: 0.075,
-                durationSec: 0.062,
-                attackSec: 0.002,
-                peakGain: base * 0.45,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1500,
-                  endHz: 1950,
-                  q: 3.6,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 1140,
-                endHz: 1480,
-                startOffsetSec: 0.15,
-                durationSec: 0.088,
-                attackSec: 0.002,
-                peakGain: base * 0.5,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 2050,
-                  endHz: 2700,
-                  q: 3.8,
-                },
-              },
-            ],
-            [
-              {
-                color: 'white',
-                startOffsetSec: 0.02,
-                durationSec: 0.21,
-                attackSec: 0.03,
-                peakGain: base * 0.16,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1400,
-                  endHz: 2800,
-                  q: 3.2,
-                },
-              },
-            ],
-            slot,
+          this.setScratchTone(0, 'triangle', 620, 780, 0.062, 0.002, base * 0.4, 0);
+          this.setScratchToneFilter(0, 'bandpass', 1100, 1450, 3.4);
+          this.setScratchTone(1, 'triangle', 840, 1060, 0.062, 0.002, base * 0.45, 0.075);
+          this.setScratchToneFilter(1, 'bandpass', 1500, 1950, 3.6);
+          this.setScratchTone(2, 'triangle', 1140, 1480, 0.088, 0.002, base * 0.5, 0.15);
+          this.setScratchToneFilter(2, 'bandpass', 2050, 2700, 3.8);
+          this.setScratchNoise(
+            0,
+            'white',
+            0.21,
+            0.03,
+            base * 0.16,
+            'bandpass',
+            1400,
+            2800,
+            3.2,
+            0.02,
           );
+          return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
         }
         // Crisp staggered 3-burst caustic/arcane volley launch (well-spaced pitch-drop pips)
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 1180,
-              endHz: 340,
-              startOffsetSec: 0,
-              durationSec: 0.072,
-              attackSec: 0.001,
-              peakGain: base * 0.44,
-              filter: {
-                type: 'bandpass',
-                startHz: 1900,
-                endHz: 640,
-                q: 2.6,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 1290,
-              endHz: 370,
-              startOffsetSec: 0.068,
-              durationSec: 0.072,
-              attackSec: 0.001,
-              peakGain: base * 0.46,
-              filter: {
-                type: 'bandpass',
-                startHz: 2100,
-                endHz: 700,
-                q: 2.6,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 1420,
-              endHz: 320,
-              startOffsetSec: 0.136,
-              durationSec: 0.088,
-              attackSec: 0.001,
-              peakGain: base * 0.5,
-              filter: {
-                type: 'bandpass',
-                startHz: 2350,
-                endHz: 600,
-                q: 2.4,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.042,
-              attackSec: 0.001,
-              peakGain: base * 0.3,
-              filter: {
-                type: 'bandpass',
-                startHz: 3000,
-                endHz: 1150,
-                q: 2.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.068,
-              durationSec: 0.042,
-              attackSec: 0.001,
-              peakGain: base * 0.32,
-              filter: {
-                type: 'bandpass',
-                startHz: 3200,
-                endHz: 1250,
-                q: 2.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.136,
-              durationSec: 0.052,
-              attackSec: 0.001,
-              peakGain: base * 0.36,
-              filter: {
-                type: 'bandpass',
-                startHz: 3400,
-                endHz: 1100,
-                q: 2.2,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sawtooth', 1180, 340, 0.072, 0.001, base * 0.44, 0);
+        this.setScratchToneFilter(0, 'bandpass', 1900, 640, 2.6);
+        this.setScratchTone(1, 'sawtooth', 1290, 370, 0.072, 0.001, base * 0.46, 0.068);
+        this.setScratchToneFilter(1, 'bandpass', 2100, 700, 2.6);
+        this.setScratchTone(2, 'sawtooth', 1420, 320, 0.088, 0.001, base * 0.5, 0.136);
+        this.setScratchToneFilter(2, 'bandpass', 2350, 600, 2.4);
+        this.setScratchNoise(0, 'white', 0.042, 0.001, base * 0.3, 'bandpass', 3000, 1150, 2.4, 0);
+        this.setScratchNoise(
+          1,
+          'white',
+          0.042,
+          0.001,
+          base * 0.32,
+          'bandpass',
+          3200,
+          1250,
+          2.4,
+          0.068,
         );
+        this.setScratchNoise(
+          2,
+          'white',
+          0.052,
+          0.001,
+          base * 0.36,
+          'bandpass',
+          3400,
+          1100,
+          2.2,
+          0.136,
+        );
+        return this.renderVoice(this.tonesViews[3], this.noisesViews[3], slot);
       }
 
       case 'shield_tether': {
         if (phase === 'telegraph') {
           // Resonant crystalline/metallic dual-oscillator phase lock sweep
-          return this.renderVoice(
-            [
-              {
-                shape: 'sine',
-                startHz: 540,
-                endHz: 1080,
-                durationSec: 0.28,
-                attackSec: 0.014,
-                peakGain: base * 0.42,
-              },
-              {
-                shape: 'triangle',
-                startHz: 816,
-                endHz: 1624,
-                durationSec: 0.28,
-                attackSec: 0.018,
-                peakGain: base * 0.34,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1200,
-                  endHz: 2600,
-                  q: 4.5,
-                },
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'sine', 540, 1080, 0.28, 0.014, base * 0.42);
+          this.setScratchTone(1, 'triangle', 816, 1624, 0.28, 0.018, base * 0.34);
+          this.setScratchToneFilter(1, 'bandpass', 1200, 2600, 4.5);
+          return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
         }
         // Crisp metallic-glass harmonic chord snap + brief steady fifth lock hum
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 1760,
-              endHz: 1568,
-              startOffsetSec: 0,
-              durationSec: 0.11,
-              attackSec: 0.001,
-              peakGain: base * 0.36,
-            },
-            {
-              shape: 'triangle',
-              startHz: 2637,
-              endHz: 2349,
-              startOffsetSec: 0,
-              durationSec: 0.095,
-              attackSec: 0.001,
-              peakGain: base * 0.28,
-              filter: {
-                type: 'bandpass',
-                startHz: 2900,
-                endHz: 2200,
-                q: 5.0,
-              },
-            },
-            {
-              shape: 'sine',
-              startHz: 440,
-              startOffsetSec: 0.02,
-              durationSec: 0.3,
-              attackSec: 0.012,
-              sustainSec: 0.11,
-              peakGain: base * 0.38,
-            },
-            {
-              shape: 'triangle',
-              startHz: 660,
-              startOffsetSec: 0.02,
-              durationSec: 0.3,
-              attackSec: 0.014,
-              sustainSec: 0.1,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'bandpass',
-                startHz: 960,
-                q: 3.4,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.032,
-              attackSec: 0.001,
-              peakGain: base * 0.22,
-              filter: {
-                type: 'highpass',
-                startHz: 4200,
-                q: 2.4,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sine', 1760, 1568, 0.11, 0.001, base * 0.36, 0);
+        this.setScratchTone(1, 'triangle', 2637, 2349, 0.095, 0.001, base * 0.28, 0);
+        this.setScratchToneFilter(1, 'bandpass', 2900, 2200, 5.0);
+        this.setScratchTone(2, 'sine', 440, undefined, 0.3, 0.012, base * 0.38, 0.02, 0.11);
+        this.setScratchTone(3, 'triangle', 660, undefined, 0.3, 0.014, base * 0.26, 0.02, 0.1);
+        this.setScratchToneFilter(3, 'bandpass', 960, undefined, 3.4);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.032,
+          0.001,
+          base * 0.22,
+          'highpass',
+          4200,
+          undefined,
+          2.4,
+          0,
         );
+        return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
       }
 
       case 'charge_interrupt': {
-        if (phase === 'telegraph') {
-          // Hydraulic pressure vent + low iron groan
-          return this.renderVoice(
-            [
-              {
-                shape: 'sawtooth',
-                startHz: 108,
-                endHz: 76,
-                durationSec: 0.3,
-                attackSec: 0.022,
-                sustainSec: 0.04,
-                peakGain: base * 0.44,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 380,
-                  midHz: 520,
-                  midRatio: 0.45,
-                  endHz: 210,
-                  q: 2.8,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 72,
-                endHz: 54,
-                durationSec: 0.28,
-                attackSec: 0.018,
-                peakGain: base * 0.4,
-              },
-            ],
-            [
-              {
-                color: 'white',
-                startOffsetSec: 0.01,
-                durationSec: 0.26,
-                attackSec: 0.006,
-                peakGain: base * 0.42,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 2600,
-                  endHz: 940,
-                  q: 2.6,
-                },
-              },
-            ],
-            slot,
-          );
-        }
-        // Impactful metallic hydraulic slam + descending 3-step clang stagger reward cue
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 128,
-              endHz: 38,
-              startOffsetSec: 0,
-              durationSec: 0.24,
-              attackSec: 0.002,
-              peakGain: base * 0.65,
-            },
-            {
-              shape: 'square',
-              startHz: 1120,
-              endHz: 740,
-              startOffsetSec: 0.012,
-              durationSec: 0.15,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'bandpass',
-                startHz: 1750,
-                endHz: 980,
-                q: 4.2,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 840,
-              endHz: 520,
-              startOffsetSec: 0.095,
-              durationSec: 0.16,
-              attackSec: 0.001,
-              peakGain: base * 0.3,
-              filter: {
-                type: 'bandpass',
-                startHz: 1320,
-                endHz: 720,
-                q: 4.0,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 590,
-              endHz: 330,
-              startOffsetSec: 0.185,
-              durationSec: 0.18,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'highpass',
-                startHz: 420,
-                q: 2.2,
-              },
-            },
-          ],
-          [
-            {
-              color: 'pink',
-              startOffsetSec: 0,
-              durationSec: 0.16,
-              attackSec: 0.002,
-              peakGain: base * 0.4,
-              filter: {
-                type: 'lowpass',
-                startHz: 740,
-                endHz: 180,
-                q: 1.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.02,
-              durationSec: 0.14,
-              attackSec: 0.003,
-              peakGain: base * 0.24,
-              filter: {
-                type: 'bandpass',
-                startHz: 2400,
-                endHz: 860,
-                q: 2.8,
-              },
-            },
-          ],
-          slot,
+        // Non-telegraph trigger phase delegates above to zero-GC playBossInterruptStagger().
+        // Hydraulic pressure vent + low iron groan (telegraph)
+        this.setScratchTone(0, 'sawtooth', 108, 76, 0.3, 0.022, base * 0.44, 0, 0.04);
+        this.setScratchToneFilter(0, 'lowpass', 380, 210, 2.8, 520, 0.45);
+        this.setScratchTone(1, 'triangle', 72, 54, 0.28, 0.018, base * 0.4);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.26,
+          0.006,
+          base * 0.42,
+          'bandpass',
+          2600,
+          940,
+          2.6,
+          0.01,
         );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
       }
 
       case 'rule_override': {
         if (phase === 'telegraph') {
           // Ominous slow low-brass + sub-fifth warning swell (C2/G2 brass over G1 sub-fifth)
-          return this.renderVoice(
-            [
-              {
-                shape: 'sawtooth',
-                startHz: 65.4,
-                durationSec: 0.54,
-                attackSec: 0.14,
-                sustainSec: 0.1,
-                peakGain: base * 0.28,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 150,
-                  midHz: 420,
-                  midRatio: 0.62,
-                  endHz: 210,
-                  q: 2.2,
-                },
-              },
-              {
-                shape: 'sawtooth',
-                startHz: 66.1,
-                durationSec: 0.54,
-                attackSec: 0.14,
-                sustainSec: 0.1,
-                peakGain: base * 0.26,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 150,
-                  midHz: 420,
-                  midRatio: 0.62,
-                  endHz: 210,
-                  q: 2.2,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 98.1,
-                durationSec: 0.52,
-                attackSec: 0.15,
-                sustainSec: 0.08,
-                peakGain: base * 0.24,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 220,
-                  endHz: 520,
-                  q: 1.8,
-                },
-              },
-              {
-                shape: 'sine',
-                startHz: 49,
-                durationSec: 0.54,
-                attackSec: 0.12,
-                sustainSec: 0.1,
-                peakGain: base * 0.34,
-              },
-            ],
-            [
-              {
-                color: 'pink',
-                durationSec: 0.5,
-                attackSec: 0.12,
-                sustainSec: 0.08,
-                peakGain: base * 0.22,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 160,
-                  midHz: 320,
-                  midRatio: 0.55,
-                  endHz: 150,
-                  q: 1.2,
-                },
-              },
-            ],
-            slot,
+          this.setScratchTone(0, 'sawtooth', 65.4, undefined, 0.54, 0.14, base * 0.28, 0, 0.1);
+          this.setScratchToneFilter(0, 'lowpass', 150, 210, 2.2, 420, 0.62);
+          this.setScratchTone(1, 'sawtooth', 66.1, undefined, 0.54, 0.14, base * 0.26, 0, 0.1);
+          this.setScratchToneFilter(1, 'lowpass', 150, 210, 2.2, 420, 0.62);
+          this.setScratchTone(2, 'triangle', 98.1, undefined, 0.52, 0.15, base * 0.24, 0, 0.08);
+          this.setScratchToneFilter(2, 'lowpass', 220, 520, 1.8);
+          this.setScratchTone(3, 'sine', 49, undefined, 0.54, 0.12, base * 0.34, 0, 0.1);
+          this.setScratchNoise(
+            0,
+            'pink',
+            0.5,
+            0.12,
+            base * 0.22,
+            'lowpass',
+            160,
+            150,
+            1.2,
+            0,
+            0.08,
+            320,
+            0.55,
           );
+          return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
         }
         // Solemn industrial anvil strike + dark low-brass power chord (ascending harmonic roots for Laws 1/2/3, safely gain-bounded)
         const lawScale = value === 2 ? 1.1225 : value === 3 ? 1.2599 : 1;
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 98 * lawScale,
-              endHz: 36 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.34,
-              attackSec: 0.002,
-              peakGain: base * 0.4,
-            },
-            {
-              shape: 'square',
-              startHz: 1180 * lawScale,
-              endHz: 1140 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.38,
-              attackSec: 0.001,
-              peakGain: base * 0.18,
-              filter: {
-                type: 'bandpass',
-                startHz: 1320 * lawScale,
-                endHz: 1080 * lawScale,
-                q: 6.5,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 2840 * lawScale,
-              endHz: 2720 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.28,
-              attackSec: 0.001,
-              peakGain: base * 0.14,
-              filter: {
-                type: 'highpass',
-                startHz: 1800,
-                q: 3.0,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 65.4 * lawScale,
-              startOffsetSec: 0.018,
-              durationSec: 0.62,
-              attackSec: 0.035,
-              sustainSec: 0.16,
-              peakGain: base * 0.24,
-              filter: {
-                type: 'lowpass',
-                startHz: 480 * lawScale,
-                endHz: 170 * lawScale,
-                q: 2.0,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 98.1 * lawScale,
-              startOffsetSec: 0.018,
-              durationSec: 0.6,
-              attackSec: 0.04,
-              sustainSec: 0.14,
-              peakGain: base * 0.2,
-              filter: {
-                type: 'lowpass',
-                startHz: 560 * lawScale,
-                endHz: 200 * lawScale,
-                q: 1.9,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 130.8 * lawScale,
-              startOffsetSec: 0.022,
-              durationSec: 0.56,
-              attackSec: 0.045,
-              sustainSec: 0.12,
-              peakGain: base * 0.16,
-              filter: {
-                type: 'lowpass',
-                startHz: 680 * lawScale,
-                endHz: 240 * lawScale,
-                q: 1.6,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.055,
-              attackSec: 0.001,
-              peakGain: base * 0.22,
-              filter: {
-                type: 'bandpass',
-                startHz: 3200,
-                endHz: 1400,
-                q: 3.0,
-              },
-            },
-            {
-              color: 'pink',
-              startOffsetSec: 0.01,
-              durationSec: 0.44,
-              attackSec: 0.012,
-              peakGain: base * 0.18,
-              filter: {
-                type: 'lowpass',
-                startHz: 340,
-                endHz: 120,
-                q: 1.1,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sine', 98 * lawScale, 36 * lawScale, 0.34, 0.002, base * 0.4, 0);
+        this.setScratchTone(
+          1,
+          'square',
+          1180 * lawScale,
+          1140 * lawScale,
+          0.38,
+          0.001,
+          base * 0.18,
+          0,
         );
+        this.setScratchToneFilter(1, 'bandpass', 1320 * lawScale, 1080 * lawScale, 6.5);
+        this.setScratchTone(
+          2,
+          'triangle',
+          2840 * lawScale,
+          2720 * lawScale,
+          0.28,
+          0.001,
+          base * 0.14,
+          0,
+        );
+        this.setScratchToneFilter(2, 'highpass', 1800, undefined, 3.0);
+        this.setScratchTone(
+          3,
+          'sawtooth',
+          65.4 * lawScale,
+          undefined,
+          0.62,
+          0.035,
+          base * 0.24,
+          0.018,
+          0.16,
+        );
+        this.setScratchToneFilter(3, 'lowpass', 480 * lawScale, 170 * lawScale, 2.0);
+        this.setScratchTone(
+          4,
+          'sawtooth',
+          98.1 * lawScale,
+          undefined,
+          0.6,
+          0.04,
+          base * 0.2,
+          0.018,
+          0.14,
+        );
+        this.setScratchToneFilter(4, 'lowpass', 560 * lawScale, 200 * lawScale, 1.9);
+        this.setScratchTone(
+          5,
+          'triangle',
+          130.8 * lawScale,
+          undefined,
+          0.56,
+          0.045,
+          base * 0.16,
+          0.022,
+          0.12,
+        );
+        this.setScratchToneFilter(5, 'lowpass', 680 * lawScale, 240 * lawScale, 1.6);
+        this.setScratchNoise(0, 'white', 0.055, 0.001, base * 0.22, 'bandpass', 3200, 1400, 3.0, 0);
+        this.setScratchNoise(1, 'pink', 0.44, 0.012, base * 0.18, 'lowpass', 340, 120, 1.1, 0.01);
+        return this.renderVoice(this.tonesViews[6], this.noisesViews[2], slot);
       }
 
       case 'summon': {
-        return this.renderVoice(
-          [
-            {
-              shape: 'triangle',
-              startHz: 520,
-              endHz: 340,
-              durationSec: 0.14,
-              attackSec: 0.004,
-              peakGain: base * 0.55,
-            },
-          ],
-          [],
-          slot,
-        );
+        this.setScratchTone(0, 'triangle', 520, 340, 0.14, 0.004, base * 0.55);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
       }
     }
   }
@@ -5896,7 +5358,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchTone(
-    idx: 0 | 1 | 2 | 3,
+    idx: ScratchToneIndex,
     shape: AudioToneShape,
     startHz: number,
     endHz: number | undefined,
@@ -5919,7 +5381,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchToneFilter(
-    idx: 0 | 1 | 2 | 3,
+    idx: ScratchToneIndex,
     type: BiquadFilterType,
     startHz: number,
     endHz: number | undefined,
@@ -5938,7 +5400,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchNoise(
-    idx: 0 | 1 | 2,
+    idx: ScratchNoiseIndex,
     color: 'white' | 'pink',
     durationSec: number,
     attackSec: number,

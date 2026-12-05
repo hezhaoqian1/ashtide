@@ -9,7 +9,14 @@ import type {
   SimPhase,
   SimState,
 } from '../sim/types';
+import {
+  createAshencrownLawTelegraphScratch,
+  fillAshencrownLawTelegraph,
+  type AshencrownLawTelegraphState,
+  type MutableAshencrownLawTelegraphInput,
+} from './bossPresentation';
 import type {
+  AshlingEliteAffixId,
   BattlePhase,
   EnemyArchetype,
   RenderEnemySnapshot,
@@ -89,9 +96,6 @@ export function mapKillEnemyKind(
   if (isBoss) {
     return 'boss';
   }
-  if (isSplit) {
-    return 'splitter';
-  }
   const normalized = kind.toLowerCase();
   if (
     normalized.includes('warden') ||
@@ -137,6 +141,9 @@ export function mapKillEnemyKind(
   ) {
     return 'crawler';
   }
+  if (isSplit) {
+    return 'splitter';
+  }
   return 'crawler';
 }
 
@@ -153,31 +160,200 @@ function mapBattlePhase(phase: SimPhase): BattlePhase {
   }
 }
 
-function extractContext(
+interface MutableSimEnemyAnchor {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+interface MutableSimEventAdapterContext {
+  turretX: number;
+  turretY: number;
+  heat: number;
+  maxHeat: number;
+  tide: number;
+  totalTides: number;
+  enemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
+  enemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
+}
+
+const EVENT_ENEMY_KINDS_SCRATCH = new Map<number, EnemyArchetype>();
+const EVENT_ENEMY_ANCHORS_SCRATCH = new Map<number, SimEnemyAnchor>();
+const EVENT_ANCHOR_POOL: MutableSimEnemyAnchor[] = [];
+const OVERHEAT_BLAST_TICKS_SCRATCH = new Set<number>();
+const EMITTED_OVERHEAT_TICKS_SCRATCH = new Set<number>();
+const EVENT_FLAT_LOOKUP_MAX_ID = 65536;
+let eventFlatLookupGen = 0;
+let eventFlatGenTable = new Int32Array(256);
+let eventFlatXTable = new Float64Array(256);
+let eventFlatYTable = new Float64Array(256);
+let eventFlatRTable = new Float64Array(256);
+const eventFlatKindTable: EnemyArchetype[] = [];
+const EVENT_CONTEXT_SCRATCH: MutableSimEventAdapterContext = {
+  turretX: 0,
+  turretY: 0,
+  heat: 0,
+  maxHeat: 100,
+  tide: 1,
+  totalTides: 20,
+  enemyKinds: undefined,
+  enemyAnchors: undefined,
+};
+
+function ensureEventFlatLookupCapacity(id: number): void {
+  if (id < eventFlatGenTable.length) {
+    return;
+  }
+  let nextCap = eventFlatGenTable.length;
+  while (nextCap <= id) {
+    nextCap *= 2;
+  }
+  if (nextCap > EVENT_FLAT_LOOKUP_MAX_ID) {
+    nextCap = EVENT_FLAT_LOOKUP_MAX_ID;
+  }
+  const nextGen = new Int32Array(nextCap);
+  nextGen.set(eventFlatGenTable);
+  eventFlatGenTable = nextGen;
+
+  const nextX = new Float64Array(nextCap);
+  nextX.set(eventFlatXTable);
+  eventFlatXTable = nextX;
+
+  const nextY = new Float64Array(nextCap);
+  nextY.set(eventFlatYTable);
+  eventFlatYTable = nextY;
+
+  const nextR = new Float64Array(nextCap);
+  nextR.set(eventFlatRTable);
+  eventFlatRTable = nextR;
+}
+
+function populateFlatEventLookup(
+  ashers: SimState['ashers'],
+  needsEnemyKinds: boolean,
+  needsEnemyAnchors: boolean,
+): boolean {
+  eventFlatLookupGen = (eventFlatLookupGen + 1) | 0;
+  if (eventFlatLookupGen <= 0) {
+    eventFlatGenTable.fill(0);
+    eventFlatLookupGen = 1;
+  }
+  const gen = eventFlatLookupGen;
+  let overflowUsed = false;
+  let anchorCursor = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    const id = asher.id;
+    if (id >= 0 && id < EVENT_FLAT_LOOKUP_MAX_ID && (id | 0) === id) {
+      ensureEventFlatLookupCapacity(id);
+      eventFlatGenTable[id] = gen;
+      if (needsEnemyKinds) {
+        eventFlatKindTable[id] = mapEnemyArchetype(asher.archetype, asher.isBoss);
+      }
+      if (needsEnemyAnchors) {
+        eventFlatXTable[id] = asher.x;
+        eventFlatYTable[id] = asher.y;
+        eventFlatRTable[id] = asher.radius;
+      }
+    } else {
+      overflowUsed = true;
+      if (needsEnemyKinds) {
+        EVENT_ENEMY_KINDS_SCRATCH.set(id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+      }
+      if (needsEnemyAnchors) {
+        let anchorSlot = EVENT_ANCHOR_POOL[anchorCursor];
+        if (anchorSlot === undefined) {
+          anchorSlot = { x: 0, y: 0, radius: 0 };
+          EVENT_ANCHOR_POOL.push(anchorSlot);
+        }
+        anchorSlot.x = asher.x;
+        anchorSlot.y = asher.y;
+        anchorSlot.radius = asher.radius;
+        EVENT_ENEMY_ANCHORS_SCRATCH.set(id, anchorSlot);
+        anchorCursor += 1;
+      }
+    }
+  }
+  return overflowUsed;
+}
+
+function resolveEventContextScratch(
   source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
 ): SimEventAdapterContext | undefined {
   if (!source) {
     return undefined;
   }
   if ('turret' in source) {
-    const enemyKinds = new Map<number, EnemyArchetype>();
-    const enemyAnchors = new Map<number, SimEnemyAnchor>();
-    for (const asher of source.ashers) {
-      enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
-      enemyAnchors.set(asher.id, { x: asher.x, y: asher.y, radius: asher.radius });
-    }
-    return {
-      turretX: source.turret.x,
-      turretY: source.turret.y,
-      heat: source.turret.heat,
-      maxHeat: source.turret.spec.maxHeat,
-      tide: source.tide,
-      totalTides: source.totalTides,
-      enemyKinds,
-      enemyAnchors,
-    };
+    EVENT_CONTEXT_SCRATCH.turretX = source.turret.x;
+    EVENT_CONTEXT_SCRATCH.turretY = source.turret.y;
+    EVENT_CONTEXT_SCRATCH.heat = source.turret.heat;
+    EVENT_CONTEXT_SCRATCH.maxHeat = source.turret.spec.maxHeat;
+    EVENT_CONTEXT_SCRATCH.tide = source.tide;
+    EVENT_CONTEXT_SCRATCH.totalTides = source.totalTides;
+    EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
+    EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
+    return EVENT_CONTEXT_SCRATCH;
   }
   return source;
+}
+
+interface AdapterContextSlot {
+  populated: boolean;
+  turretX: number;
+  turretY: number;
+  heat: number;
+  maxHeat: number;
+  tide: number;
+  totalTides: number;
+  readonly enemyKinds: Map<number, EnemyArchetype>;
+  readonly enemyAnchors: Map<number, MutableSimEnemyAnchor>;
+  readonly anchorPool: MutableSimEnemyAnchor[];
+}
+
+function createAdapterContextSlot(): AdapterContextSlot {
+  return {
+    populated: false,
+    turretX: 0,
+    turretY: 0,
+    heat: 0,
+    maxHeat: 100,
+    tide: 1,
+    totalTides: 20,
+    enemyKinds: new Map<number, EnemyArchetype>(),
+    enemyAnchors: new Map<number, MutableSimEnemyAnchor>(),
+    anchorPool: [],
+  };
+}
+
+function fillAdapterContextSlot(slot: AdapterContextSlot, state: SimState): void {
+  slot.populated = true;
+  slot.turretX = state.turret.x;
+  slot.turretY = state.turret.y;
+  slot.heat = state.turret.heat;
+  slot.maxHeat = state.turret.spec.maxHeat;
+  slot.tide = state.tide;
+  slot.totalTides = state.totalTides;
+  if (slot.enemyKinds.size > 0) {
+    slot.enemyKinds.clear();
+  }
+  if (slot.enemyAnchors.size > 0) {
+    slot.enemyAnchors.clear();
+  }
+  const ashers = state.ashers;
+  const pool = slot.anchorPool;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    slot.enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+    let anchorSlot = pool[i];
+    if (anchorSlot === undefined) {
+      anchorSlot = { x: 0, y: 0, radius: 0 };
+      pool.push(anchorSlot);
+    }
+    anchorSlot.x = asher.x;
+    anchorSlot.y = asher.y;
+    anchorSlot.radius = asher.radius;
+    slot.enemyAnchors.set(asher.id, anchorSlot);
+  }
 }
 
 export interface RenderAsherSnapshot extends RenderEnemySnapshot {
@@ -185,6 +361,7 @@ export interface RenderAsherSnapshot extends RenderEnemySnapshot {
   readonly chargeInterruptThresholdRatio?: number;
   readonly chargeInterruptStaggerTicks?: number;
   readonly activeRuleOverride?: TidebringerRuleOverride | null;
+  readonly imminentLawTelegraph?: AshencrownLawTelegraphState | null;
   readonly deathTier?: TidebringerDeathTier;
 }
 
@@ -226,7 +403,9 @@ interface MutableRenderAsherSnapshot {
   shieldTetherActive: boolean | undefined;
   shieldTetherCount: number | undefined;
   activeRuleOverride: TidebringerRuleOverride | null | undefined;
+  imminentLawTelegraph: AshencrownLawTelegraphState | null | undefined;
   deathTier: TidebringerDeathTier | undefined;
+  eliteAffix: AshlingEliteAffixId | undefined;
 }
 
 interface MutableRenderProjectileSnapshot {
@@ -324,8 +503,24 @@ function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
     shieldTetherActive: undefined,
     shieldTetherCount: undefined,
     activeRuleOverride: undefined,
+    imminentLawTelegraph: undefined,
     deathTier: undefined,
+    eliteAffix: undefined,
   };
+}
+
+function sanitizeEliteAffix(
+  affix: AshlingEliteAffixId | undefined,
+): AshlingEliteAffixId | undefined {
+  if (
+    affix === 'surge' ||
+    affix === 'bastion' ||
+    affix === 'fission' ||
+    affix === 'scorch-wake'
+  ) {
+    return affix;
+  }
+  return undefined;
 }
 
 function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
@@ -343,8 +538,42 @@ function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
   };
 }
 
+// [R63-D5] Direct-mapped power-of-two ring cache keyed by numeric ID (replaces index-keyed
+// ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS to eliminate 100% cache miss
+// when FIFO front-pop shifts active entity arrays left).
+const ID_STR_CACHE_SIZE = 1024;
+const ID_STR_CACHE_MASK = ID_STR_CACHE_SIZE - 1;
+const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SIZE).fill(-1);
+const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SIZE).fill('');
+
+function resolveCachedNumericIdString(id: number): string {
+  if ((id | 0) === id && id >= 0) {
+    const slotIdx = id & ID_STR_CACHE_MASK;
+    if (ID_STR_CACHE_KEYS[slotIdx] === id) {
+      return ID_STR_CACHE_VALS[slotIdx]!;
+    }
+    const str = String(id);
+    ID_STR_CACHE_KEYS[slotIdx] = id;
+    ID_STR_CACHE_VALS[slotIdx] = str;
+    return str;
+  }
+  return String(id);
+}
+
 const ENEMY_SNAPSHOT_POOL: MutableRenderAsherSnapshot[] = [];
 const ENEMY_SNAPSHOT_VIEW: MutableRenderAsherSnapshot[] = [];
+const LAW_TELEGRAPH_POOL: AshencrownLawTelegraphState[] = [];
+const LAW_TELEGRAPH_INPUT_SCRATCH: MutableAshencrownLawTelegraphInput = {
+  tidebringerId: undefined,
+  formIndex: 1,
+  hpRatio: 1,
+  bossAlive: false,
+  isEntering: false,
+  phaseTransitionTicks: 0,
+  lawCycleTicksLeft: undefined,
+  lawCycleRemainingSec: undefined,
+  nextLawKind: null,
+};
 const PROJECTILE_SNAPSHOT_POOL: MutableRenderProjectileSnapshot[] = [];
 const PROJECTILE_SNAPSHOT_VIEW: MutableRenderProjectileSnapshot[] = [];
 
@@ -402,6 +631,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     ENEMY_SNAPSHOT_POOL.push(createEnemySnapshotSlot());
   }
   ENEMY_SNAPSHOT_VIEW.length = asherCount;
+  let lawTelegraphPoolCursor = 0;
 
   for (let i = 0; i < asherCount; i += 1) {
     const asher = state.ashers[i]!;
@@ -445,9 +675,34 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       tbDef !== undefined && !entranceActive && asher.hp > 0
         ? (tbDef.phases[asher.formIndex - 1]?.ruleOverride ?? null)
         : null;
+    let imminentLawTelegraph: AshencrownLawTelegraphState | null = null;
+    if (
+      activeRuleOverride !== null &&
+      asher.tidebringerId !== undefined &&
+      asher.maxHp > 0
+    ) {
+      if (lawTelegraphPoolCursor >= LAW_TELEGRAPH_POOL.length) {
+        LAW_TELEGRAPH_POOL.push(createAshencrownLawTelegraphScratch());
+      }
+      const teleOut = LAW_TELEGRAPH_POOL[lawTelegraphPoolCursor]!;
+      LAW_TELEGRAPH_INPUT_SCRATCH.tidebringerId = asher.tidebringerId;
+      LAW_TELEGRAPH_INPUT_SCRATCH.formIndex = asher.formIndex;
+      LAW_TELEGRAPH_INPUT_SCRATCH.hpRatio = asher.hp / asher.maxHp;
+      LAW_TELEGRAPH_INPUT_SCRATCH.bossAlive = asher.hp > 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.isEntering = entranceActive;
+      LAW_TELEGRAPH_INPUT_SCRATCH.phaseTransitionTicks = asher.phaseTransitionTicks ?? 0;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleTicksLeft = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.lawCycleRemainingSec = undefined;
+      LAW_TELEGRAPH_INPUT_SCRATCH.nextLawKind = null;
+      fillAshencrownLawTelegraph(teleOut, LAW_TELEGRAPH_INPUT_SCRATCH);
+      if (teleOut.active) {
+        imminentLawTelegraph = teleOut;
+        lawTelegraphPoolCursor += 1;
+      }
+    }
     const deathTier = tbDef !== undefined ? (tbDef.deathTier ?? 'standard') : undefined;
 
-    slot.id = String(asher.id);
+    slot.id = resolveCachedNumericIdString(asher.id);
     slot.kind = mapEnemyArchetype(asher.archetype, asher.isBoss);
     slot.species = asher.kind;
     slot.x = asher.x;
@@ -483,11 +738,18 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       phaseTransitionActive || asher.isBoss ? phaseTransitionActive : undefined;
     slot.entranceActive = entranceActive || asher.isBoss ? entranceActive : undefined;
     slot.summonerBossId =
-      asher.summonerBossId !== undefined ? String(asher.summonerBossId) : undefined;
+      asher.summonerBossId !== undefined
+        ? resolveCachedNumericIdString(asher.summonerBossId)
+        : undefined;
     slot.shieldTetherActive = shieldTetherActive || asher.isBoss ? shieldTetherActive : undefined;
     slot.shieldTetherCount = shieldTetherActive || asher.isBoss ? shieldTetherCount : undefined;
     slot.activeRuleOverride = asher.isBoss ? activeRuleOverride : undefined;
+    slot.imminentLawTelegraph = asher.isBoss ? imminentLawTelegraph : undefined;
     slot.deathTier = deathTier;
+    slot.eliteAffix =
+      !asher.isBoss && asher.archetype !== 'warden' && Number.isFinite(asher.hp) && asher.hp > 0
+        ? sanitizeEliteAffix(asher.eliteAffix)
+        : undefined;
 
     ENEMY_SNAPSHOT_VIEW[i] = slot;
   }
@@ -501,7 +763,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   for (let i = 0; i < projCount; i += 1) {
     const proj = state.projectiles[i]!;
     const pSlot = PROJECTILE_SNAPSHOT_POOL[i]!;
-    pSlot.id = String(proj.id);
+    pSlot.id = resolveCachedNumericIdString(proj.id);
     pSlot.weaponId = mapWeaponKind(proj.weaponId);
     pSlot.x = proj.x;
     pSlot.y = proj.y;
@@ -572,254 +834,432 @@ export function adaptSimEventsToRenderEvents(
   events: readonly SimEvent[],
   stateOrContext?: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext,
 ): RenderSimEvent[] {
-  const ctx = extractContext(stateOrContext);
-  const out: RenderSimEvent[] = [];
-  const overheatBlastTicks = new Set<number>();
-  for (const ev of events) {
-    if (ev.type === 'overheat_blast') {
-      overheatBlastTicks.add(ev.tick);
-    }
+  if (events.length === 0) {
+    return [];
   }
-  const emittedOverheatTicks = new Set<number>();
 
-  for (const ev of events) {
+  let needsEnemyKinds = false;
+  let needsEnemyAnchors = false;
+  let needsScalarContext = false;
+  let hasOverheatBlast = false;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
     switch (ev.type) {
-      case 'fire':
-        out.push({
-          type: 'fire',
-          weaponId: mapWeaponKind(ev.weaponId),
-          x: ev.muzzleX,
-          y: ev.muzzleY,
-          angle: ev.angle,
-          ...(ev.inRedline ? { inRedline: true } : {}),
-        });
+      case 'hit':
+        needsEnemyAnchors = true;
         break;
-      case 'hit': {
-        const anchor = ctx?.enemyAnchors?.get(ev.targetId);
-        out.push({
-          type: 'hit',
-          targetId: String(ev.targetId),
-          x: ev.x,
-          y: ev.y,
-          damage: ev.damage,
-          isCrit: ev.isCrit,
-          shieldDamage: ev.shieldDamage,
-          hpDamage: ev.hpDamage,
-          armorMitigated: ev.armorMitigated > 0,
-          hardness: ev.hardness,
-          piercedCount: ev.piercedCount,
-          angle: ev.angle,
-          ...(anchor !== undefined
-            ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
-            : {}),
-        });
-        break;
-      }
-      case 'kill': {
-        const mappedKind =
-          ctx?.enemyKinds?.get(ev.targetId) ??
-          mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
-        out.push({
-          type: 'kill',
-          targetId: String(ev.targetId),
-          kind: mappedKind,
-          x: ev.x,
-          y: ev.y,
-          radius: ev.radius,
-          angle: ev.angle,
-          overkillDamage: ev.overkillDamage,
-          isBoss: ev.isBoss,
-          isSplit: ev.isSplit,
-        });
-        break;
-      }
-      case 'overheat':
-        if (
-          ev.entered &&
-          !overheatBlastTicks.has(ev.tick) &&
-          !emittedOverheatTicks.has(ev.tick)
-        ) {
-          emittedOverheatTicks.add(ev.tick);
-          out.push({
-            type: 'overheat',
-            x: ctx?.turretX ?? 0,
-            y: ctx?.turretY ?? 0,
-            heat: ctx?.heat ?? 100,
-            maxHeat: ctx?.maxHeat ?? 100,
-          });
-        }
-        break;
-      case 'throttle_change':
-        out.push({
-          type: 'throttle_change',
-          tier: ev.tier,
-          prevTier: ev.prevTier,
-        });
+      case 'kill':
+        needsEnemyKinds = true;
         break;
       case 'overheat_blast':
-        if (!emittedOverheatTicks.has(ev.tick)) {
-          emittedOverheatTicks.add(ev.tick);
-          out.push({
-            type: 'overheat',
-            x: ev.x,
-            y: ev.y,
-            heat: ctx?.heat ?? 100,
-            maxHeat: ctx?.maxHeat ?? 100,
-          });
-        }
+        hasOverheatBlast = true;
+        needsScalarContext = true;
         break;
-      case 'turret_hit': {
-        const tx = ctx?.turretX ?? ev.sourceX;
-        const ty = ctx?.turretY ?? ev.sourceY;
-        const dx = tx - ev.sourceX;
-        const dy = ty - ev.sourceY;
-        const angle =
-          Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
-            ? Math.atan2(dy, dx)
-            : Math.PI / 2;
-        out.push({
-          type: 'turret_hit',
-          x: tx,
-          y: ty,
-          damage: ev.damage,
-          angle,
-          hpRemaining: ev.remainingHp,
-        });
-        break;
-      }
-      case 'tide_start':
-        out.push({
-          type: 'tide_start',
-          tide: ev.tide,
-          totalTides: ev.totalTides,
-        });
-        break;
+      case 'overheat':
+      case 'turret_hit':
       case 'tide_clear':
-        out.push({
-          type: 'tide_clear',
-          tide: ev.tide,
-          totalTides: ctx?.totalTides ?? 20,
-        });
-        break;
-      case 'boss_warning':
-        out.push({
-          type: 'boss_warning',
-          tide: ev.tide,
-          name: ev.name,
-          leadTicks: ev.leadTicks,
-          corridorCenterX: ev.corridorCenterX,
-          corridorHalfWidth: ev.corridorHalfWidth,
-        });
-        break;
       case 'boss_spawn':
-        out.push({
-          type: 'boss_spawn',
-          targetId: String(ev.bossId),
-          x: ev.x,
-          y: ev.y,
-          tide: ctx?.tide ?? 5,
-        });
+        needsScalarContext = true;
         break;
-      case 'boss_phase_change':
-        out.push({
-          type: 'boss_phase_change',
-          targetId: String(ev.targetId),
-          kind: ev.kind,
-          name: ev.name,
-          fromForm: ev.fromForm,
-          toForm: ev.toForm,
-          phaseName: ev.phaseName,
-          shieldGranted: ev.shieldGranted,
-        });
-        break;
-      case 'boss_ability':
-        out.push({
-          type: 'boss_ability',
-          targetId: String(ev.targetId),
-          kind: ev.kind,
-          abilityKind: ev.abilityKind,
-          phase: ev.phase,
-          x: ev.x,
-          y: ev.y,
-          value: ev.value,
-          ...(ev.backfireShieldDamage !== undefined
-            ? { backfireShieldDamage: ev.backfireShieldDamage }
-            : {}),
-        });
-        break;
-      case 'upgrade_offered':
-      case 'upgrade_picked':
-      case 'run_end':
+      default:
         break;
     }
   }
-  return out;
+
+  const out: RenderSimEvent[] = [];
+  let overflowMapUsed = false;
+  try {
+    const isSimStateSource = stateOrContext !== undefined && 'turret' in stateOrContext;
+    const useFlatLookup = isSimStateSource && (needsEnemyKinds || needsEnemyAnchors);
+    if (useFlatLookup) {
+      overflowMapUsed = populateFlatEventLookup(
+        stateOrContext.ashers,
+        needsEnemyKinds,
+        needsEnemyAnchors,
+      );
+    }
+    const ctx =
+      needsScalarContext || (!isSimStateSource && (needsEnemyKinds || needsEnemyAnchors))
+        ? resolveEventContextScratch(stateOrContext)
+        : undefined;
+    const flatGen = eventFlatLookupGen;
+    if (hasOverheatBlast) {
+      for (let i = 0; i < events.length; i += 1) {
+        const ev = events[i]!;
+        if (ev.type === 'overheat_blast') {
+          OVERHEAT_BLAST_TICKS_SCRATCH.add(ev.tick);
+        }
+      }
+    }
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]!;
+      switch (ev.type) {
+        case 'fire':
+          out.push({
+            type: 'fire',
+            weaponId: mapWeaponKind(ev.weaponId),
+            x: ev.muzzleX,
+            y: ev.muzzleY,
+            angle: ev.angle,
+            ...(ev.inRedline ? { inRedline: true } : {}),
+          });
+          break;
+        case 'hit': {
+          let hasAnchor = false;
+          let entityX = 0;
+          let entityY = 0;
+          let entityRadius = 0;
+          if (useFlatLookup) {
+            const id = ev.targetId;
+            if (
+              id >= 0 &&
+              id < eventFlatGenTable.length &&
+              (id | 0) === id &&
+              eventFlatGenTable[id] === flatGen
+            ) {
+              hasAnchor = true;
+              entityX = eventFlatXTable[id]!;
+              entityY = eventFlatYTable[id]!;
+              entityRadius = eventFlatRTable[id]!;
+            } else if (overflowMapUsed) {
+              const overflowAnchor = EVENT_ENEMY_ANCHORS_SCRATCH.get(id);
+              if (overflowAnchor !== undefined) {
+                hasAnchor = true;
+                entityX = overflowAnchor.x;
+                entityY = overflowAnchor.y;
+                entityRadius = overflowAnchor.radius;
+              }
+            }
+          } else {
+            const anchor = ctx?.enemyAnchors?.get(ev.targetId);
+            if (anchor !== undefined) {
+              hasAnchor = true;
+              entityX = anchor.x;
+              entityY = anchor.y;
+              entityRadius = anchor.radius;
+            }
+          }
+          out.push({
+            type: 'hit',
+            targetId: String(ev.targetId),
+            x: ev.x,
+            y: ev.y,
+            damage: ev.damage,
+            isCrit: ev.isCrit,
+            shieldDamage: ev.shieldDamage,
+            hpDamage: ev.hpDamage,
+            armorMitigated: ev.armorMitigated > 0,
+            hardness: ev.hardness,
+            piercedCount: ev.piercedCount,
+            angle: ev.angle,
+            ...(hasAnchor ? { entityX, entityY, entityRadius } : {}),
+          });
+          break;
+        }
+        case 'kill': {
+          let lookedUpKind: EnemyArchetype | undefined;
+          if (useFlatLookup) {
+            const id = ev.targetId;
+            if (
+              id >= 0 &&
+              id < eventFlatGenTable.length &&
+              (id | 0) === id &&
+              eventFlatGenTable[id] === flatGen
+            ) {
+              lookedUpKind = eventFlatKindTable[id];
+            } else if (overflowMapUsed) {
+              lookedUpKind = EVENT_ENEMY_KINDS_SCRATCH.get(id);
+            }
+          } else {
+            lookedUpKind = ctx?.enemyKinds?.get(ev.targetId);
+          }
+          const mappedKind =
+            lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
+          out.push({
+            type: 'kill',
+            targetId: String(ev.targetId),
+            kind: mappedKind,
+            x: ev.x,
+            y: ev.y,
+            radius: ev.radius,
+            angle: ev.angle,
+            overkillDamage: ev.overkillDamage,
+            isBoss: ev.isBoss,
+            isSplit: ev.isSplit,
+          });
+          break;
+        }
+        case 'overheat':
+          if (
+            ev.entered &&
+            !OVERHEAT_BLAST_TICKS_SCRATCH.has(ev.tick) &&
+            !EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)
+          ) {
+            EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
+            out.push({
+              type: 'overheat',
+              x: ctx?.turretX ?? 0,
+              y: ctx?.turretY ?? 0,
+              heat: ctx?.heat ?? 100,
+              maxHeat: ctx?.maxHeat ?? 100,
+            });
+          }
+          break;
+        case 'throttle_change':
+          out.push({
+            type: 'throttle_change',
+            tier: ev.tier,
+            prevTier: ev.prevTier,
+          });
+          break;
+        case 'overheat_blast':
+          if (!EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)) {
+            EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
+            out.push({
+              type: 'overheat',
+              x: ev.x,
+              y: ev.y,
+              heat: ctx?.heat ?? 100,
+              maxHeat: ctx?.maxHeat ?? 100,
+            });
+          }
+          break;
+        case 'turret_hit': {
+          const tx = ctx?.turretX ?? ev.sourceX;
+          const ty = ctx?.turretY ?? ev.sourceY;
+          const dx = tx - ev.sourceX;
+          const dy = ty - ev.sourceY;
+          const angle =
+            Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
+              ? Math.atan2(dy, dx)
+              : Math.PI / 2;
+          out.push({
+            type: 'turret_hit',
+            x: tx,
+            y: ty,
+            damage: ev.damage,
+            angle,
+            hpRemaining: ev.remainingHp,
+          });
+          break;
+        }
+        case 'tide_start':
+          out.push({
+            type: 'tide_start',
+            tide: ev.tide,
+            totalTides: ev.totalTides,
+          });
+          break;
+        case 'tide_clear':
+          out.push({
+            type: 'tide_clear',
+            tide: ev.tide,
+            totalTides: ctx?.totalTides ?? 20,
+          });
+          break;
+        case 'boss_warning':
+          out.push({
+            type: 'boss_warning',
+            tide: ev.tide,
+            name: ev.name,
+            leadTicks: ev.leadTicks,
+            corridorCenterX: ev.corridorCenterX,
+            corridorHalfWidth: ev.corridorHalfWidth,
+          });
+          break;
+        case 'boss_spawn':
+          out.push({
+            type: 'boss_spawn',
+            targetId: String(ev.bossId),
+            x: ev.x,
+            y: ev.y,
+            tide: ctx?.tide ?? 5,
+          });
+          break;
+        case 'boss_phase_change':
+          out.push({
+            type: 'boss_phase_change',
+            targetId: String(ev.targetId),
+            kind: ev.kind,
+            name: ev.name,
+            fromForm: ev.fromForm,
+            toForm: ev.toForm,
+            phaseName: ev.phaseName,
+            shieldGranted: ev.shieldGranted,
+          });
+          break;
+        case 'boss_ability':
+          out.push({
+            type: 'boss_ability',
+            targetId: String(ev.targetId),
+            kind: ev.kind,
+            abilityKind: ev.abilityKind,
+            phase: ev.phase,
+            x: ev.x,
+            y: ev.y,
+            value: ev.value,
+            ...(ev.backfireShieldDamage !== undefined
+              ? { backfireShieldDamage: ev.backfireShieldDamage }
+              : {}),
+          });
+          break;
+        case 'upgrade_offered':
+        case 'upgrade_picked':
+        case 'run_end':
+          break;
+      }
+    }
+    return out;
+  } finally {
+    if (OVERHEAT_BLAST_TICKS_SCRATCH.size > 0) {
+      OVERHEAT_BLAST_TICKS_SCRATCH.clear();
+    }
+    if (EMITTED_OVERHEAT_TICKS_SCRATCH.size > 0) {
+      EMITTED_OVERHEAT_TICKS_SCRATCH.clear();
+    }
+    if (overflowMapUsed) {
+      if (EVENT_ENEMY_KINDS_SCRATCH.size > 0) {
+        EVENT_ENEMY_KINDS_SCRATCH.clear();
+      }
+      if (EVENT_ENEMY_ANCHORS_SCRATCH.size > 0) {
+        EVENT_ENEMY_ANCHORS_SCRATCH.clear();
+      }
+    }
+    EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
+    EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
+  }
 }
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
-  let lastContext: SimEventAdapterContext | undefined;
+  // Per-instance reusable triple-buffered context slots & merge scratch (zero per-frame Map/Set/object allocations)
+  let prevSlot = createAdapterContextSlot();
+  let currSlot = createAdapterContextSlot();
+  let spareSlot = createAdapterContextSlot();
   let lastContextTick: number | undefined;
-  let prevEnemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
-  let prevEnemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
+  const mergedKinds = new Map<number, EnemyArchetype>();
+  const mergedAnchors = new Map<number, SimEnemyAnchor>();
+  const killAnchorPool: MutableSimEnemyAnchor[] = [];
+  const mergedCtx: MutableSimEventAdapterContext = {
+    turretX: 0,
+    turretY: 0,
+    heat: 0,
+    maxHeat: 100,
+    tide: 1,
+    totalTides: 20,
+    enemyKinds: undefined,
+    enemyAnchors: undefined,
+  };
+  const copyKind = (kind: EnemyArchetype, id: number): void => {
+    mergedKinds.set(id, kind);
+  };
+  const copyAnchor = (anchor: MutableSimEnemyAnchor, id: number): void => {
+    mergedAnchors.set(id, anchor);
+  };
+  const pushSnapshotSlot = (simState: SimState): void => {
+    fillAdapterContextSlot(spareSlot, simState);
+    const recycled = prevSlot;
+    prevSlot = currSlot;
+    currSlot = spareSlot;
+    spareSlot = recycled;
+    lastContextTick = simState.tick;
+  };
 
   return {
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
-      prevEnemyKinds = lastContext?.enemyKinds;
-      prevEnemyAnchors = lastContext?.enemyAnchors;
-      lastContext = extractContext(simState);
-      lastContextTick = simState.tick;
+      pushSnapshotSlot(simState);
       return adaptSimStateToRenderSnapshot(simState);
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
       if (simEvents.length === 0) {
         if (simSnapshot && simSnapshot.tick !== lastContextTick) {
-          prevEnemyKinds = lastContext?.enemyKinds;
-          prevEnemyAnchors = lastContext?.enemyAnchors;
-          lastContext = extractContext(simSnapshot);
-          lastContextTick = simSnapshot.tick;
+          pushSnapshotSlot(simSnapshot);
         }
         return [];
       }
-      const freshCtx = simSnapshot ? extractContext(simSnapshot) : undefined;
-      const mergedKinds = new Map<number, EnemyArchetype>(prevEnemyKinds);
-      const mergedAnchors = new Map<number, SimEnemyAnchor>(prevEnemyAnchors);
-      if (lastContext?.enemyKinds) {
-        for (const [id, kind] of lastContext.enemyKinds) {
-          mergedKinds.set(id, kind);
+      const hasFresh = simSnapshot !== undefined;
+      if (hasFresh) {
+        fillAdapterContextSlot(spareSlot, simSnapshot);
+      }
+      try {
+        if (mergedKinds.size > 0) {
+          mergedKinds.clear();
         }
-      }
-      if (lastContext?.enemyAnchors) {
-        for (const [id, anchor] of lastContext.enemyAnchors) {
-          mergedAnchors.set(id, anchor);
+        if (mergedAnchors.size > 0) {
+          mergedAnchors.clear();
         }
-      }
-      if (freshCtx?.enemyKinds) {
-        for (const [id, kind] of freshCtx.enemyKinds) {
-          mergedKinds.set(id, kind);
+        if (prevSlot.populated) {
+          if (prevSlot.enemyKinds.size > 0) {
+            prevSlot.enemyKinds.forEach(copyKind);
+          }
+          if (prevSlot.enemyAnchors.size > 0) {
+            prevSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
-      }
-      if (freshCtx?.enemyAnchors) {
-        for (const [id, anchor] of freshCtx.enemyAnchors) {
-          mergedAnchors.set(id, anchor);
+        if (currSlot.populated) {
+          if (currSlot.enemyKinds.size > 0) {
+            currSlot.enemyKinds.forEach(copyKind);
+          }
+          if (currSlot.enemyAnchors.size > 0) {
+            currSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
-      }
-      // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
-      for (const ev of simEvents) {
-        if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
-          mergedAnchors.set(ev.targetId, { x: ev.x, y: ev.y, radius: ev.radius });
+        if (hasFresh) {
+          if (spareSlot.enemyKinds.size > 0) {
+            spareSlot.enemyKinds.forEach(copyKind);
+          }
+          if (spareSlot.enemyAnchors.size > 0) {
+            spareSlot.enemyAnchors.forEach(copyAnchor);
+          }
         }
+        // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+        let killAnchorCursor = 0;
+        for (let i = 0; i < simEvents.length; i += 1) {
+          const ev = simEvents[i]!;
+          if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+            let anchorSlot = killAnchorPool[killAnchorCursor];
+            if (anchorSlot === undefined) {
+              anchorSlot = { x: 0, y: 0, radius: 0 };
+              killAnchorPool.push(anchorSlot);
+            }
+            anchorSlot.x = ev.x;
+            anchorSlot.y = ev.y;
+            anchorSlot.radius = ev.radius;
+            mergedAnchors.set(ev.targetId, anchorSlot);
+            killAnchorCursor += 1;
+          }
+        }
+        const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
+        let ctx: SimEventAdapterContext | undefined;
+        if (baseSlot !== undefined) {
+          mergedCtx.turretX = baseSlot.turretX;
+          mergedCtx.turretY = baseSlot.turretY;
+          mergedCtx.heat = baseSlot.heat;
+          mergedCtx.maxHeat = baseSlot.maxHeat;
+          mergedCtx.tide = baseSlot.tide;
+          mergedCtx.totalTides = baseSlot.totalTides;
+          mergedCtx.enemyKinds = mergedKinds;
+          mergedCtx.enemyAnchors = mergedAnchors;
+          ctx = mergedCtx;
+        }
+        if (hasFresh) {
+          const recycled = prevSlot;
+          prevSlot = currSlot;
+          currSlot = spareSlot;
+          spareSlot = recycled;
+          lastContextTick = simSnapshot.tick;
+        }
+        return adaptSimEventsToRenderEvents(simEvents, ctx);
+      } finally {
+        if (mergedKinds.size > 0) {
+          mergedKinds.clear();
+        }
+        if (mergedAnchors.size > 0) {
+          mergedAnchors.clear();
+        }
+        mergedCtx.enemyKinds = undefined;
+        mergedCtx.enemyAnchors = undefined;
       }
-      const baseCtx = freshCtx ?? lastContext;
-      const ctx = baseCtx
-        ? { ...baseCtx, enemyKinds: mergedKinds, enemyAnchors: mergedAnchors }
-        : undefined;
-      if (freshCtx) {
-        prevEnemyKinds = lastContext?.enemyKinds;
-        prevEnemyAnchors = lastContext?.enemyAnchors;
-        lastContext = freshCtx;
-        lastContextTick = simSnapshot?.tick;
-      }
-      return adaptSimEventsToRenderEvents(simEvents, ctx);
     },
   };
 }

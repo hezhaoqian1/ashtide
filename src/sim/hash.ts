@@ -569,6 +569,9 @@ export function hashSimState(state: SimState): string {
   if ((em?.gearshiftSurgeOriginTier ?? -1) >= 0) {
     h = hashInt32(h, em!.gearshiftSurgeOriginTier);
   }
+  if (em?.gearshiftSurgeStartedDownshift === true) {
+    h = hashInt32(h, 0x47534431);
+  }
   h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
   h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);
@@ -604,6 +607,12 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.overkillMaxBaseDamageMult ?? 0);
   h = hashInt32(h, em?.overkillMaxTriggersPerTick ?? 0);
   h = hashInt32(h, em?.overkillTriggersThisTick ?? 0);
+  if (em !== undefined && Array.isArray(em.overkillVolleyIds) && em.overkillVolleyIds.length > 0) {
+    h = hashInt32(hashInt32(h, 0x4f564b31), em.overkillVolleyIds.length);
+    for (let i = 0; i < em.overkillVolleyIds.length; i += 1) {
+      h = hashInt32(h, em.overkillVolleyIds[i] ?? 0);
+    }
+  }
   h = hashBool(h, em?.hasEmberDetonator === true);
   h = hashFloat64(h, em?.emberDirectDamageMult ?? 1);
   h = hashInt32(h, em?.emberMaxChargesPerTarget ?? 0);
@@ -804,6 +813,12 @@ export function hashSimState(state: SimState): string {
       for (let i = 0; i < em.resonanceMatchedVolleyIds.length; i += 1) h = hashInt32(h, em.resonanceMatchedVolleyIds[i] ?? 0);
     }
     h = hashTaggedInt(hashTaggedInt(hashTaggedInt(hashTaggedInt(hashTaggedFloat(hashTaggedBool(h, 0x2b10, em.hasCapacitorStrike === true), 0x2b11, em.capacitorConvertedBaseCrit ?? 0), 0x2b12, em.capacitorChargeCount ?? 0), 0x2b13, em.capacitorCooldownTicks ?? 0), 0x2b14, em.capacitorLastVolleyId ?? 0), 0x2b15, em.capacitorVolleyHitsUsed ?? 0);
+    if ((em.capacitorDecayTicks ?? 0) > 0) {
+      h = hashInt32(hashInt32(h, 0x2b1e), em.capacitorDecayTicks!);
+    }
+    if ((em.capacitorLastTargetId ?? 0) > 0) {
+      h = hashInt32(hashInt32(h, 0x2b1f), em.capacitorLastTargetId!);
+    }
     if (Array.isArray(em.capacitorVolleyIds) && em.capacitorVolleyIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x2b1c), em.capacitorVolleyIds.length);
       for (let i = 0; i < em.capacitorVolleyIds.length; i += 1) h = hashInt32(h, em.capacitorVolleyIds[i] ?? 0);

@@ -385,6 +385,8 @@ export interface Projectile {
   vacuumLaneSpawned?: boolean;
   gearshiftBonusCrit?: number;
   hasDetonatedSlagMine?: boolean;
+  /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
+  consumed?: boolean;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -557,8 +559,10 @@ export interface ExpansionCardModifiers {
   gearshiftStaleHeatMult: number;
   gearshiftCooldownTicks: number;
   gearshiftSurgeActive: boolean;
-  /** Origin throttle tier shifted FROM when #21 surge triggers (-1 = none, 0..3 = active origin, 4 = 0-shot flick-back stripped offensive dmg/crit while preserving 0.65x heat vent). */
+  /** Origin throttle tier shifted FROM when #21 surge triggers (-1 = none, 0..3 = active origin, 4 = flick-back stripped offensive dmg/crit while preserving 0.65x heat vent). */
   gearshiftSurgeOriginTier: number;
+  /** True when the active #21 surge was initiated by a downshift (nextTier < prevTier); closes 2-step flick-back bypasses like 1->0->[1 shot]->2->1. */
+  gearshiftSurgeStartedDownshift?: boolean;
   gearshiftSurgeWindowTicks: number;
   gearshiftSurgeExpireTicks: number;
   gearshiftSurgeShotsUsed: number;
@@ -594,6 +598,7 @@ export interface ExpansionCardModifiers {
   overkillMaxBaseDamageMult: number;
   overkillMaxTriggersPerTick: number;
   overkillTriggersThisTick: number;
+  overkillVolleyIds?: number[];
   hasEmberDetonator: boolean;
   emberDirectDamageMult: number;
   emberMaxChargesPerTarget: number;
@@ -764,6 +769,8 @@ export interface ExpansionCardModifiers {
   resonanceArmorShred?: number; resonanceKnockbackRoadUnits?: number; resonanceOffAnchorDamageMult?: number;
   hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
   capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
+  capacitorDecayTicks?: number;
+  capacitorLastTargetId?: number;
   /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
   capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
   capacitorHitsRequired?: number; capacitorMaxHitsPerVolley?: number; capacitorCooldownResetTicks?: number;

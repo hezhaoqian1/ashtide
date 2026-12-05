@@ -64,6 +64,7 @@ interface MutableAggregatedDamageSpawn {
   entityRadius: number | undefined;
   entityTopClearancePx: number | undefined;
   entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
   hitCount: number;
@@ -84,6 +85,7 @@ interface MutableRawHit {
   entityRadius: number | undefined;
   entityTopClearancePx: number | undefined;
   entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
 }
@@ -104,6 +106,7 @@ interface ClusterBucket {
   entityRadius: number | undefined;
   entityTopClearancePx: number | undefined;
   entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
   entityWeightSum: number;
   entityWeightedX: number;
   entityWeightedY: number;
@@ -245,6 +248,7 @@ function createEmptyOutputItem(): MutableAggregatedDamageSpawn {
     entityRadius: undefined,
     entityTopClearancePx: undefined,
     entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
     bounds: undefined,
     revealDelayMs: undefined,
     hitCount: 1,
@@ -267,6 +271,7 @@ function createEmptyRawHit(): MutableRawHit {
     entityRadius: undefined,
     entityTopClearancePx: undefined,
     entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
     bounds: undefined,
     revealDelayMs: undefined,
   };
@@ -289,6 +294,7 @@ function createEmptyBucket(): ClusterBucket {
     entityRadius: undefined,
     entityTopClearancePx: undefined,
     entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
     entityWeightSum: 0,
     entityWeightedX: 0,
     entityWeightedY: 0,
@@ -319,6 +325,7 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.entityRadius = undefined;
   bucket.entityTopClearancePx = undefined;
   bucket.entityBottomClearancePx = undefined;
+  bucket.entityBarHalfWidthPx = undefined;
   bucket.entityWeightSum = 0;
   bucket.entityWeightedX = 0;
   bucket.entityWeightedY = 0;
@@ -345,6 +352,7 @@ function clearRawHit(raw: MutableRawHit): void {
   raw.entityRadius = undefined;
   raw.entityTopClearancePx = undefined;
   raw.entityBottomClearancePx = undefined;
+  raw.entityBarHalfWidthPx = undefined;
   raw.bounds = undefined;
   raw.revealDelayMs = undefined;
 }
@@ -363,6 +371,7 @@ function initBucketFromHit(
   entityRadius: number | undefined,
   entityTopClearancePx: number | undefined,
   entityBottomClearancePx: number | undefined,
+  entityBarHalfWidthPx: number | undefined,
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
   order: number,
@@ -383,6 +392,7 @@ function initBucketFromHit(
   bucket.entityRadius = entityRadius;
   bucket.entityTopClearancePx = isBossScale ? undefined : entityTopClearancePx;
   bucket.entityBottomClearancePx = isBossScale ? undefined : entityBottomClearancePx;
+  bucket.entityBarHalfWidthPx = isBossScale ? undefined : entityBarHalfWidthPx;
   if (entityX !== undefined && entityY !== undefined) {
     bucket.entityWeightSum = damage;
     bucket.entityWeightedX = entityX * damage;
@@ -414,6 +424,7 @@ function addHitToBucket(
   entityRadius: number | undefined,
   entityTopClearancePx: number | undefined,
   entityBottomClearancePx: number | undefined,
+  entityBarHalfWidthPx: number | undefined,
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
 ): void {
@@ -499,6 +510,7 @@ function addHitToBucket(
   if (bucket.isBossScale) {
     bucket.entityTopClearancePx = undefined;
     bucket.entityBottomClearancePx = undefined;
+    bucket.entityBarHalfWidthPx = undefined;
   } else {
     bucket.entityTopClearancePx = maxOptionalClearance(
       bucket.entityTopClearancePx,
@@ -507,6 +519,10 @@ function addHitToBucket(
     bucket.entityBottomClearancePx = maxOptionalClearance(
       bucket.entityBottomClearancePx,
       entityBottomClearancePx,
+    );
+    bucket.entityBarHalfWidthPx = maxOptionalClearance(
+      bucket.entityBarHalfWidthPx,
+      entityBarHalfWidthPx,
     );
   }
 
@@ -607,6 +623,7 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   if (target.isBossScale) {
     target.entityTopClearancePx = undefined;
     target.entityBottomClearancePx = undefined;
+    target.entityBarHalfWidthPx = undefined;
   } else {
     target.entityTopClearancePx = maxOptionalClearance(
       target.entityTopClearancePx,
@@ -615,6 +632,10 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
     target.entityBottomClearancePx = maxOptionalClearance(
       target.entityBottomClearancePx,
       source.entityBottomClearancePx,
+    );
+    target.entityBarHalfWidthPx = maxOptionalClearance(
+      target.entityBarHalfWidthPx,
+      source.entityBarHalfWidthPx,
     );
   }
 
@@ -691,6 +712,7 @@ function copyBucketToOutput(bucket: ClusterBucket, out: MutableAggregatedDamageS
   out.entityRadius = bucket.entityRadius;
   out.entityTopClearancePx = bucket.isBossScale ? undefined : bucket.entityTopClearancePx;
   out.entityBottomClearancePx = bucket.isBossScale ? undefined : bucket.entityBottomClearancePx;
+  out.entityBarHalfWidthPx = bucket.isBossScale ? undefined : bucket.entityBarHalfWidthPx;
   out.bounds = bucket.bounds;
   out.revealDelayMs = bucket.hasRevealDelay ? bucket.revealDelayMs : undefined;
   out.hitCount = bucket.hitCount;
@@ -720,6 +742,9 @@ function copySanitizedParamsToOutput(
   out.entityBottomClearancePx = hitIsBoss
     ? undefined
     : sanitizeOptionalBarClearance(hit.entityBottomClearancePx);
+  out.entityBarHalfWidthPx = hitIsBoss
+    ? undefined
+    : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx);
   out.bounds = hit.bounds;
   out.revealDelayMs = sanitizeOptionalDelay(hit.revealDelayMs);
   out.hitCount = 1;
@@ -740,6 +765,7 @@ function copyRawHitToOutput(raw: MutableRawHit, out: MutableAggregatedDamageSpaw
   out.entityRadius = raw.entityRadius;
   out.entityTopClearancePx = raw.entityTopClearancePx;
   out.entityBottomClearancePx = raw.entityBottomClearancePx;
+  out.entityBarHalfWidthPx = raw.entityBarHalfWidthPx;
   out.bounds = raw.bounds;
   out.revealDelayMs = raw.revealDelayMs;
   out.hitCount = 1;
@@ -888,6 +914,7 @@ export class DenseDamageAggregator {
         entityRadius,
         hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityTopClearancePx),
         hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityBottomClearancePx),
+        hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx),
         hit.bounds,
         sanitizeOptionalDelay(hit.revealDelayMs),
         orderSeq,
@@ -935,6 +962,9 @@ export class DenseDamageAggregator {
     const entityBottomClearancePx = hitIsBoss
       ? undefined
       : sanitizeOptionalBarClearance(hit.entityBottomClearancePx);
+    const entityBarHalfWidthPx = hitIsBoss
+      ? undefined
+      : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx);
     const bounds = hit.bounds;
     const revealDelayMs = sanitizeOptionalDelay(hit.revealDelayMs);
 
@@ -955,6 +985,7 @@ export class DenseDamageAggregator {
           raw.entityRadius = entityRadius;
           raw.entityTopClearancePx = entityTopClearancePx;
           raw.entityBottomClearancePx = entityBottomClearancePx;
+          raw.entityBarHalfWidthPx = entityBarHalfWidthPx;
           raw.bounds = bounds;
           raw.revealDelayMs = revealDelayMs;
           this.pendingRawCount = nextCount;
@@ -984,6 +1015,7 @@ export class DenseDamageAggregator {
       entityRadius,
       entityTopClearancePx,
       entityBottomClearancePx,
+      entityBarHalfWidthPx,
       bounds,
       revealDelayMs,
       this.pendingOrderSeq,
@@ -1168,6 +1200,7 @@ export class DenseDamageAggregator {
         raw.entityRadius,
         raw.entityTopClearancePx,
         raw.entityBottomClearancePx,
+        raw.entityBarHalfWidthPx,
         raw.bounds,
         raw.revealDelayMs,
         this.pendingOrderSeq,
@@ -1204,6 +1237,7 @@ export class DenseDamageAggregator {
     entityRadius: number | undefined,
     entityTopClearancePx: number | undefined,
     entityBottomClearancePx: number | undefined,
+    entityBarHalfWidthPx: number | undefined,
     bounds: RenderRoadBounds | null | undefined,
     revealDelayMs: number | undefined,
     orderSeq: number,
@@ -1249,6 +1283,7 @@ export class DenseDamageAggregator {
           entityRadius,
           entityTopClearancePx,
           entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
         );
@@ -1273,6 +1308,7 @@ export class DenseDamageAggregator {
           entityRadius,
           entityTopClearancePx,
           entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
           orderSeq,
@@ -1297,6 +1333,7 @@ export class DenseDamageAggregator {
           entityRadius,
           entityTopClearancePx,
           entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
         );
@@ -1324,6 +1361,7 @@ export class DenseDamageAggregator {
           entityRadius,
           entityTopClearancePx,
           entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
           orderSeq,

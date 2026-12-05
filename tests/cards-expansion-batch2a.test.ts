@@ -252,7 +252,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 
     // Verify exact bidirectional synergy pairings (#37 not paired with #04; #23 not anti-synergy paired with #22)
     const synergyChecks: Array<readonly [string, readonly string[]]> = [
-      ['chassis-quench-discharge', ['chassis-gearshift-surge', 'survival-aegis-discharge']],
+      ['chassis-quench-discharge', ['chassis-gearshift-surge']],
       ['ballistics-casing-bypass', ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot']],
       ['ballistics-scorch-fuel-air', ['ballistics-ember-detonator']],
       ['ballistics-pain-shackle', ['ballistics-arc-conductor', 'ballistics-arc-pylon-beacon']],
@@ -1046,17 +1046,17 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(blasts[0]!.radiusPx).toBeCloseTo(50 * 1.45, 2);
     expect(sim.burnZones.length).toBe(1);
     expect(sim.burnZones[0]!.id).toBe(8002);
-    // Anti-nuke cap: spec.damage=40 -> cap = min(110, max(45, 80)) = 80
-    expect(blasts[0]!.damage).toBeLessThanOrEqual(80 + 1e-6);
+    // Anti-nuke cap: spec.damage=40 -> cap = min(130, max(95, 80)) = 95
+    expect(blasts[0]!.damage).toBeLessThanOrEqual(95 + 1e-6);
     expect(bystander.hp).toBeLessThan(5000);
 
-    // 3. Second hit detonates zone 8002 -> verifies 165px radius cap AND 80 damage cap (min(110, max(45, 40*2)))!
+    // 3. Second hit detonates zone 8002 -> verifies 165px radius cap AND 95 damage cap (min(130, max(95, 40*2)))!
     sim.turret.fireCooldown = 0;
     const capEvs = stepAndCollect(sim, 20, (t) => ({ aimX: TURRET_X, aimY: 620, holdFire: t === 0 }));
     const capBlast = capEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(capBlast).toBeDefined();
     expect(capBlast.radiusPx).toBeCloseTo(165, 2);
-    expect(capBlast.damage).toBeCloseTo(80, 2);
+    expect(capBlast.damage).toBeCloseTo(95, 2);
     expect(sim.burnZones.length).toBe(0);
 
     // 4. Max 2 fuel-air detonations per tick & max 1 hit per target per tick (spaced > blastRadius so each zone has an eligible off-CD target!)
@@ -1378,7 +1378,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(sim.cardMods.ventBarrierMax).toBe(48);
-    expect(sim.cardMods.ventBarrierHp).toBe(12);
+    expect(sim.cardMods.ventBarrierHp).toBe(10);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
     expect(sim.expansionMods!.bulwarkMinShatterAbsorb).toBe(10);
@@ -1405,9 +1405,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.cardMods.ventBarrierHp = 22;
     onBeginTideExpansion(sim, []);
     expect(sim.cardMods.ventBarrierHp).toBe(22);
-    sim.cardMods.ventBarrierHp = 10;
+    sim.cardMods.ventBarrierHp = 6;
     onBeginTideExpansion(sim, []);
-    expect(sim.cardMods.ventBarrierHp).toBe(12);
+    expect(sim.cardMods.ventBarrierHp).toBe(10);
 
     // Commutativity with #16 and #49 across pickup orders
     const orderA = createSimState(5002, { enableUpgrades: false, tideProvider: makeEmptyTideProvider(), includeExpansionCards: true });
@@ -1842,8 +1842,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(2.15);
-    expect(eff.flatBonusDamage).toBe(42);
+    expect(eff.remainingBurnDamageRatio).toBe(1.85);
+    expect(eff.flatBonusDamage).toBe(28);
     expect(eff.minDamageCap).toBe(130);
 
     // Copy + docs check
@@ -1942,7 +1942,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const rainEvs = stepAndCollect(rainSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const rainFa = rainEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(rainFa).toBeDefined();
-    expect(rainFa.damage).toBeCloseTo(65, 2);
+    expect(rainFa.damage).toBeCloseTo(95, 2);
   });
 
   it('[bbbbfd95 · Fix 5] #31 casing-bypass: minTide=5, excludes cinderlob, softens unshieldedDamageMultiplier=0.94, and protects shieldless armored & Boss targets', () => {
@@ -2122,7 +2122,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const eff50 = getExpansionEffect('survival-kinetic-bulwark-slam', 'kinetic_bulwark_slam');
     const meta50 = getCardVisualMeta('survival-kinetic-bulwark-slam')!;
     expect(card50.draftPolicy.minTide).toBe(3);
-    expect(eff50.tideStartShield).toBe(12);
+    expect(eff50.tideStartShield).toBe(10);
     expect(eff50.absorbTriggerThreshold).toBe(14);
     expect(meta50.detailSummary).toContain(`基础 ${eff50.baseDamage} + ${eff50.damagePerAbsorbed}×吸伤`);
     expect(/\d/.test(meta50.cardSummary)).toBe(false);
@@ -2138,7 +2138,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(false);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBe(12);
+    expect(sim.cardMods.ventBarrierHp).toBe(10);
 
     // Solo #50 triggers cleanly on 12-HP shatter (>= 10 minShatterAbsorb)!
     const target = makeTestAsher({ id: 95171, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });

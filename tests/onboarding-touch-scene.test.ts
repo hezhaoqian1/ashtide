@@ -32,6 +32,7 @@ import {
 import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
+  createDefaultMetaSaveData,
   migrateAndSanitizeMetaSave,
   saveMetaSave,
   type StorageLike,
@@ -8748,6 +8749,334 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(42, 270, 460, true, false, 42));
     expect(s.pendingCardIndex).toBeNull();
     expect(s.touchUpgradeDownPointerId).toBe(41);
+
+    s.events.emit('shutdown');
+  });
+
+  it('50. [Wave-20B Bug 1 P1] Discarded pendingThrottleDelta previews (Armory, upgrade, defeat/victory, blur, early-victory stepSim skip) NEVER fire backwards playThrottleChange audio or phantom Onboarding Step-2 completion, while real committed shifts still succeed', () => {
+    const storage = (
+      (globalThis as Record<string, unknown>).window as { localStorage: StorageLike }
+    ).localStorage;
+    saveMetaSave(storage, {
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    type Bug1Access = SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      hitstopController: {
+        trigger(kind: string, durationMs?: number): boolean;
+        readonly isFrozen: boolean;
+      };
+      soundEngine: {
+        playThrottleChange(tier: number, prevTier?: number): boolean;
+        consumeSimEvents(events: readonly unknown[]): void;
+      };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        getProgressSnapshot(): {
+          readonly completed: boolean;
+          readonly aimed: boolean;
+          readonly shiftedThrottle: boolean;
+          readonly pickedCard: boolean;
+        };
+      };
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs?: number, wallSafeDtMs?: number): void;
+    };
+
+    const s = scene as unknown as Bug1Access;
+    const playThrottleSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+
+    const readPersistedShiftedThrottle = (): boolean => {
+      const raw = storage.getItem(META_SAVE_KEY);
+      if (!raw) {
+        return false;
+      }
+      const parsed = migrateAndSanitizeMetaSave(JSON.parse(raw));
+      return parsed.onboarding.shiftedThrottle;
+    };
+
+    try {
+      // Seed combat at Tier 1 cleanly (no initial click, onboarding Step 2 still pending)
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (a) Queue upshift via [E] during hitstop freeze, then discard via openArmory() -> closeArmoryResumeRun()
+      expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 10;
+      scene.update(nowClockMs, 10);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.openArmory(0);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      s.closeArmoryResumeRun(false);
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (b) Queue upshift via [W] during 120Hz sub-tick (dt=8ms, ticksRan=0), then transition to 'upgrade' BEFORE stepSim()
+      s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.sim.phase = 'upgrade';
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (c) Queue upshift via [E] during 120Hz sub-tick, then run ends into 'defeat' BEFORE stepSim() runs!
+      //     updateVisualEffects() MUST NOT fire backwards playThrottleChange(1, 2) or phantom shiftedThrottle: true!
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.sim.phase = 'defeat';
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (d) Queue upshift via [E] during 120Hz sub-tick, then window 'blur' -> resetHeldInputs() discards it cleanly!
+      s.startNewRun(20262001, false);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      emitWindowEvent('blur');
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (e) Final-tide burn-zone finalizedEarlyVictory skips stepTurret() after pendingThrottleDelta was handed to stepSim:
+      //     lastKnownThrottleTier MUST resync to committed tier 1 so subsequent updateVisualEffects() fires 0 backwards audio & 0 phantom onboarding!
+      //     Use totalTides=1, tide=1, kills=0 so recordRunEnded() veteran heuristic (finalTide>=2||kills>=10) does not mask phantom Step-2!
+      s.sim.phase = 'combat';
+      s.sim.totalTides = 1;
+      s.sim.tide = 1;
+      s.sim.kills = 0;
+      s.sim.tideState.pendingSpawns.length = 0;
+      s.sim.ashers.length = 0;
+      s.sim.burnZones.length = 0;
+      s.sim.ashers.push({
+        id: 9001,
+        kind: 'crawler',
+        name: '灰爬',
+        archetype: 'crawler',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 1,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 1,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        kbResist: 0,
+      });
+      s.sim.burnZones.push({
+        id: 9101,
+        x: 270,
+        y: 360,
+        radius: 80,
+        dps: 600,
+        remainingTicks: 30,
+        maxTicks: 30,
+      });
+      s.sim.turret.throttleTier = 1;
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      // Tick 1: burn zone kills final-tide asher -> finalizedEarlyVictory skips stepTurret (throttleTier remains 1)
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.phase).toBe('victory');
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(Number.isFinite(s.sim.score)).toBe(true);
+      expect(Number.isFinite(s.sim.scrap)).toBe(true);
+      // Tick 2: updateVisualEffects() on victory MUST NOT fire backwards playThrottleChange(1, 2) or phantom Step-2!
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (f) Real committed shift via [E] + stepSim STILL advances Onboarding Step 2, persists to localStorage, and dispatches correct audio once!
+      s.startNewRun(20262002, false);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.turret.throttleTier).toBe(2);
+      const committedThrottleEvents = consumeAudioSpy.mock.calls
+        .flatMap((c) => c[0] as Array<{ type?: string; tier?: number; prevTier?: number }>)
+        .filter((e) => e?.type === 'throttle_change');
+      expect(committedThrottleEvents).toHaveLength(1);
+      expect(committedThrottleEvents[0]).toMatchObject({ type: 'throttle_change', tier: 2, prevTier: 1 });
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0); // audio routed once via soundEngine.consumeSimEvents
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+      expect(readPersistedShiftedThrottle()).toBe(true);
+    } finally {
+      playThrottleSpy.mockRestore();
+      consumeAudioSpy.mockRestore();
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('51. [Wave-20B Bug 2 P1] Bunker dead-zone touches (y=851..900 outside Cool Pad & Armory pill) capture strictly as ui without aim snap, buffered fire, or overheat, while rawY=850 still aims legally', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & { leftClickBufferMs: number };
+
+    // Enter touch mode at a known highway aim point (270, 500 -> aim 270, 458)
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+    s.leftClickBuffered = false;
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.sim.turret.fireCooldown = 0;
+    const shotsBefore = s.sim.turret.shotsFired;
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+
+    // Every bunker dead-zone coordinate in y=851..900 outside TOUCH_ARMORY_PILL_HIT_RECT (8..112) & TOUCH_COOL_PAD_HIT_RECT (414..532)
+    // MUST capture strictly as 'ui' (NEVER set pointerDownLeft, leftClickBufferMs, aimX/aimY, or fire!)
+    for (const [pid, x, y, label] of [
+      [10, 410, 875, '4px left of Cool Pad'],
+      [11, 270, 875, 'turret deck center'],
+      [12, 116, 875, '4px right of Armory pill'],
+      [13, 413, 851, '1px left of Cool Pad top edge'],
+      [14, 113, 851, '1px right of Armory pill top edge'],
+      [15, 4, 875, 'left bunker margin'],
+      [16, 536, 875, 'right bunker margin'],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, x, y, true, true));
+      expect(s.touchTracker.isUiPointerCaptured(pid), `${label}: captured as ui`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: aim not active`).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld(), `${label}: cool pad not held`).toBe(false);
+      expect(s.pointerDownLeft, `${label}: pointerDownLeft false`).toBe(false);
+      expect(s.leftClickBuffered, `${label}: leftClickBuffered false`).toBe(false);
+      expect(s.leftClickBufferMs, `${label}: leftClickBufferMs 0`).toBe(0);
+      expect(s.aimX, `${label}: aimX unchanged`).toBe(270);
+      expect(s.aimY, `${label}: aimY unchanged`).toBe(458);
+      expect(s.computeHoldFire(), `${label}: computeHoldFire false`).toBe(false);
+
+      // Stepping sim while held in bunker dead-zone MUST NOT fire or add heat!
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.turret.shotsFired, `${label}: zero misfired shots`).toBe(shotsBefore);
+      expect(s.sim.turret.heat, `${label}: zero misfire heat`).toBe(0);
+
+      s.input.emit('pointerup', makePointer(pid, x, y, true, false));
+      expect(s.touchTracker.isUiPointerCaptured(pid), `${label}: ui released`).toBe(false);
+      expect(s.pillPointerCaptured, `${label}: pillPointerCaptured cleared`).toBe(false);
+    }
+
+    // Multi-touch safety: Finger #1 holds highway aim (220, 480 -> aim 220, 438) while Finger #2 misses Cool Pad at (410, 875)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(20, 220, 480, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerdown', makePointer(21, 410, 875, true, true));
+    expect(s.touchTracker.isUiPointerCaptured(21)).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makePointer(21, 410, 875, true, false));
+    s.input.emit('pointerup', makePointer(20, 220, 480, true, false));
+
+    // Legal defense-line ceiling rawY = 850 STILL aims cleanly (aimY = 808 = TOUCH_AIM_MAX_Y)!
+    for (const [pid, x] of [
+      [30, 116],
+      [31, 270],
+      [32, 410],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, x, 850, true, true));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.aimX).toBe(x);
+      expect(s.aimY).toBe(808);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(pid, x, 850, true, false));
+    }
 
     s.events.emit('shutdown');
   });

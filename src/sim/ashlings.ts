@@ -574,6 +574,7 @@ export function isEliteAffixAllowedOnTide(
 /**
  * Pure deterministic transformer that applies a T10+ elite affix onto a non-Boss `AsherSpec`.
  * - Rejects Boss / Tidebringer specs, invalid affix IDs, already-affixed specs (no double-stack),
+ *   `'scorch-wake'` on ranged `stopRange > 0` species (`#5 ember-spitter`, `#8 scorch-hexer`),
  *   and disallowed tides (e.g. T1–T9 or `'bastion'` on T10) by returning `spec` unchanged by reference.
  * - Sanitizes all core and optional numeric fields so corrupted `NaN`/`Infinity`/negative inputs
  *   cannot leak through even on fields untouched by the active affix.
@@ -581,7 +582,7 @@ export function isEliteAffixAllowedOnTide(
  *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(16, 35% HP)`
  *   with `35%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
  * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies `+5` strictly on
- *   contact breach (never double-dipping ranged `#8 scorch-hexer` spit heat).
+ *   contact breach (never double-dipping ranged spit heat even on synthetic fixtures).
  */
 export function applyEliteAffixToSpec(
   spec: AsherSpec,
@@ -595,6 +596,13 @@ export function applyEliteAffixToSpec(
     return spec;
   }
   if (tideNumber !== undefined && !isEliteAffixAllowedOnTide(affixId, tideNumber)) {
+    return spec;
+  }
+  if (
+    affixId === 'scorch-wake' &&
+    Number.isFinite(spec.stopRange) &&
+    (spec.stopRange ?? 0) > 0
+  ) {
     return spec;
   }
 

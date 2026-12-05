@@ -268,7 +268,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(card.ruleHook.ruleChangeSummary).toContain('0.80 秒');
     expect(card.ruleHook.ruleChangeSummary).toContain('65%');
     expect(card.ruleHook.ruleChangeSummary).toContain('112%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('+18%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('+14%');
     expect(card.ruleHook.ruleChangeSummary).toContain('未启新脉涌连射超 2.20 秒');
     expect(card.ruleHook.ruleChangeSummary).not.toContain('同档连续开火超 2.20 秒');
     expect(card.ruleHook.ruleChangeSummary).toContain('130%');
@@ -595,15 +595,14 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const card = EXPANSION_CARD_BY_ID['ballistics-skewer-rupture']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'ashrain', 'mawbore']);
     expect(eff.firstHitDamageMultiplier).toBe(0.94);
-    expect(eff.perPierceDamageBonus).toBe(0.22);
+    expect(eff.perPierceDamageBonus).toBe(0.18);
     expect(eff.maxRampStacks).toBe(4);
     expect(eff.totalPierceRampHardCap).toBe(2.75);
     expect(eff.ruptureIncomingBonus).toBe(0.18);
-    expect(card.oneLiner).toBe('首击94%，每穿+22%伤，贯穿目标刻18%易伤');
+    expect(card.oneLiner).toBe('首击94%，每穿+18%伤，贯穿目标刻18%易伤');
     expect(card.ruleHook.ruleChangeSummary).toContain('94%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('+22%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('2.75x');
     expect(card.ruleHook.ruleChangeSummary).toContain('+18%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('2.75x');
 
     // Verify excludedTurrets blocks drafting #28 on cinderlob, ashrain, and mawbore
     for (const excludedId of ['cinderlob', 'ashrain', 'mawbore'] as const) {
@@ -668,9 +667,9 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
       expect(state.ashers[n]!.ruptureMarkTicksLeft).toBeGreaterThan(0);
       expect(state.ashers[n]!.ruptureBonusRatio).toBeCloseTo(eff.ruptureIncomingBonus, 4);
     }
-    // 4th & 5th hits stay unclipped (2.29x & 2.72x < 2.75x), while 6th+ hits clamp at 2.75x hard cap!
-    expect(hits[3]!.damage).toBeCloseTo(baseDmg * 2.29, 2);
-    expect(hits[4]!.damage).toBeCloseTo(baseDmg * 2.72, 2);
+    // 4th & 5th hits stay unclipped (2.17x & 2.56x < 2.75x), while 6th+ hits clamp at 2.75x hard cap!
+    expect(hits[3]!.damage).toBeCloseTo(baseDmg * 2.17, 2);
+    expect(hits[4]!.damage).toBeCloseTo(baseDmg * 2.56, 2);
     expect(hits[5]!.damage).toBeCloseTo(baseDmg * 2.75, 2);
     expect(hits[7]!.damage).toBeCloseTo(baseDmg * 2.75, 2);
 
@@ -1243,7 +1242,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.forgeCooldownSec).toBe(0.45);
     expect(eff.maxShieldForgedPerTide).toBe(36);
     expect(eff.empoweredDamageMultiplier).toBe(1.32);
-    expect(eff.unempoweredDirectDamageMultiplier).toBe(0.92);
+    expect(eff.unempoweredDirectDamageMultiplier).toBe(0.95);
     expect(eff.empoweredWindowSec).toBe(0.4);
     expect(eff.empoweredMaxShots).toBe(4);
 
@@ -1268,12 +1267,12 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(state.cardMods.ventBarrierHp).toBe(14);
     expect(state.cardMods.ventBarrierMax).toBeGreaterThanOrEqual(eff.minMaxBarrier); // 48
 
-    // Tier 2 empowered volley spends 6 shield (14 -> 8), gives full 1.32x dmg (NOT 0.92 * 1.32), +18% shred, +(15*0.75)/5 knockback per pellet
+    // Tier 2 empowered volley spends 4 shield (14 -> 10), gives full 1.32x dmg (NOT 0.95 * 1.32), +18% shred, +(15*0.75)/5 knockback per pellet
     const shotEvs = stepSim(state, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
     const discharges = shotEvs.filter((e): e is ShieldDischargeEvent => e.type === 'shield_discharge');
     expect(discharges.length).toBe(1);
     expect(discharges[0]!.shieldSpent).toBe(eff.shieldCostPerTrigger);
-    expect(state.cardMods.ventBarrierHp).toBe(8);
+    expect(state.cardMods.ventBarrierHp).toBe(10);
     expect(state.projectiles.length).toBe(5);
     for (const p of state.projectiles) {
       expect(p.isShieldEmpowered).toBe(true);
@@ -1292,7 +1291,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(state.turret.overheated).toBe(true);
     expect(state.cardMods.ventBarrierHp).toBe(0);
 
-    // Clean drain: 14 -> 8 -> 2 (2 < 6 does not discharge), then +4 forged -> 6 -> 0 exposing 1.22x vulnerability!
+    // Clean drain: 14 -> 10 -> 6 -> 2 (2 < 4 does not discharge), then +4 forged -> 6 -> 2, set 4 -> 0 exposing 1.16x vulnerability!
     const drainSim = createSimState(4904, {
       maxHp: 100,
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 50, fireRate: 10, heatPerShot: 1, coolRate: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0 },
@@ -1303,24 +1302,29 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     keepCombatOpen(drainSim);
     applyUpgradeCard(drainSim, 'survival-aegis-discharge');
     expect(drainSim.cardMods.ventBarrierHp).toBe(14);
-    // 1st discharge -> 8
+    // 1st discharge -> 10
     stepSim(drainSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
-    expect(drainSim.cardMods.ventBarrierHp).toBe(8);
-    // Step 24 ticks (0.40s empower window expires & 0.30s discharge cd ready) then 2nd discharge -> 2
+    expect(drainSim.cardMods.ventBarrierHp).toBe(10);
+    // Step 24 ticks (0.40s empower window expires & 0.30s discharge cd ready) then 2nd discharge -> 6
+    stepAndCollect(drainSim, 24, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    drainSim.turret.fireCooldown = 0;
+    stepSim(drainSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
+    expect(drainSim.cardMods.ventBarrierHp).toBe(6);
+    // Step 24 ticks then 3rd discharge -> 2
     stepAndCollect(drainSim, 24, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
     drainSim.turret.fireCooldown = 0;
     stepSim(drainSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
     expect(drainSim.cardMods.ventBarrierHp).toBe(2);
-    // Step 24 ticks then attempt discharge at 2 (< 6) -> stays 2; add 4 (as from Tier-0 forge) -> 6 -> discharge to exact 0!
+    // Step 24 ticks then attempt discharge at 2 (< 4) -> stays 2; set 4 (as from Tier-0 forge) -> discharge to exact 0!
     stepAndCollect(drainSim, 24, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
     drainSim.turret.fireCooldown = 0;
     stepSim(drainSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
     expect(drainSim.cardMods.ventBarrierHp).toBe(2);
-    drainSim.cardMods.ventBarrierHp = 6;
+    drainSim.cardMods.ventBarrierHp = 4;
     drainSim.turret.fireCooldown = 0;
     stepSim(drainSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
     expect(drainSim.cardMods.ventBarrierHp).toBe(0);
-    // Verify enemy breach at 0 shield now suffers 1.22x incoming damage!
+    // Verify enemy breach at 0 shield now suffers 1.16x incoming damage!
     drainSim.projectiles.length = 0;
     drainSim.ashers.push(
       makeTestAsher({ id: 499, x: TURRET_X, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 10 }),
@@ -1328,7 +1332,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const drainBreach = stepSim(drainSim, { aimX: TURRET_X, aimY: 400, holdFire: false }).find(
       (e): e is TurretHitEvent => e.type === 'turret_hit',
     )!;
-    expect(drainBreach.damage).toBeCloseTo(12.2, 2);
+    expect(drainBreach.damage).toBeCloseTo(11.6, 2);
 
     // Tier 1 hits do NOT forge shield and deal 0.92x unempowered direct damage; Tier 0 2 hits forge +4 subject to 0.25s (15-tick) forge cooldown!
     const refillSim = createSimState(4902, {
@@ -1375,7 +1379,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     keepCombatOpen(mortarAegisSim);
     applyUpgradeCard(mortarAegisSim, 'survival-aegis-discharge');
     stepSim(mortarAegisSim, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 1 });
-    expect(mortarAegisSim.projectiles[0]!.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92, 2);
+    expect(mortarAegisSim.projectiles[0]!.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.95, 2);
     expect(mortarAegisSim.projectiles[0]!.burnDps).toBeCloseTo(cinderOpts.turretSpec.burnDps ?? 0, 2);
 
     // P2-3: #49 + #05 ricochet isAegisForgeShot parity (inline pierce=0 vs spawned child pierce=1 both do NOT forge on bounce hit)
@@ -1991,8 +1995,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
         const speed = Math.hypot(p.vx, p.vy);
         const ux = p.vx / speed;
         const uy = p.vy / speed;
-        const t1 = makeTestAsher({ id: 230, x: p.x + ux * 60, y: p.y + uy * 60, hp: 20, maxHp: 20 });
-        // Place t2 beyond t1's 65*0.75=48.75px (+14r=62.75px) overkill cone reach so bullet pierces t1 and directly kills t2 with #28 2nd-hit ramp!
+        const t1 = makeTestAsher({ id: 230, x: p.x + ux * 60, y: p.y + uy * 60, hp: 200, maxHp: 200 });
+        // Place t2 beyond t1 so bullet pierces sturdy t1 and directly kills t2 with #28 2nd-hit ramp, firing the volley's single #35 overkill blast!
         const t2 = makeTestAsher({ id: 231, x: p.x + ux * 160, y: p.y + uy * 160, hp: 5, maxHp: 5 });
         // Place heavy behind t2 inside the 90° directional cone (dist = hypot(35, 18) = 39.4px <= 62.75px!)
         heavy = makeTestAsher({
@@ -2009,11 +2013,11 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     }
     expect(placed).toBe(true);
     const blasts = allEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
-    expect(blasts.length).toBeGreaterThanOrEqual(2); // both t1 and t2 triggered overkill blasts (non-recursively)
-    // t2 took banked (1.02x) * #28 2nd-hit (1.22x) * #35 (0.88x) = 109.5072 dmg -> overkill = 104.5072 -> blast = * 0.45!
-    const expectedT2Overkill = 100 * 1.02 * 1.22 * 0.88 - 5;
+    expect(blasts.length).toBe(1);
+    // t2 took banked (1.02x) * #28 2nd-hit (1.18x) * #35 (0.88x) = 105.9168 dmg -> overkill = 100.9168 -> blast = * 0.45!
+    const expectedT2Overkill = 100 * 1.02 * 1.18 * 0.88 - 5;
     const expectedBlastDmg = expectedT2Overkill * 0.45;
-    expect(blasts[1]!.damage).toBeCloseTo(expectedBlastDmg, 2);
+    expect(blasts[0]!.damage).toBeCloseTo(expectedBlastDmg, 2);
     const heavyArmorMult = ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 80 * (1 - 0.4));
     expect(500 - heavy!.hp).toBeCloseTo(expectedBlastDmg * heavyArmorMult, 2);
   });
@@ -2255,18 +2259,18 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     );
     const partialBreachEvs = stepSim(partialSim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const partialHit = partialBreachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit')!;
-    expect(partialHit.damage).toBeCloseTo(9.76, 2);
-    expect(partialSim.hp).toBeCloseTo(90.24, 2);
+    expect(partialHit.damage).toBeCloseTo(8, 2);
+    expect(partialSim.hp).toBeCloseTo(92, 2);
     expect(partialSim.cardMods.ventBarrierHp).toBe(0);
 
-    // Next attack at 0 shield ALSO applies 1.22x -> 12.2 hull loss
+    // Next attack at 0 shield (genuinely unshielded before hit) DOES apply 1.16x -> 11.6 hull loss
     partialSim.ashers.push(
       makeTestAsher({ id: 911, x: TURRET_X, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 10 }),
     );
     const unshieldedBreachEvs = stepSim(partialSim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const unshieldedHit = unshieldedBreachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit')!;
-    expect(unshieldedHit.damage).toBeCloseTo(12.2, 2);
-    expect(partialSim.hp).toBeCloseTo(78.04, 2);
+    expect(unshieldedHit.damage).toBeCloseTo(11.6, 2);
+    expect(partialSim.hp).toBeCloseTo(80.4, 2);
   });
 
   it('Regression: #21 mid-surge upshift scales heatUpgradeDelta by 0.65x floor (no free 0->3 heat bypass!), and #22 getEffectiveTurretBlastRadius matches redline mortar blast', () => {
@@ -2849,7 +2853,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(outHits[0]!.damage).toBeCloseTo(baseDmg * 0.94, 2);
     expect(out1.ruptureMarkTicksLeft ?? 0).toBe(0);
     expect(outHits[1]!.targetId).toBe(out2.id);
-    expect(outHits[1]!.damage).toBeCloseTo(baseDmg * 1.22, 2);
+    expect(outHits[1]!.damage).toBeCloseTo(baseDmg * 1.18, 2);
     expect(out2.ruptureMarkTicksLeft).toBeGreaterThan(0);
 
     // Wait until blade transitions to return phase, then place 2 fresh enemies along the return flank arc!
@@ -2888,9 +2892,9 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(placedReturnTargets).toBe(true);
     const retHits = retEvs.filter((e): e is HitEvent => e.type === 'hit' && (e.targetId === 982 || e.targetId === 983));
     expect(retHits.length).toBe(2);
-    // Return phase reset piercedCount -> 1st hit 0.94x * 1.34, 2nd hit 1.22x * 1.34!
+    // Return phase reset piercedCount -> 1st hit 0.94x * 1.34, 2nd hit 1.18x * 1.34!
     expect(retHits[0]!.damage).toBeCloseTo(baseDmg * retMult * 0.94, 2);
-    expect(retHits[1]!.damage).toBeCloseTo(baseDmg * retMult * 1.22, 2);
+    expect(retHits[1]!.damage).toBeCloseTo(baseDmg * retMult * 1.18, 2);
 
     // 2. #35 return overkill + #36 outbound/return dual attach + #42 anchor/chain + #56 hover circle relay!
     const multiBladeSim = createSimState(9602, {
@@ -3101,7 +3105,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.staleTierThresholdSec).toBeLessThan(eff.triggerCooldownSec);
     expect(eff.minShots).toBe(1);
     expect(eff.maxShots).toBe(4);
-    expect(eff.bonusCritChance).toBe(0.18);
+    expect(eff.bonusCritChance).toBe(0.14);
 
     // 1. Shifting tier while gearshiftCooldownTicks > 0 MUST NOT reset sameTierFiringTicks!
     const taxSim = createSimState(10101, {
@@ -3767,14 +3771,14 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.shieldRefillAmount).toBe(4);
     expect(eff.forgeCooldownSec).toBe(0.45);
     expect(eff.maxShieldForgedPerTide).toBe(36);
-    expect(eff.shieldCostPerTrigger).toBe(6);
+    expect(eff.shieldCostPerTrigger).toBe(4);
     expect(eff.minDischargeIntervalSec).toBe(0.3);
     expect(eff.empoweredWindowSec).toBe(0.4);
     expect(eff.empoweredMaxShots).toBe(4);
     expect(eff.empoweredDamageMultiplier).toBe(1.32);
     expect(eff.empoweredArmorShredBonus).toBe(0.18);
-    expect(eff.unempoweredDirectDamageMultiplier).toBe(0.92);
-    expect(eff.unshieldedIncomingDamageMultiplier).toBe(1.22);
+    expect(eff.unempoweredDirectDamageMultiplier).toBe(0.95);
+    expect(eff.unshieldedIncomingDamageMultiplier).toBe(1.16);
 
     const sim = createSimState(10701, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 50, fireRate: 10, pierce: 4, knockback: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, coolRate: 0, maxHeat: 10_000 },
@@ -3788,7 +3792,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(sim.cardMods.ventBarrierMax).toBe(48);
     expect(sim.cardMods.ventBarrierHp).toBe(14);
 
-    // 1. Tier 1 firing does NOT spend shield, does NOT forge shield, and deals 0.92x unempowered damage!
+    // 1. Tier 1 firing does NOT spend shield, does NOT forge shield, and deals 0.95x unempowered damage!
     for (let i = 0; i < 4; i += 1) {
       sim.ashers.push(makeTestAsher({ id: 700 + i, x: TURRET_X, y: 650 - i * 45, hp: 5000, maxHp: 5000 }));
     }
@@ -3796,35 +3800,35 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(t1Evs.filter((e) => e.type === 'shield_discharge').length).toBe(0);
     expect(sim.cardMods.ventBarrierHp).toBe(14);
     const t1Hit = t1Evs.find((e): e is HitEvent => e.type === 'hit')!;
-    expect(t1Hit.damage).toBeCloseTo(50 * 0.92, 2);
+    expect(t1Hit.damage).toBeCloseTo(50 * 0.95, 2);
 
-    // 2. Tier 0 firing forges +4 shield on 2 hits and enters 15-tick (0.25s) forge cooldown!
+    // 2. Tier 0 firing forges +4 shield on 2 hits and enters 27-tick (0.45s) forge cooldown!
     sim.projectiles.length = 0;
     sim.turret.fireCooldown = 0;
     const t0Evs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0, throttleTier: 0 }));
     expect(t0Evs.filter((e) => e.type === 'shield_discharge').length).toBe(0);
     expect(sim.cardMods.ventBarrierHp).toBe(18);
 
-    // 3. Tier 2 firing spends 6 shield -> full 1.32x dmg (NOT 0.92*1.32), +18% shred, +15 * 0.75 = 11.25 px knockback, opens 0.40s / 3 remaining shots window!
+    // 3. Tier 2 firing spends 4 shield -> full 1.32x dmg (NOT 0.95*1.32), +18% shred, +15 * 0.75 = 11.25 px knockback, opens 0.40s / 3 remaining shots window!
     sim.projectiles.length = 0;
     sim.turret.fireCooldown = 0;
     const t2Evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 2 });
     const discharges = t2Evs.filter((e): e is ShieldDischargeEvent => e.type === 'shield_discharge');
     expect(discharges.length).toBe(1);
-    expect(discharges[0]!.shieldSpent).toBe(6);
-    expect(sim.cardMods.ventBarrierHp).toBe(12);
+    expect(discharges[0]!.shieldSpent).toBe(4);
+    expect(sim.cardMods.ventBarrierHp).toBe(14);
     const empProj = sim.projectiles[0]!;
     expect(empProj.isShieldEmpowered).toBe(true);
     expect(empProj.damage).toBeCloseTo(50 * 1.32, 2);
     expect(empProj.armorShredBonus).toBeCloseTo(0.18, 4);
     expect(empProj.knockback).toBeCloseTo(15 * ROAD_TO_WORLD_SCALE, 2);
 
-    // 4. Unshielded external damage = 1.22x
+    // 4. Unshielded external damage = 1.16x
     sim.projectiles.length = 0;
     sim.cardMods.ventBarrierHp = 0;
     sim.ashers = [makeTestAsher({ id: 710, x: TURRET_X, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 10 })];
     const hitEv = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false }).find((e): e is TurretHitEvent => e.type === 'turret_hit')!;
-    expect(hitEv.damage).toBeCloseTo(12.2, 2);
+    expect(hitEv.damage).toBeCloseTo(11.6, 2);
   });
 
   it('[Audit #8] #55 shoulder-autocannon: 0.90x FR / 1.08x heat, heat-normalized silent charge strictly in Tier 1/2/3 (10 heat/charge, 10 dmg, 400 range, cap 12, start 3), unload on holdFire:false/Tier 0 only (not overheated), lead-aim intercepts sprinter, and full isDeployableShot isolation', () => {
@@ -4106,11 +4110,11 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('redlineHeatMultiplier: 0.88');
     expect(doc).toContain('redlineArmorShredBonus: 0.04');
     expect(doc).toContain('firstHitDamageMultiplier: 0.94');
-    expect(doc).toContain('perPierceDamageBonus: 0.22');
+    expect(doc).toContain('perPierceDamageBonus: 0.18');
     expect(doc).toContain('maxRampStacks: 4');
     expect(doc).toContain('totalPierceRampHardCap: 2.75');
     expect(doc).toContain('ruptureIncomingBonus: 0.18');
-    expect(doc).toContain('首击94%，每穿+22%伤，贯穿目标刻18%易伤');
+    expect(doc).toContain('首击94%，每穿+18%伤，贯穿目标刻18%易伤');
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
     expect(doc).toContain('bankedDamageMultiplier: 1.02');
@@ -4138,7 +4142,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('empoweredMaxShots: 4');
     expect(doc).toContain('empoweredDamageMultiplier: 1.32');
     expect(doc).toContain('empoweredArmorShredBonus: 0.18');
-    expect(doc).toContain('unempoweredDirectDamageMultiplier: 0.92');
+    expect(doc).toContain('unempoweredDirectDamageMultiplier: 0.95');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']");
     expect(doc).toContain('turretFireRate: 3.2');
     expect(doc).toContain('turretDamage: 10');
@@ -4210,13 +4214,13 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     for (const d of shotDamages) {
       expect(d).toBeCloseTo(ashrainOpts.turretSpec.damage * 1.32, 2);
     }
-    // Strictly ONE shield_discharge event (14 -> 8) paid for all 4 bullets!
+    // Strictly ONE shield_discharge event (14 -> 10) paid for all 4 bullets!
     expect(first4Evs.filter((e) => e.type === 'shield_discharge').length).toBe(1);
-    expect(rapidSim.cardMods.ventBarrierHp).toBe(8);
+    expect(rapidSim.cardMods.ventBarrierHp).toBe(10);
     expect(rapidSim.expansionMods!.aegisEmpoweredShotsLeft).toBe(0);
     expect(rapidSim.expansionMods!.aegisEmpoweredRemainingTicks).toBe(0);
 
-    // 5th shot once 0.30s discharge cd is ready spends next 6 shield (8 -> 2) and starts fresh window
+    // 5th shot once 0.30s discharge cd is ready spends next 4 shield (10 -> 6) and starts fresh window
     const nextEvs: SimEvent[] = [];
     let fifthEmpowered = false;
     for (let t = 0; t < 25 && !fifthEmpowered; t += 1) {
@@ -4231,9 +4235,9 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     }
     expect(fifthEmpowered).toBe(true);
     expect(nextEvs.filter((e) => e.type === 'shield_discharge').length).toBe(1);
-    expect(rapidSim.cardMods.ventBarrierHp).toBe(2);
+    expect(rapidSim.cardMods.ventBarrierHp).toBe(6);
 
-    // 2. Ultra-fast depletion (< 18 ticks) STILL waits for 0.30s (18-tick) dischargeCooldown before spending next 6 shield!
+    // 2. Ultra-fast depletion (< 18 ticks) STILL waits for 0.30s (18-tick) dischargeCooldown before spending next 4 shield!
     const ultraFastSim = createSimState(18702, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4264,10 +4268,10 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     }
     // Shots 1..4 empowered from 1 spend; Shot 5 (at tick 5 < 18t cd) MUST be unempowered and spend 0 shield!
     expect(ultraEmpowered).toEqual([true, true, true, true, false]);
-    expect(ultraFastSim.cardMods.ventBarrierHp).toBe(8);
-    expect(ultraFastSim.projectiles[ultraFastSim.projectiles.length - 1]!.damage).toBeCloseTo(50 * 0.92, 2);
+    expect(ultraFastSim.cardMods.ventBarrierHp).toBe(10);
+    expect(ultraFastSim.projectiles[ultraFastSim.projectiles.length - 1]!.damage).toBeCloseTo(50 * 0.95, 2);
 
-    // 3. Slow ridgebreaker gets 1 empowered shot per 6 shield, Tier 1 does not consume window while window ticks down unconditionally, and tide start resets window
+    // 3. Slow ridgebreaker gets 1 empowered shot per 4 shield, Tier 1 does not consume window while window ticks down unconditionally, and tide start resets window
     const slowOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     const slowSim = createSimState(18703, {
       ...slowOpts,
@@ -4279,7 +4283,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     });
     applyUpgradeCard(slowSim, 'survival-aegis-discharge');
     stepSim(slowSim, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
-    expect(slowSim.cardMods.ventBarrierHp).toBe(8);
+    expect(slowSim.cardMods.ventBarrierHp).toBe(10);
     expect(slowSim.expansionMods!.aegisEmpoweredRemainingTicks).toBe(24);
     expect(slowSim.expansionMods!.aegisEmpoweredShotsLeft).toBe(3);
 
@@ -5118,8 +5122,8 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     const overflowEvs = stepSim(overflowSim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const hitEv = overflowEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit')!;
     expect(hitEv).toBeDefined();
-    expect(hitEv.damage).toBeCloseTo(35.38, 2);
-    expect(overflowSim.hp).toBeCloseTo(64.62, 2);
+    expect(hitEv.damage).toBeCloseTo(29, 2);
+    expect(overflowSim.hp).toBeCloseTo(71, 2);
     expect(overflowSim.cardMods.ventBarrierHp).toBe(0);
 
     // 2. Fully absorbed hit (10-HP barrier + 10-dmg hit) takes 0 hull damage
@@ -5567,9 +5571,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
       .filter((e): e is HitEvent => e.type === 'hit')
       .sort((a, b) => a.piercedCount - b.piercedCount);
     expect(hits[0]!.damage).toBeCloseTo(baseDmg * 0.94, 2);
-    // 5th target (piercedCount=4): 1 + 4*0.21 + 4*0.22 = 2.72x (< 2.75x cap!)
-    expect(hits[4]!.damage).toBeCloseTo(baseDmg * 2.72, 2);
-    // 6th target (piercedCount=5): 1 + 5*0.21 + 4*0.22 = 2.93 -> capped at 2.75x!
+    // 5th target (piercedCount=4): 1 + 4*0.21 + 4*0.18 = 2.56x (< 2.75x cap!)
+    expect(hits[4]!.damage).toBeCloseTo(baseDmg * 2.56, 2);
+    // 6th target (piercedCount=5): 1 + 5*0.21 + 4*0.18 = 2.77 -> capped at 2.75x!
     expect(hits[5]!.damage).toBeCloseTo(baseDmg * 2.75, 2);
 
     // Isolated Boss (piercedCount=0, hadPriorHit=false): 1st hit deals 0.94x and does NOT apply solo-Boss Rupture Mark;
@@ -5611,9 +5615,8 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     expect(eff49.tideStartShield).toBe(14);
     const meta49 = getCardVisualMeta('survival-aegis-discharge')!;
     expect(/\d/.test(meta49.cardSummary)).toBe(false);
-    expect(meta49.detailSummary).toContain('未强化直伤 92%');
+    expect(meta49.detailSummary).toContain('未强化直伤 95%');
     expect(meta49.detailSummary).toContain('单持限 24，搭泄压罩限 36');
-    expect(meta49.detailSummary).toContain('未强化直伤 92%');
 
     // Cross-tide retention cap is 36 with #16 (preserving #16's own retention) and 24 for solo #49!
     const capSim = createSimState(95071, {

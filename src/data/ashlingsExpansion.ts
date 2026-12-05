@@ -1024,20 +1024,218 @@ export interface AshlingEliteTideSchedule {
   readonly replaceBaseCount?: number;
 }
 
+const CINDER_BROOD_FISSION_VARIANT: AshlingEliteVariantDef = {
+  id: 'cinder-brood-fission',
+  baseAshlingId: 'cinder-brood',
+  affixId: 'fission',
+  name: '裂核烬巢母虫',
+  debutTide: 12,
+  cue: '裂核精英 · 击杀除2只烬镖外再裂1只灰螨，优先远距清核',
+};
+
+const SLAG_AEGIS_BASTION: AshlingEliteVariantDef = {
+  id: 'slag-aegis-bastion',
+  baseAshlingId: 'slag-aegis',
+  affixId: 'bastion',
+  name: '磐甲熔渣盾卫',
+  debutTide: 11,
+  cue: '1.3×磐甲阻穿厚盾78%减伤 · 破甲碎盾即现脆核',
+};
+
+const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
+  id: 'flare-skitter-surge',
+  baseAshlingId: 'flare-skitter',
+  affixId: 'surge',
+  name: '疾袭燃爆疾虫',
+  debutTide: 11,
+  cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
+};
+
+const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
+  id: 'ash-warder-surge',
+  baseAshlingId: 'ash-warder',
+  affixId: 'surge',
+  name: '疾袭灰幕护卫',
+  debutTide: 12,
+  cue: '提速22%紧跟前排撑开32%减伤灰幕 · 先狙断幕',
+};
+
 /**
- * Empty in Commit E0 so live T1–T20 spawns and golden hashes stay 100% bit-identical.
- * Commits E1..E12 register 1 species elite variant per commit.
+ * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
+ * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
+ * - Commit E2: #7 slag-aegis (`slag-aegis-bastion`, bastion T11+)
+ * - Commit E3: #10 flare-skitter (`flare-skitter-surge`, surge T11+)
+ * - Commit E4: #9 ash-warder (`ash-warder-surge`, surge T12+)
  */
-export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [];
+export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
+  CINDER_BROOD_FISSION_VARIANT,
+  SLAG_AEGIS_BASTION,
+  FLARE_SKITTER_SURGE_VARIANT,
+  ASH_WARDER_SURGE,
+];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   Record<string, AshlingEliteVariantDef>
-> = {};
+> = {
+  [CINDER_BROOD_FISSION_VARIANT.id]: CINDER_BROOD_FISSION_VARIANT,
+  [SLAG_AEGIS_BASTION.id]: SLAG_AEGIS_BASTION,
+  [FLARE_SKITTER_SURGE_VARIANT.id]: FLARE_SKITTER_SURGE_VARIANT,
+  [ASH_WARDER_SURGE.id]: ASH_WARDER_SURGE,
+};
 
 /**
- * Empty in Commit E0 so live T1–T20 schedules stay 100% untouched.
- * Commits E1..E12 populate per-tide elite schedules incrementally (T10+ only, zero bastion on T10).
+ * Per-tide 1:1 `replaceBaseCount` elite replacement schedules (T10+ only; zero bastion on T10;
+ * T1–T10, T15 & T20 Tidebringer tides strictly untouched so Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
+ * - Commit E1: #11 cinder-brood (`fission`) on T12/T14/T16/T19
+ * - Commit E2: #7 slag-aegis (`bastion`) on T11/T14/T17/T19
+ * - Commit E3: #10 flare-skitter (`surge`) on T11/T13/T16/T18
+ * - Commit E4: #9 ash-warder (`surge`) on T12/T14/T17/T18
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
-> = {};
+> = {
+  11: [
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 4.9,
+      intervalSec: 4.5,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 5.9,
+      intervalSec: 1.35,
+      replaceBaseCount: 1,
+    },
+  ],
+  12: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 3.5,
+      intervalSec: 3.0,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 5.5,
+      intervalSec: 4.4,
+      replaceBaseCount: 1,
+    },
+  ],
+  13: [
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 3.8,
+      intervalSec: 1.8,
+      replaceBaseCount: 1,
+    },
+  ],
+  14: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 3.2,
+      intervalSec: 2.7,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 5.1,
+      intervalSec: 4.6,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 6.1,
+      intervalSec: 4.8,
+      replaceBaseCount: 1,
+    },
+  ],
+  16: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 4.0,
+      intervalSec: 3.8,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 2,
+      startDelaySec: 2.6,
+      intervalSec: 3.1,
+      replaceBaseCount: 2,
+    },
+  ],
+  17: [
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 8.0,
+      intervalSec: 3.8,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 9.6,
+      intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
+  ],
+  18: [
+    {
+      ashlingId: 'flare-skitter',
+      affixId: 'surge',
+      count: 2,
+      startDelaySec: 3.0,
+      intervalSec: 3.4,
+      replaceBaseCount: 2,
+    },
+    {
+      ashlingId: 'ash-warder',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 9.3,
+      intervalSec: 4.1,
+      replaceBaseCount: 1,
+    },
+  ],
+  19: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 2,
+      startDelaySec: 2.4,
+      intervalSec: 5.5,
+      replaceBaseCount: 2,
+    },
+    {
+      ashlingId: 'slag-aegis',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 7.6,
+      intervalSec: 3.6,
+      replaceBaseCount: 1,
+    },
+  ],
+};

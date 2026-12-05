@@ -4576,7 +4576,7 @@ describe('ProceduralSoundEngine', () => {
     const telePeakSum = teleGains.reduce((acc, g) => acc + (g.gain.ops[1]?.value ?? 0), 0);
     expect(telePeakSum).toBeLessThan(0.65);
 
-    // 2. Trigger: impactful metallic hydraulic slam + 3 staggered descending clang hits.
+    // 2. Trigger: delegates to zero-GC playBossInterruptStagger() (armor-break drop + crack + 2-step downward confirmation chime).
     const trigOscStart = mockCtx.oscillators.length;
     const trigBufStart = mockCtx.bufferSources.length;
     const trigFltStart = mockCtx.filters.length;
@@ -4590,25 +4590,27 @@ describe('ProceduralSoundEngine', () => {
 
     expect(trigOscs.length).toBe(4);
     expect(trigBufs.length).toBe(2);
-    expect(trigFilters.length).toBe(5);
+    expect(trigFilters.length).toBe(4);
     expect(trigGains.length).toBe(6);
 
-    // Hydraulic slam sub punch (128 -> 38 Hz sine) + pink LP shock + white BP hydraulic dump.
+    // Core armor-break drop (142 -> 42 Hz * pitch sine) + white BP shatter crack + pink LP recoil rumble.
     expect(trigOscs[0]?.type).toBe('sine');
-    expect(trigOscs[0]?.frequency.ops[0]?.value).toBeCloseTo(128, 3);
-    expect(trigOscs[0]?.frequency.ops[1]?.value).toBeCloseTo(38, 3);
-    expect(trigBufs[0]?.buffer).toBe(mockCtx.buffers[1]); // pink shock
-    expect(trigBufs[1]?.buffer).toBe(mockCtx.buffers[0]); // white hydraulic dump
+    const pitch = (trigOscs[0]?.frequency.ops[0]?.value ?? 0) / 142;
+    expect(pitch).toBeGreaterThanOrEqual(0.95);
+    expect(pitch).toBeLessThanOrEqual(1.05);
+    expect(trigOscs[0]?.frequency.ops[1]?.value).toBeCloseTo(42 * pitch, 3);
+    expect(trigBufs[0]?.buffer).toBe(mockCtx.buffers[0]); // white shatter crack
+    expect(trigBufs[1]?.buffer).toBe(mockCtx.buffers[1]); // pink recoil rumble
 
-    // 3 descending staggered metallic clangs (+12ms 1120->740, +95ms 840->520, +185ms 590->330).
-    const clangOffsets = [0.012, 0.095, 0.185] as const;
-    const clangStarts = [1120, 840, 590] as const;
-    const clangEnds = [740, 520, 330] as const;
+    // Armor crack + 2 staggered descending confirmation chimes (+0ms 1480->380, +26ms 1046->880, +105ms 784->523 * pitch).
+    const stepOffsets = [0, 0.026, 0.105] as const;
+    const stepStarts = [1480, 1046, 784] as const;
+    const stepEnds = [380, 880, 523] as const;
     for (let i = 0; i < 3; i += 1) {
-      const clang = trigOscs[i + 1];
-      expect((clang?.startedAt ?? 0) - 1.0).toBeCloseTo(clangOffsets[i] ?? 0, 5);
-      expect(clang?.frequency.ops[0]?.value).toBeCloseTo(clangStarts[i] ?? 0, 3);
-      expect(clang?.frequency.ops[1]?.value).toBeCloseTo(clangEnds[i] ?? 0, 3);
+      const layer = trigOscs[i + 1];
+      expect((layer?.startedAt ?? 0) - 1.0).toBeCloseTo(stepOffsets[i] ?? 0, 5);
+      expect(layer?.frequency.ops[0]?.value).toBeCloseTo((stepStarts[i] ?? 0) * pitch, 3);
+      expect(layer?.frequency.ops[1]?.value).toBeCloseTo((stepEnds[i] ?? 0) * pitch, 3);
     }
 
     // Safe gain headroom: every individual peak < 0.35 and initial simultaneous slam sum < 0.75.

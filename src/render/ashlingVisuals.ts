@@ -1937,14 +1937,44 @@ function drawRingFast(
     );
     return;
   }
-  g.lineStyle(width, color, alpha);
-  g.beginPath();
-  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  let prevInX = cx + table[0]! * innerR;
+  let prevInY = cy + table[1]! * innerR;
+  let prevOutX = cx + table[0]! * outerR;
+  let prevOutY = cy + table[1]! * outerR;
+  const firstInX = prevInX;
+  const firstInY = prevInY;
+  const firstOutX = prevOutX;
+  const firstOutY = prevOutY;
+  g.fillStyle(color, alpha);
   for (let i = 1; i < count; i += 1) {
-    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+    const ux = table[i * 2]!;
+    const uy = table[i * 2 + 1]!;
+    const inX = cx + ux * innerR;
+    const inY = cy + uy * innerR;
+    const outX = cx + ux * outerR;
+    const outY = cy + uy * outerR;
+    g.beginPath();
+    g.moveTo(prevInX, prevInY);
+    g.lineTo(prevOutX, prevOutY);
+    g.lineTo(outX, outY);
+    g.lineTo(inX, inY);
+    g.closePath?.();
+    g.fillPath?.();
+    prevInX = inX;
+    prevInY = inY;
+    prevOutX = outX;
+    prevOutY = outY;
   }
+  g.beginPath();
+  g.moveTo(prevInX, prevInY);
+  g.lineTo(prevOutX, prevOutY);
+  g.lineTo(firstOutX, firstOutY);
+  g.lineTo(firstInX, firstInY);
   g.closePath?.();
-  g.strokePath();
+  g.fillPath?.();
 }
 
 function fillDiskFast(
@@ -3044,19 +3074,31 @@ export class AshlingShieldShatterPool {
         : SHIELD_SHATTER_DARK_STEEL_COLOR;
       const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
 
-      // 1. Crisp shield-shatter impact ring (<= 240ms)
+      // 1. Crisp shield-shatter impact ring (<= 240ms) with bright-only Pass-1 0x0d1015 dark contour backing
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
         const ringAlpha = ringPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
+          const ringWidth = 2.6 - 0.8 * ringT;
           drawRingFast(
             g,
             slot.x,
             slot.y + slot.radius * 0.1,
             slot.ringRadius,
             SHATTER_RING_UNIT_16,
-            2.6 - 0.8 * ringT,
+            ringWidth + 2.2,
+            0x0d1015,
+            0.86 * ringFade,
+            clipBounds,
+          );
+          drawRingFast(
+            g,
+            slot.x,
+            slot.y + slot.radius * 0.1,
+            slot.ringRadius,
+            SHATTER_RING_UNIT_16,
+            ringWidth,
             edgeColor,
             ringAlpha,
             clipBounds,
@@ -3814,22 +3856,64 @@ export class AshlingAuraCollapsePool {
       const ringPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
       const shardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
 
-      // 1. Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
+      const ringWidth = 2.8 - 1.0 * lifeT;
+      const radialLen = slot.shardHalfSize * 1.45;
+      const perpHalf = slot.shardHalfSize * 0.62;
+
+      // Pass 1 (bright-only): 0x0d1015 dark contour backing behind collapsing hex ring & 6 vertex diamond shards
+      // (!bright stays 100% single-pass unbacked so WCAG 2.3.1 |ΔL| <= 0.085 remains strictly intact)
+      if (slot.bright) {
+        const backAlpha = 0.86 * fade;
+        drawRingFast(
+          g,
+          slot.x,
+          slot.y,
+          slot.ringRadius,
+          HEX_UNIT_6,
+          ringWidth + 2.2,
+          0x0d1015,
+          backAlpha,
+          clipBounds,
+        );
+        const backRadialLen = radialLen + 2.6;
+        const backPerpHalf = perpHalf + 1.4;
+        g.fillStyle(0x0d1015, backAlpha);
+        for (let k = 0; k < 6; k += 1) {
+          const ux = HEX_UNIT_6[k * 2]!;
+          const uy = HEX_UNIT_6[k * 2 + 1]!;
+          const sx = slot.x + ux * slot.shardRadius;
+          const sy = slot.y + uy * slot.shardRadius;
+          const px = -uy * backPerpHalf;
+          const py = ux * backPerpHalf;
+          fillQuadFast(
+            g,
+            sx - ux * backRadialLen,
+            sy - uy * backRadialLen,
+            sx + px,
+            sy + py,
+            sx + ux * backRadialLen,
+            sy + uy * backRadialLen,
+            sx - px,
+            sy - py,
+            clipBounds,
+          );
+        }
+      }
+
+      // Pass 2: Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
       drawRingFast(
         g,
         slot.x,
         slot.y,
         slot.ringRadius,
         HEX_UNIT_6,
-        2.8 - 1.0 * lifeT,
+        ringWidth,
         ringColor,
         ringPeakAlpha * fade,
         clipBounds,
       );
 
-      // 2. Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
-      const radialLen = slot.shardHalfSize * 1.45;
-      const perpHalf = slot.shardHalfSize * 0.62;
+      // Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
       g.fillStyle(shardColor, shardPeakAlpha * fade);
       for (let k = 0; k < 6; k += 1) {
         const ux = HEX_UNIT_6[k * 2]!;
@@ -4875,6 +4959,7 @@ export const ASHLING_ELITE_BACKING_HEX = 0x0d1015;
 export const ASHLING_ELITE_BACKING_ALPHA = 0.84;
 
 const eliteHasOwn = Object.prototype.hasOwnProperty;
+const AFFIX_MITER_SCRATCH = new Float64Array(12);
 
 function fillAffixQuadNoStroke(
   g: AshlingVisualGraphicsLike,
@@ -4889,7 +4974,8 @@ function fillAffixQuadNoStroke(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -4902,10 +4988,10 @@ function fillAffixQuadNoStroke(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     if (clipBounds !== undefined) {
@@ -4919,15 +5005,17 @@ function fillAffixQuadNoStroke(
         qMaxY <= clipBounds.minY ||
         qMinY >= clipBounds.maxY
       ) {
-        return;
+        return false;
       }
     }
-    g.fillStyle(color, alpha);
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
     fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3, clipBounds);
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
-    fillClippedStyledQuadCanvas2D(
+    return fillClippedStyledQuadCanvas2D(
       g,
       x0,
       y0,
@@ -4943,59 +5031,52 @@ function fillAffixQuadNoStroke(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      alreadyStyled,
     );
-    return;
   }
-  g.fillStyle(color, alpha);
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
   fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3);
+  return true;
 }
 
-function fillAffixSegmentNoStroke(
+function fillAffixDirectedSegmentNoStroke(
   g: AshlingVisualGraphicsLike,
   x0: number,
   y0: number,
   x1: number,
   y1: number,
+  tx: number,
+  ty: number,
   width: number,
+  capPad: number,
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
-  if (
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
-    !Number.isFinite(alpha) ||
-    alpha <= 0
-  ) {
-    return;
-  }
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
-    return;
-  }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
-  const nx = -dy * invLen;
-  const ny = dx * invLen;
-  fillAffixQuadNoStroke(
+  alreadyStyled = false,
+): boolean {
+  const halfW = width * 0.5;
+  const nx = -ty * halfW;
+  const ny = tx * halfW;
+  const ax = capPad > 0 ? x0 - tx * capPad : x0;
+  const ay = capPad > 0 ? y0 - ty * capPad : y0;
+  const bx = capPad > 0 ? x1 + tx * capPad : x1;
+  const by = capPad > 0 ? y1 + ty * capPad : y1;
+  return fillAffixQuadNoStroke(
     g,
-    x0 + nx,
-    y0 + ny,
-    x1 + nx,
-    y1 + ny,
-    x1 - nx,
-    y1 - ny,
-    x0 - nx,
-    y0 - ny,
+    ax + nx,
+    ay + ny,
+    bx + nx,
+    by + ny,
+    bx - nx,
+    by - ny,
+    ax - nx,
+    ay - ny,
     color,
     alpha,
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -5010,7 +5091,8 @@ function fillAffixTriNoStroke(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -5021,10 +5103,10 @@ function fillAffixTriNoStroke(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     if (clipBounds !== undefined) {
@@ -5038,15 +5120,17 @@ function fillAffixTriNoStroke(
         tMaxY <= clipBounds.minY ||
         tMinY >= clipBounds.maxY
       ) {
-        return;
+        return false;
       }
     }
-    g.fillStyle(color, alpha);
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
     fillTriFast(g, x0, y0, x1, y1, x2, y2, clipBounds);
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
-    fillClippedStyledTriangleCanvas2D(
+    return fillClippedStyledTriangleCanvas2D(
       g,
       x0,
       y0,
@@ -5060,14 +5144,70 @@ function fillAffixTriNoStroke(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      alreadyStyled,
     );
-    return;
   }
-  g.fillStyle(color, alpha);
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
   fillTriFast(g, x0, y0, x1, y1, x2, y2);
+  return true;
 }
 
+function appendMiterCornerToScratch(
+  vx: number,
+  vy: number,
+  n1x: number,
+  n1y: number,
+  n2x: number,
+  n2y: number,
+  pad: number,
+  maxMiterSq: number,
+  bevelDist: number,
+  vCount: number,
+): number {
+  const bx = n1x + n2x;
+  const by = n1y + n2y;
+  const bLenSq = bx * bx + by * by;
+  const denom = 1 + n1x * n2x + n1y * n2y;
+  if (denom > 1e-6 && bLenSq > 1e-12) {
+    const s = pad / denom;
+    const mx = bx * s;
+    const my = by * s;
+    if (mx * mx + my * my <= maxMiterSq) {
+      AFFIX_MITER_SCRATCH[vCount * 2] = vx + mx;
+      AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + my;
+      return vCount + 1;
+    }
+    const invBLen = 1 / Math.sqrt(bLenSq);
+    const ux = bx * invBLen;
+    const uy = by * invBLen;
+    const det1 = n1x * uy - n1y * ux;
+    const det2 = n2x * uy - n2y * ux;
+    if (Math.abs(det1) > 1e-6 && Math.abs(det2) > 1e-6) {
+      AFFIX_MITER_SCRATCH[vCount * 2] = vx + (pad * uy - n1y * bevelDist) / det1;
+      AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + (n1x * bevelDist - pad * ux) / det1;
+      AFFIX_MITER_SCRATCH[(vCount + 1) * 2] = vx + (pad * uy - n2y * bevelDist) / det2;
+      AFFIX_MITER_SCRATCH[(vCount + 1) * 2 + 1] = vy + (n2x * bevelDist - pad * ux) / det2;
+      return vCount + 2;
+    }
+    AFFIX_MITER_SCRATCH[vCount * 2] = vx + ux * bevelDist;
+    AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + uy * bevelDist;
+    return vCount + 1;
+  }
+  AFFIX_MITER_SCRATCH[vCount * 2] = vx + n1x * pad;
+  AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + n1y * pad;
+  AFFIX_MITER_SCRATCH[(vCount + 1) * 2] = vx + n2x * pad;
+  AFFIX_MITER_SCRATCH[(vCount + 1) * 2 + 1] = vy + n2y * pad;
+  return vCount + 2;
+}
+
+/**
+ * Outward edge-normal miter offset for acute triangles (zero-GC scalar math into `AFFIX_MITER_SCRATCH`).
+ * Intersects adjacent outward-offset edges (`pad`), beveling sharp corners whose miter exceeds
+ * `2.2 * pad` at `1.05 * pad` along the outward bisector so ALL 3 edges AND ALL 3 vertices keep
+ * exact `>= pad` perpendicular dark backing without spiky overshoot or SAT overlap.
+ */
 function fillExpandedAffixTriNoStroke(
   g: AshlingVisualGraphicsLike,
   x0: number,
@@ -5080,19 +5220,164 @@ function fillExpandedAffixTriNoStroke(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
-  const mx = (x0 + x1 + x2) / 3;
-  const my = (y0 + y1 + y2) / 3;
-  const d0 = Math.hypot(x0 - mx, y0 - my);
-  const d1 = Math.hypot(x1 - mx, y1 - my);
-  const d2 = Math.hypot(x2 - mx, y2 - my);
-  const ex0 = d0 > 1e-6 ? x0 + ((x0 - mx) / d0) * pad : x0;
-  const ey0 = d0 > 1e-6 ? y0 + ((y0 - my) / d0) * pad : y0;
-  const ex1 = d1 > 1e-6 ? x1 + ((x1 - mx) / d1) * pad : x1;
-  const ey1 = d1 > 1e-6 ? y1 + ((y1 - my) / d1) * pad : y1;
-  const ex2 = d2 > 1e-6 ? x2 + ((x2 - mx) / d2) * pad : x2;
-  const ey2 = d2 > 1e-6 ? y2 + ((y2 - my) / d2) * pad : y2;
-  fillAffixTriNoStroke(g, ex0, ey0, ex1, ey1, ex2, ey2, color, alpha, clipBounds);
+  alreadyStyled = false,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(pad) ||
+    pad <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return false;
+  }
+  const cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+  if (Math.abs(cross) < 1e-9) {
+    return fillAffixTriNoStroke(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
+  }
+  const sign = cross > 0 ? 1 : -1;
+  const dx0 = x1 - x0;
+  const dy0 = y1 - y0;
+  const len0 = Math.hypot(dx0, dy0);
+  const dx1 = x2 - x1;
+  const dy1 = y2 - y1;
+  const len1 = Math.hypot(dx1, dy1);
+  const dx2 = x0 - x2;
+  const dy2 = y0 - y2;
+  const len2 = Math.hypot(dx2, dy2);
+  if (len0 <= 1e-6 || len1 <= 1e-6 || len2 <= 1e-6) {
+    return fillAffixTriNoStroke(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
+  }
+  const nx0 = (dy0 * sign) / len0;
+  const ny0 = (-dx0 * sign) / len0;
+  const nx1 = (dy1 * sign) / len1;
+  const ny1 = (-dx1 * sign) / len1;
+  const nx2 = (dy2 * sign) / len2;
+  const ny2 = (-dx2 * sign) / len2;
+
+  const maxMiter = pad * 2.2;
+  const maxMiterSq = maxMiter * maxMiter;
+  const bevelDist = pad * 1.05;
+  let vCount = 0;
+  vCount = appendMiterCornerToScratch(x0, y0, nx2, ny2, nx0, ny0, pad, maxMiterSq, bevelDist, vCount);
+  vCount = appendMiterCornerToScratch(x1, y1, nx0, ny0, nx1, ny1, pad, maxMiterSq, bevelDist, vCount);
+  vCount = appendMiterCornerToScratch(x2, y2, nx1, ny1, nx2, ny2, pad, maxMiterSq, bevelDist, vCount);
+  if (vCount < 3) {
+    return false;
+  }
+
+  let pMinX = AFFIX_MITER_SCRATCH[0]!;
+  let pMaxX = pMinX;
+  let pMinY = AFFIX_MITER_SCRATCH[1]!;
+  let pMaxY = pMinY;
+  for (let i = 1; i < vCount; i += 1) {
+    const vx = AFFIX_MITER_SCRATCH[i * 2]!;
+    const vy = AFFIX_MITER_SCRATCH[i * 2 + 1]!;
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
+  }
+
+  if (clipBounds !== undefined) {
+    if (
+      pMaxX <= clipBounds.minX ||
+      pMinX >= clipBounds.maxX ||
+      pMaxY <= clipBounds.minY ||
+      pMinY >= clipBounds.maxY
+    ) {
+      return false;
+    }
+  }
+
+  if (isFastTriangleGraphics(g)) {
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    const ax = AFFIX_MITER_SCRATCH[0]!;
+    const ay = AFFIX_MITER_SCRATCH[1]!;
+    for (let i = 1; i < vCount - 1; i += 1) {
+      fillTriFast(
+        g,
+        ax,
+        ay,
+        AFFIX_MITER_SCRATCH[i * 2]!,
+        AFFIX_MITER_SCRATCH[i * 2 + 1]!,
+        AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
+        AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
+        clipBounds,
+      );
+    }
+    return true;
+  }
+
+  if (clipBounds !== undefined) {
+    const minX = clipBounds.minX;
+    const maxX = clipBounds.maxX;
+    const minY = clipBounds.minY;
+    const maxY = clipBounds.maxY;
+    if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
+      if (!alreadyStyled) {
+        g.fillStyle(color, alpha);
+      }
+      emitCanvasPolyPath(g, AFFIX_MITER_SCRATCH, vCount);
+      return true;
+    }
+    for (let i = 0; i < vCount * 2; i += 1) {
+      CANVAS_CLIP_BUF_A[i] = AFFIX_MITER_SCRATCH[i]!;
+    }
+    let count = vCount;
+    let cur = CANVAS_CLIP_BUF_A;
+    let next = CANVAS_CLIP_BUF_B;
+    if (pMinX < minX) {
+      count = clipPolyMinX(cur, count, minX, next);
+      if (count < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxX > maxX) {
+      count = clipPolyMaxX(cur, count, maxX, next);
+      if (count < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMinY < minY) {
+      count = clipPolyMinY(cur, count, minY, next);
+      if (count < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxY > maxY) {
+      count = clipPolyMaxY(cur, count, maxY, next);
+      if (count < 3) return false;
+      cur = next;
+    }
+    if (count < 3) {
+      return false;
+    }
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    emitCanvasPolyPath(g, cur, count);
+    return true;
+  }
+
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  emitCanvasPolyPath(g, AFFIX_MITER_SCRATCH, vCount);
+  return true;
 }
 
 /**
@@ -5102,10 +5387,12 @@ function fillExpandedAffixTriNoStroke(
  *   overhead HP bar, `#9`/Boss Bulwark crown, T20 Law-2 rim/chevron, `getEliteVisualMarker`, `#8` smokestacks,
  *   `#9` wings + sway tips, `#7` clamps/prow, `#12` vents/hull, `#11` hull, and `SHIELD_ARC_UNIT_6`.
  * - Zero `strokePath` on BOTH WebGL (`fillTriangle`) and Canvas2D (`fillClippedStyledQuadCanvas2D` / `fillClippedStyledTriangleCanvas2D`).
- * - Strictly clipped to `clipBounds` (Boss-HUD-safe `>= 110 / >= 131 / >= 74`), with lazy Canvas2D `fillStyle`.
+ * - Batches `g.fillStyle` AT MOST ONCE per pass (`<= 2` calls total on WebGL & Canvas2D), with lazy Canvas2D 0 phantom calls on culled geometry.
+ * - Strictly clipped to `clipBounds` (Boss-HUD-safe `>= 110 / >= 131 / >= 74`).
  * - Pass-1 dark contour backing (`0x0d1015 @ 0.84`) emitted strictly BEFORE Pass-2 affix-distinct geometry
- *   so every affix clears WCAG >= 3.05:1 over `#25282f`, `#333845`, `#464b56`, `2×Warder ON`, and `#bc8025`
- *   with strictly monotonic luminance across `{0, 0.01, 0.05, 0.25, 0.5, 1.0}`, `< 1.8 Hz` pulse, and `|ΔL| < 0.08`.
+ *   with `>= 1.0px` perpendicular margin on all edges/caps so every affix clears WCAG >= 3.05:1 over
+ *   `#25282f`, `#333845`, `#464b56`, `2×Warder ON`, and `#bc8025` with strictly monotonic luminance
+ *   across `{0, 0.01, 0.05, 0.25, 0.5, 1.0}`, `< 1.8 Hz` pulse, and `|ΔL| < 0.08`.
  */
 export function drawAshlingEliteAffixSigil(
   g: AshlingVisualGraphicsLike,
@@ -5163,122 +5450,195 @@ export function drawAshlingEliteAffixSigil(
   const topY = cy - r - 2.2;
   const botY = cy - r * 0.52;
   const midY = (topY + botY) * 0.5;
+  let pass1Styled = false;
+  let pass2Styled = false;
 
   if (affixId === 'surge') {
-    // Twin swept forward-angled diagonal speed chevrons on outer flanks
-    const backW = Math.max(3.4, r * 0.22);
+    // Twin swept forward-angled diagonal speed chevrons on outer flanks.
+    // Hoist unit tangents ONCE per chevron arm (2 sqrt total instead of 8 across Pass 1 + Pass 2)
+    // and extend Pass-1 backing end-caps by +1.1px lengthwise so sides, caps & outer apex keep >= 1.1px backing.
     const fgW = Math.max(1.8, r * 0.12);
+    const backW = Math.max(3.8, fgW + 2.2);
+    const capPad = 1.1;
+    const tipOffX = outX - 0.6;
+    const upperInOffX = inX + 1.4;
+    const lowerInOffX = inX + 1.0;
+    const upperY0 = topY + 1.2;
+    const lowerY1 = botY - 1.0;
 
-    // Pass 1: Dark contour backing
-    for (let side = -1; side <= 1; side += 2) {
-      const tipX = cx + side * (outX - 0.6);
-      fillAffixSegmentNoStroke(
-        g,
-        cx + side * (inX + 1.4),
-        topY + 1.2,
-        tipX,
-        midY,
-        backW,
-        ASHLING_ELITE_BACKING_HEX,
-        ASHLING_ELITE_BACKING_ALPHA,
-        clipBounds,
-      );
-      fillAffixSegmentNoStroke(
-        g,
-        tipX,
-        midY,
-        cx + side * (inX + 1.0),
-        botY - 1.0,
-        backW,
-        ASHLING_ELITE_BACKING_HEX,
-        ASHLING_ELITE_BACKING_ALPHA,
-        clipBounds,
-      );
+    const uDxMag = tipOffX - upperInOffX;
+    const uDy = midY - upperY0;
+    const uLenSq = uDxMag * uDxMag + uDy * uDy;
+    const lDxMag = lowerInOffX - tipOffX;
+    const lDy = lowerY1 - midY;
+    const lLenSq = lDxMag * lDxMag + lDy * lDy;
+    if (!(uLenSq > 1e-9) || !(lLenSq > 1e-9)) {
+      return;
     }
-    // Pass 2: Vivid rose-crimson speed chevrons
+    const uInvLen = 1 / Math.sqrt(uLenSq);
+    const uTxMag = uDxMag * uInvLen;
+    const uTy = uDy * uInvLen;
+    const lInvLen = 1 / Math.sqrt(lLenSq);
+    const lTxMag = lDxMag * lInvLen;
+    const lTy = lDy * lInvLen;
+
+    // Pass 1: Dark contour backing (1 batched fillStyle call)
     for (let side = -1; side <= 1; side += 2) {
-      const tipX = cx + side * (outX - 0.6);
-      fillAffixSegmentNoStroke(
-        g,
-        cx + side * (inX + 1.4),
-        topY + 1.2,
-        tipX,
-        midY,
-        fgW,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
-      fillAffixSegmentNoStroke(
-        g,
-        tipX,
-        midY,
-        cx + side * (inX + 1.0),
-        botY - 1.0,
-        fgW,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
+      const tipX = cx + side * tipOffX;
+      if (
+        fillAffixDirectedSegmentNoStroke(
+          g,
+          cx + side * upperInOffX,
+          upperY0,
+          tipX,
+          midY,
+          side * uTxMag,
+          uTy,
+          backW,
+          capPad,
+          ASHLING_ELITE_BACKING_HEX,
+          ASHLING_ELITE_BACKING_ALPHA,
+          clipBounds,
+          pass1Styled,
+        )
+      ) {
+        pass1Styled = true;
+      }
+      if (
+        fillAffixDirectedSegmentNoStroke(
+          g,
+          tipX,
+          midY,
+          cx + side * lowerInOffX,
+          lowerY1,
+          side * lTxMag,
+          lTy,
+          backW,
+          capPad,
+          ASHLING_ELITE_BACKING_HEX,
+          ASHLING_ELITE_BACKING_ALPHA,
+          clipBounds,
+          pass1Styled,
+        )
+      ) {
+        pass1Styled = true;
+      }
+    }
+    // Pass 2: Vivid rose-crimson speed chevrons (1 batched fillStyle call)
+    for (let side = -1; side <= 1; side += 2) {
+      const tipX = cx + side * tipOffX;
+      if (
+        fillAffixDirectedSegmentNoStroke(
+          g,
+          cx + side * upperInOffX,
+          upperY0,
+          tipX,
+          midY,
+          side * uTxMag,
+          uTy,
+          fgW,
+          0,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
+      if (
+        fillAffixDirectedSegmentNoStroke(
+          g,
+          tipX,
+          midY,
+          cx + side * lowerInOffX,
+          lowerY1,
+          side * lTxMag,
+          lTy,
+          fgW,
+          0,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
     }
     return;
   }
 
   if (affixId === 'bastion') {
     // Twin 2-tier riveted heavy armor pauldrons (stepped shoulder plates + dark articulation seam)
-    // Pass 1: Dark contour backing trapezoid per flank
+    // Pass 1: Dark contour backing trapezoid per flank (1 batched fillStyle call)
     for (let side = -1; side <= 1; side += 2) {
       const ix = cx + side * inX;
       const ox = cx + side * outX;
-      fillAffixQuadNoStroke(
-        g,
-        ix,
-        topY,
-        ox,
-        topY + 1.0,
-        ox,
-        botY - 1.0,
-        ix,
-        botY,
-        ASHLING_ELITE_BACKING_HEX,
-        ASHLING_ELITE_BACKING_ALPHA,
-        clipBounds,
-      );
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          ix,
+          topY,
+          ox,
+          topY + 1.0,
+          ox,
+          botY - 1.0,
+          ix,
+          botY,
+          ASHLING_ELITE_BACKING_HEX,
+          ASHLING_ELITE_BACKING_ALPHA,
+          clipBounds,
+          pass1Styled,
+        )
+      ) {
+        pass1Styled = true;
+      }
     }
-    // Pass 2: Two-tier burnished gold armor plates inset inside backing
+    // Pass 2: Two-tier burnished gold armor plates inset inside backing (1 batched fillStyle call)
     for (let side = -1; side <= 1; side += 2) {
       const ix = cx + side * (inX + 1.0);
       const ox = cx + side * (outX - 1.0);
       // Upper pauldron crest
-      fillAffixQuadNoStroke(
-        g,
-        ix,
-        topY + 1.0,
-        ox,
-        topY + 1.8,
-        ox,
-        midY - 0.55,
-        ix,
-        midY - 0.55,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          ix,
+          topY + 1.0,
+          ox,
+          topY + 1.8,
+          ox,
+          midY - 0.55,
+          ix,
+          midY - 0.55,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
       // Lower pauldron lame
-      fillAffixQuadNoStroke(
-        g,
-        ix,
-        midY + 0.55,
-        ox,
-        midY + 0.55,
-        ox,
-        botY - 1.8,
-        ix,
-        botY - 1.0,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          ix,
+          midY + 0.55,
+          ox,
+          midY + 0.55,
+          ox,
+          botY - 1.8,
+          ix,
+          botY - 1.0,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
     }
     return;
   }
@@ -5294,131 +5654,171 @@ export function drawAshlingEliteAffixSigil(
     const backHalfH = cellH * 0.36 + 1.2;
     const fgHalfH = cellH * 0.36;
 
-    // Pass 1: Dark contour backing
+    // Pass 1: Dark contour backing (1 batched fillStyle call)
     for (let side = -1; side <= 1; side += 2) {
       const px = cx + side * cellCenterOff;
-      fillAffixQuadNoStroke(
-        g,
-        px,
-        yUpper - backHalfH,
-        px + backHalfW,
-        yUpper,
-        px,
-        yUpper + backHalfH,
-        px - backHalfW,
-        yUpper,
-        ASHLING_ELITE_BACKING_HEX,
-        ASHLING_ELITE_BACKING_ALPHA,
-        clipBounds,
-      );
-      fillAffixQuadNoStroke(
-        g,
-        px,
-        yLower - backHalfH,
-        px + backHalfW,
-        yLower,
-        px,
-        yLower + backHalfH,
-        px - backHalfW,
-        yLower,
-        ASHLING_ELITE_BACKING_HEX,
-        ASHLING_ELITE_BACKING_ALPHA,
-        clipBounds,
-      );
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          px,
+          yUpper - backHalfH,
+          px + backHalfW,
+          yUpper,
+          px,
+          yUpper + backHalfH,
+          px - backHalfW,
+          yUpper,
+          ASHLING_ELITE_BACKING_HEX,
+          ASHLING_ELITE_BACKING_ALPHA,
+          clipBounds,
+          pass1Styled,
+        )
+      ) {
+        pass1Styled = true;
+      }
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          px,
+          yLower - backHalfH,
+          px + backHalfW,
+          yLower,
+          px,
+          yLower + backHalfH,
+          px - backHalfW,
+          yLower,
+          ASHLING_ELITE_BACKING_HEX,
+          ASHLING_ELITE_BACKING_ALPHA,
+          clipBounds,
+          pass1Styled,
+        )
+      ) {
+        pass1Styled = true;
+      }
     }
-    // Pass 2: Vivid violet-magenta split-cell diamond pairs
+    // Pass 2: Vivid violet-magenta split-cell diamond pairs (1 batched fillStyle call)
     for (let side = -1; side <= 1; side += 2) {
       const px = cx + side * cellCenterOff;
-      fillAffixQuadNoStroke(
-        g,
-        px,
-        yUpper - fgHalfH,
-        px + halfW,
-        yUpper,
-        px,
-        yUpper + fgHalfH,
-        px - halfW,
-        yUpper,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
-      fillAffixQuadNoStroke(
-        g,
-        px,
-        yLower - fgHalfH,
-        px + halfW,
-        yLower,
-        px,
-        yLower + fgHalfH,
-        px - halfW,
-        yLower,
-        sigilColor,
-        sigilAlpha,
-        clipBounds,
-      );
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          px,
+          yUpper - fgHalfH,
+          px + halfW,
+          yUpper,
+          px,
+          yUpper + fgHalfH,
+          px - halfW,
+          yUpper,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
+      if (
+        fillAffixQuadNoStroke(
+          g,
+          px,
+          yLower - fgHalfH,
+          px + halfW,
+          yLower,
+          px,
+          yLower + fgHalfH,
+          px - halfW,
+          yLower,
+          sigilColor,
+          sigilAlpha,
+          clipBounds,
+          pass2Styled,
+        )
+      ) {
+        pass2Styled = true;
+      }
     }
     return;
   }
 
   // 'scorch-wake': Twin swept ember-fang exhaust fins per outer flank
-  const backPad = 1.4;
-  // Pass 1: Dark contour backing
+  const backPad = 1.2;
+  // Pass 1: Outward edge-normal beveled-miter dark contour backing (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
     // Primary flame-fang
-    fillExpandedAffixTriNoStroke(
-      g,
-      cx + side * (inX + 1.4),
-      botY - 1.0,
-      cx + side * (inX + 1.4 + spanX * 0.48),
-      midY + 0.8,
-      cx + side * (outX - 0.8),
-      topY + 1.2,
-      backPad,
-      ASHLING_ELITE_BACKING_HEX,
-      ASHLING_ELITE_BACKING_ALPHA,
-      clipBounds,
-    );
+    if (
+      fillExpandedAffixTriNoStroke(
+        g,
+        cx + side * (inX + 1.4),
+        botY - 1.0,
+        cx + side * (inX + 1.4 + spanX * 0.48),
+        midY + 0.8,
+        cx + side * (outX - 0.8),
+        topY + 1.2,
+        backPad,
+        ASHLING_ELITE_BACKING_HEX,
+        ASHLING_ELITE_BACKING_ALPHA,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
     // Secondary spark fin
-    fillExpandedAffixTriNoStroke(
-      g,
-      cx + side * (inX + 1.2),
-      midY - 0.2,
-      cx + side * (inX + 1.2 + spanX * 0.42),
-      topY + 2.4,
-      cx + side * (inX + spanX * 0.22),
-      topY + 0.8,
-      backPad,
-      ASHLING_ELITE_BACKING_HEX,
-      ASHLING_ELITE_BACKING_ALPHA,
-      clipBounds,
-    );
+    if (
+      fillExpandedAffixTriNoStroke(
+        g,
+        cx + side * (inX + 1.2),
+        midY - 0.2,
+        cx + side * (inX + 1.2 + spanX * 0.42),
+        topY + 2.4,
+        cx + side * (inX + spanX * 0.22),
+        topY + 0.8,
+        backPad,
+        ASHLING_ELITE_BACKING_HEX,
+        ASHLING_ELITE_BACKING_ALPHA,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
   }
-  // Pass 2: Glowing molten amber-orange ember-fang exhaust fins
+  // Pass 2: Glowing molten amber-orange ember-fang exhaust fins (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
-    fillAffixTriNoStroke(
-      g,
-      cx + side * (inX + 1.4),
-      botY - 1.0,
-      cx + side * (inX + 1.4 + spanX * 0.48),
-      midY + 0.8,
-      cx + side * (outX - 0.8),
-      topY + 1.2,
-      sigilColor,
-      sigilAlpha,
-      clipBounds,
-    );
-    fillAffixTriNoStroke(
-      g,
-      cx + side * (inX + 1.2),
-      midY - 0.2,
-      cx + side * (inX + 1.2 + spanX * 0.42),
-      topY + 2.4,
-      cx + side * (inX + spanX * 0.22),
-      topY + 0.8,
-      sigilColor,
-      sigilAlpha,
-      clipBounds,
-    );
+    if (
+      fillAffixTriNoStroke(
+        g,
+        cx + side * (inX + 1.4),
+        botY - 1.0,
+        cx + side * (inX + 1.4 + spanX * 0.48),
+        midY + 0.8,
+        cx + side * (outX - 0.8),
+        topY + 1.2,
+        sigilColor,
+        sigilAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+    if (
+      fillAffixTriNoStroke(
+        g,
+        cx + side * (inX + 1.2),
+        midY - 0.2,
+        cx + side * (inX + 1.2 + spanX * 0.42),
+        topY + 2.4,
+        cx + side * (inX + spanX * 0.22),
+        topY + 0.8,
+        sigilColor,
+        sigilAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
   }
 }

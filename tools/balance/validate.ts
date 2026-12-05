@@ -40,8 +40,16 @@ import type {
   ExpansionCardEffect,
   ExpansionUpgradeCardDef,
 } from '../../src/data/cardsExpansion.ts';
+import {
+  ASHLING_ELITE_AFFIX_IDS,
+  ASHLING_ELITE_DEBUT_TIDE,
+  ASHLING_ELITE_HARDNESS_CAP,
+} from '../../src/data/ashlingsExpansion.ts';
 import type {
   AshlingDebutMeta,
+  AshlingEliteAffixDef,
+  AshlingEliteTideSchedule,
+  AshlingEliteVariantDef,
   AshlingTideReplacementRule,
   ExpansionAshlingDef,
 } from '../../src/data/ashlingsExpansion.ts';
@@ -61,6 +69,9 @@ export interface GameDataBundle {
   readonly tidebringerExpansionSummonOverrides?: Readonly<
     Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>
   >;
+  readonly eliteAffixes?: readonly AshlingEliteAffixDef[];
+  readonly eliteVariants?: readonly AshlingEliteVariantDef[];
+  readonly eliteSchedule?: Readonly<Record<number, readonly AshlingEliteTideSchedule[]>>;
 }
 
 export interface ValidationResult {
@@ -70,6 +81,7 @@ export interface ValidationResult {
 }
 
 const EXPECTED_TIDE_COUNT = 20;
+const MAX_DRAFTABLE_RULE_TIDE = Math.max(...RULE_CARD_DRAFT_TIDES) + 1;
 const ELITE_TIDE_NUMBERS: readonly number[] = [5, 10, 15, 20];
 // Live 60Hz src/sim/ world highway geometry (ROAD_LEFT=50..ROAD_RIGHT=490 -> half-width 220px, TURRET_Y=860 - DEFENSE_LINE_Y=820 = 40px, 0.75 px/road-unit)
 const WORLD_ROAD_HALF_WIDTH_PX = 220;
@@ -1511,9 +1523,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       !isFiniteNum(policy.minTide) ||
       !Number.isInteger(policy.minTide) ||
       policy.minTide < 1 ||
-      policy.minTide > EXPECTED_TIDE_COUNT
+      policy.minTide > MAX_DRAFTABLE_RULE_TIDE
     ) {
-      errors.push(`${ctx}: draftPolicy.minTide must be an integer in 1..${EXPECTED_TIDE_COUNT}`);
+      errors.push(`${ctx}: draftPolicy.minTide must be an integer in 1..${MAX_DRAFTABLE_RULE_TIDE}`);
     }
     if (!isFiniteNum(policy.maxStacks) || !Number.isInteger(policy.maxStacks) || policy.maxStacks < 1) {
       errors.push(`${ctx}: draftPolicy.maxStacks must be an integer >= 1`);
@@ -1544,6 +1556,55 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         errors.push(`${ctx}: draftPolicy.exclusiveGroup must be a non-empty string when specified`);
       } else {
         checkOriginality(policy.exclusiveGroup, `${ctx}.draftPolicy.exclusiveGroup`, errors);
+      }
+    }
+    if (policy.requiresBurnSource !== undefined && typeof policy.requiresBurnSource !== 'boolean') {
+      errors.push(`${ctx}: draftPolicy.requiresBurnSource must be a boolean when specified`);
+    } else if (policy.requiresBurnSource === true) {
+      const excludedSet = new Set(policy.excludedTurrets ?? []);
+      const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+      const hasNativeBurn = eligibleTurrets.some(
+        (t) =>
+          isFiniteNum(t.stats.burnDurationSec) &&
+          t.stats.burnDurationSec > 0 &&
+          isFiniteNum(t.stats.burnDps) &&
+          t.stats.burnDps > 0,
+      );
+      const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
+      const otherBurnCards: readonly {
+        readonly id: string;
+        readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+        readonly ruleHook: { readonly effects: readonly unknown[] };
+      }[] = [...bundle.cards, ...(bundle.expansionCards ?? [])];
+      const hasCardBurn = otherBurnCards.some(
+        (other) =>
+          other !== undefined &&
+          other.id !== card.id &&
+          other.draftPolicy.requiresBurnSource !== true &&
+          !(
+            policy.exclusiveGroup !== undefined &&
+            other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
+          ) &&
+          !forwardConflicts.has(other.id) &&
+          !(other.draftPolicy.conflictsWithCardIds?.includes(card.id) ?? false) &&
+          other.ruleHook.effects.some((oe) => {
+            if (oe === null || typeof oe !== 'object') return false;
+            const oeRec = oe as Readonly<Record<string, unknown>>;
+            const oeKind = oeRec['kind'];
+            return (
+              (oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy') &&
+              isFiniteNum(oeRec['burnDurationSec']) &&
+              (oeRec['burnDurationSec'] as number) > 0 &&
+              isFiniteNum(oeRec['burnDps']) &&
+              (oeRec['burnDps'] as number) > 0
+            );
+          }) &&
+          eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
+      );
+      if (!hasNativeBurn && !hasCardBurn) {
+        errors.push(
+          `${ctx}: draftPolicy.requiresBurnSource=true is unreachable (no eligible native-burn turret or co-draftable burn card)`,
+        );
       }
     }
   }
@@ -3297,13 +3358,39 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                     reheatTicks += 1;
                   }
                   const discreteCycleSec = (reheatTicks + 1) / 60 + t.stats.overheatLockSec + baseEff.extraLockSec;
-                  const cycleAoeDps = baseEff.damage / discreteCycleSec;
+                  // [R23-5] Mirror src/sim/engine.ts:4724 — #22 redline governor damps #04 overheat_blast by 0.72x
+                  const cycleAoeDps = (baseEff.damage * 0.72) / discreteCycleSec;
                   if (cycleAoeDps > 72 + 1e-9) {
                     warnings.push(
                       `${cardContext}[redline_governor_valve]: co-draft with card[${baseCard.id}][overheat_blast] on turret[${t.id}] pushes discrete 60Hz cycle AoE DPS to ${cycleAoeDps.toFixed(2)} (> 72, forcedOverheatRatio=${effect.forcedOverheatRatio}); consider sharing exclusiveGroup "overheat_stance"`,
                     );
                   }
                 }
+              }
+            }
+          }
+          // [R23-2b] Cross-tuning #22 redline_governor_valve x cooling_capacity Tier-1 Redline infinite-sustain warning
+          for (const tuning of bundle.tunings ?? []) {
+            if (tuning.effect.kind !== 'cooling_capacity') continue;
+            const maxStacks =
+              isFiniteNum(tuning.maxStacks) && tuning.maxStacks > 0 ? tuning.maxStacks : 5;
+            const maxCoolMult = 1 + tuning.effect.coolRateBonusRatio * maxStacks;
+            for (const t of bundle.turrets) {
+              if (
+                excludedSet.has(t.id) ||
+                !isFiniteNum(t.stats.fireRate) ||
+                !isFiniteNum(t.stats.heatPerShot) ||
+                !isFiniteNum(t.stats.coolPerSec)
+              ) {
+                continue;
+              }
+              const t1RedlineGross = t.stats.fireRate * t.stats.heatPerShot * effect.redlineHeatMultiplier;
+              const maxCool = t.stats.coolPerSec * maxCoolMult;
+              const netHeat = t1RedlineGross - maxCool;
+              if (netHeat <= 0) {
+                warnings.push(
+                  `${cardContext}[redline_governor_valve]: with ${maxStacks}x tuning[${tuning.id}], turret[${t.id}] Tier-1 Redline net heat (${netHeat.toFixed(2)}/s) <= 0 (infinite Tier-1 Redline sustain)`,
+                );
               }
             }
           }
@@ -4711,8 +4798,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 
       const policy = card.draftPolicy;
       const excludedSet = new Set<string>();
-      if (!isFiniteNum(policy.minTide) || !Number.isInteger(policy.minTide) || policy.minTide < 1 || policy.minTide > EXPECTED_TIDE_COUNT) {
-        errors.push(`${ctx}: draftPolicy.minTide must be an integer in 1..${EXPECTED_TIDE_COUNT}`);
+      if (!isFiniteNum(policy.minTide) || !Number.isInteger(policy.minTide) || policy.minTide < 1 || policy.minTide > MAX_DRAFTABLE_RULE_TIDE) {
+        errors.push(`${ctx}: draftPolicy.minTide must be an integer in 1..${MAX_DRAFTABLE_RULE_TIDE}`);
       }
       if (!isFiniteNum(policy.maxStacks) || !Number.isInteger(policy.maxStacks) || policy.maxStacks < 1) {
         errors.push(`${ctx}: draftPolicy.maxStacks must be an integer >= 1`);
@@ -4753,14 +4840,23 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             isFiniteNum(t.stats.burnDps) &&
             t.stats.burnDps > 0,
         );
-        const hasCardBurn = bundle.expansionCards.some(
+        const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
+        const allBurnCandidates: readonly {
+          readonly id: string;
+          readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+          readonly ruleHook: { readonly effects: readonly unknown[] };
+        }[] = [...bundle.cards, ...bundle.expansionCards];
+        const hasCardBurn = allBurnCandidates.some(
           (other) =>
             other !== undefined &&
             other.id !== card.id &&
+            other.draftPolicy.requiresBurnSource !== true &&
             !(
               policy.exclusiveGroup !== undefined &&
               other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
             ) &&
+            !forwardConflicts.has(other.id) &&
+            !(other.draftPolicy.conflictsWithCardIds?.includes(card.id) ?? false) &&
             other.ruleHook.effects.some((oe) => {
               if (oe === null || typeof oe !== 'object') return false;
               const oeRec = oe as unknown as Readonly<Record<string, unknown>>;
@@ -4858,28 +4954,31 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     allCardById.set(id, c);
   }
 
-  // Validate conflictsWithCardIds on expansion cards (known IDs, no self-ref, no duplicates)
+  // Validate conflictsWithCardIds across BOTH core cards and expansion cards (known IDs, no self-ref, no duplicates)
   const conflictPairsByCard = new Map<string, Set<string>>();
-  for (const [id, expCard] of expansionCardMap.entries()) {
-    const conflicts = expCard.draftPolicy.conflictsWithCardIds;
-    if (conflicts === undefined) continue;
+  const validateConflictsList = (
+    cardCtx: string,
+    id: string,
+    conflicts: readonly string[] | undefined,
+  ): void => {
+    if (conflicts === undefined) return;
     if (!Array.isArray(conflicts)) {
-      errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds must be an array`);
-      continue;
+      errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds must be an array`);
+      return;
     }
     const seen = new Set<string>();
     for (const cid of conflicts) {
       if (cid === id) {
-        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds cannot reference itself`);
+        errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds cannot reference itself`);
         continue;
       }
       if (seen.has(cid)) {
-        errors.push(`expansionCard[${id}]: duplicate entry "${cid}" in draftPolicy.conflictsWithCardIds`);
+        errors.push(`${cardCtx}: duplicate entry "${cid}" in draftPolicy.conflictsWithCardIds`);
         continue;
       }
       seen.add(cid);
       if (!allCardById.has(cid)) {
-        errors.push(`expansionCard[${id}]: draftPolicy.conflictsWithCardIds references unknown card "${String(cid)}"`);
+        errors.push(`${cardCtx}: draftPolicy.conflictsWithCardIds references unknown card "${String(cid)}"`);
         continue;
       }
       if (!conflictPairsByCard.has(id)) conflictPairsByCard.set(id, new Set());
@@ -4887,6 +4986,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       conflictPairsByCard.get(id)!.add(cid);
       conflictPairsByCard.get(cid)!.add(id);
     }
+  };
+  for (let i = 0; i < bundle.cards.length; i++) {
+    const coreCard = bundle.cards[i];
+    if (coreCard === undefined) continue;
+    validateConflictsList(`card[${i}:${coreCard.id}]`, coreCard.id, coreCard.draftPolicy.conflictsWithCardIds);
+  }
+  for (const [id, expCard] of expansionCardMap.entries()) {
+    validateConflictsList(`expansionCard[${id}]`, id, expCard.draftPolicy.conflictsWithCardIds);
   }
 
   // Non-blocking cross-system monitor: Tier-1 cooling-fins 5-stack overheat time (>38s) & ungrouped barrier stacking (>36)
@@ -5440,6 +5547,310 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  // --- 9. Commit E0 Shared T10+ Elite Affixes, Variants & Schedule ([R22-A3]) ---
+  const allAshlingsById = new Map<string, AshlingDef>();
+  for (const [id, ash] of ashlingMap.entries()) {
+    allAshlingsById.set(id, ash);
+  }
+  for (const [id, ash] of expansionAshlingMap.entries()) {
+    allAshlingsById.set(id, ash);
+  }
+
+  const eliteAffixById = new Map<string, AshlingEliteAffixDef>();
+  if (bundle.eliteAffixes !== undefined) {
+    if (bundle.eliteAffixes.length === 0) {
+      errors.push('eliteAffixes: must define at least one elite affix when provided');
+    }
+    for (let i = 0; i < bundle.eliteAffixes.length; i++) {
+      const affix = bundle.eliteAffixes[i];
+      if (affix === undefined) continue;
+      const ctx = `eliteAffix[${i}:${String(affix.id)}]`;
+      if (!inList(ASHLING_ELITE_AFFIX_IDS, affix.id)) {
+        errors.push(`${ctx}: invalid elite affix id "${String(affix.id)}"`);
+      } else if (eliteAffixById.has(affix.id)) {
+        errors.push(`${ctx}: duplicate elite affix id "${affix.id}"`);
+      } else {
+        eliteAffixById.set(affix.id, affix);
+      }
+      if (!isNonEmptyString(affix.name)) {
+        errors.push(`${ctx}: name must be non-empty`);
+      } else {
+        checkOriginality(affix.name, `${ctx}.name`, errors);
+      }
+      if (!isNonEmptyString(affix.cue)) {
+        errors.push(`${ctx}: cue must be non-empty`);
+      } else {
+        checkOriginality(affix.cue, `${ctx}.cue`, errors);
+      }
+      const requiredMinTide = affix.id === 'bastion' ? 11 : ASHLING_ELITE_DEBUT_TIDE;
+      if (
+        !isFiniteNum(affix.minTide) ||
+        !Number.isInteger(affix.minTide) ||
+        affix.minTide < requiredMinTide ||
+        affix.minTide > EXPECTED_TIDE_COUNT
+      ) {
+        errors.push(
+          `${ctx}: minTide (${String(affix.minTide)}) must be an integer in [${requiredMinTide}, ${EXPECTED_TIDE_COUNT}]${affix.id === 'bastion' ? ' (T10 zero-armored redline)' : ''}`,
+        );
+      }
+      if (!isFiniteNum(affix.hpMultiplier) || affix.hpMultiplier < 1.0 || affix.hpMultiplier > 2.5) {
+        errors.push(`${ctx}: hpMultiplier (${String(affix.hpMultiplier)}) must be in [1.0, 2.5]`);
+      }
+      if (
+        affix.speedMultiplier !== undefined &&
+        (!isFiniteNum(affix.speedMultiplier) || affix.speedMultiplier < 0.5 || affix.speedMultiplier > 2.0)
+      ) {
+        errors.push(`${ctx}: speedMultiplier (${String(affix.speedMultiplier)}) must be in [0.5, 2.0]`);
+      }
+      if (
+        affix.kbResistFloor !== undefined &&
+        (!isFiniteNum(affix.kbResistFloor) || affix.kbResistFloor < 0 || affix.kbResistFloor > 0.95)
+      ) {
+        errors.push(`${ctx}: kbResistFloor (${String(affix.kbResistFloor)}) must be in [0, 0.95]`);
+      }
+      if (
+        affix.hardnessBonus !== undefined &&
+        (!isFiniteNum(affix.hardnessBonus) || affix.hardnessBonus < 0 || affix.hardnessBonus > Math.min(0.5, ASHLING_ELITE_HARDNESS_CAP))
+      ) {
+        errors.push(
+          `${ctx}: hardnessBonus (${String(affix.hardnessBonus)}) must be in [0, ${Math.min(0.5, ASHLING_ELITE_HARDNESS_CAP)}]`,
+        );
+      }
+      if (
+        affix.shieldMultiplier !== undefined &&
+        (!isFiniteNum(affix.shieldMultiplier) || affix.shieldMultiplier < 1.0 || affix.shieldMultiplier > 3.0)
+      ) {
+        errors.push(`${ctx}: shieldMultiplier (${String(affix.shieldMultiplier)}) must be in [1.0, 3.0]`);
+      }
+      if (
+        affix.grantShieldHpRatio !== undefined &&
+        (!isFiniteNum(affix.grantShieldHpRatio) || affix.grantShieldHpRatio <= 0 || affix.grantShieldHpRatio > 2.0)
+      ) {
+        errors.push(`${ctx}: grantShieldHpRatio (${String(affix.grantShieldHpRatio)}) must be in (0, 2.0]`);
+      }
+      if (
+        affix.grantShieldMin !== undefined &&
+        (!isFiniteNum(affix.grantShieldMin) || affix.grantShieldMin < 0 || affix.grantShieldMin > 500)
+      ) {
+        errors.push(`${ctx}: grantShieldMin (${String(affix.grantShieldMin)}) must be in [0, 500]`);
+      }
+      if (
+        affix.shieldDamageReductionFloor !== undefined &&
+        (!isFiniteNum(affix.shieldDamageReductionFloor) ||
+          affix.shieldDamageReductionFloor < 0 ||
+          affix.shieldDamageReductionFloor >= 0.85)
+      ) {
+        errors.push(
+          `${ctx}: shieldDamageReductionFloor (${String(affix.shieldDamageReductionFloor)}) must be in [0, 0.85) (never invincible shield)`,
+        );
+      }
+      if (affix.deathSpawnId !== undefined) {
+        const spawnTarget = allAshlingsById.get(affix.deathSpawnId);
+        if (spawnTarget === undefined) {
+          errors.push(`${ctx}: deathSpawnId references unknown ashling "${affix.deathSpawnId}"`);
+        } else if (spawnTarget.archetype === 'splitter' || spawnTarget.splitIntoId !== undefined) {
+          errors.push(
+            `${ctx}: deathSpawnId "${affix.deathSpawnId}" must not be a splitter (anti-split-cycle)`,
+          );
+        }
+        if (
+          !isFiniteNum(affix.deathSpawnCount) ||
+          !Number.isInteger(affix.deathSpawnCount) ||
+          affix.deathSpawnCount < 1 ||
+          affix.deathSpawnCount > 4
+        ) {
+          errors.push(`${ctx}: deathSpawnCount must be an integer in [1, 4] when deathSpawnId is set`);
+        }
+      } else if (affix.deathSpawnCount !== undefined) {
+        errors.push(`${ctx}: deathSpawnCount requires deathSpawnId`);
+      }
+      if (
+        affix.breachHeatBonus !== undefined &&
+        (!isFiniteNum(affix.breachHeatBonus) || affix.breachHeatBonus <= 0 || affix.breachHeatBonus > 40)
+      ) {
+        errors.push(`${ctx}: breachHeatBonus (${String(affix.breachHeatBonus)}) must be in (0, 40]`);
+      }
+      if (!isFiniteNum(affix.accentHex) || !Number.isInteger(affix.accentHex) || affix.accentHex < 0 || affix.accentHex > 0xffffff) {
+        errors.push(`${ctx}: accentHex must be an integer in [0, 0xffffff]`);
+      }
+      if (
+        !isFiniteNum(affix.steadyAccentHex) ||
+        !Number.isInteger(affix.steadyAccentHex) ||
+        affix.steadyAccentHex < 0 ||
+        affix.steadyAccentHex > 0xffffff
+      ) {
+        errors.push(`${ctx}: steadyAccentHex must be an integer in [0, 0xffffff]`);
+      }
+    }
+  }
+
+  if (bundle.eliteVariants !== undefined) {
+    const seenVariantIds = new Set<string>();
+    for (let i = 0; i < bundle.eliteVariants.length; i++) {
+      const variant = bundle.eliteVariants[i];
+      if (variant === undefined) continue;
+      const ctx = `eliteVariant[${i}:${String(variant.id)}]`;
+      if (!isNonEmptyString(variant.id)) {
+        errors.push(`${ctx}: id must be non-empty`);
+      } else {
+        if (seenVariantIds.has(variant.id)) {
+          errors.push(`${ctx}: duplicate elite variant id "${variant.id}"`);
+        } else if (allAshlingsById.has(variant.id)) {
+          errors.push(`${ctx}: variant id "${variant.id}" collides with base/expansion ashling id`);
+        } else {
+          seenVariantIds.add(variant.id);
+        }
+        checkOriginality(variant.id, `${ctx}.id`, errors);
+      }
+      const baseAsh = allAshlingsById.get(variant.baseAshlingId);
+      if (baseAsh === undefined) {
+        errors.push(`${ctx}: baseAshlingId references unknown ashling "${String(variant.baseAshlingId)}"`);
+      }
+      if (!inList(ASHLING_ELITE_AFFIX_IDS, variant.affixId)) {
+        errors.push(`${ctx}: invalid affixId "${String(variant.affixId)}"`);
+      } else if (eliteAffixById.size > 0 && !eliteAffixById.has(variant.affixId)) {
+        errors.push(`${ctx}: affixId "${variant.affixId}" missing from bundle.eliteAffixes`);
+      }
+      if (!isNonEmptyString(variant.name)) {
+        errors.push(`${ctx}: name must be non-empty`);
+      } else {
+        checkOriginality(variant.name, `${ctx}.name`, errors);
+      }
+      if (variant.cue !== undefined) {
+        if (!isNonEmptyString(variant.cue)) {
+          errors.push(`${ctx}: cue must be non-empty when specified`);
+        } else {
+          checkOriginality(variant.cue, `${ctx}.cue`, errors);
+        }
+      }
+      const affixDef = eliteAffixById.get(variant.affixId);
+      const minAllowedTide = Math.max(
+        affixDef?.minTide ?? ASHLING_ELITE_DEBUT_TIDE,
+        variant.affixId === 'bastion' ? 11 : ASHLING_ELITE_DEBUT_TIDE,
+      );
+      if (
+        !isFiniteNum(variant.debutTide) ||
+        !Number.isInteger(variant.debutTide) ||
+        variant.debutTide < minAllowedTide ||
+        variant.debutTide > EXPECTED_TIDE_COUNT
+      ) {
+        errors.push(
+          `${ctx}: debutTide (${String(variant.debutTide)}) must be an integer in [${minAllowedTide}, ${EXPECTED_TIDE_COUNT}]`,
+        );
+      }
+      if (variant.affixId === 'scorch-wake' && baseAsh !== undefined && baseAsh.attackRange > 0) {
+        errors.push(
+          `${ctx}: scorch-wake affix cannot be assigned to ranged ashling "${baseAsh.id}" (attackRange=${baseAsh.attackRange} > 0)`,
+        );
+      }
+    }
+  }
+
+  if (bundle.eliteSchedule !== undefined) {
+    for (const [tideKey, entries] of Object.entries(bundle.eliteSchedule)) {
+      const ctx = `eliteSchedule[${tideKey}]`;
+      const tideNum = Number(tideKey);
+      if (
+        !isFiniteNum(tideNum) ||
+        !Number.isInteger(tideNum) ||
+        tideNum < ASHLING_ELITE_DEBUT_TIDE ||
+        tideNum > EXPECTED_TIDE_COUNT
+      ) {
+        errors.push(
+          `${ctx}: elite schedule tide key must be an integer in [${ASHLING_ELITE_DEBUT_TIDE}, ${EXPECTED_TIDE_COUNT}]`,
+        );
+        continue;
+      }
+      if (!Array.isArray(entries)) {
+        errors.push(`${ctx}: entries must be an array`);
+        continue;
+      }
+      const resolvedBaseCounts = new Map<string, number>();
+      const baseTideForElite = bundle.tides.find((t) => t.tideNumber === tideNum);
+      if (baseTideForElite !== undefined) {
+        for (const g of baseTideForElite.groups) {
+          resolvedBaseCounts.set(g.ashlingId, (resolvedBaseCounts.get(g.ashlingId) ?? 0) + g.count);
+        }
+        const repRule = bundle.expansionTideReplacements?.[tideNum];
+        if (repRule !== undefined) {
+          for (const [aid, red] of Object.entries(repRule.reduceCounts ?? {})) {
+            if (isFiniteNum(red) && red > 0) {
+              resolvedBaseCounts.set(aid, Math.max(0, (resolvedBaseCounts.get(aid) ?? 0) - red));
+            }
+          }
+          for (const g of repRule.addGroups) {
+            if (isFiniteNum(g.count) && g.count > 0) {
+              resolvedBaseCounts.set(g.ashlingId, (resolvedBaseCounts.get(g.ashlingId) ?? 0) + g.count);
+            }
+          }
+        }
+      }
+      const replacedCounts = new Map<string, number>();
+      for (let ei = 0; ei < entries.length; ei++) {
+        const entry = entries[ei];
+        if (entry === undefined) continue;
+        const ectx = `${ctx}[${ei}:${String(entry.ashlingId)}/${String(entry.affixId)}]`;
+        const ashDef = allAshlingsById.get(entry.ashlingId);
+        if (ashDef === undefined) {
+          errors.push(`${ectx}: unknown ashlingId "${String(entry.ashlingId)}"`);
+        } else if (
+          tideNum === 10 &&
+          (ashDef.archetype === 'armored' || (isFiniteNum(ashDef.shield) && ashDef.shield > 0))
+        ) {
+          errors.push(
+            `${ectx}: Tide 10 zero-armored redline violated by elite ashling "${ashDef.id}" (archetype=${ashDef.archetype}, shield=${ashDef.shield})`,
+          );
+        }
+        if (!inList(ASHLING_ELITE_AFFIX_IDS, entry.affixId)) {
+          errors.push(`${ectx}: invalid affixId "${String(entry.affixId)}"`);
+        } else {
+          if (eliteAffixById.size > 0 && !eliteAffixById.has(entry.affixId)) {
+            errors.push(`${ectx}: affixId "${entry.affixId}" missing from bundle.eliteAffixes`);
+          }
+          if (tideNum === 10 && entry.affixId === 'bastion') {
+            errors.push(`${ectx}: bastion elite affix is forbidden on Tide 10 (zero-armored T10 redline)`);
+          }
+          const affixDef = eliteAffixById.get(entry.affixId);
+          if (affixDef !== undefined && tideNum < affixDef.minTide) {
+            errors.push(`${ectx}: scheduled on Tide ${tideNum} < affix minTide ${affixDef.minTide}`);
+          }
+          if (entry.affixId === 'scorch-wake' && ashDef !== undefined && ashDef.attackRange > 0) {
+            errors.push(
+              `${ectx}: scorch-wake elite cannot schedule ranged ashling "${ashDef.id}" (attackRange=${ashDef.attackRange} > 0)`,
+            );
+          }
+        }
+        if (!isFiniteNum(entry.count) || !Number.isInteger(entry.count) || entry.count < 1 || entry.count > 40) {
+          errors.push(`${ectx}: count (${String(entry.count)}) must be an integer in [1, 40]`);
+        }
+        if (!isFiniteNum(entry.startDelaySec) || entry.startDelaySec < 0) {
+          errors.push(`${ectx}: startDelaySec (${String(entry.startDelaySec)}) must be >= 0`);
+        }
+        if (!isFiniteNum(entry.intervalSec) || entry.intervalSec <= 0) {
+          errors.push(`${ectx}: intervalSec (${String(entry.intervalSec)}) must be > 0`);
+        }
+        if (entry.replaceBaseCount !== undefined) {
+          if (
+            !isFiniteNum(entry.replaceBaseCount) ||
+            !Number.isInteger(entry.replaceBaseCount) ||
+            entry.replaceBaseCount < 0
+          ) {
+            errors.push(`${ectx}: replaceBaseCount (${String(entry.replaceBaseCount)}) must be an integer >= 0`);
+          } else if (baseTideForElite !== undefined && ashDef !== undefined) {
+            const nextReplaced = (replacedCounts.get(entry.ashlingId) ?? 0) + entry.replaceBaseCount;
+            replacedCounts.set(entry.ashlingId, nextReplaced);
+            const available = resolvedBaseCounts.get(entry.ashlingId) ?? 0;
+            if (nextReplaced > available) {
+              errors.push(
+                `${ectx}: replaceBaseCount cumulative (${nextReplaced}) exceeds available "${entry.ashlingId}" count (${available}) on Tide ${tideNum}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -5467,10 +5878,13 @@ async function runCli(): Promise<void> {
     ashlingDebutByTide: ashlingsExp.ASHLING_DEBUT_BY_TIDE,
     expansionTideReplacements: ashlingsExp.EXPANSION_TIDE_REPLACEMENTS,
     tidebringerExpansionSummonOverrides: tidebringersData.TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+    eliteAffixes: ashlingsExp.ASHLING_ELITE_AFFIXES,
+    eliteVariants: ashlingsExp.EXPANSION_ELITE_VARIANTS,
+    eliteSchedule: ashlingsExp.EXPANSION_ELITE_SCHEDULE,
   });
 
   console.log(
-    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length}+${cardsExp.EXPANSION_UPGRADE_CARDS.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length}+${ashlingsExp.EXPANSION_ASHLINGS.length} tidebringers=${data.TIDEBRINGERS.length} tides=${data.TIDES.length}`,
+    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length}+${cardsExp.EXPANSION_UPGRADE_CARDS.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length}+${ashlingsExp.EXPANSION_ASHLINGS.length} eliteAffixes=${ashlingsExp.ASHLING_ELITE_AFFIXES.length} tidebringers=${data.TIDEBRINGERS.length} tides=${data.TIDES.length}`,
   );
   if (result.warnings.length > 0) {
     console.log(`Warnings (${result.warnings.length}):`);
