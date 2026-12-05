@@ -78,6 +78,9 @@ export interface TidebringerPhaseTransitionPending {
 export const DEFAULT_INTERRUPT_STAGGER_TICKS = 27;
 export const BARRAGE_CORE_EXPOSED_HARDNESS = 0.12;
 export const BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06;
+export const TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO = 0.1;
+export const TETHER_BREAK_SHIELD_BACKFIRE_RATIO = 0.25;
+export const TETHER_BREAK_STAGGER_TICKS = 18;
 
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
   return asher.tidebringerId === 'tidebringer-ashencrown';
@@ -269,9 +272,26 @@ export function computeShieldTetherReduction(
   return countLiveShieldTethers(state, boss) > 0 ? tetherDr : 0;
 }
 
+function wasEscortKilledByPlayerThisTick(
+  events: readonly SimEvent[],
+  tick: number,
+  escortId: number | undefined,
+): boolean {
+  if (escortId === undefined) {
+    return false;
+  }
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type === 'kill' && ev.targetId === escortId && ev.tick === tick) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function notifySummonedEscortKilled(
   state: SimState,
-  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'>,
+  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'> & Partial<Pick<Asher, 'id'>>,
   events: SimEvent[],
 ): void {
   if (deadEscort.isBoss || deadEscort.summonerBossId === undefined) {
@@ -298,7 +318,56 @@ export function notifySummonedEscortKilled(
     );
     const nextCount = tetherDr > 0 ? countLiveShieldTethers(state, boss) : 0;
     boss.activeTetherCount = nextCount;
+    const isPlayerTetherCounterplay =
+      tetherDr > 0 &&
+      !isBossEntering(boss) &&
+      (boss.phaseTransitionTicks ?? 0) <= 0 &&
+      wasEscortKilledByPlayerThisTick(events, state.tick, deadEscort.id);
+
+    if (prevCount > nextCount && nextCount > 0) {
+      if (
+        isPlayerTetherCounterplay &&
+        Number.isFinite(boss.shield) &&
+        boss.shield > 0 &&
+        Number.isFinite(boss.maxShield) &&
+        boss.maxShield > 0
+      ) {
+        const singleBackfire = Math.round(
+          sanitizeFinite(boss.maxShield, 0, 0, 1_000_000_000) *
+            TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
+        );
+        if (singleBackfire > 0) {
+          boss.shield = Math.max(0, boss.shield - Math.min(boss.shield, singleBackfire));
+        }
+      }
+      return;
+    }
+
     if (prevCount > 0 && nextCount === 0 && tetherDr > 0) {
+      let actualBackfire = 0;
+      if (isPlayerTetherCounterplay) {
+        if (
+          Number.isFinite(boss.shield) &&
+          boss.shield > 0 &&
+          Number.isFinite(boss.maxShield) &&
+          boss.maxShield > 0
+        ) {
+          const breakBackfire = Math.round(
+            sanitizeFinite(boss.maxShield, 0, 0, 1_000_000_000) *
+              TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
+          );
+          if (breakBackfire > 0) {
+            const shieldBeforeBackfire = boss.shield;
+            boss.shield = Math.max(0, shieldBeforeBackfire - breakBackfire);
+            actualBackfire = Math.round(Math.max(0, shieldBeforeBackfire - boss.shield));
+          }
+        }
+        const prevStagger = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(boss.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000)),
+        );
+        boss.chargeInterruptStaggerTicks = Math.max(prevStagger, TETHER_BREAK_STAGGER_TICKS);
+      }
       events.push({
         type: 'boss_ability',
         tick: state.tick,
@@ -309,6 +378,7 @@ export function notifySummonedEscortKilled(
         x: boss.x,
         y: boss.y,
         value: 0,
+        ...(actualBackfire > 0 ? { backfireShieldDamage: actualBackfire } : {}),
       });
     }
     return;

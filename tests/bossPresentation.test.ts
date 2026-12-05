@@ -1300,13 +1300,14 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(arrivedNoFlag.bar.lawTelegraph.active).toBe(true);
       expect(arrivedNoFlag.bar.lawTelegraph.imminentLawKind).toBe('swarm_tempo_surge');
 
-      // Root Cause B3: entranceComplete === false yet already fullyInFrame (y = 220) aligns with isBossEntering (not entering)
-      const arrivedFalseFlag = walkCtrl.update(
+      // Root Cause B3 ([R34-4]): explicit entranceComplete === false at simY in [152, 174) (walkIn.fullyInFrame === true
+      // yet T20 ruleOverride Boss is still entering in sim: getBossEngageY = 174) MUST honor explicit false and suppress telegraph
+      const midEntryFalseFlag = walkCtrl.update(
         makeInput({
           tide: 20,
           tideTick: 221,
           activeBoss: makeAshencrownSnapshot({
-            y: 220,
+            y: 160,
             hp: Math.round(7200 * 0.68),
             formIndex: 1,
             entranceComplete: false,
@@ -1314,8 +1315,8 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         }),
         BOSS_FIXED_DT_MS,
       );
-      expect(arrivedFalseFlag.walkIn.fullyInFrame).toBe(true);
-      expect(arrivedFalseFlag.bar.lawTelegraph.active).toBe(true);
+      expect(midEntryFalseFlag.walkIn.fullyInFrame).toBe(true);
+      expect(midEntryFalseFlag.bar.lawTelegraph.active).toBe(false);
 
       // Root Cause B4: explicit entranceComplete === true overrides walk-in even at small y
       const forcedComplete = walkCtrl.update(
@@ -1586,6 +1587,79 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(snap3.enemies.map((e) => e.id)).toEqual(['777', '102', '103']);
       expect(snap3.enemies.map((e) => e.summonerBossId)).toEqual([undefined, '501', undefined]);
       expect(snap3.projectiles.map((p) => p.id)).toEqual(['9999', '9002']);
+    });
+
+    it('[R34-5] avoids per-tick Map.clear() V8 OrderedHashMap thrashing in adaptSimEventsToRenderEvents during active hit/kill combat ticks', () => {
+      const sim = createSimState(3405, { enableUpgrades: false });
+      const ashers: Asher[] = [];
+      for (let i = 1; i <= 200; i += 1) {
+        ashers.push(makeSimAsherForAdapter(i, { x: 100 + (i % 10) * 30, y: 200 + Math.floor(i / 10) * 20, radius: 13 }));
+      }
+      sim.ashers = ashers;
+
+      const combatEvents: SimEvent[] = [
+        {
+          type: 'hit',
+          tick: 200,
+          targetId: 42,
+          x: 160,
+          y: 280,
+          damage: 28,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 28,
+          armorMitigated: 0,
+          hardness: 0,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+        {
+          type: 'kill',
+          tick: 200,
+          targetId: 99,
+          kind: 'slag-aegis',
+          x: 370,
+          y: 380,
+          radius: 13,
+          angle: -Math.PI / 2,
+          overkillDamage: 4,
+          isBoss: false,
+          isSplit: false,
+          isCrit: false,
+          reward: 10,
+        },
+      ];
+
+      // Warm up flat lookup arrays once
+      const warmRes = adaptSimEventsToRenderEvents(combatEvents, sim);
+      expect(warmRes.length).toBe(2);
+      expect(warmRes[0]?.type).toBe('hit');
+      if (warmRes[0]?.type === 'hit') {
+        expect(warmRes[0].entityX).toBe(100 + (42 % 10) * 30);
+        expect(warmRes[0].entityRadius).toBe(13);
+      }
+
+      // Steady active combat ticks must execute ZERO Map.prototype.clear() calls (no OrderedHashMap backing-table GC)
+      const mapClearSpy = vi.spyOn(Map.prototype, 'clear');
+      let clearCalls = -1;
+      let steadyRes: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      try {
+        for (let frame = 0; frame < 5; frame += 1) {
+          steadyRes = adaptSimEventsToRenderEvents(combatEvents, sim);
+        }
+        clearCalls = mapClearSpy.mock.calls.length;
+      } finally {
+        mapClearSpy.mockRestore();
+      }
+      expect(clearCalls, 'active hit/kill combat ticks must NOT call Map.prototype.clear()').toBe(0);
+      expect(steadyRes[0]?.type === 'hit' && steadyRes[0].entityX).toBe(100 + (42 % 10) * 30);
+      expect(steadyRes[1]?.type === 'kill' && steadyRes[1].kind).toBe('crawler');
+
+      // Removed entity on next tick must NOT match stale generation entry
+      sim.ashers = ashers.filter((a) => a.id !== 42);
+      const afterRemove = adaptSimEventsToRenderEvents([combatEvents[0]!], sim);
+      expect(afterRemove[0]?.type === 'hit' && afterRemove[0].entityX).toBeUndefined();
     });
   });
 });
