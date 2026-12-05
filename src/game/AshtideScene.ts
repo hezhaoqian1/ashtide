@@ -7323,9 +7323,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
     }
     this.bossPresentation.syncAccessibility(this.accessibility);
-    if (this.climaxVictoryOutro.getSnapshot().active) {
-      this.climaxVictoryOutro.update(0, this.accessibility);
-    }
+    this.climaxVictoryOutro.update(0, this.accessibility);
     if (
       this.sweepCalloutTimerMs > 0 &&
       this.sweepCalloutIsBossPriority &&
@@ -10166,6 +10164,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetClimaxVictoryOutroState(): void {
     this.climaxVictoryOutro.reset();
+    this.climaxVictoryOutro.update(0, this.accessibility);
     this.climaxVictoryTriggeredThisRun = false;
     this.sameTickBarrageBossId = -1;
     this.sameTickBarrageCount = 0;
@@ -14466,7 +14465,11 @@ export class AshtideScene extends Phaser.Scene {
                   }
                 }
               }
-              if (!tetherEscortBreached || tetherEscortKilled) {
+              if (
+                (ev.value ?? 0) <= 0 &&
+                !hasBossPhaseChangeInBatch &&
+                (!tetherEscortBreached || tetherEscortKilled)
+              ) {
                 this.showBossCounterplayCallout(
                   '链结全破!',
                   ev.x,
@@ -14755,7 +14758,7 @@ export class AshtideScene extends Phaser.Scene {
             this.climaxVictoryTriggeredThisRun &&
             this.stressTargetCount === 0;
           if (startClimaxOutro) {
-            this.climaxVictoryOutro.start(true);
+            this.climaxVictoryOutro.start(true, this.accessibility);
             this.climaxVictoryOutro.update(0, this.accessibility);
             this.captureBanishedAsherPhantoms(killedEntities);
           } else {
@@ -16404,12 +16407,29 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resolveBossEffectiveInterruptThreshold(asher: Asher): number {
-    const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
-    if (rawInterruptThreshold > 0) {
-      return rawInterruptThreshold;
+    const tbId = asher.tidebringerId;
+    const tbDef =
+      tbId !== undefined && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, tbId)
+        ? TIDEBRINGER_BY_ID[tbId]
+        : undefined;
+    const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
+    const phaseCi = tbDef?.phases[phaseIdx]?.chargeInterrupt;
+    if (phaseCi !== undefined) {
+      const phaseRatio = Number.isFinite(phaseCi.damageThresholdRatio)
+        ? phaseCi.damageThresholdRatio
+        : 0.1;
+      return clamp(phaseRatio, 0, 0.35);
+    }
+    const rawInterruptThreshold = asher.chargeInterruptThresholdRatio;
+    if (
+      rawInterruptThreshold !== undefined &&
+      Number.isFinite(rawInterruptThreshold) &&
+      rawInterruptThreshold > 0
+    ) {
+      return clamp(rawInterruptThreshold, 0, 0.35);
     }
     const isBreachfang =
-      asher.kind === 'tidebringer-breachfang' || asher.tidebringerId === 'tidebringer-breachfang';
+      asher.kind === 'tidebringer-breachfang' || tbId === 'tidebringer-breachfang';
     const isWarden = asher.isBoss || asher.archetype === 'warden';
     const wardenForm = isWarden ? asher.formIndex : 0;
     return isBreachfang ? (wardenForm >= 3 ? 0.07 : 0.06) : 0.1;
@@ -17505,10 +17525,10 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Advance Tide 20 Grand Climax 3-act victory outro timeline (rawDtMs keeps 145ms hitstop inside Act 1 0..1500ms)
+      // Advance Tide 20 Grand Climax 3-act victory outro timeline (clamped by safeStrobeDtMs so hitches/strobe-freeze never skip Acts 1-2)
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
-        this.climaxVictoryOutro.update(rawDtMs, this.accessibility);
+        this.climaxVictoryOutro.update(Math.min(rawDtMs, safeStrobeDtMs), this.accessibility);
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
           this.onClimaxOutroEnteredSettlement();
         }
@@ -17580,10 +17600,10 @@ export class AshtideScene extends Phaser.Scene {
         this.lastBossDeathFeedback = null;
       }
     } else {
-      // Advance climax outro timeline even during 145ms hitstop freeze (effDtMs === 0)
+      // Advance climax outro timeline even during 145ms hitstop freeze (effDtMs === 0), clamped by safeStrobeDtMs
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
-        this.climaxVictoryOutro.update(rawDtMs, this.accessibility);
+        this.climaxVictoryOutro.update(Math.min(rawDtMs, safeStrobeDtMs), this.accessibility);
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
           this.onClimaxOutroEnteredSettlement();
         }
@@ -29952,7 +29972,11 @@ export class AshtideScene extends Phaser.Scene {
       if (this.bannerTimerMs > 0 && this.bannerLabel.visible) {
         this.bannerLabel.setVisible(false);
         this.bossPhaseSubLabel?.setVisible(false);
-        this.syncDamageNumberTopBound(this.bossBarBoundsApplied, warningPlateBottomY);
+        this.syncDamageNumberTopBound(
+          this.bossBarBoundsApplied,
+          warningPlateBottomY,
+          activeLaw !== null,
+        );
       }
       // Keep any already-active sweep callout cleanly below the opaque Boss Warning plate (y=216..284)
       if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible && this.sweepCalloutLabel.y < 298) {
