@@ -27,6 +27,7 @@ import {
   inspectExternalMetaSave,
   isFutureMetaSaveRaw,
   isStrictlyStaleMetaSnapshot,
+  isValidChecksummedEnvelopeRaw,
   loadMetaSaveWithRaw,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
@@ -222,8 +223,7 @@ export class MetaProgressionStore {
       !loaded.persistResult.ok &&
       loaded.persistResult.primarySaved === true &&
       loaded.persistResult.backupSaved === false &&
-      primaryRaw !== null &&
-      (loaded.sourceVersion === undefined || loaded.sourceVersion <= META_SAVE_SCHEMA_VERSION)
+      primaryRaw !== null
         ? primaryRaw
         : null;
   }
@@ -315,7 +315,11 @@ export class MetaProgressionStore {
       return true;
     }
 
-    if (rawBackup !== null && isFutureMetaSaveRaw(rawBackup)) {
+    if (
+      rawBackup !== null &&
+      (isFutureMetaSaveRaw(rawBackup) ||
+        (isValidChecksummedEnvelopeRaw(rawBackup) && !isValidChecksummedEnvelopeRaw(targetRaw)))
+    ) {
       return false;
     }
 
@@ -1405,12 +1409,20 @@ export class MetaProgressionStore {
           clearedFutureConflict =
             this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
         }
+        const hadPendingBackupFailure =
+          this.pendingBackupMirrorRaw !== null ||
+          (!this.lastSaveResult.ok &&
+            this.lastSaveResult.primarySaved === true &&
+            this.lastSaveResult.backupSaved === false);
         const shouldHealDivergentExternal = mergedDiffersFromExternal;
         if (externalHealthy && !shouldHealDivergentExternal) {
           this.pendingStorageHeal = false;
         } else if (
           !this.readOnly &&
-          (isStaleBackup || clearedFutureConflict || shouldHealDivergentExternal)
+          (isStaleBackup ||
+            clearedFutureConflict ||
+            shouldHealDivergentExternal ||
+            (hadPendingBackupFailure && inspected.status === 'migrated'))
         ) {
           this.pendingStorageHeal = true;
         }

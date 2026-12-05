@@ -664,25 +664,26 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
     let bestCandidates: TCard[] = [];
 
     if (useProportionalCategories) {
-      // Slot-deferred proportional diversity: guarantees >=2 distinct categories & >=2 distinct rule targets
-      // without artificially starving majority categories on skewed (e.g. 40-card) pools.
-      let bestTier = -1;
-      let bestRuleCount = Number.POSITIVE_INFINITY;
+      // Slot-deferred proportional diversity: enforces >=2 distinct categories & >=2 distinct rule targets
+      // on the final slot without starving majority categories or shared targetRules on skewed pools.
+      if (needsSecondCategory || needsSecondRuleTarget) {
+        let bestTier = -1;
+        for (const candidate of stepPool) {
+          const catCount = categoryCounts.get(candidate.category) ?? 0;
+          const ruleCount = ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0;
+          const tier =
+            (needsSecondCategory && catCount === 0 ? 2 : 0) +
+            (needsSecondRuleTarget && ruleCount === 0 ? 2 : 0);
 
-      for (const candidate of stepPool) {
-        const catCount = categoryCounts.get(candidate.category) ?? 0;
-        const ruleCount = ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0;
-        const tier = needsSecondCategory
-          ? (catCount === 0 ? 2 : 0) + (ruleCount === 0 ? 1 : 0)
-          : (ruleCount === 0 ? 2 : 0) + (catCount < 2 ? 1 : 0);
-
-        if (tier > bestTier || (tier === bestTier && ruleCount < bestRuleCount)) {
-          bestTier = tier;
-          bestRuleCount = ruleCount;
-          bestCandidates = [candidate];
-        } else if (tier === bestTier && ruleCount === bestRuleCount) {
-          bestCandidates.push(candidate);
+          if (tier > bestTier) {
+            bestTier = tier;
+            bestCandidates = [candidate];
+          } else if (tier === bestTier) {
+            bestCandidates.push(candidate);
+          }
         }
+      } else {
+        bestCandidates = stepPool;
       }
     } else {
       let bestTier = -1;
@@ -732,6 +733,15 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
       picked.ruleHook.targetRule,
       (ruleTargetCounts.get(picked.ruleHook.targetRule) ?? 0) + 1,
     );
+  }
+
+  // [R22-A1] Fisher-Yates shuffle final offer slots with options.rng so preferredCardIds
+  // and greedy step-0 picks never pin to slot 0 (eliminates dumb-bot slot-0 bias).
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = pickRandomIndex(options.rng, i + 1);
+    const tmp = choices[i]!;
+    choices[i] = choices[j]!;
+    choices[j] = tmp;
   }
 
   return summarizeOffer(choices);

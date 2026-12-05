@@ -437,7 +437,15 @@ export function spawnTidebringerSummons(
   const flank = sanitizeFinite(summon.flankOffset, 65, 0, 220);
   const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
   const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + escortSpec.radius + 2;
-  const maxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
+  const baseMaxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
+  // [R52-BUG-2] Never spawn ranged escorts (stopRange > 0, e.g. ember-spitter at stopY=325)
+  // past their own stopY: prevents both forward Boss-prow meatshield drops and tight rear-of-Boss
+  // stationary V-pinch deadlocks when the Boss is parked below the escort's firing line.
+  const escortStopRange = sanitizeFinite(escortSpec.stopRange ?? 0, 0, 0, state.world.defenseLineY);
+  const maxY =
+    escortStopRange > 0
+      ? Math.max(minY, Math.min(baseMaxY, state.world.defenseLineY - escortStopRange))
+      : baseMaxY;
 
   summonOffsetsScratch.length = 0;
   summonOccupiedScratch.length = 0;
@@ -451,11 +459,12 @@ export function spawnTidebringerSummons(
 
   try {
     if (count === 1) {
-      // [R22-1] Honor flankOffset for Phase 2/3 & tethered single-escort summons (alternating left/right flanks,
-      // flipping to the open road side when Boss hugs a guardrail) so #9 ash-warder / #10 flare-skitter clear
-      // Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving Phase 1 non-tethered
-      // single summons (T20 P1 ember-spitter) bit-identical for golden-hash & anti-stall parity.
-      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0)) {
+      // [R22-1][R52-BUG-2] Honor flankOffset for Phase 2/3, tethered, and periodic Phase 1 single-escort summons
+      // (alternating left/right flanks, flipping to the open road side when Boss hugs a guardrail) so escorts
+      // clear Boss prow, Interrupt Arc, molten pincer fangs & x=270 firing axis, while preserving the initial
+      // Phase 1 non-tethered entrance summon (alreadySummoned === 0, e.g. T20 P1 ember-spitter) at dx=0 for
+      // golden-hash & anti-stall parity.
+      if (flank > 0 && ((boss.formIndex ?? 1) >= 2 || maxTetherLinks > 0 || alreadySummoned > 0)) {
         const preferredDx = (alreadySummoned & 1) === 0 ? -flank : flank;
         const preferredX = clampRoadX(
           boss.x + preferredDx,
@@ -602,6 +611,12 @@ export function spawnTidebringerSummons(
       const rawRearY56 = boss.y - boss.radius - escortSpec.radius - 56;
       if (rawRearY56 >= minY) {
         pushUniqueRow(summonCandidateRowsScratch, clamp(rawRearY56, minY, maxY));
+      }
+      if (escortStopRange > 0 && maxY < boss.y) {
+        const stepY = escortSpec.radius * 2 + 4;
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY, minY, maxY));
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY * 2, minY, maxY));
+        pushUniqueRow(summonCandidateRowsScratch, clamp(maxY - stepY * 3, minY, maxY));
       }
 
       let spawnX = desiredX;
