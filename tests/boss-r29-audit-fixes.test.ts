@@ -1229,6 +1229,8 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
     expect(boss.activeTetherCount).toBe(0);
 
     // Trigger periodic summon #3 -> 0 -> 1 MUST emit shield_tether(value:1)
+    // Clear Commit #70A tether-break stagger (18t) before exercising 1-tick periodic summon #3
+    boss.chargeInterruptStaggerTicks = 0;
     boss.summonCooldownTicks = 1;
     const relinkEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     const relinkEv = relinkEvs.find(

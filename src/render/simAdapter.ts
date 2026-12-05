@@ -181,6 +181,13 @@ const EVENT_ENEMY_ANCHORS_SCRATCH = new Map<number, SimEnemyAnchor>();
 const EVENT_ANCHOR_POOL: MutableSimEnemyAnchor[] = [];
 const OVERHEAT_BLAST_TICKS_SCRATCH = new Set<number>();
 const EMITTED_OVERHEAT_TICKS_SCRATCH = new Set<number>();
+const EVENT_FLAT_LOOKUP_MAX_ID = 65536;
+let eventFlatLookupGen = 0;
+let eventFlatGenTable = new Int32Array(256);
+let eventFlatXTable = new Float64Array(256);
+let eventFlatYTable = new Float64Array(256);
+let eventFlatRTable = new Float64Array(256);
+const eventFlatKindTable: EnemyArchetype[] = [];
 const EVENT_CONTEXT_SCRATCH: MutableSimEventAdapterContext = {
   turretX: 0,
   turretY: 0,
@@ -192,10 +199,85 @@ const EVENT_CONTEXT_SCRATCH: MutableSimEventAdapterContext = {
   enemyAnchors: undefined,
 };
 
-function resolveEventContextScratch(
-  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
+function ensureEventFlatLookupCapacity(id: number): void {
+  if (id < eventFlatGenTable.length) {
+    return;
+  }
+  let nextCap = eventFlatGenTable.length;
+  while (nextCap <= id) {
+    nextCap *= 2;
+  }
+  if (nextCap > EVENT_FLAT_LOOKUP_MAX_ID) {
+    nextCap = EVENT_FLAT_LOOKUP_MAX_ID;
+  }
+  const nextGen = new Int32Array(nextCap);
+  nextGen.set(eventFlatGenTable);
+  eventFlatGenTable = nextGen;
+
+  const nextX = new Float64Array(nextCap);
+  nextX.set(eventFlatXTable);
+  eventFlatXTable = nextX;
+
+  const nextY = new Float64Array(nextCap);
+  nextY.set(eventFlatYTable);
+  eventFlatYTable = nextY;
+
+  const nextR = new Float64Array(nextCap);
+  nextR.set(eventFlatRTable);
+  eventFlatRTable = nextR;
+}
+
+function populateFlatEventLookup(
+  ashers: SimState['ashers'],
   needsEnemyKinds: boolean,
   needsEnemyAnchors: boolean,
+): boolean {
+  eventFlatLookupGen = (eventFlatLookupGen + 1) | 0;
+  if (eventFlatLookupGen <= 0) {
+    eventFlatGenTable.fill(0);
+    eventFlatLookupGen = 1;
+  }
+  const gen = eventFlatLookupGen;
+  let overflowUsed = false;
+  let anchorCursor = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    const id = asher.id;
+    if (id >= 0 && id < EVENT_FLAT_LOOKUP_MAX_ID && (id | 0) === id) {
+      ensureEventFlatLookupCapacity(id);
+      eventFlatGenTable[id] = gen;
+      if (needsEnemyKinds) {
+        eventFlatKindTable[id] = mapEnemyArchetype(asher.archetype, asher.isBoss);
+      }
+      if (needsEnemyAnchors) {
+        eventFlatXTable[id] = asher.x;
+        eventFlatYTable[id] = asher.y;
+        eventFlatRTable[id] = asher.radius;
+      }
+    } else {
+      overflowUsed = true;
+      if (needsEnemyKinds) {
+        EVENT_ENEMY_KINDS_SCRATCH.set(id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+      }
+      if (needsEnemyAnchors) {
+        let anchorSlot = EVENT_ANCHOR_POOL[anchorCursor];
+        if (anchorSlot === undefined) {
+          anchorSlot = { x: 0, y: 0, radius: 0 };
+          EVENT_ANCHOR_POOL.push(anchorSlot);
+        }
+        anchorSlot.x = asher.x;
+        anchorSlot.y = asher.y;
+        anchorSlot.radius = asher.radius;
+        EVENT_ENEMY_ANCHORS_SCRATCH.set(id, anchorSlot);
+        anchorCursor += 1;
+      }
+    }
+  }
+  return overflowUsed;
+}
+
+function resolveEventContextScratch(
+  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
 ): SimEventAdapterContext | undefined {
   if (!source) {
     return undefined;
@@ -207,43 +289,8 @@ function resolveEventContextScratch(
     EVENT_CONTEXT_SCRATCH.maxHeat = source.turret.spec.maxHeat;
     EVENT_CONTEXT_SCRATCH.tide = source.tide;
     EVENT_CONTEXT_SCRATCH.totalTides = source.totalTides;
-
-    if (needsEnemyKinds || needsEnemyAnchors) {
-      if (needsEnemyKinds) {
-        EVENT_ENEMY_KINDS_SCRATCH.clear();
-      }
-      if (needsEnemyAnchors) {
-        EVENT_ENEMY_ANCHORS_SCRATCH.clear();
-      }
-      const ashers = source.ashers;
-      let anchorCursor = 0;
-      for (let i = 0; i < ashers.length; i += 1) {
-        const asher = ashers[i]!;
-        if (needsEnemyKinds) {
-          EVENT_ENEMY_KINDS_SCRATCH.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
-        }
-        if (needsEnemyAnchors) {
-          let anchorSlot = EVENT_ANCHOR_POOL[anchorCursor];
-          if (anchorSlot === undefined) {
-            anchorSlot = { x: 0, y: 0, radius: 0 };
-            EVENT_ANCHOR_POOL.push(anchorSlot);
-          }
-          anchorSlot.x = asher.x;
-          anchorSlot.y = asher.y;
-          anchorSlot.radius = asher.radius;
-          EVENT_ENEMY_ANCHORS_SCRATCH.set(asher.id, anchorSlot);
-          anchorCursor += 1;
-        }
-      }
-      EVENT_CONTEXT_SCRATCH.enemyKinds = needsEnemyKinds ? EVENT_ENEMY_KINDS_SCRATCH : undefined;
-      EVENT_CONTEXT_SCRATCH.enemyAnchors = needsEnemyAnchors
-        ? EVENT_ENEMY_ANCHORS_SCRATCH
-        : undefined;
-    } else {
-      EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
-      EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
-    }
-
+    EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
+    EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
     return EVENT_CONTEXT_SCRATCH;
   }
   return source;
@@ -790,11 +837,22 @@ export function adaptSimEventsToRenderEvents(
   }
 
   const out: RenderSimEvent[] = [];
+  let overflowMapUsed = false;
   try {
+    const isSimStateSource = stateOrContext !== undefined && 'turret' in stateOrContext;
+    const useFlatLookup = isSimStateSource && (needsEnemyKinds || needsEnemyAnchors);
+    if (useFlatLookup) {
+      overflowMapUsed = populateFlatEventLookup(
+        stateOrContext.ashers,
+        needsEnemyKinds,
+        needsEnemyAnchors,
+      );
+    }
     const ctx =
-      needsScalarContext || needsEnemyKinds || needsEnemyAnchors
-        ? resolveEventContextScratch(stateOrContext, needsEnemyKinds, needsEnemyAnchors)
+      needsScalarContext || (!isSimStateSource && (needsEnemyKinds || needsEnemyAnchors))
+        ? resolveEventContextScratch(stateOrContext)
         : undefined;
+    const flatGen = eventFlatLookupGen;
     if (hasOverheatBlast) {
       for (let i = 0; i < events.length; i += 1) {
         const ev = events[i]!;
@@ -818,7 +876,40 @@ export function adaptSimEventsToRenderEvents(
           });
           break;
         case 'hit': {
-          const anchor = ctx?.enemyAnchors?.get(ev.targetId);
+          let hasAnchor = false;
+          let entityX = 0;
+          let entityY = 0;
+          let entityRadius = 0;
+          if (useFlatLookup) {
+            const id = ev.targetId;
+            if (
+              id >= 0 &&
+              id < eventFlatGenTable.length &&
+              (id | 0) === id &&
+              eventFlatGenTable[id] === flatGen
+            ) {
+              hasAnchor = true;
+              entityX = eventFlatXTable[id]!;
+              entityY = eventFlatYTable[id]!;
+              entityRadius = eventFlatRTable[id]!;
+            } else if (overflowMapUsed) {
+              const overflowAnchor = EVENT_ENEMY_ANCHORS_SCRATCH.get(id);
+              if (overflowAnchor !== undefined) {
+                hasAnchor = true;
+                entityX = overflowAnchor.x;
+                entityY = overflowAnchor.y;
+                entityRadius = overflowAnchor.radius;
+              }
+            }
+          } else {
+            const anchor = ctx?.enemyAnchors?.get(ev.targetId);
+            if (anchor !== undefined) {
+              hasAnchor = true;
+              entityX = anchor.x;
+              entityY = anchor.y;
+              entityRadius = anchor.radius;
+            }
+          }
           out.push({
             type: 'hit',
             targetId: String(ev.targetId),
@@ -832,16 +923,29 @@ export function adaptSimEventsToRenderEvents(
             hardness: ev.hardness,
             piercedCount: ev.piercedCount,
             angle: ev.angle,
-            ...(anchor !== undefined
-              ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
-              : {}),
+            ...(hasAnchor ? { entityX, entityY, entityRadius } : {}),
           });
           break;
         }
         case 'kill': {
+          let lookedUpKind: EnemyArchetype | undefined;
+          if (useFlatLookup) {
+            const id = ev.targetId;
+            if (
+              id >= 0 &&
+              id < eventFlatGenTable.length &&
+              (id | 0) === id &&
+              eventFlatGenTable[id] === flatGen
+            ) {
+              lookedUpKind = eventFlatKindTable[id];
+            } else if (overflowMapUsed) {
+              lookedUpKind = EVENT_ENEMY_KINDS_SCRATCH.get(id);
+            }
+          } else {
+            lookedUpKind = ctx?.enemyKinds?.get(ev.targetId);
+          }
           const mappedKind =
-            ctx?.enemyKinds?.get(ev.targetId) ??
-            mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
+            lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
           out.push({
             type: 'kill',
             targetId: String(ev.targetId),
@@ -984,11 +1088,13 @@ export function adaptSimEventsToRenderEvents(
     if (EMITTED_OVERHEAT_TICKS_SCRATCH.size > 0) {
       EMITTED_OVERHEAT_TICKS_SCRATCH.clear();
     }
-    if (EVENT_ENEMY_KINDS_SCRATCH.size > 0) {
-      EVENT_ENEMY_KINDS_SCRATCH.clear();
-    }
-    if (EVENT_ENEMY_ANCHORS_SCRATCH.size > 0) {
-      EVENT_ENEMY_ANCHORS_SCRATCH.clear();
+    if (overflowMapUsed) {
+      if (EVENT_ENEMY_KINDS_SCRATCH.size > 0) {
+        EVENT_ENEMY_KINDS_SCRATCH.clear();
+      }
+      if (EVENT_ENEMY_ANCHORS_SCRATCH.size > 0) {
+        EVENT_ENEMY_ANCHORS_SCRATCH.clear();
+      }
     }
     EVENT_CONTEXT_SCRATCH.enemyKinds = undefined;
     EVENT_CONTEXT_SCRATCH.enemyAnchors = undefined;
