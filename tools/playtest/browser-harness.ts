@@ -167,8 +167,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const timerResolutionMs = (function measureTimerResolutionMs() {
     let minDelta = Infinity;
     let positiveSteps = 0;
-    let prev = realPerfNow();
-    for (let i = 0; i < 2000 && positiveSteps < 10; i += 1) {
+    const start = realPerfNow();
+    let prev = start;
+    for (let i = 0; i < 200000; i += 1) {
       const cur = realPerfNow();
       const diff = cur - prev;
       if (diff > 0) {
@@ -177,6 +178,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           minDelta = diff;
         }
         prev = cur;
+      }
+      const elapsed = cur - start;
+      if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps > 0) || elapsed >= 8) {
+        break;
       }
     }
     if (!Number.isFinite(minDelta)) {
@@ -360,6 +365,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let viewportBackingWidth = null;
   let viewportBackingHeight = null;
   let textResolution = null;
+  let reportedSimTurretId = null;
+  let reportedStressTargetCount = null;
 
   const upgradesPicked = [];
   const seenAsherIds = new Set();
@@ -806,6 +813,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
         // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
         hasEngageable: aimDecision.hasEngageable && !aimDecision.holdFire,
+        aimHoldFire: Boolean(aimDecision.holdFire),
         aimX: aimDecision.aimX,
         aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
@@ -816,6 +824,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
+    const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
     if (canvas && rect && rect.width > 0 && rect.height > 0) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
@@ -836,10 +845,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     if (throttleDecision.action === 'down') {
       dispatchKeyTap('q', 'KeyQ', 81);
-      throttleDownCount += 1;
+      if (!isWarmupFrame) {
+        throttleDownCount += 1;
+      }
     } else if (throttleDecision.action === 'up') {
       dispatchKeyTap('e', 'KeyE', 69);
-      throttleUpCount += 1;
+      if (!isWarmupFrame) {
+        throttleUpCount += 1;
+      }
     }
   }
 
@@ -1030,6 +1043,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     lastTelemetry = t;
     lastPhase = t.phase;
     lastTide = t.tide;
+
+    if (t.turret && typeof t.turret.id === 'string' && t.turret.id.length > 0) {
+      reportedSimTurretId = t.turret.id;
+    }
+    if (typeof t.stressTargetCount === 'number' && Number.isFinite(t.stressTargetCount)) {
+      reportedStressTargetCount = t.stressTargetCount;
+    }
 
     if (t.viewport) {
       if (Number.isFinite(t.viewport.backingWidth)) {
@@ -1458,7 +1478,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (!isWarmupFrame && !inEndPhase && renderedFrames % 600 === 0) {
+    if (!isWarmupFrame && !inEndPhase && measuredFrames > 0 && measuredFrames % 600 === 0) {
       notifyHost({
         type: 'progress',
         frame: renderedFrames,
@@ -1536,6 +1556,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         prevKills = bootTelemetry.kills;
       }
       if (bootTelemetry && bootTelemetry.turret) {
+        if (typeof bootTelemetry.turret.id === 'string' && bootTelemetry.turret.id.length > 0) {
+          reportedSimTurretId = bootTelemetry.turret.id;
+        }
         prevOverheated = Boolean(bootTelemetry.turret.overheated);
         if (
           typeof bootTelemetry.turret.throttleTier === 'number' &&
@@ -1543,6 +1566,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         ) {
           prevThrottleTier = bootTelemetry.turret.throttleTier;
         }
+      }
+      if (
+        bootTelemetry &&
+        typeof bootTelemetry.stressTargetCount === 'number' &&
+        Number.isFinite(bootTelemetry.stressTargetCount)
+      ) {
+        reportedStressTargetCount = bootTelemetry.stressTargetCount;
       }
       lastPhase = bootTelemetry ? bootTelemetry.phase : 'combat';
       lastTide = bootTelemetry ? bootTelemetry.tide : 1;
@@ -1908,6 +1938,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       renderedFrames,
       warmupFrames: Math.min(renderedFrames, cfg.warmupFrames),
       measuredFrames,
+      simTurretId:
+        reportedSimTurretId ??
+        (t && t.turret && typeof t.turret.id === 'string' && t.turret.id.length > 0 ? t.turret.id : null),
+      stressTargetCount:
+        reportedStressTargetCount ??
+        (t && typeof t.stressTargetCount === 'number' && Number.isFinite(t.stressTargetCount)
+          ? t.stressTargetCount
+          : null),
       reportedSeed: t && typeof t.seed === 'number' && Number.isFinite(t.seed) ? t.seed : null,
       reportedStartTide:
         t && typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide)
