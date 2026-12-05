@@ -461,6 +461,7 @@ export function getTideHpScale(tideNumber: number): number {
 
 export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
 export const BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04;
+export const DEFAULT_LUNGE_INTERRUPT_THRESHOLD_RATIO = 0.1;
 export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
 
 export function resolveTidebringerPhaseInterruptThresholdRatio(
@@ -474,6 +475,9 @@ export function resolveTidebringerPhaseInterruptThresholdRatio(
   }
   if (phase.pressure?.kind === 'ranged_barrage') {
     return BARRAGE_INTERRUPT_THRESHOLD_RATIO;
+  }
+  if (phase.pressure?.kind === 'lunge_surge') {
+    return DEFAULT_LUNGE_INTERRUPT_THRESHOLD_RATIO;
   }
   return 0;
 }
