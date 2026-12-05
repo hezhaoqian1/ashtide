@@ -211,7 +211,11 @@ export function buildCardConflictMap(
   cards: readonly CardConflictCatalogEntry[],
 ): Readonly<Record<string, readonly string[]>> {
   const isSafeKey = (k: string): boolean =>
-    k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+    k.trim().length > 0 &&
+    k !== '__proto__' &&
+    k !== 'constructor' &&
+    k !== 'prototype' &&
+    !(k in Object.prototype);
   const adjacency = new Map<string, Set<string>>();
   const byExclusiveGroup = new Map<string, string[]>();
   const addSymmetricEdge = (a: string, b: string): void => {
@@ -241,7 +245,7 @@ export function buildCardConflictMap(
     if (!policy) {
       continue;
     }
-    if (typeof policy.exclusiveGroup === 'string' && policy.exclusiveGroup.length > 0) {
+    if (typeof policy.exclusiveGroup === 'string' && policy.exclusiveGroup.trim().length > 0) {
       let members = byExclusiveGroup.get(policy.exclusiveGroup);
       if (!members) {
         members = [];
@@ -455,7 +459,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     raw: Readonly<Record<string, readonly string[]>>,
   ): Readonly<Record<string, readonly string[]>> => {
     const isSafeKey = (k: string): boolean =>
-      k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+      k.trim().length > 0 &&
+      k !== '__proto__' &&
+      k !== 'constructor' &&
+      k !== 'prototype' &&
+      !(k in Object.prototype);
     const adj = new Map<string, Set<string>>();
     const addEdge = (a: string, b: string): void => {
       if (!isSafeKey(a) || !isSafeKey(b) || a === b) {
@@ -1995,9 +2003,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const hasQuenchDischarge = hasCard(appliedCardIds, 'chassis-quench-discharge');
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
 
-    // [R39-2 / R40-2] Mirror live #49 survival-aegis-discharge: tideStartShield=14 with cross-tide carryover
+    // [R39-2 / R40-2 / R47-A] Mirror live #49 survival-aegis-discharge: tideStartShield=14 with cross-tide carryover
     // up to 24 (36 with #16 purge), in-tide barrier cap 48, 0.45s (27t) forge cooldown, maxShieldForgedPerTide=36,
-    // shieldCostPerTrigger=6, 0.30s (18t) discharge interval, and 24t (0.40s) / 4-shot empowered window.
+    // shieldCostPerTrigger=4 (AEGIS_SHIELD_COST), 0.30s (18t) discharge interval, and 24t (0.40s) / 4-shot empowered window.
     if (hasAegisDischarge) {
       if (currentTide !== null && controller.aegisTide !== currentTide) {
         const prevAegisTide = controller.aegisTide;

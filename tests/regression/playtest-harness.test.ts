@@ -15896,5 +15896,125 @@ describe('Playtest Harness Regression Suite', () => {
       expect(harnessScript).toContain('"cardConflicts":');
       expect(harnessScript).toContain('"chassis-furnace-overpressure":["chassis-overheat-blast","chassis-redline-governor","survival-emergency-purge-shield"]');
     });
+
+    it('[R47-A] hardens normalizeCardConflicts and buildCardConflictMap against empty maps, prototype keys, self-conflicts, non-strings, and whitespace-blank entries', () => {
+      // (a) Explicit empty cardConflicts: {} stays empty (does NOT fall back to DEFAULT_CARD_CONFLICTS)
+      const emptyBot = createBotPolicyRuntime({ cardConflicts: {} });
+      expect(emptyBot.CARD_CONSTANTS.cardConflicts).toEqual({});
+      expect(Object.keys(emptyBot.CARD_CONSTANTS.cardConflicts)).toEqual([]);
+      expect(
+        emptyBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashlance',
+          [
+            { id: 'chassis-redline-governor', name: '红线稳压阀', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 10, appliedCardIds: ['chassis-furnace-overpressure'] },
+        ),
+        'explicit empty cardConflicts must not silently retain default #24 <-> #22 conflict',
+      ).toBe(0);
+
+      // (b) Prototype keys, self-conflicts, non-string values, and whitespace-blank strings in normalizeCardConflicts
+      const hostileConflicts = JSON.parse(
+        JSON.stringify({
+          ['__proto__']: ['card-valid-a'],
+          constructor: ['card-valid-a'],
+          prototype: ['card-valid-a'],
+          toString: ['card-valid-a'],
+          valueOf: ['card-valid-a'],
+          hasOwnProperty: ['card-valid-a'],
+          '': ['card-valid-a'],
+          '   ': ['card-valid-a'],
+          '\t': ['card-valid-a'],
+          'card-self': ['card-self'],
+          'card-valid-a': [
+            'card-valid-a',
+            '',
+            '   ',
+            '\t',
+            123,
+            null,
+            true,
+            '__proto__',
+            'constructor',
+            'prototype',
+            'toString',
+            'valueOf',
+            'hasOwnProperty',
+            'card-valid-b',
+          ],
+        }),
+      ) as Readonly<Record<string, readonly string[]>>;
+      expect(
+        Object.prototype.hasOwnProperty.call(hostileConflicts, '__proto__'),
+        'hostileConflicts test fixture must genuinely carry own __proto__ key (non-vacuous)',
+      ).toBe(true);
+      const hardenedBot = createBotPolicyRuntime({ cardConflicts: hostileConflicts });
+      const normalized = hardenedBot.CARD_CONSTANTS.cardConflicts;
+      expect(normalized).toEqual({
+        'card-valid-a': ['card-valid-b'],
+        'card-valid-b': ['card-valid-a'],
+      });
+      expect(typeof normalized.toString).toBe('function');
+      expect(() => String(normalized)).not.toThrow();
+      for (const protoKey of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'] as const) {
+        expect(Object.prototype.hasOwnProperty.call(normalized, protoKey)).toBe(false);
+      }
+
+      // (c) Identical hardening in buildCardConflictMap (including whitespace-only exclusiveGroup)
+      const hostileCatalog = JSON.parse(
+        JSON.stringify([
+          { id: '__proto__', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'constructor', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'prototype', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'toString', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'valueOf', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'hasOwnProperty', draftPolicy: { exclusiveGroup: 'grp-proto', conflictsWithCardIds: ['card-alpha'] } },
+          { id: '', draftPolicy: { exclusiveGroup: 'grp-valid', conflictsWithCardIds: ['card-alpha'] } },
+          { id: '   ', draftPolicy: { exclusiveGroup: 'grp-valid', conflictsWithCardIds: ['card-alpha'] } },
+          { id: '\t', draftPolicy: { exclusiveGroup: 'grp-valid', conflictsWithCardIds: ['card-alpha'] } },
+          { id: 'card-ws-1', draftPolicy: { exclusiveGroup: '   ' } },
+          { id: 'card-ws-2', draftPolicy: { exclusiveGroup: '   ' } },
+          { id: 'card-tab-1', draftPolicy: { exclusiveGroup: '\t' } },
+          { id: 'card-tab-2', draftPolicy: { exclusiveGroup: '\t' } },
+          { id: 'card-self', draftPolicy: { conflictsWithCardIds: ['card-self'] } },
+          {
+            id: 'card-alpha',
+            draftPolicy: {
+              exclusiveGroup: 'grp-valid',
+              conflictsWithCardIds: [
+                'card-alpha',
+                '',
+                '   ',
+                '\t',
+                42,
+                null,
+                false,
+                '__proto__',
+                'constructor',
+                'prototype',
+                'toString',
+                'valueOf',
+                'hasOwnProperty',
+                'card-beta',
+              ],
+            },
+          },
+          { id: 'card-gamma', draftPolicy: { exclusiveGroup: 'grp-valid' } },
+        ]),
+      ) as Parameters<typeof buildCardConflictMap>[0];
+      const builtMap = buildCardConflictMap(hostileCatalog);
+      expect(builtMap).toEqual({
+        'card-alpha': ['card-beta', 'card-gamma'],
+        'card-beta': ['card-alpha'],
+        'card-gamma': ['card-alpha'],
+      });
+      expect(typeof builtMap.toString).toBe('function');
+      expect(() => String(builtMap)).not.toThrow();
+      for (const protoKey of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'] as const) {
+        expect(Object.prototype.hasOwnProperty.call(builtMap, protoKey)).toBe(false);
+      }
+    });
   });
 });
