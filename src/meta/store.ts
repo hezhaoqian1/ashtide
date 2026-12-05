@@ -1051,9 +1051,11 @@ export class MetaProgressionStore {
         const includeOnboarding = salvagedResult.hasExplicitOnboarding;
         const salvagedStrictlyNewer = isStrictlyStaleMetaSnapshot(localRef, extData, {
           includeOnboarding,
+          metaGatedCardsOnly: true,
         });
         const salvagedStrictlyOlder = isStrictlyStaleMetaSnapshot(extData, localRef, {
           includeOnboarding,
+          metaGatedCardsOnly: true,
         });
         const keepLocalAsh =
           !salvagedResult.hasValidAsh ||
@@ -1085,9 +1087,11 @@ export class MetaProgressionStore {
       }
       return this.mergeExternalSnapshot(recoveredFromBackup, extData, localRef);
     };
+    let mergedDiffersFromExternal = false;
     if (externalData !== null) {
       if (this.pendingMutations.length === 0) {
         const merged = mergeRecovered(externalData, this.state);
+        mergedDiffersFromExternal = !areMetaSavesEqual(externalData, merged);
         this.lastSyncedState = cloneMetaSaveData(merged);
         stateChanged = !areMetaSavesEqual(this.state, merged);
         if (stateChanged) {
@@ -1095,6 +1099,7 @@ export class MetaProgressionStore {
         }
       } else {
         const mergedBaseline = mergeRecovered(externalData, this.lastSyncedState);
+        mergedDiffersFromExternal = !areMetaSavesEqual(externalData, mergedBaseline);
         this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
         const replayed = this.replayPendingMutations(mergedBaseline);
         this.pendingMutations = replayed.remaining;
@@ -1119,6 +1124,7 @@ export class MetaProgressionStore {
       (inspected.status === 'migrated' ||
         inspected.status === 'recovered_from_backup' ||
         inspected.status === 'corrupted' ||
+        mergedDiffersFromExternal ||
         (inspected.status === 'ok' && rawPrimary !== null && rawPrimary !== rawBackup));
     this.pendingStorageHeal = needsStorageHeal;
 
@@ -1290,15 +1296,25 @@ export class MetaProgressionStore {
         const localRef = this.pendingMutations.length === 0 ? this.state : this.lastSyncedState;
         const isStaleBackup =
           recoveredFromBackup && isStrictlyStaleMetaSnapshot(inspected.data, localRef);
+        const mergedBaseline = this.mergeExternalSnapshot(
+          recoveredFromBackup,
+          inspected.data,
+          localRef,
+        );
+        const mergedDiffersFromExternal = !areMetaSavesEqual(inspected.data, mergedBaseline);
         let clearedFutureConflict = false;
         if (this.externalFutureVersion !== null) {
           this.externalFutureVersion = null;
           clearedFutureConflict =
             this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
         }
-        if (externalHealthy) {
+        const shouldHealDivergentExternal = mergedDiffersFromExternal;
+        if (externalHealthy && !shouldHealDivergentExternal) {
           this.pendingStorageHeal = false;
-        } else if (!this.readOnly && (isStaleBackup || clearedFutureConflict)) {
+        } else if (
+          !this.readOnly &&
+          (isStaleBackup || clearedFutureConflict || shouldHealDivergentExternal)
+        ) {
           this.pendingStorageHeal = true;
         }
         if (
@@ -1319,21 +1335,15 @@ export class MetaProgressionStore {
           const saveStatusChanged =
             prevLastSaveOk !== this.lastSaveResult.ok ||
             prevLastSaveError !== this.lastSaveResult.error;
-          const merged = this.mergeExternalSnapshot(recoveredFromBackup, inspected.data, this.state);
-          this.lastSyncedState = cloneMetaSaveData(merged);
-          if (areMetaSavesEqual(this.state, merged)) {
+          this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+          if (areMetaSavesEqual(this.state, mergedBaseline)) {
             return { synced: false, saveStatusChanged };
           }
-          this.state = merged;
+          this.state = mergedBaseline;
           return { synced: true, saveStatusChanged };
         }
-        const base = this.mergeExternalSnapshot(
-          recoveredFromBackup,
-          inspected.data,
-          this.lastSyncedState,
-        );
-        this.lastSyncedState = cloneMetaSaveData(base);
-        const replayed = this.replayPendingMutations(base);
+        this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+        const replayed = this.replayPendingMutations(mergedBaseline);
         this.pendingMutations = replayed.remaining;
         if (
           !this.readOnly &&

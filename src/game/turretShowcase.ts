@@ -995,6 +995,39 @@ export class TurretShowcaseController {
     }
   }
 
+  /**
+   * Synchronizes permanent meta bonuses (`barrel_calibration`, `cooling_manifold`) into an already-open
+   * Showcase without resetting firing-range dummies, projectiles, or elapsed time.
+   * Returns `true` iff effective damage, cooling, or burn DPS changed (0 allocs on no-op).
+   */
+  public syncMetaBonuses(bonuses?: TurretSpecBonuses): boolean {
+    if (!this.openState || this.turretDef === null) {
+      return false;
+    }
+    const def = this.turretDef;
+    const damageBonusRatio = sanitizeBonusRatio(bonuses?.damageBonusRatio);
+    const coolRateBonusRatio = sanitizeBonusRatio(bonuses?.coolRateBonusRatio);
+    const nextDamage = scaleStatWithBonus(def.stats.damage, damageBonusRatio);
+    const nextCool = scaleStatWithBonus(def.stats.coolPerSec, coolRateBonusRatio);
+    const nextBurn =
+      def.stats.burnDps > 0 ? scaleStatWithBonus(def.stats.burnDps, damageBonusRatio) : 14;
+    if (
+      nextDamage === this.effectiveDamage &&
+      nextCool === this.effectiveCoolPerSec &&
+      nextBurn === this.effectiveBurnDps
+    ) {
+      return false;
+    }
+    this.effectiveDamage = nextDamage;
+    this.effectiveCoolPerSec = nextCool;
+    this.effectiveBurnDps = nextBurn;
+    this.statBars = computeTurretStatBars(def, {
+      damageBonusRatio,
+      coolRateBonusRatio,
+    });
+    return true;
+  }
+
   public close(): void { this.resetState(); }
   public isOpen(): boolean { return this.openState; }
   public getTurretId(): TurretId | null { return this.turretId; }
