@@ -337,6 +337,11 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
     text: string;
     visible: boolean;
   };
+  lastHeatMode: string;
+  heatStatusLabel: {
+    text: string;
+    visible: boolean;
+  };
   spaceKey?: { isDown: boolean; emit: (ev: string, ...args: unknown[]) => void };
   accessibility: AccessibilitySettings & { reducedMotion?: boolean };
   impactRings: Array<{ active: boolean; color: number }>;
@@ -390,6 +395,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
     bossKind: 'interrupt' | 'tether',
   ): void;
   renderWorld(alpha?: number): void;
+  renderHud(): void;
   startNewRun(seed: number): void;
 };
 
@@ -1480,6 +1486,27 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         expect(s.fireInputBufferMs).toBe(0);
         s.spaceKey!.isDown = false;
 
+        // R3 R2 [P2] renderHud() Space-cool parity: matches computeHoldFire() 1:1 when leftClickBuffered is true without held LMB
+        s.sim = makeHeavyCombatSim('ridgebreaker', 7313);
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.4;
+        s.pointerDownLeft = false;
+        s.pointerDownRight = false;
+        s.leftClickBuffered = true;
+        s.spaceKey!.isDown = true;
+        expect(s.computeHoldFire()).toBe(false);
+        s.renderHud();
+        expect(s.lastHeatMode).toBe('manual_pause');
+        expect(s.heatStatusLabel.text).toContain('停火散热');
+
+        // Active held LMB still overrides Space in both computeHoldFire() and renderHud()
+        s.pointerDownLeft = true;
+        s.leftClickBuffered = false;
+        expect(s.computeHoldFire()).toBe(true);
+        s.renderHud();
+        expect(s.lastHeatMode).toBe('normal');
+        s.pointerDownLeft = false;
+        s.spaceKey!.isDown = false;
+
         // Pressing RMB clears fireInputBufferMs immediately
         armBuffer();
         s.input.emit('pointerdown', makeMousePointer(270, 380, 2, false, true));
@@ -1615,6 +1642,89 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
       expect(bottomClampedY).toBeLessThanOrEqual(756 - 48 - 16);
       expect(bottomClampedY).toBeGreaterThanOrEqual(base.minY);
       expect(bottomClampedY).toBeLessThanOrEqual(DEFENSE_LINE_Y - 18);
+    });
+
+    it('guards non-finite bossX/bossY with calloutActive: true without corrupting layout or snapping to minY', () => {
+      const base = {
+        reticleX: 270,
+        reticleY: 380,
+        labelHalfW: 40,
+        minY: 124,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: false,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: true,
+        calloutX: 270,
+        calloutY: 385,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 380,
+        bossVisualRadius: 48,
+      };
+
+      const nanBossY = computeOverheatReticleLabelY({ ...base, bossY: Number.NaN });
+      expect(Number.isFinite(nanBossY)).toBe(true);
+      expect(nanBossY).toBe(408);
+
+      const infBossY = computeOverheatReticleLabelY({ ...base, bossY: Number.POSITIVE_INFINITY });
+      expect(Number.isFinite(infBossY)).toBe(true);
+      expect(infBossY).toBe(408);
+
+      const nanBossX = computeOverheatReticleLabelY({ ...base, bossX: Number.NaN });
+      expect(Number.isFinite(nanBossX)).toBe(true);
+      expect(nanBossX).toBe(408);
+    });
+
+    it('lands cleanly at y=298 below Boss Warning banner when bossWarnVisible blocks belowBossY and aboveBossY < minY instead of jumping to 802', () => {
+      const y = computeOverheatReticleLabelY({
+        reticleX: 270,
+        reticleY: 190,
+        labelHalfW: 40,
+        minY: 142,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: true,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: false,
+        calloutX: 270,
+        calloutY: 318,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 190,
+        bossVisualRadius: 50,
+      });
+      expect(y).toBe(298);
+
+      // If Boss hull or active callout also occupies y=298, y=298 is NOT chosen erroneously
+      const calloutOn298Y = computeOverheatReticleLabelY({
+        reticleX: 270,
+        reticleY: 190,
+        labelHalfW: 40,
+        minY: 142,
+        maxY: DEFENSE_LINE_Y - 6,
+        bossMaxY: DEFENSE_LINE_Y - 18,
+        bossWarnVisible: true,
+        warnAvoidTop: 202,
+        hintActive: false,
+        hintY: 772,
+        calloutActive: true,
+        calloutX: 270,
+        calloutY: 294,
+        calloutHalfW: 52,
+        bossActive: true,
+        bossX: 270,
+        bossY: 190,
+        bossVisualRadius: 50,
+      });
+      expect(Math.abs(calloutOn298Y - 294)).toBeGreaterThanOrEqual(24);
+      expect(calloutOn298Y).toBeGreaterThanOrEqual(298);
     });
 
     it('live renderWorld with Breachfang + "冲锋打断!" keeps overheatReticleLabel 100% clear of BOTH Boss hull and callout', () => {
@@ -1811,6 +1921,103 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         ] as const;
       };
 
+      type Pt = { readonly x: number; readonly y: number };
+      const cross2 = (ax: number, ay: number, bx: number, by: number) => ax * by - ay * bx;
+      const toCcwTri = (t: {
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }): [Pt, Pt, Pt] | null => {
+        const p0: Pt = { x: t.x0, y: t.y0 };
+        const p1: Pt = { x: t.x1, y: t.y1 };
+        const p2: Pt = { x: t.x2, y: t.y2 };
+        const area2 = cross2(p1.x - p0.x, p1.y - p0.y, p2.x - p0.x, p2.y - p0.y);
+        if (Math.abs(area2) <= 1e-12) return null;
+        return area2 > 0 ? [p0, p1, p2] : [p0, p2, p1];
+      };
+      const triIntersectionArea = (
+        a: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number },
+        b: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number },
+      ): number => {
+        const triA = toCcwTri(a);
+        const triB = toCcwTri(b);
+        if (!triA || !triB) return 0;
+        let poly: Pt[] = [triA[0], triA[1], triA[2]];
+        for (let e = 0; e < 3; e += 1) {
+          const c0 = triB[e]!;
+          const c1 = triB[(e + 1) % 3]!;
+          const cx = c1.x - c0.x;
+          const cy = c1.y - c0.y;
+          const input = poly;
+          poly = [];
+          if (input.length === 0) return 0;
+          for (let i = 0; i < input.length; i += 1) {
+            const sPt = input[i]!;
+            const ePt = input[(i + 1) % input.length]!;
+            const sIn = cross2(cx, cy, sPt.x - c0.x, sPt.y - c0.y) >= 0;
+            const eIn = cross2(cx, cy, ePt.x - c0.x, ePt.y - c0.y) >= 0;
+            const clipHit = (): Pt => {
+              const dx = ePt.x - sPt.x;
+              const dy = ePt.y - sPt.y;
+              const denom = cross2(dx, dy, cx, cy);
+              if (Math.abs(denom) <= 1e-15) return sPt;
+              const t = cross2(c0.x - sPt.x, c0.y - sPt.y, cx, cy) / denom;
+              return { x: sPt.x + t * dx, y: sPt.y + t * dy };
+            };
+            if (eIn) {
+              if (!sIn) poly.push(clipHit());
+              poly.push(ePt);
+            } else if (sIn) {
+              poly.push(clipHit());
+            }
+          }
+        }
+        if (poly.length < 3) return 0;
+        let area2 = 0;
+        for (let i = 0; i < poly.length; i += 1) {
+          const p = poly[i]!;
+          const q = poly[(i + 1) % poly.length]!;
+          area2 += p.x * q.y - q.x * p.y;
+        }
+        return Math.abs(area2) * 0.5;
+      };
+      const totalTriArea = (
+        tris: ReadonlyArray<{
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+        }>,
+      ): number =>
+        tris.reduce(
+          (acc, t) =>
+            acc + Math.abs(cross2(t.x1 - t.x0, t.y1 - t.y0, t.x2 - t.x0, t.y2 - t.y0)) * 0.5,
+          0,
+        );
+      const totalTriOverlapArea = (
+        tris: ReadonlyArray<{
+          x0: number;
+          y0: number;
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+        }>,
+      ): number => {
+        let sum = 0;
+        for (let i = 0; i < tris.length; i += 1) {
+          for (let j = i + 1; j < tris.length; j += 1) {
+            sum += triIntersectionArea(tris[i]!, tris[j]!);
+          }
+        }
+        return sum;
+      };
+
       try {
         s.sim.phase = 'combat';
         s.sim.ashers = [];
@@ -1837,7 +2044,9 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.renderWorld(1);
         expect(s.fxGfx.strokePathCalls).toBe(0);
         const upTris = collectShiftTris();
-        expect(upTris.length).toBeGreaterThanOrEqual(8);
+        expect(upTris).toHaveLength(8);
+        expect(totalTriArea(upTris)).toBeCloseTo(43.9436, 2);
+        expect(totalTriOverlapArea(upTris), 'upshift chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
         const upMeanY =
           upTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / upTris.length;
         expect(upMeanY).toBeLessThan(360);
@@ -1848,7 +2057,9 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.renderWorld(1);
         expect(s.fxGfx.strokePathCalls).toBe(0);
         const downTris = collectShiftTris();
-        expect(downTris.length).toBeGreaterThanOrEqual(8);
+        expect(downTris).toHaveLength(8);
+        expect(totalTriArea(downTris)).toBeCloseTo(43.9436, 2);
+        expect(totalTriOverlapArea(downTris), 'downshift chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
         const downMeanY =
           downTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / downTris.length;
         expect(downMeanY).toBeGreaterThan(360);
@@ -1866,7 +2077,8 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.fxGfx.clear();
         s.renderWorld(1);
         const rmTris = collectShiftTris();
-        expect(rmTris.length).toBeGreaterThanOrEqual(8);
+        expect(rmTris).toHaveLength(8);
+        expect(totalTriOverlapArea(rmTris), 'reducedMotion chevron zero self-overlap').toBeLessThanOrEqual(1e-6);
         const rmMeanY =
           rmTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / rmTris.length;
         expect(rmMeanY).toBeCloseTo(360, 0);
@@ -1874,32 +2086,62 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
           expect(t.alpha).toBeLessThanOrEqual(0.32);
         }
 
-        // 2. WCAG 2.1 SC 2.3.1 audit across Flash 0%..100% and ALL road surfaces + hazard stripe + auras
+        // 2. WCAG 2.1 SC 2.3.1 audit across Flash 0%..100%, reducedMotion, ALL 6+ road surfaces, #bc8025 hazard stripe, & 1x/2x Warder/Bulwark/emerald-teal auras
         const flashLevels = [
-          { flashEnabled: false, flashIntensity: 0 },
-          { flashEnabled: true, flashIntensity: 0.01 },
-          { flashEnabled: true, flashIntensity: 0.25 },
-          { flashEnabled: true, flashIntensity: 0.5 },
-          { flashEnabled: true, flashIntensity: 1.0 },
+          { flashEnabled: false, flashIntensity: 0, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.01, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.25, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 0.5, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 1.0, reducedMotion: false },
+          { flashEnabled: true, flashIntensity: 1.0, reducedMotion: true },
         ] as const;
-        const surfaces: Array<{ label: string; rgb: readonly [number, number, number] }> = [];
-        for (const hex of [0x181c23, 0x25282f, 0x2f343e, 0x464b56, 0x4e5460, 0xbc8025] as const) {
+        const auraLayers = [
+          { tag: 'warder', hex: 0x67e8f9, alpha: 0.14 },
+          { tag: 'bulwarkBlue', hex: 0x38bdf8, alpha: 0.14 },
+          { tag: 'bulwarkAmber', hex: 0xfbbf24, alpha: 0.18 },
+          { tag: 'emeraldTeal', hex: 0x2dd4bf, alpha: 0.14 },
+        ] as const;
+        const surfaces: Array<{
+          label: string;
+          rgbF: readonly [number, number, number];
+          rgb8: readonly [number, number, number];
+        }> = [];
+        for (const hex of [
+          0x181c23,
+          0x1e2027,
+          0x25282f,
+          0x2f343e,
+          0x333845,
+          0x464b56,
+          0x4e5460,
+          0xbc8025,
+        ] as const) {
           const baseRgb = unpack(hex);
-          surfaces.push({ label: `#${hex.toString(16)}`, rgb: baseRgb });
-          surfaces.push({
-            label: `#${hex.toString(16)}+warder1`,
-            rgb: blendF(0x67e8f9, 0.14, baseRgb),
-          });
-          surfaces.push({
-            label: `#${hex.toString(16)}+bulwark1`,
-            rgb: blendF(0xfbbf24, 0.18, baseRgb),
-          });
+          surfaces.push({ label: `#${hex.toString(16)}`, rgbF: baseRgb, rgb8: baseRgb });
+          for (const aura of auraLayers) {
+            const f1 = blendF(aura.hex, aura.alpha, baseRgb);
+            const b1 = blend8(aura.hex, aura.alpha, baseRgb);
+            surfaces.push({ label: `#${hex.toString(16)}+1x${aura.tag}`, rgbF: f1, rgb8: b1 });
+            const f2 = blendF(aura.hex, aura.alpha, f1);
+            const b2 = blend8(aura.hex, aura.alpha, b1);
+            surfaces.push({ label: `#${hex.toString(16)}+2x${aura.tag}`, rgbF: f2, rgb8: b2 });
+          }
         }
 
         for (const dir of [1, -1] as const) {
-          const sampled: Array<{ fi: number; color: number; alpha: number }> = [];
+          const sampled: Array<{
+            fi: number;
+            reducedMotion: boolean;
+            color: number;
+            alpha: number;
+          }> = [];
           for (const lvl of flashLevels) {
-            s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+            s.accessibility = {
+              ...DEFAULT_ACCESSIBILITY,
+              flashEnabled: lvl.flashEnabled,
+              flashIntensity: lvl.flashIntensity,
+              reducedMotion: lvl.reducedMotion,
+            };
             s.prefersReducedMotion = false;
             s.reticleThrottleShiftMs = 160;
             s.reticleThrottleShiftDir = dir;
@@ -1907,40 +2149,44 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
             s.renderWorld(1);
             expect(s.fxGfx.strokePathCalls).toBe(0);
             const tris = collectShiftTris();
-            expect(tris.length).toBeGreaterThanOrEqual(8);
-            if (!lvl.flashEnabled) {
+            expect(tris).toHaveLength(8);
+            expect(
+              totalTriOverlapArea(tris),
+              `dir=${dir} fi=${lvl.flashIntensity} rm=${lvl.reducedMotion} zero self-overlap`,
+            ).toBeLessThanOrEqual(1e-6);
+            if (!lvl.flashEnabled || lvl.reducedMotion) {
               expect(tris[0]!.alpha).toBeLessThanOrEqual(0.32);
             }
-            sampled.push({ fi: lvl.flashIntensity, color: tris[0]!.color, alpha: tris[0]!.alpha });
+            sampled.push({
+              fi: lvl.flashIntensity,
+              reducedMotion: lvl.reducedMotion,
+              color: tris[0]!.color,
+              alpha: tris[0]!.alpha,
+            });
           }
 
           for (const surf of surfaces) {
-            const bgLumF = rgbLum(surf.rgb);
-            const bgRgb8 = [
-              Math.round(surf.rgb[0]),
-              Math.round(surf.rgb[1]),
-              Math.round(surf.rgb[2]),
-            ] as const;
-            const bgLum8 = rgbLum(bgRgb8);
+            const bgLumF = rgbLum(surf.rgbF);
+            const bgLum8 = rgbLum(surf.rgb8);
             let prevF = -1;
             let prev8 = -1;
             for (const pt of sampled) {
-              const lf = rgbLum(blendF(pt.color, pt.alpha, surf.rgb));
-              const l8 = rgbLum(blend8(pt.color, pt.alpha, bgRgb8));
+              const lf = rgbLum(blendF(pt.color, pt.alpha, surf.rgbF));
+              const l8 = rgbLum(blend8(pt.color, pt.alpha, surf.rgb8));
               expect(
                 Math.abs(lf - bgLumF),
-                `dir=${dir} ${surf.label} fi=${pt.fi} float |ΔL| < 0.085`,
+                `dir=${dir} ${surf.label} fi=${pt.fi} rm=${pt.reducedMotion} float |ΔL| < 0.085`,
               ).toBeLessThan(0.085);
               expect(
                 Math.abs(l8 - bgLum8),
-                `dir=${dir} ${surf.label} fi=${pt.fi} 8-bit |ΔL| < 0.085`,
+                `dir=${dir} ${surf.label} fi=${pt.fi} rm=${pt.reducedMotion} 8-bit |ΔL| < 0.085`,
               ).toBeLessThan(0.085);
-              if (!surf.label.startsWith('#bc8025+')) {
+              if (!pt.reducedMotion && !surf.label.startsWith('#bc8025+')) {
                 expect(lf).toBeGreaterThanOrEqual(prevF - 1e-9);
                 expect(l8).toBeGreaterThanOrEqual(prev8 - 1e-9);
+                prevF = lf;
+                prev8 = l8;
               }
-              prevF = lf;
-              prev8 = l8;
             }
           }
         }

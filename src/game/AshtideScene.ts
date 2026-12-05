@@ -1936,6 +1936,73 @@ export function fillThickLineFast(
   g.strokePath();
 }
 
+/**
+ * Draws a single zero-overlap, 4-triangle mitered chevron strip centered horizontally at `cx`
+ * with wings at `(cx ± halfW, wingY)` and apex at `(cx, apexY)`.
+ * Left and right mitered quads meet strictly along the vertical seam `(cx, apexOuterY) -> (cx, apexInnerY)`,
+ * guaranteeing exact zero pairwise triangle overlap (no WebGL double-compositing) and zero allocations.
+ */
+function fillMiteredChevronFast(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  apexY: number,
+  wingY: number,
+  halfW: number,
+  thickness: number,
+  color: number,
+  alpha: number,
+  skipFillStyle = false,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(apexY) ||
+    !Number.isFinite(wingY) ||
+    !Number.isFinite(halfW) ||
+    halfW <= 0 ||
+    !Number.isFinite(thickness) ||
+    thickness <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return;
+  }
+  const dy = apexY - wingY;
+  const absDy = Math.abs(dy);
+  const armLen = Math.hypot(halfW, absDy);
+  if (!(armLen > 1e-6)) {
+    return;
+  }
+  const halfThick = thickness * 0.5;
+  const dirSign = dy < 0 ? -1 : 1;
+  const nx = halfThick * (absDy / armLen);
+  if (nx >= halfW) {
+    return;
+  }
+  const ny = dirSign * halfThick * (halfW / armLen);
+  const miterOffsetY = dirSign * halfThick * (armLen / halfW);
+
+  const leftOuterX = cx - halfW - nx;
+  const leftOuterY = wingY + ny;
+  const leftInnerX = cx - halfW + nx;
+  const leftInnerY = wingY - ny;
+  const apexOuterY = apexY + miterOffsetY;
+  const apexInnerY = apexY - miterOffsetY;
+  const rightOuterX = cx + halfW + nx;
+  const rightOuterY = wingY + ny;
+  const rightInnerX = cx + halfW - nx;
+  const rightInnerY = wingY - ny;
+
+  if (!skipFillStyle) {
+    g.fillStyle(color, alpha);
+  }
+  // Left mitered arm (strictly x <= cx): 2 disjoint triangles meeting along (leftOuter -> apexInner)
+  g.fillTriangle(leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY);
+  g.fillTriangle(leftOuterX, leftOuterY, cx, apexInnerY, leftInnerX, leftInnerY);
+  // Right mitered arm (strictly x >= cx): 2 disjoint triangles meeting along (apexOuter -> rightInner)
+  g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
+  g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+}
+
 const CLIP_SEG_SCRATCH = new Float64Array(4);
 
 /**
@@ -2559,7 +2626,13 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
 
   // Dodge live Boss hull silhouette & Boss counterplay callout jointly so aiming directly on a Boss
   // while overheated never places "过热 XX%" inside the Boss hull or on top of "冲锋打断!" / "链结全破!"
-  if (params.bossActive && Number.isFinite(params.bossVisualRadius) && params.bossVisualRadius > 0) {
+  if (
+    params.bossActive &&
+    Number.isFinite(params.bossX) &&
+    Number.isFinite(params.bossY) &&
+    Number.isFinite(params.bossVisualRadius) &&
+    params.bossVisualRadius > 0
+  ) {
     const bossHalfW = params.bossVisualRadius + params.labelHalfW + 8;
     if (Math.abs(labelX - params.bossX) < bossHalfW) {
       const bossTopClearY = params.bossY - params.bossVisualRadius - 16;
@@ -2622,6 +2695,18 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
         ) {
           return p4;
         }
+        const warnBlockedBelowBoss =
+          bossWarnVisible && belowBossY > warnAvoidTop && belowBossY < 298;
+        if (
+          warnBlockedBelowBoss &&
+          isBossOverheatDodgeCandidateClean(
+            298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+            hintActive, hintY, calloutHorizOverlap, params.calloutY,
+            bossTopClearY, bossBottomClearY, true,
+          )
+        ) {
+          return 298;
+        }
         if (
           isBossOverheatDodgeCandidateClean(
             p1, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
@@ -2657,6 +2742,16 @@ export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutP
           )
         ) {
           return p4;
+        }
+        if (
+          warnBlockedBelowBoss &&
+          isBossOverheatDodgeCandidateClean(
+            298, minY, effBossMaxY, reticleY, bossWarnVisible, warnAvoidTop,
+            hintActive, hintY, calloutHorizOverlap, params.calloutY,
+            bossTopClearY, bossBottomClearY, false,
+          )
+        ) {
+          return 298;
         }
         const topDist = Math.abs(minY - params.bossY);
         const botDist = Math.abs(effBossMaxY - params.bossY);
@@ -21905,10 +22000,9 @@ export class AshtideScene extends Phaser.Scene {
           const leftCx = reticleX - 23;
           const rightCx = reticleX + 23;
           if (fxFastPath) {
-            fillThickLineFast(fx, leftCx - 3.5, wingY, leftCx, apexY, 1.8, shiftColor, shiftAlpha);
-            fillThickLineFast(fx, leftCx, apexY, leftCx + 3.5, wingY, 1.8, shiftColor, shiftAlpha);
-            fillThickLineFast(fx, rightCx - 3.5, wingY, rightCx, apexY, 1.8, shiftColor, shiftAlpha);
-            fillThickLineFast(fx, rightCx, apexY, rightCx + 3.5, wingY, 1.8, shiftColor, shiftAlpha);
+            fx.fillStyle(shiftColor, shiftAlpha);
+            fillMiteredChevronFast(fx, leftCx, apexY, wingY, 3.5, 1.8, shiftColor, shiftAlpha, true);
+            fillMiteredChevronFast(fx, rightCx, apexY, wingY, 3.5, 1.8, shiftColor, shiftAlpha, true);
           } else {
             fx.lineStyle(1.8, shiftColor, shiftAlpha);
             fx.beginPath();
@@ -27708,11 +27802,10 @@ export class AshtideScene extends Phaser.Scene {
         ? clamp(this.sim.turret.heat / this.sim.turret.spec.maxHeat, 0, 1)
         : 0;
     const heatPct = quantizeHudPercent(heatRatio * 100, 0);
-    const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
     const manualPause =
       this.touchTracker.isCoolPadHeld() ||
       this.pointerDownRight ||
-      ((this.spaceKey?.isDown ?? false) && !leftHeld);
+      ((this.spaceKey?.isDown ?? false) && !this.pointerDownLeft);
     const autoStandby = !manualPause && !this.computeHoldFire();
     const specName =
       this.armoryOpen && this.stressTargetCount === 0 && !this.isDevJumpMode()
