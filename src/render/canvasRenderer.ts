@@ -66,6 +66,53 @@ const MUTED_OVERPEN_TRAIL = '#8FA8BE';
 const MUTED_HIT_SPARK = '#D99226';
 const MUTED_ASH_RING_OUTER = '#B5A692';
 
+// Expansion Ashlings (#7..#12) & #9 Bulwark Aura palette endpoints (steady Flash-OFF -> Flash-ON)
+const MUTED_AEGIS_CYAN = '#5EA3CC';
+const BRIGHT_AEGIS_CYAN = '#67E8F9';
+const MUTED_AMBER_ACCENT = '#D99226';
+const BRIGHT_AMBER_ACCENT = '#FBA83C';
+const MUTED_AMBER_CORE = '#EAB34C';
+const BRIGHT_AMBER_CORE = '#FEF08A';
+const MUTED_WARDER_DISC = '#2EA89A';
+const BRIGHT_WARDER_DISC = '#2DD4BF';
+const MUTED_WARDER_TEAL = '#38A89D';
+const BRIGHT_WARDER_TEAL = '#2DD4BF';
+const MUTED_WARDER_CREST = '#74CFC4';
+const BRIGHT_WARDER_CREST = '#CCFBF1';
+const MUTED_BROOD_VIOLET = '#D482EC';
+const BRIGHT_BROOD_VIOLET = '#F5C2FF';
+const MUTED_BROOD_POD_BROKEN = '#E5A432';
+const BRIGHT_BROOD_POD_BROKEN = '#FDE047';
+const MUTED_KILN_STEEL = '#94A3B8';
+const BRIGHT_KILN_STEEL = '#CBD5E1';
+const MUTED_KILN_ENRAGED = '#E5A432';
+const BRIGHT_KILN_ENRAGED = '#FDE68A';
+const MUTED_KILN_ENRAGED_OUTER = '#E5A432';
+const BRIGHT_KILN_ENRAGED_OUTER = '#FBA83C';
+const MUTED_KILN_ENRAGED_CORE = '#EAD87A';
+const BRIGHT_KILN_ENRAGED_CORE = '#FDE68A';
+
+const SPECIES_HULL_SLAG_AEGIS = '#2B3544';
+const SPECIES_HULL_SCORCH_HEXER = '#3B231E';
+const SPECIES_HULL_ASH_WARDER = '#1E323D';
+const SPECIES_HULL_FLARE_SKITTER = '#2E333E';
+const SPECIES_HULL_CINDER_BROOD = '#36243D';
+const SPECIES_HULL_KILN_RAM_CALM = '#261D1B';
+const SPECIES_HULL_KILN_RAM_ENRAGED = '#381C18';
+const SPECIES_INTERIOR_DARK = '#161A22';
+const SPECIES_INTERIOR_WARDER = '#16222D';
+const SPECIES_INTERIOR_BROOD = '#1B1222';
+const SPECIES_INTERIOR_FURNACE = '#181312';
+const SPECIES_BACKING_ALPHA = 0.88;
+const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
+
+const WARDER_AURA_HEX_UNIT = new Float32Array(12);
+for (let i = 0; i < 6; i += 1) {
+  const angle = (Math.PI / 3) * i;
+  WARDER_AURA_HEX_UNIT[i * 2] = Math.cos(angle);
+  WARDER_AURA_HEX_UNIT[i * 2 + 1] = Math.sin(angle);
+}
+
 const CRIT_BADGE_FONT =
   '800 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
 const DAMAGE_NUMBER_FONT_FAMILY =
@@ -146,6 +193,18 @@ interface FlashPaletteCache {
   sparkEmber: string;
   sparkArmored: string;
   ashRingOuter: string;
+  aegisCyan: string;
+  amberAccent: string;
+  amberCore: string;
+  warderAuraDisc: string;
+  warderTeal: string;
+  warderCrest: string;
+  broodViolet: string;
+  broodPodBroken: string;
+  kilnCalmSteel: string;
+  kilnEnraged: string;
+  kilnEnragedOuter: string;
+  kilnEnragedCore: string;
 }
 
 const FLASH_PALETTE_CACHE: FlashPaletteCache = {
@@ -160,6 +219,18 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   sparkEmber: PALETTE.projectile.ember,
   sparkArmored: PALETTE.damageNumber.armored,
   ashRingOuter: PALETTE.feedback.ashRingOuter,
+  aegisCyan: BRIGHT_AEGIS_CYAN,
+  amberAccent: BRIGHT_AMBER_ACCENT,
+  amberCore: BRIGHT_AMBER_CORE,
+  warderAuraDisc: BRIGHT_WARDER_DISC,
+  warderTeal: BRIGHT_WARDER_TEAL,
+  warderCrest: BRIGHT_WARDER_CREST,
+  broodViolet: BRIGHT_BROOD_VIOLET,
+  broodPodBroken: BRIGHT_BROOD_POD_BROKEN,
+  kilnCalmSteel: BRIGHT_KILN_STEEL,
+  kilnEnraged: BRIGHT_KILN_ENRAGED,
+  kilnEnragedOuter: BRIGHT_KILN_ENRAGED_OUTER,
+  kilnEnragedCore: BRIGHT_KILN_ENRAGED_CORE,
 };
 
 function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
@@ -178,6 +249,18 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkEmber = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
+    FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
+    FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
+    FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
+    FLASH_PALETTE_CACHE.warderTeal = MUTED_WARDER_TEAL;
+    FLASH_PALETTE_CACHE.warderCrest = MUTED_WARDER_CREST;
+    FLASH_PALETTE_CACHE.broodViolet = MUTED_BROOD_VIOLET;
+    FLASH_PALETTE_CACHE.broodPodBroken = MUTED_BROOD_POD_BROKEN;
+    FLASH_PALETTE_CACHE.kilnCalmSteel = MUTED_KILN_STEEL;
+    FLASH_PALETTE_CACHE.kilnEnraged = MUTED_KILN_ENRAGED;
+    FLASH_PALETTE_CACHE.kilnEnragedOuter = MUTED_KILN_ENRAGED_OUTER;
+    FLASH_PALETTE_CACHE.kilnEnragedCore = MUTED_KILN_ENRAGED_CORE;
   } else if (flashIntensity >= 1) {
     FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
     FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
@@ -189,6 +272,18 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkEmber = PALETTE.projectile.ember;
     FLASH_PALETTE_CACHE.sparkArmored = PALETTE.damageNumber.armored;
     FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
+    FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
+    FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
+    FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
+    FLASH_PALETTE_CACHE.warderTeal = BRIGHT_WARDER_TEAL;
+    FLASH_PALETTE_CACHE.warderCrest = BRIGHT_WARDER_CREST;
+    FLASH_PALETTE_CACHE.broodViolet = BRIGHT_BROOD_VIOLET;
+    FLASH_PALETTE_CACHE.broodPodBroken = BRIGHT_BROOD_POD_BROKEN;
+    FLASH_PALETTE_CACHE.kilnCalmSteel = BRIGHT_KILN_STEEL;
+    FLASH_PALETTE_CACHE.kilnEnraged = BRIGHT_KILN_ENRAGED;
+    FLASH_PALETTE_CACHE.kilnEnragedOuter = BRIGHT_KILN_ENRAGED_OUTER;
+    FLASH_PALETTE_CACHE.kilnEnragedCore = BRIGHT_KILN_ENRAGED_CORE;
   } else {
     FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, flashIntensity);
     FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, flashIntensity);
@@ -200,6 +295,18 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, flashIntensity);
     FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(217, 146, 38, 159, 176, 194, flashIntensity);
     FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, flashIntensity);
+    FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, flashIntensity);
+    FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
+    FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, flashIntensity);
+    FLASH_PALETTE_CACHE.warderAuraDisc = lerpHexRgb(46, 168, 154, 45, 212, 191, flashIntensity);
+    FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(56, 168, 157, 45, 212, 191, flashIntensity);
+    FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
+    FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
+    FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, flashIntensity);
+    FLASH_PALETTE_CACHE.kilnCalmSteel = lerpHexRgb(148, 163, 184, 203, 213, 225, flashIntensity);
+    FLASH_PALETTE_CACHE.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, flashIntensity);
+    FLASH_PALETTE_CACHE.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, flashIntensity);
+    FLASH_PALETTE_CACHE.kilnEnragedCore = lerpHexRgb(234, 216, 122, 253, 230, 138, flashIntensity);
   }
   return FLASH_PALETTE_CACHE;
 }
@@ -635,12 +742,229 @@ function drawAimReticle(
   ctx.restore();
 }
 
+function traceWarderHexPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(cx + WARDER_AURA_HEX_UNIT[0]! * radius, cy + WARDER_AURA_HEX_UNIT[1]! * radius);
+  for (let i = 1; i < 6; i += 1) {
+    ctx.lineTo(
+      cx + WARDER_AURA_HEX_UNIT[i * 2]! * radius,
+      cy + WARDER_AURA_HEX_UNIT[i * 2 + 1]! * radius,
+    );
+  }
+  ctx.closePath();
+}
+
+function drawDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(cx + radius, cy);
+  ctx.lineTo(cx, cy + radius);
+  ctx.lineTo(cx - radius, cy);
+  ctx.lineTo(cx, cy - radius);
+  ctx.closePath();
+}
+
+function drawEnemyGroundAuras(
+  ctx: CanvasRenderingContext2D,
+  enemies: readonly RenderEnemySnapshot[],
+  flashIntensity: number,
+): void {
+  const safeFlash = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlash);
+  const discAlpha = clamp(0.06 + 0.08 * safeFlash, 0, ASH_WARDER_AURA_MAX_FILL_ALPHA);
+  const ringAlpha = clamp(0.94 + 0.06 * safeFlash, 0, 1);
+  const hexAlpha = clamp(0.95 + 0.05 * safeFlash, 0, 1);
+  const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i]!;
+    const rawRadius = enemy.bulwarkAuraRadius;
+    if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      continue;
+    }
+    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+      continue;
+    }
+    const ex = finiteOr(enemy.x, 0);
+    const ey = finiteOr(enemy.y, 0);
+    const auraR = clamp(rawRadius, 12, 360);
+    const dRad = clamp(auraR * 0.045, 3, 5.5);
+
+    ctx.save();
+    // 1. Calm translucent ground disc (<= 0.14 alpha so 2x stacked aura stays non-glaring)
+    ctx.globalAlpha = discAlpha;
+    ctx.fillStyle = colors.warderAuraDisc;
+    ctx.beginPath();
+    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Dark-backed high-contrast outer containment ring (WCAG >= 4.8:1 over all road surfaces & #bc8025)
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = ringAlpha;
+    ctx.strokeStyle = colors.warderTeal;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 3. Dark-backed 6-sided inscribed hex lattice
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 4.0;
+    traceWarderHexPath(ctx, ex, ey, auraR);
+    ctx.stroke();
+
+    ctx.globalAlpha = hexAlpha;
+    ctx.strokeStyle = colors.warderTeal;
+    ctx.lineWidth = 2.0;
+    traceWarderHexPath(ctx, ex, ey, auraR);
+    ctx.stroke();
+
+    // 4. Six dark-backed vertex crest diamonds along WARDER_AURA_HEX_UNIT
+    for (let k = 0; k < 6; k += 1) {
+      const vx = ex + WARDER_AURA_HEX_UNIT[k * 2]! * auraR;
+      const vy = ey + WARDER_AURA_HEX_UNIT[k * 2 + 1]! * auraR;
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      drawDiamond(ctx, vx, vy, dRad + 1.4);
+      ctx.fill();
+
+      ctx.globalAlpha = crestAlpha;
+      ctx.fillStyle = colors.warderCrest;
+      drawDiamond(ctx, vx, vy, dRad);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function isExpansionAshlingSpecies(species: string | undefined): boolean {
+  return (
+    species === 'slag-aegis' ||
+    species === 'scorch-hexer' ||
+    species === 'ash-warder' ||
+    species === 'flare-skitter' ||
+    species === 'cinder-brood' ||
+    species === 'kiln-ram'
+  );
+}
+
 function traceEnemySilhouette(
   ctx: CanvasRenderingContext2D,
   kind: EnemyArchetype,
   r: number,
+  species?: string,
 ): void {
   ctx.beginPath();
+  if (species === 'slag-aegis') {
+    // #7 Slag-Aegis: 10-vert wide heavy tower-shield prow bastion (protruding +X barricade wall)
+    ctx.moveTo(r * 1.18, -r * 0.82);
+    ctx.lineTo(r * 1.18, r * 0.82);
+    ctx.lineTo(r * 0.76, r * 1.26);
+    ctx.lineTo(r * 0.26, r * 1.12);
+    ctx.lineTo(-r * 0.48, r * 0.98);
+    ctx.lineTo(-r * 0.96, r * 0.56);
+    ctx.lineTo(-r * 0.96, -r * 0.56);
+    ctx.lineTo(-r * 0.48, -r * 0.98);
+    ctx.lineTo(r * 0.26, -r * 1.12);
+    ctx.lineTo(r * 0.76, -r * 1.26);
+    ctx.closePath();
+    return;
+  }
+  if (species === 'scorch-hexer') {
+    // #8 Scorch-Hexer: 12-vert horned triple-prong tuning-fork hex emitter
+    ctx.moveTo(r * 1.24, 0);
+    ctx.lineTo(r * 0.62, r * 0.26);
+    ctx.lineTo(r * 1.1, r * 0.58);
+    ctx.lineTo(r * 0.36, r * 0.78);
+    ctx.lineTo(-r * 0.34, r * 0.82);
+    ctx.lineTo(-r * 0.98, r * 0.52);
+    ctx.lineTo(-r * 0.98, -r * 0.52);
+    ctx.lineTo(-r * 0.34, -r * 0.82);
+    ctx.lineTo(r * 0.36, -r * 0.78);
+    ctx.lineTo(r * 1.1, -r * 0.58);
+    ctx.lineTo(r * 0.62, -r * 0.26);
+    ctx.closePath();
+    return;
+  }
+  if (species === 'ash-warder') {
+    // #9 Ash-Warder: 10-vert pointed bastion-altar diamond octagon with lateral emitter wings
+    ctx.moveTo(r * 1.14, 0);
+    ctx.lineTo(r * 0.58, r * 0.74);
+    ctx.lineTo(r * 0.12, r * 1.22);
+    ctx.lineTo(-r * 0.28, r * 1.18);
+    ctx.lineTo(-r * 0.68, r * 0.66);
+    ctx.lineTo(-r * 0.96, 0);
+    ctx.lineTo(-r * 0.68, -r * 0.66);
+    ctx.lineTo(-r * 0.28, -r * 1.18);
+    ctx.lineTo(r * 0.12, -r * 1.22);
+    ctx.lineTo(r * 0.58, -r * 0.74);
+    ctx.closePath();
+    return;
+  }
+  if (species === 'flare-skitter') {
+    // #10 Flare-Skitter: 11-vert bulbous volatile-sac beetle with twin forward serrated mandibles
+    ctx.moveTo(r * 0.64, 0);
+    ctx.lineTo(r * 1.18, r * 0.34);
+    ctx.lineTo(r * 0.76, r * 0.66);
+    ctx.lineTo(r * 0.18, r * 1.18);
+    ctx.lineTo(-r * 0.46, r * 1.06);
+    ctx.lineTo(-r * 0.96, r * 0.34);
+    ctx.lineTo(-r * 0.96, -r * 0.34);
+    ctx.lineTo(-r * 0.46, -r * 1.06);
+    ctx.lineTo(r * 0.18, -r * 1.18);
+    ctx.lineTo(r * 0.76, -r * 0.66);
+    ctx.lineTo(r * 1.18, -r * 0.34);
+    ctx.closePath();
+    return;
+  }
+  if (species === 'cinder-brood') {
+    // #11 Cinder-Brood: 11-vert broad heavy twin-incubator hull with bulging shoulder spore pods
+    ctx.moveTo(r * 1.02, -r * 0.56);
+    ctx.lineTo(r * 1.02, r * 0.56);
+    ctx.lineTo(r * 0.48, r * 1.16);
+    ctx.lineTo(-r * 0.08, r * 1.28);
+    ctx.lineTo(-r * 0.56, r * 1.14);
+    ctx.lineTo(-r * 0.98, r * 0.66);
+    ctx.lineTo(-r * 1.04, 0);
+    ctx.lineTo(-r * 0.98, -r * 0.66);
+    ctx.lineTo(-r * 0.56, -r * 1.14);
+    ctx.lineTo(-r * 0.08, -r * 1.28);
+    ctx.lineTo(r * 0.48, -r * 1.16);
+    ctx.closePath();
+    return;
+  }
+  if (species === 'kiln-ram') {
+    // #12 Kiln-Ram: 10-vert heavy blunt square-nosed blast-furnace ram-plow hull
+    ctx.moveTo(r * 1.18, -r * 0.76);
+    ctx.lineTo(r * 1.18, r * 0.76);
+    ctx.lineTo(r * 0.58, r * 1.2);
+    ctx.lineTo(-r * 0.44, r * 1.12);
+    ctx.lineTo(-r * 0.88, r * 0.76);
+    ctx.lineTo(-r * 0.98, r * 0.36);
+    ctx.lineTo(-r * 0.98, -r * 0.36);
+    ctx.lineTo(-r * 0.88, -r * 0.76);
+    ctx.lineTo(-r * 0.44, -r * 1.12);
+    ctx.lineTo(r * 0.58, -r * 1.2);
+    ctx.closePath();
+    return;
+  }
+
   switch (kind) {
     case 'crawler': {
       // Rugged asymmetrical tuff-rock hull
@@ -724,11 +1048,586 @@ function traceEnemySilhouette(
   }
 }
 
+function drawExpansionSpeciesDetails(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  r: number,
+  safeFlash: number,
+  colors: FlashPaletteCache,
+): void {
+  const species = enemy.species;
+  const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+  const brightAlpha = clamp(0.9 + 0.1 * safeFlash, 0, 1);
+
+  if (species === 'slag-aegis') {
+    const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const blocksPierce = enemy.shieldBlocksPierce === true;
+
+    // Dark forged bastion recess
+    ctx.fillStyle = SPECIES_INTERIOR_DARK;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, 0, r * 0.52, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twin longitudinal bastion stripes (dark-backed)
+    ctx.save();
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.66, -r * 0.52);
+    ctx.lineTo(r * 0.44, -r * 0.52);
+    ctx.moveTo(-r * 0.66, r * 0.52);
+    ctx.lineTo(r * 0.44, r * 0.52);
+    ctx.stroke();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.strokeStyle = colors.amberAccent;
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.66, -r * 0.52);
+    ctx.lineTo(r * 0.44, -r * 0.52);
+    ctx.moveTo(-r * 0.66, r * 0.52);
+    ctx.lineTo(r * 0.44, r * 0.52);
+    ctx.stroke();
+
+    if (hasShield) {
+      // Heavy protruding tower-shield prow barricade wall along +X
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = blocksPierce ? 7.6 : 6.0;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.78, -r * 1.28);
+      ctx.lineTo(r * 1.24, -r * 0.84);
+      ctx.lineTo(r * 1.24, r * 0.84);
+      ctx.lineTo(r * 0.78, r * 1.28);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.aegisCyan;
+      ctx.lineWidth = blocksPierce ? 3.4 : 2.4;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.78, -r * 1.28);
+      ctx.lineTo(r * 1.24, -r * 0.84);
+      ctx.lineTo(r * 1.24, r * 0.84);
+      ctx.lineTo(r * 0.78, r * 1.28);
+      ctx.stroke();
+
+      if (blocksPierce) {
+        // Pierce-blocking outer chevron reinforcement + 3 barricade lock bolts
+        ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+        ctx.strokeStyle = PALETTE.damageNumber.stroke;
+        ctx.lineWidth = 4.0;
+        ctx.beginPath();
+        ctx.moveTo(r * 1.38, -r * 0.68);
+        ctx.lineTo(r * 1.38, r * 0.68);
+        ctx.stroke();
+
+        ctx.globalAlpha = brightAlpha;
+        ctx.strokeStyle = colors.aegisCyan;
+        ctx.lineWidth = 1.9;
+        ctx.beginPath();
+        ctx.moveTo(r * 1.38, -r * 0.68);
+        ctx.lineTo(r * 1.38, r * 0.68);
+        ctx.stroke();
+
+        const boltR = Math.max(2.4, r * 0.14);
+        ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+        ctx.fillStyle = PALETTE.damageNumber.stroke;
+        drawDiamond(ctx, r * 1.2, 0, boltR + 1.3);
+        ctx.fill();
+        drawDiamond(ctx, r * 1.2, -r * 0.62, boltR + 1.1);
+        ctx.fill();
+        drawDiamond(ctx, r * 1.2, r * 0.62, boltR + 1.1);
+        ctx.fill();
+
+        ctx.globalAlpha = brightAlpha;
+        ctx.fillStyle = colors.amberAccent;
+        drawDiamond(ctx, r * 1.2, 0, boltR);
+        ctx.fill();
+        drawDiamond(ctx, r * 1.2, -r * 0.62, boltR * 0.85);
+        ctx.fill();
+        drawDiamond(ctx, r * 1.2, r * 0.62, boltR * 0.85);
+        ctx.fill();
+      }
+    } else {
+      // Exposed fragile core after shield break (zero cyan barrier)
+      ctx.globalAlpha = 0.96;
+      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = accentAlpha;
+      ctx.fillStyle = colors.amberAccent;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.fillStyle = colors.amberCore;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Shatter flank cracks
+      ctx.globalAlpha = accentAlpha;
+      ctx.strokeStyle = colors.amberAccent;
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.2, -r * 0.62);
+      ctx.lineTo(0, -r * 0.34);
+      ctx.lineTo(-r * 0.24, -r * 0.56);
+      ctx.moveTo(r * 0.2, r * 0.62);
+      ctx.lineTo(0, r * 0.34);
+      ctx.lineTo(-r * 0.24, r * 0.56);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (species === 'scorch-hexer') {
+    const charge =
+      enemy.chargeRatio !== undefined && Number.isFinite(enemy.chargeRatio)
+        ? clamp01(enemy.chargeRatio)
+        : 0;
+
+    // Dark iron backplate + twin rear smokestack housings
+    ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+    ctx.beginPath();
+    ctx.arc(-r * 0.16, 0, r * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-r * 0.94, -r * 0.68, r * 0.52, r * 0.26);
+    ctx.fillRect(-r * 0.94, r * 0.42, r * 0.52, r * 0.26);
+
+    ctx.save();
+    // Glowing rear smokestack vent lips (dark-backed for WCAG >= 4.8:1 over #bc8025)
+    const ventX = -r * 0.96 - 2.0 * charge;
+    const ventW = 2.6 + 2.0 * charge;
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.fillRect(ventX - 1.2, -r * 0.66 - 1.2, ventW + 2.4, r * 0.22 + 2.4);
+    ctx.fillRect(ventX - 1.2, r * 0.44 - 1.2, ventW + 2.4, r * 0.22 + 2.4);
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberAccent;
+    ctx.fillRect(ventX, -r * 0.66, ventW, r * 0.22);
+    ctx.fillRect(ventX, r * 0.44, ventW, r * 0.22);
+
+    // Triple-prong forward thermal conduits (dark-backed)
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.8 + 0.6 * charge;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.32, -r * 0.48);
+    ctx.lineTo(r * 1.06, -r * 0.56);
+    ctx.moveTo(r * 0.32, r * 0.48);
+    ctx.lineTo(r * 1.06, r * 0.56);
+    ctx.moveTo(r * 0.36, 0);
+    ctx.lineTo(r * 1.2, 0);
+    ctx.stroke();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.strokeStyle = colors.amberAccent;
+    ctx.lineWidth = 1.8 + 0.5 * charge;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.32, -r * 0.48);
+    ctx.lineTo(r * 1.06, -r * 0.56);
+    ctx.moveTo(r * 0.32, r * 0.48);
+    ctx.lineTo(r * 1.06, r * 0.56);
+    ctx.stroke();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.strokeStyle = colors.amberCore;
+    ctx.lineWidth = 2.0 + 0.6 * charge;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.36, 0);
+    ctx.lineTo(r * 1.2, 0);
+    ctx.stroke();
+
+    // Expanding dorsal thermal sac
+    const sacR = Math.max(3.8, r * 0.32) * (1 + 0.42 * charge);
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, 0, sacR + 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberAccent;
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, 0, sacR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.fillStyle = colors.amberCore;
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, 0, sacR * (0.48 + 0.12 * charge), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Converging pre-fire charge telegraph ring around forward muzzle (+X)
+    if (charge > 0.01) {
+      const muzzleX = r * 0.92;
+      const chargeRingR = Math.max(3.5, r * (0.58 - 0.24 * charge));
+      const chargeLineW = 1.8 + 1.4 * charge;
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = chargeLineW + 2.2;
+      ctx.beginPath();
+      ctx.arc(muzzleX, 0, chargeRingR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.amberAccent;
+      ctx.lineWidth = chargeLineW;
+      ctx.beginPath();
+      ctx.arc(muzzleX, 0, chargeRingR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.beginPath();
+      ctx.arc(r * 1.16, 0, 3.4 + 2.2 * charge, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.fillStyle = colors.amberCore;
+      ctx.beginPath();
+      ctx.arc(r * 1.16, 0, 2.0 + 2.0 * charge, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (species === 'ash-warder') {
+    // Dark slate-teal sanctum recess plate
+    ctx.fillStyle = SPECIES_INTERIOR_WARDER;
+    drawDiamond(ctx, -r * 0.04, 0, r * 0.56);
+    ctx.fill();
+
+    ctx.save();
+    // Lateral wing antenna emitter conduits & outer blades (dark-backed)
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 4.0;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.14, -r * 0.42);
+    ctx.lineTo(-r * 0.06, -r * 1.18);
+    ctx.moveTo(-r * 0.14, r * 0.42);
+    ctx.lineTo(-r * 0.06, r * 1.18);
+    ctx.moveTo(r * 0.42, -r * 0.62);
+    ctx.lineTo(r * 0.9, 0);
+    ctx.lineTo(r * 0.42, r * 0.62);
+    ctx.stroke();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.strokeStyle = colors.warderTeal;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.14, -r * 0.42);
+    ctx.lineTo(-r * 0.06, -r * 1.18);
+    ctx.moveTo(-r * 0.14, r * 0.42);
+    ctx.lineTo(-r * 0.06, r * 1.18);
+    ctx.moveTo(r * 0.42, -r * 0.62);
+    ctx.lineTo(r * 0.9, 0);
+    ctx.lineTo(r * 0.42, r * 0.62);
+    ctx.stroke();
+
+    // Twin wing-tip emitter diamonds + central beacon crystal
+    const tipR = Math.max(2.4, r * 0.14);
+    const crystalR = Math.max(3.8, r * 0.28);
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    drawDiamond(ctx, -r * 0.06, -r * 1.2, tipR + 1.3);
+    ctx.fill();
+    drawDiamond(ctx, -r * 0.06, r * 1.2, tipR + 1.3);
+    ctx.fill();
+    drawDiamond(ctx, -r * 0.06, 0, crystalR + 1.8);
+    ctx.fill();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.warderCrest;
+    drawDiamond(ctx, -r * 0.06, -r * 1.2, tipR);
+    ctx.fill();
+    drawDiamond(ctx, -r * 0.06, r * 1.2, tipR);
+    ctx.fill();
+    drawDiamond(ctx, -r * 0.06, 0, crystalR);
+    ctx.fill();
+
+    // Bespoke teal front shield arc when warder carries active shield
+    if (enemy.shield > 0 && enemy.maxShield > 0) {
+      const shieldRatio = clamp01(enemy.shield / enemy.maxShield);
+      const shieldR = r + 5;
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 4.6 + shieldRatio * 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, shieldR, -Math.PI * 0.56, Math.PI * 0.56);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.warderTeal;
+      ctx.lineWidth = 2.4 + shieldRatio * 1.1;
+      ctx.beginPath();
+      ctx.arc(0, 0, shieldR, -Math.PI * 0.56, Math.PI * 0.56);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (species === 'flare-skitter') {
+    const isVolatile = enemy.selfDestructOnAttack === true;
+
+    // Dark ribbed dorsal carapace brackets flanking bulbous abdomen
+    ctx.fillStyle = SPECIES_INTERIOR_DARK;
+    ctx.fillRect(-r * 0.44, -r * 1.02, r * 0.68, r * 0.34);
+    ctx.fillRect(-r * 0.44, r * 0.68, r * 0.68, r * 0.34);
+
+    ctx.save();
+    // Forward serrated mandible tip gleams + rear ignition vent
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.68, -r * 0.42);
+    ctx.lineTo(r * 1.14, -r * 0.32);
+    ctx.moveTo(r * 0.68, r * 0.42);
+    ctx.lineTo(r * 1.14, r * 0.32);
+    ctx.stroke();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.strokeStyle = colors.amberAccent;
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.68, -r * 0.42);
+    ctx.lineTo(r * 1.14, -r * 0.32);
+    ctx.moveTo(r * 0.68, r * 0.42);
+    ctx.lineTo(r * 1.14, r * 0.32);
+    ctx.stroke();
+
+    // Rear tail ignition vent (dark-backed for WCAG >= 4.8:1 over #bc8025)
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.fillRect(-r * 1.06 - 1.2, -r * 0.16 - 1.2, r * 0.24 + 2.4, r * 0.32 + 2.4);
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberAccent;
+    ctx.fillRect(-r * 1.06, -r * 0.16, r * 0.24, r * 0.32);
+
+    // Dark-backed glowing volatile dorsal powder-sac core
+    const sacR = Math.max(4.0, r * 0.44);
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, 0, sacR + 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberAccent;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, 0, sacR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.fillStyle = colors.amberCore;
+    drawDiamond(ctx, -r * 0.08, 0, sacR * 0.58);
+    ctx.fill();
+
+    if (isVolatile) {
+      // Intensified self-destruct volatile containment halo ring
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.arc(-r * 0.08, 0, sacR + 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.amberAccent;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(-r * 0.08, 0, sacR + 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (species === 'cinder-brood') {
+    const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+
+    // Dark obsidian-violet dorsal incubator cradle + spine ridge
+    ctx.fillStyle = SPECIES_INTERIOR_BROOD;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, 0, r * 0.64, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-r * 0.72, -r * 0.12, r * 1.24, r * 0.24);
+
+    ctx.save();
+    // Twin prominent shoulder spore sacs at (-0.14r, ±0.56r)
+    const podR = Math.max(3.8, r * (hasShield ? 0.28 : 0.33));
+    const podColor = hasShield ? colors.amberAccent : colors.broodPodBroken;
+    const podX = -r * 0.14;
+    const podY = r * 0.56;
+
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.beginPath();
+    ctx.arc(podX, -podY, podR + 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(podX, podY, podR + 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.fillStyle = podColor;
+    ctx.beginPath();
+    ctx.arc(podX, -podY, podR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(podX, podY, podR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.fillStyle = colors.amberCore;
+    drawDiamond(ctx, podX, -podY, podR * 0.56);
+    ctx.fill();
+    drawDiamond(ctx, podX, podY, podR * 0.56);
+    ctx.fill();
+
+    if (hasShield) {
+      // Protruding front metallic-violet carapace shield prow along +X
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 6.2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.52, -r * 1.12);
+      ctx.lineTo(r * 1.06, -r * 0.62);
+      ctx.lineTo(r * 1.14, 0);
+      ctx.lineTo(r * 1.06, r * 0.62);
+      ctx.lineTo(r * 0.52, r * 1.12);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.broodViolet;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.52, -r * 1.12);
+      ctx.lineTo(r * 1.06, -r * 0.62);
+      ctx.lineTo(r * 1.14, 0);
+      ctx.lineTo(r * 1.06, r * 0.62);
+      ctx.lineTo(r * 0.52, r * 1.12);
+      ctx.stroke();
+    } else {
+      // Exposed front prow rupture cracks when shield breaks
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 4.0;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.42, -r * 0.74);
+      ctx.lineTo(r * 0.84, -r * 0.2);
+      ctx.moveTo(r * 0.42, r * 0.74);
+      ctx.lineTo(r * 0.84, r * 0.2);
+      ctx.stroke();
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.strokeStyle = colors.broodPodBroken;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.42, -r * 0.74);
+      ctx.lineTo(r * 0.84, -r * 0.2);
+      ctx.moveTo(r * 0.42, r * 0.74);
+      ctx.lineTo(r * 0.84, r * 0.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (species === 'kiln-ram') {
+    const isEnraged = enemy.enraged === true;
+
+    // Dark cast-iron blast-furnace chamber recess
+    ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+    ctx.fillRect(-r * 0.58, -r * 0.68, r * 0.96, r * 1.36);
+
+    ctx.save();
+    // Heavy armored front battering-ram plow bevel along +X
+    const prowColor = isEnraged ? colors.kilnEnraged : colors.kilnCalmSteel;
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.66, -r * 1.12);
+    ctx.lineTo(r * 1.16, -r * 0.76);
+    ctx.lineTo(r * 1.16, r * 0.76);
+    ctx.lineTo(r * 0.66, r * 1.12);
+    ctx.stroke();
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.strokeStyle = prowColor;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.66, -r * 1.12);
+    ctx.lineTo(r * 1.16, -r * 0.76);
+    ctx.lineTo(r * 1.16, r * 0.76);
+    ctx.lineTo(r * 0.66, r * 1.12);
+    ctx.stroke();
+
+    // Three transverse furnace slag grate bars across torso
+    const grateHalfY = r * (isEnraged ? 0.6 : 0.54);
+    const grateW = Math.max(2.6, r * (isEnraged ? 0.18 : 0.14));
+    const grateOuterColor = isEnraged ? colors.kilnEnragedOuter : colors.amberAccent;
+    const gX0 = -r * 0.4;
+    const gX1 = -r * 0.1;
+    const gX2 = r * 0.2;
+
+    ctx.globalAlpha = brightAlpha;
+    ctx.fillStyle = grateOuterColor;
+    ctx.fillRect(gX0 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
+    ctx.fillRect(gX1 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
+    ctx.fillRect(gX2 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
+
+    if (isEnraged) {
+      // Enraged incandescent inner furnace core bars + twin rear exhaust vents + heated cheek glow
+      const coreHalfY = grateHalfY * 0.74;
+      const coreW = grateW * 0.52;
+      ctx.globalAlpha = clamp(0.92 + 0.08 * safeFlash, 0, 1);
+      ctx.fillStyle = colors.kilnEnragedCore;
+      ctx.fillRect(gX0 - coreW * 0.5, -coreHalfY, coreW, coreHalfY * 2);
+      ctx.fillRect(gX1 - coreW * 0.5, -coreHalfY, coreW, coreHalfY * 2);
+      ctx.fillRect(gX2 - coreW * 0.5, -coreHalfY, coreW, coreHalfY * 2);
+
+      // Twin rear furnace exhaust vent slits (dark-backed)
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.fillRect(-r * 0.88, -r * 0.56, r * 0.28, r * 0.26);
+      ctx.fillRect(-r * 0.88, r * 0.3, r * 0.28, r * 0.26);
+
+      ctx.globalAlpha = brightAlpha;
+      ctx.fillStyle = colors.kilnEnraged;
+      ctx.fillRect(-r * 0.85, -r * 0.52, r * 0.22, r * 0.18);
+      ctx.fillRect(-r * 0.85, r * 0.34, r * 0.22, r * 0.18);
+    }
+    ctx.restore();
+  }
+}
+
 function drawEnemyDetails(
   ctx: CanvasRenderingContext2D,
   enemy: RenderEnemySnapshot,
   r: number,
+  flashIntensity = 1,
 ): void {
+  const safeFlash = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlash);
+  if (isExpansionAshlingSpecies(enemy.species)) {
+    drawExpansionSpeciesDetails(ctx, enemy, r, safeFlash, colors);
+    return;
+  }
+
   const palette = PALETTE.enemies[enemy.kind];
 
   // Inner charcoal core plate
@@ -843,6 +1742,64 @@ function drawEnemyDetails(
     }
   }
 
+  // Generic non-boss state overlays when trait flags appear on base archetypes
+  const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+  if (enemy.chargeRatio !== undefined && Number.isFinite(enemy.chargeRatio) && enemy.chargeRatio > 0.01) {
+    const charge = clamp01(enemy.chargeRatio);
+    const chargeR = Math.max(3.5, r * (0.56 - 0.22 * charge));
+    ctx.save();
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 4.0;
+    ctx.beginPath();
+    ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.strokeStyle = colors.amberAccent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (enemy.selfDestructOnAttack === true && enemy.isBoss !== true && enemy.kind !== 'boss') {
+    const coreR = Math.max(3.6, r * 0.34);
+    ctx.save();
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.beginPath();
+    ctx.arc(-r * 0.06, 0, coreR + 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberAccent;
+    ctx.beginPath();
+    ctx.arc(-r * 0.06, 0, coreR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.amberCore;
+    drawDiamond(ctx, -r * 0.06, 0, coreR * 0.55);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (enemy.enraged === true && enemy.isBoss !== true && enemy.kind !== 'boss') {
+    ctx.save();
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.fillRect(-r * 0.72, -r * 0.54, r * 0.28, r * 0.24);
+    ctx.fillRect(-r * 0.72, r * 0.3, r * 0.28, r * 0.24);
+
+    ctx.globalAlpha = accentAlpha;
+    ctx.fillStyle = colors.kilnEnraged;
+    ctx.fillRect(-r * 0.69, -r * 0.5, r * 0.22, r * 0.16);
+    ctx.fillRect(-r * 0.69, r * 0.34, r * 0.22, r * 0.16);
+    ctx.restore();
+  }
+
   // Ice-gray faceted shield carapace when enemy carries active shield
   if (enemy.shield > 0 && enemy.maxShield > 0) {
     const shieldRatio = clamp01(enemy.shield / enemy.maxShield);
@@ -872,6 +1829,7 @@ function drawEnemy(
   turret: RenderTurretSnapshot,
   pipeline: FeedbackPipeline,
   showBars: boolean,
+  flashIntensity = 1,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -885,6 +1843,10 @@ function drawEnemy(
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
   const palette = PALETTE.enemies[enemy.kind];
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
+  const safeFlash = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlash);
+  const species = enemy.species;
+  const isExpansion = isExpansionAshlingSpecies(species);
   const flash = pipeline.hitFlash.getFlashState(
     enemy.id,
     pipeline.accessibility,
@@ -919,21 +1881,58 @@ function drawEnemy(
     ctx.restore();
   }
 
-  // Base shell fill + crisp tuff-white rim
-  traceEnemySilhouette(ctx, enemy.kind, r);
-  ctx.fillStyle = palette.shell;
-  ctx.fill();
-  ctx.lineWidth = isBoss ? 2.6 : 1.9;
-  ctx.strokeStyle = palette.rim;
-  ctx.stroke();
+  // Base shell fill + crisp rim (species-differentiated dark-backed rim for #7..#12)
+  traceEnemySilhouette(ctx, enemy.kind, r, species);
+  if (isExpansion) {
+    let hullFill = palette.shell;
+    let rimStroke = palette.rim;
+    if (species === 'slag-aegis') {
+      hullFill = SPECIES_HULL_SLAG_AEGIS;
+      rimStroke = enemy.shield > 0 ? colors.aegisCyan : colors.amberAccent;
+    } else if (species === 'scorch-hexer') {
+      hullFill = SPECIES_HULL_SCORCH_HEXER;
+      rimStroke = colors.amberAccent;
+    } else if (species === 'ash-warder') {
+      hullFill = SPECIES_HULL_ASH_WARDER;
+      rimStroke = colors.warderTeal;
+    } else if (species === 'flare-skitter') {
+      hullFill = SPECIES_HULL_FLARE_SKITTER;
+      rimStroke = colors.amberAccent;
+    } else if (species === 'cinder-brood') {
+      hullFill = SPECIES_HULL_CINDER_BROOD;
+      rimStroke = colors.broodViolet;
+    } else if (species === 'kiln-ram') {
+      hullFill =
+        enemy.enraged === true ? SPECIES_HULL_KILN_RAM_ENRAGED : SPECIES_HULL_KILN_RAM_CALM;
+      rimStroke = enemy.enraged === true ? colors.kilnEnraged : colors.amberAccent;
+    }
+    ctx.fillStyle = hullFill;
+    ctx.fill();
+    ctx.save();
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.lineWidth = 3.8;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.stroke();
+    ctx.globalAlpha = clamp(0.9 + 0.1 * safeFlash, 0, 1);
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = rimStroke;
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.fillStyle = palette.shell;
+    ctx.fill();
+    ctx.lineWidth = isBoss ? 2.6 : 1.9;
+    ctx.strokeStyle = palette.rim;
+    ctx.stroke();
+  }
 
-  drawEnemyDetails(ctx, enemy, r);
+  drawEnemyDetails(ctx, enemy, r, safeFlash);
 
   // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
   if (flash.active && flash.alpha > 0) {
     const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
     ctx.save();
-    traceEnemySilhouette(ctx, enemy.kind, r);
+    traceEnemySilhouette(ctx, enemy.kind, r, species);
     ctx.globalAlpha = cappedAlpha;
     ctx.fillStyle = PALETTE.feedback.hitFlash;
     ctx.fill();
@@ -963,11 +1962,11 @@ function drawEnemy(
     ctx.rotate(heading);
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 3.4;
-    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
     ctx.stroke();
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
-    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
     ctx.stroke();
     ctx.restore();
 
@@ -2676,8 +3675,17 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawAimSightline(ctx, snapshot.turret, maxSightLength);
     drawBackParticles(ctx, activeParticles, effectiveFlashIntensity, this);
 
+    drawEnemyGroundAuras(ctx, snapshot.enemies, effectiveFlashIntensity);
+
     for (let i = 0; i < snapshot.enemies.length; i += 1) {
-      drawEnemy(ctx, snapshot.enemies[i]!, snapshot.turret, pipeline, showEnemyBars);
+      drawEnemy(
+        ctx,
+        snapshot.enemies[i]!,
+        snapshot.turret,
+        pipeline,
+        showEnemyBars,
+        effectiveFlashIntensity,
+      );
     }
 
     drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
