@@ -715,9 +715,15 @@ export class ClimaxVictoryOutroController {
     };
   }
 
-  public start(isClimax: boolean): ClimaxVictoryOutroSnapshot {
+  public start(
+    isClimax: boolean,
+    accessibility?: Partial<ClimaxFlashAccessibility>,
+  ): ClimaxVictoryOutroSnapshot {
     this.active = true;
     this.isClimax = Boolean(isClimax);
+    if (accessibility !== undefined) {
+      this.lastFlashFactor = resolveFlashFactor(accessibility);
+    }
     if (this.isClimax) {
       this.elapsedMs = 0;
       this.settlementElapsedMs = 0;
@@ -790,6 +796,7 @@ export class ClimaxVictoryOutroController {
     this.act = 'idle';
     this.elapsedMs = 0;
     this.settlementElapsedMs = 0;
+    this.lastFlashFactor = 1;
     this.syncSnapshot(this.lastFlashFactor);
   }
 
