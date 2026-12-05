@@ -17,12 +17,15 @@ import {
   adaptSimStateToRenderSnapshot,
 } from '../src/render/simAdapter.ts';
 import {
+  BARRAGE_CORE_EXPOSED_HARDNESS,
+  BARRAGE_CORE_EXPOSED_SHIELD_DR,
   BOSS_CORRIDOR_HALF_WIDTH,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   HIGHWAY_LANES,
   REDLINE_DAMAGE_BONUS,
+  ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
   createSimState,
@@ -31,6 +34,8 @@ import {
   hashSimState,
   isBossEntering,
   makeWardenSpec,
+  notifyTidebringerKilled,
+  resolveTidebringerPhaseInterruptThresholdRatio,
   resolveTidebringerPhaseSummon,
   stepSim,
   turretDefToSimSpec,
@@ -1257,14 +1262,17 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       'barrage interrupt shatters extra 30% maxShield backfire',
     ).toBeGreaterThanOrEqual(360 + expectedBackfire - 5);
 
-    // Transition into Phase 3 -> chargeInterruptThresholdRatio MUST reset cleanly to 0 (no P2 state residue!)
+    // Transition into Phase 3 -> chargeInterruptThresholdRatio adopts P3 explicit 0.045 lunge_surge threshold (no P2 0.03 residue!)
     state.turret.spec = makePrecisionTurret({ damage: 4000 });
     state.turret.fireCooldown = 0;
     for (let t = 0; t < 15 && boss.formIndex < 3; t += 1) {
       stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
     }
     expect(boss.formIndex).toBe(3);
-    expect(boss.chargeInterruptThresholdRatio, 'P3 transition resets chargeInterruptThresholdRatio cleanly to 0').toBe(0);
+    expect(
+      boss.chargeInterruptThresholdRatio,
+      'P3 transition updates chargeInterruptThresholdRatio cleanly to explicit 0.045',
+    ).toBeCloseTo(0.045, 6);
   });
 
   it('10. [R16 C2-1 / C2-2 / C5-1] triggers #17 salvage on barrage backfire shield break (engine + sim.ts parity), emits backfireShieldDamage SSOT, trims P3 shield sponge + boosts Law 3 Redline reward, and makes boss-bench interrupt ranged_barrage', () => {
@@ -1365,7 +1373,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.cardMods.salvagePulseRadius = 215;
     state.cardMods.salvageNearbyShieldStripRatio = 0.62;
     boss.telegraphDamageTaken = 190;
-    state.turret.spec = makePrecisionTurret({ damage: 52.6316 }); // 52.6316 * (1 - 0.24) = 40 shield dmg -> 250 -> 210 (>0), total 230 >= 216 -> backfire shatters 210 -> 0!
+    state.turret.spec = makePrecisionTurret({ damage: 42.5532 }); // 42.5532 * (1 - 0.06 core exposure) = 40 shield dmg -> 250 -> 210 (>0), total 230 >= 216 -> backfire shatters 210 -> 0!
     state.turret.fireCooldown = 0;
 
     let interruptEv: BossAbilityEvent | undefined;
@@ -1980,5 +1988,330 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
 
     // Verify reading fullSnap originally left hashBefore untouched
     expect(typeof hashBefore).toBe('string');
+  });
+
+  it('16. [Commit #68] configures T20 P3 explicit lunge_surge chargeInterrupt (4.5%/0.85s/85u), exposes P2 ranged_barrage core (hardness<=0.12, shieldDR<=0.06) with 4-path zero-residue restoration, and preserves twin-run & JSON round-trip determinism', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p2 = def.phases[1]!;
+    const p3 = def.phases[2]!;
+
+    // A. T20 P3 explicit chargeInterrupt data contract & live lunge_surge interrupt (324 dmg < 720 old 10% fallback)
+    expect(def.baseHp, 'Commit #68 must NEVER nerf Ashencrown baseHp').toBe(4500);
+    expect(p3.chargeInterrupt).toEqual({
+      damageThresholdRatio: 0.045,
+      staggerSec: 0.85,
+      pushbackRoadUnits: 85,
+    });
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(p3)).toBeCloseTo(0.045, 6);
+    expect(BARRAGE_CORE_EXPOSED_HARDNESS).toBeCloseTo(0.12, 6);
+    expect(BARRAGE_CORE_EXPOSED_SHIELD_DR).toBeCloseTo(0.06, 6);
+
+    const p3State = createSimState(68001, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(p3State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const p3Boss = findBoss(p3State);
+    p3Boss.x = TURRET_X;
+    p3Boss.y = 380;
+    stepSim(p3State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    p3State.ashers = [p3Boss];
+    p3Boss.shield = 0;
+    p3Boss.pressureCooldownTicks = 500;
+    p3Boss.summonCooldownTicks = 500;
+
+    // Advance P1 -> P2 -> P3 cleanly
+    for (let t = 0; t < 15 && p3Boss.formIndex < 2; t += 1) {
+      stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+    }
+    p3Boss.phaseTransitionTicks = 0;
+    p3Boss.shield = 0;
+    p3State.ashers = [p3Boss];
+    p3State.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && p3Boss.formIndex < 3; t += 1) {
+      stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+    }
+    expect(p3Boss.formIndex).toBe(3);
+    expect(p3Boss.chargeInterruptThresholdRatio).toBeCloseTo(0.045, 6);
+    expect(p3Boss.chargeInterruptPushbackPx).toBeCloseTo(85 * ROAD_TO_WORLD_SCALE, 4);
+
+    // Wait out P3 stagger and enter lunge_surge telegraph at y = 460
+    p3Boss.phaseTransitionTicks = 0;
+    p3State.ashers = [p3Boss];
+    p3Boss.x = TURRET_X;
+    p3Boss.y = 460;
+    p3Boss.shield = 0;
+    p3Boss.pressureCooldownTicks = 1;
+    stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: false });
+    expect(p3Boss.telegraphKind).toBe('lunge_surge');
+
+    // Deal exactly 330 dmg (>= 4.5% of 7200 = 324, strictly < old 10% = 720) -> interrupts, staggers 51t, pushes back 63.75px!
+    const yBeforeInterrupt = p3Boss.y;
+    p3State.turret.spec = makePrecisionTurret({ damage: 330 });
+    p3State.turret.fireCooldown = 0;
+    let p3InterruptEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 10 && !p3InterruptEv; t += 1) {
+      const evs = stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+      p3InterruptEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === p3Boss.id,
+      );
+    }
+    expect(p3InterruptEv, 'T20 P3 lunge_surge interrupts at 330 dmg (>= 4.5% = 324)').toBeDefined();
+    expect(p3Boss.telegraphKind).toBeNull();
+    expect(p3Boss.surgeTicksLeft ?? 0).toBe(0);
+    expect(p3Boss.chargeInterruptStaggerTicks).toBe(Math.round(0.85 * TICK_RATE)); // 51 ticks
+    expect(yBeforeInterrupt - p3Boss.y).toBeCloseTo(85 * ROAD_TO_WORLD_SCALE, 4); // 63.75px pushback
+    expect(p3Boss.pressureCooldownTicks).toBe(Math.round(6.2 * TICK_RATE));
+
+    // B. T20 P2 ranged_barrage core exposure + 100% restoration across ALL 4 exit paths
+    const p2State = createSimState(68002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const p2Boss = findBoss(p2State);
+    p2Boss.x = TURRET_X;
+    p2Boss.y = 320;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    p2State.ashers = [p2Boss];
+    p2Boss.shield = 0;
+    p2Boss.pressureCooldownTicks = 500;
+    p2Boss.summonCooldownTicks = 500;
+    for (let t = 0; t < 15 && p2Boss.formIndex < 2; t += 1) {
+      stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+    }
+    expect(p2Boss.formIndex).toBe(2);
+    expect(p2Boss.hardness).toBeCloseTo(p2.armorHardness, 6); // 0.38
+    expect(p2Boss.baseHardness).toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6); // 0.24
+
+    // Wait out transition stagger & start ranged_barrage telegraph
+    p2Boss.phaseTransitionTicks = 0;
+    p2State.ashers = [p2Boss];
+    p2Boss.x = TURRET_X;
+    p2Boss.y = 460;
+    p2Boss.shield = p2Boss.maxShield;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness, 'P2 barrage telegraph exposes core hardness to <= 0.12').toBeCloseTo(0.12, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'P2 barrage telegraph exposes core shieldDamageReduction to <= 0.06',
+    ).toBeCloseTo(0.06, 6);
+    expect(p2Boss.baseHardness, 'baseHardness preserves P2 baseline (0.38) during exposure').toBeCloseTo(
+      p2.armorHardness,
+      6,
+    );
+
+    // Live hit during exposure deals 100 * (1 - 0.06) = 94 shield dmg and reports hardness=0.12 (not 0.38!)
+    p2State.turret.spec = makePrecisionTurret({ damage: 100 });
+    p2State.turret.fireCooldown = 0;
+    let exposedHit: HitEvent | undefined;
+    for (let t = 0; t < 10 && !exposedHit; t += 1) {
+      const evs = stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+      exposedHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === p2Boss.id);
+    }
+    expect(exposedHit?.shieldDamage).toBeCloseTo(94, 4);
+    expect(exposedHit?.hardness).toBeCloseTo(0.12, 6);
+
+    // Exit Path 1: telegraph completes naturally & fires barrage -> strictly restores 0.38 / 0.24
+    let barrageFired = false;
+    for (let t = 0; t < 90 && !barrageFired; t += 1) {
+      const evs = stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      barrageFired = evs.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'ranged_barrage' && e.phase === 'trigger',
+      );
+    }
+    expect(barrageFired).toBe(true);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 1 (complete) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 1 (complete) keeps baseHardness at 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 1 (complete) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Exit Path 2: charge interrupt during ranged_barrage telegraph -> strictly restores 0.38 / 0.24
+    p2Boss.shield = p2Boss.maxShield;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness).toBeCloseTo(0.12, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    p2State.turret.spec = makePrecisionTurret({ damage: 260 }); // 260 * 0.94 = 244.4 >= 216 -> interrupts!
+    p2State.turret.fireCooldown = 0;
+    let p2Interrupted = false;
+    for (let t = 0; t < 10 && !p2Interrupted; t += 1) {
+      const evs = stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+      p2Interrupted = evs.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+    }
+    expect(p2Interrupted).toBe(true);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 2 (interrupt) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 2 (interrupt) keeps baseHardness at 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 2 (interrupt) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Exit Path 3: phase transition P2 -> P3 during ranged_barrage telegraph -> cleanly adopts P3 0.40 / 0.22
+    p2Boss.chargeInterruptStaggerTicks = 0;
+    p2Boss.shield = 0;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness).toBeCloseTo(0.12, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    p2State.turret.spec = makePrecisionTurret({ damage: 5000 });
+    p2State.turret.fireCooldown = 0;
+    for (let t = 0; t < 10 && p2Boss.formIndex < 3; t += 1) {
+      stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+    }
+    expect(p2Boss.formIndex).toBe(3);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 3 (phase transition) sets P3 hardness 0.40').toBeCloseTo(p3.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 3 (phase transition) sets P3 baseHardness 0.40').toBeCloseTo(
+      p3.armorHardness,
+      6,
+    );
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 3 (phase transition) sets P3 shieldDamageReduction 0.22',
+    ).toBeCloseTo(p3.shieldDamageReduction, 6);
+
+    // Exit Path 4: Boss death during ranged_barrage telegraph -> notifyTidebringerKilled strictly restores 0.38 / 0.24
+    const deathState = createSimState(68003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(deathState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const deathBoss = findBoss(deathState);
+    deathBoss.entranceComplete = true;
+    deathBoss.phase1SummonTriggered = true;
+    deathBoss.formIndex = 2;
+    deathBoss.x = TURRET_X;
+    deathBoss.y = 460;
+    deathBoss.pressureCooldownTicks = 1;
+    stepSim(deathState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(deathBoss.telegraphKind).toBe('ranged_barrage');
+    expect(deathBoss.hardness).toBeCloseTo(0.12, 6);
+    expect(deathBoss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    deathBoss.hp = 0;
+    notifyTidebringerKilled(deathState, deathBoss);
+    expect(deathBoss.telegraphKind).toBeNull();
+    expect(deathBoss.hardness, 'Exit Path 4 (death) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(deathBoss.baseHardness, 'Exit Path 4 (death) restores baseHardness to 0.38').toBeCloseTo(
+      p2.armorHardness,
+      6,
+    );
+    expect(
+      deathBoss.shieldDamageReduction,
+      'Exit Path 4 (death) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Non-Ashencrown guard: Veilcaster T10 P2 ranged_barrage keeps its exact phase hardness/shieldDR untouched
+    const veilState = createSimState(68004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: () => ({
+        tide: 10,
+        name: 'T10 护盾校验',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: makeWardenSpec(10),
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [HIGHWAY_LANES[2]!],
+          },
+        ],
+      }),
+    });
+    stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const veilBoss = findBoss(veilState);
+    const veilP2 = TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[1]!;
+    veilBoss.entranceComplete = true;
+    veilBoss.phase1SummonTriggered = true;
+    veilBoss.formIndex = 2;
+    veilBoss.hardness = veilP2.armorHardness;
+    veilBoss.baseHardness = veilP2.armorHardness;
+    veilBoss.shieldDamageReduction = veilP2.shieldDamageReduction;
+    veilBoss.x = TURRET_X;
+    veilBoss.y = 460;
+    veilBoss.pressureCooldownTicks = 1;
+    stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(veilBoss.telegraphKind).toBe('ranged_barrage');
+    expect(veilBoss.hardness).toBeCloseTo(veilP2.armorHardness, 6);
+    expect(veilBoss.shieldDamageReduction).toBeCloseTo(veilP2.shieldDamageReduction, 6);
+
+    // C. Twin-run determinism & mid-exposure JSON round-trip bit-identical hash parity
+    const runExposedScenario = (roundTripAtExposure: boolean) => {
+      let s = createSimState(68005, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: turretDefToSimSpec(TURRET_BY_ID.ashrain),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      let b = findBoss(s);
+      b.entranceComplete = true;
+      b.phase1SummonTriggered = true;
+      b.x = TURRET_X;
+      b.y = 460;
+      b.hp = Math.ceil(b.maxHp * 0.66) + 5;
+      b.shield = 0;
+      b.pressureCooldownTicks = 500;
+      b.summonCooldownTicks = 500;
+      const hashes: string[] = [hashSimState(s)];
+      let didRoundTrip = false;
+      for (let t = 0; t < 420 && s.phase === 'combat'; t += 1) {
+        const curBoss = s.ashers.find((a) => a.isBoss && a.hp > 0);
+        if (curBoss && curBoss.formIndex === 2 && curBoss.telegraphKind === null && (curBoss.pressureCooldownTicks ?? 0) > 10) {
+          curBoss.pressureCooldownTicks = 5;
+        }
+        if (curBoss && curBoss.telegraphKind === 'ranged_barrage' && roundTripAtExposure && !didRoundTrip) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+          didRoundTrip = true;
+        }
+        const tgt = s.ashers.find((a) => a.isBoss && a.hp > 0) ?? s.ashers[0];
+        stepSim(s, {
+          aimX: tgt?.x ?? TURRET_X,
+          aimY: tgt?.y ?? 300,
+          holdFire: tgt !== undefined,
+          throttleTier: 2,
+        });
+        hashes.push(hashSimState(s));
+      }
+      return { hashes, didRoundTrip };
+    };
+
+    const twinA = runExposedScenario(false);
+    const twinB = runExposedScenario(false);
+    const twinRt = runExposedScenario(true);
+    expect(twinRt.didRoundTrip, 'round-trip test must observe live P2 ranged_barrage exposure').toBe(true);
+    expect(twinA.hashes).toEqual(twinB.hashes);
+    expect(twinRt.hashes).toEqual(twinA.hashes);
   });
 });

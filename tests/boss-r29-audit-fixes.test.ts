@@ -128,7 +128,7 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(resolveTidebringerPhaseInterruptThresholdRatio(bfDef.phases[2]!)).toBeCloseTo(0.07, 6);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[1]!)).toBe(0);
     expect(resolveTidebringerPhaseInterruptThresholdRatio(ironDef.phases[2]!)).toBe(0);
-    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBe(0);
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(ashDef.phases[2]!)).toBeCloseTo(0.045, 6);
 
     // 2. Veilcaster P2 live barrage interrupt at 4.4% maxHp damage -> genuine 30% shield backfire + 27t stagger!
     const stateP2 = createSimState(2901, {
@@ -200,8 +200,8 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(veilP2Boss.shield).toBe(p3FullShield - hitDmgP3 - expectedP3Backfire);
     expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
 
-    // 4. Ironspine P3 & Ashencrown P3 (phaseCi === undefined) also receive 27t default stagger,
-    //    while Breachfang P1 (explicit phaseCi) retains 54t stagger!
+    // 4. Ironspine P3 (phaseCi === undefined) receives 27t default stagger,
+    //    while Ashencrown P3 (Commit #68 explicit phaseCi 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!
     const ironBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(5), TURRET_X, [], 420);
     ironBoss.entranceComplete = true;
     transitionTidebringerPhase(stateP2, ironBoss, ironDef, ironDef.phases[2]!, [], {
@@ -228,9 +228,9 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     ashBoss.telegraphTicksLeft = 30;
     ashBoss.telegraphTotalTicks = 60;
     expect(
-      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.12), []),
+      maybeTriggerTidebringerChargeInterrupt(stateP2, ashBoss, 0, Math.ceil(ashBoss.maxHp * 0.05), []),
     ).toBe(true);
-    expect(ashBoss.chargeInterruptStaggerTicks).toBe(27);
+    expect(ashBoss.chargeInterruptStaggerTicks).toBe(Math.round(0.85 * TICK_RATE));
 
     const bfBoss = spawnAsherFromSpec(stateP2, makeWardenSpec(15), TURRET_X, [], 420);
     bfBoss.entranceComplete = true;

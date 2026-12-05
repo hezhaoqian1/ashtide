@@ -5657,10 +5657,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const countInterruptTroughTris = (ops: DrawRecord[]): number =>
         ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 0.02).length;
 
-      // 5A. Universal default 0.1 threshold on Ironspine P3, Veilcaster P2, Ashencrown P2 & P3
-      const bosses: ReadonlyArray<{ label: string; make: (dmg: number) => Asher }> = [
+      // 5A. Universal default 0.1 threshold on Ironspine P3, Veilcaster P2, Ashencrown P2 (no phaseCi) + explicit 0.045 on Ashencrown P3 (Commit #68)
+      const bosses: ReadonlyArray<{ label: string; thresholdDmg: number; make: (dmg: number) => Asher }> = [
         {
           label: 'Ironspine P3 lunge_surge',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeIronspineAsher({
               formIndex: 3,
@@ -5676,6 +5677,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Veilcaster P2 ranged_barrage',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeVeilcasterAsher({
               formIndex: 2,
@@ -5691,6 +5693,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Ashencrown P2 ranged_barrage',
+          thresholdDmg: 100,
           make: (dmg) =>
             makeAshencrownAsher({
               formIndex: 2,
@@ -5706,6 +5709,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'Ashencrown P3 lunge_surge',
+          thresholdDmg: 45, // Commit #68 explicit phase.chargeInterrupt.damageThresholdRatio = 0.045 * 1000
           make: (dmg) =>
             makeAshencrownAsher({
               formIndex: 3,
@@ -5729,12 +5733,12 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(fill0, `${entry.label} 0 damage -> 0% fill`).toBe(0);
 
         s.worldGfx.clear();
-        s.drawAsher(s.worldGfx, entry.make(50), 270, 320, 1, 'elite'); // 50% of 0.1 * 1000
+        s.drawAsher(s.worldGfx, entry.make(entry.thresholdDmg * 0.5), 270, 320, 1, 'elite');
         const fill50 = countInterruptFillTris(s.worldGfx.ops);
         expect(fill50, `${entry.label} 50% damage fills half arc`).toBe(16);
 
         s.worldGfx.clear();
-        s.drawAsher(s.worldGfx, entry.make(100), 270, 320, 1, 'elite'); // 100% of 0.1 * 1000
+        s.drawAsher(s.worldGfx, entry.make(entry.thresholdDmg), 270, 320, 1, 'elite');
         const fill100 = countInterruptFillTris(s.worldGfx.ops);
         expect(fill100, `${entry.label} 100% damage fills full arc`).toBe(32);
         expect(fill100).toBeGreaterThan(fill50);
@@ -13714,19 +13718,6 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
           }),
         },
-        {
-          label: 'T20 Ashencrown P3',
-          tide: 20,
-          boss: makeAshencrownAsher({
-            id: 6205,
-            formIndex: 3,
-            hp: 2000,
-            maxHp: 7200,
-            shield: 0,
-            maxShield: 0,
-            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
-          }),
-        },
       ];
 
       for (const tc of nonPhaseCiCases) {
@@ -13788,6 +13779,25 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         chargeInterruptStaggerTicks: bfP3Total,
       });
       expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
+
+      // Commit #68: T20 Ashencrown P3 uses explicit phase.chargeInterrupt.staggerSec (0.85s = 51 ticks) from SSOT
+      const crownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      const crownP3Total = Math.round(crownDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const crownP3 = makeAshencrownAsher({
+        id: 6205,
+        formIndex: 3,
+        hp: 2000,
+        maxHp: 7200,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptStaggerTicks: crownP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(crownP3), 'Ashencrown P3 full stagger (51t)').toBeCloseTo(1, 6);
+      crownP3.chargeInterruptStaggerTicks = Math.floor(crownP3Total / 2);
+      expect(internals.resolveBossStaggerRatio(crownP3), 'Ashencrown P3 half stagger').toBeCloseTo(
+        Math.floor(crownP3Total / 2) / crownP3Total,
+        6,
+      );
     });
   });
 
@@ -13961,7 +13971,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         formIndex: 3,
         chargeInterruptThresholdRatio: 0,
       });
-      expect(internals.resolveBossEffectiveInterruptThreshold(crownP3)).toBeCloseTo(0.1, 6);
+      // Commit #68: Ashencrown P3 has explicit phase.chargeInterrupt.damageThresholdRatio = 0.045 (overrides stale 0)
+      expect(internals.resolveBossEffectiveInterruptThreshold(crownP3)).toBeCloseTo(0.045, 6);
     });
 
     it('2. [R31-R2] clamps climaxVictoryOutro.update with safeStrobeDtMs in both effDtMs > 0 and effDtMs === 0 hitstop branches', () => {
