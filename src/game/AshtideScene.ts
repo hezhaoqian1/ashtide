@@ -77,12 +77,14 @@ import {
   TOUCH_AUDIO_PILL_LEFT_X,
   TOUCH_COOL_PAD_RECT,
   TouchInputTracker,
+  computeThrottleCycleDelta,
   createTouchAimFingerScratch,
   createTouchPointerMoveScratch,
   detectInitialTouchMode,
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
+  hitTestTouchThrottleBadge,
   hitTestTouchThrottleControl,
   isInBottomBarBand,
   isTouchTapWithinThreshold,
@@ -4547,7 +4549,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchThrottleDownX = 0;
   private touchThrottleDownY = 0;
   private touchThrottleDownPointerId: number | null = null;
-  private touchThrottleDownDir: 'down' | 'up' | null = null;
+  private touchThrottleDownDir: 'down' | 'up' | 'cycle' | null = null;
   private touchSettlementDownX = 0;
   private touchSettlementDownY = 0;
   private touchSettlementDownPointerId: number | null = null;
@@ -8169,6 +8171,43 @@ export class AshtideScene extends Phaser.Scene {
     this.touchThrottleDownDir = null;
   }
 
+  private matchesTouchThrottleTarget(
+    lx: number,
+    ly: number,
+    target: 'down' | 'up' | 'cycle' | null,
+  ): boolean {
+    if (target === null) {
+      return false;
+    }
+    if (target === 'cycle') {
+      return hitTestTouchThrottleBadge(
+        lx,
+        ly,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        AUDIO_PILL.x,
+      );
+    }
+    return (
+      hitTestTouchThrottleControl(
+        lx,
+        ly,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        AUDIO_PILL.x,
+      ) === target
+    );
+  }
+
+  private getEffectiveThrottleTier(): number {
+    if (!this.sim) {
+      return 1;
+    }
+    const rawTier = this.sim.turret.throttleTier;
+    const curTier = Number.isFinite(rawTier) ? clamp(Math.trunc(rawTier), 0, 3) : 1;
+    return clamp(curTier + this.pendingThrottleDelta, 0, 3);
+  }
+
   private clearPendingTouchSettlementTap(): void {
     this.touchSettlementDownPointerId = null;
     this.touchSettlementDownTargetId = null;
@@ -9329,13 +9368,7 @@ export class AshtideScene extends Phaser.Scene {
           (this.sim?.phase !== 'combat' && this.sim?.phase !== 'intermission') ||
           !this.sampleThrottleRedlineState().hasSimThrottle ||
           !isTouchTapWithinThreshold(this.touchThrottleDownX, this.touchThrottleDownY, lx, ly) ||
-          hitTestTouchThrottleControl(
-            lx,
-            ly,
-            DEFAULT_THROTTLE_CONTROLS_LAYOUT,
-            true,
-            AUDIO_PILL.x,
-          ) !== this.touchThrottleDownDir
+          !this.matchesTouchThrottleTarget(lx, ly, this.touchThrottleDownDir)
         ) {
           this.clearPendingTouchThrottleTap();
         }
@@ -9902,6 +9935,28 @@ export class AshtideScene extends Phaser.Scene {
             } else {
               this.queueThrottleDelta(throttleHit === 'up' ? 1 : -1);
             }
+          } else if (
+            hitTestTouchThrottleBadge(
+              lx,
+              ly,
+              DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+              useTouchHit,
+              AUDIO_PILL.x,
+            )
+          ) {
+            if (useTouchHit) {
+              if (
+                this.touchThrottleDownPointerId === null ||
+                this.touchThrottleDownPointerId === pointerId
+              ) {
+                this.touchThrottleDownPointerId = pointerId;
+                this.touchThrottleDownDir = 'cycle';
+                this.touchThrottleDownX = lx;
+                this.touchThrottleDownY = ly;
+              }
+            } else {
+              this.queueThrottleDelta(computeThrottleCycleDelta(this.getEffectiveThrottleTier()));
+            }
           }
         }
         if (!this.touchTracker.isAimPointerActive()) {
@@ -10346,15 +10401,15 @@ export class AshtideScene extends Phaser.Scene {
           this.sampleThrottleRedlineState().hasSimThrottle &&
           downDir !== null &&
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
-          hitTestTouchThrottleControl(
-            lx,
-            ly,
-            DEFAULT_THROTTLE_CONTROLS_LAYOUT,
-            true,
-            AUDIO_PILL.x,
-          ) === downDir
+          this.matchesTouchThrottleTarget(lx, ly, downDir)
         ) {
-          this.queueThrottleDelta(downDir === 'up' ? 1 : -1);
+          const delta =
+            downDir === 'cycle'
+              ? computeThrottleCycleDelta(this.getEffectiveThrottleTier())
+              : downDir === 'up'
+                ? 1
+                : -1;
+          this.queueThrottleDelta(delta);
         }
       }
 
@@ -31418,10 +31473,14 @@ export class AshtideScene extends Phaser.Scene {
         ? clamp(0.84 + 0.16 * this.accessibility.flashIntensity, 0.84, 1)
         : 0.82
       : 1;
+    const throttlePressed = this.touchThrottleDownPointerId !== null && !this.armoryOpen;
+    const downPressed = throttlePressed && this.touchThrottleDownDir === 'down';
+    const badgePressed = throttlePressed && this.touchThrottleDownDir === 'cycle';
+    const upPressed = throttlePressed && this.touchThrottleDownDir === 'up';
 
     // Down '-' armored plate (zero earcut/strokePath/closures per frame; disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
     const downEnabled = state.tier > 0;
-    g.fillStyle(0x181c23, 0.94);
+    g.fillStyle(downPressed ? 0x222a36 : 0x181c23, downPressed ? 0.96 : 0.94);
     g.fillRect(layout.down.x, layout.down.y, layout.down.w, layout.down.h);
     drawRectTrimFast(
       g,
@@ -31429,17 +31488,28 @@ export class AshtideScene extends Phaser.Scene {
       layout.down.y,
       layout.down.w,
       layout.down.h,
-      1.2,
-      downEnabled ? borderColor : 0x606c80,
-      downEnabled ? switchRimAlpha : 1,
+      downPressed ? 1.8 : 1.2,
+      downPressed
+        ? downEnabled
+          ? state.turretTierColor
+          : 0x8a97ab
+        : downEnabled
+          ? borderColor
+          : 0x606c80,
+      downPressed ? 1 : downEnabled ? switchRimAlpha : 1,
     );
-    g.fillStyle(downEnabled ? 0xf4efe6 : 0x8490a3, 1);
+    g.fillStyle(downEnabled ? 0xf4efe6 : downPressed ? 0x9aa6b8 : 0x8490a3, 1);
     g.fillRect(layout.down.x + layout.down.w * 0.5 - 6, layout.down.y + layout.down.h * 0.5 - 1.2, 12, 2.4);
 
-    // Center 4-pip tier readout badge (unlit pips 0x606c80 @ 1.0 = 3.35:1 WCAG 1.4.11 over #141820)
-    g.fillStyle(0x141820, 0.94);
+    // Center 4-pip tier readout badge (unlit pips 0x606c80 = 3.35:1 over #141820; pressed unlit 0x8896ad >= 3.44:1 over #1e2634 + 14% tier tint)
+    g.fillStyle(badgePressed ? 0x1e2634 : 0x141820, badgePressed ? 0.98 : 0.94);
     g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
-    if (state.switchFlashAlpha > 0.01) {
+    if (badgePressed) {
+      g.fillStyle(state.turretTierColor, 0.14);
+      g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
+      g.fillStyle(state.turretTierColor, 0.92);
+      g.fillRect(layout.badge.x + 2, layout.badge.y + 2, layout.badge.w - 4, 2);
+    } else if (state.switchFlashAlpha > 0.01) {
       g.fillStyle(state.turretTierColor, state.switchFlashAlpha * 0.32);
       g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
     }
@@ -31449,9 +31519,9 @@ export class AshtideScene extends Phaser.Scene {
       layout.badge.y,
       layout.badge.w,
       layout.badge.h,
-      1.2,
+      badgePressed ? 2 : 1.2,
       state.turretTierColor,
-      state.switchFlashAlpha > 0.01 ? 1 : 0.78,
+      badgePressed || state.switchFlashAlpha > 0.01 ? 1 : 0.78,
     );
     const pipW = 7;
     const pipGap = 2.5;
@@ -31460,7 +31530,7 @@ export class AshtideScene extends Phaser.Scene {
     const pipY = layout.badge.y + layout.badge.h - 8;
     for (let i = 0; i < 4; i += 1) {
       const lit = i <= state.tier;
-      g.fillStyle(lit ? state.turretTierColor : 0x606c80, 1);
+      g.fillStyle(lit ? state.turretTierColor : badgePressed ? 0x8896ad : 0x606c80, 1);
       g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, 4);
     }
     this.setTextIfChanged(this.throttleTierLabel, state.tierLabel);
@@ -31468,7 +31538,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Up '+' armored plate (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
     const upEnabled = state.tier < 3;
-    g.fillStyle(0x181c23, 0.94);
+    g.fillStyle(upPressed ? 0x222a36 : 0x181c23, upPressed ? 0.96 : 0.94);
     g.fillRect(layout.up.x, layout.up.y, layout.up.w, layout.up.h);
     drawRectTrimFast(
       g,
@@ -31476,11 +31546,17 @@ export class AshtideScene extends Phaser.Scene {
       layout.up.y,
       layout.up.w,
       layout.up.h,
-      1.2,
-      upEnabled ? borderColor : 0x606c80,
-      upEnabled ? switchRimAlpha : 1,
+      upPressed ? 1.8 : 1.2,
+      upPressed
+        ? upEnabled
+          ? state.turretTierColor
+          : 0x8a97ab
+        : upEnabled
+          ? borderColor
+          : 0x606c80,
+      upPressed ? 1 : upEnabled ? switchRimAlpha : 1,
     );
-    g.fillStyle(upEnabled ? 0xf4efe6 : 0x8490a3, 1);
+    g.fillStyle(upEnabled ? 0xf4efe6 : upPressed ? 0x9aa6b8 : 0x8490a3, 1);
     const upCx = layout.up.x + layout.up.w * 0.5;
     const upCy = layout.up.y + layout.up.h * 0.5;
     g.fillRect(upCx - 6, upCy - 1.2, 12, 2.4);
