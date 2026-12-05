@@ -362,6 +362,8 @@ const OVERHEAT_STEAM_LIFE_MS = 760;
 const OVERHEAT_MISFIRE_CADENCE_MS = 340;
 const OVERHEAT_MISFIRE_TWITCH_MS = 110;
 const OVERHEAT_UNLOCK_RETICLE_MS = 180;
+// WCAG 2.1 SC 2.3.1: clamp overheat unlock reticle confirmation ring to <= 2.94 Hz (< 3 Hz)
+const OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS = 340;
 const SHOT_INPUT_BUFFER_MS = 120;
 const WHEEL_TRIGGER_THRESHOLD_PX = 32;
 const WHEEL_NOTCH_PX = 100;
@@ -3913,6 +3915,7 @@ export class AshtideScene extends Phaser.Scene {
   private overheatMisfireCooldownMs = 0;
   private overheatMisfireTwitchMs = 0;
   private overheatUnlockReticleMs = 0;
+  private overheatUnlockBrightCooldownMs = 0;
   private heavyFireShakeCooldownMs = 0;
   private heavyFireShakeLastDelivery = '';
   private readonly killedEntityPool: Array<{
@@ -5130,9 +5133,10 @@ export class AshtideScene extends Phaser.Scene {
                   nowMs: this.getMonotonicNowMs(),
                 });
                 this.pointerDownLeft = true;
+              } else {
+                this.heldDesktopAimPointerId = null;
               }
               if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
-                this.heldDesktopAimPointerId = null;
                 this.hitstopController.reset();
                 this.cameraShake.reset();
                 this.cameras.main.setScroll(0, 0);
@@ -5679,6 +5683,7 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
     this.overheatUnlockReticleMs = 0;
+    this.overheatUnlockBrightCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -5744,8 +5749,12 @@ export class AshtideScene extends Phaser.Scene {
       this.lastKnownThrottleTier = this.sim ? clamp(this.sim.turret.throttleTier, 0, 3) : null;
     }
     if (!this.hasPreUpgradeAim) {
-      this.preUpgradeAimX = this.aimX;
-      this.preUpgradeAimY = this.aimY;
+      this.preUpgradeAimX = Number.isFinite(this.aimX)
+        ? clamp(this.aimX, 0, WORLD_WIDTH)
+        : TURRET_X;
+      this.preUpgradeAimY = Number.isFinite(this.aimY)
+        ? clamp(this.aimY, 0, WORLD_HEIGHT)
+        : 300;
       this.hasPreUpgradeAim = true;
     }
     this.accumulatorMs = 0;
@@ -5821,6 +5830,7 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
     this.overheatUnlockReticleMs = 0;
+    this.overheatUnlockBrightCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7795,6 +7805,7 @@ export class AshtideScene extends Phaser.Scene {
         this.aimY = pt.y;
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
+        this.heldDesktopAimPointerId = null;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
         if (!this.touchTracker.hasActiveTouchPointer()) {
@@ -8165,10 +8176,10 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'upgrade') {
+        if (!wasTouch && !pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
+          this.heldDesktopAimPointerId = null;
+        }
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
-          if (!pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
-            this.heldDesktopAimPointerId = null;
-          }
           this.aimX = lx;
           this.aimY = ly;
           this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
@@ -8492,6 +8503,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (!this.touchTracker.isAimPointerActive()) {
             this.pillPointerCaptured = true;
+            this.heldDesktopAimPointerId = null;
             this.pointerDownLeft = false;
             this.leftClickBuffered = false;
           }
@@ -8504,6 +8516,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           if (
@@ -8600,12 +8613,14 @@ export class AshtideScene extends Phaser.Scene {
             this.touchArmoryPillDownY = ly;
           }
           this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           return;
         }
         this.openArmory(ARMORY_POINTER_INPUT_LOCK_MS);
         this.pillPointerCaptured = true;
+        this.heldDesktopAimPointerId = null;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
         return;
@@ -8646,6 +8661,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
@@ -8700,6 +8716,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           if (
@@ -8788,6 +8805,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
@@ -8807,6 +8825,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
@@ -8878,6 +8897,9 @@ export class AshtideScene extends Phaser.Scene {
         !wasKnownActive &&
         !wasSuppressed
       ) {
+        if (!pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
+          this.heldDesktopAimPointerId = null;
+        }
         return;
       }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
@@ -9103,6 +9125,9 @@ export class AshtideScene extends Phaser.Scene {
         this.aimX = pt.x;
         this.aimY = pt.y;
         if (!wasTouch) {
+          if (!pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
+            this.heldDesktopAimPointerId = null;
+          }
           this.pointerDownRight = pointer.rightButtonDown();
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
@@ -9152,6 +9177,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
       if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
+        if (this.heldDesktopAimPointerId === pointerId) {
+          this.heldDesktopAimPointerId = null;
+        }
         return;
       }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
@@ -9188,6 +9216,9 @@ export class AshtideScene extends Phaser.Scene {
         this.touchShowcaseAimPointerId = null;
       }
       this.touchTracker.onPointerCancel(pointerId, nowMs);
+      if (this.heldDesktopAimPointerId === pointerId) {
+        this.heldDesktopAimPointerId = null;
+      }
       if (this.touchTracker.isAimPointerActive()) {
         const pt = this.touchTracker.getLastAimPoint();
         this.aimX = pt.x;
@@ -9329,6 +9360,7 @@ export class AshtideScene extends Phaser.Scene {
             return;
           }
           this.pillPointerCaptured = false;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
@@ -9356,6 +9388,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
+          this.heldDesktopAimPointerId !== null ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchShowcaseAimPointerId !== null ||
@@ -9384,6 +9417,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pointerDownRight ||
         this.leftClickBuffered ||
         this.overheatMisfireTapMs > 0 ||
+        this.heldDesktopAimPointerId !== null ||
         this.touchUpgradeDownPointerId !== null ||
         this.touchArmoryDownPointerId !== null ||
         this.touchShowcaseAimPointerId !== null ||
@@ -9409,6 +9443,7 @@ export class AshtideScene extends Phaser.Scene {
         if (
           (pType === 'mouse' || pType === 'pen') &&
           !this.activePointerIds.has(rawId) &&
+          this.heldDesktopAimPointerId !== rawId &&
           !isTouchOwnedPointerId(rawId) &&
           !this.touchTracker.isPointerSuppressed(rawId) &&
           !this.touchTracker.isUiPointerCaptured(rawId) &&
@@ -9419,6 +9454,7 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         const wasKnownActive = this.activePointerIds.delete(rawId);
+        const matchedHeldDesktopAim = this.heldDesktopAimPointerId === rawId;
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
         const matchedShowcaseAim = this.touchShowcaseAimPointerId === rawId;
@@ -9435,6 +9471,9 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.isUiPointerCaptured(rawId) ||
           this.touchTracker.isPointerSuppressed(rawId);
 
+        if (matchedHeldDesktopAim) {
+          this.heldDesktopAimPointerId = null;
+        }
         if (matchedUpgrade) {
           this.touchUpgradeDownPointerId = null;
           this.touchUpgradeDownCardIdx = null;
@@ -9470,6 +9509,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.isCoolPadHeld() !== wasCoolHeld;
 
         if (
+          matchedHeldDesktopAim ||
           matchedUpgrade ||
           matchedArmory ||
           matchedShowcaseAim ||
@@ -9490,6 +9530,7 @@ export class AshtideScene extends Phaser.Scene {
             return;
           }
           this.pillPointerCaptured = false;
+          this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
@@ -9513,6 +9554,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
+          this.heldDesktopAimPointerId !== null ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchShowcaseAimPointerId !== null ||
@@ -9530,6 +9572,7 @@ export class AshtideScene extends Phaser.Scene {
         (pType === 'mouse' || pType === 'pen') &&
         (this.touchTracker.isTouchModeActive() || hasPendingTouchTap())
       ) {
+        this.heldDesktopAimPointerId = null;
         return;
       }
 
@@ -9631,11 +9674,14 @@ export class AshtideScene extends Phaser.Scene {
       if (!Number.isFinite(wheelEvent.deltaY) || wheelEvent.deltaY === 0) {
         return;
       }
-      wheelEvent.preventDefault();
-      this.soundEngine.unlock();
       // Normalize line/page wheel units so notched mice fire immediately while fine trackpads accumulate cleanly
       const scale = wheelEvent.deltaMode === 1 ? 36 : wheelEvent.deltaMode === 2 ? 120 : 1;
       const normDelta = wheelEvent.deltaY * scale;
+      if (!Number.isFinite(normDelta)) {
+        return;
+      }
+      wheelEvent.preventDefault();
+      this.soundEngine.unlock();
       const nowMs = this.visualTimeMs;
       if (
         nowMs - this.lastWheelEventMs > 220 ||
@@ -9924,6 +9970,7 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
       this.overheatUnlockReticleMs = 0;
+      this.overheatUnlockBrightCooldownMs = 0;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
       this.seenProjectileIds.clear();
@@ -10378,6 +10425,7 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
     this.overheatUnlockReticleMs = 0;
+    this.overheatUnlockBrightCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -13755,7 +13803,10 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatMisfireTwitchMs = 0;
             this.leftClickBuffered = false;
             if (this.sim.phase === 'combat' && !hasUpgradePicked && !hasRunEndInBatch) {
-              this.overheatUnlockReticleMs = OVERHEAT_UNLOCK_RETICLE_MS;
+              if (this.overheatUnlockBrightCooldownMs <= 0) {
+                this.overheatUnlockReticleMs = OVERHEAT_UNLOCK_RETICLE_MS;
+                this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+              }
               const turret = this.sim.turret;
               const aimAngle = Number.isFinite(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
               const muzzleX = turret.x + Math.cos(aimAngle) * TURRET_MUZZLE_LENGTH;
@@ -13768,8 +13819,10 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'throttle_change': {
+          if (this.lastKnownThrottleTier !== ev.tier) {
+            this.throttleSwitchFlashMs = 0;
+          }
           this.lastKnownThrottleTier = ev.tier;
-          this.throttleSwitchFlashMs = 0;
           if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
             this.onboardingFlow.recordThrottleChange();
             this.flushOnboardingPersistPatch();
@@ -16670,6 +16723,12 @@ export class AshtideScene extends Phaser.Scene {
         this.bossLawSweepBrightCooldownMs - safeStrobeDtMs,
       );
     }
+    if (this.overheatUnlockBrightCooldownMs > 0) {
+      this.overheatUnlockBrightCooldownMs = Math.max(
+        0,
+        this.overheatUnlockBrightCooldownMs - safeStrobeDtMs,
+      );
+    }
     if (this.overheatMisfireCooldownMs > 0 && controllerStrobeDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(
         0,
@@ -16687,8 +16746,11 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.sim.turret.overheated || this.sim.phase !== 'combat') {
       this.overheatUnlockReticleMs = 0;
-    } else if (this.overheatUnlockReticleMs > 0 && effDtMs > 0) {
-      this.overheatUnlockReticleMs = Math.max(0, this.overheatUnlockReticleMs - effDtMs);
+    } else if (this.overheatUnlockReticleMs > 0 && controllerStrobeDtMs > 0) {
+      this.overheatUnlockReticleMs = Math.max(
+        0,
+        this.overheatUnlockReticleMs - controllerStrobeDtMs,
+      );
     }
     if (
       this.sim.phase !== 'combat' &&

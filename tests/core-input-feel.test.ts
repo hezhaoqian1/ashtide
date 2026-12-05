@@ -6,6 +6,8 @@ import {
   TICK_RATE,
   TURRET_X,
   TURRET_Y,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
   createSimState,
   rollUpgradeChoices,
   type AsherSpec,
@@ -289,6 +291,9 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   sim: SimState;
   aimX: number;
   aimY: number;
+  preUpgradeAimX: number;
+  preUpgradeAimY: number;
+  heldDesktopAimPointerId: number | null;
   pointerDownLeft: boolean;
   pointerDownRight: boolean;
   suppressLeftFireUntilRelease: boolean;
@@ -297,6 +302,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   pendingThrottleDelta: number;
   throttleSwitchFlashMs: number;
   overheatUnlockReticleMs: number;
+  overheatUnlockBrightCooldownMs: number;
   accessibility: AccessibilitySettings;
   impactRings: Array<{ active: boolean; color: number }>;
   hitstopController: {
@@ -310,6 +316,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   touchTracker: {
     isPointerSuppressed(id: number): boolean;
     isAimPointerActive(): boolean;
+    isTouchModeActive(): boolean;
     getAimPointerId(): number | null;
   };
   soundEngine: {
@@ -333,6 +340,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
     }>;
   };
   enterUpgradePhase(): void;
+  freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   consumeSimEvents(events: readonly SimEvent[], overheatedBeforeTick?: boolean): boolean;
   sampleThrottleRedlineState(): ThrottleRedlineState;
   renderWorld(alpha?: number): void;
@@ -382,6 +390,31 @@ function makeMousePointer(
   };
 }
 
+function makeTouchPointer(
+  x: number,
+  y: number,
+  isDown: boolean,
+  id = 1,
+  touchIdentifier = 11,
+) {
+  return {
+    id,
+    x,
+    y,
+    button: 0,
+    wasTouch: true,
+    wasCanceled: false,
+    pointerType: 'touch',
+    isDown,
+    leftButtonDown: () => isDown,
+    rightButtonDown: () => false,
+    event: {
+      changedTouches: [{ identifier: touchIdentifier }],
+      touches: isDown ? [{ identifier: touchIdentifier }] : [],
+    },
+  };
+}
+
 function makeUpgradeReadySim(seed: number, chainedDraft = false): SimState {
   const sim = createSimState(seed, {
     totalTides: 5,
@@ -416,10 +449,16 @@ function makeUpgradeReadySim(seed: number, chainedDraft = false): SimState {
 
 describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
   let windowListeners: Map<string, Set<(...args: unknown[]) => void>>;
+  let docListeners: Map<string, Set<(...args: unknown[]) => void>>;
+  let mockDoc: {
+    hidden: boolean;
+    addEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
+    removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
+  };
 
   beforeEach(() => {
     windowListeners = new Map();
-    const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    docListeners = new Map();
     (globalThis as unknown as { window: unknown }).window = {
       innerWidth: 1280,
       innerHeight: 720,
@@ -437,7 +476,7 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         windowListeners.get(ev)?.delete(fn);
       },
     };
-    (globalThis as unknown as { document: unknown }).document = {
+    mockDoc = {
       hidden: false,
       addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
         let set = docListeners.get(ev);
@@ -451,6 +490,7 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         docListeners.get(ev)?.delete(fn);
       },
     };
+    (globalThis as unknown as { document: unknown }).document = mockDoc;
   });
 
   afterEach(() => {
@@ -460,6 +500,11 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
 
   const emitWindow = (ev: string, ...args: unknown[]) => {
     for (const fn of [...(windowListeners.get(ev) ?? [])]) {
+      fn(...args);
+    }
+  };
+  const emitDocument = (ev: string, ...args: unknown[]) => {
+    for (const fn of [...(docListeners.get(ev) ?? [])]) {
       fn(...args);
     }
   };
@@ -503,6 +548,168 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
 
         s.input.emit('pointerup', makeMousePointer(78, 730, 0, false));
         expect(s.suppressLeftFireUntilRelease).toBe(false);
+
+        // Intentional mouse move after mouse card pick MUST immediately own aim (restored aim never overwrites it)
+        s.input.emit('pointermove', makeMousePointer(190, 420, 0, false));
+        expect(s.aimX).toBe(190);
+        expect(s.aimY).toBe(420);
+        scene.update(120, fixedDtMs);
+        expect(s.aimX).toBe(190);
+        expect(s.aimY).toBe(420);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('clears heldDesktopAimPointerId on window pointercancel (during & before upgrade), visibilitychange, touch switch during upgrade, hybrid touch-mode quiet window release, and UI pointerdown branches', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        // 1. window pointercancel DURING upgrade MUST clear heldDesktopAimPointerId (no stuck fire on [1])
+        s.sim = makeUpgradeReadySim(7120, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(280, 320, 0, true, false, 0));
+        expect(s.heldDesktopAimPointerId).toBe(0);
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+
+        emitWindow('pointercancel', { pointerId: 0, pointerType: 'mouse' });
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(100, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.sim.phase = 'combat';
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.shotsFired = 0;
+        scene.update(120, fixedDtMs);
+        expect(s.sim.turret.shotsFired).toBe(0);
+
+        // 2. window pointercancel RIGHT BEFORE upgrade MUST clear heldDesktopAimPointerId (no ghost re-arm after upgrade)
+        s.sim = makeUpgradeReadySim(7121, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(290, 310, 0, true, false, 0));
+        expect(s.heldDesktopAimPointerId).toBe(0);
+        emitWindow('pointercancel', { pointerId: 0, pointerType: 'mouse' });
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(140, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+
+        // 3. document visibilitychange (hidden=true) during upgrade clears heldDesktopAimPointerId
+        s.sim = makeUpgradeReadySim(7122, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(300, 300, 0, true, false, 0));
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        mockDoc.hidden = true;
+        emitDocument('visibilitychange');
+        mockDoc.hidden = false;
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(160, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+
+        // 4. Desktop UI pointerdown (topHud y<66, bottomBar y>=906, a11yPill) clears heldDesktopAimPointerId when !isAimPointerActive()
+        s.sim = makeUpgradeReadySim(7124, false);
+        s.sim.phase = 'combat';
+        s.heldDesktopAimPointerId = 0;
+        s.input.emit('pointerdown', makeMousePointer(270, 20, 0, true, false, 0)); // topHud
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.input.emit('pointerup', makeMousePointer(270, 20, 0, false, false, 0));
+
+        s.heldDesktopAimPointerId = 0;
+        s.input.emit('pointerdown', makeMousePointer(270, 930, 0, true, false, 0)); // bottomBar
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.input.emit('pointerup', makeMousePointer(270, 930, 0, false, false, 0));
+
+        s.heldDesktopAimPointerId = 0;
+        s.input.emit('pointerdown', makeMousePointer(460, 933, 0, true, false, 0)); // a11yPill (SHAKE_PILL)
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.input.emit('pointerup', makeMousePointer(460, 933, 0, false, false, 0));
+
+        // 5. Touch switch during upgrade (touch mode active on exit) MUST NOT re-arm AND MUST clear heldDesktopAimPointerId
+        s.sim = makeUpgradeReadySim(7123, false);
+        s.sim.phase = 'combat';
+        s.input.emit('pointerdown', makeMousePointer(305, 295, 0, true, false, 0));
+        s.sim.phase = 'upgrade';
+        s.enterUpgradePhase();
+        s.upgradeInputLockMs = 0;
+        // Out-of-bounds touch activates touchMode without hitting upgrade card branch
+        s.input.emit('pointerdown', makeTouchPointer(-10, -10, true, 7, 77));
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        // Mouse release pointermove during 500ms hybrid touch-mode quiet window MUST clear heldDesktopAimPointerId
+        s.heldDesktopAimPointerId = 0;
+        s.input.emit('pointermove', makeMousePointer(305, 295, 0, false, false, 0));
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        // Even if heldDesktopAimPointerId were still set on touch-mode upgrade exit, exiting without re-arm clears it
+        s.heldDesktopAimPointerId = 0;
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(180, fixedDtMs);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        s.input.emit('pointerup', makeTouchPointer(-10, -10, false, 7, 77));
+
+        // 6. window touchcancel clears heldDesktopAimPointerId when no aim pointer remains active
+        s.input.emit('pointerdown', makeTouchPointer(270, 360, true, 8, 88));
+        s.heldDesktopAimPointerId = 0;
+        emitWindow('touchcancel', { changedTouches: [{ identifier: 88 }] });
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('guards preUpgradeAimX/Y with finiteness and [0, WORLD_WIDTH] x [0, WORLD_HEIGHT] clamping in enterUpgradePhase()', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        // Non-finite aim falls back to (TURRET_X, 300)
+        s.sim = makeUpgradeReadySim(7125, false);
+        s.aimX = Number.NaN;
+        s.aimY = Number.POSITIVE_INFINITY;
+        s.enterUpgradePhase();
+        expect(s.preUpgradeAimX).toBe(TURRET_X);
+        expect(s.preUpgradeAimY).toBe(300);
+        s.upgradeInputLockMs = 0;
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(100, fixedDtMs);
+        expect(s.aimX).toBe(TURRET_X);
+        expect(s.aimY).toBe(300);
+
+        // Out-of-bounds finite aim clamps to [0, WORLD_WIDTH] x [0, WORLD_HEIGHT]
+        s.sim = makeUpgradeReadySim(7126, false);
+        s.aimX = -140;
+        s.aimY = WORLD_HEIGHT + 250;
+        s.enterUpgradePhase();
+        expect(s.preUpgradeAimX).toBe(0);
+        expect(s.preUpgradeAimY).toBe(WORLD_HEIGHT);
+        s.upgradeInputLockMs = 0;
+        s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+        scene.update(120, fixedDtMs);
+        expect(s.aimX).toBe(0);
+        expect(s.aimY).toBe(WORLD_HEIGHT);
+
+        s.sim = makeUpgradeReadySim(7127, false);
+        s.aimX = WORLD_WIDTH + 99;
+        s.aimY = -42;
+        s.enterUpgradePhase();
+        expect(s.preUpgradeAimX).toBe(WORLD_WIDTH);
+        expect(s.preUpgradeAimY).toBe(0);
       } finally {
         scene.events.emit('shutdown');
       }
@@ -680,6 +887,38 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         s.game.canvas.dispatch('wheel', mkWheel(-100));
         scene.update(200, fixedDtMs);
         expect(s.sim.turret.throttleTier).toBe(2);
+
+        // NaN / Infinity / overflow / 0 wheel deltas are safely ignored without mutating tier or calling preventDefault
+        for (const badEv of [
+          mkWheel(Number.NaN),
+          mkWheel(Number.POSITIVE_INFINITY),
+          mkWheel(Number.NEGATIVE_INFINITY),
+          mkWheel(0),
+          mkWheel(1e308, 2),
+        ]) {
+          s.game.canvas.dispatch('wheel', badEv);
+          expect(badEv.preventDefault).not.toHaveBeenCalled();
+        }
+        scene.update(220, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2);
+
+        // Fine trackpad sub-threshold deltas accumulate cleanly across events within 220ms
+        s.game.canvas.dispatch('wheel', mkWheel(-12));
+        s.game.canvas.dispatch('wheel', mkWheel(-12));
+        scene.update(240, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2); // -24px < 32px threshold
+        s.game.canvas.dispatch('wheel', mkWheel(-12)); // -36px >= 32px -> +1 step
+        scene.update(260, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+
+        // Inverted-sign reversal resets accumulator cleanly before counting in the new direction
+        s.game.canvas.dispatch('wheel', mkWheel(-20));
+        s.game.canvas.dispatch('wheel', mkWheel(18)); // sign flip -> resets -20 to 0, accum = +18 (< 32)
+        scene.update(280, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(3);
+        s.game.canvas.dispatch('wheel', mkWheel(18)); // +36px >= 32px -> -1 step (3 -> 2)
+        scene.update(300, fixedDtMs);
+        expect(s.sim.turret.throttleTier).toBe(2);
       } finally {
         scene.events.emit('shutdown');
       }
@@ -708,11 +947,16 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         const subTickState = s.sampleThrottleRedlineState();
         expect(subTickState.tier).toBe(2);
         expect(subTickState.tierLabel).toBe('急射');
-        expect(s.throttleSwitchFlashMs).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
+        const flashAfterSubTick = s.throttleSwitchFlashMs;
+        expect(flashAfterSubTick).toBeGreaterThan(0);
+        expect(flashAfterSubTick).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
 
         // Next 9ms crosses FIXED_DT_MS -> stepSim commits tier 2 & emits exactly 1 throttle_change event
+        // throttleSwitchFlashMs MUST advance monotonically (NEVER snap back to 0 on already-previewed commit!)
         scene.update(117, 9);
         expect(s.sim.turret.throttleTier).toBe(2);
+        expect(s.throttleSwitchFlashMs).toBeGreaterThan(flashAfterSubTick);
+        expect(s.throttleSwitchFlashMs).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
         const throttleEvents = consumeAudioSpy.mock.calls
           .flatMap((c) => c[0])
           .filter((e) => e.type === 'throttle_change');
@@ -720,7 +964,8 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         expect(throttleEvents[0]).toMatchObject({ type: 'throttle_change', tier: 2, prevTier: 1 });
         expect(directThrottleSpy).toHaveBeenCalledTimes(0);
 
-        // 2. Hitstop freeze (60ms): pressing E during freeze STILL updates HUD immediately on same frame
+        // 2. Hitstop freeze (60ms): pressing E during freeze STILL updates HUD immediately on same frame,
+        // and releasing hitstop to commit tier 3 MUST NOT double-flash throttleSwitchFlashMs backwards!
         expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
         s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
         s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
@@ -730,7 +975,39 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         const hitstopState = s.sampleThrottleRedlineState();
         expect(hitstopState.tier).toBe(3);
         expect(hitstopState.tierLabel).toBe('超频');
-        expect(s.throttleSwitchFlashMs).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
+        const flashHitstopF1 = s.throttleSwitchFlashMs;
+        expect(flashHitstopF1).toBeGreaterThan(0);
+        expect(flashHitstopF1).toBeLessThan(THROTTLE_SWITCH_FLASH_MS);
+
+        scene.update(150.67, 16.67);
+        scene.update(167.34, 16.67);
+        expect(s.hitstopController.isFrozen).toBe(true);
+        const flashBeforeHitstopRelease = s.throttleSwitchFlashMs;
+        expect(flashBeforeHitstopRelease).toBeGreaterThan(flashHitstopF1);
+
+        // Release hitstop & commit tier 3 -> strictly monotonic (no second snap-to-0 flash!)
+        scene.update(194, 26.67);
+        expect(s.hitstopController.isFrozen).toBe(false);
+        expect(s.sim.turret.throttleTier).toBe(3);
+        expect(s.throttleSwitchFlashMs).toBeGreaterThan(flashBeforeHitstopRelease);
+
+        // 3. Rapid 1 -> 2 -> 1 reversal before sim commits still flashes cleanly on the downshift,
+        // and genuine non-previewed sim throttle_change events still arm the flash.
+        s.sim.turret.throttleTier = 1;
+        scene.update(212, 16.67);
+        s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+        s.keysByCode.get(69)?.emit('down', {}, { repeat: false }); // 1 -> 2
+        scene.update(220, 8);
+        expect(s.throttleSwitchFlashMs).toBeGreaterThan(0);
+        s.keysByCode.get(81)?.emit('down', {}, { repeat: false }); // 2 -> 1 reversal
+        expect(s.throttleSwitchFlashMs).toBe(0);
+        scene.update(229, 9);
+        expect(s.sim.turret.throttleTier).toBe(1);
+        expect(s.throttleSwitchFlashMs).toBeGreaterThan(0);
+
+        s.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+        s.consumeSimEvents([{ type: 'throttle_change', tick: 99, tier: 2, prevTier: 1 }]);
+        expect(s.throttleSwitchFlashMs).toBe(0);
       } finally {
         consumeAudioSpy.mockRestore();
         directThrottleSpy.mockRestore();
@@ -877,6 +1154,96 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
       } finally {
         scene.events.emit('shutdown');
       }
+    });
+
+    it('enforces 340ms (<= 2.94 Hz) anti-strobe refractory cooldown, wallSafeDt spoofed-delta parity, and lifecycle resets (preserving cooldown across re-overheat)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = createSimState(7130, {
+          totalTides: 1,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        s.sim.phase = 'combat';
+        s.sim.ashers = [];
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = 0;
+
+        // Seed monotonic wall clock at t = 1000ms
+        scene.update(1000, 16.67);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+
+        // 1. First combat overheat unlock arms BOTH 180ms reticle ring and 340ms refractory gate
+        s.consumeSimEvents([{ type: 'overheat', tick: 10, entered: false }]);
+        expect(s.overheatUnlockReticleMs).toBe(180);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
+
+        // 2. Spoofed/inflated delta (wall clock +4ms, delta = 50ms) drains BOTH strictly by wallSafeDt (4ms)!
+        scene.update(1004, 50);
+        expect(s.overheatUnlockReticleMs).toBeCloseTo(176, 5);
+        expect(s.overheatUnlockBrightCooldownMs).toBeCloseTo(336, 5);
+
+        // 3. Non-monotonic backwards timestamp drains NEITHER timer (wallSafeDt = 0)
+        scene.update(990, 50);
+        expect(s.overheatUnlockReticleMs).toBeCloseTo(176, 5);
+        expect(s.overheatUnlockBrightCooldownMs).toBeCloseTo(336, 5);
+
+        // 4. Re-overheat (entered: true) clears reticle ring to 0 WITHOUT resetting 340ms refractory cooldown!
+        s.consumeSimEvents([{ type: 'overheat', tick: 11, entered: true }]);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBeCloseTo(336, 5);
+
+        // 5. Rapid second unlock 200ms later (still inside 340ms gate) MUST be suppressed
+        for (let t = 1054; t <= 1204; t += 50) {
+          scene.update(t, 50);
+        }
+        expect(s.overheatUnlockBrightCooldownMs).toBeCloseTo(136, 5);
+        s.consumeSimEvents([{ type: 'overheat', tick: 12, entered: false }]);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBeCloseTo(136, 5);
+
+        // 6. Once >= 340ms real wall-clock time elapses, unlock re-arms cleanly
+        for (let t = 1254; t <= 1404; t += 50) {
+          scene.update(t, 50);
+        }
+        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+        s.consumeSimEvents([{ type: 'overheat', tick: 13, entered: false }]);
+        expect(s.overheatUnlockReticleMs).toBe(180);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
+
+        // 7. Lifecycle resets clear both reticle ring and refractory cooldown
+        s.enterUpgradePhase();
+        expect(s.overheatUnlockReticleMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.consumeSimEvents([{ type: 'overheat', tick: 14, entered: false }]);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
+        s.freezeEndPhaseVisuals('defeat');
+        expect(s.overheatUnlockReticleMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.consumeSimEvents([{ type: 'overheat', tick: 15, entered: false }]);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
+        s.startNewRun(7131);
+        expect(s.overheatUnlockReticleMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+
+        s.sim.phase = 'combat';
+        s.consumeSimEvents([{ type: 'overheat', tick: 16, entered: false }]);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+      expect(s.overheatUnlockReticleMs).toBe(0);
+      expect(s.overheatUnlockBrightCooldownMs).toBe(0);
     });
   });
 });
