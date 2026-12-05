@@ -137,7 +137,10 @@ describe('OnboardingFlowController', () => {
     expect(throttleDesktop.aimGuideOffset).toBe(0);
     expect(throttleDesktop.promptText).not.toBe(throttleTouch.promptText);
     expect(throttleDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toBe('轻点档位或-/+换档 · 红线 +45%伤');
     expect(throttleTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toContain('档位');
+    expect(throttleTouch.promptText).toContain('-/+');
 
     // Toast fades out cleanly after ONBOARDING_CONFIRM_STEP_MS
     ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
