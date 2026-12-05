@@ -32667,10 +32667,37 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryTurretAction(index: number, fromPointer = false): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
+    const preSyncState = store.getState();
+    const preSyncDef = META_TURRET_UNLOCKS[index];
+    const preSyncLockedUnaffordable =
+      preSyncDef !== undefined &&
+      !preSyncState.unlockedTurretIds.includes(preSyncDef.id) &&
+      preSyncState.ash < preSyncDef.cost;
     store.syncFromStorage();
     const snapshot = store.getCatalogSnapshot();
     const entry: MetaTurretCatalogEntry | undefined = snapshot.turrets[index];
     if (!entry) {
+      return;
+    }
+    if (
+      preSyncLockedUnaffordable &&
+      !this.isMetaPersistenceDisabled() &&
+      (entry.unlocked || entry.canAfford)
+    ) {
+      this.resetArmoryOverlayCache();
+      this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+      if (fromPointer) {
+        this.armoryNotice = entry.unlocked
+          ? `存档已同步：${entry.name} 已解锁 · 试射中可随时装配`
+          : `存档已同步：灰烬已够解锁 ${entry.name}（-${entry.cost}）`;
+        this.appendSaveFailureNoticeIfNeeded();
+        this.openTurretShowcase(entry.id, 'preview');
+      } else {
+        this.armoryNotice = entry.unlocked
+          ? `存档已同步：${entry.name} 已解锁 · 再按 [${index + 1}] 装配`
+          : `存档已同步：灰烬已够解锁 ${entry.name}（需 ${entry.cost}）· 再按 [${index + 1}] 解锁`;
+        this.appendSaveFailureNoticeIfNeeded();
+      }
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
@@ -32784,6 +32811,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else if (res.reason === 'insufficient_ash') {
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：解锁 ${entry.name} · ${this.summarizeArmoryCopy(entry.personality, 16)}`;
+      this.appendSaveFailureNoticeIfNeeded();
+      if (fromPointer) {
+        this.openTurretShowcase(entry.id, 'preview');
+      }
+      return;
     }
     this.appendSaveFailureNoticeIfNeeded();
   }
@@ -32944,6 +32976,15 @@ export class AshtideScene extends Phaser.Scene {
       this.handleShowcaseLaunchAction(true);
       return;
     }
+    if (!this.turretShowcase.isOpen()) {
+      const turretSlotCount = Math.min(META_TURRET_UNLOCKS.length, ARMORY_TURRET_SLOTS);
+      for (let i = 0; i < turretSlotCount; i += 1) {
+        if (this.isPointInRect(px, py, this.getArmoryTurretSlotRect(i))) {
+          this.handleArmoryTurretAction(i, true);
+          return;
+        }
+      }
+    }
     this.getMetaStore().syncFromStorage();
     if (this.turretShowcase.isOpen()) {
       const prevHitRect = isTouch ? TOUCH_SHOWCASE_PREV_HIT_RECT : SHOWCASE_PREV_BTN;
@@ -32991,13 +33032,6 @@ export class AshtideScene extends Phaser.Scene {
 
     this.clearArmoryRestartConfirm();
     const snapshot = this.getMetaStore().getCatalogSnapshot();
-
-    for (let i = 0; i < snapshot.turrets.length && i < ARMORY_TURRET_SLOTS; i += 1) {
-      if (this.isPointInRect(px, py, this.getArmoryTurretSlotRect(i))) {
-        this.handleArmoryTurretAction(i, true);
-        return;
-      }
-    }
 
     const unlockableCards = snapshot.cards.filter((c) => !c.starter);
     for (let i = 0; i < unlockableCards.length && i < ARMORY_CARD_SLOTS; i += 1) {
@@ -33534,7 +33568,13 @@ export class AshtideScene extends Phaser.Scene {
           ? isTouchMode
             ? '已解锁 · 轻点装配'
             : '已解锁 · 点击装配'
-          : `未解锁 · ${entry.cost} 灰烬`;
+          : devCardsReadOnly
+            ? `未解锁 · ${entry.cost} 灰烬`
+            : isAffordableLocked
+              ? `可解锁 · ${entry.cost} 灰烬`
+              : isTouchMode
+                ? `${entry.cost} 灰烬 · 轻点试射`
+                : `${entry.cost} 灰烬 · 点击试射`;
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,

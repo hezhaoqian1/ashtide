@@ -7550,4 +7550,521 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.events.emit('shutdown');
   });
+
+  it('45. Wave-18A: clicking/tapping unaffordable locked turret opens Showcase try-before-you-buy without leak/write, keyboard keeps Showcase closed, and all 5 slot subtitle states + cache invalidation fit cleanly', () => {
+    const measure12px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return w;
+    };
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: measure12px(str) }),
+      },
+    };
+
+    const storage = createMemoryStorage();
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = storage;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 20,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+
+    type Wave18ASceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      touchArmoryPressedTargetId: string | null;
+      armoryPreviewBtnLabel: { text: string; visible: boolean };
+      armoryTurretSlots: Array<{
+        titleText: { text: string; visible: boolean; style: { color: string } };
+        subText: { text: string; visible: boolean; style: { color: string } };
+      }>;
+      getArmoryTurretSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+    };
+    const s = scene as unknown as Wave18ASceneAccess;
+    const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+
+    const slot1Rect = s.getArmoryTurretSlotRect(1); // [2] 断脊 (cost 80)
+    const slot1Cx = slot1Rect.x + slot1Rect.w * 0.5;
+    const slot1Cy = slot1Rect.y + slot1Rect.h * 0.5;
+    const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+    const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+    const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeCy = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+
+    const emitTouchTap = (
+      pointerId: number,
+      x: number,
+      y: number,
+      onDown?: () => void,
+    ): void => {
+      s.input.emit('pointerdown', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      onDown?.();
+      s.input.emit('pointerup', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // --- (a) Desktop pointer click on unaffordable locked turret [2] 断脊 (20 Ash < 80) ---
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryPreviewBtnLabel.text).toBe('试射当前炮');
+
+    const setItemSpy = vi.spyOn(storage, 'setItem');
+    const chimeSpy = vi.spyOn(s.soundEngine, 'playTideChime');
+    const fireSpy = vi.spyOn(s.soundEngine, 'playTurretFire');
+
+    leftClick(s, slot1Cx, slot1Cy);
+    s.input.emit('pointerup', {
+      x: slot1Cx,
+      y: slot1Cy,
+      button: 0,
+      wasTouch: false,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    const desktopState = scene.getTurretShowcaseState();
+    expect(desktopState.open).toBe(true);
+    expect(desktopState.mode).toBe('preview');
+    expect(desktopState.turretDef?.id).toBe('ridgebreaker');
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+    expect(chimeSpy).toHaveBeenCalledTimes(0);
+    expect(s.armoryUnlockPulseMs).toBe(0);
+
+    scene.update(100, 16.67);
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 还差 60 灰烬');
+    expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
+
+    // Aim/fire inside Showcase lane + cycle ▶ / ◀ cleanly
+    leftClick(s, SHOWCASE_LANE_RECT.x + 90, SHOWCASE_LANE_RECT.y + 120);
+    expect(scene.getTurretShowcaseState().aimAngle).toBeLessThan(-Math.PI * 0.55);
+    advanceMs(scene, 450, 50);
+    expect(fireSpy).toHaveBeenCalled();
+
+    leftClick(s, nextCx, nextCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+    leftClick(s, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+    // Close Showcase -> returns to Armory with single-line insufficient-ash notice
+    leftClick(s, closeCx, closeCy);
+    s.renderOverlays();
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（需 80）：解锁 断脊 · /);
+    expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // --- (b) Touch tap on locked turret slot: slop cancel, clean open on pointerup, zero leak into Showcase controls ---
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
+    s.armoryNotice = '';
+    fireSpy.mockClear();
+
+    // Dragging beyond touch slop cancels locked turret tap without opening Showcase
+    s.input.emit('pointerdown', {
+      id: 40,
+      x: slot1Cx,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    s.input.emit('pointermove', {
+      id: 40,
+      x: slot1Cx + 36,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 40,
+      x: slot1Cx + 36,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+
+    // Clean touch tap opens Showcase on pointerup (never on pointerdown) and arms 180ms entry input lock
+    const simBeforeTouch = s.sim;
+    emitTouchTap(41, slot1Cx, slot1Cy, () => {
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      expect(s.touchArmoryPressedTargetId).toBe('turret:1');
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().mode).toBe('preview');
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+
+    // Immediate stray touch taps on close/launch/prev/next during entry lock MUST NOT leak into Showcase
+    emitTouchTap(42, closeCx, closeCy);
+    emitTouchTap(43, launchCx, launchCy);
+    emitTouchTap(44, prevCx, prevCy);
+    emitTouchTap(45, nextCx, nextCy);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBeforeTouch);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // After 180ms entry lock expires, touch aim/fire & cycle ▶/◀ + close work cleanly
+    advanceMs(scene, 200, 50);
+    scene.update(1000, 16.67);
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 还差 60 灰烬');
+    emitTouchTap(46, SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 80, SHOWCASE_LANE_RECT.y + 120);
+    expect(scene.getTurretShowcaseState().aimAngle).toBeGreaterThan(-Math.PI * 0.45);
+    advanceMs(scene, 400, 50);
+    expect(fireSpy).toHaveBeenCalled();
+
+    emitTouchTap(47, nextCx, nextCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+    emitTouchTap(48, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+    emitTouchTap(49, closeCx, closeCy);
+    s.renderOverlays();
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（需 80）：解锁 断脊 · /);
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // --- (c) Keyboard [2]..[6] (fromPointer === false) with insufficient Ash keeps Showcase closed ---
+    advanceMs(scene, 200, 50);
+    for (const keyCode of [50, 51, 52, 53, 54]) {
+      s.keysByCode.get(keyCode)?.emit('down', {}, { repeat: false });
+      s.renderOverlays();
+      expect(scene.getTurretShowcaseState().open, `key ${keyCode} keeps Showcase closed`).toBe(false);
+      expect(s.armoryNoticeLabel.text, `key ${keyCode} notice`).toMatch(/^灰烬不足（需 \d+）：解锁 /);
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    }
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    setItemSpy.mockRestore();
+    chimeSpy.mockRestore();
+    fireSpy.mockRestore();
+    s.events.emit('shutdown');
+
+    // --- (d) Turret slot subtitles across all 5 states + live cache invalidation + max-cost width fit ---
+    const subScene = new AshtideScene();
+    subScene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 220,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    subScene.create();
+    const ss = subScene as unknown as Wave18ASceneAccess;
+    ss.openArmory(0);
+    ss.renderOverlays();
+
+    // Desktop mode: selected, unlocked, affordable locked, unaffordable locked
+    expect(ss.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(ss.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+    expect(ss.armoryTurretSlots[2]!.subText.text).toBe('已解锁 · 点击装配');
+    expect(ss.armoryTurretSlots[2]!.subText.style.color).toBe('#93c5fd');
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('可解锁 · 80 灰烬');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#fbbf24');
+    expect(ss.armoryTurretSlots[3]!.subText.text).toBe('160 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[3]!.subText.style.color).toBe('#94a3b8');
+    expect(ss.armoryTurretSlots[5]!.subText.text).toBe('260 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+    // Cache invalidation on canAfford change (100 -> 20 Ash flips slot 1 from 可解锁 to 点击试射 immediately)
+    subScene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 220,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    ss.renderOverlays();
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+
+    // Cache invalidation on touch mode switch (desktop -> touch flips subtitles immediately without manual reset)
+    ss.input.emit('pointerdown', {
+      id: 60,
+      x: 24,
+      y: 84,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    ss.input.emit('pointerup', {
+      id: 60,
+      x: 24,
+      y: 84,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    ss.renderOverlays();
+    expect(ss.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(ss.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+    expect(ss.armoryTurretSlots[2]!.subText.text).toBe('已解锁 · 轻点装配');
+    expect(ss.armoryTurretSlots[2]!.subText.style.color).toBe('#93c5fd');
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 轻点试射');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+    expect(ss.armoryTurretSlots[5]!.subText.text).toBe('260 灰烬 · 轻点试射');
+    expect(ss.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+    // Width fit check for max cost (250 & catalog max 260) inside turret slot width (234px - 20px horizontal margin)
+    const slotInnerMaxPx = ss.getArmoryTurretSlotRect(0).w - 20;
+    for (const candidate of [
+      '250 灰烬 · 轻点试射',
+      '250 灰烬 · 点击试射',
+      '260 灰烬 · 轻点试射',
+      '260 灰烬 · 点击试射',
+      '可解锁 · 260 灰烬',
+      '未解锁 · 260 灰烬',
+    ]) {
+      expect(measure12px(candidate), `subtitle width fit: ${candidate}`).toBeLessThanOrEqual(
+        slotInnerMaxPx - 16,
+      );
+    }
+
+    ss.events.emit('shutdown');
+
+    // devCardsReadOnly (?cards=all): keeps '未解锁 · <cost> 灰烬' in #94a3b8 & clicking locked slot keeps Showcase closed
+    const prevSearch = win.location.search;
+    win.location.search = '?cards=all';
+    try {
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      const devSetItemSpy = vi.spyOn(storage, 'setItem');
+      const devScene = new AshtideScene();
+      devScene.create();
+      const ds = devScene as unknown as Wave18ASceneAccess;
+      ds.openArmory(0);
+      ds.renderOverlays();
+
+      expect(ds.armoryTurretSlots[1]!.subText.text).toBe('未解锁 · 80 灰烬');
+      expect(ds.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+      expect(ds.armoryTurretSlots[5]!.subText.text).toBe('未解锁 · 260 灰烬');
+      expect(ds.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+      const devSlot1 = ds.getArmoryTurretSlotRect(1);
+      leftClick(ds, devSlot1.x + devSlot1.w * 0.5, devSlot1.y + devSlot1.h * 0.5);
+      expect(devScene.getTurretShowcaseState().open).toBe(false);
+      expect(ds.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+      expect(devSetItemSpy).toHaveBeenCalledTimes(0);
+
+      devSetItemSpy.mockRestore();
+      ds.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+
+    // --- Wave-18A Red-Team R1 [P1] Cross-tab stale-Ash / Tab-B-unlocked race guards + hardening ---
+    {
+      // 1. Pointer click on muted '80 灰烬 · 点击试射' after Tab B grants Ash (20 -> 100):
+      //    MUST NOT silently spend 80 Ash or unlock ridgebreaker! Opens 'preview' Showcase with 0 writes, armoryInputLockMs >= 180, emerald CTA '解锁并试射 (-80)'.
+      const raceStorage = createMemoryStorage();
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 20,
+        totalAshEarned: 20,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = raceStorage;
+      const raceScene = new AshtideScene();
+      raceScene.create();
+      type RaceSceneAccess = Wave18ASceneAccess & {
+        armoryInputLockMs: number;
+        armoryMidRunRestartArmed: boolean;
+        showcaseLaunchLabel: { text: string; visible: boolean };
+      };
+      const rs = raceScene as unknown as RaceSceneAccess;
+      rs.openArmory(0);
+      rs.renderOverlays();
+      expect(rs.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 点击试射');
+
+      // Tab B writes ash: 100 to localStorage BEFORE Tab A renders/syncs
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const raceSetSpy = vi.spyOn(raceStorage, 'setItem');
+      rs.armoryMidRunRestartArmed = true;
+      const rSlot1 = rs.getArmoryTurretSlotRect(1);
+      leftClick(rs, rSlot1.x + rSlot1.w * 0.5, rSlot1.y + rSlot1.h * 0.5);
+
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().ash).toBe(100);
+      expect(raceScene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+      expect(rs.armoryMidRunRestartArmed).toBe(false);
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(raceScene.getTurretShowcaseState().open).toBe(true);
+      expect(raceScene.getTurretShowcaseState().mode).toBe('preview');
+      expect(raceScene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      rs.renderOverlays();
+      expect(rs.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+      // Close Showcase & verify 0 idle redraws after returning to Armory
+      advanceMs(raceScene, 200, 50);
+      leftClick(rs, closeCx, closeCy);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+      rs.renderOverlays();
+      const idleClearsAfterClose = rs.overlayGfx.clearCalls;
+      for (let f = 0; f < 30; f += 1) {
+        raceScene.update(2000 + f * 16.67, 16.67);
+      }
+      expect(rs.overlayGfx.clearCalls).toBe(idleClearsAfterClose);
+
+      // 2. Pointer click on muted '120 灰烬 · 点击试射' (mawbore, slot 2) after Tab B unlocks mawbore (keeping ashrain selected):
+      //    MUST NOT silently select mawbore or write localStorage! Opens 'preview' Showcase with selectedTurretId unchanged.
+      expect(rs.armoryTurretSlots[2]!.subText.text).toBe('120 灰烬 · 点击试射');
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 100,
+        totalAshEarned: 220,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      raceSetSpy.mockClear();
+      const rSlot2 = rs.getArmoryTurretSlotRect(2);
+      leftClick(rs, rSlot2.x + rSlot2.w * 0.5, rSlot2.y + rSlot2.h * 0.5);
+
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(raceScene.getTurretShowcaseState().open).toBe(true);
+      expect(raceScene.getTurretShowcaseState().mode).toBe('preview');
+      expect(raceScene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+      advanceMs(raceScene, 200, 50);
+      leftClick(rs, closeCx, closeCy);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+
+      // 3. Keyboard [4] (cinderlob, index 3, cost 160) while Tab A shows unaffordable (ash=100) after Tab B earns ash=300:
+      //    MUST NOT silently spend 160 Ash or open Showcase; refreshes Armory with single-line notice <= 450px & armoryInputLockMs >= 180.
+      advanceMs(raceScene, 200, 50);
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        totalAshEarned: 420,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      raceSetSpy.mockClear();
+      rs.keysByCode.get(52)?.emit('down', undefined, { repeat: false }); // key [4] -> index 3 (cinderlob, cost 160)
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().ash).toBe(300);
+      expect(raceScene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain', 'mawbore']);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      rs.renderOverlays();
+      expect(rs.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(measure12px(rs.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(rs.armoryTurretSlots[3]!.subText.text).toBe('可解锁 · 160 灰烬');
+
+      raceSetSpy.mockRestore();
+      rs.events.emit('shutdown');
+
+      // 4. Hardening: saveFailed === true + pointer click on unaffordable locked slot preserves single-line save-error suffix on return
+      const failBacking = createMemoryStorage();
+      saveMetaSave(failBacking, {
+        ...createDefaultMetaSaveData(),
+        ash: 20,
+        totalAshEarned: 20,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      let blockFailWrites = true;
+      win.localStorage = {
+        getItem: (k: string) => failBacking.getItem(k),
+        setItem: (k: string, v: string) => {
+          if (blockFailWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          failBacking.setItem(k, v);
+        },
+        removeItem: (k: string) => failBacking.removeItem(k),
+      };
+      const failScene = new AshtideScene();
+      failScene.create();
+      const fs = failScene as unknown as RaceSceneAccess;
+      // Trigger a failed save write so getLastSaveResult().ok === false
+      failScene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(failScene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      fs.openArmory(0);
+      fs.renderOverlays();
+      const fSlot1 = fs.getArmoryTurretSlotRect(1);
+      leftClick(fs, fSlot1.x + fSlot1.w * 0.5, fSlot1.y + fSlot1.h * 0.5);
+      expect(failScene.getTurretShowcaseState().open).toBe(true);
+      expect(failScene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      advanceMs(failScene, 200, 50);
+      leftClick(fs, closeCx, closeCy);
+      expect(failScene.getTurretShowcaseState().open).toBe(false);
+      fs.renderOverlays();
+      expect(fs.armoryNoticeLabel.text).toContain('⚠ 未能写入存档');
+      expect(measure12px(fs.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      blockFailWrites = false;
+      fs.events.emit('shutdown');
+    }
+  });
 });
