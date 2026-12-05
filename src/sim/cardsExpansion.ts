@@ -235,7 +235,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     resonanceAnchorExpireTick: -1, resonanceCooldownTicks: 0, resonanceMatchedVolleyId: 0,
     resonanceMatchedVolleyIds: [], resonancePendingVolleyId: 0, resonancePendingX: 0, resonancePendingY: 0,
     hasCapacitorStrike: false, capacitorConvertedBaseCrit: 0, capacitorChargeCount: 0,
-    capacitorCooldownTicks: 0, capacitorLastVolleyId: 0, capacitorVolleyHitsUsed: 0, capacitorDecayTicks: 0,
+    capacitorCooldownTicks: 0, capacitorLastVolleyId: 0, capacitorVolleyHitsUsed: 0, capacitorDecayTicks: 0, capacitorLastTargetId: 0,
     capacitorVolleyIds: [], capacitorVolleyHits: [],
     hasSlagMineStake: false, slagMineSpawnCooldownTicks: 0, slagMineLastFireTick: -1,
     lastOfferedRuleCardIds: [],
@@ -295,9 +295,9 @@ const EMBER_MAX_PLANTS_PER_PROJECTILE = 2;
 const EMBER_MAX_PLANTS_PER_VOLLEY = 3;
 const EMBER_VOLLEY_HISTORY_MAX_ENTRIES = 16;
 const EMBER_MAX_BURN_ZONES_PER_DETONATION = 4;
-const BULWARK_REBUILD_RANGE_PX = 220 * ROAD_TO_WORLD_SCALE;
+const BULWARK_REBUILD_RANGE_PX = 160 * ROAD_TO_WORLD_SCALE;
 const BULWARK_REBUILD_AMOUNT = 2;
-const BULWARK_MAX_REBUILD_PER_TIDE = 12;
+const BULWARK_MAX_REBUILD_PER_TIDE = 6;
 const ARC_TRANSFER_RADIUS_PX = 120 * ROAD_TO_WORLD_SCALE;
 const SHOULDER_LEFT_X = 34;
 const SHOULDER_RIGHT_X = 506;
@@ -2236,6 +2236,7 @@ export function stepExpansionTickTimers(state: SimState): void {
       const nextCharge = Math.max(0, Math.trunc(em.capacitorChargeCount) - 1);
       em.capacitorChargeCount = nextCharge;
       em.capacitorDecayTicks = nextCharge > 0 ? CAPACITOR_DECAY_STEP_TICKS : 0;
+      if (nextCharge === 0) em.capacitorLastTargetId = 0;
     } else {
       em.capacitorDecayTicks = curDecay - 1;
     }
@@ -4115,8 +4116,8 @@ function detonateFuelAirBurnZone(
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 2.15, 2.15, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 42, 42, 0, 1_000_000);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 1.85, 1.85, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 28, 28, 0, 1_000_000);
   const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 130, 130, 1, 1_000_000);
   const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
   const specDmg = getUninflatedTurretBaseDamage(state);
@@ -4126,7 +4127,10 @@ function detonateFuelAirBurnZone(
     zone.dpsIncludesTuning === true && tuningMult > 0
       ? remainingTotalBurn / tuningMult
       : remainingTotalBurn;
-  const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + flatBonus, damageCap) * tuningMult;
+  // [SPOT-03] Scale flatBonus by remaining zone life fraction & cap relative to remaining burn so dying/micro zones cannot explode 254x
+  const lifeFrac = zone.maxTicks > 0 ? clamp(zone.remainingTicks / zone.maxTicks, 0, 1) : 1;
+  const scaledFlat = Math.min(flatBonus * lifeFrac, preTuningRemainingBurn * 2.5);
+  const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + scaledFlat, damageCap) * tuningMult;
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
   const hasTriggerOrigin =
@@ -4524,11 +4528,14 @@ function handlePainShackleMainHit(
       const rawPreCrit = isCrit
         ? rawHitDamage / getEffectiveCritMultiplier(state)
         : rawHitDamage;
+      const specDmg = getUninflatedTurretBaseDamage(state);
+      const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+      const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
+      const splitRestoredPreCrit = splitInv > 1 ? rawPreCrit * splitInv : rawPreCrit;
       const effectivePreCrit =
         clampedAppliedDamage !== undefined
-          ? Math.min(rawPreCrit, Math.max(0, clampedAppliedDamage))
-          : rawPreCrit;
-      const specDmg = getUninflatedTurretBaseDamage(state);
+          ? Math.min(splitRestoredPreCrit, Math.max(0, clampedAppliedDamage * splitInv))
+          : splitRestoredPreCrit;
       const shackleProcNorm = getChargeReleaseCooldownProcNorm(
         state,
         PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
@@ -4537,7 +4544,7 @@ function handlePainShackleMainHit(
         shackleProcNorm < 1 ? effectivePreCrit * shackleProcNorm : effectivePreCrit;
       const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
       const cappedPreCrit =
-        specDmg > 0 ? Math.min(normalizedPreCrit, specDmg * capMult) : normalizedPreCrit;
+        volleySpecDmg > 0 ? Math.min(normalizedPreCrit, volleySpecDmg * capMult) : normalizedPreCrit;
       const normalRatio = clamp(sanitizeFinite(em.shackleTransferRatio ?? 0.4, 0.4, 0, 2), 0, 2);
       const bossRatio = clamp(
         sanitizeFinite(em.shackleBossTransferRatio ?? 0.25, 0.25, 0, 2),
@@ -6209,7 +6216,7 @@ function resetBatch2BCombatState(em: ExpansionCardModifiers, resetCooldowns: boo
     if (resetCooldowns) em.resonanceCooldownTicks = 0;
   }
   if (em.hasCapacitorStrike === true) {
-    em.capacitorChargeCount = 0; em.capacitorLastVolleyId = 0; em.capacitorVolleyHitsUsed = 0; em.capacitorDecayTicks = 0;
+    em.capacitorChargeCount = 0; em.capacitorLastVolleyId = 0; em.capacitorVolleyHitsUsed = 0; em.capacitorDecayTicks = 0; em.capacitorLastTargetId = 0;
     if (Array.isArray(em.capacitorVolleyIds)) em.capacitorVolleyIds.length = 0;
     else em.capacitorVolleyIds = [];
     if (Array.isArray(em.capacitorVolleyHits)) em.capacitorVolleyHits.length = 0;
@@ -6309,10 +6316,23 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
   lanes.push({ id: laneId, x0, y0, x1, y1, halfWidthPx, remainingTicks: durTicks, maxTicks: durTicks, createdAtTick: state.tick });
 }
 
-export function computeVacuumBossDamageMult(state: SimState, asher: Asher, isRicochetShot: boolean): number {
+export function computeVacuumBossDamageMult(
+  state: SimState,
+  asher: Asher,
+  isRicochetShot: boolean,
+  piercedBeforeHit = 0,
+): number {
   const lanes = state.vacuumLanes;
   const em = state.expansionMods;
-  if (em?.hasVacuumSlipstream !== true || isRicochetShot || !asher.isBoss || !Array.isArray(lanes) || lanes.length === 0) return 1;
+  if (
+    em?.hasVacuumSlipstream !== true ||
+    isRicochetShot ||
+    (!asher.isBoss && piercedBeforeHit < 1) ||
+    !Array.isArray(lanes) ||
+    lanes.length === 0
+  ) {
+    return 1;
+  }
   const bossBonus = sanitizeFinite(em.vacuumBossInLaneDamageBonus ?? VACUUM_CFG.bossInLaneDamageBonus, VACUUM_CFG.bossInLaneDamageBonus, 0, 10);
   for (let l = 0; l < lanes.length; l += 1) {
     const lane = lanes[l]!;
@@ -6352,7 +6372,7 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
       }
     }
     if (!matched || Math.abs(bestDx) <= 1e-6) continue;
-    const maxPullPx = basePullPxPerTick * (1 - clamp(sanitizeFinite(a.kbResist ?? 0, 0, 0, 1), 0, 1));
+    const maxPullPx = basePullPxPerTick * (1 - 0.5 * clamp(sanitizeFinite(a.kbResist ?? 0, 0, 0, 1), 0, 1));
     if (!(maxPullPx > 0)) continue;
     const stepX = Math.abs(bestDx) <= maxPullPx ? bestDx : bestDx > 0 ? maxPullPx : -maxPullPx;
     const minX = world.roadLeft + a.radius; const maxX = world.roadRight - a.radius;
@@ -6669,7 +6689,10 @@ function handleCapacitorStrikeHit(
   const maxHitsPerVolley = Math.max(1, Math.trunc(em.capacitorMaxHitsPerVolley ?? CAPACITOR_CFG.maxHitsPerVolley));
   const hitsRequired = Math.max(1, Math.trunc(em.capacitorHitsRequired ?? CAPACITOR_CFG.hitsRequired));
   if (!tryConsumeCapacitorVolleyHit(em, volleyId, maxHitsPerVolley)) return;
-  const nextCharge = Math.min(hitsRequired, Math.max(0, Math.trunc(em.capacitorChargeCount ?? 0)) + 1);
+  const prevTargetId = Math.trunc(em.capacitorLastTargetId ?? 0);
+  const chargeGain = prevTargetId > 0 && prevTargetId !== asher.id ? 2 : 1;
+  em.capacitorLastTargetId = asher.id;
+  const nextCharge = Math.min(hitsRequired, Math.max(0, Math.trunc(em.capacitorChargeCount ?? 0)) + chargeGain);
   em.capacitorChargeCount = nextCharge;
   em.capacitorDecayTicks = CAPACITOR_DECAY_INITIAL_TICKS;
   if (nextCharge < hitsRequired) return;

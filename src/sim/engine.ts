@@ -6468,7 +6468,7 @@ function resolveProjectileImpact(
   if (hitX !== undefined && hitY !== undefined) {
     dmg *= computeResonanceDirectDamageMult(state, hitX, hitY, volleyId, isRicochetShot);
   }
-  dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot);
+  dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
 
   if (projTickModsScratch.snareActive) {
     asher.snareTicksLeft = Math.max(

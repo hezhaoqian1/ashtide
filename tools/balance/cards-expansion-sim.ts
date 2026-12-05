@@ -756,7 +756,7 @@ function findSkewerAlignedTarget(state: SimState): Asher | null {
   if (em === undefined || (em.hasSkewerRupture !== true && em.hasVacuumSlipstream !== true)) {
     return null;
   }
-  const minLineup = em.hasSkewerRupture === true ? 2 : 3;
+  const minLineup = 2;
   const ashers = state.ashers;
   const tx = state.turret.x;
   const ty = state.turret.y;
@@ -1418,6 +1418,29 @@ function selectPrimaryTarget(
       hasUrgent: false,
       targetProtected: isProtected(vacuumTarget),
     };
+  }
+
+  // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
+  if (
+    em?.hasCapacitorStrike === true &&
+    (em.capacitorCooldownTicks ?? 0) <= 0 &&
+    (em.capacitorLastTargetId ?? 0) > 0 &&
+    bestSprinter === null &&
+    bestSpitter === null
+  ) {
+    let bestDistinct: Asher | null = null;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
+      if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+    }
+    if (bestDistinct !== null) {
+      return {
+        target: bestDistinct,
+        hasUrgent: false,
+        targetProtected: isProtected(bestDistinct),
+      };
+    }
   }
 
   const skewerTarget = findSkewerAlignedTarget(state);
@@ -2238,8 +2261,8 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.armorShred < 0.4 ? 0.25 : -0.25;
       break;
     case 'survival-kinetic-bulwark-slam':
-      // Zero-centered across all 6 turrets: favors low-knockback turrets (3 <= 10 vs 3 > 10)
-      affinity += stats.knockback <= 10 ? 0.35 : -0.35;
+      // Reflect real slam/shield utility across turrets without over-penalizing high-KB guns
+      affinity += stats.knockback <= 10 ? 0.55 : 0.05;
       break;
     case 'chassis-furnace-overpressure':
       // Symmetric heavy-lockout precision rifles (ridgebreaker 4.4s & ashlance 4.2s)
