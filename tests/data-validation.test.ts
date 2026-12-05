@@ -15,6 +15,7 @@ import {
 } from '../src/data/index.ts';
 import { TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES } from '../src/data/tidebringers.ts';
 import {
+  ALL_UPGRADE_CARDS,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
 } from '../src/data/cardsExpansion.ts';
@@ -26,11 +27,14 @@ import {
 } from '../src/data/ashlingsExpansion.ts';
 import type { ExpansionAshlingDef } from '../src/data/ashlingsExpansion.ts';
 import {
+  canDraftCard,
   filterEligibleCards,
   generateDraftOffer,
   generateFieldTuningOffer,
   getTideDraftKind,
+  hasBuildBurnSource,
 } from '../src/data/draft.ts';
+import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import type {
   AshlingDef,
   CardEffect,
@@ -5998,6 +6002,22 @@ describe('Ashtide game data validation', () => {
       expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
     });
     expect(liveFullRes.errors).toEqual([]);
+    const inflatedT20Bundle: GameDataBundle = {
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: {
+        ...EXPANSION_TIDE_REPLACEMENTS,
+        20: {
+          tideNumber: 20,
+          introducedIds: ['kiln-ram'],
+          reduceCounts: {},
+          addGroups: [{ ashlingId: 'kiln-ram', count: 14, startDelaySec: 2, intervalSec: 2 }],
+        },
+      },
+    };
+    const inflatedT20Res = validateGameData(inflatedT20Bundle);
     expect(
       liveFullRes.warnings.some(
         (w) =>
@@ -6007,28 +6027,8 @@ describe('Ashtide game data validation', () => {
       ),
       '[R18-3 / R24-3] live T15/T20 expansion schedules stay within non-boss EHP warning threshold after Commit 33 relief',
     ).toBe(false);
-
-    const liveT20Plan = EXPANSION_TIDE_REPLACEMENTS[20]!;
-    const inflatedT20EhpRes = validateGameData({
-      ...cloneBundle(),
-      expansionCards: EXPANSION_UPGRADE_CARDS,
-      expansionAshlings: EXPANSION_ASHLINGS,
-      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
-      expansionTideReplacements: {
-        ...EXPANSION_TIDE_REPLACEMENTS,
-        20: {
-          ...liveT20Plan,
-          addGroups: [
-            ...liveT20Plan.addGroups,
-            { ashlingId: 'kiln-ram', count: 16, startDelaySec: 4, intervalSec: 1.5 },
-          ],
-        },
-      },
-    });
     expect(
-      inflatedT20EhpRes.warnings.some(
-        (w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP'),
-      ),
+      inflatedT20Res.warnings.some((w) => w.includes('expansionTideReplacements[20]') && w.includes('non-boss EHP')),
       '[R18-3 / R24-3] must emit non-boss EHP warning on synthetic inflated Tide 20 when non-boss EHP exceeds 1.5x Tidebringer scaled HP',
     ).toBe(true);
 
@@ -6447,5 +6447,221 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[R19-A4] CODEX §4 must not contain stale 薄壳死斗 78%/1.10x/1.28x').not.toContain('薄壳死斗 `78%/1.10x/1.28x`');
     expect(codex, '[R19-A4] CODEX must include #24 窑压蓄爆膛 in overheat_stance').toContain('窑压蓄爆膛');
     expect(codex, '[R19-A4] CODEX §5.3 must document TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES').toContain('TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES');
+  });
+
+  it('[R20-A1 / Commit 5A] Draft Engine v2 enforces requiresBurnSource, bidirectional conflictsWithCardIds, anti-repeat, dry-streak pity, and proportional 40-card fairness', () => {
+    const allCards = ALL_UPGRADE_CARDS;
+    const fuelAir = allCards.find((c) => c.id === 'ballistics-scorch-fuel-air')!;
+    const casingBypass = allCards.find((c) => c.id === 'ballistics-casing-bypass')!;
+    const salvageBounty = allCards.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+
+    // 1. requiresBurnSource & canDraftCard / hasBuildBurnSource (including explicit overrides & NaN stacks)
+    expect(hasBuildBurnSource('ridgebreaker', new Map(), allCards)).toBe(false);
+    expect(hasBuildBurnSource('cinderlob', new Map(), allCards)).toBe(true);
+    expect(
+      hasBuildBurnSource('ridgebreaker', new Map([['ballistics-ember-detonator', Number.NaN]]), allCards),
+    ).toBe(false);
+    expect(
+      hasBuildBurnSource('ridgebreaker', new Map([['ballistics-ember-detonator', 1]]), allCards),
+    ).toBe(true);
+    expect(canDraftCard(fuelAir, allCards, 'ridgebreaker', 10, new Map())).toBe(false);
+    expect(canDraftCard(fuelAir, allCards, 'cinderlob', 10, new Map())).toBe(true);
+    expect(
+      canDraftCard(fuelAir, allCards, 'ridgebreaker', 10, new Map(), undefined, { hasBurnSource: true }),
+    ).toBe(true);
+    expect(
+      canDraftCard(fuelAir, allCards, 'cinderlob', 10, new Map(), undefined, { hasBurnSource: false }),
+    ).toBe(false);
+    expect(
+      canDraftCard(fuelAir, allCards, 'cinderlob', 10, new Map(), undefined, {
+        canDraftCard: (c) => c.id !== 'ballistics-scorch-fuel-air',
+      }),
+    ).toBe(false);
+
+    const ridgeEligibleNoBurn = filterEligibleCards(allCards, 'ridgebreaker', 10, new Map());
+    expect(
+      ridgeEligibleNoBurn.some((c) => c.id === 'ballistics-scorch-fuel-air'),
+      '[R20-A1] non-burn ridgebreaker must NOT be offered #37 scorch-fuel-air',
+    ).toBe(false);
+
+    const cinderEligible = filterEligibleCards(allCards, 'cinderlob', 10, new Map());
+    expect(
+      cinderEligible.some((c) => c.id === 'ballistics-scorch-fuel-air'),
+      '[R20-A1] native-burn cinderlob must unlock #37 scorch-fuel-air',
+    ).toBe(true);
+    const ridgeWithEmber = filterEligibleCards(
+      allCards,
+      'ridgebreaker',
+      10,
+      new Map([['ballistics-ember-detonator', 1]]),
+    );
+    expect(
+      ridgeWithEmber.some((c) => c.id === 'ballistics-scorch-fuel-air'),
+      '[R20-A1] ridgebreaker owning #36 ember-detonator must unlock #37 scorch-fuel-air',
+    ).toBe(true);
+    const ridgeWithSlagStake = filterEligibleCards(
+      allCards,
+      'ridgebreaker',
+      10,
+      new Map([['ballistics-slag-mine-stake', 1]]),
+    );
+    expect(
+      ridgeWithSlagStake.some((c) => c.id === 'ballistics-scorch-fuel-air'),
+      '[R20-A1] ridgebreaker owning #57 slag-mine-stake must unlock #37 scorch-fuel-air',
+    ).toBe(true);
+
+    // 2. Bidirectional conflictsWithCardIds must block #31 <-> #17 via ownedStacks AND external ownedCardIds
+    const withSalvage = filterEligibleCards(
+      allCards,
+      'ridgebreaker',
+      10,
+      new Map([['tide-armor-salvage-bounty', 1]]),
+    );
+    expect(
+      withSalvage.some((c) => c.id === 'ballistics-casing-bypass'),
+      '[R20-A1] owning #17 must block #31 casing-bypass',
+    ).toBe(false);
+    expect(
+      canDraftCard(casingBypass, allCards, 'ridgebreaker', 10, new Map([['tide-armor-salvage-bounty', 1]])),
+    ).toBe(false);
+    const withCasingBypass = filterEligibleCards(
+      allCards,
+      'ridgebreaker',
+      10,
+      new Map([['ballistics-casing-bypass', 1]]),
+    );
+    expect(
+      withCasingBypass.some((c) => c.id === 'tide-armor-salvage-bounty'),
+      '[R20-A1] owning #31 casing-bypass must bidirectionally block #17 salvage-bounty',
+    ).toBe(false);
+    expect(
+      canDraftCard(salvageBounty, allCards, 'ridgebreaker', 10, new Map([['ballistics-casing-bypass', 1]])),
+    ).toBe(false);
+    expect(
+      canDraftCard(salvageBounty, allCards, 'ridgebreaker', 10, new Map(), undefined, {
+        ownedCardIds: new Set(['ballistics-casing-bypass']),
+      }),
+    ).toBe(false);
+
+    // 3. Soft anti-repeat (recentOfferedCardIds), tiny-pool fallback, conflict-aware viableAnchors & dry-streak pity
+    const antiRepeatRng = createRng(424242);
+    const firstOffer = generateDraftOffer({
+      cards: allCards,
+      turretId: 'ridgebreaker',
+      tideNumber: 8,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: antiRepeatRng,
+    });
+    const recentIds = firstOffer.choices.map((c) => c.id);
+    const secondOffer = generateDraftOffer({
+      cards: allCards,
+      turretId: 'ridgebreaker',
+      tideNumber: 10,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: antiRepeatRng,
+      recentOfferedCardIds: recentIds,
+    });
+    expect(
+      secondOffer.choices.some((c) => recentIds.includes(c.id)),
+      '[R20-A1] recentOfferedCardIds must avoid repeating previous draft cards when fresh alternatives exist',
+    ).toBe(false);
+
+    // Tiny pool where all 3 cards were recent still returns all 3 without starving, and preserves distinctRuleTargets
+    const tinyThree = UPGRADE_CARDS.slice(0, 3);
+    const tinyFallback = generateDraftOffer({
+      cards: tinyThree,
+      turretId: 'ridgebreaker',
+      tideNumber: 10,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: createRng(101),
+      recentOfferedCardIds: tinyThree.map((c) => c.id),
+    });
+    expect(tinyFallback.choices).toHaveLength(3);
+
+    // Conflict-aware viableAnchors: [A(5, conflicts B), B(5), C(7), D(9), E(9)] must never pick A/B and blow spread to 4
+    const baseTemplate = UPGRADE_CARDS[1]!;
+    const conflictBandPool: UpgradeCardDef[] = [
+      { ...baseTemplate, id: 'cb-a', category: 'chassis', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5, conflictsWithCardIds: ['cb-b'] } },
+      { ...baseTemplate, id: 'cb-b', category: 'ballistics', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 } },
+      { ...baseTemplate, id: 'cb-c', category: 'survival', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 7 } },
+      { ...baseTemplate, id: 'cb-d', category: 'tide', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 9 } },
+      { ...baseTemplate, id: 'cb-e', category: 'chassis', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 9 } },
+    ];
+    for (let s = 0; s < 30; s++) {
+      const cbOffer = generateDraftOffer({
+        cards: conflictBandPool,
+        turretId: 'ridgebreaker',
+        tideNumber: 10,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        maxBudgetSpread: 2,
+        rng: createRng(8800 + s),
+      });
+      expect(cbOffer.budgetSpread).toBeLessThanOrEqual(2);
+      const ids = new Set(cbOffer.choices.map((c) => c.id));
+      expect(ids.has('cb-a') && ids.has('cb-b')).toBe(false);
+    }
+
+    // Explicit categoryBalanceMode: 'strict' vs 'proportional'
+    const strictModeOffer = generateDraftOffer({
+      cards: allCards,
+      turretId: 'ridgebreaker',
+      tideNumber: 10,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: createRng(555),
+      categoryBalanceMode: 'strict',
+    });
+    const propModeOffer = generateDraftOffer({
+      cards: allCards,
+      turretId: 'ridgebreaker',
+      tideNumber: 10,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: createRng(555),
+      categoryBalanceMode: 'proportional',
+    });
+    expect(strictModeOffer.distinctCategories).toBe(3);
+    expect(propModeOffer.distinctCategories).toBeGreaterThanOrEqual(2);
+
+    const expansionIds = new Set(EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+    for (let s = 0; s < 30; s++) {
+      const pityOffer = generateDraftOffer({
+        cards: allCards,
+        turretId: 'ridgebreaker',
+        tideNumber: 10,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng: createRng(7000 + s),
+        preferredCardIds: expansionIds,
+      });
+      expect(
+        pityOffer.choices.some((c) => expansionIds.has(c.id)),
+        '[R20-A1] preferredCardIds dry-streak pity must guarantee at least 1 preferred slot',
+      ).toBe(true);
+      expect(pityOffer.budgetSpread).toBeLessThanOrEqual(2);
+      expect(pityOffer.distinctCategories).toBeGreaterThanOrEqual(2);
+    }
+
+    // 4. Full 40-card 3,000-offer draft audit via runDraftAudit
+    const audit40 = runDraftAudit({
+      data: cloneBundle(),
+      cards: allCards,
+      offersPerTurret: 500,
+      baseSeed: 20261205,
+    });
+    expect(audit40.deadBurnSourceOffers, '[R20-A1] 40-card draft must emit 0 dead #37 burn-source leaks').toBe(0);
+    expect(audit40.conflictOffers, '[R20-A1] 40-card draft must emit 0 owned or intra-offer #31/#17 conflicts').toBe(0);
+    expect(audit40.zeroOfferCardIds, '[R20-A1] all 40 cards must appear in draft audit').toEqual([]);
+    expect(audit40.budgetSpreadLe2Rate, '[R20-A1] 40-card budgetSpread <= 2 rate').toBeGreaterThanOrEqual(0.98);
+    expect(audit40.distinctCategoriesGe2Rate, '[R20-A1] 40-card distinctCategories >= 2 rate').toBeGreaterThanOrEqual(0.98);
+    expect(audit40.distinctRuleTargetsGe2Rate, '[R20-A1] 40-card distinctRuleTargets >= 2 rate').toBeGreaterThanOrEqual(0.98);
+    expect(
+      audit40.categorySkewRatio,
+      `[R20-A1] 40-card per-card category skew (${audit40.categorySkewRatio.toFixed(2)}x) must stay <= 1.55x`,
+    ).toBeLessThanOrEqual(1.55);
   });
 });
