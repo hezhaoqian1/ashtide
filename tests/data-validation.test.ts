@@ -6060,7 +6060,7 @@ describe('Ashtide game data validation', () => {
     // 5. [R18-5 / P1] Commit 4J rebalanced cards & copy parity
     const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
     expect(glass.kind === 'mutual_fragility_pact' ? glass.enemyHpMultiplier : 0).toBeGreaterThanOrEqual(0.8);
-    expect(glass.kind === 'mutual_fragility_pact' ? glass.incomingDamageMultiplier : 0).toBeGreaterThanOrEqual(1.34);
+    expect(glass.kind === 'mutual_fragility_pact' ? glass.incomingDamageMultiplier : 0).toBeGreaterThanOrEqual(1.25);
 
     const salvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!.ruleHook.effects[0]!;
     if (salvage.kind === 'armor_break_salvage_surge') {
@@ -6663,5 +6663,20 @@ describe('Ashtide game data validation', () => {
       audit40.categorySkewRatio,
       `[R20-A1] 40-card per-card category skew (${audit40.categorySkewRatio.toFixed(2)}x) must stay <= 1.55x`,
     ).toBeLessThanOrEqual(1.55);
+
+    // 5. [R20-A5 / Commit 5B] Lock-free dead/trap card rescues (#07 cold-bore, #20 glass-bounty)
+    const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    const coldBoreEff = coldBoreCard.ruleHook.effects[0]!;
+    expect(coldBoreEff.kind).toBe('cold_bore_burst');
+    if (coldBoreEff.kind === 'cold_bore_burst') {
+      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(54);
+      expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.74);
+    }
+    const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+    const glassEff = glassCard.ruleHook.effects[0]!;
+    expect(glassEff.kind).toBe('mutual_fragility_pact');
+    if (glassEff.kind === 'mutual_fragility_pact') {
+      expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.26);
+    }
   });
 });

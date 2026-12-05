@@ -986,7 +986,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const cardRequiresBurn = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
         'requiresBurnSource' in c.draftPolicy && c.draftPolicy.requiresBurnSource === true;
       const simHasBurnSource = (sim: SimState): boolean =>
-        (sim.turret.spec.burnDurationSec ?? 0) > 0 || sim.expansionMods?.hasEmberDetonator === true;
+        (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
+        sim.expansionMods?.hasEmberDetonator === true ||
+        sim.expansionMods?.hasSlagMineStake === true;
 
       allInt.sim.tide = DEFAULT_MAX_TIDES - 1;
       const allRolled = rollUpgradeChoices(allInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
@@ -1013,10 +1015,18 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         ...expInt.sim.appliedUpgrades.filter((id) => id in EXPANSION_CARD_BY_ID),
         ...expRolled.map((c) => c.id),
       ]);
+      const appliedExclusiveGroups = new Set(
+        expInt.sim.appliedUpgrades
+          .map((id) => EXPANSION_CARD_BY_ID[id]?.draftPolicy.exclusiveGroup)
+          .filter((g): g is string => g !== undefined),
+      );
       const expectedExpForAshlance = EXPANSION_IMPLEMENTED_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
-          (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)),
+          (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
+          (expInt.sim.appliedUpgrades.includes(c.id) ||
+            c.draftPolicy.exclusiveGroup === undefined ||
+            !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
       );
       expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
@@ -1078,13 +1088,31 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
           .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
           .filter((g): g is string => typeof g === 'string' && g.length > 0),
       );
+      const appliedBareIds = new Set(bareDevInt.sim.appliedUpgrades);
+      const appliedConflictBlockedIds = new Set<string>();
+      for (const id of appliedBareIds) {
+        const appliedDef = ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id);
+        if (
+          appliedDef !== undefined &&
+          'conflictsWithCardIds' in appliedDef.draftPolicy &&
+          appliedDef.draftPolicy.conflictsWithCardIds !== undefined
+        ) {
+          for (const cid of appliedDef.draftPolicy.conflictsWithCardIds) {
+            appliedConflictBlockedIds.add(cid);
+          }
+        }
+      }
+      const conflictsWithApplied = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+        appliedConflictBlockedIds.has(c.id) ||
+        ('conflictsWithCardIds' in c.draftPolicy &&
+          (c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedBareIds.has(cid)));
       const expectedAllTidereel = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
           (!cardRequiresBurn(c) || simHasBurnSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
           (bareDevUnion.has(c.id) ||
-            !c.draftPolicy.exclusiveGroup ||
-            !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)),
+            ((!c.draftPolicy.exclusiveGroup || !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)) &&
+              !conflictsWithApplied(c))),
       );
       expect(bareDevUnion.size).toBe(expectedAllTidereel.length);
       expect(

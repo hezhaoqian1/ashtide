@@ -37,6 +37,7 @@ import {
   type ShowcaseActionStateInput,
 } from '../src/game/settlementFlow.ts';
 import {
+  SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS,
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
@@ -1877,7 +1878,11 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
   function advanceMs(scene: AshtideScene, totalMs: number, stepMs = 50): void {
     let remaining = totalMs;
-    let clock = 100;
+    const prevClock = (scene as unknown as { lastUpdateClockMs?: number }).lastUpdateClockMs;
+    let clock =
+      typeof prevClock === 'number' && Number.isFinite(prevClock) && prevClock > 100
+        ? prevClock
+        : 100;
     while (remaining > 0) {
       const dt = Math.min(stepMs, remaining);
       clock += dt;
@@ -5458,7 +5463,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryNotice).toContain('已解锁');
       expect(s.armoryNotice).toBe(`${staleCardEntry.name} 已解锁并加入抽卡池`);
 
-      // Also verify handleArmoryClick syncs storage before reading snapshot (e.g., clicking bonus slot 0 after external Lv.1 + ash=180)
+      // Also verify handleArmoryClick syncs storage before reading snapshot (e.g., clicking bonus slot 0 after external Lv.1 + ash=180):
+      // Wave-19 Bug 1c: 1st click syncs without silently spending escalated 85 Ash, and 2nd click after lock confirms Lv.2 (-85 灰烬).
       saveMetaSave(storage, {
         ...base,
         ash: 180,
@@ -5466,7 +5472,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
         bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
       });
-      // Bonus slot 0 center: ARMORY_BONUS_GRID (x=30, y=632, colW=234, rowH=60) -> (147, 662)
+      // Bonus slot 0 center: ARMORY_BONUS_GRID (x=30, y=600, colW=234, rowH=68) -> (147, 662)
+      s.handleArmoryClick(147, 662, false);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(scene.getMetaStore().getState().ash).toBe(180);
+      expect(s.armoryNotice).toContain('存档已同步');
+      expect(s.armoryNotice).toContain('Lv.1');
+      expect(s.armoryNotice).toContain('85');
+      advanceMs(scene, 200, 50);
       s.handleArmoryClick(147, 662, false);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
       expect(s.armoryNotice).toContain('Lv.2');
@@ -7412,6 +7425,264 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.keysByCode.get(68)?.listenerCount('down') ?? 0).toBe(0);
   });
 
+  it('Wave-18B [R57-D2] live AshtideScene regression: rapid Showcase next/ArrowRight cycling clamps muzzle & dummy bright flashes strictly < 3.0 Hz', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.startNewRun(99801);
+      s.openArmory(0);
+
+      const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+      const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+
+      // Open Showcase preview
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+
+      // Spam SHOWCASE_NEXT_BTN & ArrowRight every 160ms (and every 192ms for dummy hit reach)
+      // in live AshtideScene over 3.2s -> bright muzzle (> 0.25) & dummy (> 0.22) flashes strictly < 3.0 Hz!
+      const analyzeBrightSeries = (ts: readonly number[], durationSec: number) => {
+        let minGapMs = Number.POSITIVE_INFINITY;
+        let maxInAny1000ms = 0;
+        let maxPerAlignedSec = 0;
+        const perSecCounts = new Map<number, number>();
+        for (let i = 0; i < ts.length; i += 1) {
+          if (i > 0) minGapMs = Math.min(minGapMs, ts[i]! - ts[i - 1]!);
+          let winCount = 0;
+          for (let j = i; j < ts.length && ts[j]! - ts[i]! <= 1000; j += 1) {
+            winCount += 1;
+          }
+          if (winCount > maxInAny1000ms) maxInAny1000ms = winCount;
+          const bucket = Math.floor((ts[i]! - ts[0]!) / 1000);
+          const next = (perSecCounts.get(bucket) ?? 0) + 1;
+          perSecCounts.set(bucket, next);
+          if (next > maxPerAlignedSec) maxPerAlignedSec = next;
+        }
+        return { minGapMs, maxInAny1000ms, maxPerAlignedSec, avgHz: ts.length / durationSec };
+      };
+
+      let wallClockMs = 1000;
+      const dt = 16;
+
+      for (const switchTicks of [10, 12] as const) {
+        // Let cooldown drain cleanly between sub-cases
+        for (let drain = 0; drain < 25; drain += 1) {
+          wallClockMs += dt;
+          scene.update(wallClockMs, dt);
+        }
+
+        const totalTicks = 200; // 3200ms
+        const durationSec = (totalTicks * dt) / 1000;
+        const muzzleBrightTs: number[] = [];
+        const dummyBrightTs: number[] = [];
+        let prevMuzzleBright = false;
+        let prevDummyBright = false;
+        let switches = 0;
+
+        for (let tick = 0; tick < totalTicks; tick += 1) {
+          if (tick > 0 && tick % switchTicks === 0) {
+            if (switches % 2 === 0) {
+              leftClick(s, nextCx, nextCy);
+            } else {
+              s.keysByCode.get(39)?.emit('down', {}, { repeat: false }); // ArrowRight
+            }
+            prevMuzzleBright = false;
+            prevDummyBright = false;
+            switches += 1;
+          }
+
+          wallClockMs += dt;
+          scene.update(wallClockMs, dt);
+          const st = scene.getTurretShowcaseState();
+          const muzzleBright = st.muzzleFlashAlpha > 0.25;
+          if (muzzleBright && !prevMuzzleBright) {
+            muzzleBrightTs.push(wallClockMs);
+          }
+          prevMuzzleBright = muzzleBright;
+
+          const dummyBright = st.dummies.some((d) => d.flashAlpha > 0.22);
+          if (dummyBright && !prevDummyBright) {
+            dummyBrightTs.push(wallClockMs);
+          }
+          prevDummyBright = dummyBright;
+        }
+
+        expect(switches).toBeGreaterThanOrEqual(16);
+        expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(4);
+        const mStats = analyzeBrightSeries(muzzleBrightTs, durationSec);
+        expect(mStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+        expect(mStats.maxInAny1000ms).toBeLessThanOrEqual(3);
+        expect(mStats.avgHz).toBeLessThan(3.0);
+        if (switchTicks === 10) {
+          // 160ms cycling -> bright flashes spaced every 480ms -> <= 2 full-bright flashes per second bucket
+          expect(mStats.minGapMs).toBeGreaterThanOrEqual(480);
+          expect(mStats.avgHz).toBeLessThan(2.5);
+        }
+
+        if (switchTicks === 12) {
+          expect(dummyBrightTs.length).toBeGreaterThanOrEqual(3);
+        }
+        if (dummyBrightTs.length >= 2) {
+          const dStats = analyzeBrightSeries(dummyBrightTs, durationSec);
+          expect(dStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+          expect(dStats.maxInAny1000ms).toBeLessThanOrEqual(3);
+          expect(dStats.avgHz).toBeLessThan(3.0);
+        }
+      }
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Wave-18B [R57-D4] live AshtideScene regression: Showcase stepInto and closed cooldown decay enforce wallSafeDt under backwards/compressed timestamps while preserving synthetic equal-timestamp fallback', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = createMemoryStorage();
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.startNewRun(99802);
+      s.openArmory(0);
+
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+
+      const stepIntoSpy = vi.spyOn(s.turretShowcase, 'stepInto');
+      let wallClockMs = 1000;
+      scene.update(wallClockMs, 16);
+      const baselineElapsed = scene.getTurretShowcaseState().elapsedMs;
+      expect(baselineElapsed).toBe(16);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(16);
+
+      // 1. Backwards timestamp (time < lastUpdateClockMs) with spoofed delta=50 -> wallSafeDt = 0!
+      scene.update(wallClockMs - 100, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(0);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed);
+
+      // 2. Second backwards timestamp still below high-water mark -> STILL wallSafeDt = 0!
+      scene.update(wallClockMs - 10, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(0);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed);
+
+      // 3. Compressed timestamp (time advances only +1ms while delta=50ms) -> wallSafeDt = 1ms!
+      wallClockMs += 1;
+      scene.update(wallClockMs, 50);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(1);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(baselineElapsed + 1);
+
+      // 4. Spoofed 50ms spam at +1ms/frame for 10 frames (10ms real wall time, 500ms fake delta)
+      // MUST NOT advance Showcase by 500ms or fast-decay strobe cooldown!
+      const elapsedBeforeSpam = scene.getTurretShowcaseState().elapsedMs;
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 1;
+        scene.update(wallClockMs, 50);
+      }
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(elapsedBeforeSpam + 10);
+
+      // 5. Synthetic equal-timestamp fallback (time === lastUpdateClockMs) preserves rawDt fallback
+      const elapsedBeforeEq = scene.getTurretShowcaseState().elapsedMs;
+      scene.update(wallClockMs, 25);
+      expect(stepIntoSpy.mock.calls.at(-1)?.[0]).toBe(25);
+      expect(scene.getTurretShowcaseState().elapsedMs).toBe(elapsedBeforeEq + 25);
+
+      // 6. Closed-Showcase cooldown decay also honors wallSafeDt:
+      // 6a. Close right after a bright shot, spam backwards + compressed (+1ms wall, 50ms fake delta) frames
+      //     (enough fake delta to clear 180ms close lock, only 10ms real wall time), reopen -> MUST stay clamped (<= 0.25)!
+      let firedBright = false;
+      for (let i = 0; i < 12; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16);
+        if (scene.getTurretShowcaseState().muzzleFlashAlpha > 0.25) {
+          firedBright = true;
+          break;
+        }
+      }
+      expect(firedBright).toBe(true);
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // Close Showcase via Esc (arms 180ms armoryInputLockMs)
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      scene.update(wallClockMs - 100, 50); // backwards while closed -> 0ms cooldown decay
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 1;
+        scene.update(wallClockMs, 50); // +10ms real wall time, +500ms fake delta (clears 180ms close lock)
+      }
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      let spoofedReopenFirstFirePeak = 0;
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16); // +160ms real wall time (total ~170ms < 350ms since prior bright shot)
+        spoofedReopenFirstFirePeak = Math.max(
+          spoofedReopenFirstFirePeak,
+          scene.getTurretShowcaseState().muzzleFlashAlpha,
+        );
+      }
+      expect(spoofedReopenFirstFirePeak).toBeGreaterThan(0);
+      expect(spoofedReopenFirstFirePeak).toBeLessThanOrEqual(0.25);
+
+      // 6b. Close Showcase, wait >= 350ms real wall time while closed in Armory, reopen -> first shot fires full-bright (1)!
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      for (let i = 0; i < 10; i += 1) {
+        wallClockMs += 40;
+        scene.update(wallClockMs, 40);
+      }
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      let reopenedBrightPeak = 0;
+      for (let i = 0; i < 12; i += 1) {
+        wallClockMs += 16;
+        scene.update(wallClockMs, 16);
+        reopenedBrightPeak = Math.max(reopenedBrightPeak, scene.getTurretShowcaseState().muzzleFlashAlpha);
+      }
+      expect(reopenedBrightPeak).toBe(1);
+
+      stepIntoSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
   it('44. Wave-16 Red-Team R1 regressions: cross-tab sync races never silently spend/launch, locked_insufficient does not pollute hidden armoryNotice, and failed selectTurret clears armoryMidRunRestartArmed', () => {
     const storage = createMemoryStorage();
     const win = (globalThis as Record<string, unknown>).window as {
@@ -7549,5 +7820,1256 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.showcaseStatLabels[3]!.valueText.text).toBe('23.7/s');
 
     s.events.emit('shutdown');
+  });
+
+  it('45. Wave-18A: clicking/tapping unaffordable locked turret opens Showcase try-before-you-buy without leak/write, keyboard keeps Showcase closed, and all 5 slot subtitle states + cache invalidation fit cleanly', () => {
+    const measure12px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return w;
+    };
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: measure12px(str) }),
+      },
+    };
+
+    const storage = createMemoryStorage();
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+    win.localStorage = storage;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 20,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+
+    type Wave18ASceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      touchArmoryPressedTargetId: string | null;
+      armoryPreviewBtnLabel: { text: string; visible: boolean };
+      armoryTurretSlots: Array<{
+        titleText: { text: string; visible: boolean; style: { color: string } };
+        subText: { text: string; visible: boolean; style: { color: string } };
+      }>;
+      getArmoryTurretSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+    };
+    const s = scene as unknown as Wave18ASceneAccess;
+    const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+
+    const slot1Rect = s.getArmoryTurretSlotRect(1); // [2] 断脊 (cost 80)
+    const slot1Cx = slot1Rect.x + slot1Rect.w * 0.5;
+    const slot1Cy = slot1Rect.y + slot1Rect.h * 0.5;
+    const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+    const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+    const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeCy = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+
+    const emitTouchTap = (
+      pointerId: number,
+      x: number,
+      y: number,
+      onDown?: () => void,
+    ): void => {
+      s.input.emit('pointerdown', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      onDown?.();
+      s.input.emit('pointerup', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // --- (a) Desktop pointer click on unaffordable locked turret [2] 断脊 (20 Ash < 80) ---
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryPreviewBtnLabel.text).toBe('试射当前炮');
+
+    const setItemSpy = vi.spyOn(storage, 'setItem');
+    const chimeSpy = vi.spyOn(s.soundEngine, 'playTideChime');
+    const fireSpy = vi.spyOn(s.soundEngine, 'playTurretFire');
+
+    leftClick(s, slot1Cx, slot1Cy);
+    s.input.emit('pointerup', {
+      x: slot1Cx,
+      y: slot1Cy,
+      button: 0,
+      wasTouch: false,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    const desktopState = scene.getTurretShowcaseState();
+    expect(desktopState.open).toBe(true);
+    expect(desktopState.mode).toBe('preview');
+    expect(desktopState.turretDef?.id).toBe('ridgebreaker');
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+    expect(chimeSpy).toHaveBeenCalledTimes(0);
+    expect(s.armoryUnlockPulseMs).toBe(0);
+
+    scene.update(100, 16.67);
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 还差 60 灰烬');
+    expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
+
+    // Aim/fire inside Showcase lane + cycle ▶ / ◀ cleanly
+    leftClick(s, SHOWCASE_LANE_RECT.x + 90, SHOWCASE_LANE_RECT.y + 120);
+    expect(scene.getTurretShowcaseState().aimAngle).toBeLessThan(-Math.PI * 0.55);
+    advanceMs(scene, 450, 50);
+    expect(fireSpy).toHaveBeenCalled();
+
+    leftClick(s, nextCx, nextCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+    leftClick(s, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+    // Close Showcase -> returns to Armory with single-line insufficient-ash notice
+    leftClick(s, closeCx, closeCy);
+    s.renderOverlays();
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（需 80）：解锁 断脊 · /);
+    expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // --- (b) Touch tap on locked turret slot: slop cancel, clean open on pointerup, zero leak into Showcase controls ---
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
+    s.armoryNotice = '';
+    fireSpy.mockClear();
+
+    // Dragging beyond touch slop cancels locked turret tap without opening Showcase
+    s.input.emit('pointerdown', {
+      id: 40,
+      x: slot1Cx,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    s.input.emit('pointermove', {
+      id: 40,
+      x: slot1Cx + 36,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 40,
+      x: slot1Cx + 36,
+      y: slot1Cy,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+
+    // Clean touch tap opens Showcase on pointerup (never on pointerdown) and arms 180ms entry input lock
+    const simBeforeTouch = s.sim;
+    emitTouchTap(41, slot1Cx, slot1Cy, () => {
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      expect(s.touchArmoryPressedTargetId).toBe('turret:1');
+    });
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().mode).toBe('preview');
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+
+    // Immediate stray touch taps on close/launch/prev/next during entry lock MUST NOT leak into Showcase
+    emitTouchTap(42, closeCx, closeCy);
+    emitTouchTap(43, launchCx, launchCy);
+    emitTouchTap(44, prevCx, prevCy);
+    emitTouchTap(45, nextCx, nextCy);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBeforeTouch);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // After 180ms entry lock expires, touch aim/fire & cycle ▶/◀ + close work cleanly
+    advanceMs(scene, 200, 50);
+    scene.update(1000, 16.67);
+    expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 还差 60 灰烬');
+    emitTouchTap(46, SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 80, SHOWCASE_LANE_RECT.y + 120);
+    expect(scene.getTurretShowcaseState().aimAngle).toBeGreaterThan(-Math.PI * 0.45);
+    advanceMs(scene, 400, 50);
+    expect(fireSpy).toHaveBeenCalled();
+
+    emitTouchTap(47, nextCx, nextCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+    emitTouchTap(48, prevCx, prevCy);
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+    emitTouchTap(49, closeCx, closeCy);
+    s.renderOverlays();
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（需 80）：解锁 断脊 · /);
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // --- (c) Keyboard [2]..[6] (fromPointer === false) with insufficient Ash keeps Showcase closed ---
+    advanceMs(scene, 200, 50);
+    for (const keyCode of [50, 51, 52, 53, 54]) {
+      s.keysByCode.get(keyCode)?.emit('down', {}, { repeat: false });
+      s.renderOverlays();
+      expect(scene.getTurretShowcaseState().open, `key ${keyCode} keeps Showcase closed`).toBe(false);
+      expect(s.armoryNoticeLabel.text, `key ${keyCode} notice`).toMatch(/^灰烬不足（需 \d+）：解锁 /);
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+    }
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    setItemSpy.mockRestore();
+    chimeSpy.mockRestore();
+    fireSpy.mockRestore();
+    s.events.emit('shutdown');
+
+    // --- (d) Turret slot subtitles across all 5 states + live cache invalidation + max-cost width fit ---
+    const subScene = new AshtideScene();
+    subScene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 220,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    subScene.create();
+    const ss = subScene as unknown as Wave18ASceneAccess;
+    ss.openArmory(0);
+    ss.renderOverlays();
+
+    // Desktop mode: selected, unlocked, affordable locked, unaffordable locked
+    expect(ss.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(ss.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+    expect(ss.armoryTurretSlots[2]!.subText.text).toBe('已解锁 · 点击装配');
+    expect(ss.armoryTurretSlots[2]!.subText.style.color).toBe('#93c5fd');
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('可解锁 · 80 灰烬');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#fbbf24');
+    expect(ss.armoryTurretSlots[3]!.subText.text).toBe('160 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[3]!.subText.style.color).toBe('#94a3b8');
+    expect(ss.armoryTurretSlots[5]!.subText.text).toBe('260 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+    // Cache invalidation on canAfford change (100 -> 20 Ash flips slot 1 from 可解锁 to 点击试射 immediately)
+    subScene.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 220,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    ss.renderOverlays();
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 点击试射');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+
+    // Cache invalidation on touch mode switch (desktop -> touch flips subtitles immediately without manual reset)
+    ss.input.emit('pointerdown', {
+      id: 60,
+      x: 24,
+      y: 84,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    ss.input.emit('pointerup', {
+      id: 60,
+      x: 24,
+      y: 84,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    ss.renderOverlays();
+    expect(ss.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(ss.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+    expect(ss.armoryTurretSlots[2]!.subText.text).toBe('已解锁 · 轻点装配');
+    expect(ss.armoryTurretSlots[2]!.subText.style.color).toBe('#93c5fd');
+    expect(ss.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 轻点试射');
+    expect(ss.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+    expect(ss.armoryTurretSlots[5]!.subText.text).toBe('260 灰烬 · 轻点试射');
+    expect(ss.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+    // Width fit check for max cost (250 & catalog max 260) inside turret slot width (234px - 20px horizontal margin)
+    const slotInnerMaxPx = ss.getArmoryTurretSlotRect(0).w - 20;
+    for (const candidate of [
+      '250 灰烬 · 轻点试射',
+      '250 灰烬 · 点击试射',
+      '260 灰烬 · 轻点试射',
+      '260 灰烬 · 点击试射',
+      '可解锁 · 260 灰烬',
+      '未解锁 · 260 灰烬',
+    ]) {
+      expect(measure12px(candidate), `subtitle width fit: ${candidate}`).toBeLessThanOrEqual(
+        slotInnerMaxPx - 16,
+      );
+    }
+
+    ss.events.emit('shutdown');
+
+    // devCardsReadOnly (?cards=all): keeps '未解锁 · <cost> 灰烬' in #94a3b8 & clicking locked slot keeps Showcase closed
+    const prevSearch = win.location.search;
+    win.location.search = '?cards=all';
+    try {
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      const devSetItemSpy = vi.spyOn(storage, 'setItem');
+      const devScene = new AshtideScene();
+      devScene.create();
+      const ds = devScene as unknown as Wave18ASceneAccess;
+      ds.openArmory(0);
+      ds.renderOverlays();
+
+      expect(ds.armoryTurretSlots[1]!.subText.text).toBe('未解锁 · 80 灰烬');
+      expect(ds.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+      expect(ds.armoryTurretSlots[5]!.subText.text).toBe('未解锁 · 260 灰烬');
+      expect(ds.armoryTurretSlots[5]!.subText.style.color).toBe('#94a3b8');
+
+      const devSlot1 = ds.getArmoryTurretSlotRect(1);
+      leftClick(ds, devSlot1.x + devSlot1.w * 0.5, devSlot1.y + devSlot1.h * 0.5);
+      expect(devScene.getTurretShowcaseState().open).toBe(false);
+      expect(ds.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+      expect(devSetItemSpy).toHaveBeenCalledTimes(0);
+
+      devSetItemSpy.mockRestore();
+      ds.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+
+    // --- Wave-18A Red-Team R1 [P1] Cross-tab stale-Ash / Tab-B-unlocked race guards + hardening ---
+    {
+      // 1. Pointer click on muted '80 灰烬 · 点击试射' after Tab B grants Ash (20 -> 100):
+      //    MUST NOT silently spend 80 Ash or unlock ridgebreaker! Opens 'preview' Showcase with 0 writes, armoryInputLockMs >= 180, emerald CTA '解锁并试射 (-80)'.
+      const raceStorage = createMemoryStorage();
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 20,
+        totalAshEarned: 20,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = raceStorage;
+      const raceScene = new AshtideScene();
+      raceScene.create();
+      type RaceSceneAccess = Wave18ASceneAccess & {
+        armoryInputLockMs: number;
+        armoryMidRunRestartArmed: boolean;
+        showcaseLaunchLabel: { text: string; visible: boolean };
+      };
+      const rs = raceScene as unknown as RaceSceneAccess;
+      rs.openArmory(0);
+      rs.renderOverlays();
+      expect(rs.armoryTurretSlots[1]!.subText.text).toBe('80 灰烬 · 点击试射');
+
+      // Tab B writes ash: 100 to localStorage BEFORE Tab A renders/syncs
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const raceSetSpy = vi.spyOn(raceStorage, 'setItem');
+      rs.armoryMidRunRestartArmed = true;
+      const rSlot1 = rs.getArmoryTurretSlotRect(1);
+      leftClick(rs, rSlot1.x + rSlot1.w * 0.5, rSlot1.y + rSlot1.h * 0.5);
+
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().ash).toBe(100);
+      expect(raceScene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+      expect(rs.armoryMidRunRestartArmed).toBe(false);
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(raceScene.getTurretShowcaseState().open).toBe(true);
+      expect(raceScene.getTurretShowcaseState().mode).toBe('preview');
+      expect(raceScene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      rs.renderOverlays();
+      expect(rs.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+      // Close Showcase & verify 0 idle redraws after returning to Armory
+      advanceMs(raceScene, 200, 50);
+      leftClick(rs, closeCx, closeCy);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+      rs.renderOverlays();
+      const idleClearsAfterClose = rs.overlayGfx.clearCalls;
+      for (let f = 0; f < 30; f += 1) {
+        raceScene.update(2000 + f * 16.67, 16.67);
+      }
+      expect(rs.overlayGfx.clearCalls).toBe(idleClearsAfterClose);
+
+      // 2. Pointer click on muted '120 灰烬 · 点击试射' (mawbore, slot 2) after Tab B unlocks mawbore (keeping ashrain selected):
+      //    MUST NOT silently select mawbore or write localStorage! Opens 'preview' Showcase with selectedTurretId unchanged.
+      expect(rs.armoryTurretSlots[2]!.subText.text).toBe('120 灰烬 · 点击试射');
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 100,
+        totalAshEarned: 220,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      raceSetSpy.mockClear();
+      const rSlot2 = rs.getArmoryTurretSlotRect(2);
+      leftClick(rs, rSlot2.x + rSlot2.w * 0.5, rSlot2.y + rSlot2.h * 0.5);
+
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(raceScene.getTurretShowcaseState().open).toBe(true);
+      expect(raceScene.getTurretShowcaseState().mode).toBe('preview');
+      expect(raceScene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+      advanceMs(raceScene, 200, 50);
+      leftClick(rs, closeCx, closeCy);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+
+      // 3. Keyboard [4] (cinderlob, index 3, cost 160) while Tab A shows unaffordable (ash=100) after Tab B earns ash=300:
+      //    MUST NOT silently spend 160 Ash or open Showcase; refreshes Armory with single-line notice <= 450px & armoryInputLockMs >= 180.
+      advanceMs(raceScene, 200, 50);
+      saveMetaSave(raceStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        totalAshEarned: 420,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      raceSetSpy.mockClear();
+      rs.keysByCode.get(52)?.emit('down', undefined, { repeat: false }); // key [4] -> index 3 (cinderlob, cost 160)
+      expect(raceSetSpy).toHaveBeenCalledTimes(0);
+      expect(raceScene.getMetaStore().getState().ash).toBe(300);
+      expect(raceScene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain', 'mawbore']);
+      expect(raceScene.getTurretShowcaseState().open).toBe(false);
+      expect(rs.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      rs.renderOverlays();
+      expect(rs.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(measure12px(rs.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(rs.armoryTurretSlots[3]!.subText.text).toBe('可解锁 · 160 灰烬');
+
+      raceSetSpy.mockRestore();
+      rs.events.emit('shutdown');
+
+      // 4. Hardening: saveFailed === true + pointer click on unaffordable locked slot preserves single-line save-error suffix on return
+      const failBacking = createMemoryStorage();
+      saveMetaSave(failBacking, {
+        ...createDefaultMetaSaveData(),
+        ash: 20,
+        totalAshEarned: 20,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      let blockFailWrites = true;
+      win.localStorage = {
+        getItem: (k: string) => failBacking.getItem(k),
+        setItem: (k: string, v: string) => {
+          if (blockFailWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          failBacking.setItem(k, v);
+        },
+        removeItem: (k: string) => failBacking.removeItem(k),
+      };
+      const failScene = new AshtideScene();
+      failScene.create();
+      const fs = failScene as unknown as RaceSceneAccess;
+      // Trigger a failed save write so getLastSaveResult().ok === false
+      failScene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(failScene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      fs.openArmory(0);
+      fs.renderOverlays();
+      const fSlot1 = fs.getArmoryTurretSlotRect(1);
+      leftClick(fs, fSlot1.x + fSlot1.w * 0.5, fSlot1.y + fSlot1.h * 0.5);
+      expect(failScene.getTurretShowcaseState().open).toBe(true);
+      expect(failScene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      advanceMs(failScene, 200, 50);
+      leftClick(fs, closeCx, closeCy);
+      expect(failScene.getTurretShowcaseState().open).toBe(false);
+      fs.renderOverlays();
+      expect(fs.armoryNoticeLabel.text).toContain('⚠ 未能写入存档');
+      expect(measure12px(fs.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      blockFailWrites = false;
+      fs.events.emit('shutdown');
+    }
+  });
+
+  it('46. Wave-19 Bug 1 [P1]: Cross-tab stale-UI Armory card/bonus clicks NEVER silently spend Ash or buy escalated bonus tiers, arm 180ms lock, keep notices <= 450px single-line, and preserve devCardsReadOnly & saveFailed parity', () => {
+    const measure12px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return w;
+    };
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: measure12px(str) }),
+      },
+    };
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+
+    type Wave19Bug1Access = SceneTestAccess & {
+      armoryNotice: string;
+      armoryInputLockMs: number;
+      armoryMidRunRestartArmed: boolean;
+      armoryCardSlots: Array<{
+        titleText: { text: string; visible: boolean; style: { color: string } };
+        subText: { text: string; visible: boolean; style: { color: string } };
+      }>;
+      armoryBonusSlots: Array<{
+        titleText: { text: string; visible: boolean; style: { color: string } };
+        subText: { text: string; visible: boolean; style: { color: string } };
+      }>;
+      getArmoryCardSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+      getArmoryBonusSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+    };
+
+    const emitTouchTap = (sTarget: SceneTestAccess, pointerId: number, x: number, y: number): void => {
+      sTarget.input.emit('pointerdown', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      sTarget.input.emit('pointerup', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // --- Bug 1a: Cross-tab unaffordable -> affordable rule card slot click ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 10,
+        totalAshEarned: 10,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug1Access;
+      const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryCardSlots[0]!.subText.style.color).toBe('#94a3b8');
+
+      // Tab B earns 100 Ash (enough for slot 0 card 'chassis-cold-bore-chamber', cost 65)
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 100,
+        totalAshEarned: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const setItemSpy = vi.spyOn(storage, 'setItem');
+      s.armoryMidRunRestartArmed = true;
+      const card0 = s.getArmoryCardSlotRect(0);
+      const card0Cx = card0.x + card0.w * 0.5;
+      const card0Cy = card0.y + card0.h * 0.5;
+
+      // 1st click: MUST NOT silently spend 65 Ash or write localStorage!
+      leftClick(s, card0Cx, card0Cy);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      expect(scene.getMetaStore().getState().ash).toBe(100);
+      expect(scene.getMetaStore().getState().unlockedCardIds).not.toContain(
+        'chassis-cold-bore-chamber',
+      );
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(s.armoryNoticeLabel.text).toContain('65');
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+      expect(s.armoryCardSlots[0]!.subText.style.color).toBe('#fbbf24');
+
+      // Click during 180ms lock is blocked
+      leftClick(s, card0Cx, card0Cy);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      expect(scene.getMetaStore().getState().ash).toBe(100);
+
+      // 2nd click after 180ms lock cleanly purchases the card!
+      advanceMs(scene, 200, 50);
+      leftClick(s, card0Cx, card0Cy);
+      expect(scene.getMetaStore().getState().ash).toBe(35);
+      expect(scene.getMetaStore().getState().unlockedCardIds).toContain(
+        'chassis-cold-bore-chamber',
+      );
+      expect(setItemSpy.mock.calls.length).toBeGreaterThan(0);
+
+      setItemSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Bug 1b: Cross-tab unaffordable -> affordable bonus slot click (touch path too!) ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 5,
+        totalAshEarned: 5,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug1Access;
+      const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#94a3b8');
+
+      // Tab B earns 60 Ash (enough for Lv.1 hull_reinforce, cost 20)
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 60,
+        totalAshEarned: 60,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const setItemSpy = vi.spyOn(storage, 'setItem');
+      const bonus0 = s.getArmoryBonusSlotRect(0);
+      const bonus0Cx = bonus0.x + bonus0.w * 0.5;
+      const bonus0Cy = bonus0.y + bonus0.h * 0.5;
+
+      emitTouchTap(s, 11, bonus0Cx, bonus0Cy);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      expect(scene.getMetaStore().getState().ash).toBe(60);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(s.armoryNoticeLabel.text).toContain('20');
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+      expect(s.armoryBonusSlots[0]!.subText.style.color).toBe('#fbbf24');
+
+      // 2nd tap after 180ms lock upgrades Lv.0 -> Lv.1 cleanly
+      advanceMs(scene, 200, 50);
+      emitTouchTap(s, 12, bonus0Cx, bonus0Cy);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(scene.getMetaStore().getState().ash).toBe(40);
+
+      setItemSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Bug 1c: Cross-tab bonus price escalation (Lv.0 20 Ash -> Tab B upgrades to Lv.1, next tier 85 Ash) ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 200,
+        totalAshEarned: 200,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug1Access;
+      const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryBonusSlots[0]!.titleText.text).toContain('Lv.0/5');
+      expect(s.armoryBonusSlots[0]!.subText.text).toContain('20');
+
+      // Tab B buys Lv.1 (cost 20 -> remaining 180 Ash, next tier escalates to 85 Ash!)
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 180,
+        totalAshEarned: 200,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const setItemSpy = vi.spyOn(storage, 'setItem');
+      const bonus0 = s.getArmoryBonusSlotRect(0);
+      const bonus0Cx = bonus0.x + bonus0.w * 0.5;
+      const bonus0Cy = bonus0.y + bonus0.h * 0.5;
+
+      // 1st click MUST NOT silently spend 85 Ash for Lv.2!
+      leftClick(s, bonus0Cx, bonus0Cy);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(scene.getMetaStore().getState().ash).toBe(180);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(s.armoryNoticeLabel.text).toContain('Lv.1');
+      expect(s.armoryNoticeLabel.text).toContain('85');
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+      expect(s.armoryBonusSlots[0]!.titleText.text).toContain('Lv.1/5');
+      expect(s.armoryBonusSlots[0]!.subText.text).toContain('85');
+
+      // 2nd click after 180ms lock cleanly buys Lv.2 (-85 Ash -> 95 Ash)
+      advanceMs(scene, 200, 50);
+      leftClick(s, bonus0Cx, bonus0Cy);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
+      expect(scene.getMetaStore().getState().ash).toBe(95);
+      expect(s.armoryNotice).toContain('Lv.2');
+      expect(s.armoryNotice).toContain('-85 灰烬');
+
+      setItemSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Bug 1d: Cross-tab bonus maxed (Lv.5) & card already unlocked in Tab B + devCardsReadOnly & saveFailed parity ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 10,
+        totalAshEarned: 10,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug1Access;
+      const noticeWrap = s.armoryNoticeLabel.style.wordWrap;
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 500,
+        totalAshEarned: 1500,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 5 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const setItemSpy = vi.spyOn(storage, 'setItem');
+
+      // Card already unlocked in Tab B -> 0 writes, clean 存档已同步 notice
+      const card0 = s.getArmoryCardSlotRect(0);
+      leftClick(s, card0.x + card0.w * 0.5, card0.y + card0.h * 0.5);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      expect(scene.getMetaStore().getState().ash).toBe(500);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(s.armoryNoticeLabel.text).toContain('已入池');
+      expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+      // Bonus maxed to Lv.5 in Tab B -> test from fresh scene where bonus 0 is still Lv.0 pre-sync
+      setItemSpy.mockRestore();
+      s.events.emit('shutdown');
+
+      const maxStorage = createMemoryStorage();
+      saveMetaSave(maxStorage, {
+        ...base,
+        ash: 10,
+        totalAshEarned: 10,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = maxStorage;
+      const maxScene = new AshtideScene();
+      maxScene.create();
+      const ms = maxScene as unknown as Wave19Bug1Access;
+      ms.openArmory(0);
+      ms.renderOverlays();
+
+      saveMetaSave(maxStorage, {
+        ...base,
+        ash: 500,
+        totalAshEarned: 1500,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 5 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const maxSetSpy = vi.spyOn(maxStorage, 'setItem');
+      const bonus0 = ms.getArmoryBonusSlotRect(0);
+      leftClick(ms, bonus0.x + bonus0.w * 0.5, bonus0.y + bonus0.h * 0.5);
+      expect(maxSetSpy).toHaveBeenCalledTimes(0);
+      expect(maxScene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(5);
+      expect(maxScene.getMetaStore().getState().ash).toBe(500);
+      expect(ms.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      ms.renderOverlays();
+      expect(ms.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(ms.armoryNoticeLabel.text).toContain('已达最高等级');
+      expect(measure12px(ms.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(ms.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+      maxSetSpy.mockRestore();
+      ms.events.emit('shutdown');
+
+      // devCardsReadOnly (?cards=all) parity: cross-tab Ash/level changes still refuse with read-only notice & 0 writes
+      const prevSearch = win.location.search;
+      win.location.search = '?cards=all';
+      try {
+        const devStorage = createMemoryStorage();
+        saveMetaSave(devStorage, {
+          ...base,
+          ash: 10,
+          totalAshEarned: 10,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        win.localStorage = devStorage;
+        const devScene = new AshtideScene();
+        devScene.create();
+        const ds = devScene as unknown as Wave19Bug1Access;
+        ds.openArmory(0);
+        saveMetaSave(devStorage, {
+          ...base,
+          ash: 400,
+          totalAshEarned: 400,
+          bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const devSetSpy = vi.spyOn(devStorage, 'setItem');
+        const dCard0 = ds.getArmoryCardSlotRect(0);
+        leftClick(ds, dCard0.x + dCard0.w * 0.5, dCard0.y + dCard0.h * 0.5);
+        expect(ds.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+        expect(devSetSpy).toHaveBeenCalledTimes(0);
+
+        const dBonus0 = ds.getArmoryBonusSlotRect(0);
+        leftClick(ds, dBonus0.x + dBonus0.w * 0.5, dBonus0.y + dBonus0.h * 0.5);
+        expect(ds.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+        expect(devSetSpy).toHaveBeenCalledTimes(0);
+
+        devSetSpy.mockRestore();
+        ds.events.emit('shutdown');
+      } finally {
+        win.location.search = prevSearch;
+      }
+
+      // saveFailed === true parity: single-line '⚠ 未能写入存档' suffix stays <= 450px on both bonus & card sync notices
+      let blockWrites = true;
+      const failBacking2 = createMemoryStorage();
+      saveMetaSave(failBacking2, {
+        ...base,
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = {
+        getItem: (k: string) => failBacking2.getItem(k),
+        setItem: (k: string, v: string) => {
+          if (blockWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          failBacking2.setItem(k, v);
+        },
+        removeItem: (k: string) => failBacking2.removeItem(k),
+      };
+      const failScene2 = new AshtideScene();
+      failScene2.create();
+      const fs2 = failScene2 as unknown as Wave19Bug1Access;
+      // Trigger persistent saveFailed === true via un-flushed hull_reinforce Lv.1 mutation
+      failScene2.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(failScene2.getMetaStore().getLastSaveResult().ok).toBe(false);
+      fs2.openArmory(0);
+      fs2.renderOverlays();
+      // Tab B writes ash=400 & ash_salvage=3 (longest bonus name '灰烬收集器', nextCost 275) without flushing hull_reinforce
+      saveMetaSave(failBacking2, {
+        ...base,
+        ash: 400,
+        totalAshEarned: 800,
+        bonusLevels: { ...base.bonusLevels, ash_salvage: 3 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const fBonus3 = fs2.getArmoryBonusSlotRect(3); // ash_salvage
+      leftClick(fs2, fBonus3.x + fBonus3.w * 0.5, fBonus3.y + fBonus3.h * 0.5);
+      fs2.renderOverlays();
+      expect(fs2.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(fs2.armoryNoticeLabel.text).toContain('⚠ 未能写入存档');
+      expect(measure12px(fs2.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(fs2.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+      blockWrites = false;
+      fs2.events.emit('shutdown');
+
+      // Card sync notice under saveFailed === true
+      const failBacking3 = createMemoryStorage();
+      saveMetaSave(failBacking3, {
+        ...base,
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      blockWrites = true;
+      win.localStorage = {
+        getItem: (k: string) => failBacking3.getItem(k),
+        setItem: (k: string, v: string) => {
+          if (blockWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          failBacking3.setItem(k, v);
+        },
+        removeItem: (k: string) => failBacking3.removeItem(k),
+      };
+      const failScene3 = new AshtideScene();
+      failScene3.create();
+      const fs3 = failScene3 as unknown as Wave19Bug1Access;
+      failScene3.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(failScene3.getMetaStore().getLastSaveResult().ok).toBe(false);
+      fs3.openArmory(0);
+      fs3.renderOverlays();
+      saveMetaSave(failBacking3, {
+        ...base,
+        ash: 400,
+        totalAshEarned: 400,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const fCard3 = fs3.getArmoryCardSlotRect(3); // 薄壳死斗 (cost 95)
+      leftClick(fs3, fCard3.x + fCard3.w * 0.5, fCard3.y + fCard3.h * 0.5);
+      fs3.renderOverlays();
+      expect(fs3.armoryNoticeLabel.text).toContain('存档已同步');
+      expect(fs3.armoryNoticeLabel.text).toContain('⚠ 未能写入存档');
+      expect(measure12px(fs3.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(fs3.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+      blockWrites = false;
+      fs3.events.emit('shutdown');
+    }
+  });
+
+  it('47. Wave-19 Bug 2 [P2]: Expanded portrait touch hit rects (>= 44px CSS on 390x844) activate on touch slop margins, stay strictly ignored on desktop clicks, and preserve Settlement 604..614 & Armory gaps', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.location.search = '';
+
+    type Wave19Bug2Access = SceneTestAccess & {
+      armoryInputLockMs: number;
+      touchArmoryPressedTargetId: string | null;
+      touchSettlementPressedTargetId: string | null;
+    };
+
+    const emitTouchTap = (
+      sTarget: SceneTestAccess,
+      pointerId: number,
+      x: number,
+      y: number,
+      onDown?: () => void,
+    ): void => {
+      sTarget.input.emit('pointerdown', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      onDown?.();
+      sTarget.input.emit('pointerup', {
+        id: pointerId,
+        x,
+        y,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    const emitDesktopClick = (sTarget: SceneTestAccess, x: number, y: number): void => {
+      sTarget.input.emit('pointerdown', {
+        id: 0,
+        x,
+        y,
+        button: 0,
+        wasTouch: false,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      sTarget.input.emit('pointerup', {
+        id: 0,
+        x,
+        y,
+        button: 0,
+        wasTouch: false,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // --- Part A: Touch scene verifies ALL expanded touch slop margins succeed cleanly ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug2Access;
+
+      // 1. Armory Preview upward touch slop (y=134 inside TOUCH_ARMORY_PREVIEW_HIT_RECT 132..180) opens Showcase
+      s.openArmory(0);
+      emitTouchTap(s, 1, ARMORY_PREVIEW_BTN.x + 20, 134, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('preview');
+      });
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+      advanceMs(scene, 200, 50);
+
+      // 2. TOUCH_SHOWCASE_PREV_HIT_RECT & TOUCH_SHOWCASE_NEXT_HIT_RECT (62x62, 9px slop): tap 8px outside visual edges!
+      const nextSlopX = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w + 8; // 504 inside 443..505
+      const nextSlopY = SHOWCASE_NEXT_BTN.y - 8; // 134 inside 133..195
+      emitTouchTap(s, 2, nextSlopX, nextSlopY, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_next');
+      });
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+      const prevSlopX = SHOWCASE_PREV_BTN.x - 8; // 36 inside 35..97
+      const prevSlopY = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h + 8; // 194 inside 133..195
+      emitTouchTap(s, 3, prevSlopX, prevSlopY, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_prev');
+      });
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+
+      // 3. TOUCH_SHOWCASE_CLOSE_HIT_RECT (y=759..821): tap at top slop (y=761) AND bottom slop (y=819)
+      const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+      emitTouchTap(s, 4, closeCx, 761, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_close');
+      });
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      advanceMs(scene, 200, 50);
+
+      emitTouchTap(s, 5, ARMORY_PREVIEW_BTN.x + 20, 155);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      advanceMs(scene, 200, 50);
+      emitTouchTap(s, 6, closeCx, 819, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_close');
+      });
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      advanceMs(scene, 200, 50);
+
+      // 4. TOUCH_SHOWCASE_LAUNCH_HIT_RECT (y=759..821): tap at top slop (y=761) AND bottom slop (y=819)
+      const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+      emitTouchTap(s, 7, ARMORY_PREVIEW_BTN.x + 20, 155);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      advanceMs(scene, 200, 50);
+      const simBeforeShowcaseTop = s.sim;
+      emitTouchTap(s, 8, launchCx, 761, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_launch');
+      });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.sim).not.toBe(simBeforeShowcaseTop);
+
+      s.openArmory(0);
+      emitTouchTap(s, 9, ARMORY_PREVIEW_BTN.x + 20, 155);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      advanceMs(scene, 200, 50);
+      const simBeforeShowcaseBottom = s.sim;
+      emitTouchTap(s, 10, launchCx, 819, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('showcase_launch');
+      });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.sim).not.toBe(simBeforeShowcaseBottom);
+
+      // 5. TOUCH_ARMORY_RESUME_HIT_RECT & TOUCH_ARMORY_MIDRUN_LAUNCH_HIT_RECT (y=781..843)
+      s.openArmory(0);
+      emitTouchTap(s, 11, 100, 783, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('resume');
+      });
+      expect(s.armoryOpen).toBe(false);
+
+      s.openArmory(0);
+      const simBeforeMidRunSlop = s.sim;
+      emitTouchTap(s, 12, 350, 841, () => {
+        expect(s.touchArmoryPressedTargetId).toBe('launch');
+      });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.sim).not.toBe(simBeforeMidRunSlop);
+
+      // 6. TOUCH_ARMORY_LAUNCH_HIT_RECT (end-screen Armory, y=781..843): y=783 AND y=841 both launch!
+      for (const tapY of [783, 841] as const) {
+        s.sim.phase = 'defeat';
+        s.consumeSimEvents([
+          { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+        ]);
+        advanceMs(scene, 360, 60);
+        s.openArmory(0);
+        const simBeforeEndLaunch = s.sim;
+        emitTouchTap(s, 20 + tapY, 270, tapY, () => {
+          expect(s.touchArmoryPressedTargetId).toBe('launch');
+        });
+        expect(s.armoryOpen).toBe(false);
+        expect(s.sim).not.toBe(simBeforeEndLaunch);
+      }
+
+      // 7. Settlement touch slop: CTA upward slop (y=552), Quick Restart downward slop (y=672), AND 604..614 gap strictly non-activating!
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      ]);
+      advanceMs(scene, 950, 50);
+      const simOnSettlement = s.sim;
+      const ctaCx = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+      const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5;
+
+      // Gap 604..614 (y=605, 609, 613) AND milestone bar above CTA (y=550) MUST NOT activate!
+      for (const gapY of [550, 605, 609, 613] as const) {
+        emitTouchTap(s, 100 + gapY, ctaCx, gapY, () => {
+          expect(s.touchSettlementPressedTargetId).toBeNull();
+        });
+        expect(s.armoryOpen).toBe(false);
+        expect(s.sim).toBe(simOnSettlement);
+      }
+
+      // CTA upward slop (y=552 inside 551..604) opens Armory cleanly!
+      emitTouchTap(s, 120, ctaCx, 552, () => {
+        expect(s.touchSettlementPressedTargetId).toBe('cta');
+      });
+      expect(s.armoryOpen).toBe(true);
+      expect(s.sim).toBe(simOnSettlement);
+
+      // Fresh defeat for Quick Restart downward slop (y=672 inside 614..675)
+      advanceMs(scene, 260, 50);
+      emitTouchTap(s, 121, 270, 812); // launch fresh run
+      expect(s.armoryOpen).toBe(false);
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      ]);
+      advanceMs(scene, 950, 50);
+      const simBeforeQuickRestart = s.sim;
+
+      emitTouchTap(s, 122, restartCx, 672, () => {
+        expect(s.touchSettlementPressedTargetId).toBe('restart');
+      });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.sim).not.toBe(simBeforeQuickRestart);
+      expect(s.sim.phase).toBe('combat');
+
+      s.events.emit('shutdown');
+    }
+
+    // --- Part B: Desktop scene verifies ALL expanded slop margins remain STRICT (miss on desktop!) ---
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, {
+        ...createDefaultMetaSaveData(),
+        ash: 300,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave19Bug2Access;
+      s.openArmory(0);
+
+      // Desktop clicks in Armory slop margins miss!
+      const simBeforeDesktop = s.sim;
+      emitDesktopClick(s, ARMORY_PREVIEW_BTN.x + 20, 134); // above ARMORY_PREVIEW_BTN.y (142)
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      emitDesktopClick(s, 100, 783); // above ARMORY_RESUME_BTN.y (788)
+      emitDesktopClick(s, 100, 841); // below ARMORY_RESUME_BTN bottom (836)
+      emitDesktopClick(s, 350, 783); // above ARMORY_MIDRUN_LAUNCH_BTN.y (788)
+      emitDesktopClick(s, 350, 841); // below ARMORY_MIDRUN_LAUNCH_BTN bottom (836)
+      expect(s.armoryOpen).toBe(true);
+      expect(s.sim).toBe(simBeforeDesktop);
+
+      // Desktop clicks in Showcase slop margins miss!
+      emitDesktopClick(s, ARMORY_PREVIEW_BTN.x + 20, 155);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      advanceMs(scene, 200, 50);
+
+      emitDesktopClick(s, SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w + 8, SHOWCASE_NEXT_BTN.y - 8);
+      emitDesktopClick(s, SHOWCASE_PREV_BTN.x - 8, SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h + 8);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+
+      const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+      const closeCx = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+      emitDesktopClick(s, launchCx, 761);
+      emitDesktopClick(s, launchCx, 819);
+      emitDesktopClick(s, closeCx, 761);
+      emitDesktopClick(s, closeCx, 819);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.sim).toBe(simBeforeDesktop);
+
+      // Desktop click on Settlement Quick Restart downward slop (y=672) remains strict (does NOT quick-restart; opens Armory per desktop canvas rule)
+      emitDesktopClick(s, closeCx, SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5);
+      advanceMs(scene, 200, 50);
+      emitDesktopClick(s, 100, 812); // resume
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      ]);
+      advanceMs(scene, 950, 50);
+      const simDesktopSettlement = s.sim;
+      emitDesktopClick(s, SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5, 672);
+      expect(s.sim).toBe(simDesktopSettlement); // did NOT quick-restart!
+      expect(s.armoryOpen).toBe(true); // desktop outside-quick-restart click opens Armory
+
+      s.events.emit('shutdown');
+    }
   });
 });

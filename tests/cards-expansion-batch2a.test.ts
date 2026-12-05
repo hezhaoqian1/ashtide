@@ -256,7 +256,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       ['ballistics-casing-bypass', ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot']],
       ['ballistics-scorch-fuel-air', ['ballistics-ember-detonator']],
       ['ballistics-pain-shackle', ['ballistics-arc-conductor', 'ballistics-arc-pylon-beacon']],
-      ['survival-kinetic-bulwark-slam', ['survival-aegis-discharge', 'survival-emergency-purge-shield']],
+      ['survival-kinetic-bulwark-slam', ['survival-emergency-purge-shield', 'tide-blood-surge']],
     ];
     for (const [cardId, partners] of synergyChecks) {
       expect(getActiveSynergyPartners(cardId, partners)).toEqual(partners);
@@ -1653,15 +1653,14 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       includeExpansionCards: true,
     });
     keepCombatOpen(syn5049);
+    // #50 + #16 purge-bulwark loop (#49 and #50 now share exclusiveGroup: 'barrier_engine' and are mutually exclusive)
     syn5049.tide = 2;
-    expect(applyUpgradeCard(syn5049, 'survival-aegis-discharge')).toBe(true);
+    expect(applyUpgradeCard(syn5049, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(syn5049, 'survival-kinetic-bulwark-slam')).toBe(true);
-    syn5049.cardMods.ventBarrierHp = 14; // start below 16
-    syn5049.ashers.push(makeTestAsher({ id: 603, x: TURRET_X, y: 650, hp: 5000, maxHp: 5000 }));
-    // Fire in Tier 0 until #49 forges +4 shield -> barrier rises to >= 18 (>= 16)!
-    stepAndCollect(syn5049, 40, { aimX: TURRET_X, aimY: 650, holdFire: true, throttleTier: 0 });
-    expect(syn5049.cardMods.ventBarrierHp).toBeGreaterThanOrEqual(18);
+    expect(applyUpgradeCard(syn5049, 'survival-aegis-discharge')).toBe(false);
+    syn5049.cardMods.ventBarrierHp = 18;
     syn5049.ashers.push(
+      makeTestAsher({ id: 603, x: TURRET_X, y: 650, hp: 5000, maxHp: 5000 }),
       makeTestAsher({
         id: 604,
         x: TURRET_X,
@@ -1676,11 +1675,11 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
   });
 
   it('200-asher stress guardrail + tick-by-tick determinism, JSON round-trip hash parity, baseline 20-card hash parity, and full Batch 2A hash sensitivity', () => {
-    // 1. 200-asher stress with all 5 Batch 2A cards + #36 + #49
+    // 1. 200-asher stress with all 5 Batch 2A cards + #36 + #16 (#49 excluded by #50 barrier_engine)
     const stress = createSimState(7001, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
-        damage: 45,
+        damage: 80,
         fireRate: 6,
         heatPerShot: 14,
         coolRate: 25,
@@ -1694,10 +1693,12 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(stress);
     stress.tide = 5;
     expect(applyUpgradeCard(stress, 'ballistics-ember-detonator')).toBe(true);
+    expect(applyUpgradeCard(stress, 'survival-emergency-purge-shield')).toBe(true);
     for (const id of BATCH_2A_IDS) {
       expect(applyUpgradeCard(stress, id)).toBe(true);
     }
-    expect(applyUpgradeCard(stress, 'survival-aegis-discharge')).toBe(true);
+    // #49 and #50 share exclusiveGroup: 'barrier_engine'
+    expect(applyUpgradeCard(stress, 'survival-aegis-discharge')).toBe(false);
 
     for (let i = 0; i < 200; i += 1) {
       const laneX = 95 + (i % 5) * 85;
@@ -1798,7 +1799,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
             ? key === 'emberVolleyPlants'
               ? [1, 1]
               : [...cur, 'probe-id']
-            : cur + 1;
+            : (cur ?? 0) + 1;
       expect(hashSimState(copy)).not.toBe(baseHash);
     }
 

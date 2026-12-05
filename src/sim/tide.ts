@@ -1,3 +1,8 @@
+import {
+  ASHLING_ELITE_DEBUT_TIDE,
+  EXPANSION_ELITE_SCHEDULE,
+  type AshlingEliteTideSchedule,
+} from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import {
   TIDEBRINGER_BY_ID,
@@ -6,6 +11,9 @@ import {
 } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
+  MAX_TOTAL_ASHERS,
+  applyEliteAffixToSpec,
+  isEliteAffixAllowedOnTide,
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
   resolveShieldBlocksPierce,
@@ -86,20 +94,12 @@ function computeSpawnSlotMinRatio(
   candX: number,
   candY: number,
   radius: number,
+  cutoffRatio = Number.NEGATIVE_INFINITY,
 ): number {
   let minRatio = Number.POSITIVE_INFINITY;
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
-    if (
-      other.hp <= 0 ||
-      !Number.isFinite(other.x) ||
-      !Number.isFinite(other.y) ||
-      !Number.isFinite(other.radius) ||
-      other.radius <= 0
-    ) {
-      continue;
-    }
     const sumR = radius + other.radius;
     const dy = candY - other.y;
     const absDy = dy < 0 ? -dy : dy;
@@ -114,6 +114,9 @@ function computeSpawnSlotMinRatio(
     const ratio = Math.hypot(dx, dy) / sumR;
     if (ratio < minRatio) {
       minRatio = ratio;
+      if (minRatio <= cutoffRatio) {
+        return minRatio;
+      }
     }
   }
   return minRatio;
@@ -136,114 +139,141 @@ function resolveForcedTimeoutSpawnPos(
   const rowStepY = Math.max(radius * 2, 20);
   const fullSpan = Math.max(0, rawMaxX - rawMinX);
 
-  for (let row = 0; row <= FORCED_SPAWN_MAX_ROWS; row += 1) {
-    const candY = -radius - row * rowStepY;
-    let rowBestX = rawMinX;
-    let rowBestRatio = Number.NEGATIVE_INFINITY;
-
-    if (hasFullFlanks) {
-      const pMin = preferLeft ? rawMinX : fullRightFlankMin;
-      const pMax = preferLeft ? fullLeftFlankMax : rawMaxX;
-      const sMin = preferLeft ? fullRightFlankMin : rawMinX;
-      const sMax = preferLeft ? rawMaxX : fullLeftFlankMax;
-      const flankSlots = 8;
-      const totalSlots = flankSlots * 2;
-      for (let slot = 0; slot < totalSlots; slot += 1) {
-        const isPrimary = slot < flankSlots;
-        const fMin = isPrimary ? pMin : sMin;
-        const fMax = isPrimary ? pMax : sMax;
-        const candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
-        const ratio = computeSpawnSlotMinRatio(ashers, candX, candY, radius);
-        if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
-          forcedSpawnXScratch = candX;
-          forcedSpawnYScratch = candY;
-          return;
-        }
-        if (ratio > rowBestRatio + 1e-6) {
-          rowBestRatio = ratio;
-          rowBestX = candX;
-        }
-      }
-    } else {
-      const totalSlots = 24;
-      const clampedBase = clamp(baseX, rawMinX, rawMaxX);
-      const baseSlot =
-        fullSpan > 1e-6
-          ? clamp(
-              Math.round(((clampedBase - rawMinX) / fullSpan) * (totalSlots - 1)),
-              0,
-              totalSlots - 1,
-            )
-          : 0;
-      let leftSlot = preferLeft ? baseSlot : baseSlot - 1;
-      let rightSlot = preferLeft ? baseSlot + 1 : baseSlot;
-      let takeLeft = preferLeft;
-      for (let visited = 0; visited < totalSlots; visited += 1) {
-        let slotIdx: number;
-        if (leftSlot < 0) {
-          slotIdx = rightSlot;
-          rightSlot += 1;
-        } else if (rightSlot >= totalSlots) {
-          slotIdx = leftSlot;
-          leftSlot -= 1;
-        } else if (takeLeft) {
-          slotIdx = leftSlot;
-          leftSlot -= 1;
-          takeLeft = false;
-        } else {
-          slotIdx = rightSlot;
-          rightSlot += 1;
-          takeLeft = true;
-        }
-        const candX =
-          totalSlots > 1
-            ? rawMinX + (fullSpan * slotIdx) / (totalSlots - 1)
-            : rawMinX;
-        const ratio = computeSpawnSlotMinRatio(ashers, candX, candY, radius);
-        if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
-          forcedSpawnXScratch = candX;
-          forcedSpawnYScratch = candY;
-          return;
-        }
-        if (ratio > rowBestRatio + 1e-6) {
-          rowBestRatio = ratio;
-          rowBestX = candX;
-        }
-      }
-    }
-
-    if (rowBestRatio >= FORCED_SPAWN_MIN_RATIO) {
-      forcedSpawnXScratch = rowBestX;
-      forcedSpawnYScratch = candY;
-      return;
-    }
-  }
-
   let topMostEdgeY = Number.POSITIVE_INFINITY;
-  for (let ai = 0; ai < ashers.length; ai += 1) {
-    const other = ashers[ai]!;
-    if (
-      other.hp <= 0 ||
-      !Number.isFinite(other.x) ||
-      !Number.isFinite(other.y) ||
-      !Number.isFinite(other.radius) ||
-      other.radius <= 0
-    ) {
-      continue;
+  entryBandAshersScratch.length = 0;
+  try {
+    const asherLen = ashers.length;
+    for (let ai = 0; ai < asherLen; ai += 1) {
+      const other = ashers[ai]!;
+      if (
+        other.hp <= 0 ||
+        !Number.isFinite(other.x) ||
+        !Number.isFinite(other.y) ||
+        !Number.isFinite(other.radius) ||
+        other.radius <= 0
+      ) {
+        continue;
+      }
+      const topEdge = other.y - other.radius;
+      if (topEdge < 0 && topEdge < topMostEdgeY) {
+        topMostEdgeY = topEdge;
+      }
+      if (other.y <= -radius + (radius + other.radius) * 1.15) {
+        entryBandAshersScratch.push(other);
+      }
     }
-    const topEdge = other.y - other.radius;
-    if (topEdge < 0 && topEdge < topMostEdgeY) {
-      topMostEdgeY = topEdge;
+
+    const cutoffFloor = FORCED_SPAWN_MIN_RATIO - 1e-4;
+    const cutoffCeil = FORCED_SPAWN_CLEAN_RATIO - 1e-9;
+
+    for (let row = 0; row <= FORCED_SPAWN_MAX_ROWS; row += 1) {
+      const candY = -radius - row * rowStepY;
+      let rowBestX = rawMinX;
+      let rowBestRatio = Number.NEGATIVE_INFINITY;
+
+      if (hasFullFlanks) {
+        const pMin = preferLeft ? rawMinX : fullRightFlankMin;
+        const pMax = preferLeft ? fullLeftFlankMax : rawMaxX;
+        const sMin = preferLeft ? fullRightFlankMin : rawMinX;
+        const sMax = preferLeft ? rawMaxX : fullLeftFlankMax;
+        const flankSlots = 8;
+        const totalSlots = flankSlots * 2;
+        for (let slot = 0; slot < totalSlots; slot += 1) {
+          const isPrimary = slot < flankSlots;
+          const fMin = isPrimary ? pMin : sMin;
+          const fMax = isPrimary ? pMax : sMax;
+          const candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+          const cutoff = Math.min(cutoffCeil, Math.max(cutoffFloor, rowBestRatio + 1e-6));
+          const ratio = computeSpawnSlotMinRatio(
+            entryBandAshersScratch,
+            candX,
+            candY,
+            radius,
+            cutoff,
+          );
+          if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
+            forcedSpawnXScratch = candX;
+            forcedSpawnYScratch = candY;
+            return;
+          }
+          if (ratio > rowBestRatio + 1e-6) {
+            rowBestRatio = ratio;
+            rowBestX = candX;
+          }
+        }
+      } else {
+        const totalSlots = 24;
+        const clampedBase = clamp(baseX, rawMinX, rawMaxX);
+        const baseSlot =
+          fullSpan > 1e-6
+            ? clamp(
+                Math.round(((clampedBase - rawMinX) / fullSpan) * (totalSlots - 1)),
+                0,
+                totalSlots - 1,
+              )
+            : 0;
+        let leftSlot = preferLeft ? baseSlot : baseSlot - 1;
+        let rightSlot = preferLeft ? baseSlot + 1 : baseSlot;
+        let takeLeft = preferLeft;
+        for (let visited = 0; visited < totalSlots; visited += 1) {
+          let slotIdx: number;
+          if (leftSlot < 0) {
+            slotIdx = rightSlot;
+            rightSlot += 1;
+          } else if (rightSlot >= totalSlots) {
+            slotIdx = leftSlot;
+            leftSlot -= 1;
+          } else if (takeLeft) {
+            slotIdx = leftSlot;
+            leftSlot -= 1;
+            takeLeft = false;
+          } else {
+            slotIdx = rightSlot;
+            rightSlot += 1;
+            takeLeft = true;
+          }
+          const candX =
+            totalSlots > 1
+              ? rawMinX + (fullSpan * slotIdx) / (totalSlots - 1)
+              : rawMinX;
+          const cutoff = Math.min(cutoffCeil, Math.max(cutoffFloor, rowBestRatio + 1e-6));
+          const ratio = computeSpawnSlotMinRatio(
+            entryBandAshersScratch,
+            candX,
+            candY,
+            radius,
+            cutoff,
+          );
+          if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
+            forcedSpawnXScratch = candX;
+            forcedSpawnYScratch = candY;
+            return;
+          }
+          if (ratio > rowBestRatio + 1e-6) {
+            rowBestRatio = ratio;
+            rowBestX = candX;
+          }
+        }
+      }
+
+      if (rowBestRatio >= FORCED_SPAWN_MIN_RATIO) {
+        forcedSpawnXScratch = rowBestX;
+        forcedSpawnYScratch = candY;
+        return;
+      }
     }
+
+    forcedSpawnYScratch = Number.isFinite(topMostEdgeY)
+      ? Math.min(-radius, topMostEdgeY - radius - 2)
+      : -radius;
+    forcedSpawnXScratch = hasFullFlanks
+      ? preferLeft
+        ? (rawMinX + fullLeftFlankMax) * 0.5
+        : (fullRightFlankMin + rawMaxX) * 0.5
+      : clamp(baseX, rawMinX, rawMaxX);
+  } finally {
+    entryBandAshersScratch.length = 0;
   }
-  forcedSpawnYScratch = Number.isFinite(topMostEdgeY)
-    ? Math.min(-radius, topMostEdgeY - radius - 2)
-    : -radius;
-  forcedSpawnXScratch = hasFullFlanks
-    ? preferLeft
-      ? (rawMinX + fullLeftFlankMax) * 0.5
-      : (fullRightFlankMin + rawMaxX) * 0.5
-    : clamp(baseX, rawMinX, rawMaxX);
 }
 const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
 const FAST_FORWARD_COLD_BORE_CARD_ID = 'chassis-cold-bore-chamber';
@@ -716,6 +746,123 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
+export function resolveExpansionEliteSpawnGroups(
+  tideNumber: number,
+  baseGroups: readonly TideSpawnGroup[],
+  hpScale = getTideHpScale(tideNumber),
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): readonly TideSpawnGroup[] {
+  if (!Number.isFinite(tideNumber)) {
+    return baseGroups;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return baseGroups;
+  }
+  const entries = schedule[tide];
+  if (entries === undefined || entries.length === 0) {
+    return baseGroups;
+  }
+
+  const validEntries: AshlingEliteTideSchedule[] = [];
+  const remainingReduce = Object.create(null) as Record<string, number>;
+  const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (
+      !isEliteAffixAllowedOnTide(entry.affixId, tide) ||
+      !Number.isFinite(entry.count) ||
+      resolveAshlingDefById(entry.ashlingId) === undefined
+    ) {
+      continue;
+    }
+    const clampedCount = Math.trunc(sanitizeFinite(entry.count, 0, 0, MAX_TOTAL_ASHERS));
+    if (clampedCount <= 0) {
+      continue;
+    }
+    validEntries.push(entry);
+    if (
+      entry.replaceBaseCount !== undefined &&
+      Number.isFinite(entry.replaceBaseCount) &&
+      entry.replaceBaseCount > 0
+    ) {
+      const dec = Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS));
+      if (dec > 0) {
+        remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
+        matchingGroupCounts[entry.ashlingId] = 0;
+      }
+    }
+  }
+
+  if (validEntries.length === 0) {
+    return baseGroups;
+  }
+
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    if (
+      safeCount > 0 &&
+      !grp.spec.isBoss &&
+      grp.spec.eliteAffix === undefined &&
+      matchingGroupCounts[grp.spec.id] !== undefined
+    ) {
+      matchingGroupCounts[grp.spec.id] = matchingGroupCounts[grp.spec.id]! + 1;
+    }
+  }
+
+  const resolved: TideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const id = grp.spec.id;
+    const toReduce =
+      !grp.spec.isBoss && grp.spec.eliteAffix === undefined ? (remainingReduce[id] ?? 0) : 0;
+    if (toReduce > 0) {
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      if (safeCount <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      // Distribute deductions evenly across twin symmetric spawn groups (matching resolveExpansionTideSpawnGroups)
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const deducted = Math.min(safeCount, fairShare);
+      remainingReduce[id] = toReduce - deducted;
+      matchingGroupCounts[id] = remainingMatches - 1;
+      const nextCount = safeCount - deducted;
+      if (nextCount > 0) {
+        resolved.push({
+          ...grp,
+          count: nextCount,
+        });
+      }
+    } else {
+      resolved.push(grp);
+    }
+  }
+
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const entry = validEntries[i]!;
+    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
+    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
+    if (eliteSpec.eliteAffix === undefined) {
+      continue;
+    }
+    const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
+    const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
+    const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
+    resolved.push({
+      spec: eliteSpec,
+      count: safeCount,
+      spawnIntervalTicks: Math.max(3, Math.round(safeIntervalSec * TICK_RATE)),
+      startDelayTicks: Math.max(0, Math.round(safeDelaySec * TICK_RATE)),
+    });
+  }
+
+  return resolved;
+}
+
 export function getDefaultTideConfig(tideNumber: number): TideConfig {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
   const isBossTide = tide % 5 === 0;
@@ -734,16 +881,20 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
   }
 
   const resolvedGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
-  const groups: TideSpawnGroup[] = [];
+  const baseSimGroups: TideSpawnGroup[] = [];
   for (let i = 0; i < resolvedGroups.length; i += 1) {
     const g = resolvedGroups[i]!;
-    groups.push({
+    baseSimGroups.push({
       spec: makeDataAsherSpec(g.ashlingId, hpScale),
       count: Math.max(1, Math.trunc(g.count)),
       spawnIntervalTicks: Math.max(3, Math.round(g.intervalSec * TICK_RATE)),
       startDelayTicks: Math.max(0, Math.round(g.startDelaySec * TICK_RATE)),
     });
   }
+
+  const withElites = resolveExpansionEliteSpawnGroups(tide, baseSimGroups, hpScale);
+  const groups: TideSpawnGroup[] =
+    withElites === baseSimGroups ? baseSimGroups : [...withElites];
 
   if (isBossTide) {
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
@@ -857,6 +1008,7 @@ export function spawnAsherFromSpec(
   overrideY?: number,
   useEntryGridFallback = false,
   forceTimeoutSpread = false,
+  avoidCorridorOverride?: boolean,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -888,7 +1040,6 @@ export function spawnAsherFromSpec(
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
   const isBoss = Boolean(spec.isBoss);
-  const avoidCorridor = !isBoss && isBossCorridorActive(state);
   const roadLeft = sanitizeFinite(state.world.roadLeft, 0, -100_000, 100_000);
   const roadRight = sanitizeFinite(state.world.roadRight, roadLeft + 2, roadLeft, 100_000);
   const centerX = (roadLeft + roadRight) * 0.5;
@@ -899,6 +1050,12 @@ export function spawnAsherFromSpec(
     0.05,
     1,
   );
+  const hasExplicitLane = laneX !== null && Number.isFinite(laneX);
+  const needsCorridorCheck =
+    !isBoss && (!hasExplicitLane || (overrideY === undefined && spawnWidthMult < 1));
+  const avoidCorridor =
+    needsCorridorCheck &&
+    (avoidCorridorOverride !== undefined ? avoidCorridorOverride : isBossCorridorActive(state));
   const compressSpawn =
     !isBoss && !avoidCorridor && overrideY === undefined && spawnWidthMult < 1;
   const minX = compressSpawn
@@ -1058,13 +1215,17 @@ export function spawnAsherFromSpec(
               candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
             }
             let minClearance = Number.POSITIVE_INFINITY;
+            let minPairRatio = Number.POSITIVE_INFINITY;
             for (let ai = 0; ai < bandLen; ai += 1) {
               const other = entryBandAshersScratch[ai]!;
               const sumR = radius + other.radius;
               const dx = candX - other.x;
               const dy = y - other.y;
-              if (minClearance < Number.POSITIVE_INFINITY) {
-                const limit = minClearance + sumR;
+              if (
+                minClearance < Number.POSITIVE_INFINITY &&
+                minPairRatio < Number.POSITIVE_INFINITY
+              ) {
+                const limit = Math.max(minClearance + sumR, minPairRatio * sumR);
                 if (
                   limit < -1e-9 ||
                   dx > limit + 1e-9 ||
@@ -1075,13 +1236,25 @@ export function spawnAsherFromSpec(
                   continue;
                 }
               }
-              const clearance = Math.hypot(dx, dy) - sumR;
+              const dist = Math.hypot(dx, dy);
+              const clearance = dist - sumR;
               if (clearance < minClearance) {
                 minClearance = clearance;
               }
+              const pairRatio = dist / sumR;
+              if (pairRatio < minPairRatio) {
+                minPairRatio = pairRatio;
+              }
             }
-            if (minClearance > bestClearance + 1e-6) {
+            const betterSlot =
+              (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+                minPairRatio > bestMinPairRatio + 1e-6) ||
+              (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                minClearance > bestClearance + 1e-6);
+            if (betterSlot) {
               bestClearance = minClearance;
+              bestMinPairRatio = minPairRatio;
               bestX = candX;
               if (minClearance >= 0) {
                 break;
@@ -1100,7 +1273,10 @@ export function spawnAsherFromSpec(
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
-  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
+  const defaultForm = spec.tidebringerId !== undefined ? 1 : 0;
+  const formIndex = Math.trunc(
+    sanitizeFinite(spec.formIndex ?? defaultForm, defaultForm, defaultForm, 100),
+  );
   const bossEngageY = isBoss
     ? getBossEngageY({
         isBoss,
@@ -1333,6 +1509,9 @@ export function spawnAsherFromSpec(
         speedMultiplier: sanitizeFinite(spec.enrage.speedMultiplier, 1, 0.01, 20),
       };
       asher.enraged = false;
+    }
+    if (!isBoss && spec.eliteAffix !== undefined) {
+      asher.eliteAffix = spec.eliteAffix;
     }
   }
 
@@ -1892,6 +2071,7 @@ export function stepTideSpawner(
       undefined,
       useEntryGridFallback,
       forcedByTimeout,
+      corridorActive,
     );
     ts.spawnedCount += 1;
     if (forcedByTimeout) {

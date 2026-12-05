@@ -2207,20 +2207,367 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     }
     expect(firstHitPeakFlash).toBe(1);
 
-    // Re-opening resets muzzle bright cooldown so first shot immediately fires full-bright (muzzleFlashAlpha === 1)
+    // [R57-D2] Rapid re-opening within < 350ms preserves muzzle bright cooldown (WCAG SC 2.3.1 < 3 Hz);
+    // once >= 350ms elapses (while open or closed), reopening fires full-bright (muzzleFlashAlpha === 1) again.
     const reopenCtrl = new TurretShowcaseController();
     reopenCtrl.open('ashrain', 'preview');
-    for (let tick = 0; tick < 10; tick += 1) reopenCtrl.step(16);
+    for (let tick = 0; tick < 10; tick += 1) reopenCtrl.step(16); // fires bright at 128ms, 318ms cooldown left at 160ms
     reopenCtrl.open('ashrain', 'preview');
-    let firstReopenMuzzle = 0;
+    let rapidReopenMuzzle = 0;
     for (let tick = 0; tick < 15; tick += 1) {
       const c = reopenCtrl.step(16);
       if (c.some((e) => e.kind === 'fire')) {
-        firstReopenMuzzle = reopenCtrl.getRenderState().muzzleFlashAlpha;
+        rapidReopenMuzzle = reopenCtrl.getRenderState().muzzleFlashAlpha;
         break;
       }
     }
-    expect(firstReopenMuzzle).toBe(1);
+    expect(rapidReopenMuzzle).toBeGreaterThan(0);
+    expect(rapidReopenMuzzle).toBeLessThanOrEqual(0.25);
+
+    reopenCtrl.close();
+    for (let tick = 0; tick < 25; tick += 1) reopenCtrl.step(16); // 400ms >= 350ms elapsed while closed
+    reopenCtrl.open('ashrain', 'preview');
+    let normalReopenMuzzle = 0;
+    for (let tick = 0; tick < 15; tick += 1) {
+      const c = reopenCtrl.step(16);
+      if (c.some((e) => e.kind === 'fire')) {
+        normalReopenMuzzle = reopenCtrl.getRenderState().muzzleFlashAlpha;
+        break;
+      }
+    }
+    expect(normalReopenMuzzle).toBe(1);
+  });
+
+  it('Wave-18B [R57-D2] regression (WCAG 2.1 SC 2.3.1): rapid lock-free turret cycling & close/reopen spam keeps muzzle (> 0.25) and dummy hit (> 0.22) bright flashes strictly < 3.0 Hz while normal >= 350ms switches fire full-bright', () => {
+    const analyzeSeries = (
+      timestampsMs: readonly number[],
+      durationSec: number,
+    ): {
+      readonly minGapMs: number;
+      readonly maxInAny1000msWindow: number;
+      readonly avgHz: number;
+    } => {
+      let minGapMs = Number.POSITIVE_INFINITY;
+      let maxInAny1000msWindow = 0;
+      for (let i = 0; i < timestampsMs.length; i += 1) {
+        if (i > 0) {
+          minGapMs = Math.min(minGapMs, timestampsMs[i]! - timestampsMs[i - 1]!);
+        }
+        let count = 0;
+        for (
+          let j = i;
+          j < timestampsMs.length && timestampsMs[j]! - timestampsMs[i]! <= 1000;
+          j += 1
+        ) {
+          count += 1;
+        }
+        if (count > maxInAny1000msWindow) {
+          maxInAny1000msWindow = count;
+        }
+      }
+      return {
+        minGapMs,
+        maxInAny1000msWindow,
+        avgHz: timestampsMs.length / durationSec,
+      };
+    };
+
+    // 1. Rapid lock-free cycling across ALL 6 turrets at 160ms AND 192ms switch cadences over 3.84s+
+    for (const switchIntervalTicks of [10, 12] as const) {
+      const ctrl = new TurretShowcaseController();
+      const scratch = createTurretShowcaseRenderScratch();
+      const cues: ShowcaseAudioCue[] = [];
+      const totalTicks = 240; // 240 * 16ms = 3840ms (> 3s)
+      const durationSec = (totalTicks * 16) / 1000;
+
+      let turretIdx = 0;
+      ctrl.open(TURRETS[turretIdx]!.id, 'preview');
+
+      let prevMuzzleBright = false;
+      let prevAnyDummyBright = false;
+      const muzzleBrightTs: number[] = [];
+      const dummyBrightTs: number[] = [];
+      let totalFireCues = 0;
+      let totalHitCues = 0;
+      let totalSwitches = 0;
+
+      for (let tick = 0; tick < totalTicks; tick += 1) {
+        if (tick > 0 && tick % switchIntervalTicks === 0) {
+          turretIdx = (turretIdx + 1) % TURRETS.length;
+          ctrl.open(TURRETS[turretIdx]!.id, 'preview');
+          prevMuzzleBright = false;
+          prevAnyDummyBright = false;
+          totalSwitches += 1;
+        }
+
+        ctrl.stepInto(16, cues);
+        const state = ctrl.fillRenderState(scratch);
+        assertAllFiniteRenderState(state);
+
+        const wallMs = (tick + 1) * 16;
+        for (const cue of cues) {
+          if (cue.kind === 'fire') totalFireCues += 1;
+          else if (cue.kind === 'hit') totalHitCues += 1;
+        }
+
+        const muzzleBright = state.muzzleFlashAlpha > 0.25;
+        if (muzzleBright && !prevMuzzleBright) {
+          muzzleBrightTs.push(wallMs);
+        }
+        prevMuzzleBright = muzzleBright;
+
+        const anyDummyBright = state.dummies.some((d) => d.flashAlpha > 0.22);
+        if (anyDummyBright && !prevAnyDummyBright) {
+          dummyBrightTs.push(wallMs);
+        }
+        prevAnyDummyBright = anyDummyBright;
+      }
+
+      expect(totalSwitches).toBeGreaterThanOrEqual(19);
+      expect(totalFireCues).toBeGreaterThanOrEqual(19);
+
+      // Muzzle bright flashes strictly < 3.0 Hz with zero double-bright burst across switches
+      expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(5);
+      const muzzleStats = analyzeSeries(muzzleBrightTs, durationSec);
+      expect(muzzleStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(1000 / muzzleStats.minGapMs).toBeLessThan(3.0);
+      expect(muzzleStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(muzzleStats.avgHz).toBeLessThan(3.0);
+
+      // Dummy hit bright flashes strictly < 3.0 Hz across switches
+      if (switchIntervalTicks === 12) {
+        expect(totalHitCues).toBeGreaterThanOrEqual(6);
+        expect(dummyBrightTs.length).toBeGreaterThanOrEqual(3);
+      }
+      if (dummyBrightTs.length >= 2) {
+        const dummyStats = analyzeSeries(dummyBrightTs, durationSec);
+        expect(dummyStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+        expect(1000 / dummyStats.minGapMs).toBeLessThan(3.0);
+        expect(dummyStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+        expect(dummyStats.avgHz).toBeLessThan(3.0);
+      }
+    }
+
+    // 2. Worst-case hit-flash spam: alternating high-velocity hit turrets (ashlance <-> ridgebreaker) every 192ms over 3.84s
+    {
+      const ctrl = new TurretShowcaseController();
+      const scratch = createTurretShowcaseRenderScratch();
+      const cues: ShowcaseAudioCue[] = [];
+      const pair: readonly TurretId[] = ['ashlance', 'ridgebreaker'];
+      let idx = 0;
+      ctrl.open(pair[idx]!, 'preview');
+
+      let prevMuzzleBright = false;
+      let prevDummyBright = false;
+      const muzzleBrightTs: number[] = [];
+      const dummyBrightTs: number[] = [];
+      let totalHits = 0;
+      let sawCappedHitAfterSwitch = false;
+
+      for (let tick = 0; tick < 240; tick += 1) {
+        if (tick > 0 && tick % 12 === 0) {
+          idx = 1 - idx;
+          ctrl.open(pair[idx]!, 'preview');
+          prevMuzzleBright = false;
+          prevDummyBright = false;
+        }
+        ctrl.stepInto(16, cues);
+        const state = ctrl.fillRenderState(scratch);
+        const wallMs = (tick + 1) * 16;
+
+        const hitThisTick = cues.some((c) => c.kind === 'hit');
+        if (hitThisTick) totalHits += 1;
+
+        const muzzleBright = state.muzzleFlashAlpha > 0.25;
+        if (muzzleBright && !prevMuzzleBright) muzzleBrightTs.push(wallMs);
+        prevMuzzleBright = muzzleBright;
+
+        const dummyBright = state.dummies.some((d) => d.flashAlpha > 0.22);
+        if (dummyBright && !prevDummyBright) dummyBrightTs.push(wallMs);
+        prevDummyBright = dummyBright;
+
+        if (hitThisTick && state.dummies.some((d) => d.flashAlpha > 0 && d.flashAlpha <= 0.22)) {
+          sawCappedHitAfterSwitch = true;
+        }
+      }
+
+      expect(totalHits).toBeGreaterThanOrEqual(16);
+      expect(sawCappedHitAfterSwitch).toBe(true);
+      expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(6);
+      expect(dummyBrightTs.length).toBeGreaterThanOrEqual(6);
+
+      const mStats = analyzeSeries(muzzleBrightTs, 3.84);
+      const dStats = analyzeSeries(dummyBrightTs, 3.84);
+      expect(mStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(mStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(mStats.avgHz).toBeLessThan(3.0);
+      expect(dStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(dStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(dStats.avgHz).toBeLessThan(3.0);
+    }
+
+    // 3. Rapid close() -> immediate open() within < 350ms also clamps both muzzle & dummy bright flashes
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('ashlance', 'preview');
+      for (let tick = 0; tick < 12; tick += 1) ctrl.step(16); // 192ms: fired at 128ms & hit dummy[0] at 176ms
+      ctrl.close();
+      ctrl.open('ridgebreaker', 'preview'); // 0ms elapsed while closed!
+      let reopenedMuzzlePeak = 0;
+      let reopenedDummyPeak = 0;
+      for (let tick = 0; tick < 12; tick += 1) {
+        const c = ctrl.step(16);
+        const st = ctrl.getRenderState();
+        if (c.some((e) => e.kind === 'fire')) {
+          reopenedMuzzlePeak = Math.max(reopenedMuzzlePeak, st.muzzleFlashAlpha);
+        }
+        if (c.some((e) => e.kind === 'hit')) {
+          reopenedDummyPeak = Math.max(reopenedDummyPeak, ...st.dummies.map((d) => d.flashAlpha));
+        }
+      }
+      expect(reopenedMuzzlePeak).toBeGreaterThan(0);
+      expect(reopenedMuzzlePeak).toBeLessThanOrEqual(0.25);
+      expect(reopenedDummyPeak).toBeGreaterThan(0);
+      expect(reopenedDummyPeak).toBeLessThanOrEqual(0.22);
+    }
+
+    // 4. Normal non-rapid switch (waiting >= 350ms after prior flash) still fires full-bright muzzle (1) & dummy hit (1)
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('ashlance', 'preview');
+      // Wait 640ms total: 1st shot at 128ms, hits dummy[0..2] by ~272ms; wait > 350ms after last bright flash before switching
+      for (let tick = 0; tick < 12; tick += 1) ctrl.step(16); // 192ms: fires & hits dummy[0]
+      ctrl.close();
+      for (let tick = 0; tick < 25; tick += 1) ctrl.step(16); // 400ms >= 350ms elapsed while closed
+      ctrl.open('ridgebreaker', 'preview');
+      let firstMuzzle = 0;
+      let firstHitPeak = 0;
+      for (let tick = 0; tick < 15; tick += 1) {
+        const c = ctrl.step(16);
+        const st = ctrl.getRenderState();
+        if (firstMuzzle === 0 && c.some((e) => e.kind === 'fire')) {
+          firstMuzzle = st.muzzleFlashAlpha;
+        }
+        if (firstHitPeak === 0 && c.some((e) => e.kind === 'hit')) {
+          firstHitPeak = Math.max(...st.dummies.map((d) => d.flashAlpha));
+        }
+      }
+      expect(firstMuzzle).toBe(1);
+      expect(firstHitPeak).toBe(1);
+    }
+
+    // 5. [Wave-18B Red-Team R1 P1] Cross-dummy staggered bright hit flashes MUST respect hitBrightCooldownFloorMs (< 3.0 Hz)
+    //    across tidereel auto-aim, ashrain D0<->D1 manual sweep, and ashlance column pierce, while cinderlob simultaneous AoE preserves synced bright hits.
+    {
+      // 5a. tidereel pure auto-aim over 4s: lane-wide bright dummy hits stay strictly >= 350ms apart (< 3.0 Hz)
+      const ctrlTide = new TurretShowcaseController();
+      ctrlTide.open('tidereel', 'preview');
+      const tideHitBrightTs: number[] = [];
+      let prevLaneBright = false;
+      for (let tick = 1; tick <= 250; tick += 1) {
+        const tMs = tick * 16;
+        ctrlTide.step(16);
+        const st = ctrlTide.getRenderState();
+        const anyBright = st.dummies.some((d) => d.flashAlpha > 0.22);
+        // Track every individual fresh bright hit edge (flashAlpha === 1 or 0.55) as well as lane-wide edge
+        if (anyBright && !prevLaneBright) {
+          tideHitBrightTs.push(tMs);
+        }
+        // Also detect staggered fresh full-bright flash on a different dummy while another is still decaying
+        const freshFullBrightCount = st.dummies.filter((d) => d.flashAlpha >= 0.99).length;
+        if (freshFullBrightCount > 0 && prevLaneBright) {
+          tideHitBrightTs.push(tMs);
+        }
+        prevLaneBright = anyBright;
+      }
+      expect(tideHitBrightTs.length).toBeGreaterThanOrEqual(4);
+      const tideStats = analyzeSeries(tideHitBrightTs, 4.0);
+      expect(tideStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(tideStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(tideStats.avgHz).toBeLessThan(3.0);
+
+      // 5b. ashrain manual aim sweep alternating D0 <-> D1 every 192ms over 3.84s
+      const ctrlSweep = new TurretShowcaseController();
+      ctrlSweep.open('ashrain', 'preview');
+      const sweepHitBrightTs: number[] = [];
+      let prevSweepBright = false;
+      for (let tick = 1; tick <= 240; tick += 1) {
+        const tMs = tick * 16;
+        const st0 = ctrlSweep.getRenderState();
+        const targetIdx = Math.floor((tick - 1) / 12) % 2; // flips every 192ms between dummy 0 and dummy 1
+        const target = st0.dummies[targetIdx]!;
+        ctrlSweep.setManualAim(target.x, target.y);
+        ctrlSweep.step(16);
+        const st = ctrlSweep.getRenderState();
+        const anyBright = st.dummies.some((d) => d.flashAlpha > 0.22);
+        const freshFullBright = st.dummies.some((d) => d.flashAlpha >= 0.99);
+        if ((anyBright && !prevSweepBright) || (freshFullBright && prevSweepBright)) {
+          sweepHitBrightTs.push(tMs);
+        }
+        prevSweepBright = anyBright;
+      }
+      expect(sweepHitBrightTs.length).toBeGreaterThanOrEqual(5);
+      const sweepStats = analyzeSeries(sweepHitBrightTs, 3.84);
+      expect(sweepStats.minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(sweepStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(sweepStats.avgHz).toBeLessThan(3.0);
+
+      // 5c. ashlance staggered column pierce (D0 -> D1 -> D2 within ~150ms): ONLY first dummy flashes bright (1.0), D1/D2 clamped <= 0.22!
+      const ctrlLance = new TurretShowcaseController();
+      ctrlLance.open('ashlance', 'preview');
+      let brightDummySteps = 0;
+      let sawCappedFollowupDummy = false;
+      for (let tick = 1; tick <= 22; tick += 1) {
+        // 352ms: single lance travels through D0, D1, D2 at staggered ticks
+        const c = ctrlLance.step(16);
+        const st = ctrlLance.getRenderState();
+        if (c.some((e) => e.kind === 'hit')) {
+          const freshBright = st.dummies.filter((d) => d.flashAlpha >= 0.99);
+          if (freshBright.length > 0) {
+            brightDummySteps += 1;
+          } else if (st.dummies.some((d) => d.flashAlpha > 0 && d.flashAlpha <= 0.22)) {
+            sawCappedFollowupDummy = true;
+          }
+        }
+      }
+      expect(brightDummySteps).toBe(1);
+      expect(sawCappedFollowupDummy).toBe(true);
+
+      // 5d. cinderlob simultaneous multi-dummy AoE detonation/burn tick preserves synchronized bright flash across >= 2 dummies in the SAME tick
+      const ctrlMortar = new TurretShowcaseController();
+      ctrlMortar.open('cinderlob', 'preview');
+      let maxSimultaneousBrightDummies = 0;
+      for (let tick = 1; tick <= 120; tick += 1) {
+        ctrlMortar.step(16);
+        const st = ctrlMortar.getRenderState();
+        const brightNow = st.dummies.filter((d) => d.flashAlpha >= 0.54).length;
+        if (brightNow > maxSimultaneousBrightDummies) {
+          maxSimultaneousBrightDummies = brightNow;
+        }
+      }
+      expect(maxSimultaneousBrightDummies).toBeGreaterThanOrEqual(2);
+    }
+
+    // 6. [Wave-18B Red-Team R1 P2] Public decayBrightCooldowns() is a strict no-op while Showcase is open (prevents double-decay)
+    {
+      const ctrlOpenDecay = new TurretShowcaseController();
+      ctrlOpenDecay.open('ashrain', 'preview');
+      // Fire 1st bright shot at 128ms (arms 350ms muzzleBrightCooldownMs)
+      for (let tick = 0; tick < 8; tick += 1) ctrlOpenDecay.step(16);
+      // Spam public decayBrightCooldowns(50) x10 while STILL OPEN -> MUST NOT drain cooldown!
+      for (let i = 0; i < 10; i += 1) ctrlOpenDecay.decayBrightCooldowns(50);
+      // Step 112ms (ashrain 2nd shot fires at ~240ms < 478ms) -> muzzle flash MUST STILL BE CLAMPED <= 0.25!
+      let secondShotPeak = 0;
+      for (let tick = 0; tick < 8; tick += 1) {
+        const c = ctrlOpenDecay.step(16);
+        const st = ctrlOpenDecay.getRenderState();
+        if (c.some((e) => e.kind === 'fire')) {
+          secondShotPeak = Math.max(secondShotPeak, st.muzzleFlashAlpha);
+        }
+      }
+      expect(secondShotPeak).toBeGreaterThan(0);
+      expect(secondShotPeak).toBeLessThanOrEqual(0.25);
+    }
   });
 
   it('R25-6(b) regression: stepInto(16, cues) + fillRenderState(scratch) reuses cue slots and eliminates steady-state projectile/hitIds/cue allocations over 6s', () => {
