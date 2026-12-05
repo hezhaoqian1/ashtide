@@ -1015,10 +1015,18 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         ...expInt.sim.appliedUpgrades.filter((id) => id in EXPANSION_CARD_BY_ID),
         ...expRolled.map((c) => c.id),
       ]);
+      const appliedExclusiveGroups = new Set(
+        expInt.sim.appliedUpgrades
+          .map((id) => EXPANSION_CARD_BY_ID[id]?.draftPolicy.exclusiveGroup)
+          .filter((g): g is string => g !== undefined),
+      );
       const expectedExpForAshlance = EXPANSION_IMPLEMENTED_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
-          (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)),
+          (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
+          (expInt.sim.appliedUpgrades.includes(c.id) ||
+            c.draftPolicy.exclusiveGroup === undefined ||
+            !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
       );
       expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
