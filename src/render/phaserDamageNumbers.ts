@@ -10,6 +10,7 @@ const NUMBER_FONT_FAMILY =
   '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
 
 const TIER_RENDER_ORDER: readonly DamageNumberTier[] = ['armored', 'normal', 'crit'];
+const TIER_OVERFLOW_ORDER: readonly DamageNumberTier[] = ['crit', 'normal', 'armored'];
 
 function parseHexColor(hex: string): number {
   const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
@@ -74,6 +75,7 @@ interface PooledMainText {
   readonly stylePayload: Phaser.Types.GameObjects.Text.TextStyle;
   boundItemId: number | null;
   seenGen: number;
+  pendingTier: TierIndex;
   text: string;
   lastTier: TierIndex;
   lastFontSizePx: number;
@@ -424,6 +426,7 @@ export class PhaserDamageNumberRenderer {
         stylePayload: slotStylePayload,
         boundItemId: null,
         seenGen: 0,
+        pendingTier: 0,
         text: '',
         lastTier: 0,
         lastFontSizePx: 26,
@@ -614,7 +617,7 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    const chosenIdx =
+    let chosenIdx =
       exactMatchIdx !== -1
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
@@ -624,6 +627,45 @@ export class PhaserDamageNumberRenderer {
             : emptyFreeIdx !== -1
               ? emptyFreeIdx
               : firstFreeIdx;
+    if (chosenIdx === -1 && tierIdx !== 1) {
+      // Pool saturated by surviving lower-priority items: crit evicts armored then normal; normal evicts armored
+      let armoredVictimIdx = -1;
+      let armoredVictimAge = Number.NEGATIVE_INFINITY;
+      let normalVictimIdx = -1;
+      let normalVictimAge = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const candidate = this.mainTexts[i];
+        if (!candidate || candidate.boundItemId === null) {
+          continue;
+        }
+        const age = Number.isFinite(candidate.lastAgeMs)
+          ? candidate.lastAgeMs
+          : Number.NEGATIVE_INFINITY;
+        if (candidate.pendingTier === 1) {
+          if (armoredVictimIdx === -1 || age > armoredVictimAge) {
+            armoredVictimIdx = i;
+            armoredVictimAge = age;
+          }
+        } else if (tierIdx === 2 && candidate.pendingTier === 0) {
+          if (normalVictimIdx === -1 || age > normalVictimAge) {
+            normalVictimIdx = i;
+            normalVictimAge = age;
+          }
+        }
+      }
+      const victimIdx = armoredVictimIdx !== -1 ? armoredVictimIdx : normalVictimIdx;
+      if (victimIdx !== -1) {
+        const victim = this.mainTexts[victimIdx];
+        if (victim && victim.boundItemId !== null) {
+          this.mainSlotById.delete(victim.boundItemId);
+          victim.boundItemId = null;
+          victim.lastAgeMs = Number.NaN;
+          victim.brightBaseline = false;
+          victim.baselineEvaluated = false;
+          chosenIdx = victimIdx;
+        }
+      }
+    }
     if (chosenIdx === -1) {
       return null;
     }
@@ -633,6 +675,7 @@ export class PhaserDamageNumberRenderer {
     }
     chosen.boundItemId = itemId;
     chosen.seenGen = this.renderFrameGen;
+    chosen.pendingTier = tierIdx;
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
       const willRedraw =
@@ -908,8 +951,35 @@ export class PhaserDamageNumberRenderer {
     }
 
     // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
+    //    backed by +2.0px expanded #0E1116 fill-only outer dark contour (zero strokePath, WCAG >= 3.05:1)
     const cSmall = 4;
     const cBig = 7.5;
+    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
+    const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
+    const chamferPad = plateBackPad * (2 - Math.SQRT2);
+    const oHalfW = halfW + plateBackPad;
+    const oHalfH = halfH + plateBackPad;
+    const oCSmall = cSmall + chamferPad;
+    const oCBig = cBig + chamferPad;
+    buf[0] = -oHalfW + oCSmall;
+    buf[1] = -oHalfH;
+    buf[2] = oHalfW - oCBig;
+    buf[3] = -oHalfH;
+    buf[4] = oHalfW;
+    buf[5] = -oHalfH + oCBig;
+    buf[6] = oHalfW;
+    buf[7] = oHalfH - oCSmall;
+    buf[8] = oHalfW - oCSmall;
+    buf[9] = oHalfH;
+    buf[10] = -oHalfW + oCBig;
+    buf[11] = oHalfH;
+    buf[12] = -oHalfW;
+    buf[13] = oHalfH - oCBig;
+    buf[14] = -oHalfW;
+    buf[15] = -oHalfH + oCSmall;
+    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -927,7 +997,6 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
     if (typeof g.fillTriangle === 'function') {
       const proj = this.projScratch;
       for (let i = 0; i < 8; i += 1) {
@@ -1006,10 +1075,23 @@ export class PhaserDamageNumberRenderer {
     fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
     // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
+    //    backed by +2.0px expanded #0E1116 fill-only outer dark contour (zero strokePath)
     const tabLeft = -halfW + 3;
     const tabRight = -halfW + 39;
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
+    const tabBackPad = Math.max(2.0, 1.7 / scale);
+    buf[0] = tabLeft + 3 - tabBackPad;
+    buf[1] = tabTop - tabBackPad;
+    buf[2] = tabRight + tabBackPad;
+    buf[3] = tabTop - tabBackPad;
+    buf[4] = tabRight - 3 + tabBackPad;
+    buf[5] = tabBottom + tabBackPad;
+    buf[6] = tabLeft - tabBackPad;
+    buf[7] = tabBottom + tabBackPad;
+    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+
     buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;
@@ -1279,6 +1361,7 @@ export class PhaserDamageNumberRenderer {
         const existingSlot = this.mainTexts[mainIdx];
         if (existingSlot) {
           existingSlot.seenGen = frameGen;
+          existingSlot.pendingTier = tierToIndex(item.tier);
         }
       }
       if (item.tier === 'crit') {
@@ -1303,6 +1386,7 @@ export class PhaserDamageNumberRenderer {
         if (id !== null && slot.seenGen !== frameGen) {
           slot.boundItemId = null;
           slot.seenGen = 0;
+          slot.pendingTier = 0;
           slot.lastAgeMs = Number.NaN;
           slot.brightBaseline = false;
           slot.baselineEvaluated = false;
@@ -1334,16 +1418,17 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    // Pass 2: render in armored -> normal -> crit order using stable id-bound slots
-    for (let t = 0; t < TIER_RENDER_ORDER.length; t += 1) {
-      const targetTier = TIER_RENDER_ORDER[t];
+    // Pass 2: render using stable id-bound slots; prioritize crit -> normal -> armored when saturated
+    const tierOrder = items.length > this.capacity ? TIER_OVERFLOW_ORDER : TIER_RENDER_ORDER;
+    for (let t = 0; t < tierOrder.length; t += 1) {
+      const targetTier = tierOrder[t];
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item || item.tier !== targetTier) {
           continue;
         }
 
-        const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
+        const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
         const slot = this.acquireMainSlot(
           item.id,
           item.tier,
@@ -1358,7 +1443,7 @@ export class PhaserDamageNumberRenderer {
 
         const cx = finiteOr(item.x, 0);
         const cy = finiteOr(item.y, 0);
-        const scale = Math.max(0.5, finiteOr(item.scale, 1));
+        const scale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
         const alpha = clamp01(finiteOr(item.alpha, 1));
         const tiltRad = finiteOr(item.tiltRad, 0);
         const ageMs = finiteOr(item.ageMs, 0);
@@ -1480,6 +1565,7 @@ export class PhaserDamageNumberRenderer {
       }
       slot.boundItemId = null;
       slot.seenGen = 0;
+      slot.pendingTier = 0;
       slot.lastAgeMs = Number.NaN;
       slot.brightBaseline = false;
       slot.baselineEvaluated = false;
