@@ -14,6 +14,7 @@ import {
   EXPANSION_ELITE_VARIANTS,
   EXPANSION_ELITE_VARIANT_BY_ID,
   EXPANSION_TIDE_REPLACEMENTS,
+  resolveExpansionEliteVariant,
   type AshlingEliteAffixId,
   type AshlingEliteTideSchedule,
   type AshlingTideReplacementRule,
@@ -185,6 +186,7 @@ import {
   stepSim,
   turretDefToCreateSimOptions,
   type Asher,
+  type AsherSpec,
   type BossAbilityEvent,
   type HitEvent,
   type KillEvent,
@@ -27972,6 +27974,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         name: '磐甲',
         minTide: 11,
         hpMultiplier: 1.2,
+        kbResistFloor: 0.75,
         hardnessBonus: 0.18,
         shieldMultiplier: 1.3,
         grantShieldHpRatio: 0.35,
@@ -30527,7 +30530,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
-  describe('42. Commit E1: #11 cinder-brood Fission Elite Variant (裂核烬巢母虫)', () => {
+  describe('42. Commit E1: #11 cinder-brood Fission Elite Variant (裂核·灰巢重母)', () => {
     it('42.1 Data registry, originality, 1:1 replaceBaseCount conservation across T12..T20, T1..T11 & T15/T20 zero-elite parity, T12/T14/T16/T19 fission stats, and validateGameData 0 errors / 0 new warnings', () => {
       // 1. Registry & lookup contract (#11 cinder-brood-fission registered cleanly alongside later E2+ variants)
       expect(EXPANSION_ELITE_VARIANTS.length).toBeGreaterThanOrEqual(1);
@@ -30538,9 +30541,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'cinder-brood-fission',
         baseAshlingId: 'cinder-brood',
         affixId: 'fission',
-        name: '裂核烬巢母虫',
+        name: '裂核·灰巢重母',
         debutTide: 12,
-        cue: '裂核精英 · 击杀除2只烬镖外再裂1只灰螨，优先远距清核',
+        cue: '裂核精英 · 击杀除2掠灰疾足再裂1裂灰幼体，远距清核',
       });
 
       // 2. Originality & forbidden-term check (distinct from all 4 Tidebringers & all 12 base species)
@@ -31088,7 +31091,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
-  describe('43. Commit E2 — #7 slag-aegis「磐甲熔渣盾卫」(bastion)', () => {
+  describe('43. Commit E2 — #7 slag-aegis「磐甲·炉盾前卫」(bastion)', () => {
     const SCHEDULED_E2_TIDES = [11, 14, 17, 19] as const;
     const UNTOUCHED_E2_TIDES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 16, 18, 20] as const;
 
@@ -31100,7 +31103,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'slag-aegis-bastion',
         baseAshlingId: 'slag-aegis',
         affixId: 'bastion',
-        name: '磐甲熔渣盾卫',
+        name: '磐甲·炉盾前卫',
         debutTide: 11,
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.bastion.minTide);
@@ -31220,7 +31223,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(elite.hardness).toBeCloseTo(0.95, 6);
         expect(elite.unshieldedHardness).toBeCloseTo(0.15, 6);
         expect(elite.shieldBlocksPierce).toBe(true);
-        expect(elite.kbResist).toBeCloseTo(0.45, 6);
+        expect(elite.kbResist).toBeCloseTo(0.75, 6);
         expect(elite.x).toBeGreaterThanOrEqual(ROAD_LEFT + elite.radius - 1e-6);
         expect(elite.x).toBeLessThanOrEqual(ROAD_RIGHT - elite.radius + 1e-6);
 
@@ -31538,7 +31541,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           unshieldedHardness: t11BastionSpec.unshieldedHardness ?? 0.15,
           shieldBlocksPierce: true,
           shieldDamageReduction: t11BastionSpec.shieldDamageReduction ?? 0.78,
-          kbResist: t11BastionSpec.kbResist ?? 0.45,
+          kbResist: t11BastionSpec.kbResist ?? 0.75,
           speed: t11BastionSpec.speed,
           contactDamage: t11BastionSpec.contactDamage,
           reward: t11BastionSpec.reward,
@@ -31602,7 +31605,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
-  describe('43E. Commit E3: #10 flare-skitter Surge Elite Variant (疾袭燃爆疾虫)', () => {
+  describe('43E. Commit E3: #10 flare-skitter Surge Elite Variant (疾袭·燃爆疾虫)', () => {
     it('43E.1 Registry & originality, E1 intact, 1:1 replaceBaseCount conservation on T11/T13/T16/T18, T16 dual-elite coexistence, T1..T10/T15/T20 zero-elite lock, T1 golden hash & validateGameData clean', () => {
       // 1. Registry & lookup contract: E1 cinder-brood-fission intact + E3 flare-skitter-surge registered (coexists cleanly with E2+)
       expect(EXPANSION_ELITE_VARIANTS.length).toBeGreaterThanOrEqual(2);
@@ -31619,7 +31622,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'flare-skitter-surge',
         baseAshlingId: 'flare-skitter',
         affixId: 'surge',
-        name: '疾袭燃爆疾虫',
+        name: '疾袭·燃爆疾虫',
         debutTide: 11,
         cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
       });
@@ -33529,7 +33532,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
-  describe('44. Commit E4 — #9 ash-warder「疾袭灰幕护卫」(surge)', () => {
+  describe('44. Commit E4 — #9 ash-warder「疾袭·灰幕护卫」(surge)', () => {
     const SCHEDULED_E4_TIDES = [12, 14, 17, 18] as const;
     const UNTOUCHED_E4_TIDES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 19, 20] as const;
 
@@ -33547,7 +33550,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'ash-warder-surge',
         baseAshlingId: 'ash-warder',
         affixId: 'surge',
-        name: '疾袭灰幕护卫',
+        name: '疾袭·灰幕护卫',
         debutTide: 12,
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
@@ -34584,7 +34587,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'kiln-ram-scorch-wake',
         baseAshlingId: 'kiln-ram',
         affixId: 'scorch-wake',
-        name: '灼尾窑锤',
+        name: '灼尾·焦炉撞角',
         debutTide: 13,
         cue: '半血2.2×狂暴冲线 · 触线+5炮热，集火收尾禁近身',
       });
@@ -35736,7 +35739,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         id: 'scorch-hexer-bastion',
         baseAshlingId: 'scorch-hexer',
         affixId: 'bastion',
-        name: '磐甲炙喉热蚀',
+        name: '磐甲·炙喉热蚀',
         debutTide: 12,
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.bastion.minTide);
@@ -37816,6 +37819,855 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       } finally {
         s.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('45S. Commit 35D-Sim: Audit dd4b72ab Sim & Data Closure', () => {
+    it('45S.1 [F-01 · P0 Class 4] Moving Tidebringers (walk, lunge_surge, entering) physically deflect #44-stunned spitters & melee units laterally without ghosting or OOB, enforce wall-pin vertical clearance, and preserve 40.2 non-Tidebringer stun freeze', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 15);
+      const breachSpec = makeWardenSpec(15);
+      const veilSpec = makeWardenSpec(10);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+      expect(stopY).toBe(415);
+      expect(breachSpec.radius).toBe(49);
+
+      const makeArena = (seed: number, tide: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        return st;
+      };
+
+      // (a1) Clean approach: Breachfang P1 (y=350, r=49) walking into 30-tick stunned #8 (y=415, r=14, sumR=63)
+      {
+        const st = makeArena(45101, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, TURRET_X, [], 350);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.pressureCooldownTicks = 600;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, TURRET_X, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 30;
+        hex.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + hex.radius;
+        let minRatio = Number.POSITIVE_INFINITY;
+        let prevTbY = tb.y;
+        for (let t = 0; t < 160; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          expect(tb.y).toBeGreaterThanOrEqual(prevTbY - 1e-6);
+          prevTbY = tb.y;
+          const r = Math.hypot(tb.x - hex.x, tb.y - hex.y) / sumR;
+          if (r < minRatio) minRatio = r;
+        }
+        expect(minRatio, '(a1) Breachfang P1 walk vs stunned #8 must maintain >= 0.72 sumR').toBeGreaterThanOrEqual(0.72);
+        expect(Math.abs(hex.x - TURRET_X), '(a1) stunned #8 must be deflected laterally').toBeGreaterThan(sumR * 0.65);
+      }
+
+      // (a2) Audit F-01 close-contact repro: Breachfang P1 (y=385, r=49) vs 30-tick stunned #8 (y=415, r=14)
+      {
+        const st = makeArena(45102, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, TURRET_X, [], 385);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.pressureCooldownTicks = 600;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, TURRET_X, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 30;
+        hex.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + hex.radius;
+        let minDist = Number.POSITIVE_INFINITY;
+        let maxDist = 0;
+        let ghosted = false;
+        for (let t = 0; t < 45; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          const dist = Math.hypot(tb.x - hex.x, tb.y - hex.y);
+          if (dist < minDist) minDist = dist;
+          if (dist > maxDist) maxDist = dist;
+          if (tb.y >= hex.y - 1e-6 && Math.abs(tb.x - hex.x) < sumR * 0.65) {
+            ghosted = true;
+          }
+        }
+        expect(minDist, '(a2) close-contact Breachfang P1 must never collapse below initial 30px (was 13.667px)').toBeGreaterThanOrEqual(29.9);
+        expect(maxDist / sumR, '(a2) stunned #8 must clear out to >= 0.72 sumR').toBeGreaterThanOrEqual(0.72);
+        expect(ghosted, '(a2) Breachfang must never ghost through stunned #8').toBe(false);
+      }
+
+      // (b) Audit F-01 lunge_surge repro: Breachfang surging vs 45-tick stunned #8 (both clean start y=350 & close y=385)
+      for (const [seed, startY, minExpectedDist] of [
+        [45103, 350, 63 * 0.72],
+        [45104, 385, 29.9],
+      ] as const) {
+        const st = makeArena(seed, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, TURRET_X, [], startY);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 50;
+        tb.vy = tb.speed * 2.2;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, TURRET_X, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 45;
+        hex.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + hex.radius;
+        let minDist = Number.POSITIVE_INFINITY;
+        let ghosted = false;
+        let prevTbY = tb.y;
+        for (let t = 0; t < 85; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          expect(tb.y).toBeGreaterThanOrEqual(prevTbY - 1e-6);
+          prevTbY = tb.y;
+          const dist = Math.hypot(tb.x - hex.x, tb.y - hex.y);
+          if (dist < minDist) minDist = dist;
+          if (tb.y >= hex.y - 1e-6 && Math.abs(tb.x - hex.x) < sumR * 0.65) {
+            ghosted = true;
+          }
+        }
+        expect(minDist, `(b startY=${startY}) lunge_surge vs stunned #8 must stay >= ${minExpectedDist.toFixed(1)}px (was 0.093px)`).toBeGreaterThanOrEqual(minExpectedDist);
+        expect(ghosted, `(b startY=${startY}) lunge_surge must never pass straight through stunned #8`).toBe(false);
+        expect(tb.y, `(b startY=${startY}) Breachfang must advance past #8 once laterally cleared`).toBeGreaterThan(stopY);
+      }
+
+      // (c) Stunned melee unit (#7 slag-aegis, vy=0, stopRange=0) in path of lunging Breachfang
+      {
+        const st = makeArena(45105, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, TURRET_X, [], 320);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 60;
+        tb.vy = tb.speed * 2.2;
+        const aegis = spawnAsherFromSpec(st, { ...aegisSpec, maxHp: 5000, maxShield: 5000 }, TURRET_X, [], 392);
+        aegis.vy = 0;
+        aegis.stunTicksLeft = 45;
+        aegis.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + aegis.radius;
+        let minRatio = Number.POSITIVE_INFINITY;
+        let ghosted = false;
+        for (let t = 0; t < 50; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(aegis.x).toBeGreaterThanOrEqual(ROAD_LEFT + aegis.radius - 1e-6);
+          expect(aegis.x).toBeLessThanOrEqual(ROAD_RIGHT - aegis.radius + 1e-6);
+          const r = Math.hypot(tb.x - aegis.x, tb.y - aegis.y) / sumR;
+          if (r < minRatio) minRatio = r;
+          if (tb.y >= aegis.y - 1e-6 && Math.abs(tb.x - aegis.x) < sumR * 0.65) {
+            ghosted = true;
+          }
+        }
+        expect(minRatio, '(c) lunging Breachfang vs stunned melee #7 must maintain >= 0.72 sumR').toBeGreaterThanOrEqual(0.72);
+        expect(ghosted, '(c) Breachfang must never ghost through stunned melee #7').toBe(false);
+      }
+
+      // (d) Wall-pinned stunned #8 flush against left guardrail: wider-side cross (clean approach) AND vertical clearance (tight pin)
+      for (const [seed, startY, minRatioReq] of [
+        [45106, 340, 0.72],
+        [45107, 385, 0.65],
+      ] as const) {
+        const st = makeArena(seed, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, ROAD_LEFT + breachSpec.radius, [], startY);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 50;
+        tb.vy = tb.speed * 2.2;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, ROAD_LEFT + hexSpec.radius, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 40;
+        hex.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + hex.radius;
+        let minRatio = Number.POSITIVE_INFINITY;
+        let ghosted = false;
+        let prevTbY = tb.y;
+        for (let t = 0; t < 45; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          expect(tb.y).toBeGreaterThanOrEqual(prevTbY - 1e-6);
+          prevTbY = tb.y;
+          const r = Math.hypot(tb.x - hex.x, tb.y - hex.y) / sumR;
+          if (r < minRatio) minRatio = r;
+          if (tb.y >= hex.y - 1e-6 && Math.abs(tb.x - hex.x) < sumR * 0.55) {
+            ghosted = true;
+          }
+        }
+        expect(minRatio, `(d startY=${startY}) wall-pinned stunned #8 must stay >= ${minRatioReq} sumR`).toBeGreaterThanOrEqual(minRatioReq);
+        expect(ghosted, `(d startY=${startY}) wall-pinned stunned #8 must never be ghosted through`).toBe(false);
+      }
+
+      // (e) Entering Tidebringer descending directly onto stunned #8 in its entrance lane deflects #8 cleanly
+      {
+        const st = makeArena(45108, 10);
+        const tb = spawnAsherFromSpec(st, { ...veilSpec, maxHp: 50_000 }, TURRET_X, [], 70);
+        tb.entranceComplete = false;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, TURRET_X, [], 145);
+        hex.vy = 0;
+        hex.stunTicksLeft = 40;
+        hex.lastStunAppliedTick = st.tick;
+        const sumR = tb.radius + hex.radius;
+        let minRatio = Number.POSITIVE_INFINITY;
+        for (let t = 0; t < 40; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          const r = Math.hypot(tb.x - hex.x, tb.y - hex.y) / sumR;
+          if (r < minRatio) minRatio = r;
+        }
+        expect(minRatio, '(e) entering Tidebringer vs stunned #8 in lane must stay >= 0.72 sumR').toBeGreaterThanOrEqual(0.72);
+      }
+
+      // (f) Control: non-Tidebringer stunned peers remain strictly dx === 0 (40.2 freeze preserved)
+      {
+        const st = makeArena(45109, 15);
+        const h1 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 264, [], stopY);
+        const h2 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 276, [], stopY);
+        h1.vy = 0;
+        h2.vy = 0;
+        h1.stunTicksLeft = 20;
+        h2.stunTicksLeft = 20;
+        for (let t = 0; t < 18; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(h1.x).toBe(264);
+          expect(h2.x).toBe(276);
+        }
+      }
+    });
+
+    it('45S.2 [F-06 · P2 Class 4] Stationary #44-stunned #8 wake-up (vy=0 in stationaryScratch) receives Step-4 crush-polish grace ticks (>= 0.5733 on 8-dragger chain), while 0-stun #44 stays bit-identical', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+
+      const buildWakeupChain = (
+        seed: number,
+        mode: 'wakeup-grace' | 'expired-grace' | 'zero-stun-with-cap' | 'zero-stun-no-cap',
+      ): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          tideProvider: makeSoloTide([], 15),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        if (mode !== 'zero-stun-no-cap') {
+          expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        }
+        // Stationary #8 at stopY (stays in stationaryScratch with vy=0 even after waking up!)
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 420, [], stopY);
+        hex.vy = 0;
+        if (mode === 'wakeup-grace') {
+          st.tick = 100;
+          hex.stunTicksLeft = 1; // decrements 1 -> 0 on the next tick (wake-up tick!)
+          hex.lastStunAppliedTick = 71; // 100 - 71 = 29 <= 45 grace window
+        } else if (mode === 'expired-grace') {
+          st.tick = 200;
+          hex.stunTicksLeft = 0;
+          hex.lastStunAppliedTick = 100; // 200 - 100 = 100 > 45 grace window (disarmed!)
+        }
+
+        // Compressed 8-dragger horizontal chain behind waking stationary #8
+        const draggerSumR = draggerSpec.radius * 2;
+        for (let k = 0; k < 8; k += 1) {
+          spawnAsherFromSpec(
+            st,
+            { ...draggerSpec, maxHp: 5000 },
+            180 + k * (draggerSumR * 0.58),
+            [],
+            stopY - 26,
+          );
+        }
+        return st;
+      };
+
+      const minDraggerRatio = (st: SimState): number => {
+        const draggers = st.ashers.filter((a) => a.kind === 'ash-dragger');
+        let minR = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < draggers.length; i += 1) {
+          const a = draggers[i]!;
+          for (let j = i + 1; j < draggers.length; j += 1) {
+            const b = draggers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (r < minR) minR = r;
+          }
+        }
+        return minR;
+      };
+
+      // 1. Stationary #8 wake-up tick (stunTicksLeft: 1 -> 0, vy === 0) triggers Step 4 polish -> minR >= 0.5733!
+      const stWake = buildWakeupChain(45201, 'wakeup-grace');
+      stepSim(stWake, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      const wakingHex = stWake.ashers.find((a) => a.kind === 'scorch-hexer')!;
+      expect(wakingHex.stunTicksLeft).toBe(0);
+      expect(wakingHex.vy).toBe(0);
+      const wakeMinR = minDraggerRatio(stWake);
+      expect(
+        wakeMinR,
+        `stationary #8 wake-up tick must trigger Step-4 polish to >= 0.5733 (got ${wakeMinR.toFixed(4)})`,
+      ).toBeGreaterThanOrEqual(0.5733);
+
+      // 2. Zero-stun #44 control stays bit-identical to no-#44 control (0% overhead on 0-stun frames, and without Step 4 stays < 0.5733!)
+      const stZeroCap = buildWakeupChain(45202, 'zero-stun-with-cap');
+      const stZeroNoCap = buildWakeupChain(45202, 'zero-stun-no-cap');
+      stepSim(stZeroCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      stepSim(stZeroNoCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      expect(minDraggerRatio(stZeroNoCap)).toBeLessThan(0.5733);
+      for (let t = 1; t < 4; t += 1) {
+        stepSim(stZeroCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        stepSim(stZeroNoCap, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      }
+      expect(stZeroCap.ashers.map((u) => [u.x, u.y])).toEqual(stZeroNoCap.ashers.map((u) => [u.x, u.y]));
+
+      // 3. Expired grace window cleanly disarms Step 4 (matches zero-stun trajectory!)
+      const stExpired = buildWakeupChain(45203, 'expired-grace');
+      const stZeroControl = buildWakeupChain(45203, 'zero-stun-no-cap');
+      stZeroControl.tick = 200;
+      stepSim(stExpired, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      stepSim(stZeroControl, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      expect(stExpired.ashers.map((u) => [u.x, u.y])).toEqual(stZeroControl.ashers.map((u) => [u.x, u.y]));
+    });
+
+    it('45S.3 [NEW-03 · P1 Class 1] AFFIX_BASTION sets kbResistFloor=0.75 so #7 slag-aegis-bastion jumps 0.45->0.75 (<=0.46x knockback displacement vs base #7), keeps #12 kiln-ram 0.92 non-downgraded, and preserves glass-core + 3.41x armorShred counterplay', () => {
+      // 1. Data contract & cue hygiene
+      expect(ASHLING_ELITE_AFFIX_BY_ID.bastion.kbResistFloor).toBe(0.75);
+      expect(ASHLING_ELITE_AFFIX_BY_ID.bastion.cue).toContain('75%抗击退');
+      const forbiddenPattern = /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?|boss(?:es)?)(?![a-z])/iu;
+      expect(forbiddenPattern.test(ASHLING_ELITE_AFFIX_BY_ID.bastion.cue)).toBe(false);
+
+      // 2. Non-downgrading applyEliteAffixToSpec across species
+      const aegisBase = makeDataAsherSpec('slag-aegis', getTideHpScale(11));
+      const aegisBastion = applyEliteAffixToSpec(aegisBase, 'bastion', 11);
+      expect(aegisBase.kbResist).toBeCloseTo(0.45, 6);
+      expect(aegisBastion.kbResist).toBeCloseTo(0.75, 6);
+      expect(aegisBastion.maxShield / aegisBastion.maxHp).toBeGreaterThanOrEqual(3.0);
+
+      const ramBase = makeDataAsherSpec('kiln-ram', getTideHpScale(13));
+      const ramBastion = applyEliteAffixToSpec(ramBase, 'bastion', 13);
+      expect(ramBase.kbResist).toBeCloseTo(0.92, 6);
+      expect(ramBastion.kbResist, 'bastion kbResistFloor=0.75 must never downgrade #12 kiln-ram 0.92').toBeCloseTo(0.92, 6);
+
+      const carapaceBase = makeDataAsherSpec('slag-carapace', getTideHpScale(11));
+      const carapaceBastion = applyEliteAffixToSpec(carapaceBase, 'bastion', 11);
+      expect(carapaceBastion.kbResist, 'bastion kbResistFloor=0.75 must never downgrade #3 slag-carapace 0.80').toBeCloseTo(0.8, 6);
+
+      // 3. Live combat counterplay proof: identical knockback impulse pushes bastion #7 <= 0.46x as far as base #7 (0.25/0.55 = 0.4545x)
+      const measureKbDisplacement = (seed: number, spec: AsherSpec): number => {
+        const st = createSimState(seed, {
+          totalTides: 11,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 10,
+            pierce: 0,
+            fireRate: 2,
+            knockback: 80,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            critChance: 0,
+            projectileSpeed: 24_000,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const unit = spawnAsherFromSpec(st, { ...spec, speed: 0 }, TURRET_X, [], 420);
+        unit.vy = 0;
+        const yBefore = unit.y;
+        for (let t = 0; t < 10 && unit.y === yBefore; t += 1) {
+          stepSim(st, { aimX: unit.x, aimY: unit.y, holdFire: t === 0 });
+        }
+        return yBefore - unit.y;
+      };
+
+      const dispBase = measureKbDisplacement(45301, aegisBase);
+      const dispBastion = measureKbDisplacement(45301, aegisBastion);
+      expect(dispBase).toBeGreaterThan(20);
+      expect(dispBastion).toBeGreaterThan(5);
+      const kbRatio = dispBastion / dispBase;
+      expect(kbRatio, `bastion #7 must take <= 0.46x knockback displacement of base #7 (got ${kbRatio.toFixed(4)}x)`).toBeLessThanOrEqual(0.46);
+      expect(kbRatio).toBeCloseTo(0.25 / 0.55, 2);
+
+      // 4. Live armorShred counterplay still delivers ~3.41x net shield damage on T11 slag-aegis-bastion
+      const measureShieldDamage = (seed: number, baseArmorShred: number): number => {
+        const st = createSimState(seed, {
+          totalTides: 11,
+          enableUpgrades: false,
+          maxHp: 5000,
+          baseArmorShred,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 100,
+            pierce: 0,
+            fireRate: 2,
+            knockback: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            critChance: 0,
+            projectileSpeed: 24_000,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const unit = spawnAsherFromSpec(st, { ...aegisBastion, speed: 0 }, TURRET_X, [], 380);
+        unit.vy = 0;
+        const shieldBefore = unit.shield;
+        for (let t = 0; t < 10 && unit.shield === shieldBefore; t += 1) {
+          stepSim(st, { aimX: unit.x, aimY: unit.y, holdFire: t === 0 });
+        }
+        return shieldBefore - unit.shield;
+      };
+
+      const rawShieldDmg = measureShieldDamage(45302, 0);
+      const shredShieldDmg = measureShieldDamage(45302, 0.68);
+      expect(shredShieldDmg / rawShieldDmg).toBeCloseTo(3.41, 1);
+    });
+
+    it('45S.4 [F-07b · P2 Class 1] EXPANSION_ELITE_VARIANTS uses canonical species names/cues and is wired as runtime SSOT via resolveExpansionEliteVariant inside applyEliteAffixToSpec', () => {
+      // 1. Canonical names & cues on all 4 registered variants (zero non-canonical 烬镖 / 灰螨 / 熔渣盾卫 / 烬巢母虫)
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['cinder-brood-fission']).toMatchObject({
+        name: '裂核·灰巢重母',
+        cue: '裂核精英 · 击杀除2掠灰疾足再裂1裂灰幼体，远距清核',
+      });
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['slag-aegis-bastion']).toMatchObject({
+        name: '磐甲·炉盾前卫',
+        cue: '1.3×阻穿厚盾且75%抗击退 · 破甲碎盾即现脆核',
+      });
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['flare-skitter-surge']).toMatchObject({
+        name: '疾袭·燃爆疾虫',
+      });
+      expect(EXPANSION_ELITE_VARIANT_BY_ID['ash-warder-surge']).toMatchObject({
+        name: '疾袭·灰幕护卫',
+      });
+
+      // 2. Zero-GC lookup helper resolveExpansionEliteVariant exists & resolves registered pairs cleanly
+      for (const variant of EXPANSION_ELITE_VARIANTS) {
+        expect(resolveExpansionEliteVariant(variant.baseAshlingId, variant.affixId)).toBe(variant);
+        const baseSpec = makeDataAsherSpec(variant.baseAshlingId, 1);
+        const eliteSpec = applyEliteAffixToSpec(baseSpec, variant.affixId, variant.debutTide);
+        expect(eliteSpec.name).toBe(variant.name);
+        // Runtime SSOT proof: even when spec.name is overridden, applyEliteAffixToSpec resolves canonical variant.name
+        const sentinelSpec = applyEliteAffixToSpec(
+          { ...baseSpec, name: '占位替身' },
+          variant.affixId,
+          variant.debutTide,
+        );
+        expect(sentinelSpec.name).toBe(variant.name);
+      }
+
+      // 3. Unregistered & prototype-key fallback safety
+      expect(resolveExpansionEliteVariant('ash-dragger', 'surge')).toBeUndefined();
+      expect(resolveExpansionEliteVariant('toString', 'surge')).toBeUndefined();
+      expect(resolveExpansionEliteVariant('__proto__', 'bastion')).toBeUndefined();
+      const unregisteredElite = applyEliteAffixToSpec(
+        { ...makeDataAsherSpec('ash-dragger', 1), name: '占位替身' },
+        'surge',
+        11,
+      );
+      expect(unregisteredElite.name).toBe('疾袭·占位替身');
+    });
+
+    it('45S.5a [Audit 71b3eefd R2 · P0-1] Outermost-first verified stunned chain compression prevents 3-stunned+1-unstunned collapse (was 0.0000), right-wall collapse (was 0.0567), and 2-Boss cascade into b2 (was 0.4665)', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const breachSpec = makeWardenSpec(15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+
+      const makeArena = (seed: number, tide: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        return st;
+      };
+
+      const checkAllPairClearances = (
+        st: SimState,
+      ): { minAll: number; worstDesc: string } => {
+        let minAll = Number.POSITIVE_INFINITY;
+        let worstDesc = '';
+        for (let i = 0; i < st.ashers.length; i += 1) {
+          const a = st.ashers[i]!;
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          for (let j = i + 1; j < st.ashers.length; j += 1) {
+            const b = st.ashers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (r < minAll) {
+              minAll = r;
+              worstDesc = `${a.kind}#${a.id}(${a.x.toFixed(1)},${a.y.toFixed(1)}) vs ${b.kind}#${b.id}(${b.x.toFixed(1)},${b.y.toFixed(1)}) r=${r.toFixed(4)}`;
+            }
+          }
+        }
+        return { minAll, worstDesc };
+      };
+
+      // (1a) [P0-1] 3 stunned #8s (s1,s2,s3) + 1 unstunned #8 (u4) vs lunging Breachfang -> >= 0.65 (no 0.0000 s2===s3 collapse)
+      {
+        const st = makeArena(45501, 15);
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, 240, [], 350);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 60;
+        tb.vy = tb.speed * 2.2;
+        const s1 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 255, [], stopY);
+        const s2 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 284, [], stopY);
+        const s3 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 313, [], stopY);
+        const u4 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 342, [], stopY);
+        for (const u of [s1, s2, s3, u4]) {
+          u.vy = 0;
+        }
+        for (const s of [s1, s2, s3]) {
+          s.stunTicksLeft = 50;
+          s.lastStunAppliedTick = st.tick;
+        }
+        let minPair = Number.POSITIVE_INFINITY;
+        let worst = '';
+        for (let t = 0; t < 60; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          const c = checkAllPairClearances(st);
+          if (c.minAll < minPair) {
+            minPair = c.minAll;
+            worst = `t=${t} ${c.worstDesc}`;
+          }
+        }
+        expect(minPair, `[P0-1a] 3 stunned #8 + 1 unstunned #8 must stay >= 0.65 (${worst})`).toBeGreaterThanOrEqual(0.65);
+      }
+
+      // (1b) [P0-1] 2 stunned #8s + 1 unstunned #8 pinned near right wall vs lunging Breachfang -> >= 0.65 (no 0.0567 collapse)
+      {
+        const st = makeArena(45502, 15);
+        const rHex = hexSpec.radius;
+        const rightEdgeX = ROAD_RIGHT - rHex;
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, rightEdgeX - 88, [], 350);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 60;
+        tb.vy = tb.speed * 2.2;
+        const s1 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, rightEdgeX - 58, [], stopY);
+        const s2 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, rightEdgeX - 29, [], stopY);
+        const u3 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, rightEdgeX, [], stopY);
+        for (const u of [s1, s2, u3]) {
+          u.vy = 0;
+        }
+        for (const s of [s1, s2]) {
+          s.stunTicksLeft = 50;
+          s.lastStunAppliedTick = st.tick;
+        }
+        let minPair = Number.POSITIVE_INFINITY;
+        let worst = '';
+        for (let t = 0; t < 60; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          const c = checkAllPairClearances(st);
+          if (c.minAll < minPair) {
+            minPair = c.minAll;
+            worst = `t=${t} ${c.worstDesc}`;
+          }
+        }
+        expect(minPair, `[P0-1b] right-wall 2 stunned + 1 unstunned #8 must stay >= 0.65 (${worst})`).toBeGreaterThanOrEqual(0.65);
+      }
+
+      // (1c) [P0-1 & P2-1] 2-Tidebringer corridor sandwiching 2 stunned #8s (no cascade into b2 < 0.65, plus per-Boss crossingNose isolation)
+      {
+        const st = makeArena(45503, 15);
+        const b1 = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, 185, [], 350);
+        const b2 = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, 345, [], 395);
+        for (const b of [b1, b2]) {
+          b.entranceComplete = true;
+          b.phase1SummonTriggered = true;
+          b.surgeTicksLeft = 55;
+          b.vy = b.speed * 2.2;
+        }
+        const s1 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 225, [], stopY);
+        const s2 = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, 260, [], stopY);
+        for (const s of [s1, s2]) {
+          s.vy = 0;
+          s.stunTicksLeft = 50;
+          s.lastStunAppliedTick = st.tick;
+        }
+        let minPair = Number.POSITIVE_INFINITY;
+        let worst = '';
+        for (let t = 0; t < 55; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          const c = checkAllPairClearances(st);
+          if (c.minAll < minPair) {
+            minPair = c.minAll;
+            worst = `t=${t} ${c.worstDesc}`;
+          }
+        }
+        expect(minPair, `[P0-1c] 2-Boss + 2 stunned #8s must stay >= 0.65 (${worst})`).toBeGreaterThanOrEqual(0.65);
+      }
+    });
+
+    it('45S.5b [Audit 71b3eefd R2 · P0-2] Non-Boss mover clearance (movingYBandHead) prevents shunting stunned #8 into wall-pinned #12 kiln-ram (was 0.0368) and stunned melee #1 into wall-pinned #1 movers (was 0.2951)', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const ramSpec = makeDataAsherSpec('kiln-ram', 15);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 15);
+      const breachSpec = makeWardenSpec(15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+
+      const makeArena = (seed: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          tideProvider: makeSoloTide([], 15),
+        });
+        st.phase = 'combat';
+        st.tide = 15;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        return st;
+      };
+
+      const checkMoverClearances = (
+        st: SimState,
+      ): { minSpitter: number; minMover: number; worstDesc: string } => {
+        let minSpitter = Number.POSITIVE_INFINITY;
+        let minMover = Number.POSITIVE_INFINITY;
+        let worstDesc = '';
+        for (let i = 0; i < st.ashers.length; i += 1) {
+          const a = st.ashers[i]!;
+          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          for (let j = i + 1; j < st.ashers.length; j += 1) {
+            const b = st.ashers[j]!;
+            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if ((a.archetype === 'spitter' || b.archetype === 'spitter') && r < minSpitter) {
+              minSpitter = r;
+              worstDesc = `${a.kind}#${a.id}(${a.x.toFixed(1)},${a.y.toFixed(1)}) vs ${b.kind}#${b.id}(${b.x.toFixed(1)},${b.y.toFixed(1)}) r=${r.toFixed(4)}`;
+            }
+            if (!a.isBoss && !b.isBoss && a.archetype !== 'spitter' && b.archetype !== 'spitter' && r < minMover) {
+              minMover = r;
+              worstDesc = `${a.kind}#${a.id}(${a.x.toFixed(1)},${a.y.toFixed(1)}) vs ${b.kind}#${b.id}(${b.x.toFixed(1)},${b.y.toFixed(1)}) r=${r.toFixed(4)}`;
+            }
+          }
+        }
+        return { minSpitter, minMover, worstDesc };
+      };
+
+      // (2a) [P0-2] Lunging Breachfang shunting stunned #8 toward wall-pinned #12 kiln-ram -> spitter clearance >= 0.65 (was 0.0368)
+      {
+        const st = makeArena(45505);
+        const wallRamX = ROAD_RIGHT - ramSpec.radius;
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, wallRamX - 78, [], 350);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 60;
+        tb.vy = tb.speed * 2.2;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, wallRamX - 42, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 50;
+        hex.lastStunAppliedTick = st.tick;
+        const ram = spawnAsherFromSpec(st, { ...ramSpec, maxHp: 5000 }, wallRamX, [], stopY);
+        let minSpit = Number.POSITIVE_INFINITY;
+        let worst = '';
+        for (let t = 0; t < 55; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          const c = checkMoverClearances(st);
+          if (c.minSpitter < minSpit) {
+            minSpit = c.minSpitter;
+            worst = `t=${t} ${c.worstDesc}`;
+          }
+        }
+        expect(ram.hp).toBeGreaterThan(0);
+        expect(minSpit, `[P0-2a] stunned #8 vs wall-pinned #12 kiln-ram must stay >= 0.65 (${worst})`).toBeGreaterThanOrEqual(0.65);
+      }
+
+      // (2b) [P0-2] Lunging Breachfang shunting stunned melee #1 toward wall-pinned moving #1 ash-draggers -> mover clearance >= 0.55 (was 0.2951)
+      {
+        const st = makeArena(45506);
+        const wallDragX = ROAD_RIGHT - draggerSpec.radius;
+        const tb = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, wallDragX - 72, [], 320);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.surgeTicksLeft = 60;
+        tb.vy = tb.speed * 2.2;
+        const stunnedMelee = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, wallDragX - 38, [], 390);
+        stunnedMelee.vy = 0;
+        stunnedMelee.stunTicksLeft = 50;
+        stunnedMelee.lastStunAppliedTick = st.tick;
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, wallDragX, [], 386);
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 5000 }, wallDragX, [], 360);
+        let minMov = Number.POSITIVE_INFINITY;
+        let worst = '';
+        for (let t = 0; t < 55; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          const c = checkMoverClearances(st);
+          if (c.minMover < minMov) {
+            minMov = c.minMover;
+            worst = `t=${t} ${c.worstDesc}`;
+          }
+        }
+        expect(minMov, `[P0-2b] stunned melee #1 vs wall-pinned #1 movers must stay >= 0.55 (${worst})`).toBeGreaterThanOrEqual(0.55);
+      }
+    });
+
+    it('45S.5c [Audit 71b3eefd R2 · P1-1] Wall-pinned stunned #8 at dy < 0.58 * sumR never deadlocks any of the 4 Tidebringers (ironspine/veilcaster/breachfang/ashencrown): smooth open-road nudge clears stall cleanly', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+
+      const makeArena = (seed: number, tide: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+        return st;
+      };
+      for (const [tide, label, side] of [
+        [5, 'ironspine', 'left'],
+        [10, 'veilcaster', 'right'],
+        [15, 'breachfang', 'left'],
+        [20, 'ashencrown', 'right'],
+      ] as const) {
+        const st = makeArena(45510 + tide, tide);
+        const tbSpec = makeWardenSpec(tide);
+        const tbStartX = side === 'left' ? ROAD_LEFT + tbSpec.radius : ROAD_RIGHT - tbSpec.radius;
+        const hexStartX = side === 'left' ? ROAD_LEFT + hexSpec.radius : ROAD_RIGHT - hexSpec.radius;
+        const startY = stopY - 24; // dy = 24 < 0.58 * sumR (~34..38px)
+        const tb = spawnAsherFromSpec(st, { ...tbSpec, maxHp: 50_000, stopRange: 0 }, tbStartX, [], startY);
+        tb.entranceComplete = true;
+        tb.phase1SummonTriggered = true;
+        tb.pressureCooldownTicks = 600;
+        const hex = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, hexStartX, [], stopY);
+        hex.vy = 0;
+        hex.stunTicksLeft = 90;
+        hex.lastStunAppliedTick = st.tick;
+
+        const sumR = tb.radius + hex.radius;
+        let maxStallTicks = 0;
+        let curStallTicks = 0;
+        let minPair = Number.POSITIVE_INFINITY;
+        let prevY = tb.y;
+        let ghosted = false;
+
+        for (let t = 0; t < 95; t += 1) {
+          // Keep #8 continuously stunned (simulating repeated #44 chain stuns) to prove no infinite Boss cheese freeze!
+          hex.stunTicksLeft = Math.max(hex.stunTicksLeft ?? 0, 30);
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+          expect(tb.x).toBeGreaterThanOrEqual(ROAD_LEFT + tb.radius - 1e-6);
+          expect(tb.x).toBeLessThanOrEqual(ROAD_RIGHT - tb.radius + 1e-6);
+          expect(hex.x).toBeGreaterThanOrEqual(ROAD_LEFT + hex.radius - 1e-6);
+          expect(hex.x).toBeLessThanOrEqual(ROAD_RIGHT - hex.radius + 1e-6);
+          expect(tb.y, `[P1-1 ${label}] backward Y at t=${t}`).toBeGreaterThanOrEqual(prevY - 1e-6);
+          if (tb.y - prevY <= 1e-4) {
+            curStallTicks += 1;
+            if (curStallTicks > maxStallTicks) maxStallTicks = curStallTicks;
+          } else {
+            curStallTicks = 0;
+          }
+          prevY = tb.y;
+          const r = Math.hypot(tb.x - hex.x, tb.y - hex.y) / sumR;
+          if (r < minPair) minPair = r;
+          if (tb.y >= hex.y - 1e-6 && Math.abs(tb.x - hex.x) < sumR * 0.55) {
+            ghosted = true;
+          }
+        }
+
+        expect(maxStallTicks, `[P1-1 ${label}/${side}] Tidebringer must NOT deadlock (stalled ${maxStallTicks} ticks)`).toBeLessThan(15);
+        expect(tb.y, `[P1-1 ${label}/${side}] Tidebringer must advance cleanly past stopY=${stopY} (got ${tb.y.toFixed(1)})`).toBeGreaterThan(stopY + 5);
+        expect(minPair, `[P1-1 ${label}/${side}] clearance must stay >= 0.55`).toBeGreaterThanOrEqual(0.55);
+        expect(ghosted, `[P1-1 ${label}/${side}] must never ghost through stunned #8`).toBe(false);
+        // Verify Tidebringer actually nudged away from the wall toward open road
+        if (side === 'left') {
+          expect(tb.x).toBeGreaterThan(tbStartX + 6);
+        } else {
+          expect(tb.x).toBeLessThan(tbStartX - 6);
+        }
+      }
+    });
+
+    it('45S.5d [Audit 71b3eefd R2 · P2-1] Per-Boss statPushDirScratch isolates crossingNose from cross-Boss bossPartDirScratch=2 aliasing when two Tidebringers push the same stunned #8 in opposite directions', () => {
+      const pool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+      const hexSpec = makeDataAsherSpec('scorch-hexer', 15);
+      const breachSpec = makeWardenSpec(15);
+      const stopY = DEFENSE_LINE_Y - hexSpec.stopRange!;
+
+      const st = createSimState(45520, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 50_000,
+        tideProvider: makeSoloTide([], 15),
+      });
+      st.phase = 'combat';
+      st.tide = 15;
+      st.tideState.pendingSpawns = [];
+      st.ashers = [];
+      expect(applyUpgradeCard(st, 'ballistics-capacitor-strike', pool)).toBe(true);
+
+      // b1 at (415, 270) is in approach band (dy=145 < minDist+approachPad=148, dx=+56 < 61.74, fitRight=57 >= 45.36),
+      // so b1 sets dirX=+1 -> bossPartDirScratch[s]=1.
+      // b2 at (ROAD_RIGHT - 49 = 437, 369.5) has !fitRight (35 < 45.36) && fitLeft && dy=45.5 >= 45.36,
+      // so b2 sets dirX=-1 -> aliases bossPartDirScratch[s]=2!
+      // With per-Boss crossingNose isolation, b2 MUST hold full 0.72*sumR headroom (<= 369.64) instead of descending to 370.5!
+      const b1 = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, 415, [], 270);
+      const b2 = spawnAsherFromSpec(st, { ...breachSpec, maxHp: 50_000 }, ROAD_RIGHT - breachSpec.radius, [], 369.5);
+      for (const b of [b1, b2]) {
+        b.entranceComplete = true;
+        b.phase1SummonTriggered = true;
+        b.surgeTicksLeft = 40;
+        b.vy = b.speed * 2.2;
+      }
+      const s = spawnAsherFromSpec(st, { ...hexSpec, maxHp: 5000 }, ROAD_RIGHT - hexSpec.radius - 1, [], stopY);
+      s.vy = 0;
+      s.stunTicksLeft = 40;
+      s.lastStunAppliedTick = st.tick;
+
+      const sumR = b2.radius + s.radius;
+      const fullHeadroomY = stopY - sumR * 0.72;
+      // On tick 0, b1 pushes s right (+1) into wall (rawPushX capped / held as +1), and b2 pushes s left (-1) across b2's nose.
+      // Because s is on b2's right (dx > 0) and crossing left (pDir === -1), b2 MUST NOT descend below fullHeadroomY (369.64)!
+      stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+      expect(
+        b2.y,
+        `[P2-1] b2 must enforce crossingNose full headroom <= ${fullHeadroomY.toFixed(2)} despite b1 setting bossPartDirScratch=2 (got ${b2.y.toFixed(2)})`,
+      ).toBeLessThanOrEqual(fullHeadroomY + 1e-3);
+      // Continue stepping and verify zero < 0.65 collapse between s and either Tidebringer
+      let minPair = Number.POSITIVE_INFINITY;
+      for (let t = 1; t < 35; t += 1) {
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, pool);
+        for (const b of [b1, b2]) {
+          const r = Math.hypot(b.x - s.x, b.y - s.y) / (b.radius + s.radius);
+          if (r < minPair) minPair = r;
+        }
+      }
+      expect(minPair, '[P2-1] dual-Boss crossingNose clearance must stay >= 0.65').toBeGreaterThanOrEqual(0.65);
     });
   });
 });
