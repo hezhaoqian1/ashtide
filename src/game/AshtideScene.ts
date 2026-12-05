@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -15969,27 +15970,34 @@ export class AshtideScene extends Phaser.Scene {
               this.considerCustomShake(2.1, breachAngle, 130);
             }
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
-            const scorchWakeBreachHeat =
+            const hasRemainingTideThreats =
+              this.sim.ashers.length > 0 || this.sim.tideState.pendingSpawns.length > 0;
+            const scorchWakeAppliedHeat =
               preSnap !== undefined &&
               preSnap.eliteAffix === 'scorch-wake' &&
-              ev.blockedByAegis !== true
-                ? 5
+              ev.blockedByAegis !== true &&
+              hasRemainingTideThreats &&
+              !turretOverheatedForHeatSpike &&
+              ev.remainingHp > 0 &&
+              this.sim.hp > 0 &&
+              this.sim.phase !== 'defeat'
+                ? (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].breachHeatBonus ?? 0)
                 : 0;
-            const effectiveBreachHeat =
-              (preSnap !== undefined ? preSnap.turretHeatOnHit : 0) + scorchWakeBreachHeat;
+            const baseBreachHeat =
+              preSnap !== undefined &&
+              ev.blockedByAegis !== true &&
+              !turretOverheatedForHeatSpike &&
+              ev.remainingHp > 0 &&
+              this.sim.hp > 0 &&
+              this.sim.phase !== 'defeat'
+                ? preSnap.turretHeatOnHit
+                : 0;
+            const detonateHeat = baseBreachHeat + scorchWakeAppliedHeat;
             if (
               preSnap !== undefined &&
               (preSnap.selfDestructOnAttack ||
-                (effectiveBreachHeat > 0 && !killedEntities.has(ev.targetId)))
+                (detonateHeat > 0 && !killedEntities.has(ev.targetId)))
             ) {
-              const detonateHeat =
-                ev.blockedByAegis === true ||
-                turretOverheatedForHeatSpike ||
-                ev.remainingHp <= 0 ||
-                this.sim.hp <= 0 ||
-                this.sim.phase === 'defeat'
-                  ? 0
-                  : effectiveBreachHeat;
               this.hordeSpecialFx.triggerVolatileDetonation(
                 ev.sourceX,
                 ev.sourceY,
