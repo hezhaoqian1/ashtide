@@ -1024,20 +1024,75 @@ export interface AshlingEliteTideSchedule {
   readonly replaceBaseCount?: number;
 }
 
+const CINDER_BROOD_FISSION_VARIANT: AshlingEliteVariantDef = {
+  id: 'cinder-brood-fission',
+  baseAshlingId: 'cinder-brood',
+  affixId: 'fission',
+  name: '裂核烬巢母虫',
+  debutTide: 12,
+  cue: '裂核精英 · 击杀除2只烬镖外再裂1只灰螨，优先远距清核',
+};
+
 /**
- * Empty in Commit E0 so live T1–T20 spawns and golden hashes stay 100% bit-identical.
  * Commits E1..E12 register 1 species elite variant per commit.
+ * Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+).
  */
-export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [];
+export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
+  CINDER_BROOD_FISSION_VARIANT,
+];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   Record<string, AshlingEliteVariantDef>
-> = {};
+> = {
+  [CINDER_BROOD_FISSION_VARIANT.id]: CINDER_BROOD_FISSION_VARIANT,
+};
 
 /**
- * Empty in Commit E0 so live T1–T20 schedules stay 100% untouched.
- * Commits E1..E12 populate per-tide elite schedules incrementally (T10+ only, zero bastion on T10).
+ * Per-tide elite promotion schedules using 1:1 `replaceBaseCount` (T1–T11, T15 & T20 Boss tides strictly untouched).
+ * Commit E1 promotes #11 cinder-brood (`fission`) on T12/T14/T16/T19 with zero extra unit bloat
+ * (T20 omitted so audit-r29-perf Natural Tide 20 golden hash `01ae6b67` stays bit-identical).
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
-> = {};
+> = {
+  12: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 3.5,
+      intervalSec: 3.0,
+      replaceBaseCount: 1,
+    },
+  ],
+  14: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 3.2,
+      intervalSec: 2.7,
+      replaceBaseCount: 1,
+    },
+  ],
+  16: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 4.0,
+      intervalSec: 3.8,
+      replaceBaseCount: 1,
+    },
+  ],
+  19: [
+    {
+      ashlingId: 'cinder-brood',
+      affixId: 'fission',
+      count: 2,
+      startDelaySec: 2.4,
+      intervalSec: 5.5,
+      replaceBaseCount: 2,
+    },
+  ],
+};
