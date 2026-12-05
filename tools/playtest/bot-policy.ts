@@ -63,6 +63,14 @@ export interface BotCardConstants {
   readonly vacuumSlipstreamHeatMult?: number;
 }
 
+export interface BotColdBoreCardConstants {
+  readonly coldBoreColdThreshold?: number;
+  readonly coldBoreHotThreshold?: number;
+  readonly coldBorePassiveCoolMult?: number;
+}
+
+export interface BotCardConstantsInput extends BotCardConstants, BotColdBoreCardConstants {}
+
 export interface BotAimDecision {
   readonly aimX: number;
   readonly aimY: number;
@@ -78,6 +86,7 @@ export interface BotThrottleInput {
   readonly hp: number | null | undefined;
   readonly maxHp: number | null | undefined;
   readonly hasEngageable: boolean;
+  readonly aimHoldFire?: boolean;
   readonly aimX?: number;
   readonly aimY?: number;
   readonly ashers: readonly TelemetryAsherSnapshot[];
@@ -117,6 +126,7 @@ export interface BotPolicyRuntime {
     readonly MAX_AIM_Y: number;
   };
   readonly CARD_CONSTANTS: Required<BotCardConstants>;
+  readonly COLD_BORE_CONSTANTS: Required<BotColdBoreCardConstants>;
   readonly KNOWN_RULE_CARD_IDS: readonly string[];
   readonly KNOWN_TUNING_IDS: readonly string[];
   readonly KNOWN_ASHLING_IDS: readonly string[];
@@ -183,7 +193,7 @@ export interface BotPolicyRuntime {
  * `(${createBotPolicyRuntime.toString()})()` can be injected directly into
  * `browser-harness.ts` so headless Chrome and unit tests execute identical logic.
  */
-export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPolicyRuntime {
+export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): BotPolicyRuntime {
   const TURRET_X = 270;
   const TURRET_Y = 860;
   const WORLD_WIDTH = 540;
@@ -289,6 +299,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
       : 1.12;
+  // [R46-5] Commit 5B #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 54% hot, 0.90x passive cool)
+  const COLD_BORE_COLD_THRESHOLD =
+    typeof cardConstants?.coldBoreColdThreshold === 'number' &&
+    Number.isFinite(cardConstants.coldBoreColdThreshold)
+      ? Math.min(95, Math.max(1, cardConstants.coldBoreColdThreshold))
+      : 25;
+  const COLD_BORE_HOT_THRESHOLD =
+    typeof cardConstants?.coldBoreHotThreshold === 'number' &&
+    Number.isFinite(cardConstants.coldBoreHotThreshold)
+      ? Math.min(99, Math.max(COLD_BORE_COLD_THRESHOLD + 5, cardConstants.coldBoreHotThreshold))
+      : 54;
+  const COLD_BORE_PASSIVE_COOL_MULT =
+    typeof cardConstants?.coldBorePassiveCoolMult === 'number' &&
+    Number.isFinite(cardConstants.coldBorePassiveCoolMult)
+      ? Math.min(2, Math.max(0.1, cardConstants.coldBorePassiveCoolMult))
+      : 0.9;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -1736,11 +1762,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           hasBossInterruptTelegraph = true;
         }
-        // [R31-1 / R41-A2] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
-        // #10 flare-skitter +10 at simY>=560 matching boss-bench.ts:381) so tactical-v2 never gets surprise-overheated.
+        // [R31-1 / R41-A2 / R46-4] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
+        // #10 flare-skitter +10 at simY>=480 giving ~0.9s extra cooling runway at 88.5 px/s under #02+#22) so tactical-v2 never gets surprise-overheated.
         if (a.kind === 'scorch-hexer' && a.simY >= 340) {
           asherHeatThreat += 9 / maxHeatSafe;
-        } else if (a.kind === 'flare-skitter' && a.simY >= 560) {
+        } else if (a.kind === 'flare-skitter' && a.simY >= 480) {
           asherHeatThreat += 10 / maxHeatSafe;
         }
         if (
@@ -1798,6 +1824,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (turret.overheated) {
         controller.aegisForgedShots = 0;
+        controller.aegisBarrierBudget = 0;
         controller.aegisEmpoweredEndTick = -1000;
         controller.aegisEmpoweredShotsLeft = 0;
       } else if (
@@ -1993,7 +2020,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (BASE_COOL_RATE[turretId] ?? 20.2) *
       (1 + COOLING_FINS_COOL_BONUS * countCard(appliedCardIds, 'tuning-cooling-fins')) *
       (hasCard(appliedCardIds, 'chassis-kill-vent') ? KILL_VENT_COOL_MULT : 1) *
-      (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') ? 0.9 : 1);
+      (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') ? COLD_BORE_PASSIVE_COOL_MULT : 1);
     const preFlareDeficit =
       hasActiveHeavyHeatFlareBoss && !hasHeatFlareTelegraph
         ? Math.max(0, 16 - effCoolPerSec * (52 / 60)) / maxHeatSafe
@@ -2005,12 +2032,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         : 0.1
       : preFlareReserve;
     const asherHeatMargin = asherHeatThreat > 0 ? Math.min(0.3, asherHeatThreat + 0.025) : 0;
-    const flareMargin = Math.min(0.36, bossFlareMargin + asherHeatMargin);
+    const flareMargin = Math.min(0.42, bossFlareMargin + asherHeatMargin);
 
     // Record a real barrel shot without false triggers from heat_flare, scorch-hexer/flare-skitter
     // external heat, holdFire pauses, or mid-cooldown upshift surcharges.
-    // [R34-1A] Compute lower bound without conditional #43 pain-shackle 1.12x so solo-target / unlinked shots
-    // still register barrel fire cleanly while keeping 1.12x in maxBarrelDelta and overheat ceilings.
+    // [R34-1A / R46-2] Compute lower bound without conditional #43 pain-shackle 1.12x and with full 180t
+    // minShots=1 #21 gearshift 0.65x coverage so delayed Shot #1 and ashrain T0->T1 upshifts always register.
+    const detectMinGearshiftMult =
+      hasGearshiftSurge &&
+      controller.gearshiftSurgeShotsUsed < 4 &&
+      (tick <= controller.gearshiftSurgeEndTick + 2 ||
+        (controller.gearshiftSurgeShotsUsed === 0 &&
+          tick <= controller.gearshiftSurgeEndTick + 132))
+        ? 0.65
+        : activeGearshiftMult;
     const nextShotMinForDetect = computeNextShotHeatRatio(
       turretId,
       currentTier,
@@ -2020,7 +2055,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       snapshot.maxHp,
       ashencrownForm,
       prevHeatRatio >= 0 ? prevHeatRatio : heatRatio,
-      activeGearshiftMult,
+      detectMinGearshiftMult,
       false,
     );
     const minBarrelDelta = Math.max(0.001, nextShotMinForDetect * 0.68 - 0.006);
@@ -2038,8 +2073,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.75)) ||
         (currentTier > prevObservedTier &&
           ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.85) &&
-          nextShotMinForDetect > 0.02 &&
-          heatDelta >= nextShotMinForDetect * 0.85 &&
+          nextShotMinForDetect > 0.014 &&
+          heatDelta >= Math.max(0.001, nextShotMinForDetect * 0.72 - 0.004) &&
           heatDelta <= nextShotCurrentForDetect * 1.6 + 0.05));
     if (detectedBarrelShot) {
       controller.lastShotTick = tick;
@@ -2113,7 +2148,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     );
 
     const finish = (action: 'up' | 'down' | 'none', holdFire: boolean): BotThrottleDecision => {
-      controller.lastHoldFire = holdFire;
+      controller.lastHoldFire = Boolean(holdFire || snapshot.aimHoldFire);
       return { action, holdFire, safeCeiling };
     };
 
@@ -2180,9 +2215,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         !hasUrgentT0FireNeed &&
         heatRatio >= tier0RedlineCap &&
         heatRatio + nextShot0 > t0UpperBound);
-    // [R32-1] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
+    // [R32-1 / R46-5] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
     // trigger a 1-tick overheat, abort an active #16 vent cycle, break #07 cold-bore discipline,
     // or prematurely release an active prior RMB hold.
+    const coldBoreColdRatio = COLD_BORE_COLD_THRESHOLD / 100;
+    const coldBoreHotRatio = COLD_BORE_HOT_THRESHOLD / 100;
+    const coldBoreTarget = coldBoreColdRatio - 0.006;
+    const coldBoreHoldStart = coldBoreColdRatio - 0.005;
+    const coldBoreUpshiftCap = coldBoreColdRatio - 0.002;
+    const coldBoreEmergencyCeiling = coldBoreHotRatio - 0.015;
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
@@ -2190,8 +2231,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.ventBarrierCycleActive ||
         (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
           ashencrownForm !== 3 &&
-          heatRatio >= 0.244 &&
-          (heatRatio >= 0.5 || maxAsherSimY < 680)) ||
+          heatRatio >= coldBoreTarget &&
+          (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680)) ||
         prevHoldFire);
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
@@ -2206,6 +2247,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.ventBarrierArmed = false;
       controller.quenchRecoveryEndTick = -1000;
       controller.aegisForgedShots = 0;
+      controller.aegisBarrierBudget = 0;
       controller.aegisEmpoweredEndTick = -1000;
       controller.aegisEmpoweredShotsLeft = 0;
       return finish('none', false);
@@ -2528,15 +2570,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       asherHeatMargin === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3] Cold-bore-chamber (main@3030a3c: <25% heat = 1.46x dmg
-    // + 18% shred, >52% heat = 0.73x, 0.90x passiveCool). Bypass during Ashencrown P3 Law 3 (+50% on 9a33893:
-    // Redline 1.45*1.50*0.73 = 1.588x > 1.46x per shot plus unthrottled fire rate).
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5] Cold-bore-chamber (Commit 5B: <=25% heat = 1.46x dmg
+    // + 18% shred, >54% heat = 0.74x, 0.90x passiveCool). Bypass during Ashencrown P3 Law 3 (+50% on 9a33893:
+    // Redline 1.45*1.50*0.74 = 1.6095x > 1.46x per shot plus unthrottled fire rate).
     if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3) {
-      const coldTarget = 0.244;
+      const coldTarget = coldBoreTarget;
       if (
         currentTier > 1 &&
         (heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03 ||
-          (heatRatio >= 0.245 && !wouldStripGearshiftOrigin(currentTier - 1))) &&
+          (heatRatio >= coldBoreHoldStart && !wouldStripGearshiftOrigin(currentTier - 1))) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2558,7 +2600,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         snapshot.hasEngageable &&
         !wouldStripGearshiftOrigin(1) &&
         heatRatio <= coldTarget &&
-        heatRatio + estimateUpshiftSurcharge(1) < 0.248 &&
+        heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
@@ -2578,7 +2620,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return finish('up', shouldHoldFireOnUpshift(2));
       }
       const holdForColdBore =
-        heatRatio >= 0.245 && (heatRatio >= 0.5 || maxAsherSimY < 680);
+        heatRatio >= coldBoreHoldStart &&
+        (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
       return finish(
         'none',
         imminentOverheatAtT0 ||
@@ -2957,6 +3000,35 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     const owned = Array.isArray(context.appliedCardIds) ? context.appliedCardIds : [];
+    // [R46-6] Live SSOT exclusiveGroup & conflictsWithCardIds mutual-exclusion guard -> score 5
+    const EXCLUSIVE_GROUP_BY_CARD: Readonly<Record<string, string>> = {
+      'ballistics-trifurcate-prism': 'corridor_geometry',
+      'tide-narrow-choke': 'corridor_geometry',
+      'chassis-overheat-blast': 'overheat_stance',
+      'survival-emergency-purge-shield': 'overheat_stance',
+      'chassis-furnace-overpressure': 'overheat_stance',
+      'survival-aegis-discharge': 'barrier_engine',
+      'survival-kinetic-bulwark-slam': 'barrier_engine',
+      'chassis-redline-governor': 'redline_window_override',
+    };
+    const CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
+      'ballistics-casing-bypass': ['tide-armor-salvage-bounty'],
+      'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
+    };
+    const choiceExclGroup = EXCLUSIVE_GROUP_BY_CARD[id];
+    const choiceConflicts = CARD_CONFLICTS[id];
+    for (let i = 0; i < owned.length; i += 1) {
+      const ownedId = owned[i];
+      if (!ownedId || ownedId === id) {
+        continue;
+      }
+      if (choiceExclGroup !== undefined && EXCLUSIVE_GROUP_BY_CARD[ownedId] === choiceExclGroup) {
+        return 5;
+      }
+      if (choiceConflicts !== undefined && choiceConflicts.indexOf(ownedId) >= 0) {
+        return 5;
+      }
+    }
     const ownsColdBore = hasCard(owned, 'chassis-cold-bore-chamber');
     const ownsKillVent = hasCard(owned, 'chassis-kill-vent');
     const ownsTrifurcate = hasCard(owned, 'ballistics-trifurcate-prism');
@@ -2964,8 +3036,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsRedlineGov = hasCard(owned, 'chassis-redline-governor');
     const ownsQuench = hasCard(owned, 'chassis-quench-discharge');
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
-    const ownsCasingBypass = hasCard(owned, 'ballistics-casing-bypass');
-    const ownsArmorSalvage = hasCard(owned, 'tide-armor-salvage-bounty');
     const ownsVacuumSlipstream = hasCard(owned, 'ballistics-vacuum-slipstream');
     // [R44-2] Count heat-pressure cards (including #43 pain-shackle 1.12x active heat) for bidirectional #30 guard
     let ashlanceHeatPressureCount = 0;
@@ -3011,10 +3081,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'chassis-kill-vent': {
         const base =
           turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
-        // [R28-D1.4 / R35-6 / R44-2] Monotonic worst-conflict penalty across cold-bore (-45) and ashlance #30 heat-stack (36)
+        // [R28-D1.4 / R35-6 / R44-2 / R46-6] Monotonic worst-conflict penalty across cold-bore (-45) and symmetric ashlance #30 guard (34)
         const coldScore = ownsColdBore ? base - 45 : base;
-        if (turretId === 'ashlance' && ownsVacuumSlipstream && ashlanceHeatPressureCount >= 1) {
-          return Math.min(36, coldScore);
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+          return Math.min(34, coldScore);
         }
         return coldScore;
       }
@@ -3095,8 +3165,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         return turretId === 'ashlance' ? 34 : 44;
       case 'tide-armor-salvage-bounty':
-        // [R34-1D] #31 casing-bypass sets suppressShieldBreakTriggers=true, disabling #17's shield-break pulse & heal
-        if (ownsCasingBypass) return 14;
+        // [R34-1D / R46-6] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
       case 'tide-split-harvest':
         if (turretId === 'ridgebreaker' || turretId === 'mawbore') return 5;
@@ -3116,6 +3185,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 40;
       case 'survival-redline-adrenaline':
         if (turretId === 'mawbore') return 5;
+        if (turretId === 'ashlance' && ownsVacuumSlipstream) return 26;
         return 38;
       case 'tide-glass-bounty':
         if (turretId === 'ridgebreaker') return 5;
@@ -3152,9 +3222,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'ballistics-overkill-concussion':
         if (turretId === 'ashrain' || turretId === 'cinderlob') return 5;
         return (
-          (turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'tidereel'
-            ? 82
-            : 76) - directTaxPenalty
+          (turretId === 'ridgebreaker' || turretId === 'mawbore' ? 74 : 68) - directTaxPenalty
         );
       case 'ballistics-ember-detonator':
         // [R32-3] Zero-overheat bot does not pause 30 ticks (0.50s) to trigger full detonation; avoid 0.80x direct tax
@@ -3191,8 +3259,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             : turretId === 'tidereel'
               ? 70
               : 48;
-        const taxAdjusted = base - directTaxPenalty;
-        return ownsArmorSalvage ? Math.min(14, taxAdjusted) : taxAdjusted;
+        return base - directTaxPenalty;
       }
       case 'ballistics-scorch-fuel-air':
         // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
@@ -3307,6 +3374,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       trifurcateDamageMult: TRIFURCATE_DMG_MULT,
       slagMineMortarFuseAddSec: SLAG_MINE_MORTAR_FUSE_ADD_SEC,
       vacuumSlipstreamHeatMult: VACUUM_SLIPSTREAM_HEAT_MULT,
+    },
+    COLD_BORE_CONSTANTS: {
+      coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,
+      coldBoreHotThreshold: COLD_BORE_HOT_THRESHOLD,
+      coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
     },
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,
