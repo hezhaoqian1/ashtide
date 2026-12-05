@@ -1143,7 +1143,7 @@ export function spawnAsherFromSpec(
 
         let bestX = spawnCandidatesScratch[0] ?? baseX;
         let bestClearance = Number.NEGATIVE_INFINITY;
-        let bestMinPairRatio = Number.POSITIVE_INFINITY;
+        let bestMinPairRatio = Number.NEGATIVE_INFINITY;
         for (let ci = 0; ci < spawnCandidatesScratch.length; ci += 1) {
           const candX = spawnCandidatesScratch[ci]!;
           let minClearance = Number.POSITIVE_INFINITY;
@@ -1178,7 +1178,13 @@ export function spawnAsherFromSpec(
               minPairRatio = pairRatio;
             }
           }
-          if (minClearance > bestClearance + 1e-6) {
+          const betterCandidate =
+            (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+              minPairRatio > bestMinPairRatio + 1e-6) ||
+            (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              minClearance > bestClearance + 1e-6);
+          if (betterCandidate) {
             bestClearance = minClearance;
             bestMinPairRatio = minPairRatio;
             bestX = candX;

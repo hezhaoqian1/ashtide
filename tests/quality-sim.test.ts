@@ -4151,4 +4151,217 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(hexerA.hexerY).toBeLessThan(hexerStopY - 1);
     expect(hexerA.cooldown).toBeGreaterThanOrEqual(39);
   });
+
+  it('[R60-D3 Primary Candidate Pair-Ratio Ranking] prevents primary 7-offset & split-flank loops from overwriting a higher pairRatio candidate beside a r=32 brute with a crushed r=10 candidate', () => {
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1); // r=12
+    const miteSpec = makeDataAsherSpec('ash-mite', 1); // r=10
+    const bruteSpec: AsherSpec = { ...makeDataAsherSpec('slag-carapace', 1), radius: 32 };
+    expect(draggerSpec.radius).toBe(12);
+    expect(miteSpec.radius).toBe(10);
+
+    const minX = ROAD_LEFT + draggerSpec.radius; // 62
+    const maxX = ROAD_RIGHT - draggerSpec.radius; // 478
+    const span = maxX - minX; // 416
+    const entryY = -draggerSpec.radius; // -12
+    const freeOffsets = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7] as const;
+    const fallbackSlots = Array.from({ length: 16 }, (_, s) => minX + (span * s) / 15);
+
+    const probeBaseX = (seed: number): number => {
+      const probe = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([]),
+      });
+      return spawnAsherFromSpec(probe, draggerSpec, null, []).x;
+    };
+
+    const computePrimaryCands = (baseX: number): number[] =>
+      freeOffsets.map((offset) => {
+        let cx = baseX + offset * span;
+        if (cx < minX) cx += span;
+        else if (cx > maxX) cx -= span;
+        return Math.min(maxX, Math.max(minX, cx));
+      });
+
+    const runPrimaryCrushTrial = (
+      seed: number,
+      bruteDist = 30.4, // 30.4 / (12 + 32) = 0.6909, clearance = -13.6px
+      avoidCorridor = false,
+    ): {
+      readonly baseX: number;
+      readonly spawnedX: number;
+      readonly spawnedY: number;
+      readonly minPairRatio: number;
+      readonly hash: string;
+    } => {
+      const baseX = probeBaseX(seed);
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([]),
+      });
+      expect(state.world.roadLeft).toBe(50);
+      expect(state.world.roadRight).toBe(490);
+
+      if (avoidCorridor) {
+        const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+        const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - draggerSpec.radius);
+        const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + draggerSpec.radius);
+        const preferLeft = baseX < centerX;
+        const pMin = preferLeft ? minX : rightFlankMin;
+        const pMax = preferLeft ? leftFlankMax : maxX;
+        const sMin = preferLeft ? rightFlankMin : minX;
+        const sMax = preferLeft ? maxX : leftFlankMax;
+        const pSpan = Math.max(0, pMax - pMin);
+        const sSpan = Math.max(0, sMax - sMin);
+        const baseFrac = span > 1e-6 ? Math.min(1, Math.max(0, (baseX - minX) / span)) : 0.5;
+        const flankOffsets = [0, 0.25, 0.5, 0.75] as const;
+        const cands: number[] = [];
+        for (const o of flankOffsets) cands.push(pMin + ((baseFrac + o) % 1) * pSpan);
+        for (const o of flankOffsets) cands.push(sMin + ((baseFrac + o) % 1) * sSpan);
+
+        const cand0 = cands[0]!;
+        const bruteX = Math.min(ROAD_RIGHT - bruteSpec.radius, Math.max(ROAD_LEFT + bruteSpec.radius, cand0));
+        const bruteDx = cand0 - bruteX;
+        const bruteDy = Math.sqrt(Math.max(1, bruteDist * bruteDist - bruteDx * bruteDx));
+        spawnAsherFromSpec(state, bruteSpec, bruteX, [], entryY + bruteDy);
+        for (let ci = 1; ci < cands.length; ci += 1) {
+          spawnAsherFromSpec(state, miteSpec, cands[ci]!, [], entryY + 10.5);
+        }
+        // Pack ALL 10 split-flank fallback slots with mites at dy=10 (ratio=0.4545 at every fallback slot,
+        // while staying >= 0.72 from cand0 when cand0 sits midway between adjacent flank fallback slots)
+        for (let slot = 0; slot < 10; slot += 1) {
+          const isPrimary = slot < 5;
+          const fMin = isPrimary ? pMin : sMin;
+          const fMax = isPrimary ? pMax : sMax;
+          const sx = fMin + ((fMax - fMin) * (slot % 5)) / 4;
+          spawnAsherFromSpec(state, miteSpec, sx, [], entryY + 10);
+        }
+      } else {
+        const cands = computePrimaryCands(baseX);
+        // Place r=32 brute directly below Candidate 0 so Candidate 0 has minPairRatio = bruteDist / 44
+        spawnAsherFromSpec(state, bruteSpec, cands[0]!, [], entryY + bruteDist);
+        // Place r=10 mites at offsets 1..6 with dist=10.5 (minPairRatio=0.4773 < 0.55, clearance=-11.5 > -13.6)
+        for (let ci = 1; ci < cands.length; ci += 1) {
+          spawnAsherFromSpec(state, miteSpec, cands[ci]!, [], entryY + 10.5);
+        }
+        // Pack all 16 fallback slots with r=10 mites at dy=8 (ratio=0.3636 at every fallback slot,
+        // while still >= 0.72 from Candidate 0 when baseX sits midway between adjacent fallback slots)
+        for (let s = 0; s < fallbackSlots.length; s += 1) {
+          spawnAsherFromSpec(state, miteSpec, fallbackSlots[s]!, [], entryY + 8);
+        }
+      }
+
+      const spawned = spawnAsherFromSpec(
+        state,
+        draggerSpec,
+        null,
+        [],
+        undefined,
+        false,
+        false,
+        avoidCorridor,
+      );
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      for (const other of state.ashers) {
+        if (other === spawned) continue;
+        const ratio =
+          Math.hypot(spawned.x - other.x, spawned.y - other.y) / (spawned.radius + other.radius);
+        if (ratio < minPairRatio) {
+          minPairRatio = ratio;
+        }
+      }
+      return {
+        baseX,
+        spawnedX: spawned.x,
+        spawnedY: spawned.y,
+        minPairRatio,
+        hash: hashSimState(state),
+      };
+    };
+
+    // 1. Exact seed=1839 heterogeneous primary-loop crush repro (Candidate 0 ~0.6909 vs Candidate 1 ~0.4773)
+    const exactA = runPrimaryCrushTrial(1839, 30.4, false);
+    const exactB = runPrimaryCrushTrial(1839, 30.4, false);
+    expect(exactA.hash, 'R60-D3 seed=1839 twin-run determinism').toBe(exactB.hash);
+    expect(exactA.spawnedX).toBeGreaterThanOrEqual(minX - 1e-6);
+    expect(exactA.spawnedX).toBeLessThanOrEqual(maxX + 1e-6);
+    expect(
+      exactA.minPairRatio,
+      `R60-D3 seed=1839: primary Candidate 0 (0.6909) must not be overwritten by crushed Candidate 1 (0.4773); landed x=${exactA.spawnedX.toFixed(2)} baseX=${exactA.baseX.toFixed(2)} ratio=${exactA.minPairRatio.toFixed(4)}`,
+    ).toBeGreaterThanOrEqual(0.69);
+    expect(exactA.spawnedX).toBeCloseTo(exactA.baseX, 5);
+
+    // 2. Multi-seed loop: 20 deterministic seeds (starting at 1839) where baseX sits mid-gap between fallback slots
+    const multiSeeds: number[] = [];
+    for (let seed = 1839; multiSeeds.length < 20 && seed < 4000; seed += 1) {
+      const bx = probeBaseX(seed);
+      if (bx < ROAD_LEFT + bruteSpec.radius || bx > ROAD_RIGHT - bruteSpec.radius) continue;
+      let nearestSlotDist = Number.POSITIVE_INFINITY;
+      for (let s = 0; s < fallbackSlots.length; s += 1) {
+        const d = Math.abs(bx - fallbackSlots[s]!);
+        if (d < nearestSlotDist) nearestSlotDist = d;
+      }
+      if (nearestSlotDist < 13.0) continue;
+      const cand1 = computePrimaryCands(bx)[1]!;
+      let cand1NearestSlot = Number.POSITIVE_INFINITY;
+      for (let s = 0; s < fallbackSlots.length; s += 1) {
+        const d = Math.abs(cand1 - fallbackSlots[s]!);
+        if (d < cand1NearestSlot) cand1NearestSlot = d;
+      }
+      if (Math.hypot(cand1NearestSlot, 8) < 10.6) continue;
+      multiSeeds.push(seed);
+    }
+    expect(multiSeeds.length).toBe(20);
+    expect(multiSeeds[0]).toBe(1839);
+
+    for (const seed of multiSeeds) {
+      const runA = runPrimaryCrushTrial(seed, 30.4, false);
+      const runB = runPrimaryCrushTrial(seed, 30.4, false);
+      expect(runA.hash, `R60-D3 multi-seed=${seed} twin-run determinism`).toBe(runB.hash);
+      expect(runA.spawnedX).toBeGreaterThanOrEqual(minX - 1e-6);
+      expect(runA.spawnedX).toBeLessThanOrEqual(maxX + 1e-6);
+      expect(
+        runA.minPairRatio,
+        `R60-D3 multi-seed=${seed}: x=${runA.spawnedX.toFixed(2)} baseX=${runA.baseX.toFixed(2)} minPairRatio=${runA.minPairRatio.toFixed(4)}`,
+      ).toBeGreaterThanOrEqual(0.69);
+    }
+
+    // 3. Safe >= 0.70 Candidate 0 (dist=31.68 -> ratio=0.72, clearance=-12.32px) must NEVER downgrade to crushed Candidate 1 (ratio=0.4773, clearance=-11.5px), in both free-lane and boss-corridor split-flank modes
+    const safeFreeA = runPrimaryCrushTrial(1839, 31.68, false);
+    const safeFreeB = runPrimaryCrushTrial(1839, 31.68, false);
+    expect(safeFreeA.hash).toBe(safeFreeB.hash);
+    expect(safeFreeA.minPairRatio).toBeGreaterThanOrEqual(0.719);
+
+    const safeFlankSeed = (() => {
+      const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+      const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - draggerSpec.radius);
+      const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + draggerSpec.radius);
+      for (let seed = 1839; seed < 4000; seed += 1) {
+        const bx = probeBaseX(seed);
+        const preferLeft = bx < centerX;
+        const pMin = preferLeft ? minX : rightFlankMin;
+        const pMax = preferLeft ? leftFlankMax : maxX;
+        const baseFrac = (bx - minX) / span;
+        const cand0 = pMin + baseFrac * (pMax - pMin);
+        let nearest = Number.POSITIVE_INFINITY;
+        for (let s = 0; s < 5; s += 1) {
+          const sx = pMin + ((pMax - pMin) * s) / 4;
+          nearest = Math.min(nearest, Math.abs(cand0 - sx));
+        }
+        if (nearest >= 12.2) return seed;
+      }
+      return -1;
+    })();
+    expect(safeFlankSeed).toBeGreaterThan(0);
+
+    const safeFlankA = runPrimaryCrushTrial(safeFlankSeed, 31.68, true);
+    const safeFlankB = runPrimaryCrushTrial(safeFlankSeed, 31.68, true);
+    expect(safeFlankA.hash).toBe(safeFlankB.hash);
+    expect(safeFlankA.spawnedX).toBeGreaterThanOrEqual(minX - 1e-6);
+    expect(safeFlankA.spawnedX).toBeLessThanOrEqual(maxX + 1e-6);
+    expect(safeFlankA.minPairRatio).toBeGreaterThanOrEqual(0.719);
+  });
 });
