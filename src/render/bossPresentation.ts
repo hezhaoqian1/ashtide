@@ -1671,6 +1671,7 @@ export class BossPresentationController {
     bar.formLabel = getBossFormLabel(toForm, tidebringerId);
     bar.profile = getBossFormVisualProfile(toForm, flashVisible, tidebringerId);
     bar.justShiftedPhase = true;
+    resetAshencrownLawTelegraphState(bar.lawTelegraph);
     this.syncPhaseOutputs(flashEnabled, flashIntensity);
   }
 
@@ -1838,7 +1839,8 @@ export class BossPresentationController {
       ltIn.formIndex = formIndex;
       ltIn.hpRatio = hpRatio;
       ltIn.bossAlive = true;
-      ltIn.isEntering = activeBoss.entranceComplete === false;
+      ltIn.isEntering =
+        activeBoss.entranceComplete === true ? false : !this.walkInState.fullyInFrame;
       ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
       ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
       ltIn.lawCycleRemainingSec = undefined;

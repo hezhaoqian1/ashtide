@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers';
+import {
+  adaptSimEventsToRenderEvents,
+  adaptSimStateToRenderSnapshot,
+} from '../src/render/simAdapter';
+import { createSimState } from '../src/sim/engine';
+import type { Asher, Projectile, SimEvent } from '../src/sim/types';
 import {
   ASHENCROWN_LAW_CYCLE_WARN_SEC,
   ASHENCROWN_LAW_CYCLE_WARN_TICKS,
@@ -1226,6 +1232,360 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       controller.reset();
       expect(controller.getState().bar.lawTelegraph.active).toBe(false);
       expect(controller.getState().bar.lawTelegraph.imminentLawKind).toBeNull();
+    });
+
+    it('[R33-2] clears bar.lawTelegraph immediately on triggerPhaseReaction()/onPhaseChange() and aligns isEntering with walkInState.fullyInFrame', () => {
+      const controller = new BossPresentationController();
+
+      // Arm Form 1 -> Form 2 threshold telegraph (0.68 is 2% above 0.66)
+      const armed = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 200,
+          activeBoss: makeAshencrownSnapshot({ hp: Math.round(7200 * 0.68), formIndex: 1 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(armed.bar.formIndex).toBe(1);
+      expect(armed.bar.lawTelegraph.active).toBe(true);
+      expect(armed.bar.lawTelegraph.imminentLawKind).toBe('swarm_tempo_surge');
+      expect(armed.bar.lawTelegraph.calloutText).toBe('临近变相 · 灰潮沸腾');
+
+      // Root Cause A: explicit onPhaseChange(1 -> 2) before next update() (hitstop/pause/syncAccessibility)
+      // must clear stale Form 1 -> Form 2 telegraph immediately inside triggerPhaseReaction()
+      const shiftedBar = controller.onPhaseChange(1, 2, undefined, 'tidebringer-ashencrown');
+      expect(shiftedBar.formIndex).toBe(2);
+      expect(shiftedBar.lawTelegraph.active).toBe(false);
+      expect(shiftedBar.lawTelegraph.imminentLawKind).toBeNull();
+      expect(shiftedBar.lawTelegraph.calloutText).toBe('');
+
+      const synced = controller.syncAccessibility({ flashEnabled: false, flashIntensity: 0 });
+      expect(synced.bar.formIndex).toBe(2);
+      expect(synced.bar.lawTelegraph.active).toBe(false);
+
+      // Root Cause B1: omitted entranceComplete (undefined) while Boss is still walking in (y = 30 -> !fullyInFrame)
+      // must treat Boss as entering and suppress premature telegraph leak
+      const walkCtrl = new BossPresentationController();
+      const walkingNoFlag = walkCtrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 180,
+          activeBoss: makeAshencrownSnapshot({
+            y: 30,
+            hp: Math.round(7200 * 0.68),
+            formIndex: 1,
+            entranceComplete: undefined,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(walkingNoFlag.walkIn.fullyInFrame).toBe(false);
+      expect(walkingNoFlag.bar.lawTelegraph.active).toBe(false);
+
+      // Root Cause B2: omitted entranceComplete once fullyInFrame (y = 220) enables telegraph normally
+      const arrivedNoFlag = walkCtrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 220,
+          activeBoss: makeAshencrownSnapshot({
+            y: 220,
+            hp: Math.round(7200 * 0.68),
+            formIndex: 1,
+            entranceComplete: undefined,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(arrivedNoFlag.walkIn.fullyInFrame).toBe(true);
+      expect(arrivedNoFlag.bar.lawTelegraph.active).toBe(true);
+      expect(arrivedNoFlag.bar.lawTelegraph.imminentLawKind).toBe('swarm_tempo_surge');
+
+      // Root Cause B3: entranceComplete === false yet already fullyInFrame (y = 220) aligns with isBossEntering (not entering)
+      const arrivedFalseFlag = walkCtrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 221,
+          activeBoss: makeAshencrownSnapshot({
+            y: 220,
+            hp: Math.round(7200 * 0.68),
+            formIndex: 1,
+            entranceComplete: false,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(arrivedFalseFlag.walkIn.fullyInFrame).toBe(true);
+      expect(arrivedFalseFlag.bar.lawTelegraph.active).toBe(true);
+
+      // Root Cause B4: explicit entranceComplete === true overrides walk-in even at small y
+      const forcedComplete = walkCtrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 222,
+          activeBoss: makeAshencrownSnapshot({
+            y: 30,
+            hp: Math.round(7200 * 0.68),
+            formIndex: 1,
+            entranceComplete: true,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(forcedComplete.bar.lawTelegraph.active).toBe(true);
+    });
+  });
+
+  describe('8. [R33-3] simAdapter 60Hz hot-path zero-GC event & pooled ID string reuse', () => {
+    function makeSimAsherForAdapter(id: number, extra: Partial<Asher> = {}): Asher {
+      return {
+        id,
+        kind: 'ash-dragger',
+        name: '灰行者',
+        archetype: 'crawler',
+        x: 120 + (id % 20) * 15,
+        y: 180 + Math.floor(id / 20) * 28,
+        vx: 0,
+        vy: 42,
+        radius: 17,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.2,
+        speed: 42,
+        contactDamage: 8,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        ...extra,
+      };
+    }
+
+    function makeSimProjectileForAdapter(id: number): Projectile {
+      return {
+        id,
+        weaponId: 'ashrain',
+        x: 270,
+        y: 620,
+        prevX: 270,
+        prevY: 640,
+        vx: 0,
+        vy: -600,
+        radius: 5,
+        damage: 14,
+        baseDamage: 14,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 120,
+      };
+    }
+
+    it('skips Map/Set allocations and ashers traversal in adaptSimEventsToRenderEvents for empty and non-hit/kill batches, and reuses scratch collections on hit/kill', () => {
+      const sim = createSimState(20261205, { enableUpgrades: false });
+      sim.ashers = Array.from({ length: 120 }, (_, i) =>
+        makeSimAsherForAdapter(i + 1, {
+          archetype: i % 2 === 0 ? 'crawler' : 'sprinter',
+          x: 100 + (i % 10) * 32,
+          y: 200 + Math.floor(i / 10) * 24,
+          radius: 18,
+        }),
+      );
+
+      let ashersReads = 0;
+      const trackedState = {
+        turret: sim.turret,
+        tide: sim.tide,
+        totalTides: sim.totalTides,
+        get ashers() {
+          ashersReads += 1;
+          return sim.ashers;
+        },
+      };
+
+      const OrigMap = globalThis.Map;
+      const OrigSet = globalThis.Set;
+      let mapAllocCount = 0;
+      let setAllocCount = 0;
+      const CountingMap = function CountingMap(...args: ConstructorParameters<typeof Map>) {
+        mapAllocCount += 1;
+        return new OrigMap(...args);
+      } as unknown as MapConstructor;
+      const CountingSet = function CountingSet(...args: ConstructorParameters<typeof Set>) {
+        setAllocCount += 1;
+        return new OrigSet(...args);
+      } as unknown as SetConstructor;
+
+      // 1. Empty event batch: zero Map/Set allocs and zero ashers reads, distinct fresh arrays
+      let emptyA: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      let emptyB: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      globalThis.Map = CountingMap;
+      globalThis.Set = CountingSet;
+      try {
+        emptyA = adaptSimEventsToRenderEvents([], trackedState);
+        emptyB = adaptSimEventsToRenderEvents([], trackedState);
+      } finally {
+        globalThis.Map = OrigMap;
+        globalThis.Set = OrigSet;
+      }
+      expect(emptyA).toEqual([]);
+      expect(emptyB).toEqual([]);
+      expect(emptyA).not.toBe(emptyB);
+      expect(ashersReads).toBe(0);
+      expect(mapAllocCount).toBe(0);
+      expect(setAllocCount).toBe(0);
+
+      // 2. Non-hit/non-kill events (fire + same-tick overheat/overheat_blast dedup): zero Map/Set allocs & zero ashers reads
+      const nonCombatEvents: readonly SimEvent[] = [
+        {
+          type: 'fire',
+          tick: 10,
+          weaponId: 'ashrain',
+          muzzleX: 270,
+          muzzleY: 820,
+          angle: -Math.PI / 2,
+          heatRatio: 0.4,
+        },
+        { type: 'overheat', tick: 10, entered: true },
+        { type: 'overheat_blast', tick: 10, x: 270, y: 810, radius: 130, hitCount: 2 },
+        { type: 'overheat', tick: 11, entered: true },
+      ];
+      let nonCombatOut: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      globalThis.Map = CountingMap;
+      globalThis.Set = CountingSet;
+      try {
+        nonCombatOut = adaptSimEventsToRenderEvents(nonCombatEvents, trackedState);
+      } finally {
+        globalThis.Map = OrigMap;
+        globalThis.Set = OrigSet;
+      }
+      expect(ashersReads).toBe(0);
+      expect(mapAllocCount).toBe(0);
+      expect(setAllocCount).toBe(0);
+      const overheats = nonCombatOut.filter((e) => e.type === 'overheat');
+      expect(overheats).toHaveLength(2);
+      expect(overheats[0]).toMatchObject({ type: 'overheat', x: 270, y: 810 });
+
+      // 3. Hit + kill events: zero Map/Set allocs via module scratch, exact anchor/kind mapping, zero stale leak
+      const combatEvents: readonly SimEvent[] = [
+        {
+          type: 'hit',
+          tick: 20,
+          targetId: 2,
+          x: 132,
+          y: 200,
+          damage: 25,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 25,
+          armorMitigated: 0,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 60,
+        },
+        {
+          type: 'kill',
+          tick: 20,
+          targetId: 2,
+          kind: 'custom-unknown',
+          x: 132,
+          y: 200,
+          radius: 18,
+          angle: -Math.PI / 2,
+          overkillDamage: 3,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 10,
+        },
+      ];
+      // Warm up anchor pool on first call
+      const warmOut = adaptSimEventsToRenderEvents(combatEvents, sim);
+      expect(warmOut[0]).toMatchObject({
+        type: 'hit',
+        targetId: '2',
+        entityX: 132,
+        entityY: 200,
+        entityRadius: 18,
+      });
+      expect(warmOut[1]).toMatchObject({ type: 'kill', targetId: '2', kind: 'rusher' });
+
+      mapAllocCount = 0;
+      setAllocCount = 0;
+      let steadyOut: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+      globalThis.Map = CountingMap;
+      globalThis.Set = CountingSet;
+      try {
+        steadyOut = adaptSimEventsToRenderEvents(combatEvents, sim);
+      } finally {
+        globalThis.Map = OrigMap;
+        globalThis.Set = OrigSet;
+      }
+      expect(mapAllocCount).toBe(0);
+      expect(setAllocCount).toBe(0);
+      expect(steadyOut[0]).toMatchObject({ entityX: 132, entityY: 200, entityRadius: 18 });
+      expect(steadyOut[1]).toMatchObject({ kind: 'rusher' });
+
+      // Remove entity #2 and ensure previous scratch maps left zero stale entries
+      sim.ashers = sim.ashers.filter((a) => a.id !== 2);
+      const postRemoveOut = adaptSimEventsToRenderEvents([combatEvents[0]!], sim);
+      expect(postRemoveOut[0]).toMatchObject({ type: 'hit', targetId: '2' });
+      expect('entityX' in postRemoveOut[0]!).toBe(false);
+    });
+
+    it('caches numeric ID strings on pooled enemy and projectile slots in adaptSimStateToRenderSnapshot (zero steady-state String() calls)', () => {
+      const sim = createSimState(20261205, { enableUpgrades: false });
+      sim.ashers = [
+        makeSimAsherForAdapter(101),
+        makeSimAsherForAdapter(102, { summonerBossId: 500 }),
+        makeSimAsherForAdapter(103, { summonerBossId: 500 }),
+      ];
+      sim.projectiles = [makeSimProjectileForAdapter(9001), makeSimProjectileForAdapter(9002)];
+
+      // Frame 1: initial population stringifies IDs
+      const snap1 = adaptSimStateToRenderSnapshot(sim);
+      expect(snap1.enemies.map((e) => e.id)).toEqual(['101', '102', '103']);
+      expect(snap1.enemies.map((e) => e.summonerBossId)).toEqual([undefined, '500', '500']);
+      expect(snap1.projectiles.map((p) => p.id)).toEqual(['9001', '9002']);
+
+      // Frame 2: steady-state 60Hz tick with updated positions but unchanged IDs -> ZERO String() calls
+      sim.ashers[0]!.y += 4;
+      sim.projectiles[0]!.y -= 10;
+      const stringSpy = vi.spyOn(globalThis, 'String');
+      let steadyCallCount = -1;
+      try {
+        adaptSimStateToRenderSnapshot(sim);
+        steadyCallCount = stringSpy.mock.calls.length;
+      } finally {
+        stringSpy.mockRestore();
+      }
+      expect(steadyCallCount).toBe(0);
+
+      // Frame 3: mutate specific IDs (101->777, summoner 500->501, summoner 500->undefined, proj 9001->9999)
+      sim.ashers[0]!.id = 777;
+      sim.ashers[1]!.summonerBossId = 501;
+      sim.ashers[2]!.summonerBossId = undefined;
+      sim.projectiles[0]!.id = 9999;
+
+      const changeSpy = vi.spyOn(globalThis, 'String');
+      let changedCallCount = -1;
+      let snap3: ReturnType<typeof adaptSimStateToRenderSnapshot>;
+      try {
+        snap3 = adaptSimStateToRenderSnapshot(sim);
+        changedCallCount = changeSpy.mock.calls.length;
+      } finally {
+        changeSpy.mockRestore();
+      }
+      expect(changedCallCount).toBe(3);
+      expect(snap3.enemies.map((e) => e.id)).toEqual(['777', '102', '103']);
+      expect(snap3.enemies.map((e) => e.summonerBossId)).toEqual([undefined, '501', undefined]);
+      expect(snap3.projectiles.map((p) => p.id)).toEqual(['9999', '9002']);
     });
   });
 });
