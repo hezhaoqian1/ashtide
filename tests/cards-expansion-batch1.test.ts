@@ -864,7 +864,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.maxBlastBaseDamageMult).toBe(0.95);
     expect(eff.maxTriggersPerTick).toBe(1);
 
-    // Verify excludedTurrets blocks drafting #35 on both ashrain and cinderlob
+    // Verify excludedTurrets blocks drafting #35 on ashrain & cinderlob
     for (const excludedId of ['ashrain', 'cinderlob'] as const) {
       const excludedSim = createSimState(3599, {
         ...turretDefToCreateSimOptions(TURRET_BY_ID[excludedId]),
@@ -2120,11 +2120,17 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
         includeExpansionCards: true,
       });
       const detGroups = new Set<string>();
+      const appliedIds = new Set<string>();
       for (const card of EXPANSION_UPGRADE_CARDS) {
         const grp = card.draftPolicy.exclusiveGroup;
-        const canApply = grp === undefined || !detGroups.has(grp);
+        const conflicts = card.draftPolicy.conflictsWithCardIds ?? [];
+        const hasConflict = conflicts.some((cid) => appliedIds.has(cid));
+        const canApply = (grp === undefined || !detGroups.has(grp)) && !hasConflict;
         expect(applyUpgradeCard(s, card.id)).toBe(canApply);
-        if (canApply && grp !== undefined) detGroups.add(grp);
+        if (canApply) {
+          appliedIds.add(card.id);
+          if (grp !== undefined) detGroups.add(grp);
+        }
       }
       const hashes: string[] = [hashSimState(s)];
       let midCombatJsonChecked = false;

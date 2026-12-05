@@ -1174,19 +1174,19 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.painShackles?.length ?? 0).toBe(0);
     const aHpAfterShot1 = a.hp;
 
-    // Shot 2 on B (dist = 80px <= 157.5 + 28): creates shackle A-B & transfers 40% of 94 (=37.6) with 50% armor shred onto armored A!
+    // Shot 2 on B (dist = 80px <= 180px): creates shackle A-B & transfers 40% of tax-restored 100 (=40) with 65% armor shred onto armored A!
     sim.turret.fireCooldown = 0;
     const linkEvs = stepAndCollect(sim, 25, (t) => ({ aimX: b.x, aimY: b.y, holdFire: t === 0 }));
     expect(sim.painShackles?.length).toBe(1);
-    expect(sim.painShackles![0]!.remainingTicks).toBeGreaterThan(250);
+    expect(sim.painShackles![0]!.remainingTicks).toBeGreaterThan(300);
     const arcEvs = linkEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain');
     expect(arcEvs.length).toBe(1);
     expect(arcEvs[0]!.viaPylon).toBe(false);
     expect(arcEvs[0]!.arcSource).toBe('shackle');
-    expect(arcEvs[0]!.damage).toBeCloseTo(37.6, 2);
-    // Armored A (armor=200, 50% shred -> effectiveArmor=100, scale=50 -> 50/150) takes 37.6 * (50/150) and NO recursion back onto B!
-    expect(aHpAfterShot1 - a.hp).toBeCloseTo(37.6 * (50 / 150), 2);
-    expect(5000 - b.hp).toBeCloseTo(94, 2);
+    expect(arcEvs[0]!.damage).toBeCloseTo(40, 2);
+    // Armored A (armor=200, 65% shred -> effectiveArmor=70, scale=50 -> 50/120) takes 40 * (50/120) and NO recursion back onto B!
+    expect(aHpAfterShot1 - a.hp).toBeCloseTo(40 * (50 / 120), 2);
+    expect(5000 - b.hp).toBeCloseTo(98, 2);
 
     // Hard Tradeoff: while shackle active, next shot adds 10 * 1.12 = 11.2 heat!
     const heatBeforeActiveShot = sim.turret.heat;
@@ -1221,9 +1221,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     bossSim.painShackles = [
       { id: 9001, aId: minion.id, bId: bossTarget.id, remainingTicks: 300, maxTicks: 300 },
     ];
-    // Hit minion with guaranteed crit -> pre-crit raw direct = 100 * 0.88 * 0.80 * 0.94 -> Boss receives strictly 25%!
+    // Hit minion with guaranteed crit -> pre-crit raw direct undoes ONLY #43's own 0.98 tax = 100 * 0.88 * 0.80 -> Boss receives strictly 35%!
     stepAndCollect(bossSim, 25, (t) => ({ aimX: minion.x, aimY: minion.y, holdFire: t === 0 }));
-    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.88 * 0.8 * 0.94 * 0.25, 2);
+    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.88 * 0.8 * 0.35, 2);
     // Boss MUST NOT receive #42 arc anchor or #36 ember charges from shackle transfer!
     expect(bossTarget.arcAnchorTicksLeft ?? 0).toBe(0);
     expect(bossTarget.emberChargeCount ?? 0).toBe(0);
@@ -1257,14 +1257,14 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(snapSim.painShackles!.length).toBe(3);
     expect(snapSim.painShackles!.some((l) => l.aId === 451 && l.bId === 452)).toBe(false);
 
-    // Stay within 195px -> link survives; pull apart to 200px (> 195px) -> link snaps!
+    // Stay within 225px (300 road units) -> link survives; pull apart to 230px (> 225px) -> link snaps!
     const lastLink = snapSim.painShackles![2]!; // 457-458
     nodes[6]!.x = 120;
-    nodes[7]!.x = 315; // dist = 195px -> survives!
+    nodes[7]!.x = 345; // dist = 225px -> survives!
     stepSim(snapSim, { aimX: TURRET_X, aimY: 450, holdFire: false });
     expect(snapSim.painShackles!.some((l) => l.id === lastLink.id)).toBe(true);
 
-    nodes[7]!.x = 320; // dist = 200px > 195px -> snaps!
+    nodes[7]!.x = 350; // dist = 230px > 225px -> snaps!
     stepSim(snapSim, { aimX: TURRET_X, aimY: 450, holdFire: false });
     expect(snapSim.painShackles!.some((l) => l.id === lastLink.id)).toBe(false);
 
@@ -1276,7 +1276,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     stepSim(snapSim, { aimX: TURRET_X, aimY: 450, holdFire: true });
     expect(snapSim.turret.heat - heatBeforeNoShackle).toBeCloseTo(10, 3);
 
-    // 4. [Prior Sim P1-1] Creation reach is strict center-to-center linkMaxDistPx (157.5px), NOT bloated by enemy radii!
+    // 4. [Prior Sim P1-1] Creation reach is strict center-to-center linkMaxDistPx (240*0.75=180px), NOT bloated by enemy radii!
     const reachSim = createSimState(4304, {
       turretSpec: baseSpec,
       enableUpgrades: false,
@@ -1286,17 +1286,17 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(reachSim);
     reachSim.tide = 3;
     applyUpgradeCard(reachSim, 'ballistics-pain-shackle');
-    // Two large radius-30 enemies separated by 170px center-to-center (> 157.5px, even though edge-to-edge is 110px!) -> MUST NOT link!
-    const bigA = makeTestAsher({ id: 461, x: TURRET_X - 85, y: 480, radius: 30, hp: 5000, maxHp: 5000 });
-    const bigB = makeTestAsher({ id: 462, x: TURRET_X + 85, y: 480, radius: 30, hp: 5000, maxHp: 5000 });
+    // Two large radius-30 enemies separated by 194px center-to-center (> 180px, even though edge-to-edge is 134px!) -> MUST NOT link!
+    const bigA = makeTestAsher({ id: 461, x: TURRET_X - 97, y: 480, radius: 30, hp: 5000, maxHp: 5000 });
+    const bigB = makeTestAsher({ id: 462, x: TURRET_X + 97, y: 480, radius: 30, hp: 5000, maxHp: 5000 });
     reachSim.ashers.push(bigA, bigB);
     stepAndCollect(reachSim, 25, (t) => ({ aimX: bigA.x, aimY: bigA.y, holdFire: t === 0 }));
     reachSim.turret.fireCooldown = 0;
     stepAndCollect(reachSim, 25, (t) => ({ aimX: bigB.x, aimY: bigB.y, holdFire: t === 0 }));
     expect(reachSim.painShackles?.length ?? 0).toBe(0);
-    // Bring within 155px center-to-center (<= 157.5px) -> links cleanly!
-    bigA.x = TURRET_X - 77;
-    bigB.x = TURRET_X + 78;
+    // Bring within 178px center-to-center (<= 180px) -> links cleanly!
+    bigA.x = TURRET_X - 89;
+    bigB.x = TURRET_X + 89;
     reachSim.turret.fireCooldown = 0;
     stepAndCollect(reachSim, 25, (t) => ({ aimX: bigA.x, aimY: bigA.y, holdFire: t === 0 }));
     expect(reachSim.painShackles?.length).toBe(1);
@@ -1842,8 +1842,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(1.85);
-    expect(eff.flatBonusDamage).toBe(28);
+    expect(eff.remainingBurnDamageRatio).toBe(2.35);
+    expect(eff.flatBonusDamage).toBe(38);
     expect(eff.minDamageCap).toBe(130);
 
     // Copy + docs check
@@ -2114,7 +2114,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const volleyEvs = stepAndCollect(cdSim, 8, (t) => ({ aimX: t1.x, aimY: t1.y, holdFire: t === 0 }));
     const shackleArcs = volleyEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle');
     expect(shackleArcs.length).toBe(1);
-    expect(5000 - t2.hp).toBeCloseTo(40 * 0.94 * 0.4, 2);
+    expect(5000 - t2.hp).toBeCloseTo(40 * 0.4, 2);
   });
 
   it('[bbbbfd95 · Fix 7b] #50 bulwark-slam: minTide=3, tideStartShield=16, absorbTriggerThreshold=15 (< start shield so solo #50 triggers cleanly!), and cross-tide retention cap=24', () => {

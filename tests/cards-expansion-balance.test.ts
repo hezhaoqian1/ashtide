@@ -1238,16 +1238,16 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(relayCounts.get('ballistics-arc-pylon-beacon')).toBe(2);
     expect(relayCounts.get('ballistics-arc-conductor') ?? 0).toBe(0);
 
-    // 4) Updated fallback defaults for #22/#49/#55/#56 & #22 redlineGovHeatMult ?? 0.76 behavioral guard
+    // 4) Updated fallback defaults for #22/#49/#55/#56 & #22 redlineGovHeatMult ?? 0.88 behavioral guard
     expect(EXPANSION_BOT_FALLBACK_DEFAULTS).toEqual({
-      redlineGovHeatMult: 0.76,
-      aegisTideStartShield: 24,
+      redlineGovHeatMult: 0.88,
+      aegisTideStartShield: 14,
       aegisHitsPerShieldRefill: 2,
       aegisShieldRefillAmount: 4,
       aegisEmpoweredWindowSec: 0.4,
       shoulderTurretDamage: 10,
       shoulderHeatPerCharge: 10,
-      shoulderRangeRoadUnits: 360,
+      shoulderRangeRoadUnits: 400,
       pylonHeatThreshold: 125,
       pylonRelayMaxTargets: 3,
     });
