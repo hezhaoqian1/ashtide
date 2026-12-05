@@ -14580,10 +14580,21 @@ export class AshtideScene extends Phaser.Scene {
                 matched += 1;
               }
             } else if (ev.abilityKind === 'shield_tether') {
-              // [Commit #69B / R60-D1] Gate shatter shake, 98px cyan ring, 10 shards, preStep scan, and '链结全破!'
-              // strictly to true counterplay breaks (value <= 0 without same-tick boss_phase_change and not pure escort breach).
+              // [Commit #69B / R60-D1 + Commit #70 / R34-3] Gate shatter shake, 98px cyan ring, 10 shards,
+              // preStep scan, and '链结全破!' strictly to true counterplay breaks (value <= 0), scoping
+              // phase-change auto-unlink suppression by ev.targetId and preserving true escort-kill breaks.
               const isTetherBreak = (ev.value ?? 0) <= 0;
-              if (isTetherBreak && !hasBossPhaseChangeInBatch) {
+              if (isTetherBreak) {
+                let bossPhaseChangedForTarget = false;
+                if (hasBossPhaseChangeInBatch) {
+                  for (let ei = 0; ei < events.length; ei += 1) {
+                    const other = events[ei]!;
+                    if (other.type === 'boss_phase_change' && other.targetId === ev.targetId) {
+                      bossPhaseChangedForTarget = true;
+                      break;
+                    }
+                  }
+                }
                 let tetherEscortBreached = false;
                 let tetherEscortKilled = false;
                 if (this.preStepAsherById.size > 0) {
@@ -14603,7 +14614,7 @@ export class AshtideScene extends Phaser.Scene {
                     }
                   }
                   // Guard #14 Aegis breach absorption: escort vanishes from sim.ashers without turret_hit(breach) or kill
-                  if (!tetherEscortKilled && !tetherEscortBreached) {
+                  if (!bossPhaseChangedForTarget && !tetherEscortKilled && !tetherEscortBreached) {
                     for (let pi = 0; pi < this.preStepAsherCount; pi += 1) {
                       const snap = this.preStepAsherPool[pi];
                       if (
@@ -14617,7 +14628,7 @@ export class AshtideScene extends Phaser.Scene {
                     }
                   }
                 }
-                if (!tetherEscortBreached || tetherEscortKilled) {
+                if (tetherEscortKilled || (!bossPhaseChangedForTarget && !tetherEscortBreached)) {
                   this.considerCustomShake(2.6, Math.PI / 2, 130);
                   const shatterColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
                   this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9);
@@ -23268,13 +23279,15 @@ export class AshtideScene extends Phaser.Scene {
           ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
           : 0xf2a824;
         const lawAlpha = 0.86 + 0.1 * asherFlashIntensity;
-        const chevW = r * 0.56;
-        const chevY = cy - (r + 1.8) * 0.82 - 5.5;
-        // [Commit #69B / R33-7] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact +/-1.4 chevron matching Bulwark swarm_lod
-        fillThickLineFast(g, cx - chevW, chevY + 1.4, cx, chevY - 1.4, 3.8, 0x0d1015, 0.59, overlayClip);
-        fillThickLineFast(g, cx, chevY - 1.4, cx + chevW, chevY + 1.4, 3.8, 0x0d1015, 0.59, overlayClip);
-        fillThickLineFast(g, cx - chevW, chevY + 1.4, cx, chevY - 1.4, 1.8, lawColor, lawAlpha, overlayClip);
-        fillThickLineFast(g, cx, chevY - 1.4, cx + chevW, chevY + 1.4, 1.8, lawColor, lawAlpha, overlayClip);
+        // [Commit #70 / R34-1] Anchor swarm_lod Law-2 crown directly to cy - r (never 0.82*r) so BOTH
+        // dark backing (w=3.2 -> top >= cy - r - 7.15) and gold chevron strictly clear HP bar bottom (cy - r - 7.5) for all r >= 8.
+        const chevW = Math.max(3.2, r * 0.42);
+        const apexY = cy - r - 5.55;
+        const baseY = apexY + 1.55;
+        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip);
+        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip);
       }
 
       if (this.hitFlashController.activeCount > 0) {
@@ -25808,11 +25821,11 @@ export class AshtideScene extends Phaser.Scene {
         ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
         : 0xf2a824;
       const lawAlpha = 0.86 + 0.1 * asherFlashIntensity;
-      const apexY = cy - r - 6.45;
+      const apexY = cy - r - 5.95;
       const chevHalfW = Math.max(3.6, r * 0.28);
-      // [Commit #69B / R33-7] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact crown aligned with Bulwark crown:
-      // keeps gold crown strictly inside [cy - r - 7.10, cy - r - 4.30], clears overhead HP bar bottom (cy - r - 7.5),
-      // and lifts contrast over #bc8025 road center line above WCAG 1.4.11 (>= 3.0:1).
+      // [Commit #69B / R33-7 + Commit #70 / R34-1] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact crown:
+      // keeps BOTH dark backing outer edge (top >= cy - r - 7.40) and gold crown ([cy - r - 6.58, cy - r - 4.37])
+      // strictly clear of overhead HP bar bottom (cy - r - 7.5) across all radii while lifting #bc8025 contrast >= 3.0:1.
       drawPrecomputedArcFast(
         g,
         cx,
@@ -25827,10 +25840,10 @@ export class AshtideScene extends Phaser.Scene {
       fillThickLineFast(
         g,
         cx - chevHalfW,
-        apexY + 1.45,
+        apexY + 0.95,
         cx,
         apexY,
-        3.3,
+        3.0,
         0x0d1015,
         0.59,
         overlayClip,
@@ -25840,8 +25853,8 @@ export class AshtideScene extends Phaser.Scene {
         cx,
         apexY,
         cx + chevHalfW,
-        apexY + 1.45,
-        3.3,
+        apexY + 0.95,
+        3.0,
         0x0d1015,
         0.59,
         overlayClip,
@@ -25860,7 +25873,7 @@ export class AshtideScene extends Phaser.Scene {
       fillThickLineFast(
         g,
         cx - chevHalfW,
-        apexY + 1.45,
+        apexY + 0.95,
         cx,
         apexY,
         1.3,
@@ -25873,7 +25886,7 @@ export class AshtideScene extends Phaser.Scene {
         cx,
         apexY,
         cx + chevHalfW,
-        apexY + 1.45,
+        apexY + 0.95,
         1.3,
         lawColor,
         lawAlpha,
@@ -31124,7 +31137,9 @@ export class AshtideScene extends Phaser.Scene {
                 ? `${baseBadgeText}  ${lawTelegraph.badgeTagText}`
                 : baseBadgeText;
             const estBadgeW = estimateHudLabelWidthPx(badgeText, 11);
-            const targetBadgeScale = estBadgeW > 420 ? clamp(420 / estBadgeW, 0.78, 1) : 1;
+            // [Commit #70 / R34-2] Clamp label within <= 408px (x=[66, 474]) so even long P3+cycle labels
+            // keep >= 5px clearance from inset flanking tabs [56, 61] & [479, 484].
+            const targetBadgeScale = estBadgeW > 408 ? clamp(408 / estBadgeW, 0.72, 1) : 1;
             if (Math.abs(targetBadgeScale - this.lastBossLawBadgeScale) > 1e-4) {
               this.lastBossLawBadgeScale = targetBadgeScale;
               this.bossLawBadgeLabel.setScale(targetBadgeScale);

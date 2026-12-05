@@ -15237,4 +15237,290 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
   });
+
+  describe('Commit #70 — R34 5-Class Quality Closure ([R34-1, R34-2, R34-3])', () => {
+    it('1. [R34-1 · P1] keeps BOTH dark backing and gold foreground of Law-2 crown strictly below HP bar bottom (cy - r - 7.5) across small & large radii (r=8..22) in standard & swarm_lod', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const ashenF2 = makeAshencrownAsher({ id: 7001, formIndex: 2, y: 260, entranceComplete: true });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+
+      for (const radius of [8, 9, 10, 12, 14, 17, 22]) {
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          const grunt: Asher = {
+            id: 7010 + radius,
+            kind: radius <= 9 ? 'ash-mite' : 'ash-dragger',
+            name: radius <= 9 ? '灰螨' : '蠕灰',
+            archetype: radius <= 9 ? 'sprinter' : 'crawler',
+            x: 270,
+            y: 360,
+            vx: 0,
+            vy: 30,
+            radius,
+            hp: 40,
+            maxHp: 50,
+            shield: 0,
+            maxShield: 0,
+            shieldDamageReduction: 0,
+            armor: 0,
+            hardness: 0,
+            baseHardness: 0,
+            speed: 30,
+            contactDamage: 5,
+            reward: 5,
+            isBoss: false,
+            formIndex: 0,
+            kbResist: 0,
+            splitCount: 0,
+            hitFlashMs: 0,
+          };
+          s.sim.ashers = [ashenF2, grunt];
+          s.renderWorld(1);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, grunt, grunt.x, grunt.y, lod === 'swarm_lod' ? 80 : 1, lod);
+
+          const hpBarBottomY = grunt.y - radius - 7.5;
+          const allTris = s.worldGfx.ops.filter((o) => o.op === 'tri');
+          const crownTris = allTris.filter(
+            (t) =>
+              (t.color === 0x0d1015 &&
+                Math.abs(t.alpha - 0.59) < 1e-4 &&
+                Math.min(t.y!, t.y1!, t.y2!) < grunt.y - radius - 1.5) ||
+              (t.color >= 0xf2a824 && t.color <= 0xfbbf24 && t.alpha >= 0.85),
+          );
+          expect(crownTris.length, `r=${radius} ${lod} renders dark-backed Law-2 crown`).toBeGreaterThanOrEqual(8);
+          for (const ct of crownTris) {
+            const triMinY = Math.min(ct.y!, ct.y1!, ct.y2!);
+            expect(
+              triMinY,
+              `r=${radius} ${lod} color=0x${ct.color.toString(16)} crown minY=${triMinY.toFixed(3)} must clear HP bar bottom ${hpBarBottomY.toFixed(2)}`,
+            ).toBeGreaterThan(hpBarBottomY);
+          }
+        }
+      }
+    });
+
+    it('2. [R34-2 · P2] clamps long P3+cycle Live Law Badge label strictly inside inset flanking tabs [61, 479] with >= 5px clearance', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const ashenF3 = makeAshencrownAsher({
+        id: 7020,
+        formIndex: 3,
+        hp: 1800,
+        maxHp: 7200,
+        y: 260,
+        entranceComplete: true,
+      });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [ashenF3];
+      s.sim.turret.heat = 75;
+      s.sim.turret.overheated = false;
+      s.updateVisualEffects(16, 16, 0);
+      // Force active cycle telegraph on Form 3 (longest possible Law Badge text)
+      const bpState = s.bossPresentation.getState();
+      bpState.bar.lawTelegraph.active = true;
+      bpState.bar.lawTelegraph.imminentLawKind = 'thermal_suppression';
+      bpState.bar.lawTelegraph.imminentLawIndex = 1;
+      bpState.bar.lawTelegraph.imminentReason = 'cycle';
+      bpState.bar.lawTelegraph.remainingSec = 0.4;
+      bpState.bar.lawTelegraph.urgency01 = 0.75;
+      bpState.bar.lawTelegraph.badgeTagText = '[即将换律 · 热律封锁]';
+      s.lastBossLawBadgeKey = -1;
+
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+
+      const text = s.bossLawBadgeLabel.text;
+      expect(text).toContain('【红线死斗】');
+      expect(text).toContain('[+50% 生效]');
+      expect(text).toContain('[即将换律 · 热律封锁]');
+      let units = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        units +=
+          (code >= 0x3000 && code <= 0x9fff) ||
+          (code >= 0xff00 && code <= 0xffef) ||
+          (code >= 0x2160 && code <= 0x216f)
+            ? 1
+            : 0.58;
+      }
+      const badgeInternals = s as unknown as { lastBossLawBadgeScale: number };
+      const scaledWidth = units * 11 * badgeInternals.lastBossLawBadgeScale;
+      const halfW = scaledWidth * 0.5;
+      expect(
+        270 - halfW,
+        `left edge ${(270 - halfW).toFixed(2)} must clear left inset tab right edge (61) by >= 5px`,
+      ).toBeGreaterThanOrEqual(66 - 1e-3);
+      expect(
+        270 + halfW,
+        `right edge ${(270 + halfW).toFixed(2)} must clear right inset tab left edge (479) by >= 5px`,
+      ).toBeLessThanOrEqual(474 + 1e-3);
+    });
+
+    it('3. [R34-3 · P2] scopes shield_tether phase-change suppression by targetId and preserves true escort-kill shatter on same-tick Boss phase shift', () => {
+      type R34TetherInternals = {
+        considerCustomShake: (mag: number, angle: number, durationMs: number) => void;
+        showBossCounterplayCallout: (
+          text: string,
+          x: number,
+          y: number,
+          colorCss: string,
+          durationMs: number,
+          kind?: string,
+        ) => void;
+        capturePreStepAsherSnapshots: () => void;
+      };
+      const makeEscort = (id: number, summonerBossId: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'fissure-husk',
+        name: '裂壳灰者',
+        archetype: 'splitter',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        radius: 14,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        shieldDamageReduction: 0,
+        armor: 0,
+        hardness: 0,
+        baseHardness: 0,
+        speed: 20,
+        contactDamage: 8,
+        reward: 12,
+        isBoss: false,
+        formIndex: 0,
+        kbResist: 0,
+        splitCount: 0,
+        hitFlashMs: 0,
+        summonerBossId,
+      });
+
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as R34TetherInternals;
+      const veilA = makeVeilcasterAsher({ id: 7030, formIndex: 1, x: 200, y: 260, entranceComplete: true });
+      const veilB = makeVeilcasterAsher({ id: 7031, formIndex: 1, x: 340, y: 260, entranceComplete: true });
+      const escortB = makeEscort(7040, veilB.id, 320, 270);
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [veilA, veilB, escortB];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers = [veilA, veilB];
+
+      // Case A: Multi-Boss — Boss A shifts phase on the same tick Boss B genuinely breaks tether -> Boss B VFX MUST fire
+      const shakeSpyA = vi.spyOn(internals, 'considerCustomShake');
+      const calloutSpyA = vi.spyOn(internals, 'showBossCounterplayCallout');
+      s.consumeSimEvents([
+        {
+          type: 'boss_phase_change',
+          tick: 500,
+          targetId: veilA.id,
+          kind: veilA.kind,
+          fromForm: 1,
+          toForm: 2,
+          name: veilA.name,
+          phaseName: '灰幕压境',
+          shieldGranted: 150,
+        },
+        {
+          type: 'kill',
+          tick: 500,
+          targetId: escortB.id,
+          kind: 'fissure-husk',
+          x: 320,
+          y: 270,
+          radius: 14,
+          angle: 0,
+          overkillDamage: 5,
+          isBoss: false,
+          isSplit: false,
+          isCrit: false,
+          reward: 12,
+        },
+        {
+          type: 'boss_ability',
+          tick: 500,
+          targetId: veilB.id,
+          kind: veilB.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: veilB.x,
+          y: veilB.y,
+          value: 0,
+        },
+      ]);
+      expect(shakeSpyA, 'Boss B true break must NOT be suppressed by Boss A phase shift').toHaveBeenCalledWith(2.6, Math.PI / 2, 130);
+      expect(calloutSpyA, 'Boss B callout must fire despite Boss A phase shift').toHaveBeenCalledWith(
+        '链结全破!',
+        veilB.x,
+        veilB.y,
+        expect.any(String),
+        860,
+        'tether',
+      );
+      shakeSpyA.mockRestore();
+      calloutSpyA.mockRestore();
+
+      // Case B: Single Boss — same-tick AOE kills last linked escort AND pushes SAME Boss into P2 -> true break VFX MUST still fire
+      const escortA = makeEscort(7041, veilA.id, 220, 270);
+      s.sim.ashers = [veilA, escortA];
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers = [veilA];
+      const shakeSpyB = vi.spyOn(internals, 'considerCustomShake');
+      const calloutSpyB = vi.spyOn(internals, 'showBossCounterplayCallout');
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 501,
+          targetId: escortA.id,
+          kind: 'fissure-husk',
+          x: 220,
+          y: 270,
+          radius: 14,
+          angle: 0,
+          overkillDamage: 8,
+          isBoss: false,
+          isSplit: false,
+          isCrit: false,
+          reward: 12,
+        },
+        {
+          type: 'boss_phase_change',
+          tick: 501,
+          targetId: veilA.id,
+          kind: veilA.kind,
+          fromForm: 1,
+          toForm: 2,
+          name: veilA.name,
+          phaseName: '灰幕压境',
+          shieldGranted: 150,
+        },
+        {
+          type: 'boss_ability',
+          tick: 501,
+          targetId: veilA.id,
+          kind: veilA.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: veilA.x,
+          y: veilA.y,
+          value: 0,
+        },
+      ]);
+      expect(shakeSpyB, 'Same-tick player escort kill + Boss phase shift must preserve true break shake').toHaveBeenCalledWith(2.6, Math.PI / 2, 130);
+      expect(calloutSpyB, 'Same-tick player escort kill + Boss phase shift must preserve 链结全破! callout').toHaveBeenCalledWith(
+        '链结全破!',
+        veilA.x,
+        veilA.y,
+        expect.any(String),
+        860,
+        'tether',
+      );
+      shakeSpyB.mockRestore();
+      calloutSpyB.mockRestore();
+    });
+  });
 });

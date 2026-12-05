@@ -1839,8 +1839,15 @@ export class BossPresentationController {
       ltIn.formIndex = formIndex;
       ltIn.hpRatio = hpRatio;
       ltIn.bossAlive = true;
+      // [Commit #70 / R34-4] Honor explicit entranceComplete === false (e.g., T20 ruleOverride Boss in simY [152, 174)
+      // where walkInState.fullyInFrame is true at 152 yet sim getBossEngageY is 174) and explicit true,
+      // falling back to !walkInState.fullyInFrame only when entranceComplete is omitted.
       ltIn.isEntering =
-        activeBoss.entranceComplete === true ? false : !this.walkInState.fullyInFrame;
+        activeBoss.entranceComplete === false
+          ? true
+          : activeBoss.entranceComplete === true
+            ? false
+            : !this.walkInState.fullyInFrame;
       ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
       ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
       ltIn.lawCycleRemainingSec = undefined;
