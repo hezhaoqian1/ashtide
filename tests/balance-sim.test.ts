@@ -6742,23 +6742,27 @@ describe('Headless balance simulator', () => {
           enableDraft: false,
         });
       };
-      const cold25Res = runCold25Probe(25);
+      const coldEffDef = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
+        (e) => e.kind === 'cold_bore_burst',
+      );
+      const coldThr = coldEffDef && coldEffDef.kind === 'cold_bore_burst' ? coldEffDef.coldThreshold : 30;
+      const coldBoundaryRes = runCold25Probe(coldThr);
       expect(
-        cold25Res.telemetry.coldBoreShots,
-        '[R21-A3] both Shot 1 (heat=0) and Shot 2 (heat=25.0) must trigger cold-bore',
+        coldBoundaryRes.telemetry.coldBoreShots,
+        `[R21-A3] both Shot 1 (heat=0) and Shot 2 (heat=${coldThr}.0) must trigger cold-bore`,
       ).toBe(2);
       expect(
-        cold25Res.telemetry.shotsFired,
-        '[R21-A3] at exact heatPct=25.0, ace AI must stay in cold-bore Tier 1 (3 shots by t=0.20s) instead of dropping to Tier 0 (2 shots)',
+        coldBoundaryRes.telemetry.shotsFired,
+        `[R21-A3] at exact heatPct=${coldThr}.0, ace AI must stay in cold-bore Tier 1 (3 shots by t=0.20s) instead of dropping to Tier 0 (2 shots)`,
       ).toBe(3);
-      const cold26Control = runCold25Probe(26);
+      const coldOverControl = runCold25Probe(coldThr + 1);
       expect(
-        cold26Control.telemetry.coldBoreShots,
-        '[R21-A3] negative control: heatPerShot=26 drops Shot 1 to Tier 0 (11.7% heat) so both shots stay cold',
+        coldOverControl.telemetry.coldBoreShots,
+        `[R21-A3] negative control: heatPerShot=${coldThr + 1} drops Shot 1 to Tier 0 so both shots stay cold`,
       ).toBe(2);
       expect(
-        cold26Control.telemetry.shotsFired,
-        '[R21-A3] negative control: heatPerShot=26 (>25%) drops to Tier 0 (0.154s) -> only 2 shots before t=0.25s (proving heatPerShot=25 staying at 3 shots is non-vacuous)',
+        coldOverControl.telemetry.shotsFired,
+        `[R21-A3] negative control: heatPerShot=${coldThr + 1} (>${coldThr}%) drops to Tier 0 (0.154s) -> only 2 shots before t=0.25s`,
       ).toBe(2);
 
       // 3. [R21-A4] ace draft AI must NOT be noisier than novice: given a strong synergy vs anti-synergy clash pair, ace must pick the better card strictly more often than novice

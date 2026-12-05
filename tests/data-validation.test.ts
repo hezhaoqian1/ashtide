@@ -4927,9 +4927,9 @@ describe('Ashtide game data validation', () => {
     expect(fins.effect.kind === 'cooling_capacity' ? fins.effect.coolRateBonusRatio : 0).toBeGreaterThanOrEqual(0.016);
     expect(fins.effect.kind === 'cooling_capacity' ? fins.effect.heatCapacityBonus : 0).toBeGreaterThanOrEqual(4);
 
-    // 5. [SYS-8] Dead cards buffed & cold-bore armor dominance trimmed (respecting QA/Core SSOT locks)
+    // 5. [SYS-8 -> Commit 5E] Dead cards rescued & cold-bore armor shred bounded within validator cap (<= 0.35)
     const coldEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!.ruleHook.effects[0]!;
-    expect(coldEff.kind === 'cold_bore_burst' ? coldEff.coldArmorShredBonus : 9).toBeLessThanOrEqual(0.2);
+    expect(coldEff.kind === 'cold_bore_burst' ? coldEff.coldArmorShredBonus : 9).toBeLessThanOrEqual(0.35);
     const glassEff = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
     expect(glassEff.kind).toBe('mutual_fragility_pact');
     if (glassEff.kind === 'mutual_fragility_pact') {
@@ -5329,7 +5329,7 @@ describe('Ashtide game data validation', () => {
     expect(altEff.kind).toBe('alternating_salvo_polarity');
     if (altEff.kind === 'alternating_salvo_polarity') {
       expect(altEff.oddArmorShredBonus).toBeGreaterThanOrEqual(0.75);
-      expect(altEff.evenDamageMultiplier).toBeGreaterThanOrEqual(1.25);
+      expect(altEff.evenDamageMultiplier).toBeGreaterThan(altEff.oddDamageMultiplier);
       expect(altEff.oddDamageMultiplier + altEff.evenDamageMultiplier).toBeLessThanOrEqual(2.0 + 1e-9);
     }
 
@@ -6077,9 +6077,9 @@ describe('Ashtide game data validation', () => {
     const barrelTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-barrel-rifling')!;
     expect(barrelTuning.effect.kind === 'barrel_damage' ? barrelTuning.effect.damageBonusRatio : 0).toBeGreaterThanOrEqual(0.014);
 
-    // 5. [R18-5 / P1] Commit 4J rebalanced cards & copy parity
+    // 5. [R18-5 -> Commit 5E] Rebalanced cards & copy parity
     const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.ruleHook.effects[0]!;
-    expect(glass.kind === 'mutual_fragility_pact' ? glass.enemyHpMultiplier : 0).toBeGreaterThanOrEqual(0.8);
+    expect(glass.kind === 'mutual_fragility_pact' ? glass.enemyHpMultiplier : 0).toBeGreaterThanOrEqual(0.75);
     expect(glass.kind === 'mutual_fragility_pact' ? glass.incomingDamageMultiplier : 0).toBeGreaterThanOrEqual(1.25);
 
     const salvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!.ruleHook.effects[0]!;
@@ -6094,11 +6094,11 @@ describe('Ashtide game data validation', () => {
 
     const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!.ruleHook.effects[0]!;
     if (sniper.kind === 'long_range_acceleration') {
-      expect(sniper.farThreshold).toBe(650);
+      expect(sniper.farThreshold).toBeLessThanOrEqual(650);
       expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.23);
       expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.14);
-      expect(sniper.nearThreshold).toBeLessThanOrEqual(350);
-      expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.7);
+      expect(sniper.nearThreshold).toBeLessThanOrEqual(380);
+      expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.55);
     }
 
     const blast = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!.ruleHook.effects[0]!;
@@ -6110,8 +6110,10 @@ describe('Ashtide game data validation', () => {
     expect(bulwark.kind === 'hold_fire_field_repair' ? bulwark.tideRepairMultiplier : 0).toBeGreaterThanOrEqual(0.7);
 
     const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
-    expect(coldCard.ruleHook.ruleChangeSummary).toContain('热量不超过 25%');
-    expect(coldCard.ruleHook.ruleChangeSummary).not.toContain('热量低于 25%');
+    const coldEffCheck = coldCard.ruleHook.effects[0]!;
+    const coldThrLabel = coldEffCheck.kind === 'cold_bore_burst' ? coldEffCheck.coldThreshold : 30;
+    expect(coldCard.ruleHook.ruleChangeSummary).toContain(`热量不超过 ${coldThrLabel}%`);
+    expect(coldCard.ruleHook.ruleChangeSummary).not.toContain(`热量低于 ${coldThrLabel}%`);
 
     const ablativeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
     expect(ablativeCard.ruleHook.playstyleShift).toContain('执潮者连锤');
@@ -6684,19 +6686,22 @@ describe('Ashtide game data validation', () => {
       `[R20-A1] 40-card per-card category skew (${audit40.categorySkewRatio.toFixed(2)}x) must stay <= 1.62x`,
     ).toBeLessThanOrEqual(1.62);
 
-    // 5. [R20-A5 / Commit 5B] Lock-free dead/trap card rescues (#07 cold-bore, #20 glass-bounty)
+    // 5. [R20-A5 / Commit 5B -> 5E] Lock-safe dead/trap card rescues (#07 cold-bore, #20 glass-bounty)
     const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
     const coldBoreEff = coldBoreCard.ruleHook.effects[0]!;
     expect(coldBoreEff.kind).toBe('cold_bore_burst');
     if (coldBoreEff.kind === 'cold_bore_burst') {
-      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(54);
+      expect(coldBoreEff.coldThreshold).toBeGreaterThanOrEqual(25);
+      expect(coldBoreEff.coldArmorShredBonus).toBeGreaterThanOrEqual(0.3);
+      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(55);
       expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.74);
     }
     const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
     const glassEff = glassCard.ruleHook.effects[0]!;
     expect(glassEff.kind).toBe('mutual_fragility_pact');
     if (glassEff.kind === 'mutual_fragility_pact') {
-      expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.26);
+      expect(glassEff.enemyHpMultiplier).toBeLessThanOrEqual(0.79);
+      expect(glassEff.incomingDamageMultiplier).toBeLessThanOrEqual(1.25);
     }
   });
 
@@ -7087,5 +7092,374 @@ describe('Ashtide game data validation', () => {
       liveEliteRes.warnings.some((w) => w.includes('overheat_blast') && w.includes('80.93')),
       '[R23-5] #22+#04 check must account for live engine.ts 0.72x damper (no stale 80.93 warning)',
     ).toBe(false);
+  });
+
+  it('[Commit 5E] validates Batch 3A (#26/#33/#39/#52/#59) forward effect schemas, rejects anti-stat-stick bypasses, and locks #09/#07/#12/#20 dead-card rescues', () => {
+    const mkBatch3ACards = (): readonly ExpansionUpgradeCardDef[] =>
+      [
+        {
+          id: 'chassis-cryo-inversion-core',
+          name: '低温倒置核',
+          category: 'chassis',
+          archetype: 'thermal',
+          rarity: 'rare',
+          oneLiner: '低热段移入红线，高热显著降速',
+          tags: ['cryo_inversion', 'low_redline', 'heat_tax'],
+          ruleHook: {
+            targetRule: 'heat_cycle',
+            trigger: 'passive_threshold',
+            ruleChangeSummary:
+              '红线窗口倒置至 10%–30% 低热段；热量超过 35% 起每 +10% 降射速 9%，被动散热降至 90%，过热锁机缩短 15%。',
+            playstyleShift: '放弃高热压线，转入低热段精准控温维持倒置红线。',
+            tradeoffSummary: '被动散热降为 90% 且 35% 以上高热持续压降射速，贪枪输出崩盘。',
+            effects: [
+              {
+                kind: 'cryo_inversion_redline',
+                lowRedlineMinRatio: 0.1,
+                lowRedlineMaxRatio: 0.3,
+                hotFireRatePenaltyStartRatio: 0.35,
+                hotFireRatePenaltyPer10Pct: 0.09,
+                overheatLockReductionRatio: 0.15,
+                passiveCoolMultiplier: 0.9,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            exclusiveGroup: 'redline_window_override',
+            conflictsWithCardIds: [
+              'chassis-cold-bore-chamber',
+              'chassis-overheat-blast',
+              'chassis-furnace-overpressure',
+            ],
+          },
+        },
+        {
+          id: 'ballistics-terminal-execution',
+          name: '末穿处决膛',
+          category: 'ballistics',
+          archetype: 'pierce',
+          rarity: 'rare',
+          oneLiner: '初始少一穿，末穿必暴击杀续穿',
+          tags: ['terminal_pierce', 'execution_crit', 'pierce_refund'],
+          ruleHook: {
+            targetRule: 'projectile_trajectory',
+            trigger: 'on_hit',
+            ruleChangeSummary:
+              '初始贯穿 -1；末次贯穿命中造成 135% 必暴伤害，击杀时返还 2 层贯穿（单弹至多返还 2 次）。',
+            playstyleShift: '精确计算纵列残血站位，借末穿必暴击杀续穿贯通整列。',
+            tradeoffSummary: '基础贯穿永久 -1，若末穿未触发击杀则清列能力显著缩水。',
+            effects: [
+              {
+                kind: 'terminal_pierce_execution',
+                initialPierceDelta: -1,
+                terminalDamageMultiplier: 1.35,
+                terminalGuaranteedCrit: true,
+                killPierceRefund: 2,
+                maxRefundsPerProjectile: 2,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 3,
+            maxStacks: 1,
+            powerBudget: 6,
+            excludedTurrets: ['cinderlob', 'ashrain', 'mawbore'],
+            conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay'],
+          },
+        },
+        {
+          id: 'ballistics-cluster-cinderlets',
+          name: '暴裂烬子群',
+          category: 'ballistics',
+          archetype: 'blast',
+          rarity: 'rare',
+          oneLiner: '暴击撒三烬子延时爆，封顶暴伤',
+          tags: ['crit_cluster', 'cinderlets', 'crit_cap'],
+          ruleHook: {
+            targetRule: 'impact_trigger',
+            trigger: 'on_hit',
+            ruleChangeSummary:
+              '暴击时（冷却 0.40 秒）在 52 路距内撒出 3 枚 0.55 秒引信烬子，40 路距爆伤上限 28（25% 破甲）；但全局暴伤上限封顶 1.28x。',
+            playstyleShift: '放弃高暴伤单点，转向高频暴击引爆集群延时烬子清群。',
+            tradeoffSummary: '暴击伤害倍率硬封顶 1.28x 且烬子存在 0.55 秒延迟，单点爆发大幅受限。',
+            effects: [
+              {
+                kind: 'cluster_cinderlets_on_crit',
+                cinderletCount: 3,
+                triggerCooldownSec: 0.4,
+                scatterRadiusRoadUnits: 52,
+                blastRadiusRoadUnits: 40,
+                fuseSec: 0.55,
+                flatDamage: 6,
+                baseDamageScale: 0.22,
+                damageCap: 28,
+                armorShred: 0.25,
+                maxCritMultiplierCap: 1.28,
+                maxGlobalCinderlets: 18,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 3,
+            maxStacks: 1,
+            powerBudget: 6,
+            conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay'],
+          },
+        },
+        {
+          id: 'survival-trench-baffle',
+          name: '壕墙反刺板',
+          category: 'survival',
+          archetype: 'shield',
+          rarity: 'common',
+          oneLiner: '近战减伤放反刺，远程承伤大增',
+          tags: ['melee_thorns', 'ranged_vulnerability', 'trench_wall'],
+          ruleHook: {
+            targetRule: 'defense_response',
+            trigger: 'on_player_hit',
+            ruleChangeSummary:
+              '近战受击降至 62% 并向 120 路距释放 36 伤 58% 破甲反刺（冷却 0.70 秒）；但远程攻击承伤放大至 145%。',
+            playstyleShift: '用厚实壕壁硬抗贴脸冲锋反刺清近，同时必须优先点杀一切远吐火力。',
+            tradeoffSummary: '远程受击永久放大至 145%，漏放远吐酸弹或执潮者齐射将瞬间崩血。',
+            effects: [
+              {
+                kind: 'trench_baffle_thorns',
+                meleeDamageTakenMultiplier: 0.62,
+                rangedDamageTakenMultiplier: 1.45,
+                spikeRadiusRoadUnits: 120,
+                spikeDamage: 36,
+                spikeArmorShred: 0.58,
+                spikeCooldownSec: 0.7,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 3,
+            maxStacks: 1,
+            powerBudget: 5,
+          },
+        },
+        {
+          id: 'survival-weld-drone-bay',
+          name: '焊修蜂群舱',
+          category: 'survival',
+          archetype: 'summon',
+          rarity: 'rare',
+          oneLiner: '双焊蜂补盾修壳，永久失去暴击',
+          tags: ['weld_drones', 'zero_crit', 'shield_repair'],
+          ruleHook: {
+            targetRule: 'defense_response',
+            trigger: 'passive_threshold',
+            ruleChangeSummary:
+              '部署 2 架焊修蜂每 4.0 秒（0 档提速 1.50x）充能 +4 护罩（上限 32/单潮 24）并修 2.0 耐久（单潮 10）；但暴击率永久归零且潮间修减至 60%。',
+            playstyleShift: '彻底舍弃暴击体系，靠持续交火与 0 档巡航驱动双蜂构建持久铁壁防线。',
+            tradeoffSummary: '全局暴击率锁死 0% 且潮间免费修复折损 40%，输出上限显著收窄。',
+            effects: [
+              {
+                kind: 'weld_drone_bay',
+                droneCount: 2,
+                intervalSec: 4,
+                tier0SpeedMultiplier: 1.5,
+                activeFireSpanSec: 2.8,
+                barrierGrant: 4,
+                barrierCap: 32,
+                maxBarrierPerTide: 24,
+                hullRepairAmount: 2,
+                maxHullRepairPerTide: 10,
+                tideRepairMultiplier: 0.6,
+                critChanceOverride: 0,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            conflictsWithCardIds: [
+              'ballistics-capacitor-strike',
+              'ballistics-cluster-cinderlets',
+              'ballistics-terminal-execution',
+              'tide-split-harvest',
+            ],
+          },
+        },
+      ] as unknown as readonly ExpansionUpgradeCardDef[];
+
+    // 1. Canonical Batch 3A cards pass validateGameData cleanly alongside live 40-card catalog
+    const batch3aCards = mkBatch3ACards();
+    const okRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...batch3aCards],
+    });
+    expect(okRes.ok, `[Commit 5E] canonical Batch 3A 5 cards must pass validateGameData: ${okRes.errors.join('; ')}`).toBe(
+      true,
+    );
+
+    // 2. Negative bypass controls for all 5 Batch 3A effect kinds
+    const badBatch3ACards = batch3aCards.map((c) => {
+      const rawEff = c.ruleHook.effects[0] as unknown as Record<string, unknown>;
+      switch (c.id) {
+        case 'chassis-cryo-inversion-core':
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: ['chassis-overheat-blast'] },
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...rawEff, lowRedlineMaxRatio: 0.45, passiveCoolMultiplier: 1.0 }],
+            },
+          };
+        case 'ballistics-terminal-execution':
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] }, // leaves pierce=2 ashrain/mawbore!
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...rawEff, initialPierceDelta: 0, maxRefundsPerProjectile: 5 }],
+            },
+          };
+        case 'ballistics-cluster-cinderlets':
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...rawEff, maxCritMultiplierCap: 1.8, maxGlobalCinderlets: 30, triggerCooldownSec: 0.1 }],
+            },
+          };
+        case 'survival-trench-baffle':
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...rawEff, rangedDamageTakenMultiplier: 1.0, spikeCooldownSec: 0.2 }],
+            },
+          };
+        case 'survival-weld-drone-bay':
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...rawEff, critChanceOverride: 0.1, barrierCap: 48, tideRepairMultiplier: 0.9 }],
+            },
+          };
+        default:
+          return c;
+      }
+    }) as unknown as readonly ExpansionUpgradeCardDef[];
+
+    const badRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...badBatch3ACards],
+    });
+    expect(badRes.ok).toBe(false);
+    expect(
+      badRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('lowRedlineMaxRatio')),
+      '[Commit 5E] must reject oversized cryo_inversion_redline window',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('passiveCoolMultiplier')),
+      '[Commit 5E] must reject cryo_inversion_redline without cooling tax',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('chassis-cold-bore-chamber')),
+      '[Commit 5E] must require cryo_inversion_redline to conflict with #07 cold-bore',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('terminal_pierce_execution') && e.includes('initialPierceDelta')),
+      '[Commit 5E] must reject non-negative initialPierceDelta on #33',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('terminal_pierce_execution') && e.includes('maxRefundsPerProjectile')),
+      '[Commit 5E] must reject runaway maxRefundsPerProjectile > 3 on #33',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('terminal_pierce_execution') && e.includes('ashrain')),
+      '[Commit 5E] must reject unexcluded pierce=2 turret on #33 (first-hit guaranteed crit exploit)',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('cluster_cinderlets_on_crit') && e.includes('maxCritMultiplierCap')),
+      '[Commit 5E] must reject loose maxCritMultiplierCap on #39',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('cluster_cinderlets_on_crit') && e.includes('maxGlobalCinderlets')),
+      '[Commit 5E] must reject unbounded maxGlobalCinderlets > 24 on #39',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('cluster_cinderlets_on_crit') && e.includes('triggerCooldownSec')),
+      '[Commit 5E] must reject sub-0.30s triggerCooldownSec on #39',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('trench_baffle_thorns') && e.includes('rangedDamageTakenMultiplier')),
+      '[Commit 5E] must reject missing ranged vulnerability tax on #52',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('trench_baffle_thorns') && e.includes('spikeCooldownSec')),
+      '[Commit 5E] must reject sub-0.50s spikeCooldownSec on #52',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('critChanceOverride')),
+      '[Commit 5E] must reject non-zero critChanceOverride on #59',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('barrierCap')),
+      '[Commit 5E] must reject barrierCap > 36 on #59',
+    ).toBe(true);
+    expect(
+      badRes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('tideRepairMultiplier')),
+      '[Commit 5E] must reject missing tideRepairMultiplier tax on #59',
+    ).toBe(true);
+
+    // 3. Commit 5E lock-safe mechanism-first dead-card rescues (#09, #07, #12, #20)
+    const altCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
+    expect(altCard.draftPolicy.excludedTurrets).toEqual(['ashrain', 'ridgebreaker']);
+    const altEff = altCard.ruleHook.effects[0]!;
+    expect(altEff.kind).toBe('alternating_salvo_polarity');
+    if (altEff.kind === 'alternating_salvo_polarity') {
+      expect(altEff.oddDamageMultiplier).toBeCloseTo(0.88, 6);
+      expect(altEff.evenDamageMultiplier).toBeCloseTo(1.12, 6);
+      expect(altEff.oddArmorShredBonus).toBeCloseTo(0.75, 6);
+      expect(altEff.oddKnockbackMultiplier).toBe(0);
+      expect(altEff.evenArmorShredMultiplier).toBe(0);
+      expect(altEff.evenKnockbackMultiplier).toBeCloseTo(2.7, 6);
+    }
+
+    const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    expect(coldCard.draftPolicy.excludedTurrets ?? []).toEqual([]);
+    const coldEff = coldCard.ruleHook.effects[0]!;
+    expect(coldEff.kind).toBe('cold_bore_burst');
+    if (coldEff.kind === 'cold_bore_burst') {
+      expect(coldEff.coldThreshold).toBe(25);
+      expect(coldEff.coldDamageMultiplier).toBeCloseTo(1.46, 6);
+      expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.3, 6);
+      expect(coldEff.hotThreshold).toBe(55);
+      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.74, 6);
+      expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.9, 6);
+    }
+
+    const sniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+    expect(sniperCard.draftPolicy.excludedTurrets).toEqual(['mawbore', 'cinderlob']);
+    const sniperEff = sniperCard.ruleHook.effects[0]!;
+    expect(sniperEff.kind).toBe('long_range_acceleration');
+    if (sniperEff.kind === 'long_range_acceleration') {
+      expect(sniperEff.farThreshold).toBe(650);
+      expect(sniperEff.farDamageMultiplier).toBeCloseTo(1.23, 6);
+      expect(sniperEff.farCritChanceBonus).toBeCloseTo(0.14, 6);
+      expect(sniperEff.nearThreshold).toBe(350);
+      expect(sniperEff.nearDamageMultiplier).toBeCloseTo(0.7, 6);
+    }
+
+    const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+    expect(glassCard.draftPolicy.excludedTurrets).toEqual(['ridgebreaker']);
+    const glassEff = glassCard.ruleHook.effects[0]!;
+    expect(glassEff.kind).toBe('mutual_fragility_pact');
+    if (glassEff.kind === 'mutual_fragility_pact') {
+      expect(glassEff.enemyHpMultiplier).toBeCloseTo(0.79, 6);
+      expect(glassEff.incomingDamageMultiplier).toBeCloseTo(1.25, 6);
+      expect(glassEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
+    }
   });
 });

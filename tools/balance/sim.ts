@@ -1103,21 +1103,21 @@ function scoreCardForAi(
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
-          score += 0.05;
+          score += 0.03;
         } else if (turret.delivery === 'rapid_stream') {
-          score += 0.07;
+          score += 0.05;
         } else if (turret.delivery === 'delayed_mortar') {
-          score += 0.06;
+          score += 0.04;
         } else if (turret.delivery === 'pierce_slug') {
-          score += 0.02;
+          score += 0;
         } else if (turret.delivery === 'breach_scatter') {
           if (profile === 'ace') {
-            score += 0.02;
+            score += 0;
           } else {
             clashPenalty -= 0.18;
           }
         } else {
-          score += 0.07;
+          score += 0.05;
         }
         break;
       case 'cold_bore_burst':
