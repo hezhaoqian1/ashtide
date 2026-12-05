@@ -31125,7 +31125,9 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
 
-        // Bright cyan-gold accent cap bar above throttle badge (muted cyan vent-only bar when sentinel 4 stripped offense)
+        // Dark-backed bright cyan-gold accent cap bar above throttle badge (muted cyan vent-only bar when sentinel 4 stripped offense; WCAG >= 3.05:1 over #141820)
+        g.fillStyle(0x141820, 0.94);
+        g.fillRect(capX - 1, capY - 0.5, capW + 2, capH + 1);
         g.fillStyle(surgeOffensive ? surgeCyan : surgeMutedCyan, surgeAlpha);
         g.fillRect(capX, capY, capW, capH);
         if (surgeOffensive) {
