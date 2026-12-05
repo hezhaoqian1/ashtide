@@ -525,5 +525,129 @@ describe('R57 Combat-Loop Performance & Bit-Identical Determinism Audits', () =>
     const rawCalls = engineSrc.match(/getActiveTidebringerRuleOverride\(/g) ?? [];
     expect(rawCalls.length).toBe(1);
     expect(engineSrc).toContain('resolveActiveTidebringerRuleOverride(state)');
+    // P2 invariant: placementGridActive is strictly owned by beginPlacementGridBatch/endPlacementGridBatch
+    const placementGridTrueWrites = engineSrc.match(/placementGridActive\s*=\s*true/g) ?? [];
+    expect(placementGridTrueWrites.length).toBe(1);
+  });
+
+  const buildDisplacedSalvageState = (triggerMode: 'mortar' | 'burn'): SimState => {
+    const state = createSimState(957, { totalTides: 20 });
+    state.tide = 10;
+    state.phase = 'combat';
+    state.ashers.length = 0;
+    state.tideState.pendingSpawns.length = 0;
+    state.tideState.totalToSpawn = 20;
+    state.tideState.spawnedCount = 6;
+
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1.0);
+    const bossSpec = makeWardenSpec(10);
+
+    // ashers[0]: surviving sourceAsher directly 80px above the Boss
+    const sourceAsher = spawnAsherFromSpec(state, aegisSpec, 270, [], 260);
+    sourceAsher.hp = 500;
+    sourceAsher.maxHp = 500;
+    sourceAsher.shield = 10;
+    sourceAsher.maxShield = 100;
+
+    // ashers[1]: shielded Tide 10 Boss that pushes back 80px onto (270, 260) on charge_interrupt
+    const boss = spawnAsherFromSpec(state, bossSpec, 270, [], 340);
+    boss.entranceComplete = true;
+    boss.shield = Math.max(400, boss.maxHp);
+    boss.maxShield = boss.shield;
+    boss.telegraphKind = 'lunge_surge';
+    boss.telegraphTicksLeft = 40;
+    boss.telegraphTotalTicks = 60;
+    boss.telegraphDamageTaken = 0;
+    boss.telegraphShieldDamageTaken = 0;
+    boss.chargeInterruptThresholdRatio = 0.05;
+    boss.chargeInterruptPushbackPx = 80;
+
+    // Shielded bystanders:
+    // ashers[2] at (340, 260) near old pos (270, 260): within old pulse reach (70 <= 95), outside displaced reach (~130 > 95)
+    // ashers[3] & ashers[4] block right flank so sourceAsher displaces leftward to ~x=208
+    // ashers[5] at (120, 260) near displaced pos: outside old reach (150 > 95), inside displaced reach (~88 <= 95)
+    const bystanderCoords: ReadonlyArray<readonly [number, number]> = [
+      [340, 260],
+      [380, 260],
+      [420, 260],
+      [120, 260],
+    ];
+    for (const [bx, by] of bystanderCoords) {
+      const b = spawnAsherFromSpec(state, aegisSpec, bx, [], by);
+      b.hp = 500;
+      b.maxHp = 500;
+      b.shield = 100;
+      b.maxShield = 100;
+    }
+
+    state.cardMods.salvagePulseRadius = 100;
+    state.cardMods.salvageNearbyShieldStripRatio = 0.5;
+
+    if (triggerMode === 'mortar') {
+      pushInstantMortar(state, 270, 260, 1, 200);
+    } else {
+      state.burnZones.push({
+        id: 501,
+        x: 270,
+        y: 260,
+        radius: 1,
+        dps: 12_000,
+        remainingTicks: 2,
+        maxTicks: 2,
+      });
+    }
+    return state;
+  };
+
+  it('uses live sourceAsher.x/y in triggerArmorBreakSalvage after mid-pulse Boss charge_interrupt displacement on projectile-grid fast path (mortar)', () => {
+    const s1 = buildDisplacedSalvageState('mortar');
+    const s2 = buildDisplacedSalvageState('mortar');
+    const ev1 = stepSim(s1, { aimX: TURRET_X, aimY: 260, holdFire: false });
+    stepSim(s2, { aimX: TURRET_X, aimY: 260, holdFire: false });
+
+    expect(
+      ev1.some(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger',
+      ),
+    ).toBe(true);
+    expect(s1.ashers[0]!.hp).toBeGreaterThan(0);
+    expect(s1.ashers[0]!.shield).toBe(0);
+    expect(s1.ashers[0]!.x).toBeLessThan(215);
+
+    // Bystander near old sourceAsher pos stays unstripped (100); bystander near displaced pos gets stripped (50)
+    expect(s1.ashers[2]!.shield).toBe(100);
+    expect(s1.ashers[5]!.shield).toBe(50);
+
+    // 100% twin-run determinism
+    expect(hashSimState(s1)).toBe(hashSimState(s2));
+  });
+
+  it('uses live sourceAsher.x/y in triggerArmorBreakSalvage after mid-pulse Boss charge_interrupt displacement on linear fallback path (burn zone)', () => {
+    const s1 = buildDisplacedSalvageState('burn');
+    const s2 = buildDisplacedSalvageState('burn');
+    const ev1 = stepSim(s1, { aimX: TURRET_X, aimY: 260, holdFire: false });
+    stepSim(s2, { aimX: TURRET_X, aimY: 260, holdFire: false });
+
+    expect(
+      ev1.some(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger',
+      ),
+    ).toBe(true);
+    expect(s1.ashers[0]!.hp).toBeGreaterThan(0);
+    expect(s1.ashers[0]!.shield).toBe(0);
+    expect(s1.ashers[0]!.x).toBeLessThan(215);
+
+    // Bystander near old sourceAsher pos stays unstripped (100); bystander near displaced pos gets stripped (50)
+    expect(s1.ashers[2]!.shield).toBe(100);
+    expect(s1.ashers[5]!.shield).toBe(50);
+
+    // 100% twin-run determinism
+    expect(hashSimState(s1)).toBe(hashSimState(s2));
   });
 });

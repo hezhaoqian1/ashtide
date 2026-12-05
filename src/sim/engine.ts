@@ -2427,7 +2427,6 @@ function spawnSplitOffspring(
         splitGridMaxRadiusCount = maxRadiusCount;
         splitGridNeedMaxRadiusRescan = false;
         placementGridMaxRadius = maxRadius;
-        placementGridActive = true;
         placementBandCacheScratch.cMinY = -1;
         placementBandCacheScratch.cMaxY = -1;
         placementBandCacheScratch.count = 0;
@@ -2480,7 +2479,6 @@ function spawnSplitOffspring(
           splitGridNeedMaxRadiusRescan = false;
         }
         placementGridMaxRadius = splitGridMaxRadius;
-        placementGridActive = true;
         if (placementBandRadius !== childSpec.radius) {
           placementBandCacheScratch.cMinY = -1;
           placementBandCacheScratch.cMaxY = -1;
@@ -2908,11 +2906,11 @@ function triggerArmorBreakSalvage(
       }
       const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
       const hitReach = pulseWorldR + otherRadius;
-      const dx = other.x - srcX;
+      const dx = other.x - sourceAsher.x;
       if (!(dx >= -hitReach && dx <= hitReach)) {
         continue;
       }
-      const dy = other.y - srcY;
+      const dy = other.y - sourceAsher.y;
       if (
         !(dy >= -hitReach && dy <= hitReach) ||
         !(dx * dx + dy * dy <= hitReach * hitReach) ||
