@@ -567,10 +567,10 @@ describe('Live Audit (8b67b720) LIVE-1..LIVE-4 Red-to-Green Fix Suite', () => {
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.mortarBlastRadiusMultiplier).toBe(0.95);
-      expect(eff37.remainingBurnDamageRatio).toBe(1.65);
-      expect(eff37.flatBonusDamage).toBe(34);
+      expect(eff37.remainingBurnDamageRatio).toBe(2.15);
+      expect(eff37.flatBonusDamage).toBe(42);
     }
-    expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('伤上限 45–110');
+    expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('伤上限 65–130');
 
     // 2. #55 shoulder-autocannon
     const eff55 = EXPANSION_CARD_BY_ID['chassis-shoulder-autocannon']!.ruleHook.effects[0]!;
@@ -1323,9 +1323,9 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const faEvs = stepAndCollect(faSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const faBlast = faEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(faBlast).toBeDefined();
-    expect(faBlast.damage).toBeCloseTo(45, 2);
+    expect(faBlast.damage).toBeCloseTo(65, 2);
 
-    // D. #35 overkill cap uses uninflated base (mawbore base 56 -> cap 56*1.5 = 84, NOT 90.16*1.5 = 135.24!)
+    // D. #35 overkill cap uses uninflated base (mawbore base 56 -> cap 56*1.15 = 64.4, NOT 90.16*1.15 = 103.68!)
     const okSim = createSimState(99104, {
       ...mawOpts,
       turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0, optimalRangeMax: 900 },
@@ -1336,15 +1336,15 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     keepCombatOpen(okSim);
     expect(applyUpgradeCard(okSim, 'chassis-charge-capacitor')).toBe(true);
     expect(applyUpgradeCard(okSim, 'ballistics-overkill-concussion')).toBe(true);
-    // Boost damage well past 1.5x cap via redline + cold-bore + bankshot
-    okSim.cardMods.tuningDamageBonus = 2.0; // 3x -> single shot ~238 raw, overkill ~237 -> *0.65 = 154 > 84 cap
+    // Boost damage well past 1.15x cap via tuning
+    okSim.cardMods.tuningDamageBonus = 2.0; // 3x -> single shot ~238 raw, overkill ~237 -> *0.55 = 130 > 64.4 cap
     const fodder = makeTestAsher({ id: 9914, x: TURRET_X, y: 600, hp: 1, maxHp: 10 });
     const behind = makeTestAsher({ id: 9915, x: TURRET_X, y: 565, hp: 5000, maxHp: 5000 });
     okSim.ashers.push(fodder, behind);
     const okEvs = stepAndCollect(okSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const okBlast = okEvs.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast')!;
     expect(okBlast).toBeDefined();
-    expect(okBlast.damage).toBeCloseTo(56 * 1.5, 2);
+    expect(okBlast.damage).toBeCloseTo(56 * 1.15, 2);
 
     // E. #42 arc cap & #56 pylon relay cap use uninflated base (ashrain base 18 -> cap 36, NOT 57.96!)
     const arcSim = createSimState(99105, {
@@ -1590,12 +1590,12 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const evs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const blast = evs.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast')!;
     expect(blast).toBeDefined();
-    // Exact pre-aura excess: killing 17 HP under 0.68 DR consumed 17/0.68=25 raw, leaving 88-25=63 -> cone = 63*0.65 = 40.95
-    expect(blast.damage).toBeCloseTo(63 * 0.65, 2);
-    // Neighbor under 32% Bulwark Aura receives single 0.68 mitigation: 40.95 * 0.68 = 27.846 (NOT quadratic 18.935!)
-    expect(500 - neighbor.hp).toBeCloseTo(63 * 0.65 * 0.68, 2);
+    // Exact pre-aura excess: killing 17 HP under 0.68 DR consumed 17/0.68=25 raw, leaving 88-25=63 -> cone = 63*0.55 = 34.65
+    expect(blast.damage).toBeCloseTo(63 * 0.55, 2);
+    // Neighbor under 32% Bulwark Aura receives single 0.68 mitigation: 34.65 * 0.68 = 23.562 (NOT quadratic 16.02!)
+    expect(500 - neighbor.hp).toBeCloseTo(63 * 0.55 * 0.68, 2);
 
-    // Zero-aura control: (88 - 17) * 0.65 = 46.15 exact
+    // Zero-aura control: (88 - 17) * 0.55 = 39.05 exact
     sim.ashers = [
       makeTestAsher({ id: 99521, x: TURRET_X, y: 580, hp: 17, maxHp: 17, armor: 0 }),
       makeTestAsher({ id: 99522, x: TURRET_X, y: 550, hp: 500, maxHp: 500, armor: 0 }),
@@ -1603,7 +1603,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     sim.turret.fireCooldown = 0;
     const noAuraEvs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const noAuraBlast = noAuraEvs.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast')!;
-    expect(noAuraBlast.damage).toBeCloseTo((88 - 17) * 0.65, 2);
+    expect(noAuraBlast.damage).toBeCloseTo((88 - 17) * 0.55, 2);
   });
 
   it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/1.6s, 22 heat, 4.8s CD), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
@@ -2619,12 +2619,12 @@ describe('6-Category Audit (a12180df · 12/12 Ashlings) D1–D6 Red-to-Green Fix
     expect(EXPANSION_CARD_BY_ID['ballistics-pain-shackle']!.ruleHook.ruleChangeSummary).toContain('0.07 秒');
   });
 
-  it('[a12180df D2 | P1] #29 guardrail-bankshot uses bounced path distance for mawbore falloff (blocks +45.4% Euclidean bypass) and trims banked bonus to 1.12x / +10% shred', () => {
+  it('[a12180df D2 | P1] #29 guardrail-bankshot uses bounced path distance for mawbore falloff (blocks +45.4% Euclidean bypass) and trims banked bonus to 1.05x / +5% shred', () => {
     const eff29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!.ruleHook.effects[0]!;
     expect(eff29.kind).toBe('guardrail_bankshot_ricochet');
     if (eff29.kind === 'guardrail_bankshot_ricochet') {
-      expect(eff29.bankedDamageMultiplier).toBe(1.12);
-      expect(eff29.bankedArmorShredBonus).toBe(0.1);
+      expect(eff29.bankedDamageMultiplier).toBe(1.05);
+      expect(eff29.bankedArmorShredBonus).toBe(0.05);
     }
 
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
@@ -2669,8 +2669,8 @@ describe('6-Category Audit (a12180df · 12/12 Ashlings) D1–D6 Red-to-Green Fix
     const pathT = Math.min(1, Math.max(0, (bouncedPathAtHit - mawOpt) / (mawRange - mawOpt)));
     const expectedPathFalloff = 1 - pathT * (1 - mawFarMult);
     // Must match bounced path falloff (NOT 1.0 Euclidean zero-falloff bypass!)
-    expect(hit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.12 * expectedPathFalloff, 0);
-    expect(hit.damage).toBeLessThan(mawOpts.turretSpec.damage * 1.12 * 0.85);
+    expect(hit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.05 * expectedPathFalloff, 0);
+    expect(hit.damage).toBeLessThan(mawOpts.turretSpec.damage * 1.05 * 0.85);
   });
 
   it('[a12180df D3 | P1] #05 ricochet child CANNOT trigger #56 arc-pylon relay (closes +34.4% ricochet>direct exploit)', () => {
@@ -2936,12 +2936,12 @@ describe('Strict 6-Cat Audit (2477f4bf · Batch 2B + c40df5e) 6-Defect Red-to-Gr
     expect(rearCraters.length, 'Volley 1 must detonate the aimed 2-stack rear anchor at y=180').toBeGreaterThanOrEqual(1);
   });
 
-  it('[2477f4bf #4 | P1] #29 guardrail-bankshot (1.12/0.10/0.80) and #44 capacitor-strike (rare/6/8/0.28/1.9/120) must-pick calibration', () => {
+  it('[2477f4bf #4 | P1] #29 guardrail-bankshot (1.05/0.05/0.80) and #44 capacitor-strike (rare/6/8/0.28/1.9/120) must-pick calibration', () => {
     const eff29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!.ruleHook.effects[0]!;
     expect(eff29.kind).toBe('guardrail_bankshot_ricochet');
     if (eff29.kind === 'guardrail_bankshot_ricochet') {
-      expect(eff29.bankedDamageMultiplier).toBe(1.12);
-      expect(eff29.bankedArmorShredBonus).toBe(0.1);
+      expect(eff29.bankedDamageMultiplier).toBe(1.05);
+      expect(eff29.bankedArmorShredBonus).toBe(0.05);
       expect(eff29.unbankedDamageMultiplier).toBe(0.8);
     }
     const card44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!;
@@ -3117,5 +3117,331 @@ describe('Strict 6-Cat Audit (2477f4bf · Batch 2B + c40df5e) 6-Defect Red-to-Gr
     const craters = evs2.filter((e) => e.type === 'resonance_crater');
     expect(craters.length).toBe(1);
     expect(craters[0]!.type === 'resonance_crater' && craters[0]!.hitCount).toBe(1);
+  });
+});
+
+describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green Fix Suite', () => {
+  it('[7e5e8190 F1 | P1] #38 resonance-crater target-switch from A(170,550) to B(370,550) commits B cleanly instead of looping pending overwrite for 2.20s across ashlance & tidereel', () => {
+    for (const [idx, tid] of (['ashlance', 'tidereel'] as const).entries()) {
+      const opts = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
+      const s = createSimState(75010 + idx, {
+        ...opts,
+        turretSpec: { ...opts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(s);
+      expect(applyUpgradeCard(s, 'ballistics-resonance-crater')).toBe(true);
+      const a = makeTestAsher({ id: 75011, x: 170, y: 550, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+      const b = makeTestAsher({ id: 75012, x: 370, y: 550, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+      s.ashers = [a, b];
+
+      // 1 shot to set anchor at A(170, 550)
+      stepAndCollect(s, 45, (t) => ({ aimX: a.x, aimY: a.y, holdFire: t === 0, throttleTier: 1 }));
+      expect(s.expansionMods!.resonanceAnchorX, `${tid} anchor seeded at A`).toBeCloseTo(170, 0);
+
+      // Switch continuous fire to B(370, 550) for 125 ticks (< 132t expiry): MUST commit B and detonate >=1 crater at B!
+      const swEvs = stepAndCollect(s, 125, () => ({ aimX: b.x, aimY: b.y, holdFire: true, throttleTier: 2 }));
+      const bCraters = swEvs.filter((e) => e.type === 'resonance_crater' && Math.abs(e.x - 370) <= 30);
+      expect(bCraters.length, `${tid} must commit target-switch anchor at B and detonate >=1 crater before 2.20s expiry`).toBeGreaterThanOrEqual(1);
+    }
+
+    // fe403607 P1-2: piercing projectile already past ay into upper hemisphere [ay-60, ay) heading for rear enemy inside anchor disk
+    // MUST still hold pendingVolleyId against an overlapping newer volley front-blocker hit (clamped t = Math.max(0, ...))!
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    const hemi = createSimState(75019, {
+      ...lanceOpts,
+      turretSpec: { ...lanceOpts.turretSpec, damage: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(hemi);
+    expect(applyUpgradeCard(hemi, 'ballistics-resonance-crater')).toBe(true);
+    hemi.expansionMods!.resonanceAnchorX = TURRET_X;
+    hemi.expansionMods!.resonanceAnchorY = 500;
+    hemi.expansionMods!.resonanceAnchorStacks = 2;
+    hemi.expansionMods!.resonanceAnchorExpireTick = hemi.tick + 120;
+    hemi.expansionMods!.resonanceMatchedVolleyId = 9;
+    hemi.expansionMods!.resonancePendingVolleyId = 10;
+    hemi.expansionMods!.resonancePendingX = TURRET_X;
+    hemi.expansionMods!.resonancePendingY = 700;
+    // Volley 10 piercing shot already passed ay=500 -> at y=475 heading up toward rear enemy inside anchor disk at (TURRET_X, 455)!
+    hemi.projectiles.push({
+      id: 9010,
+      weaponId: 'ashlance',
+      x: TURRET_X,
+      y: 475,
+      prevX: TURRET_X,
+      prevY: 495,
+      vx: 0,
+      vy: -1200,
+      radius: 5,
+      damage: 10,
+      baseDamage: 10,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 1,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [750191],
+      lifeTicks: 10,
+      volleyId: 10,
+    });
+    // Overlapping Volley 11 shot hits front blocker at y=700 on the very same tick!
+    hemi.projectiles.push({
+      id: 9011,
+      weaponId: 'ashlance',
+      x: TURRET_X,
+      y: 710,
+      prevX: TURRET_X,
+      prevY: 730,
+      vx: 0,
+      vy: -1200,
+      radius: 5,
+      damage: 10,
+      baseDamage: 10,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 1,
+      volleyId: 11,
+    });
+    const frontBlocker = makeTestAsher({ id: 750191, x: TURRET_X, y: 700, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+    const rearUpper = makeTestAsher({ id: 750192, x: TURRET_X, y: 455, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+    hemi.ashers = [frontBlocker, rearUpper];
+    const hemiEvs = stepAndCollect(hemi, 5, { aimX: TURRET_X, aimY: 455, holdFire: false, throttleTier: 1 });
+    expect(
+      hemiEvs.some((e) => e.type === 'resonance_crater' && Math.abs(e.y - 500) <= 60),
+      'upper-hemisphere piercing shot inside anchor disk must detonate 3rd stack instead of losing anchor to overlapping volley',
+    ).toBe(true);
+  });
+
+  it('[7e5e8190 F2 | P1] #21 gearshift-surge strips offensive dmg/crit on 0-shot flick-back to origin (sentinel=4, preserving 0.65x heat), syncs UI detailSummary, hashes conditionally, and trims payoff (1.12x / +18%)', () => {
+    const card21 = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']!;
+    const eff21 = card21.ruleHook.effects[0]!;
+    expect(eff21.kind).toBe('throttle_gearshift_surge');
+    if (eff21.kind === 'throttle_gearshift_surge') {
+      expect(eff21.surgeDamageMultiplier).toBe(1.12);
+      expect(eff21.bonusCritChance).toBe(0.18);
+    }
+    const detail21 = getCardVisualMeta('chassis-gearshift-surge')!.detailSummary;
+    expect(detail21).toContain('未开火即切回原档剥离增伤与暴击');
+    expect(detail21).not.toContain('中途切离所选档位立即终止');
+
+    const s = createSimState(75021, {
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 6, heatPerShot: 10, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(s);
+    expect(applyUpgradeCard(s, 'chassis-gearshift-surge')).toBe(true);
+    const target = makeTestAsher({ id: 750211, x: TURRET_X, y: 500, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 });
+    s.ashers = [target];
+
+    // Shift T1 -> T0 (triggers surge with origin tier = 1)
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    expect(s.expansionMods!.gearshiftSurgeActive).toBe(true);
+    expect(s.expansionMods!.gearshiftSurgeOriginTier).toBe(1);
+
+    // Deterministic hash sensitivity on gearshiftSurgeOriginTier while surge is active
+    const hT1 = hashSimState(s);
+    s.expansionMods!.gearshiftSurgeOriginTier = 2;
+    expect(hashSimState(s)).not.toBe(hT1);
+    s.expansionMods!.gearshiftSurgeOriginTier = 1;
+
+    // 1-tick flick back T0 -> T1 (origin tier, 0 shots fired in T0) MUST set sentinel=4 stripping offensive 1.12x dmg & +18% crit while keeping defensive 0.65x heat vent!
+    const heatBeforeFlick = s.turret.heat;
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    expect(s.expansionMods!.gearshiftSurgeOriginTier, '0-shot flick back to origin must stamp sentinel 4').toBe(4);
+    const flickEvs = stepAndCollect(s, 35, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
+    expect(s.turret.heat - heatBeforeFlick, 'defensive 0.65x heat vent must stay preserved on flick-back').toBeCloseTo(6.5, 2);
+    const hit = flickEvs.find((e) => e.type === 'hit');
+    expect(hit && hit.type === 'hit' ? hit.damage : 0, 'flicked-back T1 shot must deal 1.0x (100), not 1.12x').toBeCloseTo(100, 1);
+    expect(hit && hit.type === 'hit' ? hit.isCrit : true, 'flicked-back T1 shot must get 0 bonus crit').toBe(false);
+
+    // #44 capacitor-strike crit conversion must also ignore #21 bonusCrit when sentinel=4 vs include +18% on real tier shift!
+    const capProbe = (flickBack: boolean): number => {
+      const c = createSimState(75022, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 6, heatPerShot: 10, critChance: 0, critMultiplier: 2, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(c);
+      expect(applyUpgradeCard(c, 'chassis-gearshift-surge')).toBe(true);
+      expect(applyUpgradeCard(c, 'ballistics-capacitor-strike')).toBe(true);
+      c.expansionMods!.capacitorChargeCount = 4;
+      c.ashers = [makeTestAsher({ id: 750221, x: TURRET_X, y: 500, hp: 50_000, maxHp: 50_000, radius: 18, speed: 0, vy: 0 })];
+      stepSim(c, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+      if (flickBack) {
+        stepSim(c, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+        expect(c.expansionMods!.gearshiftSurgeOriginTier).toBe(4);
+      }
+      const evs = stepAndCollect(c, 35, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: flickBack ? 1 : 0 }));
+      const bolt = evs.find((e) => e.type === 'capacitor_strike');
+      return bolt && 'damage' in bolt ? bolt.damage : 0;
+    };
+    const capNormal = capProbe(false);
+    const capFlicked = capProbe(true);
+    expect(capNormal).toBeGreaterThan(capFlicked + 5);
+
+    // Genuine multi-step upshift T0 -> T1 -> T2 (nextTier=2 !== origin=0) MUST keep full offensive surge alive!
+    s.expansionMods!.gearshiftCooldownTicks = 0;
+    s.expansionMods!.gearshiftSurgeActive = false;
+    s.expansionMods!.gearshiftSurgeOriginTier = -1;
+    s.turret.throttleTier = 0;
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 1 });
+    expect(s.expansionMods!.gearshiftSurgeActive).toBe(true);
+    expect(s.expansionMods!.gearshiftSurgeOriginTier).toBe(0);
+    stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 2 });
+    expect(s.expansionMods!.gearshiftSurgeActive, 'genuine multi-step T0->T1->T2 shift must keep surge active').toBe(true);
+    expect(s.expansionMods!.gearshiftSurgeOriginTier, 'genuine multi-step T0->T1->T2 shift must NOT strip offensive surge').toBe(0);
+  });
+
+  it('[7e5e8190 F3 & F6 | P1] #29 guardrail-bankshot (1.05 / +5% / 1.12x range) and #35 overkill-concussion (0.55 / 1.15x cap) curb solo dominance and 2-card ridgebreaker runaway', () => {
+    const eff29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!.ruleHook.effects[0]!;
+    expect(eff29.kind).toBe('guardrail_bankshot_ricochet');
+    if (eff29.kind === 'guardrail_bankshot_ricochet') {
+      expect(eff29.bankedDamageMultiplier).toBe(1.05);
+      expect(eff29.bankedArmorShredBonus).toBe(0.05);
+      expect(eff29.bankedRangeMultiplier).toBe(1.12);
+    }
+    const eff35 = EXPANSION_CARD_BY_ID['ballistics-overkill-concussion']!.ruleHook.effects[0]!;
+    expect(eff35.kind).toBe('overkill_concussion_blast');
+    if (eff35.kind === 'overkill_concussion_blast') {
+      expect(eff35.overkillTransferRatio).toBe(0.55);
+      expect(eff35.maxBlastBaseDamageMult).toBe(1.15);
+    }
+  });
+
+  it('[7e5e8190 F4 & F7 | P1] #22 redline-governor damps #04 overheat_blast to 0.72x (curbing tidereel 80.93 -> 58.3 <= 72 AoE DPS) and dials subRedline 0.74 / redlineShred 0.04', () => {
+    const card22 = EXPANSION_CARD_BY_ID['chassis-redline-governor']!;
+    const eff22 = card22.ruleHook.effects[0]!;
+    expect(eff22.kind).toBe('redline_governor_valve');
+    if (eff22.kind === 'redline_governor_valve') {
+      expect(eff22.subRedlineDamageMultiplier).toBe(0.74);
+      expect(eff22.redlineArmorShredBonus).toBe(0.04);
+      expect(eff22.redlineHeatMultiplier).toBe(0.88);
+      expect(eff22.forcedOverheatRatio).toBe(0.9);
+    }
+    // Live combat check: #04 overheat_blast deals 0.72x damage when co-drafted with #22 vs 1.0x standalone #04
+    const probeOverheatBlastDmg = (withGovernor: boolean): number => {
+      const s = createSimState(75041, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+        includeExpansionCards: true,
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+      });
+      keepCombatOpen(s);
+      s.tide = 3;
+      expect(applyUpgradeCard(s, 'chassis-overheat-blast')).toBe(true);
+      if (withGovernor) {
+        expect(applyUpgradeCard(s, 'chassis-redline-governor')).toBe(true);
+      }
+      const target = makeTestAsher({ id: 75049, x: TURRET_X, y: s.world.defenseLineY - 40, hp: 5000, maxHp: 5000, armor: 0, speed: 0, vy: 0 });
+      s.ashers = [target];
+      s.turret.heat = s.turret.spec.maxHeat * (withGovernor ? 0.89 : 0.99);
+      const evs = stepAndCollect(s, 10, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0, throttleTier: 3 }));
+      expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+      return 5000 - target.hp;
+    };
+    const soloBlast = probeOverheatBlastDmg(false);
+    const govBlast = probeOverheatBlastDmg(true);
+    expect(soloBlast).toBeGreaterThan(0);
+    expect(govBlast / soloBlast, '#22 governor safety lock must damp #04 overheat_blast to 0.72x').toBeCloseTo(0.72, 2);
+  });
+
+  it('[7e5e8190 F5 | P1] #37 scorch-fuel-air scales fuel_air_blast with tuningDamageBonus and raises floor/burn ratio (65 / 130 / 2.15 / 42, keeping 1.08x heat)', () => {
+    const eff37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!.ruleHook.effects[0]!;
+    expect(eff37.kind).toBe('scorch_fuel_air_blast');
+    if (eff37.kind === 'scorch_fuel_air_blast') {
+      expect(eff37.remainingBurnDamageRatio).toBe(2.15);
+      expect(eff37.flatBonusDamage).toBe(42);
+      expect(eff37.minDamageCap).toBe(130);
+      expect(eff37.heatPerShotMultiplier).toBe(1.08);
+    }
+    const probeFuelAir = (tuningBonus: number): number => {
+      const s = createSimState(75051, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 17, fireRate: 8, heatPerShot: 1, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, burnDps: 10, burnDurationSec: 2 },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(s);
+      s.tide = 3;
+      s.cardMods.tuningDamageBonus = tuningBonus;
+      expect(applyUpgradeCard(s, 'ballistics-scorch-fuel-air')).toBe(true);
+      s.burnZones.push({ id: 7505, x: TURRET_X, y: 500, radius: 60, dps: 20, remainingTicks: 90, maxTicks: 120, armorShred: 0.35, createdAtTick: s.tick - 20 });
+      s.ashers = [makeTestAsher({ id: 75052, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, radius: 18, speed: 0, vy: 0 })];
+      const evs = stepAndCollect(s, 20, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
+      const ev = evs.find((e) => e.type === 'fuel_air_blast');
+      return ev && 'damage' in ev ? ev.damage : 0;
+    };
+    const baseDmg = probeFuelAir(0);
+    const tunedDmg = probeFuelAir(0.3);
+    expect(baseDmg, 'low-base-dmg turret floor raised to 65 (not clipped at 45)').toBeCloseTo(65, 1);
+    expect(tunedDmg, 'fuel_air_blast must scale by (1 + tuningDamageBonus)').toBeCloseTo(baseDmg * 1.3, 1);
+  });
+
+  it('[7e5e8190 F8 | P2] #50 kinetic-bulwark-slam skips phantom hitCount:0 slams from long-range spitters, preserving charge & 0 CD until an enemy enters 260u semicircle', () => {
+    const s = createSimState(75081, {
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 10 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(s);
+    s.tide = 3;
+    expect(applyUpgradeCard(s, 'survival-kinetic-bulwark-slam')).toBe(true);
+    s.cardMods.ventBarrierHp = 24;
+    s.expansionMods!.bulwarkAbsorbedAccum = 0;
+    s.expansionMods!.bulwarkCooldownTicks = 0;
+
+    // Far ranged spitter at y=400 (outside 260u = 195px semicircle from defenseLineY=820) hits barrier for 15 dmg
+    const spitter = makeTestAsher({
+      id: 750811, kind: 'ember-spitter', archetype: 'spitter', x: TURRET_X, y: 400, hp: 500, maxHp: 500, radius: 12,
+      speed: 0, vy: 0, stopRange: 440, contactDamage: 15, rangedAttackIntervalTicks: 60, rangedCooldownTicks: 1,
+    });
+    s.ashers = [spitter];
+    const evs1 = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+    expect(evs1.filter((e) => e.type === 'bulwark_slam').length, '0 phantom bulwark_slam when 0 enemies in 260u semicircle').toBe(0);
+    expect(s.expansionMods!.bulwarkCooldownTicks, 'must NOT burn 2.80s CD on empty semicircle').toBe(0);
+    expect(s.expansionMods!.bulwarkAbsorbedAccum, 'must retain accumulated charge while barrier survives').toBeGreaterThanOrEqual(14);
+
+    // Once a melee enemy enters semicircle (y=760) and spitter/melee hits barrier again, real slam fires with hitCount=1!
+    const closeEnemy = makeTestAsher({ id: 750812, x: TURRET_X, y: 760, hp: 500, maxHp: 500, radius: 14, speed: 0, vy: 0 });
+    s.ashers.push(closeEnemy);
+    spitter.rangedCooldownTicks = 1;
+    const evs2 = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+    const slams = evs2.filter((e) => e.type === 'bulwark_slam');
+    expect(slams.length).toBe(1);
+    expect(slams[0]!.type === 'bulwark_slam' && slams[0]!.hitCount).toBe(1);
+
+    // Empty-semicircle shatter (nextBarrier <= 0) must clear bulwarkAbsorbedAccum to 0 and burn 0 CD / emit 0 slam
+    s.ashers = [spitter];
+    s.cardMods.ventBarrierHp = 12;
+    s.expansionMods!.bulwarkCooldownTicks = 0;
+    s.expansionMods!.bulwarkAbsorbedAccum = 0;
+    spitter.rangedCooldownTicks = 1;
+    const evs3 = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+    expect(evs3.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
+    expect(s.expansionMods!.bulwarkCooldownTicks).toBe(0);
+    expect(s.expansionMods!.bulwarkAbsorbedAccum).toBe(0);
+  });
+
+  it('[7e5e8190 F9 | P2] docs/CARDS.md syncs #37 burn sources (incl. #57) and exact #38/#44/#57 oneLiners 1:1 with src/data/cardsExpansion.ts', () => {
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toContain('#57 震雷地桩');
+    const sec37 = doc.slice(doc.indexOf('#### #37'), doc.indexOf('#### #38'));
+    expect(sec37, 'docs/CARDS.md #37 must list #57 as a burn source').toContain('#57');
+    for (const id of ['ballistics-resonance-crater', 'ballistics-capacitor-strike', 'ballistics-slag-mine-stake'] as const) {
+      expect(doc, `docs/CARDS.md must contain exact live oneLiner for ${id}`).toContain(EXPANSION_CARD_BY_ID[id]!.oneLiner);
+    }
   });
 });

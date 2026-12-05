@@ -44,6 +44,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     gearshiftStaleHeatMult: 1,
     gearshiftCooldownTicks: 0,
     gearshiftSurgeActive: false,
+    gearshiftSurgeOriginTier: -1,
     gearshiftSurgeWindowTicks: 0,
     gearshiftSurgeExpireTicks: 0,
     gearshiftSurgeShotsUsed: 0,
@@ -1132,10 +1133,10 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.surgeHeatMultiplier, 0.65, 0.05, 10),
       );
       em.gearshiftSurgeDamageMult = round4(
-        sanitizeFinite(effect.surgeDamageMultiplier, 1.18, 0.1, 10),
+        sanitizeFinite(effect.surgeDamageMultiplier, 1.12, 0.1, 10),
       );
       em.gearshiftBonusCritChance = round4(
-        clamp(sanitizeFinite(effect.bonusCritChance, 0.25, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.bonusCritChance, 0.18, 0, 1), 0, 1),
       );
       em.gearshiftStaleThresholdTicks = Math.max(
         1,
@@ -1146,6 +1147,7 @@ export function applyExpansionCardEffect(
       );
       em.gearshiftCooldownTicks = 0;
       em.gearshiftSurgeActive = false;
+      em.gearshiftSurgeOriginTier = -1;
       em.gearshiftSurgeWindowTicks = 0;
       em.gearshiftSurgeExpireTicks = 0;
       em.gearshiftSurgeShotsUsed = 0;
@@ -1167,13 +1169,13 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.redlineMortarBlastMult, 1.15, 0.1, 10),
       );
       em.redlineGovArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.redlineArmorShredBonus, 0.08, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.redlineArmorShredBonus, 0.04, 0, 1), 0, 1),
       );
       em.redlineGovForcedOverheatRatio = round4(
         clamp(sanitizeFinite(effect.forcedOverheatRatio, 0.9, 0.1, 1), 0.1, 1),
       );
       em.redlineGovSubRedlineDamageMult = round4(
-        sanitizeFinite(effect.subRedlineDamageMultiplier, 0.82, 0.05, 10),
+        sanitizeFinite(effect.subRedlineDamageMultiplier, 0.74, 0.05, 10),
       );
       break;
     }
@@ -1212,17 +1214,17 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.unbankedDamageMultiplier, 0.8, 0.05, 10),
       );
       em.guardrailBankedDamageMult = round4(
-        sanitizeFinite(effect.bankedDamageMultiplier, 1.12, 0.05, 10),
+        sanitizeFinite(effect.bankedDamageMultiplier, 1.05, 0.05, 10),
       );
       em.guardrailBankedPierceBonus = Math.max(
         0,
         Math.trunc(sanitizeFinite(effect.bankedPierceBonus, 1, 0, 50)),
       );
       em.guardrailBankedArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.1, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.05, 0, 1), 0, 1),
       );
       em.guardrailBankedRangeMult = round4(
-        sanitizeFinite(effect.bankedRangeMultiplier, 1.25, 0.5, 10),
+        sanitizeFinite(effect.bankedRangeMultiplier, 1.12, 0.5, 10),
       );
       break;
     }
@@ -1233,7 +1235,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
       );
       em.overkillTransferRatio = round4(
-        sanitizeFinite(effect.overkillTransferRatio, 0.65, 0, 10),
+        sanitizeFinite(effect.overkillTransferRatio, 0.55, 0, 10),
       );
       em.overkillRadiusRoadUnits = round2(
         sanitizeFinite(effect.radiusRoadUnits, 65, 1, 10_000),
@@ -1248,7 +1250,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.knockbackRoadUnits, 24, 0, 10_000),
       );
       em.overkillMaxBaseDamageMult = round4(
-        sanitizeFinite(effect.maxBlastBaseDamageMult, 1.5, 0.1, 100),
+        sanitizeFinite(effect.maxBlastBaseDamageMult, 1.15, 0.1, 100),
       );
       em.overkillMaxTriggersPerTick = Math.max(
         1,
@@ -1586,13 +1588,13 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
       );
       em.fuelAirRemainingBurnRatio = round4(
-        sanitizeFinite(effect.remainingBurnDamageRatio, 1.65, 0, 100),
+        sanitizeFinite(effect.remainingBurnDamageRatio, 2.15, 0, 100),
       );
       em.fuelAirFlatBonusDamage = round2(
-        sanitizeFinite(effect.flatBonusDamage, 34, 0, 1_000_000),
+        sanitizeFinite(effect.flatBonusDamage, 42, 0, 1_000_000),
       );
       em.fuelAirMinDamageCap = round2(
-        sanitizeFinite(effect.minDamageCap, 110, 1, 1_000_000),
+        sanitizeFinite(effect.minDamageCap, 130, 1, 1_000_000),
       );
       em.fuelAirMaxBaseDamageCapMult = round4(
         sanitizeFinite(effect.maxBaseDamageCapMult, 2.0, 0.1, 100),
@@ -1808,6 +1810,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   if (em.hasGearshiftSurge === true) {
     em.gearshiftCooldownTicks = 0;
     em.gearshiftSurgeActive = false;
+    em.gearshiftSurgeOriginTier = -1;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.gearshiftSurgeShotsUsed = 0;
@@ -1911,6 +1914,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasGearshiftSurge === true) {
     em.gearshiftSurgeActive = false;
+    em.gearshiftSurgeOriginTier = -1;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.gearshiftSurgeShotsUsed = 0;
@@ -1964,6 +1968,7 @@ export function onEnterOverheatExpansion(state: SimState): void {
   }
   if (em.hasGearshiftSurge === true) {
     em.gearshiftSurgeActive = false;
+    em.gearshiftSurgeOriginTier = -1;
     em.gearshiftSurgeWindowTicks = 0;
     em.gearshiftSurgeExpireTicks = 0;
     em.sameTierFiringTicks = 0;
@@ -2224,16 +2229,31 @@ export function onThrottleChangeExpansion(
   }
 
   let gearshiftTriggered = false;
-  // #21 换档脉涌: only a successful surge trigger resets stale-tier tax; shifting during cooldown cannot cheese it
-  if (em.hasGearshiftSurge === true && (em.gearshiftCooldownTicks ?? 0) <= 0) {
-    em.sameTierFiringTicks = 0;
-    em.gearshiftHoldReleaseTicks = 0;
-    em.gearshiftCooldownTicks = em.gearshiftTriggerCooldownTicks ?? 156;
-    em.gearshiftSurgeActive = true;
-    em.gearshiftSurgeWindowTicks = em.gearshiftWindowDurationTicks ?? 48;
-    em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
-    em.gearshiftSurgeShotsUsed = 0;
-    gearshiftTriggered = true;
+  // #21 换档脉涌: only a successful surge trigger resets stale-tier tax; shifting during cooldown cannot cheese it,
+  // and flicking straight back to the origin tier with 0 shots fired strips offensive damage/crit while preserving 0.65x heat vent (7e5e8190 F2:
+  // blocks 1-tick T1->T0->T1 offensive flick macros while keeping genuine multi-step T0->T1->T2 shifts & post-shot downshifts intact).
+  if (em.hasGearshiftSurge === true) {
+    if ((em.gearshiftCooldownTicks ?? 0) <= 0) {
+      em.sameTierFiringTicks = 0;
+      em.gearshiftHoldReleaseTicks = 0;
+      em.gearshiftCooldownTicks = em.gearshiftTriggerCooldownTicks ?? 156;
+      em.gearshiftSurgeActive = true;
+      em.gearshiftSurgeOriginTier = prevTier;
+      em.gearshiftSurgeWindowTicks = em.gearshiftWindowDurationTicks ?? 48;
+      em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
+      em.gearshiftSurgeShotsUsed = 0;
+      gearshiftTriggered = true;
+    } else if (
+      em.gearshiftSurgeActive === true &&
+      (em.gearshiftSurgeOriginTier ?? -1) >= 0 &&
+      (em.gearshiftSurgeOriginTier ?? -1) <= 3 &&
+      nextTier === em.gearshiftSurgeOriginTier &&
+      (em.gearshiftSurgeShotsUsed ?? 0) === 0
+    ) {
+      // Sentinel 4 = flicked straight back to camped origin tier with 0 shots fired:
+      // strip offensive damage (+12%) & crit (+18%) payoff while keeping defensive 0.65x heat discount intact for vent cycles.
+      em.gearshiftSurgeOriginTier = 4;
+    }
   }
 
   // #24 窑压蓄爆膛: leaving Tier 3 while unarmed resets furnace pressure stacks
@@ -2517,7 +2537,7 @@ export function computeExpansionShotMods(
     }
   }
 
-  // #21 换档脉涌: positive 0.65x heat & +18% surge direct/return/mortar-main damage (never forces redline)
+  // #21 换档脉涌: positive 0.65x heat & +12% surge direct/return/mortar-main damage / +18% crit (never forces redline; stripped if sentinel 4)
   if (em.hasGearshiftSurge === true) {
     const minShots = em.gearshiftMinShots ?? 1;
     const maxShots = em.gearshiftMaxShots ?? 4;
@@ -2532,13 +2552,16 @@ export function computeExpansionShotMods(
 
     if (surgeApplies) {
       out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult ?? 0.65, 0.65, 0.05, 10);
-      out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult ?? 1.18, 1.18, 0.1, 10);
-      out.bonusCritChance += clamp(em.gearshiftBonusCritChance ?? 0.25, 0, 1);
+      if (em.gearshiftSurgeOriginTier !== 4) {
+        out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult ?? 1.12, 1.12, 0.1, 10);
+        out.bonusCritChance += clamp(em.gearshiftBonusCritChance ?? 0.18, 0, 1);
+      }
       const nextUsed = shotsUsed + 1;
       em.gearshiftSurgeShotsUsed = nextUsed;
       em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
       if (nextUsed >= maxShots || (spanTicks <= 0 && nextUsed >= minShots)) {
         em.gearshiftSurgeActive = false;
+        em.gearshiftSurgeOriginTier = -1;
       }
     } else if (
       (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
@@ -2555,7 +2578,7 @@ export function computeExpansionShotMods(
       1,
     );
     if (heatRatioBeforeShot < redlineMinRatio - 1e-9) {
-      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult ?? 0.82, 0.82, 0.05, 10);
+      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult ?? 0.74, 0.74, 0.05, 10);
       out.directDamageMult *= subMult;
       out.burnDpsMult *= subMult;
     } else if (
@@ -2565,7 +2588,7 @@ export function computeExpansionShotMods(
     ) {
       out.heatMult *= sanitizeFinite(em.redlineGovHeatMult ?? 0.88, 0.88, 0, 10);
       out.extraArmorShred += clamp(
-        sanitizeFinite(em.redlineGovArmorShredBonus ?? 0.08, 0.08, 0, 1),
+        sanitizeFinite(em.redlineGovArmorShredBonus ?? 0.04, 0.04, 0, 1),
         0,
         1,
       );
@@ -3057,6 +3080,7 @@ export function stepTurretPostFireExpansion(
         (nextSpan <= 0 && shotsUsed >= minShots)
       ) {
         em.gearshiftSurgeActive = false;
+        em.gearshiftSurgeOriginTier = -1;
       }
     }
 
@@ -3192,7 +3216,7 @@ export function stepTurretPostFireExpansion(
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.12x).
+ * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.05x).
  */
 export function computePierceAndBankshotMult(
   state: SimState,
@@ -3244,7 +3268,7 @@ export function computePierceAndBankshotMult(
   ) {
     mult *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.12, 1.12, 0.05, 10)
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.05, 1.05, 0.05, 10)
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
 
@@ -3388,13 +3412,13 @@ export function commitGuardrailBounce(
   proj.prevY = proj.y;
   proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
   proj.hasWallBounced = true;
-  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.12 double-hit;
+  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.05 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
   proj.armorShredBonus = clamp(
     sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
-      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.1, 0.1, 0, 1), 0, 1),
+      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.05, 0.05, 0, 1), 0, 1),
     0,
     1,
   );
@@ -3402,7 +3426,7 @@ export function commitGuardrailBounce(
     if (proj.falloffMaxRange === undefined) {
       proj.falloffMaxRange = proj.maxRange;
     }
-    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.25, 1.25, 0.5, 10);
+    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.12, 1.12, 0.5, 10);
     proj.maxRange = proj.maxRange * rangeMult;
   }
 
@@ -3962,13 +3986,14 @@ function detonateFuelAirBurnZone(
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 1.65, 1.65, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 34, 34, 0, 1_000_000);
-  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 110, 110, 1, 1_000_000);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 2.15, 2.15, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 42, 42, 0, 1_000_000);
+  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 130, 130, 1, 1_000_000);
   const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
   const specDmg = getUninflatedTurretBaseDamage(state);
-  const damageCap = Math.min(minCap, Math.max(45, specDmg * baseCapMult));
-  const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const damageCap = Math.min(minCap, Math.max(65, specDmg * baseCapMult));
+  const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap) * tuningMult;
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
   const hasTriggerOrigin =
@@ -4511,14 +4536,38 @@ export function onBarrierAbsorbedExpansion(
     return false;
   }
 
-  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 168));
   const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 48, 48, 0, 1_000_000);
+  const radiusPx =
+    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 260, 260, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const originX = state.turret.x;
+  const originY = state.world.defenseLineY;
+
+  // 7e5e8190 F8: pre-scan semicircle for >=1 live engageable target BEFORE burning 2.80s CD or emitting bulwark_slam,
+  // preventing far ranged spitters from wasting cooldown/charge on phantom hitCount:0 slams.
+  bulwarkTargetsScratch.length = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const dx = a.x - originX;
+    const dy = a.y - originY;
+    const reach = radiusPx + a.radius;
+    if (a.y <= originY + a.radius + 1e-9 && dx * dx + dy * dy <= reach * reach + 1e-9) {
+      bulwarkTargetsScratch.push(a);
+    }
+  }
+  if (bulwarkTargetsScratch.length === 0) {
+    em.bulwarkAbsorbedAccum = shattered ? 0 : Math.min(nextAccum, cap);
+    return false;
+  }
+
+  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 168));
   const cycleAbsorbed = Math.min(nextAccum, cap);
   em.bulwarkAbsorbedAccum = 0;
 
   const scale = clamp(cycleAbsorbed / threshold, 0, 1);
-  const radiusPx =
-    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 260, 260, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 50, 50, 0, 1_000_000);
   const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
   const slamDamage = baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed;
@@ -4536,27 +4585,11 @@ export function onBarrierAbsorbedExpansion(
     0,
     1,
   );
-  const originX = state.turret.x;
-  const originY = state.world.defenseLineY;
 
-  bulwarkTargetsScratch.length = 0;
   bulwarkKbEntriesScratch.length = 0;
   let hitCount = 0;
   let kbUsedCount = 0;
   try {
-    const ashers = state.ashers;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (!isAsherEngageable(a, state.tick)) {
-        continue;
-      }
-      const dx = a.x - originX;
-      const dy = a.y - originY;
-      const reach = radiusPx + a.radius;
-      if (a.y <= originY + a.radius + 1e-9 && dx * dx + dy * dy <= reach * reach + 1e-9) {
-        bulwarkTargetsScratch.push(a);
-      }
-    }
     if (bulwarkTargetsScratch.length > 1) {
       bulwarkTargetsScratch.sort(compareAshersById);
     }
@@ -4960,8 +4993,8 @@ export function onAsherKilledExpansion(
       return;
     }
 
-    const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.65, 0.65, 0, 10);
-    const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult ?? 1.5, 1.5, 0.1, 100);
+    const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.55, 0.55, 0, 10);
+    const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult ?? 1.15, 1.15, 0.1, 100);
     const specDmg = getUninflatedTurretBaseDamage(state);
     const blastDmg = Math.min(preCritOverkill * transferRatio, specDmg * maxCapMult);
     if (blastDmg > 0) {
@@ -5870,7 +5903,7 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.12, 1.12, 0.05, 10)
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.05, 1.05, 0.05, 10)
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   return dmg;
@@ -6192,12 +6225,43 @@ function commitPendingResonanceAnchor(state: SimState, em: ExpansionCardModifier
   setResonanceAnchor(state, em, em.resonancePendingX ?? 0, em.resonancePendingY ?? 0, pendId);
 }
 
-function hasResonanceVolleyContinuePotential(state: SimState, proj: Projectile | undefined, volleyId: number): boolean {
+function distSqPointToSegment(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
+  const sx = x1 - x0; const sy = y1 - y0; const lenSq = sx * sx + sy * sy;
+  if (lenSq <= 1e-9) { const dx = px - x0; const dy = py - y0; return dx * dx + dy * dy; }
+  const t = clamp(((px - x0) * sx + (py - y0) * sy) / lenSq, 0, 1);
+  const dx = px - (x0 + sx * t); const dy = py - (y0 + sy * t);
+  return dx * dx + dy * dy;
+}
+
+function canProjectileReachResonanceAnchor(state: SimState, p: Projectile, ax: number, ay: number, anchorR: number): boolean {
+  const reach = anchorR + sanitizeFinite(p.radius, 5, 0, 100) + 28;
+  const reachSq = reach * reach;
+  if (p.delivery === 'returning_blade') {
+    const apexX = p.targetX ?? p.x; const apexY = p.targetY ?? p.y;
+    if (p.bladePhase === 'outbound' && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) return true;
+    const retX = p.bladePhase === 'return' ? p.x : apexX;
+    const retY = p.bladePhase === 'return' ? p.y : apexY;
+    return distSqPointToSegment(ax, ay, retX, retY, state.turret.x, state.turret.y) <= reachSq;
+  }
+  const vx = p.vx; const vy = p.vy; const vSq = vx * vx + vy * vy;
+  if (vSq <= 1e-9) { const dx = ax - p.x; const dy = ay - p.y; return dx * dx + dy * dy <= reachSq; }
+  const t = Math.max(0, ((ax - p.x) * vx + (ay - p.y) * vy) / vSq);
+  const cx = p.x + vx * t; const cy = p.y + vy * t;
+  const dx = ax - cx; const dy = ay - cy;
+  return dx * dx + dy * dy <= reachSq;
+}
+
+function hasResonanceVolleyContinuePotential(
+  state: SimState, proj: Projectile | undefined, volleyId: number, ax?: number, ay?: number, anchorR?: number,
+): boolean {
   if (volleyId <= 0) return false;
   if (proj !== undefined && (proj.delivery === 'delayed_mortar' || proj.pierceLeft > 0 || proj.delivery === 'returning_blade')) return true;
+  const checkGeo = proj === undefined && ax !== undefined && ay !== undefined && anchorR !== undefined;
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const p = state.projectiles[i]!;
-    if (p !== proj && p.volleyId === volleyId && p.isRicochetShot !== true && p.bouncedCount === 0) return true;
+    if (p !== proj && p.volleyId === volleyId && p.isRicochetShot !== true && p.bouncedCount === 0) {
+      if (!checkGeo || canProjectileReachResonanceAnchor(state, p, ax, ay, anchorR)) return true;
+    }
   }
   return false;
 }
@@ -6207,6 +6271,7 @@ export function computeResonanceDirectDamageMult(state: SimState, hitX: number, 
   if (em?.hasResonanceCrater !== true || isRicochetShot || isResonanceVolleyMatched(em, volleyId)) return 1;
   let ax = em.resonanceAnchorX ?? 0; let ay = em.resonanceAnchorY ?? 0;
   let active = (em.resonanceAnchorStacks ?? 0) > 0 && state.tick <= (em.resonanceAnchorExpireTick ?? -1);
+  const anchorR = RESONANCE_CFG.anchorRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const pendId = em.resonancePendingVolleyId ?? 0;
   if (
     pendId > 0 &&
@@ -6214,12 +6279,11 @@ export function computeResonanceDirectDamageMult(state: SimState, hitX: number, 
     !isResonanceVolleyMatched(em, pendId) &&
     volleyId > 0 &&
     volleyId > pendId &&
-    !hasResonanceVolleyContinuePotential(state, undefined, pendId)
+    !hasResonanceVolleyContinuePotential(state, undefined, pendId, ax, ay, anchorR)
   ) {
     ax = em.resonancePendingX ?? 0; ay = em.resonancePendingY ?? 0; active = true;
   }
   if (!active) return 1;
-  const anchorR = RESONANCE_CFG.anchorRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const dx = hitX - ax; const dy = hitY - ay;
   return dx * dx + dy * dy <= anchorR * anchorR + 1e-6 ? 1 : RESONANCE_CFG.offAnchorDamageMultiplier;
 }
@@ -6230,16 +6294,16 @@ function handleResonanceCraterHit(
 ): void {
   const em = state.expansionMods;
   if (em?.hasResonanceCrater !== true || isResonanceVolleyMatched(em, volleyId)) return;
+  const anchorR = RESONANCE_CFG.anchorRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const pendId = em.resonancePendingVolleyId ?? 0;
   if (
     pendId > 0 &&
     volleyId > 0 &&
     volleyId > pendId &&
-    !hasResonanceVolleyContinuePotential(state, undefined, pendId)
+    !hasResonanceVolleyContinuePotential(state, undefined, pendId, em.resonanceAnchorX ?? 0, em.resonanceAnchorY ?? 0, anchorR)
   ) {
     commitPendingResonanceAnchor(state, em);
   }
-  const anchorR = RESONANCE_CFG.anchorRadiusRoadUnits * ROAD_TO_WORLD_SCALE;
   const reqStacks = RESONANCE_CFG.requiredStacks;
   const newestMatched = em.resonanceMatchedVolleyId ?? 0;
   if ((em.resonanceAnchorStacks ?? 0) <= 0 || state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
@@ -6323,7 +6387,7 @@ function getCapacitorConvertedCritChance(state: SimState, targetDistRoad: number
   const stacks = maxStacks > 0 ? Math.max(0, Math.trunc(sanitizeFinite(cm.offspringHarvestStacks, 0, 0, maxStacks))) : 0;
   const gearshift = proj !== undefined
     ? clamp(sanitizeFinite(proj.gearshiftBonusCrit ?? 0, 0, 0, 1), 0, 1)
-    : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true ? clamp(sanitizeFinite(em.gearshiftBonusCritChance ?? 0, 0, 0, 1), 0, 1) : 0);
+    : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true && em.gearshiftSurgeOriginTier !== 4 ? clamp(sanitizeFinite(em.gearshiftBonusCritChance ?? 0, 0, 0, 1), 0, 1) : 0);
   const farThreshold = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
   const farCrit = farThreshold > 0 && targetDistRoad > farThreshold ? clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1) : 0;
   return clamp(

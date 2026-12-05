@@ -551,6 +551,8 @@ export interface ExpansionCardModifiers {
   gearshiftStaleHeatMult: number;
   gearshiftCooldownTicks: number;
   gearshiftSurgeActive: boolean;
+  /** Origin throttle tier shifted FROM when #21 surge triggers (-1 = none, 0..3 = active origin, 4 = 0-shot flick-back stripped offensive dmg/crit while preserving 0.65x heat vent). */
+  gearshiftSurgeOriginTier: number;
   gearshiftSurgeWindowTicks: number;
   gearshiftSurgeExpireTicks: number;
   gearshiftSurgeShotsUsed: number;
