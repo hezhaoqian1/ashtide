@@ -22,6 +22,7 @@ import {
   TOP_ENGAGE_Y,
   TURRET_X,
   computeShieldTetherReduction,
+  computeSpawnSlotMinRatio,
   createSimState,
   getBossEngageY,
   getDefaultTideConfig,
@@ -1693,5 +1694,147 @@ describe('R31-Sim Audit Fixes (Commit #64)', () => {
     });
     expect(upwardHexer.y).toBeLessThan(hexerStopY - 1e-6);
     expect(upwardHexer.rangedCooldownTicks).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+  });
+
+  it('[R33-5] computes exact spawn slot minRatio via squared distance with zero Math.hypot calls, <=1 Math.sqrt per call, and exact cutoff early-out parity', () => {
+    const makeNeighbor = (id: number, x: number, y: number, radius: number): Asher => ({
+      ...DEFAULT_ASHER_SPEC,
+      id,
+      kind: 'ash-dragger',
+      name: '拖行灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 40,
+      radius,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 5,
+      reward: 3,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    const hypotSpy = vi.spyOn(Math, 'hypot');
+    const sqrtSpy = vi.spyOn(Math, 'sqrt');
+    try {
+      // 1. Empty array -> Infinity with 0 Math.hypot and 0 Math.sqrt calls
+      expect(computeSpawnSlotMinRatio([], 200, -12, 12)).toBe(Number.POSITIVE_INFINITY);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // 2. Multiple close neighbors of varying radii -> exact parity with Math.hypot(dx, dy) / sumR and 1 Math.sqrt call
+      const candX = 200;
+      const candY = -12;
+      const radius = 12;
+      const closeNeighbors: Asher[] = [
+        makeNeighbor(1, 222, -12, 12), // dx=22, dy=0, sumR=24 -> 22/24 = 0.916666...
+        makeNeighbor(2, 200, 3, 18), // dx=0, dy=15, sumR=30 -> 15/30 = 0.5
+        makeNeighbor(3, 191, -4, 14), // dx=9, dy=-8, sumR=26 -> hypot(9,8)/26 = 12.0415945788/26 = 0.4631382530
+        makeNeighbor(4, 210, -2, 10), // dx=-10, dy=-10, sumR=22 -> hypot(10,10)/22 = 0.6428243465
+      ];
+      const expectedClose = Math.sqrt(9 * 9 + 8 * 8) / 26;
+      sqrtSpy.mockClear();
+      const gotClose = computeSpawnSlotMinRatio(closeNeighbors, candX, candY, radius);
+      expect(gotClose).toBeCloseTo(expectedClose, 12);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 3. Exact overlap (dx=0, dy=0) -> 0
+      sqrtSpy.mockClear();
+      expect(computeSpawnSlotMinRatio([makeNeighbor(5, candX, candY, 15)], candX, candY, radius)).toBe(0);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 4. AABB boundary at exact 1.05 * sumR (sumR=20 -> 21 exact in binary64) -> skipped (Infinity, 0 sqrt),
+      //    while 1.04 * sumR is included
+      const sumR = 20;
+      sqrtSpy.mockClear();
+      expect(
+        computeSpawnSlotMinRatio(
+          [
+            makeNeighbor(6, candX, candY + sumR * 1.05, 10),
+            makeNeighbor(7, candX - sumR * 1.05, candY, 10),
+          ],
+          candX,
+          candY,
+          10,
+        ),
+      ).toBe(Number.POSITIVE_INFINITY);
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // sumR <= 0 guard -> safely skipped
+      expect(computeSpawnSlotMinRatio([makeNeighbor(9, candX, candY, 0)], candX, candY, 0)).toBe(
+        Number.POSITIVE_INFINITY,
+      );
+      expect(sqrtSpy).not.toHaveBeenCalled();
+
+      // Diagonal inside AABB (1.04 * sumR on both axes) -> included (~1.47078)
+      const diagDelta = sumR * 1.04;
+      const expectedDiag = Math.sqrt(diagDelta * diagDelta * 2) / sumR;
+      expect(
+        computeSpawnSlotMinRatio([makeNeighbor(10, candX + diagDelta, candY - diagDelta, 10)], candX, candY, 10),
+      ).toBeCloseTo(expectedDiag, 12);
+
+      // 5. Cutoff early-out semantics (negative, 0, positive) verified via sentinel getter on trailing neighbor
+      const makeTrackedList = (firstRatio: number, secondRatio: number, thirdRatio: number) => {
+        let thirdReadCount = 0;
+        const a0 = makeNeighbor(11, candX + firstRatio * 24, candY, 12);
+        const a1 = makeNeighbor(12, candX + secondRatio * 24, candY, 12);
+        const a2 = makeNeighbor(13, candX + thirdRatio * 24, candY, 12);
+        const origY = a2.y;
+        Object.defineProperty(a2, 'y', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            thirdReadCount += 1;
+            return origY;
+          },
+        });
+        return { list: [a0, a1, a2], getThirdReads: () => thirdReadCount };
+      };
+
+      // Negative cutoff (-0.5) must NEVER early-out prematurely (even on 0 overlap)
+      const negCase = makeTrackedList(0.4, 0, 0.2);
+      expect(computeSpawnSlotMinRatio(negCase.list, candX, candY, 12, -0.5)).toBe(0);
+      expect(negCase.getThirdReads()).toBe(1);
+
+      // Zero cutoff (0): does NOT early-out on positive ratio (0.3), scans to find 0.1
+      const zeroNoBreak = makeTrackedList(0.3, 0.2, 0.1);
+      expect(computeSpawnSlotMinRatio(zeroNoBreak.list, candX, candY, 12, 0)).toBeCloseTo(0.1, 12);
+      expect(zeroNoBreak.getThirdReads()).toBe(1);
+
+      // Zero cutoff (0): DOES early-out immediately on exact 0 overlap without reading entry 2
+      const zeroBreak = makeTrackedList(0.3, 0, 0.05);
+      expect(computeSpawnSlotMinRatio(zeroBreak.list, candX, candY, 12, 0)).toBe(0);
+      expect(zeroBreak.getThirdReads()).toBe(0);
+
+      // Positive cutoff (0.6): entry 0 (0.9) continues, entry 1 (0.5 <= 0.6) breaks immediately before entry 2 (0.1)
+      const posBreak = makeTrackedList(0.9, 0.5, 0.1);
+      sqrtSpy.mockClear();
+      expect(computeSpawnSlotMinRatio(posBreak.list, candX, candY, 12, 0.6)).toBeCloseTo(0.5, 12);
+      expect(posBreak.getThirdReads()).toBe(0);
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+
+      // 6. 20 close neighbors with no early-out -> 0 Math.hypot calls and strictly 1 Math.sqrt call
+      const dense20 = Array.from({ length: 20 }, (_, i) =>
+        makeNeighbor(100 + i, candX + (i + 1) * 0.9, candY + (i % 3) * 0.5, 12),
+      );
+      sqrtSpy.mockClear();
+      const denseMin = computeSpawnSlotMinRatio(dense20, candX, candY, 12);
+      expect(denseMin).toBeCloseTo(0.9 / 24, 12);
+      expect(hypotSpy).not.toHaveBeenCalled();
+      expect(sqrtSpy.mock.calls.length).toBe(1);
+    } finally {
+      hypotSpy.mockRestore();
+      sqrtSpy.mockRestore();
+    }
   });
 });

@@ -1589,6 +1589,106 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(snap3.projectiles.map((p) => p.id)).toEqual(['9999', '9002']);
     });
 
+    it('[R63-D5] avoids 100% ID string cache miss on FIFO front-pop in adaptSimStateToRenderSnapshot via direct-mapped ring cache', () => {
+      const sim = createSimState(20261206, { enableUpgrades: false });
+      const BOSS_SUMMONER_ID = 25_000;
+      sim.ashers = Array.from({ length: 40 }, (_, i) =>
+        makeSimAsherForAdapter(20_000 + i, {
+          summonerBossId: i % 2 === 0 ? BOSS_SUMMONER_ID : undefined,
+        }),
+      );
+      sim.projectiles = Array.from({ length: 40 }, (_, i) =>
+        makeSimProjectileForAdapter(30_000 + i),
+      );
+
+      // Warm up the ring cache with all 40 enemies, 40 projectiles, and shared summonerBossId
+      const warmSnap = adaptSimStateToRenderSnapshot(sim);
+      expect(warmSnap.enemies.length).toBe(40);
+      expect(warmSnap.enemies[0]!.id).toBe('20000');
+      expect(warmSnap.enemies[0]!.summonerBossId).toBe('25000');
+      expect(warmSnap.enemies[1]!.summonerBossId).toBeUndefined();
+      expect(warmSnap.projectiles.length).toBe(40);
+      expect(warmSnap.projectiles[0]!.id).toBe('30000');
+
+      // Frame 2: FIFO front-pop (shift left of all 39 remaining enemies & 39 projectiles) -> ZERO String() calls!
+      sim.ashers.shift();
+      sim.projectiles.shift();
+      const shiftSpy = vi.spyOn(globalThis, 'String');
+      let shiftCalls = -1;
+      let shiftIds: string[] = [];
+      let shiftProjIds: string[] = [];
+      let shiftSummoner0: string | undefined;
+      let shiftSummoner1: string | undefined;
+      try {
+        const snapShift = adaptSimStateToRenderSnapshot(sim);
+        shiftCalls = shiftSpy.mock.calls.length;
+        shiftIds = snapShift.enemies.map((e) => e.id);
+        shiftProjIds = snapShift.projectiles.map((p) => p.id);
+        shiftSummoner0 = snapShift.enemies[0]!.summonerBossId;
+        shiftSummoner1 = snapShift.enemies[1]!.summonerBossId;
+      } finally {
+        shiftSpy.mockRestore();
+      }
+      expect(shiftCalls, '[R63-D5] FIFO left-shift of 39 cached entities must incur 0 String() calls').toBe(0);
+      expect(shiftIds[0]).toBe('20001');
+      expect(shiftIds[38]).toBe('20039');
+      expect(shiftSummoner0).toBeUndefined();
+      expect(shiftSummoner1).toBe('25000');
+      expect(shiftProjIds[0]).toBe('30001');
+      expect(shiftProjIds[38]).toBe('30039');
+
+      // Frame 3: FIFO front-pop + append 1 brand-new enemy & 1 brand-new projectile -> at most 2 String() calls (1 per new ID, NOT 80!)
+      sim.ashers.shift();
+      sim.ashers.push(makeSimAsherForAdapter(20_040, { summonerBossId: BOSS_SUMMONER_ID }));
+      sim.projectiles.shift();
+      sim.projectiles.push(makeSimProjectileForAdapter(30_040));
+      const popAppendSpy = vi.spyOn(globalThis, 'String');
+      let popAppendCalls = -1;
+      let lastEnemyId = '';
+      let lastEnemySummoner: string | undefined;
+      let lastProjId = '';
+      try {
+        const snapPopAppend = adaptSimStateToRenderSnapshot(sim);
+        popAppendCalls = popAppendSpy.mock.calls.length;
+        lastEnemyId = snapPopAppend.enemies[38]!.id;
+        lastEnemySummoner = snapPopAppend.enemies[38]!.summonerBossId;
+        lastProjId = snapPopAppend.projectiles[38]!.id;
+      } finally {
+        popAppendSpy.mockRestore();
+      }
+      expect(
+        popAppendCalls,
+        '[R63-D5] FIFO front-pop + 1 new enemy + 1 new projectile must only stringify the 2 brand-new IDs',
+      ).toBe(2);
+      expect(lastEnemyId).toBe('20040');
+      expect(lastEnemySummoner).toBe('25000');
+      expect(lastProjId).toBe('30040');
+
+      // Frame 4: Edge cases — negative, non-integer, and colliding (id vs id + 1024) IDs must remain 100% exact
+      const collideBase = 40_000;
+      const collideAlias = collideBase + 1024;
+      sim.ashers = [
+        makeSimAsherForAdapter(-7, { summonerBossId: -3 }),
+        makeSimAsherForAdapter(12.5),
+        makeSimAsherForAdapter(collideBase),
+        makeSimAsherForAdapter(collideAlias),
+      ];
+      sim.projectiles = [
+        makeSimProjectileForAdapter(collideBase),
+        makeSimProjectileForAdapter(collideAlias),
+        makeSimProjectileForAdapter(-9),
+      ];
+      const edgeSnap = adaptSimStateToRenderSnapshot(sim);
+      expect(edgeSnap.enemies.map((e) => e.id)).toEqual(['-7', '12.5', '40000', '41024']);
+      expect(edgeSnap.enemies.map((e) => e.summonerBossId)).toEqual(['-3', undefined, undefined, undefined]);
+      expect(edgeSnap.projectiles.map((p) => p.id)).toEqual(['40000', '41024', '-9']);
+
+      // Re-run colliding IDs on a subsequent frame to guarantee zero stale ring-slot bleed
+      const edgeSnap2 = adaptSimStateToRenderSnapshot(sim);
+      expect(edgeSnap2.enemies.map((e) => e.id)).toEqual(['-7', '12.5', '40000', '41024']);
+      expect(edgeSnap2.projectiles.map((p) => p.id)).toEqual(['40000', '41024', '-9']);
+    });
+
     it('[R34-5] avoids per-tick Map.clear() V8 OrderedHashMap thrashing in adaptSimEventsToRenderEvents during active hit/kill combat ticks', () => {
       const sim = createSimState(3405, { enableUpgrades: false });
       const ashers: Asher[] = [];

@@ -25,6 +25,8 @@ import {
   FIXED_DT,
   HIGHWAY_LANES,
   REDLINE_DAMAGE_BONUS,
+  ROAD_LEFT,
+  ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
@@ -37,6 +39,8 @@ import {
   notifyTidebringerKilled,
   resolveTidebringerPhaseInterruptThresholdRatio,
   resolveTidebringerPhaseSummon,
+  spawnAsherFromSpec,
+  spawnTidebringerSummons,
   stepSim,
   turretDefToSimSpec,
   type Asher,
@@ -2313,5 +2317,125 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(twinRt.didRoundTrip, 'round-trip test must observe live P2 ranged_barrage exposure').toBe(true);
     expect(twinA.hashes).toEqual(twinB.hashes);
     expect(twinRt.hashes).toEqual(twinA.hashes);
+  });
+
+  it('17. [R52-BUG-2] keeps T20 P1 entrance summon at dx=0 (360-tick golden hash parity) while flanking periodic P1 summons on alternating sides and flipping off guardrails', () => {
+    const ashenP1Summon = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[0].summon!;
+    expect(ashenP1Summon.flankOffset).toBe(95);
+
+    // 1. Live stepSim T20 P1 encounter:
+    //    - Entrance burst (summonedInPhaseCount === 0) stays centered (dx=0) to preserve 360-tick golden hash 01ae6b67.
+    //    - Periodic P1 summon (summonedInPhaseCount === 1) honors flankOffset: 95, clearing Boss prow & x=270 firing axis!
+    const liveState = createSimState(52002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const liveBoss = findBoss(liveState);
+    liveBoss.x = TURRET_X;
+    liveBoss.y = 325;
+    liveBoss.pressureCooldownTicks = 500;
+
+    // Entrance completion -> 1st P1 summon (alreadySummoned === 0) keeps dx = 0
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(liveBoss.entranceComplete).toBe(true);
+    expect(liveBoss.summonedInPhaseCount).toBe(1);
+    const entranceSpitter = liveState.ashers.find(
+      (a) => !a.isBoss && a.kind === 'ember-spitter' && a.summonerBossId === liveBoss.id,
+    );
+    expect(entranceSpitter).toBeDefined();
+    expect(
+      Math.abs(entranceSpitter!.x - TURRET_X),
+      '[R52-BUG-2] P1 entrance summon must stay centered at dx=0 for 360t golden-hash parity',
+    ).toBeLessThan(15);
+
+    // Clear field & fire periodic P1 summon (alreadySummoned === 1) at P1 standoff
+    liveState.ashers = [liveBoss];
+    liveBoss.x = TURRET_X;
+    liveBoss.y = 520;
+    liveBoss.pressureCooldownTicks = 500;
+    liveBoss.summonCooldownTicks = 1;
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(liveBoss.summonedInPhaseCount).toBe(2);
+    const periodicSpitter = liveState.ashers.find(
+      (a) => !a.isBoss && a.kind === 'ember-spitter' && a.summonerBossId === liveBoss.id,
+    );
+    expect(periodicSpitter).toBeDefined();
+    expect(
+      periodicSpitter!.x,
+      '[R52-BUG-2] periodic P1 summon (index 1) must flank right at boss.x + 95, clearing x=270 firing axis',
+    ).toBeCloseTo(TURRET_X + 95, 5);
+    expect(
+      Math.abs(periodicSpitter!.x - liveBoss.x),
+      '[R52-BUG-2] periodic P1 summon must clear Boss prow radius',
+    ).toBeGreaterThanOrEqual(liveBoss.radius + periodicSpitter!.radius);
+    expect(
+      periodicSpitter!.y,
+      '[R52-BUG-2] periodic P1 ranged summon must clamp <= stopY (325), never below stopY as a prow meatshield or Boss V-pinch',
+    ).toBeLessThanOrEqual(liveState.world.defenseLineY - (periodicSpitter!.stopRange ?? 0) + 1e-6);
+
+    // 2. Direct spawnTidebringerSummons: verify alternating flanks (+95 / -95 / +95) and guardrail flips
+    const directHelpers = {
+      findBestLateralX: (baseX: number) => baseX,
+      minClearanceToAshers: () => 50,
+    };
+    const extendedP1Summon = { ...ashenP1Summon, maxTotalSummons: 6 };
+    const altState = createSimState(52003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: () => ({
+        tide: 20,
+        name: '空场单测',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    const altBoss = spawnAsherFromSpec(altState, makeWardenSpec(20), TURRET_X, [], 240);
+    altBoss.entranceComplete = true;
+
+    const spawnedXs: number[] = [];
+    for (let idx = 0; idx < 4; idx += 1) {
+      altState.ashers = [altBoss];
+      altBoss.summonedInPhaseCount = idx;
+      const spawned = spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+      expect(spawned).toBe(1);
+      const escort = altState.ashers.find((a) => !a.isBoss)!;
+      spawnedXs.push(escort.x);
+      if (idx === 0) {
+        expect(escort.x).toBe(TURRET_X);
+      } else {
+        expect(escort.y).toBeCloseTo(altBoss.y + 6, 5);
+      }
+    }
+    expect(spawnedXs).toEqual([TURRET_X, TURRET_X + 95, TURRET_X - 95, TURRET_X + 95]);
+
+    // Left guardrail hug with even periodic index (preferred -95 clamps inside clearance -> flips to open +95)
+    altState.ashers = [altBoss];
+    altBoss.x = ROAD_LEFT + altBoss.radius;
+    altBoss.summonedInPhaseCount = 2;
+    spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+    const leftWallEscort = altState.ashers.find((a) => !a.isBoss)!;
+    expect(
+      leftWallEscort.x,
+      '[R52-BUG-2] left-guardrail P1 periodic summon flips to open right flank (+95)',
+    ).toBeCloseTo(altBoss.x + 95, 5);
+    expect(leftWallEscort.y).toBeCloseTo(altBoss.y + 6, 5);
+
+    // Right guardrail hug with odd periodic index (preferred +95 clamps inside clearance -> flips to open -95)
+    altState.ashers = [altBoss];
+    altBoss.x = ROAD_RIGHT - altBoss.radius;
+    altBoss.summonedInPhaseCount = 1;
+    spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+    const rightWallEscort = altState.ashers.find((a) => !a.isBoss)!;
+    expect(
+      rightWallEscort.x,
+      '[R52-BUG-2] right-guardrail P1 periodic summon flips to open left flank (-95)',
+    ).toBeCloseTo(altBoss.x - 95, 5);
+    expect(rightWallEscort.y).toBeCloseTo(altBoss.y + 6, 5);
   });
 });

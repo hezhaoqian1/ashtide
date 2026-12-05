@@ -89,37 +89,49 @@ const FAST_FORWARD_MS_PER_TIDE = 24_000;
 let forcedSpawnXScratch = 0;
 let forcedSpawnYScratch = 0;
 
-function computeSpawnSlotMinRatio(
+export function computeSpawnSlotMinRatio(
   ashers: readonly Asher[],
   candX: number,
   candY: number,
   radius: number,
   cutoffRatio = Number.NEGATIVE_INFINITY,
 ): number {
-  let minRatio = Number.POSITIVE_INFINITY;
+  let minRatioSq = Number.POSITIVE_INFINITY;
+  const cutoffRatioSq =
+    cutoffRatio > 0
+      ? cutoffRatio * cutoffRatio
+      : cutoffRatio === 0
+        ? 0
+        : Number.NEGATIVE_INFINITY;
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
     const sumR = radius + other.radius;
+    if (!(sumR > 0)) {
+      continue;
+    }
+    const maxAxis = sumR * 1.05;
     const dy = candY - other.y;
     const absDy = dy < 0 ? -dy : dy;
-    if (absDy >= sumR * 1.05) {
+    if (absDy >= maxAxis) {
       continue;
     }
     const dx = candX - other.x;
     const absDx = dx < 0 ? -dx : dx;
-    if (absDx >= sumR * 1.05) {
+    if (absDx >= maxAxis) {
       continue;
     }
-    const ratio = Math.hypot(dx, dy) / sumR;
-    if (ratio < minRatio) {
-      minRatio = ratio;
-      if (minRatio <= cutoffRatio) {
-        return minRatio;
+    const ratioSq = (dx * dx + dy * dy) / (sumR * sumR);
+    if (ratioSq < minRatioSq) {
+      minRatioSq = ratioSq;
+      if (minRatioSq <= cutoffRatioSq) {
+        return Math.sqrt(minRatioSq);
       }
     }
   }
-  return minRatio;
+  return minRatioSq < Number.POSITIVE_INFINITY
+    ? Math.sqrt(minRatioSq)
+    : Number.POSITIVE_INFINITY;
 }
 
 function resolveForcedTimeoutSpawnPos(
