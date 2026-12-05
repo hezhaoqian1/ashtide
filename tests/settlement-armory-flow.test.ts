@@ -7524,6 +7524,30 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryMidRunRestartArmed).toBe(false);
     selectSpy.mockRestore();
 
+    // 5. Wave-17 [AUDIT-4]: Cross-tab storage upgrade while Showcase is open immediately refreshes statBars without resetting Showcase lane!
+    advanceMs(scene, 200, 50);
+    const elapsedBeforeCrossTab = scene.getTurretShowcaseState().elapsedMs;
+    expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+    expect(scene.getTurretShowcaseState().statBars[0]!.valueText).toBe('18.0');
+    expect(scene.getTurretShowcaseState().statBars[3]!.valueText).toBe('22.4/s');
+    saveMetaSave(storage, {
+      ...scene.getMetaStore().getState(),
+      bonusLevels: {
+        ...scene.getMetaStore().getState().bonusLevels,
+        barrel_calibration: 2, // +5% -> 18.9
+        cooling_manifold: 2, // +6% -> 23.7/s
+      },
+    });
+    expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+    const stateAfterCrossTab = scene.getTurretShowcaseState();
+    expect(stateAfterCrossTab.open).toBe(true);
+    expect(stateAfterCrossTab.elapsedMs).toBe(elapsedBeforeCrossTab);
+    expect(stateAfterCrossTab.statBars[0]!.valueText).toBe('18.9');
+    expect(stateAfterCrossTab.statBars[3]!.valueText).toBe('23.7/s');
+    advanceMs(scene, 16, 16);
+    expect(s.showcaseStatLabels[0]!.valueText.text).toBe('18.9');
+    expect(s.showcaseStatLabels[3]!.valueText.text).toBe('23.7/s');
+
     s.events.emit('shutdown');
   });
 });

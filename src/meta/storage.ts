@@ -1283,9 +1283,10 @@ export interface CorruptedMetaSaveSalvageResult {
 export function isStrictlyStaleMetaSnapshot(
   older: MetaSaveData,
   newer: MetaSaveData,
-  options?: { readonly includeOnboarding?: boolean },
+  options?: { readonly includeOnboarding?: boolean; readonly metaGatedCardsOnly?: boolean },
 ): boolean {
   const includeOnboarding = options?.includeOnboarding !== false;
+  const metaGatedCardsOnly = options?.metaGatedCardsOnly === true;
   if (
     older.totalAshEarned > newer.totalAshEarned ||
     older.stats.runsCompleted > newer.stats.runsCompleted ||
@@ -1311,8 +1312,20 @@ export function isStrictlyStaleMetaSnapshot(
       return false;
     }
   }
-  const olderCards = new Set<string>(older.unlockedCardIds);
-  const newerCards = new Set<string>(newer.unlockedCardIds);
+  const olderCards = new Set<string>();
+  for (let i = 0; i < older.unlockedCardIds.length; i += 1) {
+    const id = older.unlockedCardIds[i]!;
+    if (!metaGatedCardsOnly || META_GATED_CARD_IDS.has(id)) {
+      olderCards.add(id);
+    }
+  }
+  const newerCards = new Set<string>();
+  for (let i = 0; i < newer.unlockedCardIds.length; i += 1) {
+    const id = newer.unlockedCardIds[i]!;
+    if (!metaGatedCardsOnly || META_GATED_CARD_IDS.has(id)) {
+      newerCards.add(id);
+    }
+  }
   for (const id of olderCards) {
     if (!newerCards.has(id)) {
       return false;
@@ -1438,6 +1451,7 @@ export function salvageCorruptedMetaSavePair(
           !primaryTruncatedSelectedTurret)) &&
       isStrictlyStaleMetaSnapshot(primaryCandidate.data, backupCandidate.data, {
         includeOnboarding: primaryOnboardingReliable && backupOnboardingReliable,
+        metaGatedCardsOnly: true,
       });
     const shouldTakeBackupAsh =
       backupCandidate.hasValidAsh &&

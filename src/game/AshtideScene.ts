@@ -4622,6 +4622,10 @@ export class AshtideScene extends Phaser.Scene {
           this.resetUpgradeOverlayCache();
         }
       }
+      if (this.turretShowcase.isOpen()) {
+        const { damageBonusRatio, coolRateBonusRatio } = store.buildSimOptions();
+        this.turretShowcase.syncMetaBonuses({ damageBonusRatio, coolRateBonusRatio });
+      }
     });
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
