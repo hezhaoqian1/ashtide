@@ -739,17 +739,26 @@ describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceiling
     const goldBg = unpackHex(GOLD_BANNER_SURFACE.hex);
     expect(Math.abs(rgbLum(goldBg) - rgbLum(goldBg))).toBeLessThan(0.085);
 
-    // Independent normal baseline at t=120ms MUST NOT be blocked by crit cooldown!
-    const norm1 = makeNormalItem(100, { ageMs: 0 });
-    renderer.render([crit1Later, crit2Active, norm1], [], 1);
+    // R59-F2: Staggered normal baseline at t=120ms (<340ms after t=0 crit1) MUST be suppressed by shared global gate!
+    const normStaggered = makeNormalItem(99, { ageMs: 0 });
+    renderer.render([crit1Later, crit2Active, normStaggered], [], 1);
     expect(
-      mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL),
-      'normal baseline cooldown must be independent of crit slash cooldown',
-    ).toBe(true);
+      mock.baseGfx.rects.length,
+      'staggered normal baseline within 340ms of crit slash must be suppressed by shared global gate',
+    ).toBe(0);
+
+    // At t=340ms (>=340ms after t=0 crit1), same-frame crit3 + norm1 re-arm full bright together!
+    mock.setTimeNow(340);
+    const crit3 = makeCritItem(3, { ageMs: 0, slashAlpha: 1 });
+    const norm1 = makeNormalItem(100, { ageMs: 0 });
+    renderer.render([crit3, norm1], [], 1);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_STROKE)).toBe(true);
+    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
+    expect(mock.baseGfx.rects.some((r) => r.color === COLOR_NORMAL_FILL)).toBe(true);
     expect(mock.baseGfx.rects.some((r) => r.color === COLOR_STROKE)).toBe(true);
 
-    // Rapid 2nd normal at t=170ms (<340ms) must suppress its baseline WHILE keeping norm1's in-flight baseline (ageMs=50 < 100)!
-    mock.setTimeNow(170);
+    // Rapid 2nd normal at t=390ms (<340ms) must suppress its baseline WHILE keeping norm1's in-flight baseline (ageMs=50 < 100)!
+    mock.setTimeNow(390);
     const norm1Mid = makeNormalItem(100, { ageMs: 50 });
     const norm2Rapid = makeNormalItem(101, { x: 360, y: 380, ageMs: 0 });
     renderer.render([norm1Mid, norm2Rapid], [], 1);
@@ -758,13 +767,6 @@ describe('R41-A Closure: R45 Render Strobe Gates, Contrast Lifts & Shake Ceiling
     expect(norm1Rects.some((r) => r.color === COLOR_NORMAL_FILL), 'in-flight norm1 baseline stays uninterrupted').toBe(true);
     expect(norm2Rects.length, 'rapid repeat norm2 baseline within 340ms must be suppressed').toBe(0);
     expect(mock.texts.filter((t) => t.visible).length).toBe(2);
-
-    // At t=340ms (>=340ms after t=0 crit1), crit3 re-arms full bright drawCritImpactSlash!
-    mock.setTimeNow(340);
-    const crit3 = makeCritItem(3, { ageMs: 0, slashAlpha: 1 });
-    renderer.render([crit3], [], 1);
-    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_STROKE)).toBe(true);
-    expect(mock.baseGfx.triangles.some((t) => t.color === COLOR_CRIT_GOLD)).toBe(true);
 
     // clear() resets both cooldowns immediately
     renderer.clear();
