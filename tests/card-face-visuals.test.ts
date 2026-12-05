@@ -4987,14 +4987,17 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
 
     for (const tc of cases) {
       const gDef = new RecordingMockGraphics(true), gOne = new RecordingMockGraphics(true), gNaN = new RecordingMockGraphics(true);
-      const gOver = new RecordingMockGraphics(true), gZero = new RecordingMockGraphics(true), gNeg = new RecordingMockGraphics(true);
+      const gOver = new RecordingMockGraphics(true), gPosInf = new RecordingMockGraphics(true), gZero = new RecordingMockGraphics(true), gNeg = new RecordingMockGraphics(true), gNegInf = new RecordingMockGraphics(true);
       tc.run(gDef, false, 0, undefined); tc.run(gOne, false, 0, 1); tc.run(gNaN, false, 0, Number.NaN);
-      tc.run(gOver, false, 0, 2.5); tc.run(gZero, false, 0, 0); tc.run(gNeg, false, 0, -0.5);
+      tc.run(gOver, false, 0, 2.5); tc.run(gPosInf, false, 0, Number.POSITIVE_INFINITY);
+      tc.run(gZero, false, 0, 0); tc.run(gNeg, false, 0, -0.5); tc.run(gNegInf, false, 0, Number.NEGATIVE_INFINITY);
       expect(gOne.ops, `${tc.name} alphaScale=1`).toEqual(gDef.ops);
       expect(gNaN.ops, `${tc.name} alphaScale=NaN`).toEqual(gDef.ops);
       expect(gOver.ops, `${tc.name} alphaScale=2.5`).toEqual(gDef.ops);
+      expect(gPosInf.ops, `${tc.name} alphaScale=+Infinity`).toEqual(gDef.ops);
       expect(gZero.ops).toHaveLength(0); expect(gZero.styleAndPathCalls).toBe(0);
       expect(gNeg.ops).toHaveLength(0); expect(gNeg.styleAndPathCalls).toBe(0);
+      expect(gNegInf.ops, `${tc.name} alphaScale=-Infinity`).toHaveLength(0); expect(gNegInf.styleAndPathCalls).toBe(0);
 
       const gOn = new RecordingMockGraphics(true), gHalf = new RecordingMockGraphics(true);
       tc.run(gOn, true, 1.0, 0.24); tc.run(gHalf, true, 1.0, 0.12);
@@ -5044,6 +5047,35 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
       for (let i = 1; i < wSums.length; i += 1) expect(wSums[i]!).toBeGreaterThanOrEqual(wSums[i - 1]! - 1e-9);
       expect(wSums[wSums.length - 1]!).toBeGreaterThan(wSums[0]!);
     }
+
+    // Sub-pixel radius containment guards (1a02b977 P2): #23 !isBright (rangePx=0.20), #23 bright (rangePx=4), #37 bright (radiusPx=6)
+    const assertMaxDist = (g: RecordingMockGraphics, cx: number, cy: number, maxR: number, label: string): void => {
+      for (const op of g.ops) {
+        for (const v of op.vertices) {
+          expect(Math.hypot(v.x - cx, v.y - cy), `${label} vertex containment`).toBeLessThanOrEqual(maxR + 1e-4);
+        }
+      }
+    };
+    const gQSub = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gQSub, 270, 500, -Math.PI * 0.5, 0.20, Math.PI / 15, 0, { flashEnabled: true, flashIntensity: 1, alphaScale: 0.24 });
+    assertMaxDist(gQSub, 270, 500, 0.20, '#23 !isBright rangePx=0.20');
+    const gQSmall = new RecordingMockGraphics(true);
+    drawQuenchCryoCone(gQSmall, 270, 500, -Math.PI * 0.5, 4, Math.PI / 15, 0, { flashEnabled: true, flashIntensity: 1 });
+    assertMaxDist(gQSmall, 270, 500, 4, '#23 bright rangePx=4');
+    const gFSmall = new RecordingMockGraphics(true);
+    drawFuelAirDetonation(gFSmall, 270, 500, 6, 0, { flashEnabled: true, flashIntensity: 1 });
+    assertMaxDist(gFSmall, 270, 500, 6, '#37 bright radiusPx=6');
+    // Verify -Infinity alphaScale emits 0 ops on #35/#36/#37 as well
+    for (const runNegInf of [
+      (g: ProceduralGraphicsLike) => drawConcussionShockRing(g, 270, 460, 86, 0.2, { flashEnabled: true, flashIntensity: 1, alphaScale: Number.NEGATIVE_INFINITY }),
+      (g: ProceduralGraphicsLike) => drawEmberDetonationBurst(g, 270, 420, 58, 4, 0.2, { flashEnabled: true, flashIntensity: 1, seed: 36, alphaScale: Number.NEGATIVE_INFINITY }),
+      (g: ProceduralGraphicsLike) => drawFuelAirDetonation(g, 270, 420, 92, 0.2, { flashEnabled: true, flashIntensity: 1, seed: 37, alphaScale: Number.NEGATIVE_INFINITY }),
+    ]) {
+      const gNI = new RecordingMockGraphics(true);
+      runNegInf(gNI);
+      expect(gNI.ops).toHaveLength(0);
+      expect(gNI.styleAndPathCalls).toBe(0);
+    }
   });
 
   it('[R58-F4 · P1] all 7 Batch 1/2A bright expansion FX (#42/#29/#35/#36/#23/#37/#50) emit 0x0d1015 @ 0.74-0.76 dark backing before foreground achieving >= 3.05:1 WCAG contrast over #22262e, #464b56, 2xBulwark & #bc8025 with 0 slow-path ops and 8-level Flash monotonicity', () => {
@@ -5084,12 +5116,33 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
         expect(backAlpha / tc.alphaFactor).toBeLessThanOrEqual(0.76 + 1e-6);
         for (const bop of backOps) expect(bop.alpha).toBeCloseTo(backAlpha, 5);
 
-        const firstBackIdx = g.ops.findIndex((op) => op.color === DARK_BACKING_HEX);
-        const firstFgIdx = g.ops.findIndex((op, idx) => idx > firstBackIdx && op.color !== DARK_BACKING_HEX && op.alpha >= 0.65);
-        expect(firstFgIdx, `${tc.name} backing before foreground`).toBeGreaterThan(firstBackIdx);
+        let lastBackIdx = -1;
+        for (let i = g.ops.length - 1; i >= 0; i -= 1) {
+          if (g.ops[i]!.color === DARK_BACKING_HEX) { lastBackIdx = i; break; }
+        }
+        const firstFgIdx = g.ops.findIndex((op) => op.color !== DARK_BACKING_HEX && op.alpha >= 0.65);
+        expect(lastBackIdx, `${tc.name} has dark backing`).toBeGreaterThanOrEqual(0);
+        expect(firstFgIdx, `${tc.name} ALL dark backing strictly before ANY foreground`).toBeGreaterThan(lastBackIdx);
 
+        const backTris = backOps.filter((op) => op.kind === 'fillTriangle' && op.vertices.length === 3);
+        const ptInTri = (px: number, py: number, tri: RecordedDrawOp): boolean => {
+          const [a, b, c] = tri.vertices;
+          const s1 = (px - b!.x) * (a!.y - b!.y) - (a!.x - b!.x) * (py - b!.y);
+          const s2 = (px - c!.x) * (b!.y - c!.y) - (b!.x - c!.x) * (py - c!.y);
+          const s3 = (px - a!.x) * (c!.y - a!.y) - (c!.x - a!.x) * (py - a!.y);
+          const hasNeg = s1 < -1e-4 || s2 < -1e-4 || s3 < -1e-4;
+          const hasPos = s1 > 1e-4 || s2 > 1e-4 || s3 > 1e-4;
+          return !(hasNeg && hasPos);
+        };
         const fgOps = g.ops.filter((op) => op.color !== DARK_BACKING_HEX && op.alpha >= 0.65);
         expect(fgOps.length).toBeGreaterThan(0);
+        for (const fg of fgOps) {
+          if (fg.kind === 'fillTriangle' && fg.vertices.length === 3) {
+            const cx = (fg.vertices[0]!.x + fg.vertices[1]!.x + fg.vertices[2]!.x) / 3;
+            const cy = (fg.vertices[0]!.y + fg.vertices[1]!.y + fg.vertices[2]!.y) / 3;
+            expect(backTris.some((bt) => ptInTri(cx, cy, bt)), `${tc.name} fg centroid covered by backing`).toBe(true);
+          }
+        }
         for (const [label, bgHex] of bgs) {
           const backComp = compositeColorOverBg(DARK_BACKING_HEX, backAlpha, bgHex);
           for (const fg of fgOps) {
@@ -5116,6 +5169,40 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
         expect(stats[i]!.weightedSum).toBeGreaterThanOrEqual(stats[i - 1]!.weightedSum - 1e-9);
       }
       expect(stats[stats.length - 1]!.weightedSum).toBeGreaterThan(stats[0]!.weightedSum);
+    }
+
+    // [1a02b977 P1] #42 & #29 explicit alphaScale separates bright tail from throttled mode, and legacy callers smoothly taper over (0.15, 0.24)
+    for (const [label, drawAt] of [
+      ['#42 ArcChain', (g: ProceduralGraphicsLike, alpha: number, alphaScale?: number) => drawArcChainBolt(g, 110, 280, 410, 520, { viaPylon: false, alpha, flashEnabled: false, flashIntensity: 0, seed: 42, clipBounds: HIGHWAY_CLIP_BOUNDS, ...(alphaScale !== undefined ? { alphaScale } : {}) })],
+      ['#29 Bankshot', (g: ProceduralGraphicsLike, alpha: number, alphaScale?: number) => drawGuardrailBankshotSpark(g, 52, 380, 'left', { alpha, flashEnabled: false, flashIntensity: 0, seed: 29, clipBounds: HIGHWAY_CLIP_BOUNDS, ...(alphaScale !== undefined ? { alphaScale } : {}) })],
+    ] as const) {
+      // Explicit alphaScale=1 keeps full proportional backing even during final 20% of bright lifetime (alpha=0.12)
+      const gBrightTail = new RecordingMockGraphics(true);
+      drawAt(gBrightTail, 0.12, 1);
+      const tailBack = gBrightTail.ops.filter((op) => op.color === DARK_BACKING_HEX);
+      expect(tailBack.length, `${label} explicit alphaScale=1 tail keeps backing`).toBeGreaterThan(0);
+      expect(tailBack[0]!.alpha).toBeCloseTo(0.12 * 0.75, 5);
+      // Explicit alphaScale=0.24 emits 0 backing; -Infinity emits 0 ops
+      const gExpThrot = new RecordingMockGraphics(true);
+      drawAt(gExpThrot, 0.9, 0.24);
+      expect(gExpThrot.ops.length).toBeGreaterThan(0);
+      expect(gExpThrot.ops.filter((op) => op.color === DARK_BACKING_HEX)).toHaveLength(0);
+      const gExpNegInf = new RecordingMockGraphics(true);
+      drawAt(gExpNegInf, 0.9, Number.NEGATIVE_INFINITY);
+      expect(gExpNegInf.ops).toHaveLength(0);
+      expect(gExpNegInf.styleAndPathCalls).toBe(0);
+      // Legacy smooth taper without alphaScale: <=0.14 -> 0, 0.16 < 0.20 < 0.24 smoothly monotonic with no 1-frame pop
+      const g14 = new RecordingMockGraphics(true), g16 = new RecordingMockGraphics(true), g20 = new RecordingMockGraphics(true), g24 = new RecordingMockGraphics(true);
+      drawAt(g14, 0.14); drawAt(g16, 0.16); drawAt(g20, 0.20); drawAt(g24, 0.24);
+      expect(g14.ops.filter((op) => op.color === DARK_BACKING_HEX)).toHaveLength(0);
+      const a16 = g16.ops.find((op) => op.color === DARK_BACKING_HEX)!.alpha;
+      const a20 = g20.ops.find((op) => op.color === DARK_BACKING_HEX)!.alpha;
+      const a24 = g24.ops.find((op) => op.color === DARK_BACKING_HEX)!.alpha;
+      expect(a16).toBeGreaterThan(0);
+      expect(a16).toBeLessThan(0.02);
+      expect(a20).toBeGreaterThan(a16);
+      expect(a24).toBeGreaterThan(a20);
+      expect(a24).toBeCloseTo(0.24 * 0.75, 5);
     }
   });
 });

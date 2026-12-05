@@ -111,6 +111,7 @@ export interface ArcChainBoltOptions {
   readonly flashIntensity: number;
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface AsherExpansionMarkersInput {
@@ -131,6 +132,7 @@ export interface BankshotSparkOptions {
   readonly flashIntensity: number;
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface ConcussionRingOptions {
@@ -3228,7 +3230,12 @@ export function drawArcChainBolt(
     return;
   }
 
-  const baseAlpha = clamp01(opts.alpha);
+  const hasExplicitScale = opts.alphaScale !== undefined && !Number.isNaN(opts.alphaScale);
+  const explicitScale = hasExplicitScale ? clamp01(opts.alphaScale!) : 1;
+  if (hasExplicitScale && explicitScale <= 0.001) {
+    return;
+  }
+  const baseAlpha = clamp01(opts.alpha) * explicitScale;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
@@ -3265,8 +3272,11 @@ export function drawArcChainBolt(
   const coreAlpha = baseAlpha * (opts.viaPylon ? lerp(0.80, 0.98, effFlash) : lerp(0.78, 0.98, effFlash));
   const outerW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
   const coreW = opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash);
-  const isBright = baseAlpha >= 0.20;
-  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash);
+  const backGate = hasExplicitScale
+    ? (explicitScale >= 0.99 ? 1 : 0)
+    : clamp01((baseAlpha - 0.15) / 0.09);
+  const isBright = backGate > 0;
+  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash) * backGate;
 
   const dx = ex - sx;
   const dy = ey - sy;
@@ -3320,21 +3330,10 @@ export function drawArcChainBolt(
   ARC_BOLT_SCRATCH_XY[segCount * 2] = ex;
   ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
 
-  // [R58-F4] Pass 0 (bright mode only): +2.0px 0x0d1015 @ 0.75-0.76 dark backing
+  // [R58-F4] Pass 0 (bright mode only): +2.0px 0x0d1015 @ 0.75-0.76 dark backing for polyline & endpoint nodes strictly before foreground
+  const nodeR = opts.viaPylon ? 3.4 : 2.6;
   if (isBright) {
     drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
-  }
-
-  // Pass 1: outer electric halo
-  drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW, outerColor, outerAlpha, opts.clipBounds);
-
-  // Pass 2: inner bright filament core
-  drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, coreW, coreColor, coreAlpha, opts.clipBounds);
-
-  // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds, dark-backed in bright mode)
-  const nodeR = opts.viaPylon ? 3.4 : 2.6;
-  const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
-  if (isBright) {
     const backNodeR = nodeR + 1.0;
     g.fillStyle(0x0d1015, backAlpha);
     if (hasClip) {
@@ -3345,6 +3344,15 @@ export function drawArcChainBolt(
       fillDiamond(g, ex, ey, backNodeR, backNodeR);
     }
   }
+
+  // Pass 1: outer electric halo
+  drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW, outerColor, outerAlpha, opts.clipBounds);
+
+  // Pass 2: inner bright filament core
+  drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, coreW, coreColor, coreAlpha, opts.clipBounds);
+
+  // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds)
+  const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
   g.fillStyle(coreColor, nodeAlpha);
   if (hasClip) {
     fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
@@ -3624,7 +3632,12 @@ export function drawGuardrailBankshotSpark(
   ) {
     return;
   }
-  const baseAlpha = clamp01(opts.alpha);
+  const hasExplicitScale = opts.alphaScale !== undefined && !Number.isNaN(opts.alphaScale);
+  const explicitScale = hasExplicitScale ? clamp01(opts.alphaScale!) : 1;
+  if (hasExplicitScale && explicitScale <= 0.001) {
+    return;
+  }
+  const baseAlpha = clamp01(opts.alpha) * explicitScale;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
   const inwardDir = side === 'left' ? 1 : -1;
@@ -3658,20 +3671,39 @@ export function drawGuardrailBankshotSpark(
       hiY,
     );
   }
-  const isBright = baseAlpha >= 0.20;
-  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash);
+  const backGate = hasExplicitScale
+    ? (explicitScale >= 0.99 ? 1 : 0)
+    : clamp01((baseAlpha - 0.15) / 0.09);
+  const isBright = backGate > 0;
+  const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash) * backGate;
   const rayW = lerp(1.8, 2.5, effFlash);
-  if (isBright && raySegs > 0) {
-    // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing on ricochet rays
-    strokeScratchSegs(
-      g,
-      BATCH2A_SEG_SCRATCH,
-      raySegs,
-      rayW + 2.0,
-      0x0d1015,
-      backAlpha,
-      opts.clipBounds,
-    );
+  const coreR = lerp(3.0, 4.2, effFlash);
+  const coreAlpha = baseAlpha * lerp(0.78, 0.98, effFlash);
+  const coreVisible =
+    !hasClip ||
+    Math.abs(x - clamp(x, loX, hiX)) + Math.abs(y - clamp(y, loY, hiY)) < coreR;
+
+  if (isBright) {
+    // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing on ricochet rays & core strictly before foreground
+    if (raySegs > 0) {
+      strokeScratchSegs(
+        g,
+        BATCH2A_SEG_SCRATCH,
+        raySegs,
+        rayW + 2.0,
+        0x0d1015,
+        backAlpha,
+        opts.clipBounds,
+      );
+    }
+    if (coreVisible) {
+      g.fillStyle(0x0d1015, backAlpha);
+      if (hasClip) {
+        fillClippedDiamond(g, x, y, coreR + 1.0, loX, hiX, loY, hiY);
+      } else {
+        fillDiamond(g, x, y, coreR + 1.0, coreR + 1.0);
+      }
+    }
   }
   strokeScratchSegs(
     g,
@@ -3683,26 +3715,13 @@ export function drawGuardrailBankshotSpark(
     opts.clipBounds,
   );
 
-  const coreR = lerp(3.0, 4.2, effFlash);
-  const coreAlpha = baseAlpha * lerp(0.78, 0.98, effFlash);
-  if (hasClip) {
-    const dxOut = Math.abs(x - clamp(x, loX, hiX));
-    const dyOut = Math.abs(y - clamp(y, loY, hiY));
-    if (dxOut + dyOut < coreR) {
-      if (isBright) {
-        g.fillStyle(0x0d1015, backAlpha);
-        fillClippedDiamond(g, x, y, coreR + 1.0, loX, hiX, loY, hiY);
-      }
-      g.fillStyle(coreColor, coreAlpha);
-      fillClippedDiamond(g, x, y, coreR, loX, hiX, loY, hiY);
-    }
-  } else {
-    if (isBright) {
-      g.fillStyle(0x0d1015, backAlpha);
-      fillDiamond(g, x, y, coreR + 1.0, coreR + 1.0);
-    }
+  if (coreVisible) {
     g.fillStyle(coreColor, coreAlpha);
-    fillDiamond(g, x, y, coreR, coreR);
+    if (hasClip) {
+      fillClippedDiamond(g, x, y, coreR, loX, hiX, loY, hiY);
+    } else {
+      fillDiamond(g, x, y, coreR, coreR);
+    }
   }
 }
 
@@ -3726,7 +3745,7 @@ export function drawConcussionShockRing(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
@@ -3948,7 +3967,7 @@ export function drawEmberDetonationBurst(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
@@ -4319,7 +4338,7 @@ export function drawQuenchCryoCone(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
@@ -4355,7 +4374,7 @@ export function drawQuenchCryoCone(
     const throttledAlpha = visFade * lerp(0.108, 0.120, effFlash) * clamp01(alphaScale / 0.24);
     const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
     drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, throtArcW, frostOffColor, throttledAlpha, opts.clipBounds, true);
-    const railEndR = Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6);
+    const railEndR = curRange > 0.25 + 1e-6 ? Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6) : 0;
     if (railEndR > nearR + 1e-3) {
       const throtRailW = lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade);
       if (typeof g.fillTriangle === 'function') {
@@ -4428,7 +4447,8 @@ export function drawQuenchCryoCone(
     emitRadialRibbonFast(g, originX, originY, angle + innerOffset, curRange * 0.18, curRange * 0.80, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
   }
   drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, leadArcW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
-  drawArcOutlineFast(g, originX, originY, midFrontR, startAngle + halfAngle * 0.08, endAngle - halfAngle * 0.08, 5, midArcW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  const midBackW = Math.min(midArcW + 2.0, Math.max(0.5, (curRange - midFrontR) * 2));
+  drawArcOutlineFast(g, originX, originY, midFrontR, startAngle + halfAngle * 0.08, endAngle - halfAngle * 0.08, 5, midBackW, 0x0d1015, backAlpha, opts.clipBounds);
   let backShardStyle = false;
   for (let i = 0; i < 5; i += 1) {
     const distJitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 19 + 3) * 0.06 : 0;
@@ -4438,7 +4458,7 @@ export function drawQuenchCryoCone(
     const sx = originX + Math.cos(angle + angOff) * rDist;
     const sy = originY + Math.sin(angle + angOff) * rDist;
     const wallSinDist = rDist * Math.sin(Math.max(0.01, halfAngle - Math.abs(angOff)));
-    const shardR = Math.min((2.1 + 0.9 * QUENCH_SHARD_SPEC[i * 3 + 2]!) * (0.45 + 0.55 * fade), Math.max(0.8, wallSinDist * 0.85));
+    const shardR = Math.min((2.1 + 0.9 * QUENCH_SHARD_SPEC[i * 3 + 2]!) * (0.45 + 0.55 * fade), Math.max(0.8, wallSinDist * 0.85), Math.max(0, curRange - rDist));
     if (shardR <= 0.5) continue;
     const backShardR = Math.min(shardR + 1.0, Math.max(shardR, wallSinDist * 0.96), Math.max(shardR, curRange - rDist));
     if (!hasClip || isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
@@ -4691,7 +4711,7 @@ export function drawQuenchCryoCone(
     const sy = originY + Math.sin(shardAngle) * rDist;
     const rawShardR = (2.1 + 0.9 * sizeScale) * (0.45 + 0.55 * fade);
     const coneWallClearance = rDist * Math.sin(Math.max(0.01, halfAngle - Math.abs(angOff))) * 0.85;
-    const shardR = Math.min(rawShardR, Math.max(0.8, coneWallClearance));
+    const shardR = Math.min(rawShardR, Math.max(0.8, coneWallClearance), Math.max(0, curRange - rDist));
     if (shardR <= 0.5) {
       continue;
     }
@@ -4733,7 +4753,7 @@ export function drawFuelAirDetonation(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
@@ -4811,7 +4831,8 @@ export function drawFuelAirDetonation(
   const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (isBright) {
     drawArcOutlineFast(g, cx, cy, outerR, phase, phase + TWO_PI, 8, outerRingW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
-    drawArcOutlineFast(g, cx, cy, innerR, innerPhase, innerPhase + TWO_PI, 8, innerRingW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+    const innerBackW = Math.min(innerRingW + 2.0, Math.max(0.5, (outerR - innerR) * 2));
+    drawArcOutlineFast(g, cx, cy, innerR, innerPhase, innerPhase + TWO_PI, 8, innerBackW, 0x0d1015, backAlpha, opts.clipBounds);
     if (typeof g.fillTriangle === 'function') {
       const hbs = (streakW + 2.0) * 0.5;
       let bs = false;
@@ -5151,7 +5172,7 @@ export function drawBulwarkSlamRing(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
@@ -5392,7 +5413,7 @@ export function drawFurnaceOverpressureBlast(
   }
   const t = clamp01(opts.progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) return;
   const visFade = 1 - t * t;
   const isBright = alphaScale >= 0.99;
@@ -5515,7 +5536,7 @@ export function drawVacuumSlipstreamLane(
   }
   if (opts.remainingRatio !== undefined && !Number.isFinite(opts.remainingRatio)) return;
   const rem = opts.remainingRatio === undefined ? 1 : clamp01(opts.remainingRatio);
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (rem <= 0.001 || alphaScale <= 0.001) return;
   const dx = opts.x1 - opts.x0;
   const dy = opts.y1 - opts.y0;
@@ -5610,7 +5631,7 @@ export function drawResonanceCraterFx(
   }
   const t = clamp01(opts.progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) return;
   const visFade = 1 - t * t;
   const isBright = alphaScale >= 0.99;
@@ -5728,7 +5749,7 @@ export function drawCapacitorStrikeBolt(
   }
   const t = clamp01(opts.progress);
   const fade = 1 - t;
-  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) return;
   const visFade = 1 - t * t;
   const isBright = alphaScale >= 0.99;
