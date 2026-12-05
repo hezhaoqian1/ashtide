@@ -961,6 +961,8 @@ export interface BossAbilityEvent {
   readonly value: number;
   /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
   readonly backfireShieldDamage?: number;
+  /** True when a `shield_tether` full break (value=0) was caused by a genuine player counterplay kill of the final anchor. */
+  readonly counterplayBreak?: boolean;
 }
 
 export interface UpgradeOfferedEvent {

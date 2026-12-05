@@ -66,7 +66,11 @@ import {
   type TurretHitEvent,
   type TurretSpec,
 } from '../src/sim/index.ts';
-import { notifySummonedEscortKilled } from '../src/sim/tidebringer.ts';
+import {
+  BARRAGE_CORE_EXPOSED_HARDNESS,
+  BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  notifySummonedEscortKilled,
+} from '../src/sim/tidebringer.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
 
 function makeVeilcasterSoloTide(
@@ -2110,6 +2114,664 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       notifySummonedEscortKilled(state, escorts[0]!, evs);
       expect(boss.shield).toBe(0);
       expect(boss.activeTetherCount).toBe(1);
+    }
+  });
+
+  it('14. [Commit #75A / R65-D1] sets counterplayBreak: true strictly on genuine player final-anchor tether break (with or without shield) and omits it on creation, breach (even with Aegis absorb + same-tick fodder kill), self-destruct, phase unlink, and transition-invuln kill', () => {
+    // 14A. Tether creation (value > 0) never sets counterplayBreak
+    const state = createSimState(75101, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 300;
+    boss.speed = 0;
+    boss.vy = 0;
+    const enterEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const createTetherEv = enterEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.value > 0,
+    );
+    expect(createTetherEv).toBeDefined();
+    expect(createTetherEv?.value).toBe(2);
+    expect(createTetherEv?.counterplayBreak).toBeUndefined();
+
+    // 14B. Genuine player kill of final anchor (with shield > 0) emits counterplayBreak: true
+    const escorts = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(escorts.length).toBe(2);
+    boss.summonCooldownTicks = 9999;
+    const [escortA, escortB] = [escorts[0]!, escorts[1]!];
+    for (const [idx, esc] of [escortA, escortB].entries()) {
+      esc.x = idx === 0 ? TURRET_X - 110 : TURRET_X + 110;
+      esc.y = 420;
+      esc.speed = 0;
+      esc.vy = 0;
+      esc.shield = 0;
+      esc.hp = 10;
+    }
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && escortA.hp > 0; t += 1) {
+      stepSim(state, { aimX: escortA.x, aimY: escortA.y, holdFire: t === 0 });
+    }
+    expect(boss.activeTetherCount).toBe(1);
+
+    let shieldedBreakEv: BossAbilityEvent | undefined;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && !shieldedBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: escortB.x, aimY: escortB.y, holdFire: t === 0 });
+      shieldedBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+    }
+    expect(shieldedBreakEv).toBeDefined();
+    expect(shieldedBreakEv?.counterplayBreak).toBe(true);
+    expect(shieldedBreakEv?.backfireShieldDamage).toBeGreaterThan(0);
+
+    // 14C. Genuine player kill of final anchor when boss.shield === 0 STILL emits counterplayBreak: true
+    boss.chargeInterruptStaggerTicks = 0;
+    boss.shield = 0;
+    boss.summonCooldownTicks = 1;
+    const resummonEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const relockEv = resummonEvs.find(
+      (e): e is BossAbilityEvent =>
+        e.type === 'boss_ability' &&
+        e.abilityKind === 'shield_tether' &&
+        e.phase === 'trigger' &&
+        e.value > 0,
+    );
+    expect(relockEv).toBeDefined();
+    expect(relockEv?.counterplayBreak).toBeUndefined();
+
+    const thirdAnchor = state.ashers.find((a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id)!;
+    thirdAnchor.x = TURRET_X - 100;
+    thirdAnchor.y = 420;
+    thirdAnchor.speed = 0;
+    thirdAnchor.vy = 0;
+    thirdAnchor.shield = 0;
+    thirdAnchor.hp = 10;
+    let unshieldedBreakEv: BossAbilityEvent | undefined;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && !unshieldedBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: thirdAnchor.x, aimY: thirdAnchor.y, holdFire: t === 0 });
+      unshieldedBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+    }
+    expect(unshieldedBreakEv).toBeDefined();
+    expect(unshieldedBreakEv?.backfireShieldDamage).toBeUndefined();
+    expect(unshieldedBreakEv?.counterplayBreak).toBe(true);
+
+    // 14D. Wall breach absorbed by #14 Aegis ON THE EXACT SAME TICK as an unrelated fodder kill -> counterplayBreak MUST be omitted
+    {
+      const breachState = createSimState(75102, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide([
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'unrelated_fodder', maxHp: 50, speed: 0, armor: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [HIGHWAY_LANES[0]!],
+          },
+        ]),
+      });
+      stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const bBoss = findBoss(breachState);
+      const fodder = breachState.ashers.find((a) => a.kind === 'unrelated_fodder')!;
+      bBoss.x = TURRET_X;
+      bBoss.y = 300;
+      bBoss.speed = 0;
+      bBoss.vy = 0;
+      stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      bBoss.summonCooldownTicks = 9999;
+
+      const bEscort = breachState.ashers.find((a) => !a.isBoss && a.summonerBossId === bBoss.id)!;
+      breachState.ashers = [bBoss, bEscort, fodder];
+      bBoss.activeTetherCount = 1;
+      // Arm Aegis so the breaching escort is absorbed with 0 hull loss
+      breachState.cardMods.aegisRechargeSec = 10;
+      breachState.cardMods.aegisReady = true;
+      breachState.cardMods.aegisCooldownTicks = 0;
+
+      // Place unrelated fodder right inside a 1-tick burn zone so it dies on the exact same tick bEscort breaches
+      fodder.x = HIGHWAY_LANES[0]!;
+      fodder.y = 400;
+      fodder.hp = 1;
+      fodder.shield = 0;
+      breachState.burnZones.push({
+        id: 999001,
+        x: fodder.x,
+        y: fodder.y,
+        radius: 60,
+        dps: 600,
+        remainingTicks: 10,
+        maxTicks: 10,
+      });
+
+      bEscort.x = TURRET_X;
+      bEscort.y = DEFENSE_LINE_Y - 0.1;
+      bEscort.vy = 60;
+
+      const evs = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(breachState.cardMods.aegisReady).toBe(false);
+      expect(evs.some((e) => e.type === 'turret_hit')).toBe(false);
+      expect(evs.some((e) => e.type === 'kill' && e.targetId === fodder.id)).toBe(true);
+      const breachTetherEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breachTetherEv).toBeDefined();
+      expect(breachTetherEv?.counterplayBreak).not.toBe(true);
+      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+    }
+
+    // 14D-2. Wall breach absorbed by ventBarrierHp (#16/#49/#50 shield absorb) on same tick as unrelated fodder kill -> counterplayBreak omitted
+    {
+      const shieldAbsorbState = createSimState(75106, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide([
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'unrelated_fodder_2', maxHp: 50, speed: 0, armor: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [HIGHWAY_LANES[0]!],
+          },
+        ]),
+      });
+      stepSim(shieldAbsorbState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const sBoss = findBoss(shieldAbsorbState);
+      const fodder2 = shieldAbsorbState.ashers.find((a) => a.kind === 'unrelated_fodder_2')!;
+      sBoss.x = TURRET_X;
+      sBoss.y = 300;
+      sBoss.speed = 0;
+      sBoss.vy = 0;
+      stepSim(shieldAbsorbState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      sBoss.summonCooldownTicks = 9999;
+
+      const sEscort = shieldAbsorbState.ashers.find((a) => !a.isBoss && a.summonerBossId === sBoss.id)!;
+      shieldAbsorbState.ashers = [sBoss, sEscort, fodder2];
+      sBoss.activeTetherCount = 1;
+      shieldAbsorbState.cardMods.ventBarrierHp = 50;
+
+      fodder2.x = HIGHWAY_LANES[0]!;
+      fodder2.y = 400;
+      fodder2.hp = 1;
+      fodder2.shield = 0;
+      shieldAbsorbState.burnZones.push({
+        id: 999002,
+        x: fodder2.x,
+        y: fodder2.y,
+        radius: 60,
+        dps: 600,
+        remainingTicks: 10,
+        maxTicks: 10,
+      });
+
+      sEscort.x = TURRET_X;
+      sEscort.y = DEFENSE_LINE_Y - 0.1;
+      sEscort.vy = 60;
+      const hpBefore = shieldAbsorbState.hp;
+
+      const evs = stepSim(shieldAbsorbState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(shieldAbsorbState.hp).toBe(hpBefore);
+      expect(evs.some((e) => e.type === 'kill' && e.targetId === fodder2.id)).toBe(true);
+      const absorbTetherEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(absorbTetherEv).toBeDefined();
+      expect(absorbTetherEv?.counterplayBreak).toBeUndefined();
+    }
+
+    // 14E. Self-destruct ranged attack (1 -> 0) omits counterplayBreak
+    {
+      const sdState = createSimState(75103, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const sdBoss = findBoss(sdState);
+      sdBoss.x = TURRET_X;
+      sdBoss.y = 300;
+      sdBoss.speed = 0;
+      sdBoss.vy = 0;
+      stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      sdBoss.summonCooldownTicks = 9999;
+      const sdEscort = sdState.ashers.find((a) => !a.isBoss && a.summonerBossId === sdBoss.id)!;
+      sdState.ashers = [sdBoss, sdEscort];
+      sdBoss.activeTetherCount = 1;
+      sdEscort.stopRange = 200;
+      sdEscort.y = DEFENSE_LINE_Y - 190;
+      sdEscort.rangedAttackIntervalTicks = 10;
+      sdEscort.rangedCooldownTicks = 1;
+      sdEscort.selfDestructOnAttack = true;
+      const sdEvs = stepSim(sdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const sdTetherEv = sdEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(sdTetherEv).toBeDefined();
+      expect(sdTetherEv?.counterplayBreak).toBeUndefined();
+    }
+
+    // 14F. Phase-change P1 -> P2 auto-unlink omits counterplayBreak
+    {
+      const phaseState = createSimState(75104, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 9999 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(phaseState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const pBoss = findBoss(phaseState);
+      pBoss.x = TURRET_X;
+      pBoss.y = 320;
+      stepSim(phaseState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(pBoss.activeTetherCount).toBe(2);
+      let phaseUnlinkEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 15 && pBoss.formIndex === 1; t += 1) {
+        const evs = stepSim(phaseState, { aimX: pBoss.x, aimY: pBoss.y, holdFire: t === 0 });
+        phaseUnlinkEv =
+          phaseUnlinkEv ??
+          evs.find(
+            (e): e is BossAbilityEvent =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'shield_tether' &&
+              e.phase === 'trigger' &&
+              e.value === 0,
+          );
+      }
+      expect(pBoss.formIndex).toBe(2);
+      expect(phaseUnlinkEv).toBeDefined();
+      expect(phaseUnlinkEv?.counterplayBreak).toBeUndefined();
+    }
+
+    // 14G. Anchor killed while Boss is in phaseTransitionTicks > 0 omits counterplayBreak
+    {
+      const invulnState = createSimState(75105, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(invulnState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const iBoss = findBoss(invulnState);
+      iBoss.x = TURRET_X;
+      iBoss.y = 300;
+      iBoss.speed = 0;
+      iBoss.vy = 0;
+      stepSim(invulnState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const iEscort = invulnState.ashers.find((a) => !a.isBoss && a.summonerBossId === iBoss.id)!;
+      invulnState.ashers = [iBoss, iEscort];
+      iBoss.activeTetherCount = 1;
+      iBoss.phaseTransitionTicks = 20;
+      iEscort.x = TURRET_X - 100;
+      iEscort.y = 420;
+      iEscort.speed = 0;
+      iEscort.vy = 0;
+      iEscort.shield = 0;
+      iEscort.hp = 10;
+      let transBreakEv: BossAbilityEvent | undefined;
+      invulnState.turret.fireCooldown = 0;
+      for (let t = 0; t < 15 && iEscort.hp > 0; t += 1) {
+        const evs = stepSim(invulnState, { aimX: iEscort.x, aimY: iEscort.y, holdFire: t === 0 });
+        transBreakEv =
+          transBreakEv ??
+          evs.find(
+            (e): e is BossAbilityEvent =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'shield_tether' &&
+              e.phase === 'trigger' &&
+              e.value === 0,
+          );
+      }
+      expect(transBreakEv).toBeDefined();
+      expect(transBreakEv?.counterplayBreak).toBeUndefined();
+    }
+  });
+
+  it('15. [Commit #75A / R65-D5] clears all active telegraph & surge residue (and restores barrage core-exposed phase defense stats) on player tether-break stagger, while leaving unrelated telegraph state untouched on non-player breach or single-link kill', () => {
+    // 15A. Player kills final anchor via stepSim while Boss holds active telegraph + surge residue -> 18t stagger clears ALL residue
+    {
+      const state = createSimState(75201, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.x = TURRET_X;
+      boss.y = 300;
+      boss.speed = 0;
+      boss.vy = 0;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      boss.summonCooldownTicks = 9999;
+
+      const escorts = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+      expect(escorts.length).toBe(2);
+      const [escortA, escortB] = [escorts[0]!, escorts[1]!];
+      for (const [idx, esc] of [escortA, escortB].entries()) {
+        esc.x = idx === 0 ? TURRET_X - 110 : TURRET_X + 110;
+        esc.y = 420;
+        esc.speed = 0;
+        esc.vy = 0;
+        esc.shield = 0;
+        esc.hp = 10;
+      }
+
+      // Seed synthetic active telegraph + surge state on Boss
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 36;
+      boss.telegraphTotalTicks = 60;
+      boss.telegraphDamageTaken = 85;
+      boss.telegraphShieldDamageTaken = 20;
+      boss.surgeTicksLeft = 24;
+
+      // Single-link kill (2 -> 1) does NOT apply stagger or clear active telegraph/surge
+      state.turret.fireCooldown = 0;
+      for (let t = 0; t < 15 && escortA.hp > 0; t += 1) {
+        stepSim(state, { aimX: escortA.x, aimY: escortA.y, holdFire: t === 0 });
+      }
+      expect(boss.activeTetherCount).toBe(1);
+      expect(boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+      expect(boss.telegraphKind).toBe('lunge_surge');
+      expect(boss.telegraphTicksLeft).toBe(36);
+      expect(boss.telegraphTotalTicks).toBe(60);
+      expect(boss.telegraphDamageTaken).toBe(85);
+      expect(boss.telegraphShieldDamageTaken).toBe(20);
+      expect(boss.surgeTicksLeft).toBe(24);
+
+      // Final anchor kill (1 -> 0) applies 18t stagger AND immediately clears ALL telegraph & surge residue
+      let breakEv: BossAbilityEvent | undefined;
+      state.turret.fireCooldown = 0;
+      for (let t = 0; t < 15 && !breakEv; t += 1) {
+        const evs = stepSim(state, { aimX: escortB.x, aimY: escortB.y, holdFire: t === 0 });
+        breakEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'shield_tether' &&
+            e.phase === 'trigger' &&
+            e.value === 0,
+        );
+      }
+      expect(breakEv?.counterplayBreak).toBe(true);
+      expect(boss.activeTetherCount).toBe(0);
+      expect(boss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(boss.telegraphKind).toBeNull();
+      expect(boss.telegraphTicksLeft).toBe(0);
+      expect(boss.telegraphTotalTicks).toBe(0);
+      expect(boss.telegraphDamageTaken).toBe(0);
+      expect(boss.telegraphShieldDamageTaken).toBe(0);
+      expect(boss.surgeTicksLeft).toBe(0);
+    }
+
+    // 15B. ranged_barrage telegraph on core-exposure Boss (tidebringer-ashencrown P2) restores phase defense stats cleanly on player tether-break stagger
+    {
+      const crownState = createSimState(75202, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 20,
+          name: '终烬执潮者链结残余单测潮',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(20),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'synthetic_anchor', maxHp: 100, speed: 0, armor: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[1]!],
+            },
+          ],
+        }),
+      });
+      stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const crownBoss = findBoss(crownState);
+      const anchor = crownState.ashers.find((a) => a.kind === 'synthetic_anchor')!;
+      const p2 = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1]!;
+
+      crownBoss.entranceComplete = true;
+      crownBoss.y = 320;
+      crownBoss.formIndex = 2;
+      crownBoss.phaseTransitionTicks = 0;
+      crownBoss.shieldTetherReduction = 0.45;
+      crownBoss.shieldTetherMaxLinks = 2;
+      crownBoss.activeTetherCount = 1;
+      anchor.summonerBossId = crownBoss.id;
+      anchor.y = 420;
+
+      // Active ranged_barrage core-exposed state + surge residue
+      crownBoss.telegraphKind = 'ranged_barrage';
+      crownBoss.telegraphTicksLeft = 45;
+      crownBoss.telegraphTotalTicks = 75;
+      crownBoss.telegraphDamageTaken = 140;
+      crownBoss.telegraphShieldDamageTaken = 35;
+      crownBoss.surgeTicksLeft = 12;
+      crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+      crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+
+      // Player kills final anchor -> stagger clears telegraph/surge AND restores P2 armorHardness (0.38) & shieldDamageReduction (0.24)
+      anchor.hp = 0;
+      const events: SimEvent[] = [
+        {
+          type: 'kill',
+          tick: crownState.tick,
+          targetId: anchor.id,
+          kind: anchor.kind,
+          x: anchor.x,
+          y: anchor.y,
+          radius: anchor.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: anchor.reward,
+        },
+      ];
+      notifySummonedEscortKilled(crownState, anchor, events);
+
+      const breakEv = events.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breakEv?.counterplayBreak).toBe(true);
+      expect(crownBoss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(crownBoss.telegraphKind).toBeNull();
+      expect(crownBoss.telegraphTicksLeft).toBe(0);
+      expect(crownBoss.telegraphTotalTicks).toBe(0);
+      expect(crownBoss.telegraphDamageTaken).toBe(0);
+      expect(crownBoss.telegraphShieldDamageTaken).toBe(0);
+      expect(crownBoss.surgeTicksLeft).toBe(0);
+      expect(crownBoss.hardness).toBe(p2.armorHardness);
+      expect(crownBoss.baseHardness).toBe(p2.armorHardness);
+      expect(crownBoss.shieldDamageReduction).toBe(p2.shieldDamageReduction);
+    }
+
+    // 15C. Negative guard: non-player breach does NOT apply stagger or clear unrelated telegraph / surge / core-exposed stats
+    {
+      const breachState = createSimState(75203, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const bBoss = findBoss(breachState);
+      bBoss.x = TURRET_X;
+      bBoss.y = 300;
+      bBoss.speed = 0;
+      bBoss.vy = 0;
+      stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      bBoss.summonCooldownTicks = 9999;
+
+      const bEscort = breachState.ashers.find((a) => !a.isBoss && a.summonerBossId === bBoss.id)!;
+      breachState.ashers = [bBoss, bEscort];
+      bBoss.activeTetherCount = 1;
+      bBoss.telegraphKind = 'ranged_barrage';
+      bBoss.telegraphTicksLeft = 40;
+      bBoss.telegraphTotalTicks = 60;
+      bBoss.telegraphDamageTaken = 50;
+      bBoss.telegraphShieldDamageTaken = 15;
+      bBoss.surgeTicksLeft = 18;
+      bBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+      bBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+
+      bEscort.x = TURRET_X;
+      bEscort.y = DEFENSE_LINE_Y - 0.1;
+      bEscort.vy = 60;
+
+      const evs = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const breachTetherEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breachTetherEv).toBeDefined();
+      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+      expect(bBoss.activeTetherCount).toBe(0);
+      expect(bBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+      expect(bBoss.telegraphKind).toBe('ranged_barrage');
+      expect(bBoss.telegraphTicksLeft).toBe(40);
+      expect(bBoss.telegraphTotalTicks).toBe(60);
+      expect(bBoss.telegraphDamageTaken).toBe(50);
+      expect(bBoss.telegraphShieldDamageTaken).toBe(15);
+      expect(bBoss.surgeTicksLeft).toBe(18);
+      expect(bBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
+      expect(bBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+    }
+
+    // 15D. Non-player unlink on core-exposure Boss (tidebringer-ashencrown P2) also preserves telegraph, surge & exposed defense stats
+    {
+      const crownBreachState = createSimState(75204, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 20,
+          name: '终烬执潮者非玩家断链保护单测潮',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(20),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'synthetic_anchor_breach', maxHp: 100, speed: 0, armor: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[1]!],
+            },
+          ],
+        }),
+      });
+      stepSim(crownBreachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const crownBoss = findBoss(crownBreachState);
+      const anchor = crownBreachState.ashers.find((a) => a.kind === 'synthetic_anchor_breach')!;
+      crownBoss.entranceComplete = true;
+      crownBoss.y = 320;
+      crownBoss.formIndex = 2;
+      crownBoss.phaseTransitionTicks = 0;
+      crownBoss.shieldTetherReduction = 0.45;
+      crownBoss.shieldTetherMaxLinks = 2;
+      crownBoss.activeTetherCount = 1;
+      anchor.summonerBossId = crownBoss.id;
+      anchor.y = 420;
+
+      crownBoss.telegraphKind = 'ranged_barrage';
+      crownBoss.telegraphTicksLeft = 45;
+      crownBoss.telegraphTotalTicks = 75;
+      crownBoss.telegraphDamageTaken = 140;
+      crownBoss.telegraphShieldDamageTaken = 35;
+      crownBoss.surgeTicksLeft = 12;
+      crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+      crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+
+      // Non-player removal (no matching kill event)
+      anchor.hp = 0;
+      const nonPlayerEvents: SimEvent[] = [];
+      notifySummonedEscortKilled(crownBreachState, anchor, nonPlayerEvents);
+
+      const unlinkEv = nonPlayerEvents.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(unlinkEv).toBeDefined();
+      expect(unlinkEv?.counterplayBreak).toBeUndefined();
+      expect(crownBoss.activeTetherCount).toBe(0);
+      expect(crownBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+      expect(crownBoss.telegraphKind).toBe('ranged_barrage');
+      expect(crownBoss.telegraphTicksLeft).toBe(45);
+      expect(crownBoss.telegraphTotalTicks).toBe(75);
+      expect(crownBoss.telegraphDamageTaken).toBe(140);
+      expect(crownBoss.telegraphShieldDamageTaken).toBe(35);
+      expect(crownBoss.surgeTicksLeft).toBe(12);
+      expect(crownBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
+      expect(crownBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
     }
   });
 });
