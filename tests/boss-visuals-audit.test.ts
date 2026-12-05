@@ -112,6 +112,7 @@ import {
   BOSS_RING_BACKING_COLOR,
   BOSS_RING_BACKING_EXTRA_W,
   computeAsherBarLayout,
+  computeBossLungeTerminusY,
   computeBossRingBackingAlpha,
 } from '../src/game/AshtideScene';
 
@@ -8014,8 +8015,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const internals = s as unknown as {
         resolveBossPhaseBannerSubtitle: (kind: string, toForm: number) => string;
       };
-      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-breachfang', 3)).toBe(
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-breachfang', 1)).toBe(
         '蓄力冲锋：集火破招致僵直',
+      );
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-breachfang', 3)).toBe(
+        '终段高压冲锋：突进+31%·集火破招致僵直',
       );
       expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ironspine', 3)).toBe(
         '蓄力冲锋：集火可中断蓄力',
@@ -15521,6 +15525,422 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       );
       shakeSpyB.mockRestore();
       calloutSpyB.mockRestore();
+    });
+  });
+
+  describe('Commit #70B: [R33-6b · P2] T15 Breachfang Lunge Terminus Intercept Line & P3 High-Pressure Crimson Double-Rail / HUD Escalation', () => {
+    it('1. [R33-6b] computeBossLungeTerminusY computes exact P1 vs P3 (+31.5%) physical rush terminus, clamps to defenseLineY - bossRadius, and sanitizes non-finite inputs', () => {
+      const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+      const p1 = bfDef.phases[0]!;
+      const p3 = bfDef.phases[2]!;
+      expect(p1.pressure?.kind).toBe('lunge_surge');
+      expect(p3.pressure?.kind).toBe('lunge_surge');
+      if (p1.pressure?.kind !== 'lunge_surge' || p3.pressure?.kind !== 'lunge_surge') {
+        throw new Error('Expected Breachfang P1 & P3 lunge_surge SSOT pressure defs');
+      }
+
+      const bossY = 260;
+      const bossRadius = bfDef.bodyRadius; // 42
+      const defY = DEFENSE_LINE_Y; // 820
+
+      const p1TerminusY = computeBossLungeTerminusY(
+        bossY,
+        bossRadius,
+        p1.speed,
+        p1.pressure.speedMultiplier,
+        p1.pressure.durationSec,
+        defY,
+      );
+      const p3TerminusY = computeBossLungeTerminusY(
+        bossY,
+        bossRadius,
+        p3.speed,
+        p3.pressure.speedMultiplier,
+        p3.pressure.durationSec,
+        defY,
+      );
+
+      // P1: 28 * 2.2 * 0.9 = 55.44; P3: 36 * 2.25 * 0.9 = 72.90 (+31.49% ≈ +31.5%)
+      const p1Delta = p1TerminusY - bossY;
+      const p3Delta = p3TerminusY - bossY;
+      expect(p1Delta).toBeCloseTo(55.44, 4);
+      expect(p3Delta).toBeCloseTo(72.9, 4);
+      expect(((p3Delta - p1Delta) / p1Delta) * 100).toBeCloseTo(31.5, 1);
+
+      // Defense-line clamping: at y=720, P1 lands before wall (775.44 < 778) while P3 clamps flush to wall (778 = 820 - 42)
+      const nearWallY = 720;
+      const p1NearWall = computeBossLungeTerminusY(
+        nearWallY,
+        bossRadius,
+        p1.speed,
+        p1.pressure.speedMultiplier,
+        p1.pressure.durationSec,
+        defY,
+      );
+      const p3NearWall = computeBossLungeTerminusY(
+        nearWallY,
+        bossRadius,
+        p3.speed,
+        p3.pressure.speedMultiplier,
+        p3.pressure.durationSec,
+        defY,
+      );
+      expect(p1NearWall).toBeCloseTo(775.44, 4);
+      expect(p1NearWall).toBeLessThan(defY - bossRadius);
+      expect(p3NearWall).toBe(defY - bossRadius);
+
+      // Non-finite & negative input sanitization (zero NaN/Infinity, never exceeds defenseLineY - safeRadius)
+      expect(computeBossLungeTerminusY(Number.NaN, 42, 36, 2.25, 0.9, 820)).toBeCloseTo(72.9, 4);
+      expect(computeBossLungeTerminusY(260, Number.NaN, 36, 2.25, 0.9, 820)).toBeCloseTo(332.9, 4);
+      expect(computeBossLungeTerminusY(260, 42, Number.POSITIVE_INFINITY, 2.25, 0.9, 820)).toBe(260);
+      expect(computeBossLungeTerminusY(260, 42, -50, 2.25, 0.9, 820)).toBe(260);
+      expect(computeBossLungeTerminusY(260, 42, 36, -2, Number.NaN, 820)).toBe(260);
+      expect(computeBossLungeTerminusY(900, 42, 36, 2.25, 0.9, Number.NaN)).toBe(DEFENSE_LINE_Y - 42);
+    });
+
+    it('2. [R33-6b] draws dark-backed terminus intercept bar (0x0d1015@0.85 h=4.5, 2.2px line, dark-backed end-posts) via pure fillRect inside [roadLeft+2, roadRight-2] & <= defenseLineY with wall-danger escalation', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.tide = 15;
+      s.sim.phase = 'combat';
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const roadMinX = ROAD_LEFT + 2; // 52
+      const roadMaxX = ROAD_RIGHT - 2; // 488
+
+      const renderGround = (boss: Asher, x = boss.x, y = boss.y, flashVisible = true) => {
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, boss, x, y, flashVisible);
+        expect(s.worldGfx.strokePathCount, '0 strokePath on lunge_surge ground danger zone').toBe(0);
+        expect(s.worldGfx.strokeRectCount, '0 strokeRect on lunge_surge ground danger zone').toBe(0);
+        const rects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+        for (const rc of rects) {
+          expect(rc.x ?? 0, `rect x=${rc.x} >= roadLeft+2 (${roadMinX})`).toBeGreaterThanOrEqual(roadMinX - 1e-4);
+          expect((rc.x ?? 0) + (rc.w ?? 0), `rect right <= roadRight-2 (${roadMaxX})`).toBeLessThanOrEqual(
+            roadMaxX + 1e-4,
+          );
+          expect(rc.y ?? 0, `rect y >= TOP_ENGAGE_Y (${TOP_ENGAGE_Y})`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect((rc.y ?? 0) + (rc.h ?? 0), `rect bottom <= defenseLineY (${DEFENSE_LINE_Y})`).toBeLessThanOrEqual(
+            DEFENSE_LINE_Y + 1e-4,
+          );
+        }
+        return rects;
+      };
+
+      // A. Mid-road T15 P1 vs P3: P3 terminus intercept line extends +17.46px (+31.5% rush distance) further forward than P1
+      const p1Mid = makeBreachfangAsher({
+        id: 7001,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        speed: 28,
+        radius: 42,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 36,
+        telegraphTotalTicks: 69,
+      });
+      const p3Mid = makeBreachfangAsher({
+        id: 7002,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        speed: 36,
+        radius: 42,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 32,
+        telegraphTotalTicks: 63,
+      });
+
+      const p1Rects = renderGround(p1Mid);
+      const p3Rects = renderGround(p3Mid);
+
+      const findTerminusPair = (rects: DrawRecord[], label: string) => {
+        const backIdx = rects.findIndex(
+          (r) =>
+            r.color === 0x0d1015 &&
+            Math.abs(r.alpha - 0.85) < 1e-4 &&
+            Math.abs((r.h ?? 0) - 4.5) < 1e-4 &&
+            (r.w ?? 0) >= 40,
+        );
+        expect(backIdx, `${label}: 0x0d1015@0.85 h=4.5px dark terminus bar present`).toBeGreaterThanOrEqual(0);
+        const backRect = rects[backIdx]!;
+        const lineIdx = rects.findIndex(
+          (r, idx) =>
+            idx > backIdx &&
+            r.color !== 0x0d1015 &&
+            Math.abs((r.h ?? 0) - 2.2) < 1e-4 &&
+            (r.w ?? 0) >= 36,
+        );
+        expect(lineIdx, `${label}: 2.2px high-contrast terminus line drawn AFTER dark backing`).toBeGreaterThan(
+          backIdx,
+        );
+        const lineRect = rects[lineIdx]!;
+        // Two-side dark-backed end-posts flanking the terminus bar
+        const postBacks = rects.filter(
+          (r) =>
+            r.color === 0x0d1015 &&
+            Math.abs(r.alpha - 0.85) < 1e-4 &&
+            (r.w ?? 0) >= 4.5 &&
+            (r.w ?? 0) <= 6.5 &&
+            (r.h ?? 0) >= 9.5 &&
+            (r.h ?? 0) <= 14.5,
+        );
+        const postFills = rects.filter(
+          (r, idx) =>
+            idx > backIdx &&
+            r.color !== 0x0d1015 &&
+            Math.abs((r.w ?? 0) - 2.6) < 1e-4 &&
+            (r.h ?? 0) >= 6.0 &&
+            (r.h ?? 0) <= 10.5,
+        );
+        expect(postBacks.length, `${label}: left & right dark end-post backings`).toBe(2);
+        expect(postFills.length, `${label}: left & right bright end-post fills`).toBe(2);
+        return { backRect, lineRect, postBacks, postFills };
+      };
+
+      const p1Term = findTerminusPair(p1Rects, 'T15 P1 mid-road');
+      const p3Term = findTerminusPair(p3Rects, 'T15 P3 mid-road');
+
+      const expectedP1FrontY = computeBossLungeTerminusY(260, 42, 28, 2.2, 0.9, DEFENSE_LINE_Y) + 42;
+      const expectedP3FrontY = computeBossLungeTerminusY(260, 42, 36, 2.25, 0.9, DEFENSE_LINE_Y) + 42;
+      expect((p1Term.backRect.y ?? 0) + (p1Term.backRect.h ?? 0)).toBeCloseTo(expectedP1FrontY, 3);
+      expect((p3Term.backRect.y ?? 0) + (p3Term.backRect.h ?? 0)).toBeCloseTo(expectedP3FrontY, 3);
+      expect(p3Term.lineRect.y! - p1Term.lineRect.y!).toBeCloseTo(72.9 - 55.44, 3);
+
+      // B. Extreme left & right guardrail clamping (x=68, x=472) & near-wall defense-line clamping (y=720)
+      for (const ex of [68, 472] as const) {
+        const edgeBoss = makeBreachfangAsher({
+          id: 7003,
+          formIndex: 3,
+          x: ex,
+          y: 720,
+          speed: 36,
+          radius: 42,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 30,
+          telegraphTotalTicks: 63,
+        });
+        const edgeRects = renderGround(edgeBoss);
+        const edgeTerm = findTerminusPair(edgeRects, `T15 P3 guardrail x=${ex} wall-danger`);
+        // Wall-danger terminus sits flush against defenseLineY (820) without exceeding it
+        expect((edgeTerm.backRect.y ?? 0) + (edgeTerm.backRect.h ?? 0)).toBeCloseTo(DEFENSE_LINE_Y, 3);
+        // Wall-danger escalates end-post height (14px vs 10px) and bright alert tone (> normal P3 crimson)
+        expect(edgeTerm.postBacks[0]!.h).toBeCloseTo(14, 3);
+        expect(p3Term.postBacks[0]!.h).toBeCloseTo(10, 3);
+        expect(relativeLuminance(edgeTerm.lineRect.color)).toBeGreaterThan(relativeLuminance(p3Term.lineRect.color));
+        // Secondary inner wall-danger warning bar (1.6px) rendered above main terminus bar
+        expect(
+          edgeRects.some(
+            (r) =>
+              r.color === edgeTerm.lineRect.color &&
+              Math.abs((r.h ?? 0) - 1.6) < 1e-4 &&
+              (r.y ?? 0) < (edgeTerm.backRect.y ?? 0),
+          ),
+          `x=${ex}: secondary wall-danger alert bar emitted above terminus`,
+        ).toBe(true);
+      }
+
+      // C. Clean suppression when entering, staggered, or phase-transitioning
+      for (const suppressed of [
+        makeBreachfangAsher({ id: 7004, formIndex: 3, y: 120, entranceComplete: false, telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 63 }),
+        makeBreachfangAsher({ id: 7005, formIndex: 3, y: 300, chargeInterruptStaggerTicks: 24, telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 63 }),
+        makeBreachfangAsher({ id: 7006, formIndex: 3, y: 300, phaseTransitionTicks: 15, telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 63 }),
+      ]) {
+        const rects = renderGround(suppressed);
+        expect(rects.length, 'suppressed state emits 0 lunge danger zone rects').toBe(0);
+      }
+    });
+
+    it('3. [R33-6b] escalates T15 P3 to dark-backed crimson double edge rails (0xfb7185/0xe8677a, WCAG >= 4.5:1, 8-tier strict monotonic), crimson HUD sub-track + [高压可断], and distinct P3 hint copy while preserving T5/T15-P1/T20 parity', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        lastBossBarTelegraphTagCode: number;
+        resolveBossPhaseBannerSubtitle: (kind: string, toForm: number) => string;
+      };
+      const flashTiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] as const;
+      const backedAsphalt = blendOverBg(0x0d1015, 0.85, 0x25282f);
+      const backedRoadHi = blendOverBg(0x0d1015, 0.85, 0x4e5460);
+      const backedStripe = blendOverBg(0x0d1015, 0.85, 0xbc8025);
+
+      const p1Boss = makeBreachfangAsher({
+        id: 7011,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        speed: 28,
+        hp: 1500,
+        maxHp: 1500,
+        shield: 210,
+        maxShield: 210,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 34,
+        telegraphTotalTicks: 69,
+        telegraphDamageTaken: 45,
+      });
+      const p3Boss = makeBreachfangAsher({
+        id: 7012,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        speed: 36,
+        hp: 420,
+        maxHp: 1500,
+        shield: 120,
+        maxShield: 120,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 31,
+        telegraphTotalTicks: 63,
+        telegraphDamageTaken: 52,
+      });
+
+      // 3A. Ground danger zone: P1 has 2 single orange vertical edge rails; T15 P3 upgrades to 4 crimson double edge rails (2 outer + 2 inner)
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, p1Boss, 270, 260, true);
+      const p1VertRails = s.worldGfx.ops.filter(
+        (o) => o.op === 'rect' && o.color !== 0x0d1015 && (o.h ?? 0) > 40 && (o.w ?? 0) <= 3,
+      );
+      expect(p1VertRails.length, 'T15 P1 has 2 single orange edge rails (1 per side)').toBe(2);
+      expect(p1VertRails[0]!.color).toBe(0xfb923c);
+
+      let prevRailLumAsphalt = -1;
+      let prevRailLumStripe = -1;
+      for (const fi of flashTiers) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, p3Boss, 270, 260, fi > 0);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        expect(s.worldGfx.strokeRectCount).toBe(0);
+
+        const p3VertRails = s.worldGfx.ops.filter(
+          (o) => o.op === 'rect' && o.color !== 0x0d1015 && (o.h ?? 0) > 40 && (o.w ?? 0) <= 3,
+        );
+        expect(p3VertRails.length, `T15 P3 fi=${fi}: 4 double crimson edge rails (2 per side)`).toBe(4);
+        const railDarkBacks = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0x0d1015 &&
+            Math.abs(o.alpha - 0.85) < 1e-4 &&
+            (o.h ?? 0) > 40 &&
+            (o.w ?? 0) >= 8,
+        );
+        expect(railDarkBacks.length, `T15 P3 fi=${fi}: left & right 0x0d1015@0.85 double-rail backings`).toBe(2);
+
+        const sampleRail = p3VertRails[0]!;
+        if (fi === 0) {
+          expect(sampleRail.color, 'T15 P3 Flash-OFF rail exact 0xe8677a').toBe(0xe8677a);
+        } else if (fi === 1) {
+          expect(sampleRail.color, 'T15 P3 Flash-ON 100% rail exact 0xfb7185').toBe(0xfb7185);
+        }
+
+        for (const bg of [0x0d1015, backedAsphalt, backedRoadHi, backedStripe]) {
+          expect(
+            blendedContrastRatio(sampleRail.color, sampleRail.alpha, bg),
+            `T15 P3 rail fi=${fi} WCAG >= 4.5:1 on backed surface 0x${bg.toString(16)}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        const lumAsphalt = relativeLuminance(blendOverBg(sampleRail.color, sampleRail.alpha, backedAsphalt));
+        const lumStripe = relativeLuminance(blendOverBg(sampleRail.color, sampleRail.alpha, backedStripe));
+        expect(lumAsphalt, `T15 P3 rail fi=${fi} strictly monotonic on asphalt`).toBeGreaterThan(prevRailLumAsphalt);
+        expect(lumStripe, `T15 P3 rail fi=${fi} strictly monotonic on stripe`).toBeGreaterThan(prevRailLumStripe);
+        prevRailLumAsphalt = lumAsphalt;
+        prevRailLumStripe = lumStripe;
+      }
+
+      // 3B. Top Boss HP bar lunge_surge sub-track: T15 P3 upgrades to crimson (distinct from P1 orange), 8-tier monotonic, WCAG >= 4.5:1, + [高压可断] label
+      s.sim.phase = 'combat';
+      s.sim.tide = 15;
+      const renderBarSubTrack = (boss: Asher, fi: number) => {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.sim.ashers = [boss];
+        s.bossPresentation.update(
+          { tide: 15, tideTick: 360, pendingSpawns: [], activeBoss: boss, visualTimeMs: 900 },
+          16,
+          s.accessibility,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        expect(s.hudGfx.strokeRectCount).toBe(0);
+        const bar = s.bossPresentation.getState().bar;
+        const fillY = bar.panelY + 24 + 12 - 3;
+        const castOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === bar.x && o.y === fillY && o.h === 3,
+        );
+        const overlayOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === bar.x && o.y === fillY && o.h === 2,
+        );
+        return { castOp, overlayOp };
+      };
+
+      const p1HudOn = renderBarSubTrack(p1Boss, 1);
+      expect(p1HudOn.castOp?.color, 'T15 P1 HUD cast fill keeps orange').toBe(0xfb923c);
+      expect(s.bossBarHpLabel.text).toBe('1500 / 1500  [盾 210]  [蓄力可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(1);
+
+      let prevHudCastLum = -1;
+      for (const fi of flashTiers) {
+        const { castOp, overlayOp } = renderBarSubTrack(p3Boss, fi);
+        expect(castOp, `T15 P3 HUD cast fill present @ fi=${fi}`).toBeDefined();
+        expect(overlayOp, `T15 P3 HUD 2px interrupt overlay present @ fi=${fi}`).toBeDefined();
+        if (fi === 0) {
+          expect(castOp!.color).toBe(0xe8677a);
+        } else if (fi === 1) {
+          expect(castOp!.color).toBe(0xfb7185);
+          expect(castOp!.color).not.toBe(p1HudOn.castOp!.color);
+        }
+        const castBlended = blendOverBg(castOp!.color, castOp!.alpha, 0x0b0e14);
+        const castCr = wcagContrastRatio(castBlended, 0x0b0e14);
+        const castLum = relativeLuminance(castBlended);
+        const ovLum = relativeLuminance(blendOverBg(overlayOp!.color, overlayOp!.alpha, 0x0b0e14));
+        expect(castCr, `T15 P3 HUD cast CR >= 4.5:1 @ fi=${fi}`).toBeGreaterThanOrEqual(4.5);
+        expect(castLum, `T15 P3 HUD cast strictly monotonic @ fi=${fi}`).toBeGreaterThan(prevHudCastLum);
+        expect(ovLum, `T15 P3 HUD interrupt overlay brighter than cast @ fi=${fi}`).toBeGreaterThan(castLum);
+        prevHudCastLum = castLum;
+      }
+      expect(s.bossBarHpLabel.text).toBe('420 / 1500  [盾 120]  [高压可断]');
+      expect(internals.lastBossBarTelegraphTagCode).toBe(6);
+
+      // Zero 60Hz rebuilds while T15 P3 telegraph ticks down
+      const setTextSpy = vi.spyOn(s.bossBarHpLabel, 'setText');
+      const setColorSpy = vi.spyOn(s.bossBarHpLabel, 'setColor');
+      for (let f = 0; f < 60; f += 1) {
+        p3Boss.telegraphTicksLeft = Math.max(1, 31 - (f % 20));
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+      }
+      expect(setTextSpy).toHaveBeenCalledTimes(0);
+      expect(setColorSpy).toHaveBeenCalledTimes(0);
+      setTextSpy.mockRestore();
+      setColorSpy.mockRestore();
+
+      // 3C. Distinct P1 vs T15 P3 mechanic hint copy + untouched T5 Ironspine & T20 Ashencrown parity
+      const p1Hint = internals.resolveBossPhaseBannerSubtitle('tidebringer-breachfang', 1);
+      const p3Hint = internals.resolveBossPhaseBannerSubtitle('tidebringer-breachfang', 3);
+      expect(p1Hint).toBe('蓄力冲锋：集火破招致僵直');
+      expect(p3Hint).toBe('终段高压冲锋：突进+31%·集火破招致僵直');
+      expect(p3Hint).not.toBe(p1Hint);
+      expect(p3Hint).not.toMatch(/wave|zombie|僵尸/i);
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ironspine', 3)).toBe(
+        '蓄力冲锋：集火可中断蓄力',
+      );
+      expect(internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 3)).toBe(
+        '产热+18%·≥50%伤+50%｜可断冲锋',
+      );
+
+      // T5 Ironspine P3 & T20 Ashencrown P3 stay single orange edge rails (NOT T15 P3 double crimson)
+      for (const other of [
+        makeIronspineAsher({ id: 7013, formIndex: 3, x: 270, y: 260, speed: 48, telegraphKind: 'lunge_surge', telegraphTicksLeft: 20, telegraphTotalTicks: 45 }),
+        makeAshencrownAsher({ id: 7014, formIndex: 3, x: 270, y: 260, speed: 14, telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 60 }),
+      ]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, other, 270, 260, true);
+        const rails = s.worldGfx.ops.filter(
+          (o) => o.op === 'rect' && o.color !== 0x0d1015 && (o.h ?? 0) > 40 && (o.w ?? 0) <= 3,
+        );
+        expect(rails.length, `${other.kind} keeps 2 single orange edge rails`).toBe(2);
+        expect(rails[0]!.color).toBe(0xfb923c);
+      }
     });
   });
 });
