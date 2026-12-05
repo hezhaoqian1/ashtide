@@ -79,7 +79,9 @@ import {
   getThrottleTierSpec,
   isInRedlineZone,
 } from './constants.ts';
+import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
 import {
+  MAX_TOTAL_ASHERS,
   SCORCH_HEXER_STOP_TOLERANCE_PX,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
@@ -2352,18 +2354,13 @@ function maybeTriggerAsherEnrage(asher: Asher): void {
   }
 }
 
-function spawnSplitOffspring(
+function spawnOffspringUnits(
   state: SimState,
   parent: Asher,
+  childId: string,
+  count: number,
   events: SimEvent[],
 ): number {
-  const childId = parent.splitIntoId;
-  const baseCount = Math.max(0, Math.trunc(sanitizeFinite(parent.splitCount ?? 0, 0, 0, 12)));
-  const extraOffspring = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(state.cardMods.splitterExtraOffspring, 0, 0, 12)),
-  );
-  const count = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
   if (!childId || count <= 0) {
     return 0;
   }
@@ -2695,6 +2692,60 @@ function spawnSplitOffspring(
   state.tideState.spawnedCount += count;
   updateTideProgress(state);
   return count;
+}
+
+function spawnSplitOffspring(
+  state: SimState,
+  parent: Asher,
+  events: SimEvent[],
+): number {
+  const childId = parent.splitIntoId;
+  const baseCount = Math.max(0, Math.trunc(sanitizeFinite(parent.splitCount ?? 0, 0, 0, 12)));
+  const extraOffspring = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(state.cardMods.splitterExtraOffspring, 0, 0, 12)),
+  );
+  const count = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
+  if (!childId || count <= 0) {
+    return 0;
+  }
+  return spawnOffspringUnits(state, parent, childId, count, events);
+}
+
+function spawnFissionAffixOffspring(
+  state: SimState,
+  parent: Asher,
+  events: SimEvent[],
+  alreadySplitCount: number,
+): number {
+  if (parent.isBoss || parent.eliteAffix !== 'fission') {
+    return 0;
+  }
+  const affix = ASHLING_ELITE_AFFIX_BY_ID.fission;
+  const childId = affix.deathSpawnId;
+  const requested = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(affix.deathSpawnCount ?? 0, 0, 0, 12)),
+  );
+  if (!childId || requested <= 0) {
+    return 0;
+  }
+  const splitCapRemaining = Math.max(0, 24 - Math.max(0, alreadySplitCount));
+  if (splitCapRemaining <= 0) {
+    return 0;
+  }
+  let liveAshers = 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    if (state.ashers[i]!.hp > 0) {
+      liveAshers += 1;
+    }
+  }
+  const room = Math.max(0, MAX_TOTAL_ASHERS - liveAshers);
+  const count = Math.min(requested, splitCapRemaining, room);
+  if (count <= 0) {
+    return 0;
+  }
+  return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
 function computeEffectiveHardness(target: Asher): number {
@@ -3205,7 +3256,8 @@ function applyDamageToAsher(
       isBoss: asher.isBoss,
       isSplit:
         asher.archetype === 'splitter' ||
-        (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0),
+        (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) ||
+        (!asher.isBoss && asher.eliteAffix === 'fission'),
       reward: earnedReward,
     });
 
@@ -3227,6 +3279,7 @@ function applyDamageToAsher(
           other.shield = 0;
           other.splitCount = 0;
           other.splitIntoId = undefined;
+          other.eliteAffix = undefined;
           notifyAsherDiedForSplitGrid(other, otherWasAlive, state.ashers.length);
         }
       }
@@ -3437,8 +3490,12 @@ function applyDamageToAsher(
       }
     }
 
+    let splitSpawned = 0;
     if (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) {
-      spawnSplitOffspring(state, asher, events);
+      splitSpawned = spawnSplitOffspring(state, asher, events);
+    }
+    if (asher.eliteAffix === 'fission') {
+      spawnFissionAffixOffspring(state, asher, events, splitSpawned);
     }
   }
 }
@@ -15781,7 +15838,8 @@ function resolveEnemyAttackOnTurret(
     // (preserving the ember-spitter zero-event invariant in rule-cards-batch2.test.ts).
     if (
       attacker.selfDestructOnAttack === true ||
-      (attackKind === 'spit' && attacker.kind === 'scorch-hexer')
+      (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
+      (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
     ) {
       events.push({
         type: 'turret_hit',
@@ -15843,6 +15901,7 @@ function resolveEnemyAttackOnTurret(
     (safeRawDamage === 0 && isMeleeBreach) ||
     attacker.selfDestructOnAttack === true ||
     (attacker.turretHeatOnHit ?? 0) > 0 ||
+    (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake') ||
     attackKind === 'spit'
   ) {
     events.push({
@@ -16120,7 +16179,18 @@ function stepAshersAndBreaches(
               effectiveBreachMult === 1
                 ? asher.contactDamage
                 : round2(asher.contactDamage * effectiveBreachMult);
-            const heatOnHit = sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000);
+            const affixBreachHeatBonus =
+              !asher.isBoss && asher.eliteAffix === 'scorch-wake'
+                ? sanitizeFinite(
+                    ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].breachHeatBonus ?? 0,
+                    0,
+                    0,
+                    1_000_000,
+                  )
+                : 0;
+            const heatOnHit =
+              sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000) +
+              affixBreachHeatBonus;
             const evLenBeforeAttack = events.length;
             const attackResult = resolveEnemyAttackOnTurret(
               state,

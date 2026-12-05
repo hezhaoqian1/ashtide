@@ -1,3 +1,4 @@
+import type { AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef, CardArchetype } from '../data/cardsExpansion.ts';
 import type {
   CardRarity,
@@ -8,6 +9,7 @@ import type {
   TurretDelivery,
 } from '../data/types.ts';
 
+export type { AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
 export type {
   AnyUpgradeCardDef,
   CardArchetype,
@@ -159,6 +161,7 @@ export interface AsherSpec {
   readonly selfDestructOnAttack?: boolean;
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
+  readonly eliteAffix?: AshlingEliteAffixId;
 }
 
 export interface TideSpawnGroup {
@@ -306,6 +309,7 @@ export interface Asher {
   stunTicksLeft?: number;
   lastStunAppliedTick?: number;
   offscreenStaged?: boolean;
+  eliteAffix?: AshlingEliteAffixId;
 }
 
 export interface Projectile {
