@@ -385,6 +385,29 @@ const RETICLE_SHIFT_UP_OFF_COLOR = 0xc29858;
 const RETICLE_SHIFT_UP_ON_COLOR = 0xd4a664;
 const RETICLE_SHIFT_DOWN_OFF_COLOR = 0x6ca2bd;
 const RETICLE_SHIFT_DOWN_ON_COLOR = 0x7ab4d1;
+const RETICLE_RECOIL_MIN_IMPULSE_PX = 3.5;
+const RETICLE_RECOIL_MAX_IMPULSE_PX = 11.5;
+const RETICLE_RECOIL_MIN_KICK_PX = 1.1;
+const RETICLE_RECOIL_MAX_BASE_KICK_PX = 2.4;
+const RETICLE_RECOIL_REDLINE_BONUS_PX = 0.6;
+const RETICLE_RECOIL_HARD_CAP_PX = 3.0;
+const RETICLE_HIT_CONFIRM_NORMAL_MS = 95;
+const RETICLE_HIT_CONFIRM_REDLINE_MS = 105;
+const RETICLE_HIT_CONFIRM_SHIELD_BLOCK_MS = 115;
+const RETICLE_HIT_CONFIRM_CRIT_MS = 130;
+const RETICLE_HIT_CONFIRM_KILL_MS = 145;
+const RETICLE_HIT_CONFIRM_HOLD_THRESHOLD_MS = 45;
+// WCAG 2.1 SC 2.3.1: low-luminance 5-tier diagonal hit-confirm micro-ticks (max |ΔL| <= 0.0753 < 0.085 across all 72 surfaces & auras)
+const RETICLE_HIT_NORMAL_OFF_COLOR = 0xb0a490;
+const RETICLE_HIT_NORMAL_ON_COLOR = 0xc0b39e;
+const RETICLE_HIT_REDLINE_OFF_COLOR = 0xc29250;
+const RETICLE_HIT_REDLINE_ON_COLOR = 0xd4a15a;
+const RETICLE_HIT_SHIELD_BLOCK_OFF_COLOR = 0x6ca2bd;
+const RETICLE_HIT_SHIELD_BLOCK_ON_COLOR = 0x7ab4d1;
+const RETICLE_HIT_CRIT_OFF_COLOR = 0xc29e4a;
+const RETICLE_HIT_CRIT_ON_COLOR = 0xd4ae56;
+const RETICLE_HIT_KILL_OFF_COLOR = 0xc67c6a;
+const RETICLE_HIT_KILL_ON_COLOR = 0xd88974;
 const WHEEL_TRIGGER_THRESHOLD_PX = 32;
 const WHEEL_NOTCH_PX = 100;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
@@ -4502,6 +4525,9 @@ export class AshtideScene extends Phaser.Scene {
   private overheatUnlockBrightCooldownMs = 0;
   private reticleThrottleShiftMs = 0;
   private reticleThrottleShiftDir: -1 | 0 | 1 = 0;
+  private reticleHitConfirmMs = 0;
+  private reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+  private reticleHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
   private prefersReducedMotion = false;
   private readonly overheatLabelLayoutScratch = {
     reticleX: TURRET_X,
@@ -4960,6 +4986,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastReticleY = 300;
   private lastReticleColor = 0xe2e8f0;
   private lastReticleValid = false;
+  private lastReticleRecoilKickPx = 0;
   private readonly upgradeCardChromeScratch: {
     x: number;
     y: number;
@@ -5431,6 +5458,10 @@ export class AshtideScene extends Phaser.Scene {
     this.fireInputBufferMs = 0;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
+    this.lastReticleRecoilKickPx = 0;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
@@ -5668,6 +5699,8 @@ export class AshtideScene extends Phaser.Scene {
       this.heldDesktopAimPointerId = null;
       this.reticleThrottleShiftMs = 0;
       this.reticleThrottleShiftDir = 0;
+      this.reticleHitConfirmMs = 0;
+      this.reticleHitConfirmKind = 0;
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
       this.cameraShake.reset();
@@ -6399,12 +6432,16 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
+    this.lastReticleRecoilKickPx = 0;
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
     this.overheatUnlockReticleMs = 0;
     this.overheatUnlockBrightCooldownMs = 0;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -6550,6 +6587,7 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
+    this.lastReticleRecoilKickPx = 0;
     this.resetUpgradeOverlayCache();
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
@@ -6557,6 +6595,9 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatUnlockBrightCooldownMs = 0;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -10638,6 +10679,7 @@ export class AshtideScene extends Phaser.Scene {
       this.aegisDischargeBrightCooldownMs = 0;
       this.aegisDischargeFlashBright = false;
       this.lastReticleValid = false;
+      this.lastReticleRecoilKickPx = 0;
 
       this.clearHpTrailMap();
       this.hpTrailPool.length = 0;
@@ -10715,6 +10757,9 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatUnlockBrightCooldownMs = 0;
       this.reticleThrottleShiftMs = 0;
       this.reticleThrottleShiftDir = 0;
+      this.reticleHitConfirmMs = 0;
+      this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+      this.reticleHitConfirmKind = 0;
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -10761,6 +10806,68 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.reticleThrottleShiftMs = RETICLE_THROTTLE_SHIFT_MS;
     this.reticleThrottleShiftDir = dir;
+  }
+
+  private armReticleHitConfirmCue(kind: 1 | 2 | 3 | 4 | 5): void {
+    if (
+      this.armoryOpen ||
+      !this.sim ||
+      this.sim.phase !== 'combat' ||
+      this.sim.turret.overheated
+    ) {
+      return;
+    }
+    if (
+      kind >= this.reticleHitConfirmKind ||
+      this.reticleHitConfirmMs <= RETICLE_HIT_CONFIRM_HOLD_THRESHOLD_MS
+    ) {
+      const durationMs =
+        kind === 5
+          ? RETICLE_HIT_CONFIRM_KILL_MS
+          : kind === 4
+            ? RETICLE_HIT_CONFIRM_CRIT_MS
+            : kind === 3
+              ? RETICLE_HIT_CONFIRM_SHIELD_BLOCK_MS
+              : kind === 2
+                ? RETICLE_HIT_CONFIRM_REDLINE_MS
+                : RETICLE_HIT_CONFIRM_NORMAL_MS;
+      this.reticleHitConfirmKind = kind;
+      this.reticleHitConfirmMs = durationMs;
+      this.reticleHitConfirmTotalMs = durationMs;
+    }
+  }
+
+  private computeReticleRecoilKickPx(renderRecoil: number): number {
+    const turret = this.sim?.turret;
+    if (
+      !turret ||
+      turret.overheated ||
+      this.sim.phase !== 'combat' ||
+      this.armoryOpen ||
+      this.isReducedMotionActive()
+    ) {
+      return 0;
+    }
+    const recoilNorm = Number.isFinite(renderRecoil) ? clamp(renderRecoil, 0, 1) : 0;
+    if (!(recoilNorm > 0)) {
+      return 0;
+    }
+    const turretFeel = getTurretFeelProfile(turret.spec.delivery ?? 'rapid_stream');
+    const impulsePx = Number.isFinite(turretFeel.recoilImpulsePx)
+      ? turretFeel.recoilImpulsePx
+      : RETICLE_RECOIL_MIN_IMPULSE_PX;
+    const impulseNorm = clamp(
+      (impulsePx - RETICLE_RECOIL_MIN_IMPULSE_PX) /
+        (RETICLE_RECOIL_MAX_IMPULSE_PX - RETICLE_RECOIL_MIN_IMPULSE_PX),
+      0,
+      1,
+    );
+    const maxKickPx =
+      RETICLE_RECOIL_MIN_KICK_PX +
+      impulseNorm * (RETICLE_RECOIL_MAX_BASE_KICK_PX - RETICLE_RECOIL_MIN_KICK_PX);
+    const redlineBonusPx = turret.inRedlineZone ? RETICLE_RECOIL_REDLINE_BONUS_PX : 0;
+    const kick = clamp((maxKickPx + redlineBonusPx) * recoilNorm, 0, RETICLE_RECOIL_HARD_CAP_PX);
+    return Number.isFinite(kick) ? kick : 0;
   }
 
   private queueThrottleDelta(delta: number): void {
@@ -11187,6 +11294,7 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.lastReticleValid = false;
+    this.lastReticleRecoilKickPx = 0;
     this.prevHeatRatioForRedline = 0;
     this.resetUpgradeOverlayCache();
     this.resetShowcaseActionCache();
@@ -11222,6 +11330,9 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatUnlockBrightCooldownMs = 0;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -13121,6 +13232,8 @@ export class AshtideScene extends Phaser.Scene {
     let hasRunEnd = false;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
+    let tickHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+    let enteredOverheatThisTick = false;
     const activeRuleOverride = getActiveTidebringerRuleOverride(this.sim);
     const activeRuleOverrideKind = activeRuleOverride?.kind;
     let sparkBurstsThisTick = 0;
@@ -14301,10 +14414,12 @@ export class AshtideScene extends Phaser.Scene {
             ev.shieldDamage > 0 &&
             (this.hasPrePierceBlockShieldId(ev.targetId) ||
               (liveAsher !== null && liveAsher.shieldBlocksPierce === true));
+          let shieldShatteredThisHit = false;
           if (ev.shieldDamage > 0 && this.hasPreShieldedAegisId(ev.targetId)) {
             const shieldNowBroken =
               killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
+              shieldShatteredThisHit = true;
               this.ashlingShatterPool.triggerShieldShatter(
                 entityX,
                 entityY,
@@ -14354,6 +14469,38 @@ export class AshtideScene extends Phaser.Scene {
                     ? hasRedlineFireThisTick
                     : (this.sim.turret.inRedlineZone && !this.sim.turret.overheated) ||
                       this.hadRedlineProjectileInFlight;
+          const hasConfirmableShieldDamage =
+            Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0;
+          const hasConfirmableHpDamage = Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+          const dealtConfirmableHit =
+            (Number.isFinite(ev.damage) && ev.damage > 0) ||
+            hasConfirmableShieldDamage ||
+            hasConfirmableHpDamage ||
+            isPierceBlockedHit;
+          if (dealtConfirmableHit) {
+            const isShieldShatterHit =
+              shieldShatteredThisHit ||
+              (hasConfirmableShieldDamage &&
+                ((liveAsher !== null && liveAsher.shield <= 0) ||
+                  (!killedThisTick && hasConfirmableHpDamage && ev.bypassedShield !== true)));
+            const isShieldBlockHit =
+              isPierceBlockedHit ||
+              (hasConfirmableShieldDamage &&
+                !(ev.hpDamage > 0) &&
+                !isShieldShatterHit &&
+                !killedThisTick);
+            const hitConfirmKind: 1 | 2 | 3 | 4 =
+              ev.isCrit || isShieldShatterHit
+                ? 4
+                : isShieldBlockHit
+                  ? 3
+                  : isRedlineHit
+                    ? 2
+                    : 1;
+            if (hitConfirmKind > tickHitConfirmKind) {
+              tickHitConfirmKind = hitConfirmKind;
+            }
+          }
 
           const hitIdx = this.hitBatchView.length;
           let hitSlot = this.hitBatchPool[hitIdx];
@@ -14473,6 +14620,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'kill': {
+          tickHitConfirmKind = 5;
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
@@ -14607,6 +14755,9 @@ export class AshtideScene extends Phaser.Scene {
         case 'overheat': {
           turretOverheatedForHeatSpike = ev.entered;
           if (ev.entered) {
+            enteredOverheatThisTick = true;
+            this.reticleHitConfirmMs = 0;
+            this.reticleHitConfirmKind = 0;
             this.considerShake('overheat', this.sim.turret.aimAngle + Math.PI);
             this.overheatSteamTimerMs = 0;
             this.overheatMisfireCooldownMs = 240;
@@ -15692,6 +15843,20 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
       }
+    }
+
+    if (
+      enteredOverheatThisTick ||
+      hasRunEnd ||
+      hasRunEndInBatch ||
+      this.sim.turret.overheated ||
+      this.sim.phase !== 'combat' ||
+      this.armoryOpen
+    ) {
+      this.reticleHitConfirmMs = 0;
+      this.reticleHitConfirmKind = 0;
+    } else if (tickHitConfirmKind !== 0) {
+      this.armReticleHitConfirmCue(tickHitConfirmKind);
     }
 
     if (
@@ -17881,6 +18046,15 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleThrottleShiftMs = Math.max(0, this.reticleThrottleShiftMs - safeStrobeDtMs);
       if (this.reticleThrottleShiftMs <= 0) {
         this.reticleThrottleShiftDir = 0;
+      }
+    }
+    if (this.sim.phase !== 'combat' || this.armoryOpen || this.sim.turret.overheated) {
+      this.reticleHitConfirmMs = 0;
+      this.reticleHitConfirmKind = 0;
+    } else if (this.reticleHitConfirmMs > 0 && safeStrobeDtMs > 0) {
+      this.reticleHitConfirmMs = Math.max(0, this.reticleHitConfirmMs - safeStrobeDtMs);
+      if (this.reticleHitConfirmMs <= 0) {
+        this.reticleHitConfirmKind = 0;
       }
     }
     if (
@@ -22079,10 +22253,12 @@ export class AshtideScene extends Phaser.Scene {
       this.relocateSweepCalloutFromPopups(activeDamageNumbers);
     }
 
+    const recoilKickPx = overlayActive ? 0 : this.computeReticleRecoilKickPx(renderRecoil);
     this.lastReticleX = reticleX;
     this.lastReticleY = clampedReticleY;
     this.lastReticleColor = sightColor;
     this.lastReticleValid = !overlayActive;
+    this.lastReticleRecoilKickPx = recoilKickPx;
 
     if (!overlayActive) {
       const fxFastPath = typeof fx.fillTriangle === 'function';
@@ -22090,44 +22266,190 @@ export class AshtideScene extends Phaser.Scene {
       if (fxFastPath) {
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
         fx.fillStyle(0x090b10, 0.92);
-        fx.fillRect(reticleX - 15.5, clampedReticleY - 1.8, 10, 3.6);
-        fx.fillRect(reticleX + 5.5, clampedReticleY - 1.8, 10, 3.6);
-        fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5, 3.6, 10);
-        fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5, 3.6, 10);
+        fx.fillRect(reticleX - 15.5 - recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
+        fx.fillRect(reticleX + 5.5 + recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
+        fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5 - recoilKickPx, 3.6, 10);
+        fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5 + recoilKickPx, 3.6, 10);
 
         const reticleAlpha = turret.overheated ? 0.94 : 0.88;
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, reticleAlpha);
         fx.fillStyle(sightColor, reticleAlpha);
-        fx.fillRect(reticleX - 15, clampedReticleY - 0.8, 9, 1.6);
-        fx.fillRect(reticleX + 6, clampedReticleY - 0.8, 9, 1.6);
-        fx.fillRect(reticleX - 0.8, clampedReticleY - 15, 1.6, 9);
-        fx.fillRect(reticleX - 0.8, clampedReticleY + 6, 1.6, 9);
+        fx.fillRect(reticleX - 15 - recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
+        fx.fillRect(reticleX + 6 + recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
+        fx.fillRect(reticleX - 0.8, clampedReticleY - 15 - recoilKickPx, 1.6, 9);
+        fx.fillRect(reticleX - 0.8, clampedReticleY + 6 + recoilKickPx, 1.6, 9);
       } else {
         fx.lineStyle(3.6, 0x090b10, 0.92);
         strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
         fx.beginPath();
-        fx.moveTo(reticleX - 15.5, clampedReticleY);
-        fx.lineTo(reticleX - 5.5, clampedReticleY);
-        fx.moveTo(reticleX + 5.5, clampedReticleY);
-        fx.lineTo(reticleX + 15.5, clampedReticleY);
-        fx.moveTo(reticleX, clampedReticleY - 15.5);
-        fx.lineTo(reticleX, clampedReticleY - 5.5);
-        fx.moveTo(reticleX, clampedReticleY + 5.5);
-        fx.lineTo(reticleX, clampedReticleY + 15.5);
+        fx.moveTo(reticleX - 15.5 - recoilKickPx, clampedReticleY);
+        fx.lineTo(reticleX - 5.5 - recoilKickPx, clampedReticleY);
+        fx.moveTo(reticleX + 5.5 + recoilKickPx, clampedReticleY);
+        fx.lineTo(reticleX + 15.5 + recoilKickPx, clampedReticleY);
+        fx.moveTo(reticleX, clampedReticleY - 15.5 - recoilKickPx);
+        fx.lineTo(reticleX, clampedReticleY - 5.5 - recoilKickPx);
+        fx.moveTo(reticleX, clampedReticleY + 5.5 + recoilKickPx);
+        fx.lineTo(reticleX, clampedReticleY + 15.5 + recoilKickPx);
         fx.strokePath();
 
         fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
         strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
         fx.beginPath();
-        fx.moveTo(reticleX - 15, clampedReticleY);
-        fx.lineTo(reticleX - 6, clampedReticleY);
-        fx.moveTo(reticleX + 6, clampedReticleY);
-        fx.lineTo(reticleX + 15, clampedReticleY);
-        fx.moveTo(reticleX, clampedReticleY - 15);
-        fx.lineTo(reticleX, clampedReticleY - 6);
-        fx.moveTo(reticleX, clampedReticleY + 6);
-        fx.lineTo(reticleX, clampedReticleY + 15);
+        fx.moveTo(reticleX - 15 - recoilKickPx, clampedReticleY);
+        fx.lineTo(reticleX - 6 - recoilKickPx, clampedReticleY);
+        fx.moveTo(reticleX + 6 + recoilKickPx, clampedReticleY);
+        fx.lineTo(reticleX + 15 + recoilKickPx, clampedReticleY);
+        fx.moveTo(reticleX, clampedReticleY - 15 - recoilKickPx);
+        fx.lineTo(reticleX, clampedReticleY - 6 - recoilKickPx);
+        fx.moveTo(reticleX, clampedReticleY + 6 + recoilKickPx);
+        fx.lineTo(reticleX, clampedReticleY + 15 + recoilKickPx);
         fx.strokePath();
+      }
+
+      if (
+        Number.isFinite(this.reticleHitConfirmMs) &&
+        this.reticleHitConfirmMs > 0 &&
+        this.reticleHitConfirmKind > 0 &&
+        !turret.overheated &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen
+      ) {
+        const safeHitTotalMs =
+          Number.isFinite(this.reticleHitConfirmTotalMs) && this.reticleHitConfirmTotalMs > 0
+            ? this.reticleHitConfirmTotalMs
+            : RETICLE_HIT_CONFIRM_NORMAL_MS;
+        const hitProgress = 1 - clamp(this.reticleHitConfirmMs / safeHitTotalMs, 0, 1);
+        const hitFade = 1 - hitProgress * hitProgress;
+        if (hitFade > 0.01) {
+          const reducedMotion = this.isReducedMotionActive();
+          const calmMode = !flashVisible || reducedMotion;
+          const hitFlashFactor =
+            !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+          const kind = this.reticleHitConfirmKind;
+          let offColor: number;
+          let onColor: number;
+          let offAlpha: number;
+          let onAlpha: number;
+          let rInner: number;
+          let rOuter: number;
+          let tickW: number;
+          let popPx: number;
+          if (kind === 5) {
+            offColor = RETICLE_HIT_KILL_OFF_COLOR;
+            onColor = RETICLE_HIT_KILL_ON_COLOR;
+            offAlpha = 0.24;
+            onAlpha = 0.31;
+            rInner = 7.0;
+            rOuter = 14.5;
+            tickW = 2.0;
+            popPx = 2.2;
+          } else if (kind === 4) {
+            offColor = RETICLE_HIT_CRIT_OFF_COLOR;
+            onColor = RETICLE_HIT_CRIT_ON_COLOR;
+            offAlpha = 0.24;
+            onAlpha = 0.3;
+            rInner = 6.5;
+            rOuter = 13.0;
+            tickW = 1.9;
+            popPx = 1.5;
+          } else if (kind === 3) {
+            offColor = RETICLE_HIT_SHIELD_BLOCK_OFF_COLOR;
+            onColor = RETICLE_HIT_SHIELD_BLOCK_ON_COLOR;
+            offAlpha = 0.24;
+            onAlpha = 0.31;
+            rInner = 6.0;
+            rOuter = 11.5;
+            tickW = 1.8;
+            popPx = -1.2;
+          } else if (kind === 2) {
+            offColor = RETICLE_HIT_REDLINE_OFF_COLOR;
+            onColor = RETICLE_HIT_REDLINE_ON_COLOR;
+            offAlpha = 0.24;
+            onAlpha = 0.3;
+            rInner = 6.0;
+            rOuter = 11.5;
+            tickW = 1.7;
+            popPx = 1.1;
+          } else {
+            offColor = RETICLE_HIT_NORMAL_OFF_COLOR;
+            onColor = RETICLE_HIT_NORMAL_ON_COLOR;
+            offAlpha = 0.22;
+            onAlpha = 0.28;
+            rInner = 5.5;
+            rOuter = 10.5;
+            tickW = 1.6;
+            popPx = 0.8;
+          }
+          const hitColor = calmMode ? offColor : lerpColor(offColor, onColor, hitFlashFactor);
+          const hitAlpha =
+            (calmMode ? offAlpha : offAlpha + (onAlpha - offAlpha) * hitFlashFactor) * hitFade;
+          const radialPop = reducedMotion ? 0 : popPx * (1 - hitProgress);
+          const d0 = (rInner + radialPop) * Math.SQRT1_2;
+          const d1 = (rOuter + radialPop) * Math.SQRT1_2;
+          if (fxFastPath) {
+            fx.fillStyle(hitColor, hitAlpha);
+            fillThickLineFast(
+              fx,
+              reticleX + d0,
+              clampedReticleY - d0,
+              reticleX + d1,
+              clampedReticleY - d1,
+              tickW,
+              hitColor,
+              hitAlpha,
+              undefined,
+              true,
+            );
+            fillThickLineFast(
+              fx,
+              reticleX + d0,
+              clampedReticleY + d0,
+              reticleX + d1,
+              clampedReticleY + d1,
+              tickW,
+              hitColor,
+              hitAlpha,
+              undefined,
+              true,
+            );
+            fillThickLineFast(
+              fx,
+              reticleX - d0,
+              clampedReticleY + d0,
+              reticleX - d1,
+              clampedReticleY + d1,
+              tickW,
+              hitColor,
+              hitAlpha,
+              undefined,
+              true,
+            );
+            fillThickLineFast(
+              fx,
+              reticleX - d0,
+              clampedReticleY - d0,
+              reticleX - d1,
+              clampedReticleY - d1,
+              tickW,
+              hitColor,
+              hitAlpha,
+              undefined,
+              true,
+            );
+          } else {
+            fx.lineStyle(tickW, hitColor, hitAlpha);
+            fx.beginPath();
+            fx.moveTo(reticleX + d0, clampedReticleY - d0);
+            fx.lineTo(reticleX + d1, clampedReticleY - d1);
+            fx.moveTo(reticleX + d0, clampedReticleY + d0);
+            fx.lineTo(reticleX + d1, clampedReticleY + d1);
+            fx.moveTo(reticleX - d0, clampedReticleY + d0);
+            fx.lineTo(reticleX - d1, clampedReticleY + d1);
+            fx.moveTo(reticleX - d0, clampedReticleY - d0);
+            fx.lineTo(reticleX - d1, clampedReticleY - d1);
+            fx.strokePath();
+          }
+        }
       }
 
       if (
@@ -28588,7 +28910,16 @@ export class AshtideScene extends Phaser.Scene {
       const hudRx = this.lastReticleX - (cam?.scrollX ?? 0);
       const hudRy = this.lastReticleY - (cam?.scrollY ?? 0);
       const turret = this.sim.turret;
-      const rExt = turret.overheated ? 20 : 15;
+      const hudKick =
+        !turret.overheated &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen &&
+        !this.isReducedMotionActive() &&
+        Number.isFinite(this.lastReticleRecoilKickPx) &&
+        this.lastReticleRecoilKickPx > 0
+          ? Math.min(this.lastReticleRecoilKickPx, RETICLE_RECOIL_HARD_CAP_PX)
+          : 0;
+      const rExt = turret.overheated ? 20 : 15 + hudKick;
       if (
         hudRx >= 56 - rExt &&
         hudRx <= WORLD_WIDTH - 56 + rExt &&
@@ -28600,42 +28931,42 @@ export class AshtideScene extends Phaser.Scene {
         if (hudFastPath) {
           drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 3.2, 0x090b10, 0.88);
           g.fillStyle(0x090b10, 0.88);
-          g.fillRect(hudRx - 15.5, hudRy - 1.6, 10, 3.2);
-          g.fillRect(hudRx + 5.5, hudRy - 1.6, 10, 3.2);
-          g.fillRect(hudRx - 1.6, hudRy - 15.5, 3.2, 10);
-          g.fillRect(hudRx - 1.6, hudRy + 5.5, 3.2, 10);
+          g.fillRect(hudRx - 15.5 - hudKick, hudRy - 1.6, 10, 3.2);
+          g.fillRect(hudRx + 5.5 + hudKick, hudRy - 1.6, 10, 3.2);
+          g.fillRect(hudRx - 1.6, hudRy - 15.5 - hudKick, 3.2, 10);
+          g.fillRect(hudRx - 1.6, hudRy + 5.5 + hudKick, 3.2, 10);
 
           drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 1.6, ghostColor, ghostAlpha);
           g.fillStyle(ghostColor, ghostAlpha);
-          g.fillRect(hudRx - 15, hudRy - 0.8, 9, 1.6);
-          g.fillRect(hudRx + 6, hudRy - 0.8, 9, 1.6);
-          g.fillRect(hudRx - 0.8, hudRy - 15, 1.6, 9);
-          g.fillRect(hudRx - 0.8, hudRy + 6, 1.6, 9);
+          g.fillRect(hudRx - 15 - hudKick, hudRy - 0.8, 9, 1.6);
+          g.fillRect(hudRx + 6 + hudKick, hudRy - 0.8, 9, 1.6);
+          g.fillRect(hudRx - 0.8, hudRy - 15 - hudKick, 1.6, 9);
+          g.fillRect(hudRx - 0.8, hudRy + 6 + hudKick, 1.6, 9);
         } else {
           g.lineStyle(3.2, 0x090b10, 0.88);
           strokePolyRing(g, hudRx, hudRy, 10, 20);
           g.beginPath();
-          g.moveTo(hudRx - 15.5, hudRy);
-          g.lineTo(hudRx - 5.5, hudRy);
-          g.moveTo(hudRx + 5.5, hudRy);
-          g.lineTo(hudRx + 15.5, hudRy);
-          g.moveTo(hudRx, hudRy - 15.5);
-          g.lineTo(hudRx, hudRy - 5.5);
-          g.moveTo(hudRx, hudRy + 5.5);
-          g.lineTo(hudRx, hudRy + 15.5);
+          g.moveTo(hudRx - 15.5 - hudKick, hudRy);
+          g.lineTo(hudRx - 5.5 - hudKick, hudRy);
+          g.moveTo(hudRx + 5.5 + hudKick, hudRy);
+          g.lineTo(hudRx + 15.5 + hudKick, hudRy);
+          g.moveTo(hudRx, hudRy - 15.5 - hudKick);
+          g.lineTo(hudRx, hudRy - 5.5 - hudKick);
+          g.moveTo(hudRx, hudRy + 5.5 + hudKick);
+          g.lineTo(hudRx, hudRy + 15.5 + hudKick);
           g.strokePath();
 
           g.lineStyle(1.6, ghostColor, ghostAlpha);
           strokePolyRing(g, hudRx, hudRy, 10, 20);
           g.beginPath();
-          g.moveTo(hudRx - 15, hudRy);
-          g.lineTo(hudRx - 6, hudRy);
-          g.moveTo(hudRx + 6, hudRy);
-          g.lineTo(hudRx + 15, hudRy);
-          g.moveTo(hudRx, hudRy - 15);
-          g.lineTo(hudRx, hudRy - 6);
-          g.moveTo(hudRx, hudRy + 6);
-          g.lineTo(hudRx, hudRy + 15);
+          g.moveTo(hudRx - 15 - hudKick, hudRy);
+          g.lineTo(hudRx - 6 - hudKick, hudRy);
+          g.moveTo(hudRx + 6 + hudKick, hudRy);
+          g.lineTo(hudRx + 15 + hudKick, hudRy);
+          g.moveTo(hudRx, hudRy - 15 - hudKick);
+          g.lineTo(hudRx, hudRy - 6 - hudKick);
+          g.moveTo(hudRx, hudRy + 6 + hudKick);
+          g.lineTo(hudRx, hudRy + 15 + hudKick);
           g.strokePath();
         }
 
@@ -34069,6 +34400,9 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
     this.clearArmoryRestartConfirm();
     if (applyEntryInputLock && (mode === 'unlock' || this.touchTracker.isTouchModeActive())) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
@@ -34390,6 +34724,10 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
+    this.reticleHitConfirmMs = 0;
+    this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
+    this.reticleHitConfirmKind = 0;
+    this.lastReticleRecoilKickPx = 0;
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
