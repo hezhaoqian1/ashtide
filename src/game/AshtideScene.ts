@@ -2173,6 +2173,7 @@ export function drawPrecomputedRingFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  forceFilledCanvas2D = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -2270,7 +2271,7 @@ export function drawPrecomputedRingFast(
     g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
     return;
   }
-  if (useClip) {
+  if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
     const firstOutX = cx + table[0]! * outerR;
@@ -23270,7 +23271,7 @@ export class AshtideScene extends Phaser.Scene {
             overlayClip,
           );
         }
-      } else if (!isWarden && this.activeLaw2TempoSurge) {
+      } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
         const lawColor = flashVisible
           ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
           : 0xf2a824;
@@ -25810,7 +25811,7 @@ export class AshtideScene extends Phaser.Scene {
           overlayClip,
         );
       }
-    } else if (!isWarden && this.activeLaw2TempoSurge) {
+    } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
       const lawColor = flashVisible
         ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
         : 0xf2a824;
@@ -28793,7 +28794,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 2. Splitter 2-way (cinder-brood) & 3-way (fissure-husk) rupture rings & biological filaments (single ring on !bright so |ΔL| < 0.09)
+    // 2. Splitter 2-way (cinder-brood) & 3-way (fissure-husk) rupture rings & biological filaments (bright-only 0x0d1015 dark backing; single unbacked ring on !bright so |ΔL| < 0.09)
     if (splits.length > 0) {
       const broodEmberColor =
         effFlash > 0 ? lerpColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
@@ -28811,6 +28812,65 @@ export class AshtideScene extends Phaser.Scene {
         const filamentColor = this.isCinderBroodSplitBurst(burst)
           ? broodEmberColor
           : burst.filamentColor;
+        // Pass 1 (bright-only): 0x0d1015 dark contour backing strictly BEFORE colored ring & filaments
+        if (splitBright) {
+          const splitBackAlpha = clamp(burst.alpha * 1.25, 0, 0.86);
+          drawPrecomputedRingFast(
+            fx,
+            burst.x,
+            burst.y,
+            burst.ringRadius,
+            14,
+            4.8,
+            0x0d1015,
+            splitBackAlpha,
+            splitClip,
+            true,
+          );
+          fillThickLineFast(
+            fx,
+            burst.x,
+            burst.y,
+            burst.f0x,
+            burst.f0y,
+            4.6,
+            0x0d1015,
+            splitBackAlpha,
+            splitClip,
+          );
+          if (burst.splitCount !== 2) {
+            if (Math.abs(burst.f1x - burst.x) <= 1e-4) {
+              const topY = Math.min(burst.y, burst.f1y) - 1.1;
+              const botY = Math.max(burst.y, burst.f1y) + 1.1;
+              fx.fillStyle(0x0d1015, splitBackAlpha);
+              fillClippedRectFast(fx, burst.x - 2.3, topY, 4.6, botY - topY, splitClip);
+            } else {
+              fillThickLineFast(
+                fx,
+                burst.x,
+                burst.y,
+                burst.f1x,
+                burst.f1y,
+                4.6,
+                0x0d1015,
+                splitBackAlpha,
+                splitClip,
+              );
+            }
+          }
+          fillThickLineFast(
+            fx,
+            burst.x,
+            burst.y,
+            burst.f2x,
+            burst.f2y,
+            4.6,
+            0x0d1015,
+            splitBackAlpha,
+            splitClip,
+          );
+        }
+        // Pass 2: colored rupture ring & (on bright) biological filaments + optional flash core
         drawPrecomputedRingFast(
           fx,
           burst.x,
@@ -28821,6 +28881,7 @@ export class AshtideScene extends Phaser.Scene {
           burst.ringColor,
           splitAlpha,
           splitClip,
+          true,
         );
         if (splitBright) {
           fillThickLineFast(

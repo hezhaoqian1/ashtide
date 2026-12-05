@@ -2281,7 +2281,7 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
   // Non-stacking global escort mitigation from Ashencrown Phase 2 ruleOverride (swarm_tempo_surge)
   // Uses O(1) step-scoped rule-boss cache whenever stepSim or aura batching is active.
   const activeLaw = resolveActiveTidebringerRuleOverride(state);
-  if (activeLaw?.kind === 'swarm_tempo_surge') {
+  if (activeLaw?.kind === 'swarm_tempo_surge' && target.bulwarkAura === undefined) {
     const lawDr = clamp(sanitizeFinite(activeLaw.escortDamageReduction, 0, 0, 0.5), 0, 0.5);
     if (lawDr > bestDr) {
       bestDr = lawDr;
@@ -8552,7 +8552,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 }
 
 function canStationaryLateralSeparate(asher: Asher): boolean {
-  return !asher.isBoss && asher.speed > 0 && (asher.stopRange ?? 0) > 0;
+  return (
+    !asher.isBoss &&
+    asher.speed > 0 &&
+    (asher.stopRange ?? 0) > 0 &&
+    (asher.stunTicksLeft ?? 0) <= 0
+  );
 }
 
 function computeBossEffectiveStepY(m: Asher): number {
@@ -10495,7 +10500,7 @@ function partStationarySpittersForMovingBosses(
     let affectedCount = 0;
     for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
       const s = stationary[sIdx]!;
-      if (s.isBoss || !((s.stopRange ?? 0) > 0) || !(s.speed > 0)) {
+      if (!canStationaryLateralSeparate(s)) {
         continue;
       }
       const sumR = boss.radius + s.radius;
@@ -13639,6 +13644,7 @@ function runSepPassMovingPairs(
   let hadSevereCrush = (initFlags & 2) !== 0;
   let hadCriticalCrush = (initFlags & 8) !== 0;
   let anyMovingOverlap = false;
+  let hadPolishMove = false;
 
   const reverseSweep = (stationaryLen > 0 || enableOffscreenBrake) && (sepPass & 1) === 1;
   // On late corrective passes (sepPass >= 3) near stationary obstacles,
@@ -13688,19 +13694,24 @@ function runSepPassMovingPairs(
     const minDist = sumR * ASHER_SEPARATION_RATIO;
     let ax = mX[i]!;
     let bx = mX[j]!;
+    const origAX = ax;
+    const origBX = bx;
     const dx = ax - bx;
     if (dx >= minDist || dx <= -minDist) {
       continue;
     }
     let ay = mY[i]!;
     let by = mY[j]!;
+    if (isDampedCrushPolish && (ay <= 0 || by <= 0)) {
+      continue;
+    }
     const dy = ay - by;
     if (dy >= minDist || dy <= -minDist) {
       continue;
     }
     const distSq = dx * dx + dy * dy;
     const activeDist =
-      lateActiveRatio < 1 && hasStat && ay > 20 && by > 20
+      isDampedCrushPolish || (lateActiveRatio < 1 && hasStat && ay > 20 && by > 20)
         ? minDist * lateActiveRatio
         : minDist;
     if (distSq >= activeDist * activeDist) {
@@ -13860,10 +13871,10 @@ function runSepPassMovingPairs(
     // Never shove a spitter-blocked neighbor sideways into a stationary spitter's mid-body
     // or into another mover occupying the escape side; wall-merge right-of-way only applies
     // when neck-and-neck and the escape side is clear.
-    if (aWallMergeRightOfWay) {
+    if (!isDampedCrushPolish && aWallMergeRightOfWay) {
       aWallMergeRightOfWay = isWallMergeEscapeClear(i, j, bx, by, br, -dirX, stationaryLen, maxRadius);
     }
-    if (bWallMergeRightOfWay) {
+    if (!isDampedCrushPolish && bWallMergeRightOfWay) {
       bWallMergeRightOfWay = isWallMergeEscapeClear(i, j, ax, ay, ar, dirX, stationaryLen, maxRadius);
     }
     const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
@@ -14043,6 +14054,13 @@ function runSepPassMovingPairs(
         if (rebStepB > 1e-6) {
           bx = clampMoverX(bx + rebDirB * rebStepB, br, preXB, roadLeft, roadRight);
         }
+      }
+      if (
+        isDampedCrushPolish &&
+        !hadPolishMove &&
+        (Math.abs(ax - origAX) > 1e-6 || Math.abs(bx - origBX) > 1e-6)
+      ) {
+        hadPolishMove = true;
       }
       mX[i] = ax;
       mX[j] = bx;
@@ -14224,10 +14242,35 @@ function runSepPassMovingPairs(
     }
   }
   // Post-pass verification over candidate pairs so mid-pass re-compression by later pairs
-  // can never mask a severe (< 0.64 * minDist) or critical (< 0.585 * minDist, checked on sepPass >= 5)
+  // can never mask a severe (< 0.64 * minDist) or critical (< 0.585 * minDist, checked on polish passes)
   // crush and trigger premature early exit.
-  const needCriticalCheck = sepPass >= 5 && !hadCriticalCrush;
-  if (!hadDeepOverlap || !hadSevereCrush || needCriticalCheck) {
+  if (isDampedCrushPolish) {
+    if (hadPolishMove) {
+      for (let p = 0; p < pairCount; p += 1) {
+        const i = pA[p]!;
+        const j = pB[p]!;
+        const ayPost = mY[i]!;
+        const byPost = mY[j]!;
+        if (ayPost <= 0 || byPost <= 0) {
+          continue;
+        }
+        const minDist = (mR[i]! + mR[j]!) * ASHER_SEPARATION_RATIO;
+        const fdx = mX[i]! - mX[j]!;
+        if (fdx >= minDist || fdx <= -minDist) {
+          continue;
+        }
+        const fdy = ayPost - byPost;
+        if (fdy >= minDist || fdy <= -minDist) {
+          continue;
+        }
+        const critDist = minDist * 0.585;
+        if (fdx * fdx + fdy * fdy < critDist * critDist) {
+          hadCriticalCrush = true;
+          break;
+        }
+      }
+    }
+  } else if (!hadDeepOverlap || !hadSevereCrush) {
     for (let p = 0; p < pairCount; p += 1) {
       const i = pA[p]!;
       const j = pB[p]!;
@@ -14245,13 +14288,7 @@ function runSepPassMovingPairs(
         hadDeepOverlap = true;
         if (fDistSq < (minDist * 0.64) * (minDist * 0.64)) {
           hadSevereCrush = true;
-          if (!needCriticalCheck) {
-            break;
-          }
-          if (fDistSq < (minDist * 0.585) * (minDist * 0.585)) {
-            hadCriticalCrush = true;
-            break;
-          }
+          break;
         }
       }
     }
@@ -14261,7 +14298,8 @@ function runSepPassMovingPairs(
     (hadDeepOverlap ? 1 : 0) |
     (hadSevereCrush ? 2 : 0) |
     (anyMovingOverlap ? 4 : 0) |
-    (hadCriticalCrush ? 8 : 0)
+    (hadCriticalCrush ? 8 : 0) |
+    (hadPolishMove ? 16 : 0)
   );
 }
 
@@ -14747,6 +14785,9 @@ function separateMovingAshers(
   movingNonBossCount = 0;
   movingNonBossMaxR = 0;
   let anyOffscreenStaged = false;
+  let hasRecentlyWokenStunnedMover = false;
+  const hasCapacitorStrike = state.expansionMods?.hasCapacitorStrike === true;
+  const capStunGraceWindow = (state.expansionMods?.capacitorStunDurationTicks ?? 30) + 15;
   for (let i = 0; i < movingLen; i += 1) {
     const m = movingScratch[i]!;
     const mr = m.radius;
@@ -14771,6 +14812,16 @@ function separateMovingAshers(
       movingBossCount += 1;
     } else {
       mIsBossScratch[i] = 0;
+      if (
+        hasCapacitorStrike &&
+        !hasRecentlyWokenStunnedMover &&
+        m.stunTicksLeft === 0 &&
+        (m.lastStunAppliedTick === undefined ||
+          m.lastStunAppliedTick < 0 ||
+          state.tick - m.lastStunAppliedTick <= capStunGraceWindow)
+      ) {
+        hasRecentlyWokenStunnedMover = true;
+      }
       if (movingPreYScratch[i]! < -mr - 1e-6 && m.offscreenStaged !== true) {
         m.offscreenStaged = true;
       }
@@ -15189,18 +15240,23 @@ function separateMovingAshers(
   // Passes 6-9 propagate chain slack at 0.72; passes 10-15 isolate remaining <0.61 crushes from
   // already-legal 0.62..0.70 flanks against the final post-brake mY coordinates (zero phantom Y).
   const allowStunCrushPolish =
-    hasStunnedImmovStat || state.expansionMods?.hasCapacitorStrike === true;
+    hasStunnedImmovStat || (hasCapacitorStrike && hasRecentlyWokenStunnedMover);
   if (allowStunCrushPolish && pairCount > 0) {
     let hasPostBrakeCriticalCrush = false;
     for (let p = 0; p < pairCount; p += 1) {
       const pi = pairAScratch[p]!;
       const pj = pairBScratch[p]!;
+      const pyi = mYScratch[pi]!;
+      const pyj = mYScratch[pj]!;
+      if (pyi <= 0 || pyj <= 0) {
+        continue;
+      }
       const pMinDist = (mRScratch[pi]! + mRScratch[pj]!) * ASHER_SEPARATION_RATIO;
       const pdx = mXScratch[pi]! - mXScratch[pj]!;
       if (pdx >= pMinDist || pdx <= -pMinDist) {
         continue;
       }
-      const pdy = mYScratch[pi]! - mYScratch[pj]!;
+      const pdy = pyi - pyj;
       if (pdy >= pMinDist || pdy <= -pMinDist) {
         continue;
       }
@@ -15222,7 +15278,7 @@ function separateMovingAshers(
           0,
           anyOffscreenStaged,
         );
-        if ((polishFlags & 8) === 0) {
+        if ((polishFlags & 8) === 0 || (polishFlags & 16) === 0) {
           break;
         }
       }
@@ -15405,6 +15461,7 @@ function steerAshersOutOfBossCorridor(state: SimState): void {
     if (
       asher.isBoss ||
       asher.hp <= 0 ||
+      (asher.stunTicksLeft ?? 0) > 0 ||
       !(asher.vy > 0 || (asher.vy === 0 && asher.speed > 0 && (asher.stopRange ?? 0) > 0)) ||
       !(asher.y < BOSS_PARTING_MAX_Y)
     ) {
@@ -16059,6 +16116,18 @@ function stepAshersAndBreaches(
         ) {
           asher.vx = 0;
           asher.vy = 0;
+          if (
+            !asher.isBoss &&
+            asher.tidebringerId === undefined &&
+            (asher.stunTicksLeft ?? 0) > 0 &&
+            (asher.turretHeatOnHit ?? 0) > 0 &&
+            (asher.rangedAttackIntervalTicks ?? 0) > 0
+          ) {
+            asher.rangedCooldownTicks = clampRangedReentryCooldown(
+              asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
+              asher.rangedAttackIntervalTicks!,
+            );
+          }
         } else if (isBossEntering(asher)) {
           const bossEngageY = getBossEngageY(asher);
           const safeBossSpeed = sanitizeFinite(asher.speed, 0, 0, 5_000);
