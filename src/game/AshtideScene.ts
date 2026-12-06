@@ -4683,6 +4683,9 @@ export class AshtideScene extends Phaser.Scene {
   };
   private bossCacheAshersRef: readonly Asher[] | null = null;
   private bossCacheAsherIndex = -1;
+  private bossCacheSimTick = -1;
+  private bossCacheAsherLen = -1;
+  private bossCacheLivingBossCount = -1;
   private renderWorldHasActiveBossScan = false;
   private readonly activeBossScratch: Asher[] = [];
   private readonly summonedEscortScratch: Asher[] = [];
@@ -12133,6 +12136,9 @@ export class AshtideScene extends Phaser.Scene {
   private resetBossHudCache(): void {
     this.bossCacheAshersRef = null;
     this.bossCacheAsherIndex = -1;
+    this.bossCacheSimTick = -1;
+    this.bossCacheAsherLen = -1;
+    this.bossCacheLivingBossCount = -1;
     this.renderWorldHasActiveBossScan = false;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
@@ -13518,61 +13524,52 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private resolveBossHeatFlareAdd(boss: Asher | null): number {
+    if (
+      boss !== null &&
+      boss.isBoss &&
+      boss.hp > 0 &&
+      boss.telegraphKind === 'heat_flare' &&
+      (boss.telegraphTicksLeft ?? 0) > 0
+    ) {
+      const def =
+        boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+      const phaseDef = def?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+      const pressure = phaseDef?.pressure;
+      if (pressure && pressure.kind === 'heat_flare' && Number.isFinite(pressure.turretHeatAdd)) {
+        return Math.max(0, pressure.turretHeatAdd);
+      }
+      return 18;
+    }
+    return 0;
+  }
+
   private getActiveBossHeatFlareAdd(): number {
-    const ashers = this.renderWorldHasActiveBossScan
-      ? this.activeBossScratch
-      : this.sim?.ashers;
+    if (this.renderWorldHasActiveBossScan) {
+      const bosses = this.activeBossScratch;
+      for (let i = 0; i < bosses.length; i += 1) {
+        const add = this.resolveBossHeatFlareAdd(bosses[i] ?? null);
+        if (add > 0) {
+          return add;
+        }
+      }
+      return 0;
+    }
+    const ashers = this.sim?.ashers;
     if (!ashers || ashers.length === 0) {
       return 0;
     }
-    if (!this.renderWorldHasActiveBossScan) {
-      const cachedBoss = this.bossInputScratch.activeBoss;
-      const cachedIdx = this.bossCacheAsherIndex;
-      if (
-        cachedBoss !== null &&
-        this.bossCacheAshersRef === ashers &&
-        this.bossInputScratch.tide === this.sim.tide &&
-        cachedIdx >= 0 &&
-        cachedIdx < ashers.length &&
-        ashers[cachedIdx] === cachedBoss &&
-        cachedBoss.isBoss &&
-        cachedBoss.hp > 0
-      ) {
-        if (
-          cachedBoss.telegraphKind === 'heat_flare' &&
-          (cachedBoss.telegraphTicksLeft ?? 0) > 0
-        ) {
-          const def =
-            cachedBoss.tidebringerId !== undefined
-              ? TIDEBRINGER_BY_ID[cachedBoss.tidebringerId]
-              : undefined;
-          const phaseDef = def?.phases[Math.max(0, (cachedBoss.formIndex ?? 1) - 1)];
-          const pressure = phaseDef?.pressure;
-          if (pressure && pressure.kind === 'heat_flare' && Number.isFinite(pressure.turretHeatAdd)) {
-            return Math.max(0, pressure.turretHeatAdd);
-          }
-          return 18;
-        }
-        return 0;
-      }
+    this.syncBossCacheForCurrentTick();
+    if (this.bossCacheLivingBossCount === 0) {
+      return 0;
+    }
+    if (this.bossCacheLivingBossCount === 1) {
+      return this.resolveBossHeatFlareAdd(this.bossInputScratch.activeBoss);
     }
     for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i];
-      if (
-        a &&
-        a.isBoss &&
-        a.hp > 0 &&
-        a.telegraphKind === 'heat_flare' &&
-        (a.telegraphTicksLeft ?? 0) > 0
-      ) {
-        const def =
-          a.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[a.tidebringerId] : undefined;
-        const phaseDef = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
-        const pressure = phaseDef?.pressure;
-        if (pressure && pressure.kind === 'heat_flare' && Number.isFinite(pressure.turretHeatAdd)) {
-          return Math.max(0, pressure.turretHeatAdd);
-        }
-        return 18;
+      const add = this.resolveBossHeatFlareAdd(ashers[i] ?? null);
+      if (add > 0) {
+        return add;
       }
     }
     return 0;
@@ -19976,9 +19973,21 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Update delayed white HP damage trails
-      for (let i = 0; i < this.sim.ashers.length; i += 1) {
-        const asher = this.sim.ashers[i]!;
+      // Update delayed white HP damage trails (and refresh Boss cache in the same single pass [R37-1])
+      const hpTrailAshers = this.sim.ashers;
+      const hpTrailAsherLen = hpTrailAshers.length;
+      let hpTrailFirstBoss: Asher | null = null;
+      let hpTrailFirstBossIdx = -1;
+      let hpTrailLivingBossCount = 0;
+      for (let i = 0; i < hpTrailAsherLen; i += 1) {
+        const asher = hpTrailAshers[i]!;
+        if (asher.isBoss && asher.hp > 0) {
+          if (hpTrailLivingBossCount === 0) {
+            hpTrailFirstBoss = asher;
+            hpTrailFirstBossIdx = i;
+          }
+          hpTrailLivingBossCount += 1;
+        }
         const curRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
         const trail = this.hpTrailMap.get(asher.id);
         if (trail === undefined) {
@@ -19994,6 +20003,13 @@ export class AshtideScene extends Phaser.Scene {
           trail.holdMs = 0;
         }
       }
+      this.bossCacheAshersRef = hpTrailAshers;
+      this.bossCacheSimTick = this.sim.tick;
+      this.bossCacheAsherLen = hpTrailAsherLen;
+      this.bossInputScratch.tide = this.sim.tide;
+      this.bossCacheLivingBossCount = hpTrailLivingBossCount;
+      this.bossInputScratch.activeBoss = hpTrailFirstBoss;
+      this.bossCacheAsherIndex = hpTrailLivingBossCount === 1 ? hpTrailFirstBossIdx : -1;
       const liveAsherCount = this.sim.ashers.length;
       if (this.idStringCache.size > 0) {
         this.idCachePruneFrames += 1;
@@ -20388,16 +20404,22 @@ export class AshtideScene extends Phaser.Scene {
       holdingClimaxBarDrain
     ) {
       let activeBoss: Asher | null = null;
-      let activeBossIdx = -1;
+      let activeLaw: TidebringerRuleOverride | null = null;
       if (!holdingClimaxBarDrain) {
-        for (let i = 0; i < this.sim.ashers.length; i += 1) {
-          const a = this.sim.ashers[i]!;
-          if (a.isBoss && a.hp > 0) {
-            activeBoss = a;
-            activeBossIdx = i;
-            break;
-          }
-        }
+        this.syncBossCacheForCurrentTick();
+        activeBoss = this.bossInputScratch.activeBoss;
+        activeLaw =
+          this.bossCacheLivingBossCount === 0
+            ? null
+            : this.bossCacheLivingBossCount === 1
+              ? this.resolveBossRuleOverride(activeBoss)
+              : getActiveTidebringerRuleOverride(this.sim);
+      } else {
+        this.bossCacheAshersRef = null;
+        this.bossCacheAsherIndex = -1;
+        this.bossCacheSimTick = -1;
+        this.bossCacheAsherLen = -1;
+        this.bossCacheLivingBossCount = -1;
       }
       this.bossInputScratch.tide = this.sim.tide;
       this.bossInputScratch.tideTick = this.sim.tideState.tideTick;
@@ -20406,9 +20428,9 @@ export class AshtideScene extends Phaser.Scene {
         : this.sim.tideState.pendingSpawns;
       this.bossInputScratch.activeBoss = activeBoss;
       this.bossInputScratch.topHudBottomY =
-        activeBoss !== null && hasTidebringerRuleOverride(activeBoss) ? 130 : undefined;
-      this.bossCacheAshersRef = this.sim.ashers;
-      this.bossCacheAsherIndex = activeBossIdx;
+        activeLaw !== null || (activeBoss !== null && hasTidebringerRuleOverride(activeBoss))
+          ? 130
+          : undefined;
       const bossState = this.bossPresentation.update(
         this.bossInputScratch as BossPresentationInput,
         controllerStrobeDtMs,
@@ -20430,8 +20452,7 @@ export class AshtideScene extends Phaser.Scene {
         ? Math.ceil(216 + bossState.warning.bannerSlideOffsetY + 68)
         : 0;
       const barVisible = bossState.bar.visible && bossState.bar.alpha > 0.01;
-      const lawBadgeActive =
-        !holdingClimaxBarDrain && barVisible && this.resolveBossRuleOverride(activeBoss) !== null;
+      const lawBadgeActive = !holdingClimaxBarDrain && barVisible && activeLaw !== null;
       if (!lawBadgeActive) {
         this.clearActiveBossLawSweep();
       }
@@ -22616,6 +22637,9 @@ export class AshtideScene extends Phaser.Scene {
       this.bossInputScratch.tide = this.sim.tide;
       this.bossCacheAshersRef = this.sim.ashers;
       this.bossCacheAsherIndex = activeBossCount === 1 ? firstLivingBossIdx : -1;
+      this.bossCacheSimTick = this.sim.tick;
+      this.bossCacheAsherLen = activeCount;
+      this.bossCacheLivingBossCount = activeBossCount;
       this.syncDamageNumberBossSilhouette(renderAlpha, firstLivingBoss);
 
       // Pass 2 (Non-Boss Ashers; collect tethered escorts into reusable scratch arrays so halos draw AFTER all fodder)
@@ -25075,14 +25099,84 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private findActiveLivingBoss(): Asher | null {
-    for (let i = 0; i < this.sim.ashers.length; i += 1) {
-      const a = this.sim.ashers[i]!;
-      if (a.isBoss && a.hp > 0) {
-        return a;
+  private isBossCacheValidForCurrentTick(): boolean {
+    const sim = this.sim;
+    if (!sim || this.bossCacheLivingBossCount < 0) {
+      return false;
+    }
+    const ashers = sim.ashers;
+    if (
+      this.bossCacheAshersRef !== ashers ||
+      this.bossCacheSimTick !== sim.tick ||
+      this.bossCacheAsherLen !== ashers.length ||
+      this.bossInputScratch.tide !== sim.tide
+    ) {
+      return false;
+    }
+    if (this.bossCacheLivingBossCount === 0) {
+      return this.bossInputScratch.activeBoss === null;
+    }
+    if (this.bossCacheLivingBossCount === 1) {
+      const cachedBoss = this.bossInputScratch.activeBoss;
+      const cachedIdx = this.bossCacheAsherIndex;
+      return (
+        cachedBoss !== null &&
+        cachedIdx >= 0 &&
+        cachedIdx < ashers.length &&
+        ashers[cachedIdx] === cachedBoss &&
+        cachedBoss.isBoss &&
+        cachedBoss.hp > 0
+      );
+    }
+    const cachedBoss = this.bossInputScratch.activeBoss;
+    return cachedBoss !== null && cachedBoss.isBoss && cachedBoss.hp > 0;
+  }
+
+  private refreshBossCacheNow(): void {
+    const sim = this.sim;
+    if (!sim) {
+      this.bossCacheAshersRef = null;
+      this.bossCacheAsherIndex = -1;
+      this.bossCacheSimTick = -1;
+      this.bossCacheAsherLen = -1;
+      this.bossCacheLivingBossCount = -1;
+      this.bossInputScratch.activeBoss = null;
+      return;
+    }
+    const ashers = sim.ashers;
+    const len = ashers.length;
+    let firstBoss: Asher | null = null;
+    let firstIdx = -1;
+    let livingBossCount = 0;
+    for (let i = 0; i < len; i += 1) {
+      const a = ashers[i];
+      if (a && a.isBoss && a.hp > 0) {
+        if (livingBossCount === 0) {
+          firstBoss = a;
+          firstIdx = i;
+        }
+        livingBossCount += 1;
       }
     }
-    return null;
+    this.bossCacheAshersRef = ashers;
+    this.bossCacheSimTick = sim.tick;
+    this.bossCacheAsherLen = len;
+    this.bossInputScratch.tide = sim.tide;
+    this.bossCacheLivingBossCount = livingBossCount;
+    this.bossInputScratch.activeBoss = firstBoss;
+    this.bossCacheAsherIndex = livingBossCount === 1 ? firstIdx : -1;
+  }
+
+  private syncBossCacheForCurrentTick(): void {
+    if (this.isBossCacheValidForCurrentTick()) {
+      return;
+    }
+    this.refreshBossCacheNow();
+  }
+
+  private findActiveLivingBoss(): Asher | null {
+    this.refreshBossCacheNow();
+    return this.bossInputScratch.activeBoss;
   }
 
   private resolveBossRuleOverride(boss: Asher | null): TidebringerRuleOverride | null {
@@ -25107,19 +25201,12 @@ export class AshtideScene extends Phaser.Scene {
     if (ashers.length === 0) {
       return null;
     }
-    const cachedBoss = this.bossInputScratch.activeBoss;
-    const cachedIdx = this.bossCacheAsherIndex;
-    if (
-      cachedBoss !== null &&
-      this.bossCacheAshersRef === ashers &&
-      this.bossInputScratch.tide === this.sim.tide &&
-      cachedIdx >= 0 &&
-      cachedIdx < ashers.length &&
-      ashers[cachedIdx] === cachedBoss &&
-      cachedBoss.isBoss &&
-      cachedBoss.hp > 0
-    ) {
-      return this.resolveBossRuleOverride(cachedBoss);
+    this.syncBossCacheForCurrentTick();
+    if (this.bossCacheLivingBossCount === 0) {
+      return null;
+    }
+    if (this.bossCacheLivingBossCount === 1) {
+      return this.resolveBossRuleOverride(this.bossInputScratch.activeBoss);
     }
     return getActiveTidebringerRuleOverride(this.sim);
   }
@@ -28212,8 +28299,9 @@ export class AshtideScene extends Phaser.Scene {
             bossHudClip.maxY,
             lungeSnareMult,
           );
-          const lungeTerminusFrontY = Math.min(bossHudClip.maxY, lungeTerminusCenterY + r);
-          const maxChevTipY = lungeTerminusFrontY - 6;
+          const lungeTerminusFrontY = Math.min(bossHudClip.maxY, lungeTerminusCenterY + lungePhysRadius);
+          const lungeIsWallDanger = lungeTerminusCenterY >= bossHudClip.maxY - 0.5;
+          const maxChevTipY = lungeTerminusFrontY - (lungeIsWallDanger ? 11.5 : 6);
           const effInterruptThr = this.resolveBossEffectiveInterruptThreshold(asher);
           const arcTroughW = effInterruptThr >= 0.07 || wardenForm >= 3 ? 8.5 : 6.5;
           const minChevTopY = cy + interruptArcR + arcTroughW * 0.5 + 1.6 + 2.0;
@@ -28226,9 +28314,9 @@ export class AshtideScene extends Phaser.Scene {
             let topY = cyChev - 8;
             let tipY = cyChev + 4;
             if (tipY > maxChevTipY) {
-              if (c === 0 && maxChevTipY - minChevTopY >= 11) {
+              if (c === 0 && maxChevTipY - minChevTopY >= 8.5) {
                 const availCorridor = maxChevTipY - minChevTopY;
-                const compactDrop = Math.min(10, Math.max(7, availCorridor - 2));
+                const compactDrop = Math.min(10, Math.max(6, availCorridor - 1.5));
                 topY = minChevTopY + (availCorridor - compactDrop) * 0.5;
                 tipY = topY + compactDrop;
               } else {
@@ -33551,13 +33639,11 @@ export class AshtideScene extends Phaser.Scene {
     }
     let boss: Asher | null = activeBossOverride !== undefined ? activeBossOverride : null;
     if (activeBossOverride === undefined) {
-      const ashers = this.sim.ashers;
-      for (let i = 0; i < ashers.length; i += 1) {
-        const a = ashers[i]!;
-        if (a.isBoss && a.hp > 0) {
-          boss = a;
-          break;
-        }
+      if (this.renderWorldHasActiveBossScan) {
+        boss = this.activeBossScratch.length > 0 ? this.activeBossScratch[0]! : null;
+      } else {
+        this.syncBossCacheForCurrentTick();
+        boss = this.bossInputScratch.activeBoss;
       }
     }
     if (boss === null || boss.hp <= 0) {
@@ -34155,26 +34241,20 @@ export class AshtideScene extends Phaser.Scene {
     if (barVisible) {
       if (this.renderWorldHasActiveBossScan) {
         activeBoss = this.activeBossScratch.length > 0 ? this.activeBossScratch[0]! : null;
+      } else if (this.isBossCacheValidForCurrentTick()) {
+        activeBoss = this.bossInputScratch.activeBoss;
       } else {
-        const cachedBoss = this.bossInputScratch.activeBoss;
-        const cachedIdx = this.bossCacheAsherIndex;
-        activeBoss =
-          cachedBoss !== null &&
-          this.bossCacheAshersRef === this.sim.ashers &&
-          this.bossInputScratch.tide === this.sim.tide &&
-          cachedIdx >= 0 &&
-          cachedIdx < this.sim.ashers.length &&
-          this.sim.ashers[cachedIdx] === cachedBoss &&
-          cachedBoss.isBoss &&
-          cachedBoss.hp > 0
-            ? cachedBoss
-            : this.findActiveLivingBoss();
+        activeBoss = this.findActiveLivingBoss();
       }
     }
     const activeLaw = barVisible
       ? this.renderWorldHasActiveBossScan
         ? getActiveTidebringerRuleOverrideFromAshers(this.activeBossScratch)
-        : this.resolveBossRuleOverride(activeBoss)
+        : this.bossCacheLivingBossCount === 0
+          ? null
+          : this.bossCacheLivingBossCount === 1
+            ? this.resolveBossRuleOverride(activeBoss)
+            : getActiveTidebringerRuleOverride(this.sim)
       : null;
     this.syncDamageNumberTopBound(barVisible, warningPlateBottomY, activeLaw !== null);
     const flashVisible =
