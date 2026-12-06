@@ -3587,6 +3587,86 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(touchCloseHit.y - bandBottom).toBe(2);
   });
 
+  it('Wave-27B R14-B-1: OnboardingFlowController treats boss_intro as non-live phase in getViewState and freezes timers/confirm toast in step()', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Step 1 ('aim'): boss_intro hides banner/cue while combat and intermission show them
+    for (const isTouchMode of [false, true]) {
+      const introAim = ctrl.getViewState({
+        phase: 'boss_intro',
+        isTouchMode,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(introAim.bannerVisible).toBe(false);
+      expect(introAim.cueTarget).toBe('none');
+      expect(introAim.promptText).toBe('');
+      expect(introAim.stepTag).toBe('');
+      expect(introAim.pulseAlpha).toBe(0);
+      expect(introAim.aimGuideOffset).toBe(0);
+    }
+
+    expect(
+      ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).bannerVisible,
+    ).toBe(true);
+    expect(
+      ctrl.getViewState({
+        phase: 'intermission',
+        isTouchMode: true,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).bannerVisible,
+    ).toBe(true);
+
+    // Complete Step 1 -> active confirm toast + Step 2 ('throttle_redline')
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(260, 400);
+    ctrl.recordHit(1);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Step 2 ('throttle_redline'): boss_intro hides banner/cue AND step(dt, 'boss_intro') freezes confirm toast & timeout
+    for (const isTouchMode of [false, true]) {
+      const introThrottle = ctrl.getViewState({
+        phase: 'boss_intro',
+        isTouchMode,
+        visualTimeMs: 700,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(introThrottle.bannerVisible).toBe(false);
+      expect(introThrottle.cueTarget).toBe('none');
+      expect(introThrottle.promptText).toBe('');
+      expect(introThrottle.stepTag).toBe('');
+      expect(introThrottle.pulseAlpha).toBe(0);
+    }
+
+    expect(ctrl.step(ONBOARDING_CONFIRM_STEP_MS * 3, 'boss_intro')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS * 2, 'boss_intro')).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Returning to combat preserves confirm toast alpha=1 and restores Step 2 banner
+    const resumedCombat = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 900,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(resumedCombat.bannerVisible).toBe(true);
+    expect(resumedCombat.cueTarget).toBe('throttle_bar');
+    expect(resumedCombat.confirmAlpha).toBe(1);
+  });
+
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
     const onboardingSrc = readFileSync(
       resolve(process.cwd(), 'src/game/onboardingFlow.ts'),
