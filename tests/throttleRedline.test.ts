@@ -1411,7 +1411,16 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
 
         expect(sOff.turretLedColor).toBe(tc.expectedSteady);
         expect(sZero.turretLedColor).toBe(tc.expectedSteady);
-        expect(s50.turretLedColor).toBe(tc.expectedFlash);
+        // [R76-F4] Smooth 0%->100% color interpolation replaces the old 0%->1% binary snap to expectedFlash
+        const expectedMid50 =
+          ((Math.round((((tc.expectedSteady >>> 16) & 0xff) + ((tc.expectedFlash >>> 16) & 0xff)) * 0.5) &
+            0xff) <<
+            16) |
+          ((Math.round((((tc.expectedSteady >>> 8) & 0xff) + ((tc.expectedFlash >>> 8) & 0xff)) * 0.5) &
+            0xff) <<
+            8) |
+          (Math.round(((tc.expectedSteady & 0xff) + (tc.expectedFlash & 0xff)) * 0.5) & 0xff);
+        expect(s50.turretLedColor).toBe(expectedMid50);
         expect(s100.turretLedColor).toBe(tc.expectedFlash);
 
         // Strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%)
@@ -1426,9 +1435,15 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           wcagContrastRatio(sOff.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
         ).toBeGreaterThanOrEqual(3.0);
         expect(
+          wcagContrastRatio(s50.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
           wcagContrastRatio(s100.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
         ).toBeGreaterThanOrEqual(3.0);
         expect(wcagContrastRatio(sOff.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+        expect(wcagContrastRatio(s50.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
           3.0,
         );
         expect(wcagContrastRatio(s100.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
@@ -1614,7 +1629,8 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(startZero.redlineEnterFlashAlpha).toBe(0);
 
       expect(start100.redlineEnterSteadyRingAlpha).toBe(0);
-      expect(start50.redlineEnterSteadyRingAlpha).toBe(0);
+      // [R76-F4] Smooth (1 - effFlash) cross-fade eliminates the old 0.78 -> 0 cliff at 0% -> 1%
+      expect(start50.redlineEnterSteadyRingAlpha).toBeCloseTo(0.39, 6);
       expect(startOff.redlineEnterSteadyRingAlpha).toBe(0.78);
       expect(startZero.redlineEnterSteadyRingAlpha).toBe(0.78);
 
