@@ -436,6 +436,7 @@ export interface AcidSpitBolt {
   readonly impactAlpha: number;
   readonly impactRadius: number;
   readonly bright: boolean;
+  readonly impactBright: boolean;
 }
 
 export interface SplitPodBurst {
@@ -534,6 +535,7 @@ interface MutableAcidSpitBolt {
   impactAlpha: number;
   impactRadius: number;
   bright: boolean;
+  impactBright: boolean;
 }
 
 interface MutableSplitPodBurst {
@@ -619,6 +621,7 @@ function createEmptySpitSlot(): MutableAcidSpitBolt {
     impactAlpha: 0,
     impactRadius: ACID_SPIT_IMPACT_START_RADIUS,
     bright: false,
+    impactBright: false,
   };
 }
 
@@ -757,7 +760,10 @@ function acquireOldestPoolIndex(
       oldestDimIdx = i;
     }
   }
-  return !incomingBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
+  if (!incomingBright) {
+    return oldestDimIdx;
+  }
+  return oldestAnyIdx;
 }
 
 function easeOutQuad(t: number): number {
@@ -1036,6 +1042,9 @@ export class HordeSpecialFxController {
     }
 
     const idx = acquireOldestPoolIndex(this.spitMeta, MAX_ACID_SPIT_BOLTS, isBright);
+    if (idx < 0) {
+      return;
+    }
     const slot = this.spitSlots[idx];
     const meta = this.spitMeta[idx];
     if (!slot || !meta) {
@@ -1056,6 +1065,7 @@ export class HordeSpecialFxController {
     slot.targetY = targetY;
     slot.variant = variant === 'heat' ? 'heat' : 'acid';
     slot.bright = isBright;
+    slot.impactBright = false;
 
     const flashIntensity = resolveFlashIntensity(accessibility);
     this.syncSpitSlot(slot, 0, flashIntensity > 0, flashIntensity, false);
@@ -1082,6 +1092,10 @@ export class HordeSpecialFxController {
     }
 
     const idx = acquireOldestPoolIndex(this.splitMeta, MAX_SPLIT_POD_BURSTS, isBright);
+    if (idx < 0) {
+      this.lastTriggeredSplitBurst = null;
+      return;
+    }
     const slot = this.splitSlots[idx];
     const meta = this.splitMeta[idx];
     if (!slot || !meta) {
@@ -1126,6 +1140,9 @@ export class HordeSpecialFxController {
     }
 
     const idx = acquireOldestPoolIndex(this.volatileMeta, MAX_VOLATILE_DETONATIONS, isBright);
+    if (idx < 0) {
+      return;
+    }
     const slot = this.volatileSlots[idx];
     const meta = this.volatileMeta[idx];
     if (!slot || !meta) {
@@ -1167,6 +1184,9 @@ export class HordeSpecialFxController {
     }
 
     const idx = acquireOldestPoolIndex(this.enrageMeta, MAX_ENRAGE_IGNITIONS, isBright);
+    if (idx < 0) {
+      return;
+    }
     const slot = this.enrageSlots[idx];
     const meta = this.enrageMeta[idx];
     if (!slot || !meta) {
@@ -1231,6 +1251,7 @@ export class HordeSpecialFxController {
           meta.impactBrightEvaluated = false;
           meta.impactBright = false;
           slot.bright = false;
+          slot.impactBright = false;
           slot.trailAlpha = 0;
           slot.coreAlpha = 0;
           slot.muzzleAlpha = 0;
@@ -1245,9 +1266,18 @@ export class HordeSpecialFxController {
           meta.impactBrightEvaluated = true;
           if (meta.spawnSeq === this.nextSpitSeq && this.canOpenBrightOnset(2)) {
             meta.impactBright = true;
+            slot.impactBright = true;
             this.recordBrightOnset();
+            if (this.globalBrightCooldownMs < HORDE_BRIGHT_COOLDOWN_MS) {
+              this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+            }
+            if (this.spitBrightCdMs < HORDE_BRIGHT_COOLDOWN_MS) {
+              this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+            }
+            this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
           } else {
             meta.impactBright = false;
+            slot.impactBright = false;
           }
         }
         this.syncSpitSlot(slot, meta.elapsedMs, flashVisible, flashIntensity, meta.impactBright);
@@ -1435,6 +1465,7 @@ export class HordeSpecialFxController {
       if (slot) {
         slot.variant = 'acid';
         slot.bright = false;
+        slot.impactBright = false;
         slot.trailAlpha = 0;
         slot.coreAlpha = 0;
         slot.muzzleAlpha = 0;
@@ -1562,6 +1593,10 @@ export class HordeSpecialFxController {
       slot.impactRadius = ACID_SPIT_IMPACT_START_RADIUS;
     }
 
+    const effectiveImpactBright =
+      slot.bright && impactBright && travelProgress >= ACID_SPIT_IMPACT_TRIGGER_PROGRESS;
+    slot.impactBright = effectiveImpactBright;
+
     const isHeat = slot.variant === 'heat';
     if (!slot.bright) {
       slot.boltColor = isHeat ? HEAT_SPIT_NON_FLASH_BOLT_COLOR : ACID_SPIT_NON_FLASH_BOLT_COLOR;
@@ -1607,7 +1642,7 @@ export class HordeSpecialFxController {
         ACID_SPIT_FLASH_MUZZLE_MAX,
       );
       const flashImpactBase = isHeat ? HEAT_SPIT_FLASH_IMPACT_BASE : ACID_SPIT_FLASH_IMPACT_BASE;
-      if (impactBright) {
+      if (effectiveImpactBright) {
         slot.impactAlpha = clamp(
           lerp(flashImpactBase, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
             impactEnvelope,
@@ -1635,7 +1670,7 @@ export class HordeSpecialFxController {
       const nonFlashImpactPeak = isHeat
         ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
         : ACID_SPIT_NON_FLASH_IMPACT_PEAK;
-      if (impactBright) {
+      if (effectiveImpactBright) {
         slot.impactAlpha = clamp(nonFlashImpactPeak * impactEnvelope, 0, 0.72);
       } else {
         const throttledImpactPeak = isHeat

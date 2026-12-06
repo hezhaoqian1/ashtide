@@ -17,6 +17,9 @@ import {
 } from '../src/game/onboardingFlow.ts';
 import {
   MAX_SUPPRESSED_POINTERS,
+  SHOWCASE_SWIPE_BAND_RECT,
+  SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO,
+  SHOWCASE_SWIPE_MIN_DX_PX,
   TOUCH_AIM_MAX_X,
   TOUCH_AIM_MAX_Y,
   TOUCH_AIM_MIN_X,
@@ -46,11 +49,25 @@ import {
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
+  hitTestTouchShowcaseSwipeBand,
   hitTestTouchThrottleBadge,
   hitTestTouchThrottleControl,
   isInBottomBarBand,
   isTouchTapWithinThreshold,
+  resolveShowcaseHorizontalSwipe,
 } from '../src/game/touchControls.ts';
+import {
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
+  SHOWCASE_ROSTER_STRIP_RECT,
+  SHOWCASE_STAT_BAR_AREA,
+} from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  SHOWCASE_CLOSE_BTN,
+  SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN,
+  SHOWCASE_MODAL_RECT,
+} from '../src/game/turretShowcase.ts';
 import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
 import { computeViewportScale } from '../src/render/viewportScale.ts';
 import {
@@ -3391,6 +3408,149 @@ describe('Mobile viewport & pure-module contracts', () => {
     tracker.onPointerUp(23, 1460);
     expect(tracker.isUiPointerCaptured(22)).toBe(false);
     expect(tracker.isUiPointerCaptured(23)).toBe(false);
+  });
+
+  it('Wave-25A: SHOWCASE_SWIPE_BAND_RECT has strict zero overlap with Showcase lane/buttons, covers info+stat area, and resolveShowcaseHorizontalSwipe enforces 48px + 1.6x dominance + signed direction safely', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    // 1. Exported constants & immutability
+    expect(Object.isFrozen(SHOWCASE_SWIPE_BAND_RECT)).toBe(true);
+    expect(SHOWCASE_SWIPE_BAND_RECT).toEqual({ x: 32, y: 550, w: 476, h: 198 });
+    expect(SHOWCASE_SWIPE_MIN_DX_PX).toBe(48);
+    expect(SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO).toBe(1.6);
+
+    // 2. Strictly inside SHOWCASE_MODAL_RECT & covers full lower info + 2x2 stat-bar thumb zone
+    const bandTop = SHOWCASE_SWIPE_BAND_RECT.y;
+    const bandBottom = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h;
+    const bandLeft = SHOWCASE_SWIPE_BAND_RECT.x;
+    const bandRight = SHOWCASE_SWIPE_BAND_RECT.x + SHOWCASE_SWIPE_BAND_RECT.w;
+    expect(bandLeft).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.x);
+    expect(bandRight).toBeLessThanOrEqual(SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w);
+    expect(bandTop).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.y);
+    expect(bandBottom).toBeLessThanOrEqual(SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h);
+
+    // Covers personality copy (y=556..622) & SHOWCASE_STAT_BAR_AREA (x=52..488, y=632..744)
+    expect(bandTop).toBeLessThanOrEqual(556);
+    expect(bandLeft).toBeLessThanOrEqual(SHOWCASE_STAT_BAR_AREA.x);
+    expect(bandRight).toBeGreaterThanOrEqual(SHOWCASE_STAT_BAR_AREA.x + SHOWCASE_STAT_BAR_AREA.w);
+    expect(bandBottom).toBeGreaterThanOrEqual(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h);
+
+    // 3. Strictly zero overlap & verified vertical clearances with ALL interactive Showcase hit rects
+    const laneBottom = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h; // 540
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, SHOWCASE_LANE_RECT)).toBe(false);
+    expect(bandTop - laneBottom).toBe(10);
+
+    const switcherTouchSlop = 9;
+    const touchPrevHit = {
+      x: SHOWCASE_PREV_BTN.x - switcherTouchSlop,
+      y: SHOWCASE_PREV_BTN.y - switcherTouchSlop,
+      w: SHOWCASE_PREV_BTN.w + switcherTouchSlop * 2,
+      h: SHOWCASE_PREV_BTN.h + switcherTouchSlop * 2,
+    };
+    const touchNextHit = {
+      x: SHOWCASE_NEXT_BTN.x - switcherTouchSlop,
+      y: SHOWCASE_NEXT_BTN.y - switcherTouchSlop,
+      w: SHOWCASE_NEXT_BTN.w + switcherTouchSlop * 2,
+      h: SHOWCASE_NEXT_BTN.h + switcherTouchSlop * 2,
+    };
+    expect(touchPrevHit.y + touchPrevHit.h).toBeLessThanOrEqual(200);
+    expect(touchNextHit.y + touchNextHit.h).toBeLessThanOrEqual(200);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchPrevHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchNextHit)).toBe(false);
+
+    const touchLaunchHit = { x: SHOWCASE_LAUNCH_BTN.x, y: 759, w: SHOWCASE_LAUNCH_BTN.w, h: 62 };
+    const touchCloseHit = { x: SHOWCASE_CLOSE_BTN.x, y: 759, w: SHOWCASE_CLOSE_BTN.w, h: 62 };
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchLaunchHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchCloseHit)).toBe(false);
+    expect(touchLaunchHit.y - bandBottom).toBe(11);
+    expect(touchCloseHit.y - bandBottom).toBe(11);
+    expect(bandBottom).toBeLessThan(SHOWCASE_ROSTER_STRIP_RECT.y);
+
+    // Comfortable one-handed thumb target on 390x844 portrait
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const scale390 = mobileViewport.displayWidth / WORLD_WIDTH;
+    expect(SHOWCASE_SWIPE_BAND_RECT.w * scale390).toBeGreaterThanOrEqual(340);
+    expect(SHOWCASE_SWIPE_BAND_RECT.h * scale390).toBeGreaterThanOrEqual(140);
+    expect(SHOWCASE_SWIPE_MIN_DX_PX * scale390).toBeGreaterThanOrEqual(34);
+
+    // 4. hitTestTouchShowcaseSwipeBand exact boundary, outside-edge, interactive-rect, and non-finite checks
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft, bandTop)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight, bandTop)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft, bandBottom)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight, bandBottom)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(270, 650)).toBe(true);
+
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft - 1, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight + 1, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, bandTop - 1)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, bandBottom + 1)).toBe(false);
+
+    // Must reject lane bottom (540), turret base (506), switcher centers, and touch CTA top (759)
+    expect(hitTestTouchShowcaseSwipeBand(270, laneBottom)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, 506)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(SHOWCASE_PREV_BTN.x + 22, SHOWCASE_PREV_BTN.y + 22)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(SHOWCASE_NEXT_BTN.x + 22, SHOWCASE_NEXT_BTN.y + 22)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(150, 759)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(380, 759)).toBe(false);
+
+    expect(hitTestTouchShowcaseSwipeBand(Number.NaN, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, Number.NaN)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(Number.POSITIVE_INFINITY, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, Number.NEGATIVE_INFINITY)).toBe(false);
+
+    // 5. resolveShowcaseHorizontalSwipe exact threshold (47px vs 48px), 1.6x dominance, signed directions, and non-finite guards
+    expect(resolveShowcaseHorizontalSwipe(0, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-0, -0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-47, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-47.99, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(47, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(47.99, 0)).toBe(0);
+
+    // Exact 48px horizontal threshold: swipe LEFT (dx < 0) -> +1 (next), swipe RIGHT (dx > 0) -> -1 (prev)
+    expect(resolveShowcaseHorizontalSwipe(-48, 0)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(48, 0)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(-140, 15)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(140, -15)).toBe(-1);
+
+    // Dominance ratio 1.6x exact boundary: |dx| >= |dy| * 1.6
+    expect(resolveShowcaseHorizontalSwipe(-48, 30)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(-48, -30)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(48, 30)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(48, -30)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(-48, 30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-48, -30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(48, 30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(48, -30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-80, 50)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(-80, 50.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(80, 50)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(80, 50.1)).toBe(0);
+
+    // Reject vertical and 45-degree diagonal drags
+    expect(resolveShowcaseHorizontalSwipe(0, 120)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(0, -120)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(20, 140)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, 100)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(100, -100)).toBe(0);
+
+    // Reject non-finite inputs cleanly
+    expect(resolveShowcaseHorizontalSwipe(Number.NaN, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(0, Number.NaN)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, Number.NaN)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(Number.POSITIVE_INFINITY, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(Number.NEGATIVE_INFINITY, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(100, Number.NEGATIVE_INFINITY)).toBe(0);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

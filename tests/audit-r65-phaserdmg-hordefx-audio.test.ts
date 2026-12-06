@@ -1188,7 +1188,7 @@ describe('R65-F6 [P2]: HordeSpecialFxController preserves active bright===true b
     flashIntensity: 1.0,
   };
 
-  it('preserves the active bright===true slot across all 4 pools when flooded with !bright bursts during 340ms cooldown, and falls back cleanly when incomingBright===true or all slots are bright', () => {
+  it('preserves the active bright===true slot across all 4 pools when flooded with !bright bursts during 340ms cooldown, drops incoming !bright on all-bright saturation [R72-F7], and still evicts oldest slot on incoming bright===true', () => {
     // Pool 1: Spitter (cap 16)
     const fxSpit = new HordeSpecialFxController();
     fxSpit.triggerSpitterAttack(999, 120, 270, 820, flashOn100, 'acid');
@@ -1280,24 +1280,40 @@ describe('R65-F6 [P2]: HordeSpecialFxController preserves active bright===true b
     expect(fxAllDim.getActiveSpitsView().some((b) => b.sourceX === 800)).toBe(false); // FIFO oldest same-frame dim evicted
     expect(fxAllDim.getActiveSpitsView().some((b) => b.sourceX === 950)).toBe(true);
 
-    // All-bright pool fallback when !incomingBright: evicts oldest bright slot cleanly instead of failing
+    // [R72-F7] All-bright pool strict dim-only eviction when !incomingBright:
+    // drops incoming throttled !bright burst cleanly instead of evicting any active bright slot,
+    // while an incoming bright===true burst after cooldown still evicts the oldest bright slot!
     const fxAllBright = new HordeSpecialFxController();
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       fxAllBright.triggerSpitterAttack(200 + i * 5, 160, 270, 820, flashOn100, 'acid');
     }
     const spitMeta = (
       fxAllBright as unknown as {
-        spitMeta: Array<{ active: boolean; elapsedMs: number; spawnSeq: number; bright: boolean }>;
+        spitMeta: Array<{
+          active: boolean;
+          elapsedMs: number;
+          spawnSeq: number;
+          bright: boolean;
+          impactBrightEvaluated: boolean;
+        }>;
       }
     ).spitMeta;
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       spitMeta[i]!.bright = true;
-      spitMeta[i]!.elapsedMs = i === 3 ? 120 : 10; // slot 3 (sourceX = 215) is oldest
+      spitMeta[i]!.elapsedMs = i === 3 ? 50 : 10; // slot 3 (sourceX = 215) is oldest
+      spitMeta[i]!.impactBrightEvaluated = true;
     }
-    fxAllBright.triggerSpitterAttack(444, 150, 270, 820, flashOn100, 'acid'); // incomingBright=false
+    fxAllBright.triggerSpitterAttack(444, 150, 270, 820, flashOn100, 'acid'); // incomingBright=false -> dropped
+    expect(fxAllBright.getActiveSpitsView().length).toBe(MAX_ACID_SPIT_BOLTS);
+    expect(fxAllBright.getActiveSpitsView().some((b) => b.sourceX === 215)).toBe(true);
+    expect(fxAllBright.getActiveSpitsView().some((b) => b.sourceX === 444)).toBe(false);
+
+    // After 340ms cooldown drains, incoming bright===true burst evicts oldest bright slot 3 (sourceX = 215)
+    fxAllBright.update(HORDE_BRIGHT_COOLDOWN_MS, flashOn100);
+    fxAllBright.triggerSpitterAttack(556, 150, 270, 820, flashOn100, 'acid'); // incomingBright=true
     expect(fxAllBright.getActiveSpitsView().length).toBe(MAX_ACID_SPIT_BOLTS);
     expect(fxAllBright.getActiveSpitsView().some((b) => b.sourceX === 215)).toBe(false);
-    expect(fxAllBright.getActiveSpitsView().some((b) => b.sourceX === 444)).toBe(true);
+    expect(fxAllBright.getActiveSpitsView().find((b) => b.sourceX === 556)?.bright).toBe(true);
   });
 });
 

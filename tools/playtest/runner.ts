@@ -244,15 +244,18 @@ function runGitCapture(
 }
 
 /**
- * [C3-1 / R38-4 / R38-6] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
+ * [C3-1 / R38-4 / R38-6 / R49-7] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
  * provenance (`qaHarnessTreeHash` / `qaHarnessDirty`) in 4 git spawns (down from 9) so QA-only commits
- * never make identical `src/` builds appear to be different game commits and missing `src/` yields null.
+ * never make identical `src/` builds appear to be different game commits, `tsconfig.json` changes are tracked
+ * as game provenance, non-ASCII paths are unquoted via `-c core.quotepath=false`, and missing `src/` yields null.
  */
 export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
   const gitCommit = rev !== null && rev.length > 0 ? rev : null;
 
   const gameLsTreeRaw = runGitCapture(projectRoot, [
+    '-c',
+    'core.quotepath=false',
     'ls-tree',
     'HEAD',
     '--',
@@ -261,13 +264,17 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     'package.json',
     'package-lock.json',
     'vite.config.ts',
+    'tsconfig.json',
   ]);
   const gameEntries = new Map<string, { readonly type: string; readonly sha: string }>();
   if (gameLsTreeRaw !== null && gameLsTreeRaw.length > 0) {
     for (const line of gameLsTreeRaw.split(/\r?\n/)) {
       const m = /^\d+\s+(blob|tree)\s+([0-9a-f]{40})\t(.+)$/i.exec(line);
       if (m && m[1] && m[2] && m[3]) {
-        gameEntries.set(m[3].trim(), { type: m[1].toLowerCase(), sha: m[2] });
+        const rawName = m[3].trim();
+        const unquotedName =
+          rawName.startsWith('"') && rawName.endsWith('"') ? rawName.slice(1, -1) : rawName;
+        gameEntries.set(unquotedName, { type: m[1].toLowerCase(), sha: m[2] });
       }
     }
   }
@@ -275,7 +282,13 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   let gameTreeHash: string | null = null;
   if (srcEntry && srcEntry.type === 'tree') {
     const gameHashParts: string[] = [srcEntry.sha.slice(0, 12)];
-    for (const blobPath of ['index.html', 'package.json', 'package-lock.json', 'vite.config.ts']) {
+    for (const blobPath of [
+      'index.html',
+      'package.json',
+      'package-lock.json',
+      'vite.config.ts',
+      'tsconfig.json',
+    ]) {
       const entry = gameEntries.get(blobPath);
       if (entry && entry.type === 'blob') {
         gameHashParts.push(entry.sha.slice(0, 8));
@@ -284,14 +297,39 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     gameTreeHash = gameHashParts.join('-');
   }
 
-  // [R34-3D] Exclude curated docs screenshots under tools/playtest/screens from QA harness provenance
+  // [R34-3D / R49-7] Exclude curated docs screenshots under tools/playtest/screens from QA harness provenance
+  // (using -c core.quotepath=false + unquoted tab path check so non-ASCII filenames never escape exclusion)
   // so refreshing PNG captures never invalidates --compare-pair or flips qaHarnessDirty.
-  const qaLsTreeRaw = runGitCapture(projectRoot, ['ls-tree', '-r', 'HEAD', '--', 'tools/playtest']);
+  const qaLsTreeRaw = runGitCapture(projectRoot, [
+    '-c',
+    'core.quotepath=false',
+    'ls-tree',
+    '-r',
+    'HEAD',
+    '--',
+    'tools/playtest',
+  ]);
   const qaLsTreeFiltered =
     qaLsTreeRaw !== null
       ? qaLsTreeRaw
           .split(/\r?\n/)
-          .filter((line) => line.length > 0 && !line.includes('\ttools/playtest/screens/'))
+          .filter((line) => {
+            if (line.length === 0) {
+              return false;
+            }
+            const tabIdx = line.indexOf('\t');
+            if (tabIdx < 0) {
+              return true;
+            }
+            const rawPath = line.slice(tabIdx + 1);
+            const unquoted =
+              rawPath.startsWith('"') && rawPath.endsWith('"') ? rawPath.slice(1, -1) : rawPath;
+            const normalized = unquoted.replace(/\\/g, '/');
+            return (
+              normalized !== 'tools/playtest/screens' &&
+              !normalized.startsWith('tools/playtest/screens/')
+            );
+          })
           .join('\n')
       : '';
   const qaHarnessTreeHash =
@@ -302,6 +340,8 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const combinedStatus = runGitCapture(
     projectRoot,
     [
+      '-c',
+      'core.quotepath=false',
       'status',
       '--porcelain',
       '--untracked-files=all',
@@ -311,6 +351,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       'package.json',
       'package-lock.json',
       'vite.config.ts',
+      'tsconfig.json',
       'tools/playtest/',
       ':(exclude)tools/playtest/screens',
     ],
@@ -343,7 +384,8 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
           normalized === 'index.html' ||
           normalized === 'package.json' ||
           normalized === 'package-lock.json' ||
-          normalized === 'vite.config.ts'
+          normalized === 'vite.config.ts' ||
+          normalized === 'tsconfig.json'
         ) {
           gameDirty = true;
         }

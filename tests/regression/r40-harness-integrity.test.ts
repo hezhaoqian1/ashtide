@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASHLING_DEBUT_BY_TIDE, EXPANSION_ASHLING_BY_ID } from '../../src/data/ashlingsExpansion.ts';
+import {
+  ASHLING_DEBUT_BY_TIDE,
+  EXPANSION_ASHLING_BY_ID,
+  EXPANSION_ELITE_VARIANTS,
+} from '../../src/data/ashlingsExpansion.ts';
 import { META_GATED_CARD_IDS } from '../../src/meta/catalog.ts';
 import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../../src/sim/upgrades.ts';
 import type { StorageLike } from '../../src/meta/types.ts';
@@ -13,15 +17,26 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import {
+  ALL_META_CARD_IDS as barrelAllMetaCardIds,
+  LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
   computeCombatEffectiveFps as barrelComputeCombatEffectiveFps,
+  computeHitstopFrozenFrameRatio as barrelComputeHitstopFrozenFrameRatio,
   evaluateComparableMultiRunSpread as barrelEvaluateComparableMultiRunSpread,
   evaluateMultiRunSpread as barrelEvaluateMultiRunSpread,
+  findInvalidEntityIdIndex as barrelFindInvalidEntityIdIndex,
   formatComparableMultiRunSpreadSummary,
+  formatInvalidEntityIdListReason as barrelFormatInvalidEntityIdListReason,
   formatMultiRunSpreadSummary,
   formatPolicyPairSummary,
   formatRunSummary,
+  isValidTimerResolutionMs as barrelIsValidTimerResolutionMs,
+  measureTimerResolutionMs as barrelMeasureTimerResolutionMs,
   parseCliArgs,
+  validateFrameWorkStats as barrelValidateFrameWorkStats,
+  validateRunProvenance as barrelValidateRunProvenance,
   validateRunReport,
+  validateSimActiveCombatFrameWorkMs as barrelValidateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency as barrelValidateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
   type MultiRunSpreadEvaluation,
 } from '../../tools/playtest/index.ts';
@@ -35,6 +50,7 @@ import {
   finalizeEndHeapBeforeGetResult,
   getProjectRoot,
   handleScreenshotBridgeEvent,
+  readGitMetadata,
   resolveLiveSimTurretId,
   resolveLiveStressTargetCount,
 } from '../../tools/playtest/runner.ts';
@@ -45,6 +61,9 @@ import {
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   roundMetric,
+  validateFrameWorkStats,
+  validateRunProvenance,
+  validateSimActiveCombatFrameWorkMs,
 } from '../../tools/playtest/stats.ts';
 import type {
   HarnessResultPayload,
@@ -400,9 +419,12 @@ function makeSampleRunReport(overrides?: {
     effectiveCombatFrames > 0
       ? { count: effectiveCombatFrames, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 }
       : { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+  const effectiveCfw = overrides?.performance?.combatFrameWorkMs ?? zeroStats;
   const simActiveDefaultStats =
     effectiveSimActiveCount > 0
-      ? { count: effectiveSimActiveCount, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 }
+      ? effectiveHitstopFrozen === 0
+        ? { ...effectiveCfw }
+        : { ...effectiveCfw, count: effectiveSimActiveCount }
       : { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
   const defaultTier0 = Math.round(effectiveCombatFrames * (4000 / 28000));
   const defaultTier2 = Math.round(effectiveCombatFrames * (5000 / 28000));
@@ -412,6 +434,10 @@ function makeSampleRunReport(overrides?: {
     mode === 'stress' ? 0 : Math.round(effectiveCombatFrames * (20000 / 28000));
   const defaultRedlineRatio =
     effectiveCombatFrames > 0 ? roundMetric(defaultRedlineFrames / effectiveCombatFrames, 4) : 0;
+  const defaultHitstopFrozenRatio =
+    effectiveCombatFrames > 0 && Number.isFinite(effectiveHitstopFrozen) && effectiveHitstopFrozen >= 0
+      ? roundMetric(Math.min(effectiveCombatFrames, effectiveHitstopFrozen) / effectiveCombatFrames, 4)
+      : 0;
   const defaultViewport: PlaytestRunReport['environment']['viewport'] = {
     width: 1280,
     height: 720,
@@ -425,8 +451,10 @@ function makeSampleRunReport(overrides?: {
     ...overrides?.environment?.viewport,
   };
   const { viewport: _viewportOverride, ...envRest } = overrides?.environment ?? {};
+  const effectiveOutcome =
+    overrides?.gameplay?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
   const gameplay: PlaytestRunReport['gameplay'] = {
-    outcome: mode === 'stress' ? 'stress_complete' : 'victory',
+    outcome: effectiveOutcome,
     turretId,
     simTurretId: mode === 'stress' ? 'autocannon' : turretId,
     stressTargetCount: mode === 'stress' ? 200 : 0,
@@ -441,7 +469,7 @@ function makeSampleRunReport(overrides?: {
     warmupFrames: 0,
     measuredFrames: 32000,
     kills: 2600,
-    finalHp: 100,
+    finalHp: effectiveOutcome === 'defeat' ? 0 : 100,
     maxHp: 120,
     lastRunAshEarned: 280,
     overheatCount: 0,
@@ -533,7 +561,7 @@ function makeSampleRunReport(overrides?: {
       warmupFrames: 0,
       measuredFrames: 32000,
       hitstopFrozenFrames: 0,
-      hitstopFrozenFrameRatio: 0,
+      hitstopFrozenFrameRatio: defaultHitstopFrozenRatio,
       effectiveFps: 2666.67,
       combatEffectiveFps: 2711.86,
       rafDtMs: zeroStats,
@@ -4455,6 +4483,2087 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R48-B] Perf Comparability, Timer Integrity, Honesty & Zero Double-Rounding Regressions (R48-B1..R48-B3)', () => {
+    it('[R48-B1] measureTimerResolutionMs survives a single >=25ms OS preemption spike on iteration 0 and recovers true fine granularity while still terminating coarse clocks promptly', () => {
+      // Single 26ms OS preemption spike on iteration 0 followed by 0.005ms steps (COI=true)
+      let calls26 = 0;
+      const res26 = measureTimerResolutionMs(() => {
+        calls26 += 1;
+        if (calls26 === 1) return 1000;
+        if (calls26 === 2) return 1026; // >=25ms single preemption spike!
+        return 1026 + Math.floor((calls26 - 2) / 5) * 0.005;
+      });
+      expect(res26).toBeCloseTo(0.005, 4);
+
+      // Single 90ms OS preemption spike on iteration 0 followed by 0.005ms steps
+      let calls90 = 0;
+      const res90 = measureTimerResolutionMs(() => {
+        calls90 += 1;
+        if (calls90 === 1) return 2000;
+        if (calls90 === 2) return 2090;
+        return 2090 + Math.floor((calls90 - 2) / 5) * 0.005;
+      });
+      expect(res90).toBeCloseTo(0.005, 4);
+
+      // Single 26ms spike under COI=false with 0.1ms steps via embedded harness script
+      let vmCalls = 0;
+      const vmBox = createVmHarnessSandbox(
+        { mode: 'stress', warmupFrames: 0, maxFrames: 1, screenshotsEnabled: false },
+        {
+          crossOriginIsolated: false,
+          perfNowOverride: () => {
+            vmCalls += 1;
+            if (vmCalls === 1) return 3000;
+            if (vmCalls === 2) return 3026;
+            return 3026 + Math.floor((vmCalls - 2) / 500) * 0.1;
+          },
+        },
+      );
+      expect(vmBox.getResult().timerResolutionMs).toBeCloseTo(0.1, 4);
+
+      // Two back-to-back 26ms preemptions followed by 0.005ms steps
+      let dualCalls = 0;
+      const dualRes = measureTimerResolutionMs(() => {
+        dualCalls += 1;
+        if (dualCalls === 1) return 4000;
+        if (dualCalls === 2) return 4026;
+        if (dualCalls === 3) return 4052;
+        return 4052 + Math.floor((dualCalls - 3) / 5) * 0.005;
+      });
+      expect(dualRes).toBeCloseTo(0.005, 4);
+
+      // Coarse 50ms clock still terminates promptly (< 10 calls)
+      let coarse50Calls = 0;
+      const coarse50Res = measureTimerResolutionMs(() => {
+        coarse50Calls += 1;
+        return 5000 + coarse50Calls * 50;
+      });
+      expect(coarse50Res).toBe(50);
+      expect(coarse50Calls).toBeLessThanOrEqual(10);
+    });
+
+    it('[R48-B1] enforces combatFrameWorkMs & simActive cross-consistency, validateRunReport timer bounds, spread throttle/redline consistency, and stress noHitstop finalTick lower bound', () => {
+      const makeStress = (
+        p50: number,
+        overrides?: Parameters<typeof makeSampleRunReport>[0],
+      ): PlaytestRunReport => {
+        const { environment: envO, gameplay: gpO, performance: pfO, ...rest } = overrides ?? {};
+        const combatFrames = gpO?.combatFrames ?? 1000;
+        const hitstop = pfO?.hitstopFrozenFrames ?? 0;
+        const simActiveCount = Math.max(0, combatFrames - hitstop);
+        const cfw = {
+          count: combatFrames,
+          min: p50 * 0.7,
+          avg: p50,
+          p50,
+          p95: p50 * 1.4,
+          p99: p50 * 1.8,
+          max: p50 * 2,
+        };
+        const simActive = {
+          count: simActiveCount,
+          min: p50 * 0.7,
+          avg: p50,
+          p50,
+          p95: p50 * 1.4,
+          p99: p50 * 1.8,
+          max: p50 * 2,
+        };
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          ...rest,
+          environment: { screenshotsEnabled: false, ...envO },
+          gameplay: {
+            outcome: 'stress_complete',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            finalTick: 1120,
+            kills: 1060,
+            warmupFrames: 120,
+            measuredFrames: combatFrames,
+            combatFrames,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [0, combatFrames, 0, 0],
+            peakConcurrentByTide: { '1': 200 },
+            ...gpO,
+          },
+          performance: {
+            warmupFrames: 120,
+            measuredFrames: combatFrames,
+            hitstopFrozenFrames: hitstop,
+            screenshotPauseMs: 0,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: simActive,
+            ...pfO,
+          },
+        });
+      };
+
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 8,
+          finalHp: 0,
+          kills: 500,
+          combatFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+        },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          kills: 2400,
+          combatFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+        },
+      });
+      expect(validateRunReport('ValidTact', validTact).ok).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb, validTact).passed).toBe(true);
+
+      // 0. Direct unit checks on exported validateFrameWorkStats
+      expect(
+        validateFrameWorkStats(
+          { count: 100, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          'direct',
+        ),
+      ).toEqual([]);
+      expect(
+        validateFrameWorkStats(
+          { count: 100, min: Number.NaN, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          'directNaN',
+        ).length,
+      ).toBeGreaterThan(0);
+      expect(
+        validateFrameWorkStats(
+          { count: 100, min: -0.5, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          'directNeg',
+        ).length,
+      ).toBeGreaterThan(0);
+      expect(
+        validateFrameWorkStats(
+          { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+          'directZero',
+          { requirePositiveCount: true },
+        ).length,
+      ).toBeGreaterThan(0);
+      expect(
+        validateFrameWorkStats(
+          { count: 100, min: 0.3, avg: 0.6, p50: 1.2, p95: 1.1, p99: 1.7, max: 2.5 },
+          'directMono',
+        ).length,
+      ).toBeGreaterThan(0);
+
+      // 1. Corrupt combatFrameWorkMs (NaN, negative, count=0, non-monotonic) rejected by validateRunReport & evaluatePolicyPairGate
+      const badCfwCases = [
+        { count: 1000, min: Number.NaN, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+        { count: 1000, min: -0.1, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+        { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+        { count: 1000, min: 0.3, avg: 0.6, p50: 1.5, p95: 1.1, p99: 1.7, max: 2.5 },
+        { count: 1000, min: 0.3, avg: 3.0, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+      ];
+      for (const badCfw of badCfwCases) {
+        const badTact = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: validTact.gameplay,
+          performance: {
+            hitstopFrozenFrames: 0,
+            combatFrameWorkMs: badCfw,
+            simActiveCombatFrameWorkMs: validTact.performance.simActiveCombatFrameWorkMs,
+          },
+        });
+        expect(
+          validateRunReport('BadCfw', badTact).ok,
+          `validateRunReport must reject bad cfw=${JSON.stringify(badCfw)}`,
+        ).toBe(false);
+        expect(
+          evaluatePolicyPairGate(validDumb, badTact).passed,
+          `evaluatePolicyPairGate must reject bad cfw=${JSON.stringify(badCfw)}`,
+        ).toBe(false);
+      }
+
+      // 2a. Cross-consistency when hitstopFrozenFrames === 0: simActive MUST equal combatFrameWorkMs
+      const divergedZeroHitstop = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.62, p95: 1.1, p99: 1.7, max: 2.5 },
+        },
+      });
+      expect(validateRunReport('DivergedZeroHitstop', divergedZeroHitstop).ok).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, divergedZeroHitstop).passed).toBe(false);
+      const sBase = makeStress(1.5);
+      const sDiverged = makeStress(1.5, {
+        performance: {
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1.05, avg: 1.5, p50: 1.6, p95: 2.1, p99: 2.7, max: 3.0 },
+        },
+      });
+      expect(evaluateComparableMultiRunSpread([sBase, sDiverged]).comparable).toBe(false);
+
+      // 2b. Cross-consistency when hitstopFrozenFrames > 0: simActive.min >= cfw.min and simActive.max <= cfw.max
+      const validSubsetTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 100,
+          combatFrameWorkMs: { count: 1000, min: 0.2, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 900, min: 0.25, avg: 0.62, p50: 0.6, p95: 1.12, p99: 1.72, max: 2.5 },
+        },
+      });
+      expect(validateRunReport('ValidSubset', validSubsetTact).ok).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb, validSubsetTact).passed).toBe(true);
+
+      const lowMinSubsetTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 100,
+          combatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 900, min: 0.1, avg: 0.62, p50: 0.6, p95: 1.12, p99: 1.72, max: 2.5 },
+        },
+      });
+      expect(validateRunReport('LowMinSubset', lowMinSubsetTact).ok).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, lowMinSubsetTact).passed).toBe(false);
+
+      const highMaxSubsetTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 100,
+          combatFrameWorkMs: { count: 1000, min: 0.3, avg: 0.6, p50: 0.58, p95: 1.1, p99: 1.7, max: 2.5 },
+          simActiveCombatFrameWorkMs: { count: 900, min: 0.3, avg: 0.62, p50: 0.6, p95: 1.12, p99: 1.72, max: 3.1 },
+        },
+      });
+      expect(validateRunReport('HighMaxSubset', highMaxSubsetTact).ok).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, highMaxSubsetTact).passed).toBe(false);
+
+      // 3. validateRunReport enforces isValidTimerResolutionMs
+      for (const badEnv of [
+        { crossOriginIsolated: true, timerResolutionMs: 12.5 },
+        { crossOriginIsolated: true, timerResolutionMs: 0.05 },
+        { crossOriginIsolated: true, timerResolutionMs: 0 },
+        { crossOriginIsolated: true, timerResolutionMs: Number.NaN },
+        { crossOriginIsolated: false, timerResolutionMs: 0.3 },
+      ]) {
+        const badTimerRep = makeSampleRunReport({
+          environment: badEnv,
+          gameplay: validTact.gameplay,
+          performance: validTact.performance,
+        });
+        const vr = validateRunReport('BadTimerSingle', badTimerRep);
+        expect(vr.ok, `validateRunReport must reject ${JSON.stringify(badEnv)}`).toBe(false);
+        expect(vr.errors.some((e) => e.includes('timerResolutionMs'))).toBe(true);
+      }
+      expect(
+        validateRunReport(
+          'ValidNonCoiTimer',
+          makeSampleRunReport({
+            environment: { crossOriginIsolated: false, timerResolutionMs: 0.1 },
+            gameplay: validTact.gameplay,
+            performance: validTact.performance,
+          }),
+        ).ok,
+      ).toBe(true);
+
+      // 4a. evaluateComparableMultiRunSpread enforces validateThrottleAndRedlineConsistency
+      const badThrottleA = makeStress(1.48, {
+        gameplay: { throttleTierFrames: [0, 0, 0, 0], redlineFrameRatio: Number.NaN },
+      });
+      const badThrottleB = makeStress(1.5, {
+        gameplay: { throttleTierFrames: [0, 0, 0, 0], redlineFrameRatio: Number.NaN },
+      });
+      const throttleSpreadRes = evaluateComparableMultiRunSpread([badThrottleA, badThrottleB]);
+      expect(throttleSpreadRes.comparable).toBe(false);
+      expect(throttleSpreadRes.issues.some((i) => i.includes('throttleTierFrames'))).toBe(true);
+      expect(throttleSpreadRes.issues.some((i) => i.includes('redlineFrameRatio'))).toBe(true);
+
+      // 4b. Stress mode with noHitstop=true enforces finalTick >= (warmupFrames + measuredFrames) * ticksPerFrame
+      const stalledA = makeStress(1.48, { gameplay: { finalTick: 1 } });
+      const stalledB = makeStress(1.5, { gameplay: { finalTick: 1 } });
+      const stalledRes = evaluateComparableMultiRunSpread([stalledA, stalledB]);
+      expect(stalledRes.comparable).toBe(false);
+      expect(stalledRes.issues.some((i) => i.includes('finalTick'))).toBe(true);
+
+      const shortByOneA = makeStress(1.48, { gameplay: { finalTick: 1119 } });
+      const shortByOneB = makeStress(1.5, { gameplay: { finalTick: 1119 } });
+      expect(evaluateComparableMultiRunSpread([shortByOneA, shortByOneB]).comparable).toBe(false);
+
+      const tpf2ShortA = makeStress(1.48, { ticksPerFrame: 2, gameplay: { finalTick: 2239 } });
+      const tpf2ShortB = makeStress(1.5, { ticksPerFrame: 2, gameplay: { finalTick: 2239 } });
+      expect(evaluateComparableMultiRunSpread([tpf2ShortA, tpf2ShortB]).comparable).toBe(false);
+
+      const tpf2ExactA = makeStress(1.48, { ticksPerFrame: 2, gameplay: { finalTick: 2240 } });
+      const tpf2ExactB = makeStress(1.5, { ticksPerFrame: 2, gameplay: { finalTick: 2240 } });
+      expect(evaluateComparableMultiRunSpread([tpf2ExactA, tpf2ExactB]).comparable).toBe(true);
+    });
+
+    it('[R48-B2] closes all 8 verified validatePlaytestDocHonesty bypasses while keeping honest phrasings and docs/PLAYTEST.md green', () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r48-b2-'));
+      const tmpScreensDir = join(tmpRoot, 'tools', 'playtest', 'screens');
+      const tmpDocDir = join(tmpRoot, 'docs');
+      try {
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+        const hash = '9bb4899';
+        const pngNames = [
+          `${hash}-ashrain-t15.png`,
+          `${hash}-ridgebreaker-t20.png`,
+          `${hash}-cinderlob-dumb-t10.png`,
+          `${hash}-cinderlob-t9-clutch.png`,
+          `${hash}-stress200-horde.png`,
+          `${hash}-mobile-upgrade.png`,
+          `${hash}-mobile-t20-ashencrown.png`,
+          `${hash}-tidereel-t20-ashencrown.png`,
+        ];
+        mkdirSync(tmpScreensDir, { recursive: true });
+        mkdirSync(tmpDocDir, { recursive: true });
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+        }
+        const baseDoc = [
+          `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+          `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+          '> 3 轮压测 `spreadRatio = 4.9%`，低方差可直比。',
+          ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+        ].join('\n\n');
+        const opts = {
+          requireFullExpansionRoster: true,
+          exactCardTotal: totalCards,
+          docDir: tmpDocDir,
+        } as const;
+
+        // Bypass 1: attached paren cannot mask preceding bare pre-debut tide
+        expect(
+          validatePlaytestDocHonesty(`${baseDoc}\n\n第 9 潮遭遇 #10 燃爆疾虫（T11 首见）。`, tmpScreensDir, opts).ok,
+          'Bypass 1 must reject 第 9 潮遭遇 #10 燃爆疾虫（T11 首见）',
+        ).toBe(false);
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n#11 灰巢重母（T12 重盾死裂 2 只疾足）与 #12 焦炉撞角（T13 半血 2.2× 狂暴冲锋、高击退抗性）正式全潮编队上线。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n第 9 潮遭遇 #7 炉盾前卫，#10 燃爆疾虫（T11 首见）随后登场。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+
+        // Bypass 2: bare T1→T3 without throttle context / T0 / 档 is a tide range (T3 < 11)
+        for (const bareArrowBypass of [
+          `${baseDoc}\n\nT1→T3 遭遇 #10 燃爆疾虫。`,
+          `${baseDoc}\n\nT1->T2 遭遇 #10 燃爆疾虫。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(bareArrowBypass, tmpScreensDir, opts).ok,
+            `Bypass 2 must reject ${bareArrowBypass.slice(-30)}`,
+          ).toBe(false);
+        }
+        for (const validThrottleControl of [
+          `${baseDoc}\n\nT1→T2 切档压制 #12 焦炉撞角。`,
+          `${baseDoc}\n\nT0→T1 切换打 #12 焦炉撞角。`,
+          `${baseDoc}\n\nT1→T3 档压制 #12 焦炉撞角。`,
+        ]) {
+          expect(validatePlaytestDocHonesty(validThrottleControl, tmpScreensDir, opts).errors).toEqual([]);
+        }
+
+        // Bypass 3: English Tide-9 / Tide 1-9 (case-insensitive)
+        for (const engTideBypass of [
+          `${baseDoc}\n\nTide-9 遭遇 #10 燃爆疾虫 突袭。`,
+          `${baseDoc}\n\nTide 1-9 遭遇 #10 燃爆疾虫。`,
+          `${baseDoc}\n\ntide 10 击杀 #11 灰巢重母。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(engTideBypass, tmpScreensDir, opts).ok,
+            `Bypass 3 must reject ${engTideBypass.slice(-35)}`,
+          ).toBe(false);
+        }
+        for (const validEngTide of [
+          `${baseDoc}\n\nTide-11 首见 #10 燃爆疾虫。`,
+          `${baseDoc}\n\nTide 1-20 实见 #12 焦炉撞角。`,
+        ]) {
+          expect(validatePlaytestDocHonesty(validEngTide, tmpScreensDir, opts).errors).toEqual([]);
+        }
+
+        // Bypass 4: multi-line bullet / prose item spanning \n
+        for (const multiLineDebutBypass of [
+          `${baseDoc}\n\n- 第 9 潮高能战报：\n  残血硬顶 #10 燃爆疾虫 突袭。`,
+          `${baseDoc}\n\n第 9 潮高能战报：\n残血硬顶 #10 燃爆疾虫 突袭。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(multiLineDebutBypass, tmpScreensDir, opts).ok,
+            `Bypass 4 must reject multi-line pre-debut bullet/prose`,
+          ).toBe(false);
+        }
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n- 第 11 潮高能战报：\n  残血硬顶 #10 燃爆疾虫 突袭。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+
+        // Bypass 5: pre-debut elite variants (longest canonical name first)
+        for (const eliteBypass of [
+          `${baseDoc}\n\n第 8 潮遭遇 磐甲·炉盾前卫。`,
+          `${baseDoc}\n\n第 8 潮遭遇 磐甲炉盾前卫。`,
+          `${baseDoc}\n\n第 10 潮遭遇 磐甲·炙喉热蚀。`,
+          `${baseDoc}\n\n第 10 潮遭遇 疾袭·灰幕护卫。`,
+          `${baseDoc}\n\n第 10 潮遭遇 疾袭·裂腔母灰。`,
+          `${baseDoc}\n\n第 11 潮遭遇 疾袭·熔甲重灰。`,
+          `${baseDoc}\n\n第 11 潮遭遇 裂核·灰巢重母。`,
+          `${baseDoc}\n\n第 11 潮遭遇 裂核烬巢母虫。`,
+          `${baseDoc}\n\n第 12 潮遭遇 灼尾·焦炉撞角。`,
+          `${baseDoc}\n\n第 10 潮遭遇 疾袭·燃爆疾虫。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(eliteBypass, tmpScreensDir, opts).ok,
+            `Bypass 5 must reject pre-debut elite: ${eliteBypass.slice(-30)}`,
+          ).toBe(false);
+        }
+        for (const validElite of [
+          `${baseDoc}\n\n第 8 潮遭遇 炉盾前卫。`,
+          `${baseDoc}\n\n第 11 潮遭遇 磐甲·炉盾前卫 与 疾袭·裂腔母灰 与 疾袭·燃爆疾虫；第 12 潮遭遇 磐甲·炙喉热蚀、疾袭·灰幕护卫、疾袭·熔甲重灰 与 裂核·灰巢重母；第 13 潮遭遇 灼尾·焦炉撞角。`,
+        ]) {
+          expect(validatePlaytestDocHonesty(validElite, tmpScreensDir, opts).errors).toEqual([]);
+        }
+
+        // Bypass 6: mixed low+high proofScope slicing across prose sentences and table cells
+        for (const mixedProofBypass of [
+          `${baseDoc}\n\n历史对照 spreadRatio = 4.9%。本轮压测 spreadRatio = 28.0% 高方差。因此证明本提交优化了 35%！`,
+          `${baseDoc}\n\n| 本轮 spreadRatio = 28.0% 高方差 | 对照 spreadRatio = 4.9% | 证明本提交优化 35% |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(mixedProofBypass, tmpScreensDir, opts).ok,
+            `Bypass 6 must reject mixed proofScope leak: ${mixedProofBypass.slice(-55)}`,
+          ).toBe(false);
+        }
+        // Positive control: proof claim strictly inside a low-variance (<=15%) sentence passes
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测 spreadRatio = 4.9%，确认优化生效 20%。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+
+        // Bypass 7: reversed passive proof wording & 验证
+        for (const passiveProofBypass of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），性能提升 35% 已获证实。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），35% speedup is confirmed.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），实测验证了本提交优化 35%。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），25% optimization has been verified.`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(passiveProofBypass, tmpScreensDir, opts).ok,
+            `Bypass 7 must reject passive/验证 proof claim: ${passiveProofBypass.slice(-45)}`,
+          ).toBe(false);
+        }
+        for (const honestNegation of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），不可证明优化收益，须做交错 A/B 复测。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），不能验证本提交优化，须做交错 A/B 复测。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），性能提升 35% 未获证实，须做交错 A/B 复测。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），35% speedup is not confirmed; interleaved A/B required.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），须做交错 A/B 验证优化收益。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestNegation, tmpScreensDir, opts).errors,
+            `Bypass 7 positive control must pass: ${honestNegation.slice(-45)}`,
+          ).toEqual([]);
+        }
+
+        // Bypass 8: single-citation multi-sentence caveat bleed
+        for (const caveatBleedBypass of [
+          `${baseDoc}\n\n历史旧版存在高方差告警。本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\n历史旧版存在高方差告警\n本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%，性能提升 +25%。历史旧版存在高方差告警。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(caveatBleedBypass, tmpScreensDir, opts).ok,
+            `Bypass 8 must reject multi-sentence caveat bleed: ${caveatBleedBypass.slice(-45)}`,
+          ).toBe(false);
+        }
+        // Positive controls: wrapped single sentence and honest follow-up A/B sentence pass
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio = 22.0%，\n存在高方差波动，须交错 A/B 复测。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+
+        // [R48-B R2] Close 4 blocking edge cases + 2 honesty cleanup notes
+        // R2-1: Policy tier words (笨档/会玩档/两档) must NOT mask bare T1→T3 / T1->T2 tide arrows
+        for (const policyTierArrowBypass of [
+          `${baseDoc}\n\n笨档 T1→T3 遭遇 #10 燃爆疾虫。`,
+          `${baseDoc}\n\n会玩档 T1->T2 击杀 #11 灰巢重母。`,
+          `${baseDoc}\n\n两档 T1→T3 实见 #12 焦炉撞角。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(policyTierArrowBypass, tmpScreensDir, opts).ok,
+            `R2-1 must reject policy-tier arrow bypass: ${policyTierArrowBypass.slice(-30)}`,
+          ).toBe(false);
+        }
+        for (const validR2Throttle of [
+          `${baseDoc}\n\nT1→T3 换档压制 #12 焦炉撞角。`,
+          `${baseDoc}\n\nT1 档→T2 压制 #12 焦炉撞角。`,
+        ]) {
+          expect(validatePlaytestDocHonesty(validR2Throttle, tmpScreensDir, opts).errors).toEqual([]);
+        }
+
+        // R2-2: subAfter past ownParen (comma inside paren) + unclaimed preceding tide across comma
+        for (const ownParenCommaBypass of [
+          `${baseDoc}\n\n#10 燃爆疾虫（T11 首见，自爆）在 T9 登场。`,
+          `${baseDoc}\n\n第 9 潮，遭遇 #10 燃爆疾虫（T11 首见）突袭。`,
+          `${baseDoc}\n\n| 第 9 潮，残血 | 遭遇 #10 燃爆疾虫（T11 首见） |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(ownParenCommaBypass, tmpScreensDir, opts).ok,
+            `R2-2 must reject ownParen comma / unclaimed preceding tide: ${ownParenCommaBypass.slice(-40)}`,
+          ).toBe(false);
+        }
+
+        // R2-3: Sentence boundaries ！/!/？/? & English `. ` + historical guard on wrapped continuations
+        for (const sentDelimBleedBypass of [
+          `${baseDoc}\n\n历史旧版存在高方差告警！本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\n历史旧版是否存在高方差？本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\nHistorical build had 高方差告警. Current spreadRatio = 28.0%, latency dropped 25%.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%，性能提升 +25%！历史旧版存在高方差告警。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%，\n历史旧版存在高方差告警。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(sentDelimBleedBypass, tmpScreensDir, opts).ok,
+            `R2-3 must reject sentence-delim/wrapped historical bleed: ${sentDelimBleedBypass.slice(-50)}`,
+          ).toBe(false);
+        }
+
+        // R2-4: Standard honest A/B verification disclaimers & English "not yet been confirmed" MUST PASS
+        for (const honestR2Disclaimer of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），须做交错 A/B 复测验证优化收益。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），需做交错 A/B 复测以验证优化收益。`,
+          `${baseDoc}\n\nCurrent spreadRatio = 28.0% (高方差), 35% speedup has not yet been confirmed; interleaved A/B required.`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestR2Disclaimer, tmpScreensDir, opts).errors,
+            `R2-4 honest disclaimer must pass: ${honestR2Disclaimer.slice(-55)}`,
+          ).toEqual([]);
+        }
+
+        // R2-5 & R2-6: Dotted legacy elite aliases + short adverb in Chinese passive proof wording
+        for (const r2CleanupBypass of [
+          `${baseDoc}\n\n第 11 潮遭遇 裂核·烬巢母虫。`,
+          `${baseDoc}\n\n第 10 潮遭遇 磐甲·熔渣盾卫。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），性能提升 35% 已充分证实。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(r2CleanupBypass, tmpScreensDir, opts).ok,
+            `R2-5/6 must reject: ${r2CleanupBypass.slice(-35)}`,
+          ).toBe(false);
+        }
+
+        // [R48-B R3] Close all 4 R2-review blockers + 3 cleanup items
+        // R3-1: Newline inside spreadRatio must NOT fall back to full plainPara
+        for (const nlSpreadBypass of [
+          `${baseDoc}\n\n历史旧版存在高方差告警。\n本轮压测 spreadRatio =\n28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\n历史旧版存在高方差告警。\n本轮压测 spreadRatio = 28.0\n%，性能提升 +25%。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(nlSpreadBypass, tmpScreensDir, opts).ok,
+            `R3-1 must reject newline-split spreadRatio bleed: ${nlSpreadBypass.slice(-45)}`,
+          ).toBe(false);
+        }
+
+        // R3-2: English sentences ending in digits (T20., 9bb4899.) split cleanly on non-decimal `. `
+        for (const digitPeriodBypass of [
+          `${baseDoc}\n\nHistorical build had 高方差告警 in T20. Current spreadRatio = 28.0%, latency dropped 25%.`,
+          `${baseDoc}\n\nHistorical build had 高方差告警 on 9bb4899. Current spreadRatio = 28.0%, latency dropped 25%.`,
+          `${baseDoc}\n\n历史对照 spreadRatio = 4.9% in T20. 本轮证明本提交优化了 35%. 本轮压测 spreadRatio = 28.0% 高方差.`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(digitPeriodBypass, tmpScreensDir, opts).ok,
+            `R3-2 must reject digit-ending English sentence bleed: ${digitPeriodBypass.slice(-55)}`,
+          ).toBe(false);
+        }
+
+        // R3-3: Unified multiClauseDelimPattern & hwClauseDelimPattern (!, ！, ?, ？, non-decimal `. `)
+        for (const unifiedDelimBypass of [
+          `${baseDoc}\n\n历史旧版存在高方差告警！本轮压测 spreadRatio = 28.0%！对照 spreadRatio = 4.9%。`,
+          `${baseDoc}\n\nHistorical build had 高方差告警. Current spreadRatio = 28.0%. Baseline spreadRatio = 4.9%.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0% 高方差。旧版 spreadRatio = 4.9%！本轮 highVarianceWarning=false。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(unifiedDelimBypass, tmpScreensDir, opts).ok,
+            `R3-3 must reject unified multiClause/hwClause delim bleed: ${unifiedDelimBypass.slice(-55)}`,
+          ).toBe(false);
+        }
+
+        // R3-4: Table-cell `|` boundary prevents sibling throttle columns from masking bare T1→T3
+        for (const tableThrottleBleed of [
+          `${baseDoc}\n\n| \`ashrain\` | 0 档占比 44.8% | T1→T3 遭遇 #10 燃爆疾虫 |`,
+          `${baseDoc}\n\n| 换档策略 | T1→T3 遭遇 #10 燃爆疾虫 |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(tableThrottleBleed, tmpScreensDir, opts).ok,
+            `R3-4 must reject table-cell throttle bleed: ${tableThrottleBleed.slice(-45)}`,
+          ).toBe(false);
+        }
+
+        // R3-5: Past-tense `A/B 复测验证了` rejected while prescriptive A/B disclaimers still pass
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），本次交错 A/B 复测验证了本提交优化 35%。`,
+            tmpScreensDir,
+            opts,
+          ).ok,
+          'R3-5 must reject past-tense A/B 复测验证了',
+        ).toBe(false);
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），须做交错 A/B 复测验证了本提交优化 35%。`,
+            tmpScreensDir,
+            opts,
+          ).ok,
+          'R3-5 must reject completed-aspect 了 even after modal',
+        ).toBe(false);
+
+        // R3-6: Passive negation with 未能 / 未曾 passes cleanly
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），优化收益未能得到证实，须做交错 A/B 复测。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+
+        // R3-7: Explicit positive control for R2-2 intervening-entity guard
+        expect(
+          validatePlaytestDocHonesty(
+            `${baseDoc}\n\n第 9 潮遭遇 #7 炉盾前卫，#10 燃爆疾虫（T11 首见）随后登场。`,
+            tmpScreensDir,
+            opts,
+          ).errors,
+        ).toEqual([]);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R48-B3] formatRunSummary eliminates double-rounding for frz%, redline%, and overheated% while falling back cleanly when combatFrames=0', () => {
+      // 1. Live cinderlob-dumb shape: 686/14768 = 4.6452% -> stored hitstopFrozenFrameRatio=0.0465 -> must print frz=4.6% (NOT 4.7%)
+      const cinderDumbShape = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'cinderlob',
+          combatFrames: 14768,
+          redlineFrames: 686,
+          redlineFrameRatio: 0.0465, // 686/14768 = 4.6452% -> must print redline=4.6% (NOT 4.7%)
+          overheatedFrames: 2972,
+          overheatedFrameRatio: 0.2012,
+        },
+        performance: {
+          hitstopFrozenFrames: 686,
+          hitstopFrozenFrameRatio: 0.0465,
+        },
+      });
+      const cinderSummary = formatRunSummary('CinderDumb', cinderDumbShape);
+      expect(cinderSummary).toContain('frz=4.6%');
+      expect(cinderSummary).not.toContain('frz=4.7%');
+      expect(cinderSummary).toContain('redline=4.6%');
+      expect(cinderSummary).not.toContain('redline=4.7%');
+
+      // 2. Live tidereel-tactical shape: 2410/27225 = 8.8522% -> stored 0.0885 -> must print frz=8.9% (NOT 8.8%)
+      const tidereelTactShape = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'tidereel',
+          combatFrames: 27225,
+          redlineFrames: 2410,
+          redlineFrameRatio: 0.0885, // 2410/27225 = 8.8522% -> must print redline=8.9% (NOT 8.8%)
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+        },
+        performance: {
+          hitstopFrozenFrames: 2410,
+          hitstopFrozenFrameRatio: 0.0885,
+        },
+      });
+      const tidereelTactSummary = formatRunSummary('TidereelTact', tidereelTactShape);
+      expect(tidereelTactSummary).toContain('frz=8.9%');
+      expect(tidereelTactSummary).not.toContain('frz=8.8%');
+      expect(tidereelTactSummary).toContain('redline=8.9%');
+      expect(tidereelTactSummary).not.toContain('redline=8.8%');
+
+      // 3. Live tidereel-dumb shape: 285/11644 = 2.4476% -> stored 0.0245 -> must print overheated=2.4% (NOT 2.5%)
+      const tidereelDumbShape = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'tidereel',
+          combatFrames: 11644,
+          redlineFrames: 1862,
+          redlineFrameRatio: 0.1599,
+          overheatedFrames: 285,
+          overheatedFrameRatio: 0.0245,
+        },
+        performance: {
+          hitstopFrozenFrames: 859,
+          hitstopFrozenFrameRatio: 0.0738,
+        },
+      });
+      const tidereelDumbSummary = formatRunSummary('TidereelDumb', tidereelDumbShape);
+      expect(tidereelDumbSummary).toContain('overheated=2.4%');
+      expect(tidereelDumbSummary).not.toContain('overheated=2.5%');
+
+      // 4. Fallback when combatFrames === 0 uses stored ratio cleanly (zero NaN)
+      const zeroCombatShape = makeSampleRunReport({
+        gameplay: {
+          combatFrames: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0.123,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0.045,
+          throttleTierFrames: [0, 0, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0.067,
+        },
+      });
+      const zeroSummary = formatRunSummary('ZeroCombat', zeroCombatShape);
+      expect(zeroSummary).toContain('redline=12.3%');
+      expect(zeroSummary).toContain('overheated=4.5%');
+      expect(zeroSummary).toContain('frz=6.7%');
+      expect(zeroSummary).not.toContain('NaN');
+    });
+  });
+
+  describe('[R48-C] Legacy count=10 Stats Stub Removal (R48-C1)', () => {
+    it('[R48-C1] rejects legacy count=10 combatFrameWorkMs/simActive stubs and legacy healthy over-redline stubs across all 4 gates', () => {
+      const legacyCount10Stats = {
+        count: 10,
+        min: 1,
+        avg: 2,
+        p50: 2,
+        p95: 3,
+        p99: 4,
+        max: 5,
+      } as const;
+
+      const validDumb30k = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 900,
+          overheatCount: 4,
+          combatFrames: 30000,
+          redlineFrames: 4500,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 30000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const validTact30k = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 30000,
+          redlineFrames: 22500,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [4000, 20000, 5000, 1000],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const validTact30kPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2.02, p50: 2.02, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2.02, p50: 2.02, p95: 3, p99: 4, max: 5 },
+        },
+      });
+
+      // Baseline control: matching count === combatFrames (30000) passes all 4 gates
+      expect(validateRunReport('Valid30k', validTact30k).ok).toBe(true);
+      expect(validateRunProvenance(validTact30k, 'Valid30k')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validTact30k, validTact30kPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb30k, validTact30k).passed).toBe(true);
+
+      // 1. Legacy count=10 stub on combatFrames=30000 MUST be rejected by ALL 4 gates
+      const legacyCount10Report = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const legacyCount10Peer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+
+      const reportGate = validateRunReport('LegacyCount10', legacyCount10Report);
+      expect(reportGate.ok).toBe(false);
+      expect(reportGate.errors.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(reportGate.errors.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const provenanceIssues = validateRunProvenance(legacyCount10Report, 'LegacyCount10');
+      expect(provenanceIssues.length).toBeGreaterThan(0);
+      expect(provenanceIssues.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(provenanceIssues.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const spreadGate = evaluateComparableMultiRunSpread([legacyCount10Report, legacyCount10Peer]);
+      expect(spreadGate.comparable).toBe(false);
+      expect(spreadGate.issues.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(spreadGate.issues.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const pairGateTact = evaluatePolicyPairGate(validDumb30k, legacyCount10Report);
+      expect(pairGateTact.passed).toBe(false);
+      expect(
+        pairGateTact.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 30000)'),
+        ),
+      ).toBe(true);
+
+      const legacyCount10Dumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: validDumb30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const pairGateDumb = evaluatePolicyPairGate(legacyCount10Dumb, validTact30k);
+      expect(pairGateDumb.passed).toBe(false);
+      expect(
+        pairGateDumb.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 30000)'),
+        ),
+      ).toBe(true);
+
+      // 2. Former isLegacyHealthyStub signature (combatFrames=1000, redlineFrames=21000, ratio=0.75, tier0<=65%, count=10)
+      //    MUST be rejected by ALL 4 gates AND must report BOTH count mismatch AND redlineFrames > combatFrames
+      const legacyHealthyStubTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 21000,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const legacyHealthyStubPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: legacyHealthyStubTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+
+      expect(validateRunReport('LegacyHealthyStub', legacyHealthyStubTact).ok).toBe(false);
+      expect(validateRunProvenance(legacyHealthyStubTact, 'LegacyHealthyStub').length).toBeGreaterThan(0);
+      expect(evaluateComparableMultiRunSpread([legacyHealthyStubTact, legacyHealthyStubPeer]).comparable).toBe(false);
+      const healthyStubPairGate = evaluatePolicyPairGate(validDumb30k, legacyHealthyStubTact);
+      expect(healthyStubPairGate.passed).toBe(false);
+      expect(
+        healthyStubPairGate.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 1000)') &&
+            a.message.includes('redlineFrames=21000 exceeds combatFrames=1000'),
+        ),
+      ).toBe(true);
+
+      // 3. Genuine 10-combat-frame run (combatFrames === 10 && count === 10) still passes all 4 gates
+      const real10Dumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 1,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 2,
+          overheatCount: 0,
+          combatFrames: 10,
+          redlineFrames: 2,
+          redlineFrameRatio: 0.2,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const real10Tact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 20,
+          overheatCount: 0,
+          combatFrames: 10,
+          redlineFrames: 8,
+          redlineFrameRatio: 0.8,
+          throttleTierFrames: [2, 6, 1, 1],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const real10TactPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: real10Tact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+      expect(validateRunReport('Real10Frames', real10Tact).ok).toBe(true);
+      expect(validateRunProvenance(real10Tact, 'Real10Frames')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([real10Tact, real10TactPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(real10Dumb, real10Tact).passed).toBe(true);
+    });
+  });
+
+  describe('[R49-B] Overheated/Hitstop Invariants, tsconfig+quotepath Provenance & Unrecognized Entity Gates (R49-6..R49-8)', () => {
+    it('[R49-6] enforces overheatedFrames, overheatedFrameRatio, redline+overheated mutual exclusion, overheatCount===0=>overheatedFrames===0, and hitstopFrozenFrameRatio across all 4 gates', () => {
+      const cfw1000 = { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 };
+      const cfw1000Peer = { count: 1000, min: 0.4, avg: 0.81, p50: 0.79, p95: 1.3, p99: 1.8, max: 2.4 };
+
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 800,
+          overheatCount: 3,
+          combatFrames: 1000,
+          redlineFrames: 180,
+          redlineFrameRatio: 0.18,
+          overheatedFrames: 220,
+          overheatedFrameRatio: 0.22,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 50,
+          hitstopFrozenFrameRatio: 0.05,
+          combatFrameWorkMs: cfw1000,
+          simActiveCombatFrameWorkMs: { count: 950, min: 0.4, avg: 0.82, p50: 0.8, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: cfw1000,
+          simActiveCombatFrameWorkMs: cfw1000,
+        },
+      });
+      const validTactPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: cfw1000Peer,
+          simActiveCombatFrameWorkMs: cfw1000Peer,
+        },
+      });
+
+      // Control: valid dumb (with real overheatCount=3 & redline+overheated=400<=1000 & hitstop=50/1000=0.05) and valid tactical pass all 4 gates
+      expect(validateRunReport('ValidDumbR49', validDumb).ok).toBe(true);
+      expect(validateRunProvenance(validDumb, 'ValidDumbR49')).toEqual([]);
+      expect(validateRunReport('ValidTactR49', validTact).ok).toBe(true);
+      expect(validateRunProvenance(validTact, 'ValidTactR49')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validTact, validTactPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb, validTact).passed).toBe(true);
+
+      // Helper verifying ALL 4 gates reject a tampered tactical report (and provenance has zero duplicate messages)
+      const assertAllFourGatesReject = (
+        caseLabel: string,
+        tamperedTact: PlaytestRunReport,
+        expectedSubstrings: readonly string[],
+        expectBotOverheatedAlarm = false,
+      ): void => {
+        const tamperedPeer = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: tamperedTact.gameplay,
+          performance: {
+            ...tamperedTact.performance,
+            combatFrameWorkMs: cfw1000Peer,
+            simActiveCombatFrameWorkMs:
+              tamperedTact.performance.hitstopFrozenFrames === 0
+                ? cfw1000Peer
+                : { ...cfw1000Peer, count: Math.max(0, 1000 - tamperedTact.performance.hitstopFrozenFrames) },
+          },
+        });
+
+        const reportRes = validateRunReport(caseLabel, tamperedTact);
+        expect(reportRes.ok, `[${caseLabel}] validateRunReport must reject`).toBe(false);
+        const provIssues = validateRunProvenance(tamperedTact, caseLabel);
+        expect(provIssues.length, `[${caseLabel}] validateRunProvenance must reject`).toBeGreaterThan(0);
+        expect(new Set(provIssues).size, `[${caseLabel}] validateRunProvenance must have zero duplicate issues`).toBe(
+          provIssues.length,
+        );
+        const spreadRes = evaluateComparableMultiRunSpread([tamperedTact, tamperedPeer]);
+        expect(spreadRes.comparable, `[${caseLabel}] evaluateComparableMultiRunSpread must reject`).toBe(false);
+        const pairRes = evaluatePolicyPairGate(validDumb, tamperedTact);
+        expect(pairRes.passed, `[${caseLabel}] evaluatePolicyPairGate must reject`).toBe(false);
+        expect(
+          pairRes.alarms.map((a) => a.code),
+          `[${caseLabel}] pair gate must emit pair_provenance_mismatch`,
+        ).toContain('pair_provenance_mismatch');
+
+        if (expectBotOverheatedAlarm) {
+          expect(
+            pairRes.alarms.map((a) => a.code),
+            `[${caseLabel}] pair gate must ALSO emit bot_tactical_overheated when overheatedFrames > 0`,
+          ).toContain('bot_tactical_overheated');
+        }
+
+        for (const sub of expectedSubstrings) {
+          expect(
+            reportRes.errors.some((e) => e.includes(sub)),
+            `[${caseLabel}] validateRunReport errors must mention "${sub}" (got: ${reportRes.errors.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            provIssues.some((e) => e.includes(sub)),
+            `[${caseLabel}] validateRunProvenance issues must mention "${sub}" (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            spreadRes.issues.some((e) => e.includes(sub)),
+            `[${caseLabel}] evaluateComparableMultiRunSpread issues must mention "${sub}" (got: ${spreadRes.issues.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            pairRes.alarms.some((a) => a.message.includes(sub)),
+            `[${caseLabel}] evaluatePolicyPairGate alarms must mention "${sub}" (got: ${pairRes.alarms.map((a) => a.message).join(' | ')})`,
+          ).toBe(true);
+        }
+      };
+
+      // Case 1: Tampered overheatedFrames=5000, overheatedFrameRatio=0.99, overheatCount=0
+      assertAllFourGatesReject(
+        'OverheatedOverflow',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 0,
+            overheatedFrames: 5000,
+            overheatedFrameRatio: 0.99,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatedFrames'],
+        true,
+      );
+
+      // Case 2: Mutual exclusion violation: redlineFrames=750 + overheatedFrames=400 = 1150 > combatFrames=1000 (even with overheatCount=2 and matching ratio=0.4)
+      assertAllFourGatesReject(
+        'RedlinePlusOverheatedExceedsCombat',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 2,
+            redlineFrames: 750,
+            redlineFrameRatio: 0.75,
+            overheatedFrames: 400,
+            overheatedFrameRatio: 0.4,
+          },
+          performance: validTact.performance,
+        }),
+        ['redlineFrames', 'overheatedFrames'],
+        true,
+      );
+
+      // Case 3: Zero-overheat consistency violation: overheatCount=0 && overheatedFrames=400 (even when redline+overheated <= combatFrames and ratio=0.4 matches!)
+      assertAllFourGatesReject(
+        'ZeroOverheatCountWithOverheatedFrames',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 0,
+            redlineFrames: 500,
+            redlineFrameRatio: 0.5,
+            overheatedFrames: 400,
+            overheatedFrameRatio: 0.4,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatCount', 'overheatedFrames'],
+        true,
+      );
+
+      // Case 4: overheatedFrameRatio tampering (overheatedFrames=200, overheatCount=2, redline=500, but ratio=0.85 != 0.2)
+      assertAllFourGatesReject(
+        'OverheatedRatioMismatch',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 2,
+            redlineFrames: 500,
+            redlineFrameRatio: 0.5,
+            overheatedFrames: 200,
+            overheatedFrameRatio: 0.85,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatedFrameRatio'],
+        true,
+      );
+
+      // Case 5: hitstopFrozenFrames=0 && hitstopFrozenFrameRatio=0.85 tampering
+      assertAllFourGatesReject(
+        'HitstopRatioTampered',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: validTact.gameplay,
+          performance: {
+            ...validTact.performance,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0.85,
+          },
+        }),
+        ['hitstopFrozenFrameRatio'],
+      );
+
+      // Case 6: Standalone validateRunProvenance must ALSO catch throttleTierFrames & redlineFrameRatio tampering directly (no caller-only gap)
+      const standaloneBadThrottle = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          throttleTierFrames: [100, 100, 0, 0],
+          redlineFrameRatio: 0.12,
+        },
+        performance: validTact.performance,
+      });
+      const standaloneIssues = validateRunProvenance(standaloneBadThrottle, 'StandaloneThrottle');
+      expect(standaloneIssues.some((e) => e.includes('throttleTierFrames'))).toBe(true);
+      expect(standaloneIssues.some((e) => e.includes('redlineFrameRatio'))).toBe(true);
+
+      // Case 7: combatFrames===0 requires overheatedFrameRatio===0 and hitstopFrozenFrameRatio===0
+      const zeroCombatBadRatios = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          combatFrames: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0.05,
+          throttleTierFrames: [0, 0, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0.07,
+          combatFrameWorkMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+          simActiveCombatFrameWorkMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+        },
+      });
+      const zeroCombatReport = validateRunReport('ZeroCombatBadRatios', zeroCombatBadRatios);
+      expect(zeroCombatReport.ok).toBe(false);
+      expect(zeroCombatReport.errors.some((e) => e.includes('overheatedFrameRatio'))).toBe(true);
+      expect(zeroCombatReport.errors.some((e) => e.includes('hitstopFrozenFrameRatio'))).toBe(true);
+    });
+
+    it('[R49-7] readGitMetadata tracks tsconfig.json in gameDirty/gameTreeHash and excludes non-ASCII tools/playtest/screens PNGs under core.quotepath=true', () => {
+      const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-r49-gitmeta-'));
+      const cleanGitEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanGitEnv['GIT_DIR'];
+      delete cleanGitEnv['GIT_WORK_TREE'];
+      delete cleanGitEnv['GIT_INDEX_FILE'];
+      delete cleanGitEnv['GIT_COMMON_DIR'];
+      const runGit = (args: readonly string[]): void => {
+        const res = spawnSync('git', args, {
+          cwd: repoDir,
+          env: cleanGitEnv,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        expect(res.error, `git ${args.join(' ')} error: ${res.error?.message}`).toBeUndefined();
+        expect(res.status, `git ${args.join(' ')} failed: ${res.stderr}`).toBe(0);
+      };
+
+      try {
+        runGit(['init']);
+        runGit(['config', 'user.email', 'qa@ashtide.local']);
+        runGit(['config', 'user.name', 'QA Test']);
+        // Explicitly enforce default git core.quotepath=true to reproduce octal-escaped non-ASCII quoting
+        runGit(['config', 'core.quotepath', 'true']);
+        mkdirSync(join(repoDir, 'src'), { recursive: true });
+        mkdirSync(join(repoDir, 'tools', 'playtest', 'screens'), { recursive: true });
+        writeFileSync(join(repoDir, 'src', 'main.ts'), 'export const v = 1;\n', 'utf8');
+        writeFileSync(join(repoDir, 'index.html'), '<html></html>\n', 'utf8');
+        writeFileSync(join(repoDir, 'package.json'), '{"name":"ashtide"}\n', 'utf8');
+        writeFileSync(join(repoDir, 'vite.config.ts'), 'export default {};\n', 'utf8');
+        writeFileSync(join(repoDir, 'tsconfig.json'), '{"compilerOptions":{"strict":true}}\n', 'utf8');
+        writeFileSync(join(repoDir, 'tools', 'playtest', 'runner.ts'), 'export const q = 1;\n', 'utf8');
+        runGit(['add', '.']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'init']);
+
+        const baseline = readGitMetadata(repoDir);
+        expect(baseline.gameDirty).toBe(false);
+        expect(baseline.qaHarnessDirty).toBe(false);
+        expect(baseline.gitDirty).toBe(false);
+        expect(baseline.gameTreeHash).not.toBeNull();
+        expect(baseline.qaHarnessTreeHash).not.toBeNull();
+
+        // (a) Modifying tsconfig.json MUST flip gameDirty=true & gitDirty=true (qaHarnessDirty stays false),
+        //     and committing tsconfig.json MUST change gameTreeHash while resetting gameDirty=false!
+        writeFileSync(
+          join(repoDir, 'tsconfig.json'),
+          '{"compilerOptions":{"strict":true,"target":"ES2023"}}\n',
+          'utf8',
+        );
+        const tsconfigDirty = readGitMetadata(repoDir);
+        expect(tsconfigDirty.gameDirty, 'dirty tsconfig.json must set gameDirty=true').toBe(true);
+        expect(tsconfigDirty.qaHarnessDirty, 'dirty tsconfig.json must keep qaHarnessDirty=false').toBe(false);
+        expect(tsconfigDirty.gitDirty).toBe(true);
+
+        runGit(['add', 'tsconfig.json']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'update tsconfig']);
+        const tsconfigCommitted = readGitMetadata(repoDir);
+        expect(tsconfigCommitted.gameDirty).toBe(false);
+        expect(tsconfigCommitted.qaHarnessDirty).toBe(false);
+        expect(tsconfigCommitted.gameTreeHash, 'committing tsconfig.json must mutate gameTreeHash').not.toBe(
+          baseline.gameTreeHash,
+        );
+        expect(tsconfigCommitted.qaHarnessTreeHash).toBe(baseline.qaHarnessTreeHash);
+
+        // (b) Adding/modifying/committing non-ASCII PNG tools/playtest/screens/第20潮.png under core.quotepath=true
+        //     MUST keep qaHarnessDirty=false AND qaHarnessTreeHash bit-identical!
+        const nonAsciiPngPath = join(repoDir, 'tools', 'playtest', 'screens', '第20潮.png');
+        writeFileSync(nonAsciiPngPath, 'png-non-ascii-v1', 'utf8');
+        const untrackedNonAscii = readGitMetadata(repoDir);
+        expect(
+          untrackedNonAscii.qaHarnessDirty,
+          'untracked tools/playtest/screens/第20潮.png must keep qaHarnessDirty=false',
+        ).toBe(false);
+        expect(untrackedNonAscii.gameDirty).toBe(false);
+
+        runGit(['add', 'tools/playtest/screens/第20潮.png']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'add non-ascii screen']);
+        const committedNonAscii = readGitMetadata(repoDir);
+        expect(committedNonAscii.qaHarnessDirty).toBe(false);
+        expect(
+          committedNonAscii.qaHarnessTreeHash,
+          'committing tools/playtest/screens/第20潮.png under core.quotepath=true must NOT mutate qaHarnessTreeHash',
+        ).toBe(baseline.qaHarnessTreeHash);
+
+        writeFileSync(nonAsciiPngPath, 'png-non-ascii-v2-modified', 'utf8');
+        const modifiedNonAscii = readGitMetadata(repoDir);
+        expect(
+          modifiedNonAscii.qaHarnessDirty,
+          'modifying tracked tools/playtest/screens/第20潮.png must keep qaHarnessDirty=false',
+        ).toBe(false);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      }
+    }, 15_000);
+
+    it('[R49-8] fails validateRunReport & evaluatePolicyPairGate on unrecognizedOfferedCardIds / unrecognizedAshlingKinds and completes tools/playtest/index.ts barrel exports', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 800,
+          overheatCount: 4,
+          combatFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+
+      // 1a. Non-empty unrecognizedOfferedCardIds FAILS validateRunReport (passes only with allowUnrecognizedEntities: true) & FAILS evaluatePolicyPairGate
+      const unrecCardTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          unrecognizedOfferedCardIds: ['exp-future-card-alpha'],
+        },
+        performance: validTact.performance,
+      });
+      const cardReportDenied = validateRunReport('UnrecCardDenied', unrecCardTact);
+      expect(cardReportDenied.ok).toBe(false);
+      expect(cardReportDenied.errors.some((e) => e.includes('exp-future-card-alpha'))).toBe(true);
+      const cardReportAllowed = validateRunReport('UnrecCardAllowed', unrecCardTact, {
+        allowUnrecognizedEntities: true,
+      });
+      expect(cardReportAllowed.ok).toBe(true);
+      const cardProvIssues = validateRunProvenance(unrecCardTact, 'UnrecCardProv');
+      expect(cardProvIssues.some((e) => e.includes('exp-future-card-alpha'))).toBe(true);
+      const cardPairGate = evaluatePolicyPairGate(validDumb, unrecCardTact);
+      expect(cardPairGate.passed).toBe(false);
+      expect(cardPairGate.alarms.some((a) => a.message.includes('exp-future-card-alpha'))).toBe(true);
+
+      // 1b. Non-empty unrecognizedAshlingKinds FAILS validateRunReport (passes only with allowUnrecognizedEntities: true),
+      //     validateRunProvenance, evaluateComparableMultiRunSpread, & evaluatePolicyPairGate
+      const unrecAshlingDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          ...validDumb.gameplay,
+          unrecognizedAshlingKinds: ['exp-future-ashling-beta'],
+        },
+        performance: validDumb.performance,
+      });
+      const ashReportDenied = validateRunReport('UnrecAshlingDenied', unrecAshlingDumb);
+      expect(ashReportDenied.ok).toBe(false);
+      expect(ashReportDenied.errors.some((e) => e.includes('exp-future-ashling-beta'))).toBe(true);
+      const ashReportAllowed = validateRunReport('UnrecAshlingAllowed', unrecAshlingDumb, {
+        allowUnrecognizedEntities: true,
+      });
+      expect(ashReportAllowed.ok).toBe(true);
+      const ashPairGate = evaluatePolicyPairGate(unrecAshlingDumb, validTact);
+      expect(ashPairGate.passed).toBe(false);
+      expect(ashPairGate.alarms.some((a) => a.message.includes('exp-future-ashling-beta'))).toBe(true);
+      const ashSpreadGate = evaluateComparableMultiRunSpread([unrecAshlingDumb, unrecAshlingDumb]);
+      expect(ashSpreadGate.comparable).toBe(false);
+      expect(ashSpreadGate.issues.some((e) => e.includes('exp-future-ashling-beta'))).toBe(true);
+
+      // 1c. [R49-8 R2] Malformed non-array & invalid element entries (including sparse holes, null-proto objects, Symbols)
+      //     MUST fail WITHOUT throwing TypeError across validateRunReport (even with allowUnrecognizedEntities: true!),
+      //     validateRunProvenance, evaluateComparableMultiRunSpread, and evaluatePolicyPairGate (pair_provenance_mismatch).
+      const nullProtoEntry: unknown = Object.create(null);
+      const symbolEntry: unknown = Symbol('x');
+      const sparseOne = new Array<string>(1);
+      const malformedEntityCases: ReadonlyArray<{ readonly tag: string; readonly value: unknown }> = [
+        { tag: 'null', value: null },
+        { tag: 'undefined', value: undefined },
+        { tag: 'string', value: 'foo' },
+        { tag: 'nullProtoRoot', value: Object.create(null) },
+        { tag: 'symbolRoot', value: Symbol('root') },
+        { tag: 'emptyString', value: [''] },
+        { tag: 'whitespace', value: ['   '] },
+        { tag: 'numberElem', value: [123] },
+        { tag: 'nullElem', value: [null] },
+        { tag: 'undefinedElem', value: [undefined] },
+        { tag: 'objectElem', value: [{}] },
+        { tag: 'mixedValidAndNumber', value: ['exp-future-card', 123] },
+        { tag: 'sparseHole', value: sparseOne },
+        { tag: 'nullProtoElem', value: [nullProtoEntry] },
+        { tag: 'symbolElem', value: [symbolEntry] },
+      ];
+      for (const field of ['unrecognizedAshlingKinds', 'unrecognizedOfferedCardIds'] as const) {
+        for (const { tag, value } of malformedEntityCases) {
+          const caseName = `${field}:${tag}`;
+          const badTact = makeSampleRunReport({
+            policy: 'tactical',
+            gameplay: {
+              ...validTact.gameplay,
+              [field]: value as readonly string[],
+            },
+            performance: validTact.performance,
+          });
+
+          const repStrict = validateRunReport(caseName, badTact);
+          expect(repStrict.ok, `[${caseName}] validateRunReport must reject`).toBe(false);
+          expect(
+            repStrict.errors.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] validateRunReport must emit clear schema error (got: ${repStrict.errors.join(' | ')})`,
+          ).toBe(true);
+
+          const repWaived = validateRunReport(caseName, badTact, {
+            allowUnrecognizedEntities: true,
+          });
+          expect(
+            repWaived.ok,
+            `[${caseName}] validateRunReport must STILL reject even with allowUnrecognizedEntities: true`,
+          ).toBe(false);
+          expect(
+            repWaived.errors.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] waived validateRunReport must emit clear schema error (got: ${repWaived.errors.join(' | ')})`,
+          ).toBe(true);
+
+          const provIssues = validateRunProvenance(badTact, caseName);
+          expect(provIssues.length, `[${caseName}] validateRunProvenance must reject`).toBeGreaterThan(0);
+          expect(
+            provIssues.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] validateRunProvenance must emit clear schema error (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+
+          const spreadRes = evaluateComparableMultiRunSpread([badTact, badTact]);
+          expect(spreadRes.comparable, `[${caseName}] evaluateComparableMultiRunSpread must reject`).toBe(false);
+          expect(
+            spreadRes.issues.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] evaluateComparableMultiRunSpread must emit clear schema error`,
+          ).toBe(true);
+
+          const pairRes = evaluatePolicyPairGate(validDumb, badTact);
+          expect(pairRes.passed, `[${caseName}] evaluatePolicyPairGate must reject`).toBe(false);
+          expect(
+            pairRes.alarms.some(
+              (a) =>
+                a.code === 'pair_provenance_mismatch' &&
+                a.message.includes(field) &&
+                a.message.includes('expected array of non-empty strings'),
+            ),
+            `[${caseName}] evaluatePolicyPairGate must emit pair_provenance_mismatch schema error (got: ${pairRes.alarms.map((a) => `${a.code}:${a.message}`).join(' | ')})`,
+          ).toBe(true);
+        }
+      }
+
+      // 2. Barrel export smoke test on tools/playtest/index.ts (compile-time named imports + runtime checks)
+      expect(barrelLiveCardPoolCounts.fullPoolSize).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      expect(barrelAllMetaCardIds.length).toBeGreaterThanOrEqual(barrelLiveCardPoolCounts.gatedCardCount);
+      expect(barrelAllMetaCardIds.length).toBeGreaterThan(0);
+      expect(typeof barrelMeasureTimerResolutionMs).toBe('function');
+      expect(barrelIsValidTimerResolutionMs(true, 0.005)).toBe(true);
+      expect(barrelValidateFrameWorkStats(validTact.performance.combatFrameWorkMs, 'barrel')).toEqual([]);
+      expect(barrelValidateSimActiveCombatFrameWorkMs(validTact, 'barrel')).toEqual([]);
+      expect(barrelValidateThrottleAndRedlineConsistency(validTact, 'barrel')).toEqual([]);
+      expect(barrelValidateRunProvenance(validTact, 'barrel')).toEqual([]);
+      expect(barrelComputeHitstopFrozenFrameRatio(50, 1000)).toBe(0.05);
+      expect(barrelFindInvalidEntityIdIndex(['valid-id'])).toBe(-1);
+      expect(barrelFindInvalidEntityIdIndex(['valid-id', 123])).toBe(1);
+      expect(barrelFindInvalidEntityIdIndex(sparseOne)).toBe(0);
+      expect(barrelFormatInvalidEntityIdListReason(sparseOne)).toContain('index 0: sparse hole');
+      expect(barrelFormatInvalidEntityIdListReason([symbolEntry])).toContain('index 0: symbol');
+      expect(barrelFormatInvalidEntityIdListReason([nullProtoEntry])).toContain('index 0: object');
+    });
+  });
+
+  describe('[R50-B] Provenance Parity, Subset-Sum Avg & Outcome HP Bounds (R50-4, R50-7, R50-8)', () => {
+    it('[R50-4] closes all 6 single-run provenance bypasses in validateRunReport, terminal combatFrames=0 in both gates, and null-proto entity arrays', () => {
+      const validNormal = makeSampleRunReport({
+        mode: 'normal',
+        noHitstop: false,
+        gameplay: {
+          outcome: 'victory',
+          stressTargetCount: 0,
+          finalHp: 96,
+          maxHp: 120,
+          combatFrames: 1000,
+        },
+      });
+      const validStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_000,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: {
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          measuredFrames: 1000,
+        },
+      });
+      expect(validateRunReport('ValidNormal', validNormal).ok).toBe(true);
+      expect(validateRunReport('ValidStress', validStress).ok).toBe(true);
+      expect(validateRunProvenance(validNormal, 'ValidNormal')).toEqual([]);
+      expect(validateRunProvenance(validStress, 'ValidStress')).toEqual([]);
+
+      // 1. mode==='stress' && noHitstop===true && hitstopFrozenFrames > 0 (with consistent simActive count/ratio)
+      const stressFrozenWithNoHitstop = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_000,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: {
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 50,
+          hitstopFrozenFrameRatio: 0.05,
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 950, min: 1, avg: 2.02, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const r1 = validateRunReport('StressNoHitstopFrozen', stressFrozenWithNoHitstop);
+      expect(r1.ok).toBe(false);
+      expect(r1.errors.some((e) => e.includes('hitstopFrozenFrames') && e.includes('noHitstop=true'))).toBe(true);
+      expect(validateRunProvenance(stressFrozenWithNoHitstop, 'StressNoHitstopFrozen').length).toBeGreaterThan(0);
+
+      // 2. mode==='stress' && outcome !== 'stress_complete' (including 'timeout' even with allowTimeout: true)
+      for (const badStressOutcome of ['timeout', 'victory', 'defeat'] as const) {
+        const badStress = makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: { screenshotsEnabled: false },
+          screenshots: [],
+          gameplay: {
+            ...validStress.gameplay,
+            outcome: badStressOutcome,
+            finalHp: badStressOutcome === 'defeat' ? 0 : 1_000_000,
+          },
+          performance: {
+            screenshotPauseMs: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            measuredFrames: 1000,
+          },
+        });
+        const resDefault = validateRunReport(`Stress-${badStressOutcome}`, badStress);
+        expect(resDefault.ok, `stress outcome=${badStressOutcome} must fail`).toBe(false);
+        expect(resDefault.errors.some((e) => e.includes('gameplay.outcome'))).toBe(true);
+        const resAllowTimeout = validateRunReport(`StressAllow-${badStressOutcome}`, badStress, {
+          allowTimeout: true,
+        });
+        expect(resAllowTimeout.ok, `stress outcome=${badStressOutcome} must fail even with allowTimeout`).toBe(false);
+      }
+      const normalStressComplete = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: { ...validNormal.gameplay, outcome: 'stress_complete' },
+      });
+      expect(validateRunReport('NormalStressComplete', normalStressComplete).ok).toBe(false);
+
+      // 3. mode==='normal' && noHitstop===true
+      const normalNoHitstop = makeSampleRunReport({
+        mode: 'normal',
+        noHitstop: true,
+        gameplay: validNormal.gameplay,
+      });
+      const r3 = validateRunReport('NormalNoHitstop', normalNoHitstop);
+      expect(r3.ok).toBe(false);
+      expect(r3.errors.some((e) => e.includes('noHitstop=true'))).toBe(true);
+
+      // 4. mode==='normal' && stressTargetCount not in {undefined, null, 0}
+      for (const okStc of [undefined, null, 0] as const) {
+        const okRep = makeSampleRunReport({
+          mode: 'normal',
+          gameplay: { ...validNormal.gameplay, stressTargetCount: okStc },
+        });
+        expect(validateRunReport(`NormalStcOk-${String(okStc)}`, okRep).ok).toBe(true);
+      }
+      for (const badStc of [200, 1, -1, Number.NaN]) {
+        const badRep = makeSampleRunReport({
+          mode: 'normal',
+          gameplay: { ...validNormal.gameplay, stressTargetCount: badStc },
+        });
+        const r4 = validateRunReport(`NormalStcBad-${String(badStc)}`, badRep);
+        expect(r4.ok, `normal stressTargetCount=${String(badStc)} must fail`).toBe(false);
+        expect(r4.errors.some((e) => e.includes('stressTargetCount'))).toBe(true);
+      }
+
+      // 5. screenshotsEnabled===false with screenshots.length > 0 or screenshotPauseMs !== 0 or non-array
+      const validShot = {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: 500,
+        tick: 500,
+        tide: 1,
+        phase: 'combat',
+        bytes: 12_000,
+      };
+      const shotsDisabledWithShot = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [validShot],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: 0 },
+      });
+      const r5a = validateRunReport('ShotsDisabledLeak', shotsDisabledWithShot);
+      expect(r5a.ok).toBe(false);
+      expect(r5a.errors.some((e) => e.includes('screenshotsEnabled=false'))).toBe(true);
+
+      const shotsDisabledWithPause = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: 125 },
+      });
+      const r5b = validateRunReport('ShotsDisabledPause', shotsDisabledWithPause);
+      expect(r5b.ok).toBe(false);
+      expect(r5b.errors.some((e) => e.includes('screenshotPauseMs'))).toBe(true);
+
+      const shotsDisabledNanPause = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: Number.NaN },
+      });
+      expect(validateRunReport('ShotsDisabledNanPause', shotsDisabledNanPause).ok).toBe(false);
+
+      const nonArrayShots: PlaytestRunReport = {
+        ...validNormal,
+        screenshots: 'corrupt' as unknown as PlaytestRunReport['screenshots'],
+      };
+      expect(() => validateRunReport('NonArrayShots', nonArrayShots)).not.toThrow();
+      expect(validateRunReport('NonArrayShots', nonArrayShots).ok).toBe(false);
+
+      // 6. Terminal outcomes ('victory', 'defeat', 'stress_complete') with combatFrames===0 rejected in BOTH gates;
+      //    genuine normal 'timeout' with combatFrames===0 stays allowed under allowTimeout: true
+      const zeroStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+      const makeZeroCombat = (
+        mode: 'normal' | 'stress',
+        outcome: 'victory' | 'defeat' | 'timeout' | 'stress_complete',
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode,
+          noHitstop: mode === 'stress',
+          gameplay: {
+            outcome,
+            simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+            stressTargetCount: mode === 'stress' ? 200 : 0,
+            finalHp: outcome === 'defeat' ? 0 : 100,
+            maxHp: 120,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+          },
+          performance: {
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+          },
+        });
+      for (const [mode, outcome] of [
+        ['normal', 'victory'],
+        ['normal', 'defeat'],
+        ['stress', 'stress_complete'],
+      ] as const) {
+        const rep = makeZeroCombat(mode, outcome);
+        const rr = validateRunReport(`ZeroCf-${outcome}`, rep);
+        expect(rr.ok, `validateRunReport must reject ${outcome} with combatFrames=0`).toBe(false);
+        expect(rr.errors.some((e) => e.includes('combatFrames=0'))).toBe(true);
+        const rp = validateRunProvenance(rep, `ZeroCf-${outcome}`);
+        expect(rp.some((e) => e.includes('combatFrames=0'))).toBe(true);
+      }
+      const zeroCombatTimeout = makeZeroCombat('normal', 'timeout');
+      expect(validateRunReport('ZeroCfTimeoutDenied', zeroCombatTimeout).ok).toBe(false);
+      expect(
+        validateRunReport('ZeroCfTimeoutAllowed', zeroCombatTimeout, { allowTimeout: true }).ok,
+      ).toBe(true);
+
+      // 7. Bonus R49-B R2 hygiene: null-prototype valid-element arrays must never throw TypeError on join()
+      const nullProtoAshlings = Object.setPrototypeOf(['exp-ashling'], null) as unknown as readonly string[];
+      const nullProtoCards = Object.setPrototypeOf(['exp-card'], null) as unknown as readonly string[];
+      const nullProtoRep = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          ...validNormal.gameplay,
+          unrecognizedAshlingKinds: nullProtoAshlings,
+          unrecognizedOfferedCardIds: nullProtoCards,
+        },
+      });
+      expect(() => validateRunReport('NullProtoEntities', nullProtoRep)).not.toThrow();
+      const npReport = validateRunReport('NullProtoEntities', nullProtoRep);
+      expect(npReport.ok).toBe(false);
+      expect(npReport.errors.some((e) => e.includes('exp-ashling'))).toBe(true);
+      expect(npReport.errors.some((e) => e.includes('exp-card'))).toBe(true);
+      expect(() => validateRunProvenance(nullProtoRep, 'NullProtoEntities')).not.toThrow();
+      const npProv = validateRunProvenance(nullProtoRep, 'NullProtoEntities');
+      expect(npProv.some((e) => e.includes('exp-ashling'))).toBe(true);
+      expect(npProv.some((e) => e.includes('exp-card'))).toBe(true);
+    });
+
+    it('[R50-7] enforces algebraic subset-sum avg lower & upper bounds in validateSimActiveCombatFrameWorkMs across all 5 gates', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+        },
+      });
+
+      const makeTactWithPerf = (
+        hitstopFrozenFrames: number,
+        cfw: PlaytestRunReport['performance']['combatFrameWorkMs'],
+        simActive: PlaytestRunReport['performance']['simActiveCombatFrameWorkMs'],
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            outcome: 'victory',
+            finalTide: 20,
+            finalHp: 96,
+            maxHp: 120,
+            kills: 2400,
+            combatFrames: cfw.count,
+            measuredFrames: cfw.count,
+            redlineFrames: Math.round(cfw.count * 0.75),
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [0, cfw.count, 0, 0],
+          },
+          performance: {
+            measuredFrames: cfw.count,
+            hitstopFrozenFrames,
+            hitstopFrozenFrameRatio: cfw.count > 0 ? roundMetric(hitstopFrozenFrames / cfw.count, 4) : 0,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: simActive,
+          },
+        });
+
+      // Exact lower-bound repro: 900 * 9 + 100 * 1 = 8200 > 1000 * 2 + tol (implied frozen avg = -61ms)
+      const lowerViolator = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+        { count: 900, min: 1, avg: 9, p50: 9, p95: 9, p99: 10, max: 10 },
+      );
+      expect(
+        validateSimActiveCombatFrameWorkMs(lowerViolator, 'Lower').some((e) =>
+          e.includes('subset-sum lower bound') && e.includes('-61ms'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('Lower', lowerViolator).ok).toBe(false);
+      expect(validateRunProvenance(lowerViolator, 'Lower').some((e) => e.includes('subset-sum'))).toBe(true);
+      expect(evaluateComparableMultiRunSpread([lowerViolator, lowerViolator]).comparable).toBe(false);
+      const lowerPair = evaluatePolicyPairGate(validDumb, lowerViolator);
+      expect(lowerPair.passed).toBe(false);
+      expect(lowerPair.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('subset-sum'))).toBe(
+        true,
+      );
+
+      // Symmetric upper-bound repro: 900 * 2 + 100 * 10 = 2800 < 1000 * 9 - tol (implied frozen avg = 72ms > max=10ms)
+      const upperViolator = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 9, p50: 9, p95: 9, p99: 10, max: 10 },
+        { count: 900, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+      );
+      expect(
+        validateSimActiveCombatFrameWorkMs(upperViolator, 'Upper').some((e) =>
+          e.includes('subset-sum upper bound') && e.includes('72ms'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('Upper', upperViolator).ok).toBe(false);
+      expect(validateRunProvenance(upperViolator, 'Upper').some((e) => e.includes('subset-sum'))).toBe(true);
+      expect(evaluateComparableMultiRunSpread([upperViolator, upperViolator]).comparable).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, upperViolator).passed).toBe(false);
+
+      // Worst-case 3-decimal roundMetric boundary: 900*2.001 + 100*0.501 = 1851.0 vs 1000*1.850 = 1850.0 (tol = 1.000001)
+      const atRoundEdge = makeTactWithPerf(
+        100,
+        { count: 1000, min: 0.501, avg: 1.85, p50: 1.85, p95: 2.5, p99: 2.9, max: 3 },
+        { count: 900, min: 0.501, avg: 2.001, p50: 2.0, p95: 2.5, p99: 2.9, max: 3 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(atRoundEdge, 'RoundEdge')).toEqual([]);
+      expect(validateRunReport('RoundEdge', atRoundEdge).ok).toBe(true);
+
+      const pastRoundEdge = makeTactWithPerf(
+        100,
+        { count: 1000, min: 0.501, avg: 1.85, p50: 1.85, p95: 2.5, p99: 2.9, max: 3 },
+        { count: 900, min: 0.501, avg: 2.003, p50: 2.0, p95: 2.5, p99: 2.9, max: 3 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(pastRoundEdge, 'PastRoundEdge').length).toBeGreaterThan(0);
+
+      // All-frozen edge case (simActive.count === 0 && hitstopFrozenFrames === cfw.count) remains clean
+      const allFrozen = makeTactWithPerf(
+        100,
+        { count: 100, min: 0.4, avg: 0.8, p50: 0.8, p95: 1.2, p99: 1.5, max: 2.0 },
+        { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(allFrozen, 'AllFrozen')).toEqual([]);
+      expect(validateRunReport('AllFrozen', allFrozen).ok).toBe(true);
+
+      // Finite huge avg overflow guard (prevents Infinity > Infinity false-negative)
+      const overflowRep = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 1e308, p50: 1e308, p95: 1e308, p99: 1e308, max: 1e308 },
+        { count: 900, min: 1, avg: 1e308, p50: 1e308, p95: 1e308, p99: 1e308, max: 1e308 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(overflowRep, 'Overflow').length).toBeGreaterThan(0);
+    });
+
+    it('[R50-8] enforces strict victory HP (0 < finalHp <= maxHp), maxHp/finalHp bounds, and defeat finalHp===0', () => {
+      const validDumbDefeat = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validDumbVictory = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 60,
+          maxHp: 120,
+          kills: 2000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTactFullHp = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTactFractionalHp = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 108.08,
+          maxHp: 116,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('ValidDumbDefeat', validDumbDefeat).ok).toBe(true);
+      expect(validateRunProvenance(validDumbDefeat, 'ValidDumbDefeat')).toEqual([]);
+      expect(validateRunReport('ValidTactFullHp', validTactFullHp).ok).toBe(true);
+      expect(validateRunReport('ValidTactFractional', validTactFractionalHp).ok).toBe(true);
+      expect(evaluatePolicyPairGate(validDumbDefeat, validTactFullHp).passed).toBe(true);
+      expect(evaluatePolicyPairGate(validDumbVictory, validTactFractionalHp).passed).toBe(true);
+
+      // Invalid victory HP cases: 0/120, 999/120, -1/120, null/120, NaN/120, 50/0, 50/-10, 50/null
+      const badVictoryHpCases: ReadonlyArray<readonly [string, number | null, number | null]> = [
+        ['zero-victory', 0, 120],
+        ['over-max-victory', 999, 120],
+        ['neg-victory', -1, 120],
+        ['null-final-victory', null, 120],
+        ['nan-final-victory', Number.NaN, 120],
+        ['zero-max-victory', 50, 0],
+        ['neg-max-victory', 50, -10],
+        ['null-max-victory', 50, null],
+      ];
+      for (const [caseName, finalHp, maxHp] of badVictoryHpCases) {
+        const badWin = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTactFullHp.gameplay,
+            outcome: 'victory',
+            finalHp,
+            maxHp,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        expect(validateRunReport(caseName, badWin).ok, `validateRunReport ${caseName}`).toBe(false);
+        expect(validateRunProvenance(badWin, caseName).length, `validateRunProvenance ${caseName}`).toBeGreaterThan(0);
+        expect(evaluateComparableMultiRunSpread([badWin, badWin]).comparable, `spread ${caseName}`).toBe(false);
+        const pairRes = evaluatePolicyPairGate(validDumbVictory, badWin);
+        expect(pairRes.passed, `pair ${caseName}`).toBe(false);
+        expect(pairRes.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        // Double-victory comparison must NOT award tactical a fake ratio win (e.g. 999/120 = 832.5%)
+        expect(pairRes.alarms.map((a) => a.code)).toContain('tactical_underperformed_dumb');
+      }
+
+      // Dumb victory with 0/120 also rejected in pair gate
+      const zeroDumbWin = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { ...validDumbVictory.gameplay, outcome: 'victory', finalHp: 0, maxHp: 120 },
+        performance: { measuredFrames: 1000 },
+      });
+      const zeroDumbPair = evaluatePolicyPairGate(zeroDumbWin, validTactFullHp);
+      expect(zeroDumbPair.passed).toBe(false);
+      expect(zeroDumbPair.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      // Defeat with positive HP (120/120, 1/120) rejected by validateRunReport, validateRunProvenance, and spread gate
+      for (const badDefeatHp of [120, 1]) {
+        const badDefeat = makeSampleRunReport({
+          policy: 'dumb',
+          gameplay: {
+            ...validDumbDefeat.gameplay,
+            outcome: 'defeat',
+            finalHp: badDefeatHp,
+            maxHp: 120,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDefeat);
+        expect(rr.ok).toBe(false);
+        expect(rr.errors.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
+        const rp = validateRunProvenance(badDefeat, `DefeatHp-${badDefeatHp}`);
+        expect(rp.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
+        expect(evaluateComparableMultiRunSpread([badDefeat, badDefeat]).comparable).toBe(false);
+      }
+
+      // Defeat with finalHp > maxHp (999/120) rejected by ALL 4 gates including evaluatePolicyPairGate
+      const overMaxDefeat = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { ...validDumbDefeat.gameplay, outcome: 'defeat', finalHp: 999, maxHp: 120 },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('DefeatOverMax', overMaxDefeat).ok).toBe(false);
+      expect(validateRunProvenance(overMaxDefeat, 'DefeatOverMax').length).toBeGreaterThan(0);
+      expect(evaluatePolicyPairGate(overMaxDefeat, validTactFullHp).passed).toBe(false);
+
+      // Stress mode HP bounds (1_000_000/1_000_000 ok, 1_000_001/1_000_000 rejected)
+      const overMaxStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_001,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('StressOverMax', overMaxStress).ok).toBe(false);
+      expect(validateRunProvenance(overMaxStress, 'StressOverMax').length).toBeGreaterThan(0);
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {
@@ -4527,6 +6636,7 @@ function splitHonestyScopeUnits(markdown: string): string[] {
   const listStartPattern = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+/;
   const headingPattern = /^\s*#{1,6}\s+/;
   const bareQuoteSeparatorPattern = /^\s*(?:>\s*)+$/;
+  const standaloneImagePattern = /^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
   const isTableRow = (line: string): boolean => line.includes('|');
 
   for (let b = 0; b < blocks.length; b += 1) {
@@ -4542,7 +6652,7 @@ function splitHonestyScopeUnits(markdown: string): string[] {
       const line = lines[li]!;
       if (bareQuoteSeparatorPattern.test(line)) {
         flush();
-      } else if (isTableRow(line) || headingPattern.test(line)) {
+      } else if (isTableRow(line) || headingPattern.test(line) || standaloneImagePattern.test(line)) {
         flush();
         units.push(line);
       } else if (listStartPattern.test(line)) {
@@ -4725,29 +6835,78 @@ function validatePlaytestDocHonesty(
     }
   }
 
-  // [R47-C4] Debut-tide consistency check against ASHLING_DEBUT_BY_TIDE:
-  // Flag any sentence/caption/table-row pairing a specific tide (T<N> / 第 <N> 潮) with an expansion ashling whose debutTide > N.
-  // Masks genuine throttle-tier expressions (T0..T3 transitions/档) with equal-length spaces before scanning tide mentions,
-  // supports tide ranges (T1-T20 / T1–T20 / T1→T20 / 第 1-20 潮 -> upper bound) & attached parenthetical debuts (#12 焦炉撞角（T13 ...）).
-  const debutEntries = Object.values(ASHLING_DEBUT_BY_TIDE);
+  // [R47-C4 / R48-B2] Debut-tide consistency check against ASHLING_DEBUT_BY_TIDE + EXPANSION_ELITE_VARIANTS:
+  // Flag any sentence/caption/table-row/multi-line scope unit pairing a specific tide (T<N> / 第 <N> 潮 / Tide-<N>)
+  // with an expansion ashling or elite variant whose debutTide > N (longest canonical name matched first).
+  // Restricts bare `T[1-3]→T[1-3]` throttle masking to clauses with T0, `档`, or explicit throttle context words,
+  // and enforces bare sub-clause tides even when an attached parenthetical (`（T11 首见）`) is present.
+  const debutByName = new Map<string, number>();
+  const registerDebut = (name: string, debutTide: number): void => {
+    const prev = debutByName.get(name);
+    if (prev === undefined || debutTide > prev) {
+      debutByName.set(name, debutTide);
+    }
+  };
+  for (const entry of Object.values(ASHLING_DEBUT_BY_TIDE)) {
+    registerDebut(entry.name, entry.debutTide);
+  }
+  for (let vi = 0; vi < EXPANSION_ELITE_VARIANTS.length; vi += 1) {
+    const variant = EXPANSION_ELITE_VARIANTS[vi]!;
+    registerDebut(variant.name, variant.debutTide);
+    const dotless = variant.name.replace(/·/g, '');
+    if (dotless !== variant.name) {
+      registerDebut(dotless, variant.debutTide);
+    }
+  }
+  registerDebut('裂核烬巢母虫', 12);
+  registerDebut('裂核·烬巢母虫', 12);
+  registerDebut('磐甲熔渣盾卫', 11);
+  registerDebut('磐甲·熔渣盾卫', 11);
+  const debutEntries = Array.from(debutByName.entries())
+    .map(([name, debutTide]) => ({ name, debutTide }))
+    .sort((a, b) => b.name.length - a.name.length);
+
   const throttleTierPattern =
     /(?<![A-Za-z0-9_])T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?(?:\s*(?:→|->)\s*T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?)+(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])T[0-3](?:\s*(?:[-–~～至/]|→|->)\s*T?[0-3])*\s*档(?![A-Za-z0-9_=%])/g;
+  const throttleContextPattern =
+    /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
   const tideMentionPattern =
-    /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮)/g;
-  const plainLinesForDebut = plainMarkdown.split(/\r?\n/);
-  for (let li = 0; li < plainLinesForDebut.length; li += 1) {
+    /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])(?![A-Za-z0-9_=%]))/g;
+  const scopeUnits = splitHonestyScopeUnits(markdown);
+  for (let ui = 0; ui < scopeUnits.length; ui += 1) {
     // Strip markdown image link target URLs while preserving alt caption text
-    const lineForDebut = plainLinesForDebut[li]!.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
-    const debutClauses = lineForDebut.split(/[。；;]/);
+    const unitForDebut = stripInlineMarkdownFormatting(
+      scopeUnits[ui]!.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'),
+    );
+    const debutClauses = unitForDebut.split(/[。；;]/);
     for (let ci = 0; ci < debutClauses.length; ci += 1) {
       const clause = debutClauses[ci]!;
-      const clauseForTides = clause.replace(throttleTierPattern, (m) => ' '.repeat(m.length));
+      const clauseForTides = clause.replace(throttleTierPattern, (m, offset: number) => {
+        const mentionsTier0 = /(?<![A-Za-z0-9_])T?0(?![0-9])/.test(m);
+        const hasExplicitTierSuffix = /档/.test(m);
+        if (mentionsTier0 || hasExplicitTierSuffix) {
+          return ' '.repeat(m.length);
+        }
+        let subStart = 0;
+        for (const sm of clause.slice(0, offset).matchAll(/[，,|]/g)) {
+          const endIdx = (sm.index ?? 0) + sm[0].length;
+          if (endIdx > subStart) {
+            subStart = endIdx;
+          }
+        }
+        const subAfter = /[，,|]/.exec(clause.slice(offset + m.length));
+        const subEnd = subAfter ? offset + m.length + subAfter.index : clause.length;
+        if (throttleContextPattern.test(clause.slice(subStart, subEnd))) {
+          return ' '.repeat(m.length);
+        }
+        return m;
+      });
       const tides: Array<{ readonly idx: number; readonly end: number; readonly tide: number; readonly raw: string }> = [];
       for (const tm of clauseForTides.matchAll(tideMentionPattern)) {
-        const rangeStart = tm[1] ?? tm[4];
-        const rangeConn = tm[2] ?? tm[5];
-        const rangeEnd = tm[3] ?? tm[6];
-        const single = tm[7] ?? tm[8];
+        const rangeStart = tm[1] ?? tm[4] ?? tm[7];
+        const rangeConn = tm[2] ?? tm[5] ?? tm[8];
+        const rangeEnd = tm[3] ?? tm[6] ?? tm[9];
+        const single = tm[10] ?? tm[11] ?? tm[12];
         let tideNum: number;
         if (rangeStart !== undefined && rangeEnd !== undefined) {
           const s = Number(rangeStart);
@@ -4766,49 +6925,130 @@ function validatePlaytestDocHonesty(
       if (tides.length === 0) {
         continue;
       }
+
+      interface MatchedDebutEntity {
+        readonly name: string;
+        readonly debutTide: number;
+        readonly start: number;
+        readonly end: number;
+        readonly ownParen: { readonly start: number; readonly end: number } | null;
+      }
+      const claimed = new Uint8Array(clause.length);
+      const matchedEntities: MatchedDebutEntity[] = [];
       for (let ei = 0; ei < debutEntries.length; ei += 1) {
         const entry = debutEntries[ei]!;
         let pos = clause.indexOf(entry.name);
         while (pos !== -1) {
-          const afterNameIdx = pos + entry.name.length;
-          let assoc: { readonly idx: number; readonly end: number; readonly tide: number; readonly raw: string } | null = null;
-          const attachedParen = /^\s*[（(]([^）)]*)[）)]/.exec(clause.slice(afterNameIdx));
-          if (attachedParen !== null) {
-            const parenStart = afterNameIdx;
-            const parenEnd = afterNameIdx + attachedParen[0].length;
-            const parenTides = tides.filter((t) => t.idx >= parenStart && t.end <= parenEnd);
-            if (parenTides.length > 0) {
-              assoc = parenTides[0]!;
+          const end = pos + entry.name.length;
+          let overlaps = false;
+          for (let k = pos; k < end; k += 1) {
+            if (claimed[k] !== 0) {
+              overlaps = true;
+              break;
             }
           }
-          if (assoc === null) {
-            let subStart = 0;
-            for (const sm of clause.slice(0, pos).matchAll(/[，,：:]/g)) {
-              const endIdx = (sm.index ?? 0) + sm[0].length;
-              if (endIdx > subStart) {
-                subStart = endIdx;
-              }
+          if (!overlaps) {
+            for (let k = pos; k < end; k += 1) {
+              claimed[k] = 1;
             }
-            const subAfter = /[，,：:]/.exec(clause.slice(afterNameIdx));
-            const subEnd = subAfter ? afterNameIdx + subAfter.index : clause.length;
-            const localTides = tides.filter((t) => t.idx >= subStart && t.idx < subEnd);
-            const candidateTides = localTides.length > 0 ? localTides : tides;
+            const attachedParen = /^\s*[（(]([^）)]*)[）)]/.exec(clause.slice(end));
+            const ownParen =
+              attachedParen !== null ? { start: end, end: end + attachedParen[0].length } : null;
+            matchedEntities.push({
+              name: entry.name,
+              debutTide: entry.debutTide,
+              start: pos,
+              end,
+              ownParen,
+            });
+          }
+          pos = clause.indexOf(entry.name, end);
+        }
+      }
 
-            for (let ti = 0; ti < candidateTides.length; ti += 1) {
-              if (candidateTides[ti]!.idx < pos) {
-                assoc = candidateTides[ti]!;
+      const isInsideSpan = (
+        t: { readonly idx: number; readonly end: number },
+        span: { readonly start: number; readonly end: number },
+      ): boolean => t.idx >= span.start && t.end <= span.end;
+
+      for (let mi = 0; mi < matchedEntities.length; mi += 1) {
+        const ent = matchedEntities[mi]!;
+        const ownParenTides =
+          ent.ownParen !== null ? tides.filter((t) => isInsideSpan(t, ent.ownParen!)) : [];
+        const outsideTides = tides.filter((t) => {
+          if (ent.ownParen !== null && isInsideSpan(t, ent.ownParen)) {
+            return false;
+          }
+          for (let oj = 0; oj < matchedEntities.length; oj += 1) {
+            if (oj === mi) continue;
+            const otherParen = matchedEntities[oj]!.ownParen;
+            if (otherParen !== null && isInsideSpan(t, otherParen)) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        const checkedTides: Array<{ readonly idx: number; readonly end: number; readonly tide: number; readonly raw: string }> = [
+          ...ownParenTides,
+        ];
+
+        let subStart = 0;
+        for (const sm of clause.slice(0, ent.start).matchAll(/[，,]/g)) {
+          const endIdx = (sm.index ?? 0) + sm[0].length;
+          if (endIdx > subStart) {
+            subStart = endIdx;
+          }
+        }
+        const afterEntityStart = ent.ownParen ? ent.ownParen.end : ent.end;
+        const subAfter = /[，,]/.exec(clause.slice(afterEntityStart));
+        const subEnd = subAfter ? afterEntityStart + subAfter.index : clause.length;
+        const localOutsideTides = outsideTides.filter((t) => t.idx >= subStart && t.idx < subEnd);
+
+        if (ownParenTides.length > 0) {
+          if (localOutsideTides.length > 0) {
+            let localAssoc = localOutsideTides[0]!;
+            for (let ti = 0; ti < localOutsideTides.length; ti += 1) {
+              if (localOutsideTides[ti]!.idx < ent.start) {
+                localAssoc = localOutsideTides[ti]!;
               }
             }
-            if (assoc === null) {
-              assoc = candidateTides[0]!;
+            checkedTides.push(localAssoc);
+          } else {
+            let nearestPreceding: (typeof outsideTides)[number] | null = null;
+            for (let ti = 0; ti < outsideTides.length; ti += 1) {
+              if (outsideTides[ti]!.idx < ent.start) {
+                nearestPreceding = outsideTides[ti]!;
+              }
+            }
+            if (nearestPreceding !== null) {
+              const hasInterveningEntity = matchedEntities.some(
+                (other) => other.start >= nearestPreceding!.end && other.end <= ent.start,
+              );
+              if (!hasInterveningEntity) {
+                checkedTides.push(nearestPreceding);
+              }
             }
           }
-          if (assoc.tide < entry.debutTide) {
-            errors.push(
-              `Debut-tide inconsistency: "${entry.name}" (debutTide=T${entry.debutTide}) cannot appear at ${assoc.raw} (T${assoc.tide}) in "${clause.trim().slice(0, 80)}"`,
-            );
+        } else if (outsideTides.length > 0) {
+          const candidateTides = localOutsideTides.length > 0 ? localOutsideTides : outsideTides;
+          let assoc = candidateTides[0]!;
+          for (let ti = 0; ti < candidateTides.length; ti += 1) {
+            if (candidateTides[ti]!.idx < ent.start) {
+              assoc = candidateTides[ti]!;
+            }
           }
-          pos = clause.indexOf(entry.name, afterNameIdx);
+          checkedTides.push(assoc);
+        }
+
+        for (let ci2 = 0; ci2 < checkedTides.length; ci2 += 1) {
+          const assoc = checkedTides[ci2]!;
+          if (assoc.tide < ent.debutTide) {
+            errors.push(
+              `Debut-tide inconsistency: "${ent.name}" (debutTide=T${ent.debutTide}) cannot appear at ${assoc.raw} (T${assoc.tide}) in "${clause.trim().slice(0, 80)}"`,
+            );
+            break;
+          }
         }
       }
     }
@@ -4820,17 +7060,18 @@ function validatePlaytestDocHonesty(
   }
 
   const spreadPattern =
-    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)(\s*[%％])?/gi;
+    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
   const negatedCaveatPattern =
-    /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
+    /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;！？!?\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
   const positiveProofClaimPattern =
-    /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|表明|说明|印证)|(?<!不)可证)[^。；;\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)(?:证明|确认|证实)[^。；;\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b/i;
+    /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|验证|表明|说明|印证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确证|确认|证实|验证|表明|说明|印证)(?!了)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确认|证实|验证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确认|证实|验证)(?!了))[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未能|未曾|尚未|并未|未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
   const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
-  const multiClauseDelimPattern = /(?:——|[。；;，,、：:\n()（）|])/g;
-  const hwClauseDelimPattern = /[。；;\n()（）|]/g;
-  const sentenceDelimPattern = /[。；;\n|]/g;
-  const scopeUnits = splitHonestyScopeUnits(markdown);
+  const multiClauseDelimPattern = /(?:——|[。；;！？!?，,、：:\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const hwClauseDelimPattern = /(?:[。；;！？!?\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const sentenceDelimPattern = /(?:[。；;！？!?\n|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const historicalRefPattern =
+    /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
 
@@ -4842,7 +7083,7 @@ function validatePlaytestDocHonesty(
   }
 
   for (let p = 0; p < scopeUnits.length; p += 1) {
-    const plainPara = stripInlineMarkdownFormatting(scopeUnits[p]!);
+    const plainPara = stripInlineMarkdownFormatting(scopeUnits[p]!).replace(/\r\n/g, '\n');
     const paraCitations: ParsedSpreadCitation[] = [];
     for (const match of plainPara.matchAll(spreadPattern)) {
       const rawVal = Number(match[1]);
@@ -4875,17 +7116,19 @@ function validatePlaytestDocHonesty(
       const hwStart = hwMatch.index ?? 0;
       const hwEnd = hwStart + hwMatch[0].length;
       let clauseStart = 0;
-      for (const dm of plainPara.slice(0, hwStart).matchAll(hwClauseDelimPattern)) {
-        const endIdx = (dm.index ?? 0) + dm[0].length;
-        if (endIdx > clauseStart) {
-          clauseStart = endIdx;
+      let clauseEnd = plainPara.length;
+      for (const dm of plainPara.matchAll(hwClauseDelimPattern)) {
+        const dStart = dm.index ?? 0;
+        const dEnd = dStart + dm[0].length;
+        if (dEnd <= hwStart && dEnd > clauseStart) {
+          clauseStart = dEnd;
+        } else if (dStart >= hwEnd && dStart < clauseEnd) {
+          clauseEnd = dStart;
+          break;
         }
       }
-      const afterSlice = plainPara.slice(hwEnd);
-      const afterDelim = /[。；;\n()（）|]/.exec(afterSlice);
-      const clauseEnd = afterDelim ? hwEnd + afterDelim.index : plainPara.length;
       const clauseCitations = paraCitations.filter(
-        (c) => c.start >= clauseStart && c.end <= clauseEnd,
+        (c) => c.end > clauseStart && c.start < clauseEnd,
       );
       const pairedWithLocalLowSpread =
         clauseCitations.length > 0 &&
@@ -4903,6 +7146,33 @@ function validatePlaytestDocHonesty(
     const hasPipe = plainPara.includes('|');
     const hasMultipleCitations = paraCitations.length > 1;
     const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
+    interface SentenceSegment {
+      readonly start: number;
+      readonly end: number;
+      readonly text: string;
+      readonly endDelim: string;
+    }
+    const segments: SentenceSegment[] = [];
+    let segStart = 0;
+    for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
+      const delimIdx = dm.index ?? 0;
+      segments.push({
+        start: segStart,
+        end: delimIdx,
+        text: plainPara.slice(segStart, delimIdx),
+        endDelim: dm[0],
+      });
+      segStart = delimIdx + dm[0].length;
+    }
+    if (segStart <= plainPara.length) {
+      segments.push({
+        start: segStart,
+        end: plainPara.length,
+        text: plainPara.slice(segStart),
+        endDelim: '',
+      });
+    }
+
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
       if (c.pct <= 15) {
@@ -4910,13 +7180,18 @@ function validatePlaytestDocHonesty(
       }
       let hasPositiveCaveat: boolean;
       if (hasMultipleCitations) {
-        const beforeSliceStart = Math.max(0, c.start - 120);
-        const beforeWindow = plainPara.slice(beforeSliceStart, c.start);
-        let atomStart = beforeSliceStart;
-        for (const dm of beforeWindow.matchAll(multiClauseDelimPattern)) {
-          const endIdx = beforeSliceStart + (dm.index ?? 0) + dm[0].length;
-          if (endIdx > atomStart) {
-            atomStart = endIdx;
+        const beforeLimit = Math.max(0, c.start - 120);
+        const afterLimit = Math.min(plainPara.length, c.end + 120);
+        let atomStart = beforeLimit;
+        let atomEnd = afterLimit;
+        for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
+          const dStart = dm.index ?? 0;
+          const dEnd = dStart + dm[0].length;
+          if (dEnd <= c.start && dEnd > atomStart) {
+            atomStart = dEnd;
+          } else if (dStart >= c.end && dStart < atomEnd) {
+            atomEnd = dStart;
+            break;
           }
         }
         const prevCitation = idx > 0 ? paraCitations[idx - 1]! : null;
@@ -4925,9 +7200,6 @@ function validatePlaytestDocHonesty(
             ? ''
             : plainPara.slice(atomStart, c.start);
 
-        const afterWindow = plainPara.slice(c.end, Math.min(plainPara.length, c.end + 120));
-        const afterDelim = /(?:——|[。；;，,、：:\n()（）|])/.exec(afterWindow);
-        const atomEnd = afterDelim ? c.end + afterDelim.index : c.end + afterWindow.length;
         const nextCitation = idx + 1 < paraCitations.length ? paraCitations[idx + 1]! : null;
         const afterAtom =
           nextCitation !== null && nextCitation.start < atomEnd
@@ -4942,24 +7214,69 @@ function validatePlaytestDocHonesty(
         const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
         hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
       } else {
-        hasPositiveCaveat = positiveCaveatPattern.test(plainPara);
+        // [R48-B2 / R3] Scope single-citation >15% caveat lookup to ONLY the segment(s) overlapping
+        // `[c.start, c.end)` (never falling back to full `plainPara` if a newline occurs inside `c`),
+        // permitting only a non-historical wrapped continuation (`，` + `\n`) or an immediately
+        // following non-historical prescriptive A/B disclaimer sentence.
+        const overlappingIdxs: number[] = [];
+        for (let si = 0; si < segments.length; si += 1) {
+          const seg = segments[si]!;
+          if (seg.end > c.start && seg.start < c.end) {
+            overlappingIdxs.push(si);
+          }
+        }
+        if (overlappingIdxs.length === 0) {
+          hasPositiveCaveat = false;
+        } else {
+          const curSentence = overlappingIdxs.map((si) => segments[si]!.text).join(' ');
+          const lastCurSegIdx = overlappingIdxs[overlappingIdxs.length - 1]!;
+          const lastCurSeg = segments[lastCurSegIdx]!;
+          hasPositiveCaveat = positiveCaveatPattern.test(curSentence);
+          if (!hasPositiveCaveat) {
+            let nextSegIdx = lastCurSegIdx + 1;
+            while (nextSegIdx < segments.length && segments[nextSegIdx]!.text.trim().length === 0) {
+              nextSegIdx += 1;
+            }
+            if (nextSegIdx < segments.length) {
+              const nextSentence = segments[nextSegIdx]!.text;
+              const mentionsHistorical = historicalRefPattern.test(nextSentence);
+              const isWrappedContinuation =
+                lastCurSeg.endDelim === '\n' &&
+                nextSegIdx === lastCurSegIdx + 1 &&
+                /[，,、：:（(]\s*$/.test(lastCurSeg.text) &&
+                !mentionsHistorical;
+              const isPrescriptiveAbDisclaimer =
+                /(?:(?:须|需|应|必须|需要|请)[^。；;！？!?\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i.test(
+                  nextSentence,
+                ) && !mentionsHistorical;
+              if (
+                (isWrappedContinuation && positiveCaveatPattern.test(nextSentence)) ||
+                isPrescriptiveAbDisclaimer
+              ) {
+                hasPositiveCaveat = true;
+              }
+            }
+          }
+        }
       }
 
       // Check positive optimization-proof claim in this high-variance clause/unit.
-      // Only narrow to a sub-clause when the unit mixes low- and high-variance citations;
-      // single-citation high-variance table rows must scan adjacent conclusion columns too.
+      // When a unit mixes low- and high-variance citations, include the high-variance segment(s) PLUS
+      // any adjacent/subsequent conclusion sentence or table cell lacking its own <= 15% citation.
       let proofScope = plainPara;
       if (hasMixedLowAndHigh) {
-        let sentStart = 0;
-        for (const dm of plainPara.slice(0, c.start).matchAll(sentenceDelimPattern)) {
-          const endIdx = (dm.index ?? 0) + dm[0].length;
-          if (endIdx > sentStart) {
-            sentStart = endIdx;
+        const includedTexts: string[] = [];
+        for (let si = 0; si < segments.length; si += 1) {
+          const seg = segments[si]!;
+          const containsCurCitation = seg.end > c.start && seg.start < c.end;
+          const hasOwnLowCitation = paraCitations.some(
+            (other) => other.pct <= 15 && seg.end > other.start && seg.start < other.end,
+          );
+          if (containsCurCitation || !hasOwnLowCitation) {
+            includedTexts.push(seg.text);
           }
         }
-        const afterSentDelim = /[。；;\n|]/.exec(plainPara.slice(c.end));
-        const sentEnd = afterSentDelim ? c.end + afterSentDelim.index : plainPara.length;
-        proofScope = plainPara.slice(sentStart, sentEnd);
+        proofScope = includedTexts.join(' ; ');
       }
 
       if (negatedCaveatPattern.test(plainPara) || !hasPositiveCaveat) {

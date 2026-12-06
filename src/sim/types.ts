@@ -311,6 +311,13 @@ export interface Asher {
   lastStunWakeTick?: number;
   offscreenStaged?: boolean;
   eliteAffix?: AshlingEliteAffixId;
+  slagBleedSlowTicksLeft?: number;
+  slagBleedSlowSpeedMult?: number;
+  scorchBurnTicksLeft?: number;
+  scorchBurnDps?: number;
+  scorchBurnArmorShred?: number;
+  shredResonanceTicksLeft?: number;
+  shredResonanceReduction?: number;
 }
 
 export interface Projectile {
@@ -815,6 +822,23 @@ export interface ExpansionCardModifiers {
   weldMaxHullRepairPerTide?: number; weldCritChanceOverride?: number;
   weldTimerTicks?: number; weldLastFireTick?: number;
   weldBarrierGrantedInTide?: number; weldHullRepairedInTide?: number; weldPulseSeq?: number;
+  // Batch 3B optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
+  hasSlagBleedCooler?: boolean; slagBleedDelayTicks?: number; slagBleedBandDepthRoadUnits?: number;
+  slagBleedDpsPerCoolRate?: number; slagBleedMaxBandDps?: number; slagBleedArmorShred?: number;
+  slagBleedSlowSpeedMult?: number; slagBleedCeaseTicks?: number; slagBleedActive?: boolean;
+  slagBleedHeatRatio?: number; slagBleedCurrentDps?: number;
+  hasChokeBoreSabot?: boolean; chokeBoreSpreadMult?: number;
+  hasSlagContagion?: boolean; slagContagionRadiusRoadUnits?: number; slagContagionMaxTargets?: number;
+  slagContagionBlightDamage?: number; slagContagionArmorShred?: number; slagContagionMaxBaseCapMult?: number;
+  slagContagionMaxChainDepth?: number; slagContagionMaxTriggersPerTick?: number;
+  slagContagionCleanTargetMult?: number; slagContagionTriggersThisTick?: number;
+  hasShredResonance?: boolean; shredResonanceMinHardness?: number; shredResonanceShredPerArc?: number;
+  shredResonanceMaxArcs?: number; shredResonanceRadiusRoadUnits?: number; shredResonanceArcDamageRatio?: number;
+  shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
+  shredResonanceMitigationReduction?: number; shredResonanceDebuffTicks?: number; shredResonanceSoftTargetMult?: number;
+  hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
+  bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
+  bulkheadCoolPenaltyActive?: boolean;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -1065,7 +1089,8 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
-  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor';
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance';
+  readonly shredRatio?: number;
 }
 
 export interface ShieldDischargeEvent {
@@ -1161,6 +1186,18 @@ export interface TrenchSpikeEvent {
   readonly radiusPx: number; readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
 }
 
+export interface SlagContagionEvent {
+  readonly type: 'slag_contagion'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly targetCount: number; readonly chainDepth: number;
+  readonly t0x?: number; readonly t0y?: number; readonly t1x?: number; readonly t1y?: number;
+  readonly t2x?: number; readonly t2y?: number; readonly eventSpan?: number;
+}
+
+export interface EmergencyBulkheadEvent {
+  readonly type: 'emergency_bulkhead'; readonly tick: number; readonly invulnTicks: number;
+  readonly remainingHp: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1194,7 +1231,9 @@ export type SimEvent =
   | CapacitorStrikeEvent
   | SlagMineDetonateEvent
   | CinderletDetonateEvent
-  | TrenchSpikeEvent;
+  | TrenchSpikeEvent
+  | SlagContagionEvent
+  | EmergencyBulkheadEvent;
 
 export interface SimState {
   seed: number;

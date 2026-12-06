@@ -1063,8 +1063,13 @@ export class MetaProgressionStore {
               stripPriorSelectionOps();
               if (explicitSelectionDeviatedFromBase && base.selectedTurretId !== op.turretId) {
                 remaining.push({ kind: 'select_turret', turretId: op.turretId });
-              } else if (hasUnlockingPurchase()) {
-                remaining.push(op);
+              } else {
+                explicitSelectionDeviatedFromBase = false;
+                if (hasUnlockingPurchase()) {
+                  remaining.push(op);
+                } else {
+                  selectionMutatedByReplay = false;
+                }
               }
             }
             break;

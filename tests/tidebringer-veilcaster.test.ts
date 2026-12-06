@@ -3114,7 +3114,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     }
   });
 
-  it('17. [Commit #78C / R38-10] awards -12 vent-deflect on T5 Ironspine P2 & T15 Breachfang P2 (+16 heat_flare), guards overheated/cold/unfired/active-recoil/active-cooldown states, clamps low heat at 0, and stays deterministic', () => {
+  it('17. [Commit #78C / R38-10 + Commit #79B / R39-F1] awards -12 vent-deflect on T5 Ironspine P2 & T15 Breachfang P2 (+16 heat_flare), preserves low-heat cease-fire immunity & monotonicity, guards overheated/unfired/active-recoil/active-cooldown states, clamps low heat at 0, and stays deterministic', () => {
     expect(computeHeatFlareVentCoolAmount(16)).toBe(12);
 
     const makePhase2HeatFlareState = (
@@ -3241,8 +3241,70 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(state.turret.heat).toBe(0);
     }
 
+    // 2B. [Commit #79B / R39-F1] Low-heat disciplined cease-fire immunity & strict monotonicity:
+    //     During 0.9s (54-tick) heat_flare telegraph, turrets passively cool ~18-21 heat.
+    //     A barrel with shotsFired > 0 that cools all the way to heat === 0 during cease-fire MUST still
+    //     vent-deflect (value: 0, counterplayBreak: true, endHeat === 0) instead of being inverted-penalized +16!
+    {
+      for (const tideNumber of [5, 15] as const) {
+        const runCeaseFireFromHeat = (initialHeat: number, coolRate: number) => {
+          const { state, boss } = makePhase2HeatFlareState(79100 + tideNumber * 10 + initialHeat, tideNumber, {
+            coolRate,
+            heatPerShot: 10,
+          });
+          state.turret.shotsFired = 4;
+          state.turret.heat = initialHeat;
+          state.turret.recoil = 0;
+          state.turret.fireCooldown = 0;
+          boss.telegraphKind = 'heat_flare';
+          boss.telegraphTicksLeft = 54;
+          boss.telegraphTotalTicks = 54;
+          let flareEv: BossAbilityEvent | undefined;
+          for (let t = 0; t < 60 && !flareEv; t += 1) {
+            const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+            flareEv = evs.find(
+              (e): e is BossAbilityEvent =>
+                e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+            );
+          }
+          return { endHeat: state.turret.heat, flareEv };
+        };
+
+        // Zero passive cool monotonicity: heat0=0 -> 0 <= heat0=10 -> 0 <= heat0=25 -> 13
+        const noCool0 = runCeaseFireFromHeat(0, 0);
+        const noCool10 = runCeaseFireFromHeat(10, 0);
+        const noCool25 = runCeaseFireFromHeat(25, 0);
+        expect(noCool0.flareEv?.value, `T${tideNumber} heat0=0 vent-deflects`).toBe(0);
+        expect(noCool0.flareEv?.counterplayBreak, `T${tideNumber} heat0=0 counterplayBreak`).toBe(true);
+        expect(noCool0.endHeat).toBe(0);
+        expect(noCool10.flareEv?.value).toBe(0);
+        expect(noCool10.flareEv?.counterplayBreak).toBe(true);
+        expect(noCool10.endHeat).toBe(0);
+        expect(noCool25.flareEv?.value).toBe(0);
+        expect(noCool25.flareEv?.counterplayBreak).toBe(true);
+        expect(noCool25.endHeat).toBeCloseTo(13, 5);
+        expect(noCool0.endHeat).toBeLessThanOrEqual(noCool10.endHeat);
+        expect(noCool10.endHeat).toBeLessThanOrEqual(noCool25.endHeat);
+
+        // Realistic passive cooling (coolRate=20 -> 18 heat cooled over 0.9s telegraph):
+        // heat0=10 cools naturally to 0 before detonation and MUST end at 0 (<= heat0=25 & heat0=40)
+        const realCool10 = runCeaseFireFromHeat(10, 20);
+        const realCool25 = runCeaseFireFromHeat(25, 20);
+        const realCool40 = runCeaseFireFromHeat(40, 20);
+        expect(realCool10.flareEv?.value, `T${tideNumber} realistic cool heat0=10 stays immune`).toBe(0);
+        expect(realCool10.flareEv?.counterplayBreak).toBe(true);
+        expect(realCool10.endHeat).toBe(0);
+        expect(realCool25.flareEv?.counterplayBreak).toBe(true);
+        expect(realCool25.endHeat).toBe(0);
+        expect(realCool40.flareEv?.counterplayBreak).toBe(true);
+        expect(realCool40.endHeat).toBeCloseTo(10, 4);
+        expect(realCool10.endHeat).toBeLessThanOrEqual(realCool25.endHeat);
+        expect(realCool25.endHeat).toBeLessThanOrEqual(realCool40.endHeat);
+      }
+    }
+
     // 3. Exhaustive negative guards on T15 Breachfang P2 (+16):
-    //    overheated / shotsFired===0 / heat===0 / recoil>0 / fireCooldown>0 MUST NOT vent-deflect!
+    //    overheated / shotsFired===0 / recoil>0 / fireCooldown>0 MUST NOT vent-deflect!
     const guardCases: ReadonlyArray<{
       readonly label: string;
       readonly setup: (s: SimState) => void;
@@ -3269,17 +3331,6 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           s.turret.fireCooldown = 0;
         },
         expectedHeatAfter: 46,
-      },
-      {
-        label: 'cold barrel (heat === 0)',
-        setup: (s) => {
-          s.turret.overheated = false;
-          s.turret.shotsFired = 5;
-          s.turret.heat = 0;
-          s.turret.recoil = 0;
-          s.turret.fireCooldown = 0;
-        },
-        expectedHeatAfter: 16,
       },
       {
         label: 'active recoil (recoil > 0 after stepSim decay)',
