@@ -2979,28 +2979,40 @@ export function computeBossRingBackingAlpha(
 }
 
 /**
- * [Commit #75B / R36-C3-1 & @tide-core R65-D4 + Commit #78A / @tide-core R70-D1]
- * Zero-GC pure calculator mirroring sim `computeEffectiveSnareMult` for Boss `lunge_surge` rushes,
- * applying `surgeKbResist` (which governs `asher.kbResist` during the surge) with fast-return `1`
- * when unsnared.
+ * [Commit #75B / R36-C3-1 & @tide-core R65-D4 + Commit #78A / @tide-core R70-D1 + Commit #83 / R42-F1]
+ * Zero-GC pure calculator mirroring sim `computeEffectiveSnareMult` (`engine.ts:7369-7418`) for Boss
+ * `lunge_surge` rushes across all 3 slow channels (`snare`, `quenchSlow`, `slagBleedSlow`), applying
+ * `surgeKbResist` (and `heavyResist = Math.max(kbResist, clamp(hardness, 0, 1) * 0.5)` for Slag Bleed)
+ * with fast-return `1` when unslowed.
  *
  * When finite `telegraphTicksLeft` and `durationSec` (> 0) are provided, projects remaining active
  * surge ticks across `[0, surgeTicks]` using exact sim tick-decrement parity:
  * - `telegraphTicksLeft = T` holds `vy = 0` for `stationaryTeleTicks = max(0, T - 1)` ticks and
- *   begins Surge Tick #1 on tick `T` (`tidebringer.ts:1756-1768`).
- * - `snareTicksLeft` is evaluated BEFORE decrement in `stepAshersAndBreaches` (`engine.ts:16984-16997`),
+ *   begins Surge Tick #1 on tick `T` (`tidebringer.ts:2084-2096`).
+ * - `snareTicksLeft` is evaluated BEFORE decrement in `stepAshersAndBreaches` (`engine.ts:18986-18999`),
  *   so `remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks)`.
- * - `quenchSlowTicksLeft` is decremented in `stepExpansionTickTimers` (`engine.ts:17803` ->
- *   `cardsExpansion.ts:2273-2279`) BEFORE `stepAshersAndBreaches`, so
- *   `remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
- * Computes the 3-segment piecewise time-averaged speed multiplier (`both` / `onlyOne` / `free`)
- * with zero allocations. Omitting `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
+ * - `quenchSlowTicksLeft` & `slagBleedSlowTicksLeft` are both decremented in `stepExpansionTickTimers`
+ *   (`cardsExpansion.ts:2551-2562`) BEFORE `stepAshersAndBreaches`, so
+ *   `remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks)` and
+ *   `remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
+ * Computes the 4-segment piecewise time-averaged speed multiplier across all 3 channels via a
+ * zero-GC scalar sorting network (`d1 <= d2 <= d3`) with zero allocations. Omitting
+ * `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
  */
 export function computeBossLungeSnareMult(
   asher:
-    | Pick<
-        Asher,
-        'snareTicksLeft' | 'snareSpeedMult' | 'quenchSlowTicksLeft' | 'quenchSlowSpeedMult' | 'kbResist'
+    | Partial<
+        Pick<
+          Asher,
+          | 'snareTicksLeft'
+          | 'snareSpeedMult'
+          | 'quenchSlowTicksLeft'
+          | 'quenchSlowSpeedMult'
+          | 'slagBleedSlowTicksLeft'
+          | 'slagBleedSlowSpeedMult'
+          | 'kbResist'
+          | 'hardness'
+        >
       >
     | null
     | undefined,
@@ -3017,7 +3029,10 @@ export function computeBossLungeSnareMult(
   const rawQuenchTicks = asher.quenchSlowTicksLeft ?? 0;
   const quenchTicks =
     Number.isFinite(rawQuenchTicks) && rawQuenchTicks > 0 ? Math.trunc(rawQuenchTicks) : 0;
-  if (snareTicks <= 0 && quenchTicks <= 0) {
+  const rawSlagTicks = asher.slagBleedSlowTicksLeft ?? 0;
+  const slagTicks =
+    Number.isFinite(rawSlagTicks) && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
+  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0) {
     return 1;
   }
   const rawKb =
@@ -3025,13 +3040,19 @@ export function computeBossLungeSnareMult(
       ? surgeKbResist
       : (asher.kbResist ?? 0);
   const kbResist = Number.isFinite(rawKb) ? clamp(rawKb, 0, 1) : 0;
+  const rawHardness = asher.hardness ?? 0;
+  const safeHardness = Number.isFinite(rawHardness) ? clamp(rawHardness, 0, 1) : 0;
+  const heavyResist = Math.max(kbResist, safeHardness * 0.5);
   const rawSnareMult = asher.snareSpeedMult ?? 1;
   const safeSnareMult = Number.isFinite(rawSnareMult) ? clamp(rawSnareMult, 0.01, 1) : 1;
   const rawQuenchMult = asher.quenchSlowSpeedMult ?? 1;
   const safeQuenchMult = Number.isFinite(rawQuenchMult) ? clamp(rawQuenchMult, 0.01, 1) : 1;
+  const rawSlagMult = asher.slagBleedSlowSpeedMult ?? 1;
+  const safeSlagMult = Number.isFinite(rawSlagMult) ? clamp(rawSlagMult, 0.01, 1) : 1;
 
   const multSnare = snareTicks > 0 ? 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist) : 1;
   const multQuench = quenchTicks > 0 ? 1 - (1 - safeQuenchMult) * (1 - 0.5 * kbResist) : 1;
+  const multSlag = slagTicks > 0 ? 1 - (1 - safeSlagMult) * (1 - 0.5 * heavyResist) : 1;
 
   if (
     telegraphTicksLeft !== undefined &&
@@ -3046,26 +3067,58 @@ export function computeBossLungeSnareMult(
       const stationaryTeleTicks = teleTicks > 0 ? teleTicks - 1 : 0;
       const remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks);
       const remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
-      if (remSnare <= 0 && remQuench <= 0) {
+      const remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+
+      // Zero-GC 3-element scalar sorting network: order (d1, m1), (d2, m2), (d3, m3) with d1 <= d2 <= d3
+      let d1 = remSnare;
+      let m1 = multSnare;
+      let d2 = remQuench;
+      let m2 = multQuench;
+      let d3 = remSlag;
+      let m3 = multSlag;
+      if (d1 > d2) {
+        const td = d1;
+        d1 = d2;
+        d2 = td;
+        const tm = m1;
+        m1 = m2;
+        m2 = tm;
+      }
+      if (d2 > d3) {
+        const td = d2;
+        d2 = d3;
+        d3 = td;
+        const tm = m2;
+        m2 = m3;
+        m3 = tm;
+      }
+      if (d1 > d2) {
+        const td = d1;
+        d1 = d2;
+        d2 = td;
+        const tm = m1;
+        m1 = m2;
+        m2 = tm;
+      }
+      if (d3 <= 0) {
         return 1;
       }
-      const bothTicks = Math.min(remSnare, remQuench);
-      const maxRem = Math.max(remSnare, remQuench);
-      const onlyOneTicks = maxRem - bothTicks;
-      const freeTicks = surgeTicks - maxRem;
-      const multBoth = Math.min(multSnare, multQuench);
-      if (bothTicks >= surgeTicks) {
-        return multBoth;
+      const m23 = Math.min(m2, m3);
+      const m123 = Math.min(m1, m23);
+      if (d1 >= surgeTicks) {
+        return m123;
       }
-      const multOne = remSnare >= remQuench ? multSnare : multQuench;
-      if (onlyOneTicks >= surgeTicks) {
-        return multOne;
+      if (d1 === 0 && d2 >= surgeTicks) {
+        return m23;
       }
-      return (bothTicks * multBoth + onlyOneTicks * multOne + freeTicks) / surgeTicks;
+      if (d1 === 0 && d2 === 0 && d3 >= surgeTicks) {
+        return m3;
+      }
+      return (d1 * m123 + (d2 - d1) * m23 + (d3 - d2) * m3 + (surgeTicks - d3)) / surgeTicks;
     }
   }
 
-  return Math.min(multSnare, multQuench);
+  return Math.min(multSnare, multQuench, multSlag);
 }
 
 /**

@@ -23190,4 +23190,587 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
   });
+
+  describe('Commit #83 — R42 Audit Closure (R42-F1 Slag-Bleed Lunge Terminus Parity)', () => {
+    it('1. [R42-F1] constant-mult mode integrates slagBleedSlow with heavyResist = Math.max(kbResist, hardness * 0.5) and fail-closed sanitization', () => {
+      // 1A. kbResist >= hardness * 0.5 (e.g. surgeKbResist=0.96, hardness=0.40 -> heavyResist=0.96)
+      const expectedHighKb = 1 - (1 - 0.85) * (1 - 0.5 * 0.96); // 0.922
+      expect(
+        computeBossLungeSnareMult(
+          {
+            slagBleedSlowTicksLeft: 90,
+            slagBleedSlowSpeedMult: 0.85,
+            kbResist: 0.75,
+            hardness: 0.4,
+          },
+          0.96,
+        ),
+        'surgeKbResist=0.96 dominates hardness*0.5=0.20',
+      ).toBeCloseTo(expectedHighKb, 10);
+
+      // 1B. hardness * 0.5 > kbResist (kbResist=0.10, hardness=0.80 -> heavyResist=0.40)
+      const expectedHighHardness = 1 - (1 - 0.85) * (1 - 0.5 * 0.4); // 0.88
+      expect(
+        computeBossLungeSnareMult({
+          slagBleedSlowTicksLeft: 60,
+          slagBleedSlowSpeedMult: 0.85,
+          kbResist: 0.1,
+          hardness: 0.8,
+        }),
+        'hardness*0.5=0.40 dominates kbResist=0.10 (without surgeKbResist)',
+      ).toBeCloseTo(expectedHighHardness, 10);
+      expect(
+        computeBossLungeSnareMult(
+          {
+            slagBleedSlowTicksLeft: 60,
+            slagBleedSlowSpeedMult: 0.85,
+            kbResist: 0.05,
+            hardness: 0.8,
+          },
+          0.1,
+        ),
+        'hardness*0.5=0.40 dominates surgeKbResist=0.10',
+      ).toBeCloseTo(expectedHighHardness, 10);
+
+      // 1C. 3-channel min in constant-mult mode (snare + quench + slagBleed)
+      const mSnare = 1 - (1 - 0.7) * (1 - 0.5 * 0.1); // 0.715
+      const mQuench = 1 - (1 - 0.8) * (1 - 0.5 * 0.1); // 0.81
+      const mSlag = 1 - (1 - 0.5) * (1 - 0.5 * 0.4); // 0.60
+      expect(
+        computeBossLungeSnareMult(
+          {
+            snareTicksLeft: 20,
+            snareSpeedMult: 0.7,
+            quenchSlowTicksLeft: 20,
+            quenchSlowSpeedMult: 0.8,
+            slagBleedSlowTicksLeft: 20,
+            slagBleedSlowSpeedMult: 0.5,
+            kbResist: 0.1,
+            hardness: 0.8,
+          },
+          0.1,
+        ),
+        'constant-mult picks minimum across all 3 channels',
+      ).toBeCloseTo(Math.min(mSnare, mQuench, mSlag), 10);
+
+      // 1D. Fail-closed sanitization: zero / negative / NaN / Infinity / out-of-range
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 0, slagBleedSlowSpeedMult: 0.5, kbResist: 0.2, hardness: 0.6 },
+          0.96,
+        ),
+      ).toBe(1);
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: -12, slagBleedSlowSpeedMult: 0.5, kbResist: 0.2, hardness: 0.6 },
+          0.96,
+        ),
+      ).toBe(1);
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: Number.NaN, slagBleedSlowSpeedMult: 0.5, kbResist: 0.2, hardness: 0.6 },
+          0.96,
+        ),
+      ).toBe(1);
+      expect(
+        computeBossLungeSnareMult(
+          {
+            slagBleedSlowTicksLeft: Number.POSITIVE_INFINITY,
+            slagBleedSlowSpeedMult: 0.5,
+            kbResist: 0.2,
+            hardness: 0.6,
+          },
+          0.96,
+        ),
+      ).toBe(1);
+      // Non-finite slagBleedSlowSpeedMult falls back to 1 (no slow)
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: Number.NaN, kbResist: 0.2, hardness: 0.8 },
+          0.2,
+        ),
+      ).toBe(1);
+      // Negative/zero slagBleedSlowSpeedMult clamps to 0.01; >1 clamps to 1
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: -2, kbResist: 0.1, hardness: 0.8 },
+          0.1,
+        ),
+      ).toBeCloseTo(1 - (1 - 0.01) * (1 - 0.5 * 0.4), 10);
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 3.5, kbResist: 0.1, hardness: 0.8 },
+          0.1,
+        ),
+      ).toBe(1);
+      // Out-of-range / NaN hardness clamps cleanly to [0, 1] (NaN -> 0)
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: 2.5 },
+          0.1,
+        ),
+      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.5), 10);
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: -0.5 },
+          0.1,
+        ),
+      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.1), 10);
+      expect(
+        computeBossLungeSnareMult(
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: Number.NaN },
+          0.1,
+        ),
+      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.1), 10);
+    });
+
+    it('2. [R42-F1] piecewise 3-channel sorting network matches tick-by-tick reference sum across all 6 orderings, ties, full-duration fast-returns, and expired-channel isolation', () => {
+      const refTickByTickMult = (params: {
+        readonly snareTicks: number;
+        readonly snareMult: number;
+        readonly quenchTicks: number;
+        readonly quenchMult: number;
+        readonly slagTicks: number;
+        readonly slagMult: number;
+        readonly kbResist: number;
+        readonly hardness: number;
+        readonly teleTicks: number;
+        readonly durationSec: number;
+      }): number => {
+        const surgeTicks = Math.max(1, Math.round(params.durationSec * TICK_RATE));
+        const stationaryTeleTicks = params.teleTicks > 0 ? Math.trunc(params.teleTicks) - 1 : 0;
+        const mSnare =
+          params.snareTicks > 0
+            ? 1 - (1 - params.snareMult) * (1 - 0.5 * params.kbResist)
+            : 1;
+        const mQuench =
+          params.quenchTicks > 0
+            ? 1 - (1 - params.quenchMult) * (1 - 0.5 * params.kbResist)
+            : 1;
+        const heavyResist = Math.max(params.kbResist, params.hardness * 0.5);
+        const mSlag =
+          params.slagTicks > 0
+            ? 1 - (1 - params.slagMult) * (1 - 0.5 * heavyResist)
+            : 1;
+        let sum = 0;
+        for (let j = 0; j < surgeTicks; j += 1) {
+          let tickMult = 1;
+          if (j < params.snareTicks - stationaryTeleTicks) {
+            tickMult = Math.min(tickMult, mSnare);
+          }
+          if (j < params.quenchTicks - (stationaryTeleTicks + 1)) {
+            tickMult = Math.min(tickMult, mQuench);
+          }
+          if (j < params.slagTicks - (stationaryTeleTicks + 1)) {
+            tickMult = Math.min(tickMult, mSlag);
+          }
+          sum += tickMult;
+        }
+        return sum / surgeTicks;
+      };
+
+      const teleTicks = 10; // stationaryTeleTicks = 9; snare offset=9, quench/slag offset=10
+      const durationSec = 0.9; // surgeTicks = 54
+      const kbResist = 0.2;
+      const hardness = 0.8; // heavyResist = 0.4 > kbResist = 0.2
+
+      // All 6 strict permutations of 3 distinct remaining surge durations {12, 28, 44}
+      const permutations: ReadonlyArray<readonly [number, number, number]> = [
+        [12, 28, 44],
+        [12, 44, 28],
+        [28, 12, 44],
+        [28, 44, 12],
+        [44, 12, 28],
+        [44, 28, 12],
+      ];
+      for (const [remS, remQ, remL] of permutations) {
+        const snareTicks = remS + 9;
+        const quenchTicks = remQ + 10;
+        const slagTicks = remL + 10;
+        const actual = computeBossLungeSnareMult(
+          {
+            snareTicksLeft: snareTicks,
+            snareSpeedMult: 0.45,
+            quenchSlowTicksLeft: quenchTicks,
+            quenchSlowSpeedMult: 0.65,
+            slagBleedSlowTicksLeft: slagTicks,
+            slagBleedSlowSpeedMult: 0.85,
+            kbResist: 0.1,
+            hardness,
+          },
+          kbResist,
+          teleTicks,
+          durationSec,
+        );
+        const expected = refTickByTickMult({
+          snareTicks,
+          snareMult: 0.45,
+          quenchTicks,
+          quenchMult: 0.65,
+          slagTicks,
+          slagMult: 0.85,
+          kbResist,
+          hardness,
+          teleTicks,
+          durationSec,
+        });
+        expect(actual, `perm rem=(${remS},${remQ},${remL}) matches exact tick-by-tick sum`).toBeCloseTo(
+          expected,
+          10,
+        );
+      }
+
+      // Edge cases: all expired, 1 full, 2 full, 3 full, ties, and exact telegraph boundary
+      const edgeCases = [
+        { label: 'all 3 expired (d3=0)', snareTicks: 9, quenchTicks: 10, slagTicks: 10 },
+        { label: 'slag exact boundary +1t (remSlag=1)', snareTicks: 0, quenchTicks: 0, slagTicks: 11 },
+        { label: 'only slag active full surge (expired stronger snare+quench isolated)', snareTicks: 5, quenchTicks: 8, slagTicks: 90 },
+        { label: 'quench+slag full surge (expired stronger snare isolated)', snareTicks: 5, quenchTicks: 90, slagTicks: 90 },
+        { label: 'all 3 full surge', snareTicks: 90, quenchTicks: 90, slagTicks: 90 },
+        { label: 'tie d1===d2 < d3', snareTicks: 29, quenchTicks: 30, slagTicks: 50 },
+        { label: 'tie d1 < d2===d3', snareTicks: 20, quenchTicks: 45, slagTicks: 45 },
+      ] as const;
+
+      for (const ec of edgeCases) {
+        const actual = computeBossLungeSnareMult(
+          {
+            snareTicksLeft: ec.snareTicks,
+            snareSpeedMult: 0.35,
+            quenchSlowTicksLeft: ec.quenchTicks,
+            quenchSlowSpeedMult: 0.6,
+            slagBleedSlowTicksLeft: ec.slagTicks,
+            slagBleedSlowSpeedMult: 0.85,
+            kbResist: 0.1,
+            hardness,
+          },
+          kbResist,
+          teleTicks,
+          durationSec,
+        );
+        const expected = refTickByTickMult({
+          snareTicks: ec.snareTicks,
+          snareMult: 0.35,
+          quenchTicks: ec.quenchTicks,
+          quenchMult: 0.6,
+          slagTicks: ec.slagTicks,
+          slagMult: 0.85,
+          kbResist,
+          hardness,
+          teleTicks,
+          durationSec,
+        });
+        expect(actual, `${ec.label} matches exact tick-by-tick sum`).toBeCloseTo(expected, 10);
+      }
+    });
+
+    it('3. [R42-F1] live stepSim parity on T15 Breachfang P3 & T5 Ironspine P3 with Slag Bleed slow (<= 0.5px terminus delta & zero false wall-danger red alarm)', () => {
+      const breachDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+      const bfP3 = breachDef.phases[2]!;
+      const bfPressure = bfP3.pressure?.kind === 'lunge_surge' ? bfP3.pressure : null;
+      expect(bfPressure).not.toBeNull();
+
+      const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+      const irP3 = ironDef.phases[2]!;
+      const irPressure = irP3.pressure?.kind === 'lunge_surge' ? irP3.pressure : null;
+      expect(irPressure).not.toBeNull();
+
+      const runLiveBossLunge = (opts: {
+        readonly bossKind: 'breachfang' | 'ironspine';
+        readonly startY: number;
+        readonly teleTicks: number;
+        readonly hardness?: number;
+        readonly snareTicksLeft?: number;
+        readonly snareSpeedMult?: number;
+        readonly quenchSlowTicksLeft?: number;
+        readonly quenchSlowSpeedMult?: number;
+        readonly slagBleedSlowTicksLeft?: number;
+        readonly slagBleedSlowSpeedMult?: number;
+      }): {
+        readonly boss: Asher;
+        readonly predictedY: number;
+        readonly actualY: number;
+        readonly deltaPx: number;
+      } => {
+        const isBreach = opts.bossKind === 'breachfang';
+        const def = isBreach ? breachDef : ironDef;
+        const phase = isBreach ? bfP3 : irP3;
+        const pressure = (isBreach ? bfPressure : irPressure)!;
+
+        const state = createSimState(8301);
+        getOrCreateExpansionMods(state);
+        state.phase = 'combat';
+        state.tide = isBreach ? 15 : 5;
+        state.tideState.pendingSpawns = [];
+        state.tideState.totalToSpawn = 1;
+        state.tideState.spawnedCount = 1;
+
+        const bossFields: Partial<Asher> = {
+          id: isBreach ? 8301 : 8302,
+          formIndex: 3,
+          x: 270,
+          y: opts.startY,
+          vx: 0,
+          vy: 0,
+          radius: def.bodyRadius,
+          hp: 400,
+          maxHp: def.baseHp,
+          shield: 0,
+          maxShield: 100,
+          shieldDamageReduction: phase.shieldDamageReduction,
+          armor: 0,
+          hardness: opts.hardness ?? phase.armorHardness,
+          baseHardness: opts.hardness ?? phase.armorHardness,
+          speed: phase.speed,
+          contactDamage: def.contactDamage,
+          kbResist: phase.knockbackResist,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: opts.teleTicks,
+          telegraphTotalTicks: Math.round(pressure.telegraphSec * TICK_RATE),
+          telegraphDamageTaken: 0,
+          telegraphShieldDamageTaken: 0,
+          surgeTicksLeft: 0,
+          pressureCooldownTicks: 270,
+          snareTicksLeft: opts.snareTicksLeft ?? 0,
+          snareSpeedMult: opts.snareSpeedMult ?? 1,
+          quenchSlowTicksLeft: opts.quenchSlowTicksLeft ?? 0,
+          quenchSlowSpeedMult: opts.quenchSlowSpeedMult ?? 1,
+          slagBleedSlowTicksLeft: opts.slagBleedSlowTicksLeft ?? 0,
+          slagBleedSlowSpeedMult: opts.slagBleedSlowSpeedMult ?? 1,
+        };
+        const boss: Asher = isBreach
+          ? makeBreachfangAsher(bossFields)
+          : makeIronspineAsher(bossFields);
+        const bossSnapshotBeforeStep: Asher = { ...boss };
+
+        const predMult = computeBossLungeSnareMult(
+          boss,
+          pressure.surgeKnockbackResist,
+          boss.telegraphTicksLeft,
+          pressure.durationSec,
+        );
+        const predictedY = computeBossLungeTerminusY(
+          opts.startY,
+          boss.radius,
+          boss.speed,
+          pressure.speedMultiplier,
+          pressure.durationSec,
+          state.world.defenseLineY,
+          predMult,
+        );
+
+        state.ashers.push(boss);
+        const idleInput = { aimX: 270, aimY: 100, holdFire: false, throttleTier: 0 as const };
+        let triggered = false;
+        let surgeFinished = false;
+        for (let t = 1; t <= 160; t += 1) {
+          const prevSurge = boss.surgeTicksLeft ?? 0;
+          const prevTele = boss.telegraphKind;
+          const evs = stepSim(state, idleInput);
+          if (
+            evs.some(
+              (e) =>
+                e.type === 'boss_ability' &&
+                e.abilityKind === 'lunge_surge' &&
+                e.phase === 'trigger',
+            )
+          ) {
+            triggered = true;
+          }
+          if (
+            triggered &&
+            (boss.surgeTicksLeft ?? 0) === 0 &&
+            (prevSurge > 0 || (prevTele === 'lunge_surge' && boss.telegraphKind === null))
+          ) {
+            surgeFinished = true;
+            break;
+          }
+        }
+        expect(triggered, `${opts.bossKind}: stepSim triggered lunge_surge`).toBe(true);
+        expect(surgeFinished, `${opts.bossKind}: stepSim completed full lunge_surge`).toBe(true);
+        return {
+          boss: bossSnapshotBeforeStep,
+          predictedY,
+          actualY: boss.y,
+          deltaPx: Math.abs(predictedY - boss.y),
+        };
+      };
+
+      // 3A. T15 Breachfang P3 live stepSim with Slag Bleed slow (full surge, partial surge, & 3-channel combined)
+      const bfFull = runLiveBossLunge({
+        bossKind: 'breachfang',
+        startY: 300,
+        teleTicks: 10,
+        hardness: 0.4,
+        slagBleedSlowTicksLeft: 90,
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(
+        bfFull.deltaPx,
+        `T15 P3 full slag bleed: pred=${bfFull.predictedY.toFixed(4)} vs actual=${bfFull.actualY.toFixed(4)}`,
+      ).toBeLessThanOrEqual(0.5);
+      // Unsnared terminus would be 300 + 72.90 = 372.90 (+5.69px overshoot); slag-bleed lands at ~367.21
+      expect(bfFull.actualY).toBeLessThan(368);
+
+      const bfPartial = runLiveBossLunge({
+        bossKind: 'breachfang',
+        startY: 300,
+        teleTicks: 10,
+        hardness: 0.68,
+        slagBleedSlowTicksLeft: 34, // 24 of 54 surge ticks slowed
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(
+        bfPartial.deltaPx,
+        `T15 P3 partial slag bleed: pred=${bfPartial.predictedY.toFixed(4)} vs actual=${bfPartial.actualY.toFixed(4)}`,
+      ).toBeLessThanOrEqual(0.5);
+
+      const bf3Channel = runLiveBossLunge({
+        bossKind: 'breachfang',
+        startY: 300,
+        teleTicks: 10,
+        hardness: 0.68,
+        snareTicksLeft: 25,
+        snareSpeedMult: 0.55,
+        quenchSlowTicksLeft: 42,
+        quenchSlowSpeedMult: 0.7,
+        slagBleedSlowTicksLeft: 90,
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(
+        bf3Channel.deltaPx,
+        `T15 P3 3-channel (snare+quench+slag): pred=${bf3Channel.predictedY.toFixed(4)} vs actual=${bf3Channel.actualY.toFixed(4)}`,
+      ).toBeLessThanOrEqual(0.5);
+
+      // 3B. T15 Breachfang P3 wall-danger false-alarm prevention at startY = DEFENSE_LINE_Y - 70 (750):
+      //     Unsnared 750 + 72.90 = 822.90 -> clamps to 820 (false isWallDanger=true);
+      //     with Slag Bleed slow, real stepSim & terminus land at 817.21 < 819.5 (isWallDanger=false)
+      const bfWallBoundary = runLiveBossLunge({
+        bossKind: 'breachfang',
+        startY: DEFENSE_LINE_Y - 70, // 750
+        teleTicks: 10,
+        hardness: 0.4,
+        slagBleedSlowTicksLeft: 90,
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(bfWallBoundary.deltaPx).toBeLessThanOrEqual(0.5);
+      expect(bfWallBoundary.actualY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
+      expect(bfWallBoundary.predictedY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
+
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'combat';
+      s.sim.tide = 15;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, bfWallBoundary.boss, 270, DEFENSE_LINE_Y - 70, true);
+      const bfRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+      const bfPosts = bfRects.filter(
+        (r) =>
+          r.color === BOSS_RING_BACKING_COLOR &&
+          (r.w ?? 0) >= 4.5 &&
+          (r.w ?? 0) <= 6.5 &&
+          (r.h ?? 0) >= 9.5,
+      );
+      expect(bfPosts.length, 'T15 P3 wall-boundary renders 2 end-posts').toBe(2);
+      expect(bfPosts[0]!.h, 'T15 P3 slag-slowed end-posts stay 10px (isWallDanger=false, NOT 14px)').toBeCloseTo(
+        10,
+        3,
+      );
+      expect(
+        bfRects.some((r) => r.color !== BOSS_RING_BACKING_COLOR && Math.abs((r.h ?? 0) - 1.6) < 1e-4),
+        'T15 P3 slag-slowed emits ZERO false wall-danger secondary crimson alarm bar',
+      ).toBe(false);
+
+      // 3C. T5 Ironspine P3 wall-danger false-alarm prevention at startY = DEFENSE_LINE_Y - 112 (708):
+      //     Unsnared 708 + 116.16 = 824.16 -> 820 (false isWallDanger=true);
+      //     with Slag Bleed slow, real stepSim & terminus land at 815.01 < 819.5 (+9.15px overshoot eliminated!)
+      const irWallBoundary = runLiveBossLunge({
+        bossKind: 'ironspine',
+        startY: DEFENSE_LINE_Y - 112, // 708
+        teleTicks: 10,
+        slagBleedSlowTicksLeft: 90,
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(irWallBoundary.deltaPx).toBeLessThanOrEqual(0.5);
+      expect(irWallBoundary.actualY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
+      expect(irWallBoundary.predictedY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
+
+      s.sim.tide = 5;
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, irWallBoundary.boss, 270, DEFENSE_LINE_Y - 112, true);
+      const irRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+      const irPosts = irRects.filter(
+        (r) =>
+          r.color === BOSS_RING_BACKING_COLOR &&
+          (r.w ?? 0) >= 4.5 &&
+          (r.w ?? 0) <= 6.5 &&
+          (r.h ?? 0) >= 9.5,
+      );
+      expect(irPosts.length, 'T5 P3 wall-boundary renders 2 end-posts').toBe(2);
+      expect(irPosts[0]!.h, 'T5 P3 slag-slowed end-posts stay 10px (isWallDanger=false, NOT 14px)').toBeCloseTo(
+        10,
+        3,
+      );
+      expect(
+        irRects.some((r) => r.color !== BOSS_RING_BACKING_COLOR && Math.abs((r.h ?? 0) - 1.6) < 1e-4),
+        'T5 P3 slag-slowed emits ZERO false wall-danger secondary crimson alarm bar',
+      ).toBe(false);
+
+      // 3C-ii. Pass-3 drawAsher forward chevron clipping honors Slag Bleed shortened terminus at mid-road
+      const irMid = runLiveBossLunge({
+        bossKind: 'ironspine',
+        startY: 300,
+        teleTicks: 10,
+        slagBleedSlowTicksLeft: 90,
+        slagBleedSlowSpeedMult: 0.85,
+      });
+      expect(irMid.deltaPx).toBeLessThanOrEqual(0.5);
+      const irMidBarBackY = Math.min(DEFENSE_LINE_Y, irMid.predictedY + irMid.boss.radius) - 4.5;
+      s.sim.tide = 5;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, irMid.boss, 270, 300, 1, 'elite', true);
+      const irVisR = computeBossVisualRadius(irMid.boss.radius);
+      const irChevTris = s.worldGfx.ops.filter((o) => {
+        if (o.op !== 'tri') return false;
+        const minY = Math.min(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0);
+        return minY > 300 + irVisR + 16;
+      });
+      expect(irChevTris.length, 'T5 P3 mid-road slag-slowed emits forward lunge chevrons').toBeGreaterThanOrEqual(4);
+      for (const tri of irChevTris) {
+        const maxY = Math.max(tri.y!, tri.y1!, tri.y2!);
+        expect(
+          maxY,
+          `T5 P3 slag-slowed chevron vertex (${maxY.toFixed(2)}) stays strictly above barBackY (${irMidBarBackY.toFixed(2)})`,
+        ).toBeLessThan(irMidBarBackY);
+      }
+
+      // 3D. R42-F1 exact y = defenseLineY - 128 (692) scenario (durationSec=0.95, surgeKbResist=0.96, hardness=0.40):
+      //     Unsnared rush 60 * 2.25 * 0.95 = 128.25px hits wall 820; Slag Bleed (90t @ 0.85, tele=10) slows to 118.25px -> 810.25 (isWallDanger=false)
+      const highRushMult = computeBossLungeSnareMult(
+        {
+          slagBleedSlowTicksLeft: 90,
+          slagBleedSlowSpeedMult: 0.85,
+          kbResist: 0.86,
+          hardness: 0.4,
+        },
+        0.96,
+        10,
+        0.95,
+      );
+      const highRushTerminusY = computeBossLungeTerminusY(
+        DEFENSE_LINE_Y - 128, // 692
+        42,
+        60,
+        2.25,
+        0.95,
+        DEFENSE_LINE_Y,
+        highRushMult,
+      );
+      expect(highRushMult).toBeCloseTo(0.922, 8);
+      expect(highRushTerminusY).toBeCloseTo(692 + 60 * 2.25 * 0.95 * 0.922, 4);
+      expect(highRushTerminusY < DEFENSE_LINE_Y - 0.5, 'y=692 slag-slowed terminus avoids false isWallDanger').toBe(
+        true,
+      );
+    });
+  });
 });
