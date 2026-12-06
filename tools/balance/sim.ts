@@ -39,6 +39,7 @@ import {
   RICOCHET_SEARCH_SCALE,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
+  TURRET_Y,
   getThrottleTierSpec,
   isInRedlineZone,
 } from '../../src/sim/constants.ts';
@@ -49,12 +50,17 @@ import {
 import {
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
+  TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
+  TETHER_BREAK_STAGGER_TICKS,
+  TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
 } from '../../src/sim/tidebringer.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
+/** [R25-D4] Mirrors live src/sim/constants.ts turret setback behind defenseLineY: (860 - 820) / 0.75 = 53.3333 road units. */
+const TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE;
 export const RAY_HIT_RADIUS = 22;
 /** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
@@ -1013,13 +1019,13 @@ function scoreCardForAi(
             score += 0.16;
             break;
           case 'breach_scatter':
-            score += 0.15;
+            score += 0.11;
             break;
           case 'returning_blade':
             score -= 0.02;
             break;
           case 'pierce_slug':
-            score += 0.13;
+            score += 0.08;
             break;
           case 'escalating_lance':
             score += 0.15;
@@ -1103,21 +1109,31 @@ function scoreCardForAi(
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
-          score += 0.05;
+          score += 0.03;
         } else if (turret.delivery === 'rapid_stream') {
-          score += 0.07;
+          score += 0.01;
         } else if (turret.delivery === 'delayed_mortar') {
-          score += 0.06;
+          score -= 0.04;
         } else if (turret.delivery === 'pierce_slug') {
-          score += 0.02;
+          score += 0;
         } else if (turret.delivery === 'breach_scatter') {
           if (profile === 'ace') {
-            score += 0.02;
+            score += 0;
           } else {
             clashPenalty -= 0.18;
           }
         } else {
-          score += 0.07;
+          score += 0.05;
+        }
+        if (
+          profile === 'ace' &&
+          ownedKinds.has('splitter_frenzy_harvest') &&
+          !ownedKinds.has('corpse_shrapnel_burst') &&
+          !ownedKinds.has('ricochet_on_hit') &&
+          !ownedKinds.has('overheat_blast') &&
+          !ownedKinds.has('split_projectile')
+        ) {
+          clashPenalty -= 0.24;
         }
         break;
       case 'cold_bore_burst':
@@ -1149,7 +1165,7 @@ function scoreCardForAi(
           score += 0.02;
         }
         if (ownedKinds.has('overheat_blast') || ownedKinds.has('missing_hp_overdrive')) {
-          clashPenalty -= 0.28;
+          clashPenalty -= profile === 'ace' ? 0.42 : 0.28;
         }
         break;
       case 'charge_release_cadence':
@@ -1350,10 +1366,10 @@ function scoreCardForAi(
             score += 0.09;
             break;
           case 'breach_scatter':
-            score += 0.1;
+            score += 0.06;
             break;
           case 'delayed_mortar':
-            score += 0.1;
+            score -= 0.05;
             break;
           case 'escalating_lance':
             score += 0.1;
@@ -1382,7 +1398,7 @@ function scoreCardForAi(
             score += 0.17;
             break;
           case 'delayed_mortar':
-            score += 0.13;
+            score += 0.07;
             break;
           case 'returning_blade':
             score += 0.15;
@@ -1411,7 +1427,7 @@ function scoreCardForAi(
             score += 0.08;
             break;
           case 'escalating_lance':
-            score += 0.16;
+            score += 0.13;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.05 : 0.14;
@@ -1420,10 +1436,10 @@ function scoreCardForAi(
             score += 0.1;
             break;
           case 'delayed_mortar':
-            score += 0.12;
+            score += 0.09;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.12 : 0.1;
+            score += profile === 'ace' ? 0.09 : 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1467,6 +1483,15 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'rapid_stream':
             score += 0.1;
+            if (
+              profile === 'ace' &&
+              !ownedKinds.has('corpse_shrapnel_burst') &&
+              !ownedKinds.has('ricochet_on_hit') &&
+              !ownedKinds.has('split_projectile') &&
+              !ownedKinds.has('overheat_blast')
+            ) {
+              clashPenalty -= 0.14;
+            }
             break;
           case 'delayed_mortar':
             score += 0.16;
@@ -1732,7 +1757,7 @@ function enemyThreatScore(
       }
     }
     if (mods.hasLongRangeAccel && !urgentCloseThreat) {
-      const dist = Math.hypot(enemy.x, enemy.y);
+      const dist = Math.hypot(enemy.x + TURRET_SETBACK_ROAD, enemy.y);
       if (dist > mods.longRangeFarThreshold) {
         score += profile === 'ace' ? 0.45 : 0.3;
       } else if (dist < mods.longRangeNearThreshold) {
@@ -2827,7 +2852,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbSurgeTimer: 0,
         shieldDamageReduction: p0.shieldDamageReduction,
         knockbackResist: p0.knockbackResist,
-        moveSpeedBase: p0.speed,
+        // [R25-D5] Mirror live src/sim/tide.ts:546 & tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> divide by ROAD_TO_WORLD_SCALE (0.75) for road units/s
+        moveSpeedBase: p0.speed / ROAD_TO_WORLD_SCALE,
         stopRange: p0.stopRange,
       };
       enemies.push(bossEnemy);
@@ -2840,10 +2866,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           let liveLinks = 0;
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
+            // [R24-D4] Mirror src/sim & cards.ts #18 ("不含执潮者及召潮/裂生增援"): summons use full SPAWN_Y_LIMIT
             const sy = clamp(
               side * p0.summon.flankOffset,
-              -effectiveSpawnYLimit,
-              effectiveSpawnYLimit,
+              -SPAWN_Y_LIMIT,
+              SPAWN_Y_LIMIT,
             );
             const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? bossEnemy.id : undefined) : bossEnemy.id;
             if (bindId !== undefined && maxLinks > 0) {
@@ -2895,7 +2922,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.shield = target.maxHp * nextPhase.shieldGrantRatio;
       target.shieldDamageReduction = nextPhase.shieldDamageReduction;
       target.knockbackResist = nextPhase.knockbackResist;
-      target.moveSpeedBase = nextPhase.speed;
+      // [R25-D5] Mirror live src/sim/tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> road units/s
+      target.moveSpeedBase = nextPhase.speed / ROAD_TO_WORLD_SCALE;
       target.stopRange = nextPhase.stopRange;
       // [R57-D3] Mirror src/sim/tidebringer.ts:937-947 — wall-parked Boss entering a standoff phase recoils cleanly off the defense line
       if (nextPhase.stopRange > 0) {
@@ -2960,10 +2988,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
+            // [R24-D4] Mirror src/sim & cards.ts #18: phase-enter summons use full SPAWN_Y_LIMIT
             const sy = clamp(
               target.y + side * nextPhase.summon.flankOffset,
-              -effectiveSpawnYLimit,
-              effectiveSpawnYLimit,
+              -SPAWN_Y_LIMIT,
+              SPAWN_Y_LIMIT,
             );
             const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? target.id : undefined) : target.id;
             if (bindId !== undefined && maxLinks > 0) {
@@ -3236,6 +3265,81 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
+        // [R24-D5] Mirror src/sim/tidebringer.ts notifySummonedEscortKilled (Tide 10 Veilcaster shield tether backfire + stagger + #17 salvage hook)
+        if (!climaxBanished && target.tidebringer === undefined && target.summonerBossId !== undefined) {
+          const summonerId = target.summonerBossId;
+          for (let k = 0; k < enemies.length; k++) {
+            const boss = enemies[k];
+            if (
+              boss === undefined ||
+              boss.id !== summonerId ||
+              !boss.alive ||
+              boss.hp <= 0 ||
+              boss.tidebringer === undefined ||
+              boss.tbStaggerTimer > 0
+            ) {
+              continue;
+            }
+            const tbPhase = boss.tidebringer.phases[boss.tbPhaseIdx];
+            const tether = tbPhase?.shieldTether;
+            if (
+              tbPhase === undefined ||
+              tether === undefined ||
+              tether.bossDamageReduction <= 0 ||
+              tether.maxLinks <= 0
+            ) {
+              break;
+            }
+            let remainingLinks = 0;
+            for (let b = 0; b < enemies.length; b++) {
+              const esc = enemies[b];
+              if (esc !== undefined && esc.alive && esc.summonerBossId === boss.id) {
+                remainingLinks += 1;
+                if (remainingLinks >= tether.maxLinks) break;
+              }
+            }
+            const backfireRatio =
+              remainingLinks > 0
+                ? TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO
+                : TETHER_BREAK_SHIELD_BACKFIRE_RATIO;
+            const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
+            let shieldBrokenByBackfire = false;
+            if (boss.shield > 0 && phaseMaxShield > 0) {
+              const backfire = Math.round(phaseMaxShield * backfireRatio);
+              if (backfire > 0) {
+                const shieldBeforeBackfire = boss.shield;
+                boss.shield = Math.max(0, shieldBeforeBackfire - backfire);
+                shieldBrokenByBackfire = shieldBeforeBackfire > 0 && boss.shield <= 0;
+              }
+            }
+            if (remainingLinks === 0) {
+              const wasActiveTelegraphOrSurge =
+                boss.tbTelegraphTimer > 0 || boss.tbSurgeTimer > 0;
+              boss.tbInterruptStaggerTimer = Math.max(
+                boss.tbInterruptStaggerTimer,
+                TETHER_BREAK_STAGGER_TICKS / TICK_RATE,
+              );
+              if (boss.tbTelegraphTimer > 0 && tbPhase.pressure?.kind === 'ranged_barrage') {
+                restoreTidebringerPhaseDefenseSim(boss, tbPhase);
+              }
+              boss.tbTelegraphTimer = 0;
+              boss.tbTelegraphDamage = 0;
+              boss.tbTelegraphShieldDamage = 0;
+              boss.tbSurgeTimer = 0;
+              if (wasActiveTelegraphOrSurge) {
+                boss.knockbackResist = tbPhase.knockbackResist;
+                if (tbPhase.pressure !== undefined && 'intervalSec' in tbPhase.pressure) {
+                  boss.tbPressureTimer = tbPhase.pressure.intervalSec;
+                }
+              }
+            }
+            if (shieldBrokenByBackfire && mods.hasArmorBreakSalvage) {
+              triggerArmorBreakSalvageSim(boss, 0);
+            }
+            break;
+          }
+        }
+
         if (mods.hasKillHeatVent) {
           if (overheatLockTimer > 0) {
             if (!inOverheatBlastResolution && lockCutRemainingThisOverheat > 1e-9) {
@@ -3300,10 +3404,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const count = target.def.splitCount + mods.splitterExtraOffspring;
             for (let c = 0; c < count; c++) {
               const offsetFrac = count > 1 ? c / (count - 1) - 0.5 : 0;
+              // [R24-D4] Mirror src/sim & cards.ts #18: splitter offspring are NOT clamped to corridor choke width
               const childY = clamp(
                 target.y + offsetFrac * 36 + rng.range(-6, 6),
-                -effectiveSpawnYLimit,
-                effectiveSpawnYLimit,
+                -SPAWN_Y_LIMIT,
+                SPAWN_Y_LIMIT,
               );
               const childX = clamp(
                 target.x + rng.range(4, 16),
@@ -3347,7 +3452,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         dmg *= mods.corpseHealthyDamageMult;
       }
       if (mods.hasLongRangeAccel) {
-        const targetDist = Math.hypot(target.x, target.y);
+        // [R25-D4] Mirror live src/sim/engine.ts:6498-6499: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
+        const targetDist = Math.hypot(target.x + TURRET_SETBACK_ROAD, target.y);
         if (targetDist > mods.longRangeFarThreshold) {
           dmg *= mods.longRangeFarDamageMult;
           extraCritChance += mods.longRangeFarCritChanceBonus;
@@ -3804,10 +3910,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   }
                   for (let s = 0; s < batch; s++) {
                     const side = (e.tbSummonsUsed + s) % 2 === 0 ? -1 : 1;
+                    // [R24-D4] Mirror src/sim & cards.ts #18: periodic boss summons use full SPAWN_Y_LIMIT
                     const sy = clamp(
                       e.y + side * tbPhase.summon.flankOffset,
-                      -effectiveSpawnYLimit,
-                      effectiveSpawnYLimit,
+                      -SPAWN_Y_LIMIT,
+                      SPAWN_Y_LIMIT,
                     );
                     const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? e.id : undefined) : e.id;
                     if (bindId !== undefined && maxLinks > 0) {
@@ -4495,10 +4602,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   break;
                 }
               }
+              const tier0ShotCoolSec =
+                passiveCoolPerSec > 1e-6
+                  ? (baseShotHeat * TIER_HEAT_MULTS[0]) / passiveCoolPerSec
+                  : Number.POSITIVE_INFINITY;
               if (picked !== undefined) {
                 desiredTier = picked;
-              } else if (turret.stats.overheatLockSec >= 3.5) {
-                // Brief 1-tick feather on long-lock cannons (>=3.5s) instead of suiciding into a 4-11s overheat lock
+              } else if (
+                turret.stats.overheatLockSec >= 3.5 ||
+                (!mods.hasOverheatShockwave &&
+                  tier0ShotCoolSec < turret.stats.overheatLockSec * 0.4)
+              ) {
+                // [R24-D6] Brief 1-tick feather when cooling 1 Tier-0 shot is strictly faster than eating an overheat lock (e.g. tidereel 0.316s baseline / 0.479s with #02 < 0.60s = 40% of 1.5s lock)
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
                 isHoldingFire = true;
               } else {

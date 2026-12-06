@@ -43,7 +43,11 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
 } from '../../src/sim/upgrades.ts';
-import { buildCardConflictMap, createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
+import {
+  buildCardConflictMap,
+  buildCardExcludedTurretsMap,
+  createBotPolicyRuntime,
+} from '../../tools/playtest/bot-policy.ts';
 import {
   buildBrowserHarnessScript,
   computeVirtualNowMs,
@@ -8306,8 +8310,17 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('[R31-2] fixes #07 cold-bore <25% shot hit rate (>=75%), #21 gearshift-surge Redline uptime on cinderlob, and #16 unarmed external-heat false latch', () => {
-      // Part A: #07 cold-bore-chamber (<25% cold threshold in 97a57cc) hits >=75% cold shots on ridgebreaker & cinderlob
-      for (const turretId of ['ridgebreaker', 'cinderlob'] as const) {
+      // Part A: #07 cold-bore-chamber (<25% cold threshold in 97a57cc) hits >=75% cold shots on eligible heavy cannons
+      const coldBoreExcluded =
+        readLiveBotCardConstants().cardExcludedTurrets['chassis-cold-bore-chamber'] ?? [];
+      const eligibleHeavyTurrets = (['ridgebreaker', 'mawbore', 'cinderlob'] as const).filter(
+        (tid) => !coldBoreExcluded.includes(tid),
+      );
+      expect(
+        eligibleHeavyTurrets.length,
+        '#07 cold-bore Part A must exercise >= 2 eligible heavy cannons (non-vacuous)',
+      ).toBeGreaterThanOrEqual(2);
+      for (const turretId of eligibleHeavyTurrets) {
         const def = TURRET_BY_ID[turretId];
         const adapted = turretDefToCreateSimOptions(def);
         const sim = createSimState(20261129, {
@@ -10586,12 +10599,37 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2 / R47-A] verifies all 23 BotCardConstants defaults 1:1 plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, #07 cold-bore / #49 aegisShieldCost / dynamic cardConflicts, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
+    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2 / R47-A / R47-D] verifies all 24 BotCardConstants live SSOT parity & fallback invariants plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, #07 cold-bore / #49 aegisShieldCost / dynamic cardConflicts & cardExcludedTurrets, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveConsts = readLiveBotCardConstants();
-      // (a) Exact 23-field SSOT parity check (catches drift on every injected constant including #07 cold-bore, #49 aegisShieldCost, dynamic cardConflicts, #57 fuse, #30 heat, #23 cooldown/recovery, kill-vent, cooling-fins, trifurcate, feed-servo, FR scales, #37)
-      expect(Object.keys(liveConsts)).toHaveLength(23);
-      expect(defaultBot.CARD_CONSTANTS).toEqual(liveConsts);
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      // (a) Exact 24-field live SSOT injection parity + no-arg fallback structural parity & dynamic-field bounds
+      expect(Object.keys(liveConsts)).toHaveLength(24);
+      expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(Object.keys(defaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      const {
+        coldBoreHotThreshold: defaultHotThreshold,
+        cardConflicts: defaultConflicts,
+        cardExcludedTurrets: defaultExcludedTurrets,
+        ...defaultStructural
+      } = defaultBot.CARD_CONSTANTS;
+      const {
+        coldBoreHotThreshold: liveHotThreshold,
+        cardConflicts: liveConflicts,
+        cardExcludedTurrets: liveExcludedTurrets,
+        ...liveStructural
+      } = liveConsts;
+      expect(defaultStructural).toEqual(liveStructural);
+      expect(Number.isFinite(defaultHotThreshold)).toBe(true);
+      expect(defaultHotThreshold).toBeGreaterThanOrEqual(50);
+      expect(defaultHotThreshold).toBeLessThanOrEqual(60);
+      expect(Number.isFinite(liveHotThreshold)).toBe(true);
+      expect(liveHotThreshold).toBeGreaterThanOrEqual(50);
+      expect(liveHotThreshold).toBeLessThanOrEqual(60);
+      expect(Object.keys(defaultConflicts).length).toBeGreaterThanOrEqual(11);
+      expect(Object.keys(liveConflicts).length).toBeGreaterThanOrEqual(11);
+      expect(Object.keys(defaultExcludedTurrets).length).toBeGreaterThanOrEqual(23);
+      expect(Object.keys(liveExcludedTurrets).length).toBeGreaterThanOrEqual(23);
       const baseHeat = defaultBot.computeEffectiveHeatPerShot('cinderlob', [], 100, 100, 0, 0.75);
       const servoHeat = defaultBot.computeEffectiveHeatPerShot(
         'cinderlob',
@@ -10870,17 +10908,23 @@ describe('Playtest Harness Regression Suite', () => {
         'tidereel + kill-vent (without #22) must NOT checkmate-overheat on Breachfang P2 +16 heat_flare',
       ).toBe(0);
 
-      // Exact live-Chrome Tide-15 tidereel loadout from qa-c9199c9/tidereel-tactical.json
-      const tidereelT15Cards = [
+      // Live-Chrome Tide-15 tidereel loadout from qa-c9199c9/tidereel-tactical.json:
+      // unconditionally apply core heat/flare/throttle cards (#02/#22/#49/#21) and filter non-heat
+      // decorative cards against live SSOT excludedTurrets (e.g. #12 excluded on tidereel post-Commit 5E).
+      const tidereelCoreHeatCards = [
         'chassis-kill-vent',
         'chassis-redline-governor',
+        'survival-aegis-discharge',
+        'chassis-gearshift-surge',
+      ] as const;
+      const liveExcludedMap = readLiveBotCardConstants().cardExcludedTurrets;
+      const tidereelDecorativeCombatCards = [
         'ballistics-arc-conductor',
         'ballistics-casing-bypass',
-        'survival-aegis-discharge',
         'ballistics-sniper-horizon',
         'ballistics-gravity-tether',
-        'chassis-gearshift-surge',
-      ];
+      ].filter((cid) => !(liveExcludedMap[cid] ?? []).includes('tidereel'));
+      const tidereelT15Cards = [...tidereelCoreHeatCards, ...tidereelDecorativeCombatCards];
       const tidereelT15Tunings = [
         'tuning-feed-servo',
         'tuning-barrel-rifling',
@@ -10905,9 +10949,33 @@ describe('Playtest Harness Regression Suite', () => {
       expect(ironReel.bossSawPhase2).toBe(true);
       expect(ironReel.overheats, 'tidereel + kill-vent + #22 (1L) must have 0 overheats on Ironspine P2').toBe(0);
 
-      // Verify BASE_COOL_RATE parity across all 6 turrets & all 15 CARD_CONSTANTS fields
+      // Verify BASE_COOL_RATE parity across all 6 turrets & all 24 live CARD_CONSTANTS fields
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
-      expect(defaultBot.CARD_CONSTANTS).toEqual(readLiveBotCardConstants());
+      expect(Object.keys(liveConsts)).toHaveLength(24);
+      expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(Object.keys(defaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      const {
+        coldBoreHotThreshold: defaultHot,
+        cardConflicts: defaultConf,
+        cardExcludedTurrets: defaultExcl,
+        ...defaultRest
+      } = defaultBot.CARD_CONSTANTS;
+      const {
+        coldBoreHotThreshold: _liveHot,
+        cardConflicts: _liveConf,
+        cardExcludedTurrets: _liveExcl,
+        ...liveRest
+      } = liveConsts;
+      void _liveHot;
+      void _liveConf;
+      void _liveExcl;
+      expect(defaultRest).toEqual(liveRest);
+      expect(defaultHot).toBeGreaterThanOrEqual(50);
+      expect(defaultHot).toBeLessThanOrEqual(60);
+      expect(Object.keys(defaultConf).length).toBeGreaterThanOrEqual(11);
+      expect(Object.keys(defaultExcl).length).toBeGreaterThanOrEqual(23);
       for (const tid of ['ashrain', 'ashlance', 'tidereel', 'mawbore', 'ridgebreaker', 'cinderlob'] as const) {
         expect(defaultBot.BASE_COOL_RATE[tid]).toBeCloseTo(
           turretDefToCreateSimOptions(TURRET_BY_ID[tid]).turretSpec.coolRate,
@@ -15391,12 +15459,21 @@ describe('Playtest Harness Regression Suite', () => {
       expect(overheats, 'tidereel T15 concurrent Breachfang P2 +16 flare + 2x unblocked flare-skitter@500 (+36 total) must stay 0 overheats').toBe(0);
     });
 
-    it('[R46-5] aligns #07 chassis-cold-bore-chamber to Commit 5B (54% hot threshold), firing at heatRatio=0.51 during wall-breach emergency (simY=720)', () => {
+    it('[R46-5 / R47-D] aligns #07 chassis-cold-bore-chamber dynamically to live hotThreshold SSOT (54%/55%), firing below emergency ceiling during wall-breach emergency (simY=720)', () => {
+      const liveColdBore = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
+        (e) => e.kind === 'cold_bore_burst',
+      );
+      expect(liveColdBore?.kind).toBe('cold_bore_burst');
+      const liveHotThreshold =
+        liveColdBore?.kind === 'cold_bore_burst' ? liveColdBore.hotThreshold : 54;
+      // coldBoreEmergencyCeiling = liveHotThreshold / 100 - 0.015 (e.g. 52.5% at 54%, 53.5% at 55%)
+      const breachFireHeat = liveHotThreshold - 3;
+      const breachHoldHeat = liveHotThreshold - 1;
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const breachAsher = [makeAsher({ id: 4650, kind: 'ash-dragger', simX: TURRET_X, simY: 720 })];
       const safeAsher = [makeAsher({ id: 4651, kind: 'ash-dragger', simX: TURRET_X, simY: 400 })];
 
-      // At heatRatio = 0.51 (inside Commit 5B's 50%..52.5% 1.00x zone) with wall breach at simY = 720, MUST fire!
+      // Below emergency ceiling (liveHotThreshold - 3 < liveHotThreshold - 1.5) during wall breach at simY = 720, MUST fire!
       const breachFireDec = bot.decideThrottleAction(
         'tactical',
         'ashrain',
@@ -15408,14 +15485,17 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 116,
           hasEngageable: true,
           ashers: breachAsher,
-          turret: { heat: 51, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: breachFireHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
-      expect(breachFireDec.holdFire, '#07 cold-bore must fire at heatRatio=0.51 during simY=720 wall-breach emergency').toBe(false);
+      expect(
+        breachFireDec.holdFire,
+        `#07 cold-bore must fire at heat=${breachFireHeat} (< ${liveHotThreshold - 1.5}) during simY=720 wall-breach emergency`,
+      ).toBe(false);
 
-      // At heatRatio = 0.53 (>= 0.525 emergency ceiling before 54% 0.74x cliff), MUST hold fire even during breach
+      // Above emergency ceiling (liveHotThreshold - 1 >= liveHotThreshold - 1.5) before live hotThreshold 0.74x cliff, MUST hold fire even during breach
       const breachHotDec = bot.decideThrottleAction(
         'tactical',
         'ashrain',
@@ -15427,14 +15507,17 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 116,
           hasEngageable: true,
           ashers: breachAsher,
-          turret: { heat: 53, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: breachHoldHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
-      expect(breachHotDec.holdFire, '#07 cold-bore must hold fire at heatRatio=0.53 (>= 0.525) before 54% hot cliff').toBe(true);
+      expect(
+        breachHotDec.holdFire,
+        `#07 cold-bore must hold fire at heat=${breachHoldHeat} (>= ${liveHotThreshold - 1.5}) before ${liveHotThreshold}% hot cliff`,
+      ).toBe(true);
 
-      // Without breach emergency (simY = 400 < 680), MUST still hold fire at heatRatio = 0.51 to cool back <= 25%
+      // Without breach emergency (simY = 400 < 680), MUST still hold fire at breachFireHeat to cool back <= 25%
       const nonBreachDec = bot.decideThrottleAction(
         'tactical',
         'ashrain',
@@ -15446,18 +15529,14 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 116,
           hasEngageable: true,
           ashers: safeAsher,
-          turret: { heat: 51, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: breachFireHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
       expect(nonBreachDec.holdFire).toBe(true);
 
-      // Verify COLD_BORE_CONSTANTS defaults match live UPGRADE_CARDS SSOT and custom overrides take effect
-      const liveColdBore = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
-        (e) => e.kind === 'cold_bore_burst',
-      );
-      expect(liveColdBore?.kind).toBe('cold_bore_burst');
+      // Verify COLD_BORE_CONSTANTS match live UPGRADE_CARDS SSOT and custom overrides take effect
       if (liveColdBore?.kind === 'cold_bore_burst') {
         expect(bot.COLD_BORE_CONSTANTS.coldBoreColdThreshold).toBe(liveColdBore.coldThreshold);
         expect(bot.COLD_BORE_CONSTANTS.coldBoreHotThreshold).toBe(liveColdBore.hotThreshold);
@@ -15668,8 +15747,16 @@ describe('Playtest Harness Regression Suite', () => {
       const liveBot = createBotPolicyRuntime(liveConsts);
 
       expect(liveConsts.cardConflicts).toEqual(catalogConflicts);
-      expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(catalogConflicts);
       expect(liveBot.CARD_CONSTANTS.cardConflicts).toEqual(catalogConflicts);
+      const defaultConflictKeys = Object.keys(defaultBot.CARD_CONSTANTS.cardConflicts);
+      expect(defaultConflictKeys).toEqual([...defaultConflictKeys].sort());
+      expect(defaultConflictKeys.length).toBeGreaterThanOrEqual(11);
+      expect(defaultBot.CARD_CONSTANTS.cardConflicts['chassis-furnace-overpressure']).toContain(
+        'chassis-redline-governor',
+      );
+      expect(defaultBot.CARD_CONSTANTS.cardConflicts['chassis-redline-governor']).toContain(
+        'chassis-furnace-overpressure',
+      );
 
       // Explicitly assert #24 chassis-furnace-overpressure <-> #22 chassis-redline-governor symmetry
       expect(catalogConflicts['chassis-furnace-overpressure']).toContain('chassis-redline-governor');
@@ -15799,27 +15886,29 @@ describe('Playtest Harness Regression Suite', () => {
       });
     });
 
-    it('[R47-A] verifies #49 aegisShieldCost=4 parity, #07 cold-bore 3-constant injection parity, and zero-free-variable blank-VM compilation', () => {
+    it('[R47-A] verifies #49 aegisShieldCost parity, #07 cold-bore 3-constant injection parity, and zero-free-variable blank-VM compilation', () => {
       const liveConsts = readLiveBotCardConstants();
       const defaultBot = createBotPolicyRuntime();
       const liveBot = createBotPolicyRuntime(liveConsts);
 
-      // (a) #49 survival-aegis-discharge shieldCostPerTrigger SSOT parity (4)
+      // (a) #49 survival-aegis-discharge shieldCostPerTrigger SSOT parity
       const liveAegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
         (e) => e.kind === 'aegis_shield_discharge',
       );
       expect(liveAegis?.kind).toBe('aegis_shield_discharge');
       if (liveAegis?.kind === 'aegis_shield_discharge') {
-        expect(liveAegis.shieldCostPerTrigger).toBe(4);
+        expect(liveAegis.shieldCostPerTrigger).toBeGreaterThan(0);
         expect(liveConsts.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
-        expect(defaultBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
+        expect(defaultBot.CARD_CONSTANTS.aegisShieldCost).toBeGreaterThan(0);
         expect(liveBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
       }
 
-      // Behavioral verification: T2 shot spends 4 shield (14 -> 10), and custom aegisShieldCost=6 blocks T1->T2 upshift at budget=4
+      // Behavioral verification: T2 shot spends live aegisShieldCost, and custom override (6 when live=4) blocks T1->T2 upshift at live budget
+      const liveAegisCost = liveConsts.aegisShieldCost;
+      const higherAegisCost = Math.max(6, liveAegisCost + 2);
       const spendCtrl = liveBot.createControllerState();
       spendCtrl.aegisTide = 10;
-      spendCtrl.aegisBarrierBudget = 14;
+      spendCtrl.aegisBarrierBudget = 10 + liveAegisCost;
       spendCtrl.lastObservedTier = 2;
       spendCtrl.lastHeatRatio = 0.72;
       spendCtrl.lastShotTick = 80;
@@ -15840,14 +15929,17 @@ describe('Playtest Harness Regression Suite', () => {
         spendCtrl,
         ['survival-aegis-discharge'],
       );
-      expect(spendCtrl.aegisBarrierBudget, '#49 T2 discharge must spend 4 shield (14 -> 10)').toBe(10);
+      expect(
+        spendCtrl.aegisBarrierBudget,
+        `#49 T2 discharge must spend ${liveAegisCost} shield (${10 + liveAegisCost} -> 10)`,
+      ).toBe(10);
 
-      const legacyCostBot = createBotPolicyRuntime({ ...liveConsts, aegisShieldCost: 6 });
-      const makeBudget4Ctrl = (b: ReturnType<typeof createBotPolicyRuntime>) => {
+      const legacyCostBot = createBotPolicyRuntime({ ...liveConsts, aegisShieldCost: higherAegisCost });
+      const makeBudgetCtrl = (b: ReturnType<typeof createBotPolicyRuntime>) => {
         const c = b.createControllerState();
         c.aegisTide = 10;
         c.aegisForgedShots = 2;
-        c.aegisBarrierBudget = 4;
+        c.aegisBarrierBudget = liveAegisCost;
         c.lastThrottleTick = 50;
         return c;
       };
@@ -15862,12 +15954,12 @@ describe('Playtest Harness Regression Suite', () => {
         turret: { heat: 74, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
       };
       expect(
-        liveBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(liveBot), ['survival-aegis-discharge']).action,
-        'live aegisShieldCost=4 must upshift T1->T2 at budget=4',
+        liveBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudgetCtrl(liveBot), ['survival-aegis-discharge']).action,
+        `live aegisShieldCost=${liveAegisCost} must upshift T1->T2 at budget=${liveAegisCost}`,
       ).toBe('up');
       expect(
-        legacyCostBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(legacyCostBot), ['survival-aegis-discharge']).action,
-        'injected aegisShieldCost=6 override must NOT upshift T1->T2 at budget=4',
+        legacyCostBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudgetCtrl(legacyCostBot), ['survival-aegis-discharge']).action,
+        `injected aegisShieldCost=${higherAegisCost} override must NOT upshift T1->T2 at budget=${liveAegisCost}`,
       ).not.toBe('up');
 
       // (b) #07 chassis-cold-bore-chamber 3 constants folded into BotCardConstants & readLiveBotCardConstants
@@ -15895,8 +15987,8 @@ describe('Playtest Harness Regression Suite', () => {
         ...liveConsts,
         cardConflicts: { 'chassis-gearshift-surge': ['ballistics-arc-conductor'] },
       });
-      expect(vmBot.CARD_CONSTANTS.aegisShieldCost).toBe(4);
-      expect(vmBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(54);
+      expect(vmBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveConsts.aegisShieldCost);
+      expect(vmBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(liveConsts.coldBoreHotThreshold);
       expect(
         vmBot.selectUpgradeChoiceIndex(
           'tactical',
@@ -15909,7 +16001,7 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
 
-      // (d) Browser harness embeds live aegisShieldCost, #07 cold-bore constants, and cardConflicts
+      // (d) Browser harness embeds live aegisShieldCost, #07 cold-bore constants, cardConflicts, and cardExcludedTurrets
       const harnessScript = buildBrowserHarnessScript({
         mode: 'normal',
         turretId: 'ashlance',
@@ -15920,10 +16012,13 @@ describe('Playtest Harness Regression Suite', () => {
         screenshotsEnabled: false,
         metaSeed: buildPlaytestMetaStoragePayload('ashlance'),
       });
-      expect(harnessScript).toContain('"aegisShieldCost":4');
-      expect(harnessScript).toContain('"coldBoreHotThreshold":54');
+      expect(harnessScript).toContain(`"aegisShieldCost":${liveConsts.aegisShieldCost}`);
+      expect(harnessScript).toContain(`"coldBoreHotThreshold":${liveConsts.coldBoreHotThreshold}`);
       expect(harnessScript).toContain('"cardConflicts":');
-      expect(harnessScript).toContain('"chassis-furnace-overpressure":["chassis-overheat-blast","chassis-redline-governor","survival-emergency-purge-shield"]');
+      expect(harnessScript).toContain('"cardExcludedTurrets":');
+      expect(harnessScript).toContain(
+        `"chassis-furnace-overpressure":${JSON.stringify(liveConsts.cardConflicts['chassis-furnace-overpressure'])}`,
+      );
     });
 
     it('[R47-A] hardens normalizeCardConflicts and buildCardConflictMap against empty maps, prototype keys, self-conflicts, non-strings, and whitespace-blank entries', () => {
@@ -17310,6 +17405,430 @@ describe('Playtest Harness Regression Suite', () => {
         ctrl.gearshiftSameTierFireTicks,
         'bot controller must decay gearshiftSameTierFireTicks to 0 on hasEngageable=false (parity with AshtideScene.computeHoldFire)',
       ).toBe(0);
+    });
+  });
+
+  describe('39. R47-D Dynamic SSOT cardExcludedTurrets & #07 Cold-Bore HotThreshold Decoupling (R47-D)', () => {
+    const CANONICAL_TURRET_IDS: readonly TurretId[] = [
+      'ashlance',
+      'ashrain',
+      'cinderlob',
+      'mawbore',
+      'ridgebreaker',
+      'tidereel',
+    ];
+
+    it('[R47-D] derives canonical cardExcludedTurrets 1:1 from ALL_UPGRADE_CARDS matching readLiveBotCardConstants and live runtime', () => {
+      const catalogExcluded = buildCardExcludedTurretsMap(ALL_UPGRADE_CARDS);
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      const defaultBot = createBotPolicyRuntime();
+
+      expect(Object.keys(liveConsts)).toHaveLength(24);
+      expect(liveConsts.cardExcludedTurrets).toEqual(catalogExcluded);
+      expect(liveBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(catalogExcluded);
+
+      // Sorted-key, sorted/deduplicated canonical turret-ID invariants across both live and fallback maps
+      for (const excludedMap of [catalogExcluded, defaultBot.CARD_CONSTANTS.cardExcludedTurrets] as const) {
+        const keys = Object.keys(excludedMap);
+        expect(keys).toEqual([...keys].sort());
+        expect(keys.length).toBeGreaterThanOrEqual(23);
+        for (const cardId of keys) {
+          const turrets = excludedMap[cardId] ?? [];
+          expect(turrets.length, `${cardId} excludedTurrets must be non-empty`).toBeGreaterThan(0);
+          expect(turrets, `${cardId} excludedTurrets must be sorted`).toEqual([...turrets].sort());
+          expect(new Set(turrets).size, `${cardId} excludedTurrets must be deduplicated`).toBe(turrets.length);
+          for (const tid of turrets) {
+            expect(CANONICAL_TURRET_IDS, `${cardId} excluded turret ${tid} must be canonical`).toContain(tid);
+          }
+        }
+      }
+
+      // Every live SSOT excluded pair must lose to the 10-pt sentinel survival-recoil-bulwark
+      const ctx = { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] as string[] };
+      for (const [cardId, turrets] of Object.entries(catalogExcluded)) {
+        for (const tid of turrets) {
+          expect(
+            liveBot.selectUpgradeChoiceIndex(
+              'tactical',
+              tid,
+              [
+                { id: cardId, name: cardId, kind: 'rule_card' },
+                { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+              ],
+              ctx,
+            ),
+            `liveBot must reject SSOT excluded ${cardId} on ${tid} (5 < 10)`,
+          ).toBe(1);
+        }
+      }
+    });
+
+    it('[R47-D] honors deeply-frozen synthetic/future cardExcludedTurrets (#07->cinderlob, #09->mawbore, #12->tidereel, #20->cinderlob) with score=5 and zero input mutation', () => {
+      // Deeply frozen unsorted/duplicate synthetic map simulating Commit 5E/5F & Batch 3A updates
+      const syntheticExcluded: Readonly<Record<string, readonly TurretId[]>> = Object.freeze({
+        'chassis-cold-bore-chamber': Object.freeze(['cinderlob', 'cinderlob'] as const),
+        'chassis-alternating-barrels': Object.freeze(['ridgebreaker', 'mawbore', 'ashrain'] as const),
+        'ballistics-sniper-horizon': Object.freeze(['tidereel', 'mawbore', 'cinderlob'] as const),
+        'tide-glass-bounty': Object.freeze(['ridgebreaker', 'cinderlob'] as const),
+      });
+      const baselineBot = createBotPolicyRuntime({
+        ...readLiveBotCardConstants(),
+        cardExcludedTurrets: {},
+      });
+      const syntheticBot = createBotPolicyRuntime({
+        ...readLiveBotCardConstants(),
+        cardExcludedTurrets: syntheticExcluded,
+      });
+      const ctx = { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] as string[] };
+
+      // Non-vacuous controls (without exclusion, #09/#12/#20 all beat 10-pt sentinel; #07 ties 8 vs 8-pt taxed #36 and wins slot 0)
+      expect(
+        baselineBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'mawbore',
+          [
+            { id: 'chassis-alternating-barrels', name: '交替极性膛', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(0);
+      expect(
+        baselineBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'tidereel',
+          [
+            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(0);
+      expect(
+        baselineBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'tide-glass-bounty', name: '薄壳死斗', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(0);
+      const threeTaxCtx = {
+        ...ctx,
+        appliedCardIds: [
+          'ballistics-arc-conductor',
+          'ballistics-gravity-tether',
+          'ballistics-shrapnel-deathburst',
+        ],
+      };
+      expect(
+        baselineBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'chassis-cold-bore-chamber', name: '冷膛首弹', kind: 'rule_card' },
+            { id: 'ballistics-ember-detonator', name: '余烬引爆', kind: 'rule_card' },
+          ],
+          threeTaxCtx,
+        ),
+        'unexcluded #07 (score 8) ties 3-tax #36 (score 8) and keeps slot 0',
+      ).toBe(0);
+
+      // With synthetic cardExcludedTurrets injected, ALL 4 immediately drop to score 5 (< 10 and < 8)!
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'chassis-cold-bore-chamber', name: '冷膛首弹', kind: 'rule_card' },
+            { id: 'ballistics-ember-detonator', name: '余烬引爆', kind: 'rule_card' },
+          ],
+          threeTaxCtx,
+        ),
+        'synthetic excluded #07 on cinderlob must drop from 8 to 5 (< 8-pt taxed #36)',
+      ).toBe(1);
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'chassis-cold-bore-chamber', name: '冷膛首弹', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'mawbore',
+          [
+            { id: 'chassis-alternating-barrels', name: '交替极性膛', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'tidereel',
+          [
+            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(
+        syntheticBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'tide-glass-bounty', name: '薄壳死斗', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+
+      // Caller object remained untouched (still unsorted/duplicate) while runtime stored canonical sorted/deduped map
+      expect(syntheticExcluded['chassis-cold-bore-chamber']).toEqual(['cinderlob', 'cinderlob']);
+      expect(syntheticExcluded['ballistics-sniper-horizon']).toEqual(['tidereel', 'mawbore', 'cinderlob']);
+      expect(syntheticBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual({
+        'ballistics-sniper-horizon': ['cinderlob', 'mawbore', 'tidereel'],
+        'chassis-alternating-barrels': ['ashrain', 'mawbore', 'ridgebreaker'],
+        'chassis-cold-bore-chamber': ['cinderlob'],
+        'tide-glass-bounty': ['cinderlob', 'ridgebreaker'],
+      });
+
+      // Pure buildCardExcludedTurretsMap derives canonical map on deeply-frozen future Batch 3A catalog
+      const futureCatalog = Object.freeze([
+        Object.freeze({
+          id: 'future-batch3a-beta',
+          draftPolicy: Object.freeze({ excludedTurrets: Object.freeze(['tidereel', 'ashrain', 'tidereel']) }),
+        }),
+        Object.freeze({
+          id: 'future-batch3a-alpha',
+          draftPolicy: Object.freeze({ excludedTurrets: Object.freeze(['cinderlob']) }),
+        }),
+        Object.freeze({ id: 'future-batch3a-universal', draftPolicy: Object.freeze({}) }),
+      ]);
+      expect(buildCardExcludedTurretsMap(futureCatalog)).toEqual({
+        'future-batch3a-alpha': ['cinderlob'],
+        'future-batch3a-beta': ['ashrain', 'tidereel'],
+      });
+    });
+
+    it('[R47-D] hardens buildCardExcludedTurretsMap and normalizeCardExcludedTurrets against empty maps, prototype keys, whitespace IDs, invalid turrets, and non-strings', () => {
+      // (a) Explicit empty cardExcludedTurrets: {} stays empty (does NOT silently retain DEFAULT_CARD_EXCLUDED_TURRETS)
+      const emptyBot = createBotPolicyRuntime({ cardExcludedTurrets: {} });
+      expect(emptyBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual({});
+      expect(Object.keys(emptyBot.CARD_CONSTANTS.cardExcludedTurrets)).toEqual([]);
+      expect(
+        emptyBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'ballistics-casing-bypass', name: '穿罩破壳弹', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] },
+        ),
+        'explicit empty cardExcludedTurrets must not silently retain default #31 cinderlob exclusion',
+      ).toBe(0);
+
+      // (b) Prototype keys, whitespace-blank IDs, invalid turret IDs, and non-strings in normalizeCardExcludedTurrets
+      const hostileExcluded = JSON.parse(
+        JSON.stringify({
+          ['__proto__']: ['cinderlob'],
+          constructor: ['cinderlob'],
+          prototype: ['cinderlob'],
+          toString: ['cinderlob'],
+          valueOf: ['cinderlob'],
+          hasOwnProperty: ['cinderlob'],
+          '': ['cinderlob'],
+          '   ': ['cinderlob'],
+          '\t': ['cinderlob'],
+          'card-only-invalid-turrets': [
+            'unknown-turret',
+            'ASHRAIN',
+            ' cinderlob ',
+            '',
+            '   ',
+            123,
+            null,
+            true,
+            '__proto__',
+            'constructor',
+            'toString',
+          ],
+          'card-mixed-valid': [
+            'tidereel',
+            'bogus',
+            42,
+            null,
+            false,
+            '__proto__',
+            'ashrain',
+            'tidereel',
+            '  ',
+          ],
+        }),
+      ) as Readonly<Record<string, readonly TurretId[]>>;
+      expect(
+        Object.prototype.hasOwnProperty.call(hostileExcluded, '__proto__'),
+        'hostileExcluded test fixture must genuinely carry own __proto__ key (non-vacuous)',
+      ).toBe(true);
+
+      const hardenedBot = createBotPolicyRuntime({ cardExcludedTurrets: hostileExcluded });
+      const normalized = hardenedBot.CARD_CONSTANTS.cardExcludedTurrets;
+      expect(normalized).toEqual({
+        'card-mixed-valid': ['ashrain', 'tidereel'],
+      });
+      expect(typeof normalized.toString).toBe('function');
+      expect(() => String(normalized)).not.toThrow();
+      for (const protoKey of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'] as const) {
+        expect(Object.prototype.hasOwnProperty.call(normalized, protoKey)).toBe(false);
+      }
+
+      // (c) Identical hardening in buildCardExcludedTurretsMap
+      const hostileCatalog = JSON.parse(
+        JSON.stringify([
+          { id: '__proto__', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'constructor', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'prototype', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'toString', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'valueOf', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'hasOwnProperty', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: '', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: '   ', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: '\t', draftPolicy: { excludedTurrets: ['cinderlob'] } },
+          { id: 'card-invalid-only', draftPolicy: { excludedTurrets: ['fake', 'MAWBORE', '', 99, null] } },
+          { id: 'card-empty', draftPolicy: { excludedTurrets: [] } },
+          {
+            id: 'card-clean',
+            draftPolicy: {
+              excludedTurrets: ['ridgebreaker', 'invalid', 7, null, true, 'ashlance', 'ridgebreaker', '__proto__'],
+            },
+          },
+        ]),
+      ) as Parameters<typeof buildCardExcludedTurretsMap>[0];
+      const builtMap = buildCardExcludedTurretsMap(hostileCatalog);
+      expect(builtMap).toEqual({
+        'card-clean': ['ashlance', 'ridgebreaker'],
+      });
+      expect(typeof builtMap.toString).toBe('function');
+      for (const protoKey of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'] as const) {
+        expect(Object.prototype.hasOwnProperty.call(builtMap, protoKey)).toBe(false);
+      }
+    });
+
+    it('[R47-D] supports simulated #07 coldBoreHotThreshold=55 (Commit 5E) and compiles cleanly in blank VM with 24 CARD_CONSTANTS keys', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const coldBore55Bot = createBotPolicyRuntime({
+        ...liveConsts,
+        coldBoreHotThreshold: 55,
+      });
+      expect(coldBore55Bot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(55);
+      expect(coldBore55Bot.COLD_BORE_CONSTANTS.coldBoreHotThreshold).toBe(55);
+
+      const breachAsher = [makeAsher({ id: 4790, kind: 'ash-dragger', simX: TURRET_X, simY: 720 })];
+      const safeAsher = [makeAsher({ id: 4791, kind: 'ash-dragger', simX: TURRET_X, simY: 400 })];
+
+      // At hotThreshold=55, emergency ceiling = 0.55 - 0.015 = 0.535:
+      // heatRatio=0.53 (< 0.535) fires during breach; heatRatio=0.54 (>= 0.535) holds fire!
+      expect(
+        coldBore55Bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: breachAsher,
+            turret: { heat: 53, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          coldBore55Bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        'coldBoreHotThreshold=55 must allow breach firing at heatRatio=0.53 (< 0.535)',
+      ).toBe(false);
+      expect(
+        coldBore55Bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: breachAsher,
+            turret: { heat: 54, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          coldBore55Bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        'coldBoreHotThreshold=55 must hold fire at heatRatio=0.54 (>= 0.535) even during breach',
+      ).toBe(true);
+      expect(
+        coldBore55Bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: safeAsher,
+            turret: { heat: 53, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          coldBore55Bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        'coldBoreHotThreshold=55 must still hold fire at heatRatio=0.53 without breach emergency',
+      ).toBe(true);
+
+      // Blank-VM zero-free-variable compilation proof with 24 CARD_CONSTANTS keys (default & injected)
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefaultBot = vmFactory();
+      expect(Object.keys(vmDefaultBot.CARD_CONSTANTS)).toHaveLength(24);
+      expect(Object.keys(vmDefaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+
+      const vmInjectedBot = vmFactory({
+        ...liveConsts,
+        coldBoreHotThreshold: 55,
+        cardExcludedTurrets: { 'ballistics-sniper-horizon': ['tidereel'] },
+      });
+      expect(Object.keys(vmInjectedBot.CARD_CONSTANTS)).toHaveLength(24);
+      expect(vmInjectedBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(55);
+      expect(vmInjectedBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual({
+        'ballistics-sniper-horizon': ['tidereel'],
+      });
+      expect(
+        vmInjectedBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'tidereel',
+          [
+            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+            { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 10, appliedCardIds: [] },
+        ),
+        'blank-VM bot must honor injected cardExcludedTurrets (#12 on tidereel -> score 5 < 10)',
+      ).toBe(1);
     });
   });
 });

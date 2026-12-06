@@ -1,5 +1,6 @@
 export {
   buildCardConflictMap,
+  buildCardExcludedTurretsMap,
   createBotPolicyRuntime,
   type BotAimDecision,
   type BotCardConstants,
@@ -11,6 +12,7 @@ export {
   type BotThrottleInput,
   type BotUpgradeContext,
   type CardConflictCatalogEntry,
+  type CardExcludedTurretsCatalogEntry,
 } from './bot-policy.ts';
 export {
   buildBrowserHarnessScript,
