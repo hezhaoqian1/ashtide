@@ -1580,11 +1580,12 @@ export function beginTide(
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
-  // Base #16 and expansion #49/#50 preserve cross-tide barrier clamped to ventBarrierMax
+  // Base #16 and expansion #49/#50/#59 preserve cross-tide barrier clamped to ventBarrierMax
   const preservesCrossTideBarrier =
     cm.hasManualVentBarrier ||
     state.expansionMods?.hasAegisDischarge === true ||
-    state.expansionMods?.hasBulwarkSlam === true;
+    state.expansionMods?.hasBulwarkSlam === true ||
+    state.expansionMods?.hasWeldDroneBay === true;
   cm.ventBarrierHp =
     preservesCrossTideBarrier && maxVentBar > 0
       ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))

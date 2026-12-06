@@ -2476,18 +2476,19 @@ export function drawSlagAegisDetailOverlay(
   g.fillStyle(coreInnerColor, coreInnerAlpha);
   fillDiskFast(g, cx, cy - r * 0.04, coreR * 0.52, CORE_DISK_UNIT_8, clipBounds);
 
-  // Bilateral jagged armor-shatter fracture lines along exposed flanks
+  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched fillStyle: 4 -> 1)
   const crackColor =
     effFlash > 0
       ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_OUTER, SLAG_AEGIS_CORE_FLASH_OUTER, effFlash)
       : SLAG_AEGIS_CORE_STEADY_OUTER;
   const crackAlpha = clamp(0.88 + 0.08 * effFlash, 0, 0.96);
+  g.fillStyle(crackColor, crackAlpha);
   // Left jagged fracture
-  fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
-  fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
+  fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, true);
+  fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, true);
   // Right jagged fracture
-  fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
-  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
+  fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, true);
+  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, true);
 
   // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
   g.fillStyle(crackColor, 1);
@@ -3583,7 +3584,8 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // Glowing teal outer wing antenna blades (4 tris)
+  // Glowing teal outer wing antenna blades & horizontal conduits (batched fillStyle: 4 -> 1; 8 tris)
+  g.fillStyle(wingTealColor, wingTealAlpha);
   fillThickLineFast(
     g,
     cx + r * 1.26,
@@ -3594,6 +3596,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -3605,6 +3608,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
 
   // Horizontal antenna conduits linking wings to central altar core (4 tris)
@@ -3618,6 +3622,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -3629,6 +3634,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
 
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
@@ -3690,7 +3696,8 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // 4. Lower prow altar chevron ribs (4 tris)
+  // 4. Lower prow altar chevron ribs (batched fillStyle: 2 -> 1; 4 tris)
+  g.fillStyle(wingTealColor, wingTealAlpha);
   fillThickLineFast(
     g,
     cx - r * 0.64,
@@ -3701,6 +3708,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -3712,6 +3720,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    true,
   );
 
   // 5. Clipped twin teal ocular visors (4 clipped rects / 0 tris; WCAG >= 3.0:1 vs hull & asphalt)

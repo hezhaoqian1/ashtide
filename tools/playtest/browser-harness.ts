@@ -5,6 +5,7 @@ import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
 import {
   buildCardConflictMap,
+  buildCardExcludedTurretsMap,
   createBotPolicyRuntime,
   type BotCardConstants,
 } from './bot-policy.ts';
@@ -104,6 +105,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
     cardConflicts: buildCardConflictMap(ALL_UPGRADE_CARDS),
+    cardExcludedTurrets: buildCardExcludedTurretsMap(ALL_UPGRADE_CARDS),
   };
 }
 

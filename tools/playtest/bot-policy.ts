@@ -1,3 +1,4 @@
+import type { TurretId } from '../../src/data/types.ts';
 import type {
   BotPolicyName,
   TelemetryAsherSnapshot,
@@ -57,6 +58,13 @@ export interface CardConflictCatalogEntry {
   };
 }
 
+export interface CardExcludedTurretsCatalogEntry {
+  readonly id: string;
+  readonly draftPolicy?: {
+    readonly excludedTurrets?: readonly string[];
+  };
+}
+
 export interface BotCardConstants {
   readonly adrenalineFireRatePer10PctMissing?: number;
   readonly adrenalineHeatPer10PctMissing?: number;
@@ -81,6 +89,7 @@ export interface BotCardConstants {
   readonly coldBorePassiveCoolMult?: number;
   readonly aegisShieldCost?: number;
   readonly cardConflicts?: Readonly<Record<string, readonly string[]>>;
+  readonly cardExcludedTurrets?: Readonly<Record<string, readonly TurretId[]>>;
 }
 
 export interface BotColdBoreCardConstants {
@@ -293,6 +302,70 @@ export function buildCardConflictMap(
     const peers = adjacency.get(id);
     if (peers && peers.size > 0) {
       out[id] = Array.from(peers).sort();
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure SSOT helper deriving a canonical, lexicographically sorted card -> excludedTurrets
+ * map from a card catalog without mutating inputs.
+ */
+export function buildCardExcludedTurretsMap(
+  cards: readonly CardExcludedTurretsCatalogEntry[],
+): Readonly<Record<string, readonly TurretId[]>> {
+  const isSafeKey = (k: string): boolean =>
+    k.trim().length > 0 &&
+    k !== '__proto__' &&
+    k !== 'constructor' &&
+    k !== 'prototype' &&
+    !(k in Object.prototype);
+  const toCanonicalTurretId = (value: unknown): TurretId | null => {
+    switch (value) {
+      case 'ashlance':
+      case 'ashrain':
+      case 'cinderlob':
+      case 'mawbore':
+      case 'ridgebreaker':
+      case 'tidereel':
+        return value;
+      default:
+        return null;
+    }
+  };
+  const byCard = new Map<string, Set<TurretId>>();
+  for (let i = 0; i < cards.length; i += 1) {
+    const card = cards[i];
+    if (!card || typeof card.id !== 'string' || !isSafeKey(card.id)) {
+      continue;
+    }
+    const excluded = card.draftPolicy?.excludedTurrets;
+    if (!Array.isArray(excluded) || excluded.length === 0) {
+      continue;
+    }
+    let set = byCard.get(card.id);
+    for (let j = 0; j < excluded.length; j += 1) {
+      const tid = toCanonicalTurretId(excluded[j]);
+      if (tid === null) {
+        continue;
+      }
+      if (!set) {
+        set = new Set<TurretId>();
+        byCard.set(card.id, set);
+      }
+      set.add(tid);
+    }
+  }
+  const out: Record<string, readonly TurretId[]> = {};
+  const sortedIds = Array.from(byCard.keys()).sort();
+  for (let i = 0; i < sortedIds.length; i += 1) {
+    const id = sortedIds[i];
+    if (!id) {
+      continue;
+    }
+    const turrets = byCard.get(id);
+    if (turrets && turrets.size > 0) {
+      out[id] = Array.from(turrets).sort();
     }
   }
   return out;
@@ -525,6 +598,99 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     !Array.isArray(cardConstants.cardConflicts)
       ? normalizeCardConflicts(cardConstants.cardConflicts)
       : normalizeCardConflicts(DEFAULT_CARD_CONFLICTS);
+  // [R47-D] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS on main@6377ba8.
+  const DEFAULT_CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> = {
+    'ballistics-capacitor-strike': ['cinderlob', 'mawbore'],
+    'ballistics-casing-bypass': ['cinderlob'],
+    'ballistics-guardrail-bankshot': ['ashrain', 'cinderlob', 'tidereel'],
+    'ballistics-overkill-concussion': ['ashrain', 'cinderlob'],
+    'ballistics-pain-shackle': ['cinderlob', 'mawbore', 'ridgebreaker'],
+    'ballistics-resonance-crater': ['ashrain', 'cinderlob', 'mawbore'],
+    'ballistics-ricochet-edge': ['ashlance', 'cinderlob', 'tidereel'],
+    'ballistics-shrapnel-deathburst': ['cinderlob'],
+    'ballistics-skewer-rupture': ['ashrain', 'cinderlob', 'mawbore'],
+    'ballistics-slag-mine-stake': ['cinderlob'],
+    'ballistics-sniper-horizon': ['cinderlob', 'mawbore'],
+    'ballistics-trifurcate-prism': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
+    'ballistics-vacuum-slipstream': ['ashrain', 'cinderlob', 'mawbore', 'ridgebreaker'],
+    'chassis-alternating-barrels': ['ashrain', 'ridgebreaker'],
+    'chassis-charge-capacitor': ['ashlance', 'cinderlob', 'ridgebreaker', 'tidereel'],
+    'chassis-furnace-overpressure': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
+    'chassis-overheat-blast': ['cinderlob', 'mawbore'],
+    'chassis-redline-governor': ['cinderlob', 'mawbore', 'ridgebreaker'],
+    'survival-reactive-counterbarrage': ['ashrain', 'tidereel'],
+    'survival-redline-adrenaline': ['mawbore'],
+    'tide-glass-bounty': ['ridgebreaker'],
+    'tide-narrow-choke': ['ashrain', 'mawbore', 'tidereel'],
+    'tide-split-harvest': ['mawbore', 'ridgebreaker'],
+  };
+  const normalizeCardExcludedTurrets = (
+    raw: Readonly<Record<string, readonly string[]>>,
+  ): Readonly<Record<string, readonly TurretId[]>> => {
+    const isSafeKey = (k: string): boolean =>
+      k.trim().length > 0 &&
+      k !== '__proto__' &&
+      k !== 'constructor' &&
+      k !== 'prototype' &&
+      !(k in Object.prototype);
+    const toCanonicalTurretId = (value: unknown): TurretId | null => {
+      switch (value) {
+        case 'ashlance':
+        case 'ashrain':
+        case 'cinderlob':
+        case 'mawbore':
+        case 'ridgebreaker':
+        case 'tidereel':
+          return value;
+        default:
+          return null;
+      }
+    };
+    const byCard = new Map<string, Set<TurretId>>();
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k || !Object.prototype.hasOwnProperty.call(raw, k) || !isSafeKey(k)) {
+        continue;
+      }
+      const list = raw[k];
+      if (!Array.isArray(list)) {
+        continue;
+      }
+      let set = byCard.get(k);
+      for (let j = 0; j < list.length; j += 1) {
+        const tid = toCanonicalTurretId(list[j]);
+        if (tid === null) {
+          continue;
+        }
+        if (!set) {
+          set = new Set<TurretId>();
+          byCard.set(k, set);
+        }
+        set.add(tid);
+      }
+    }
+    const normalized: Record<string, readonly TurretId[]> = {};
+    const sortedKeys = Array.from(byCard.keys()).sort();
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+      const k = sortedKeys[i];
+      if (!k) {
+        continue;
+      }
+      const turrets = byCard.get(k);
+      if (turrets && turrets.size > 0) {
+        normalized[k] = Array.from(turrets).sort();
+      }
+    }
+    return normalized;
+  };
+  const CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> =
+    cardConstants?.cardExcludedTurrets !== undefined &&
+    typeof cardConstants.cardExcludedTurrets === 'object' &&
+    cardConstants.cardExcludedTurrets !== null &&
+    !Array.isArray(cardConstants.cardExcludedTurrets)
+      ? normalizeCardExcludedTurrets(cardConstants.cardExcludedTurrets)
+      : normalizeCardExcludedTurrets(DEFAULT_CARD_EXCLUDED_TURRETS);
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -3501,6 +3667,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     const owned = Array.isArray(context.appliedCardIds) ? context.appliedCardIds : [];
+    // [R47-D] Dynamic SSOT draftPolicy.excludedTurrets guard -> score 5 (< 10 sentinel)
+    const choiceExcludedTurrets = Object.prototype.hasOwnProperty.call(CARD_EXCLUDED_TURRETS, id)
+      ? CARD_EXCLUDED_TURRETS[id]
+      : undefined;
+    if (choiceExcludedTurrets !== undefined) {
+      for (let i = 0; i < choiceExcludedTurrets.length; i += 1) {
+        if (choiceExcludedTurrets[i] === turretId) {
+          return 5;
+        }
+      }
+    }
     // [R46-6 / R47-A] Dynamic SSOT exclusiveGroup & conflictsWithCardIds mutual-exclusion guard -> score 5
     const choiceConflicts = Object.prototype.hasOwnProperty.call(CARD_CONFLICTS, id)
       ? CARD_CONFLICTS[id]
@@ -3576,21 +3753,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return coldScore;
       }
       case 'ballistics-trifurcate-prism': {
-        if (
-          turretId === 'ashrain' ||
-          turretId === 'cinderlob' ||
-          turretId === 'mawbore' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
         return ownsSniperHorizon ? base - 25 : base;
       }
       case 'ballistics-ricochet-edge':
-        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance') {
-          return 5;
-        }
         return (
           (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
             ? 76
@@ -3604,11 +3770,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             : 80) - directTaxPenalty
         );
       case 'chassis-overheat-blast':
-        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
-        if (turretId === 'mawbore' || turretId === 'cinderlob') return 5;
         let base = 36;
         if (turretId === 'ridgebreaker' || turretId === 'ashlance') base = 90;
         else if (turretId === 'tidereel') base = 68;
@@ -3617,20 +3781,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return (ownsTrifurcate ? base - 40 : base) - directTaxPenalty;
       }
       case 'chassis-charge-capacitor':
-        if (
-          turretId === 'cinderlob' ||
-          turretId === 'ridgebreaker' ||
-          turretId === 'ashlance' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         if (turretId === 'mawbore') {
           return 10;
         }
         return 68;
       case 'ballistics-shrapnel-deathburst':
-        if (turretId === 'cinderlob') return 5;
         return 74 - directTaxPenalty;
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
@@ -3639,11 +3794,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3 / R42-3 / R44-3] Excluded on ashrain/mawbore/tidereel; avoid inflating Boss/heavy HP (+15%)
-        // and locking out corridor_geometry trifurcate-prism on cinderlob, ridgebreaker, and single-target ashlance.
-        if (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel') {
-          return 5;
-        }
+        // [R25-1.3 / R32-3 / R42-3 / R44-3 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above;
+        // avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry trifurcate-prism.
         if (turretId === 'cinderlob') {
           return 18;
         }
@@ -3655,14 +3807,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         // [R34-1D / R46-6] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
       case 'tide-split-harvest':
-        if (turretId === 'ridgebreaker' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
       case 'chassis-alternating-barrels':
-        if (turretId === 'ashrain' || turretId === 'ridgebreaker') return 5;
         // [R25-1.3] Without odd/even shot parity targeting, strips 50% shred/knockback on slow heavy cannons
         return turretId === 'cinderlob' || turretId === 'ashlance' ? 34 : 48;
       case 'survival-reactive-counterbarrage':
-        if (turretId === 'ashrain' || turretId === 'tidereel') return 5;
         if (turretId === 'ashlance') return 18;
         return turretId === 'cinderlob' || turretId === 'ridgebreaker' ? 36 : 46;
       case 'survival-recoil-bulwark':
@@ -3671,22 +3820,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'tide-blood-surge':
         return 40;
       case 'survival-redline-adrenaline':
-        if (turretId === 'mawbore') return 5;
         if (turretId === 'ashlance' && ownsVacuumSlipstream) return 26;
         return 38;
       case 'tide-glass-bounty':
-        if (turretId === 'ridgebreaker') return 5;
         return 32;
       case 'chassis-cold-bore-chamber':
-        // [R46-C] Conflict with #22 redline-governor returns 5 via CARD_CONFLICTS above
+        // [R46-C / R47-D] Turret exclusions & #22 redline-governor conflict return 5 via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above
         return ownsKillVent ? 2 : 8;
-      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3)
+      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3 / R47-D)
       case 'chassis-redline-governor':
-        if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
-          return 5;
-        }
         // High-value Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat);
-        // #07 cold-bore conflict returns 5 via CARD_CONFLICTS above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
+        // #07 cold-bore conflict & turret exclusions return 5 above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
         if (ownsQuench) {
           return 18;
         }
@@ -3697,18 +3841,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
-        if (turretId === 'cinderlob' || turretId === 'ashrain' || turretId === 'mawbore') {
-          return 5;
-        }
         return (turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74) - directTaxPenalty;
       case 'ballistics-guardrail-bankshot':
-        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashrain') {
-          return 5;
-        }
         // [R32-3] Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
         return Math.max(5, 14 - directTaxPenalty);
       case 'ballistics-overkill-concussion':
-        if (turretId === 'ashrain' || turretId === 'cinderlob') return 5;
         return (
           (turretId === 'ridgebreaker' || turretId === 'mawbore' ? 74 : 68) - directTaxPenalty
         );
@@ -3727,7 +3864,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3 / R47-D)
       case 'chassis-quench-discharge': {
         // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
         // keep low on Redline-core turrets (ashlance/ashrain/tidereel) so it does not cripple Redline or lock #22.
@@ -3738,9 +3875,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return ownsPurgeShield ? 44 : 68;
       }
       case 'ballistics-casing-bypass': {
-        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3] Excluded on cinderlob; mutual anti-synergy with #17;
+        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3 / R47-D] Turret exclusions & #17 conflict enforced above;
         // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce).
-        if (turretId === 'cinderlob') return 5;
         const base =
           turretId === 'ashlance' || turretId === 'ridgebreaker'
             ? 78
@@ -3753,32 +3889,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        // [b8aa912 / R42-3 / R44-2] Excluded on mawbore, cinderlob, and ridgebreaker; avoid stacking 1.12x heat onto #30 on ashlance
-        if (turretId === 'mawbore' || turretId === 'cinderlob' || turretId === 'ridgebreaker') {
-          return 5;
-        }
+        // [b8aa912 / R42-3 / R44-2 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above; avoid stacking 1.12x heat onto #30 on ashlance
         if (turretId === 'ashlance' && ownsVacuumSlipstream) {
           return Math.max(8, 34 - directTaxPenalty);
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
-      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3] aligned with live SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
+      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3 / R47-D] dynamic SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
       case 'chassis-furnace-overpressure':
-        if (
-          turretId === 'cinderlob' ||
-          turretId === 'mawbore' ||
-          turretId === 'ashrain' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         // Zero-overheat tactical bot never triggers overheat stacks; align with #04 chassis-overheat-blast (10)
         return 10;
       case 'ballistics-vacuum-slipstream': {
-        if (turretId !== 'ashlance' && turretId !== 'tidereel') {
-          return 5;
-        }
         if (turretId === 'ashlance' && ashlanceHeatPressureCount >= 1) {
           return 34;
         }
@@ -3788,15 +3910,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return 72;
       }
       case 'ballistics-resonance-crater':
-        // [R44-3] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
-        if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
+        // [R44-3 / R47-D] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
         return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-capacitor-strike':
-        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
-        // [R44-3 / R47-A] Without deployable-stake telemetry to manually empower mines (98 dmg + burn), passive proximity value is moderate
-        if (turretId === 'cinderlob') return 5;
+        // [R44-3 / R47-A / R47-D] Without deployable-stake telemetry to manually empower mines (98 dmg + burn), passive proximity value is moderate
         return (turretId === 'mawbore' ? 56 : 42) - directTaxPenalty;
       default:
         return 50;
@@ -3867,6 +3986,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
       aegisShieldCost: AEGIS_SHIELD_COST,
       cardConflicts: CARD_CONFLICTS,
+      cardExcludedTurrets: CARD_EXCLUDED_TURRETS,
     },
     COLD_BORE_CONSTANTS: {
       coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,
