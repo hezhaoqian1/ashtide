@@ -297,6 +297,43 @@ function resolveEventContextScratch(
   return source;
 }
 
+const ADAPTER_FLAT_LOOKUP_MAX_ID = 65536;
+const ADAPTER_FLAT_INITIAL_CAP = 256;
+const ARCHETYPE_BY_CODE: readonly EnemyArchetype[] = [
+  'crawler',
+  'rusher',
+  'armored',
+  'splitter',
+  'spitter',
+  'boss',
+];
+const EMPTY_READONLY_KIND_MAP: ReadonlyMap<number, EnemyArchetype> = new Map<
+  number,
+  EnemyArchetype
+>();
+const EMPTY_READONLY_ANCHOR_MAP: ReadonlyMap<number, SimEnemyAnchor> = new Map<
+  number,
+  SimEnemyAnchor
+>();
+
+function encodeEnemyArchetypeCode(archetype: AsherArchetype, isBoss: boolean): number {
+  if (isBoss || archetype === 'warden') {
+    return 5;
+  }
+  switch (archetype) {
+    case 'sprinter':
+      return 1;
+    case 'armored':
+      return 2;
+    case 'splitter':
+      return 3;
+    case 'spitter':
+      return 4;
+    case 'crawler':
+      return 0;
+  }
+}
+
 interface AdapterContextSlot {
   populated: boolean;
   turretX: number;
@@ -305,9 +342,16 @@ interface AdapterContextSlot {
   maxHeat: number;
   tide: number;
   totalTides: number;
-  readonly enemyKinds: Map<number, EnemyArchetype>;
-  readonly enemyAnchors: Map<number, MutableSimEnemyAnchor>;
-  readonly anchorPool: MutableSimEnemyAnchor[];
+  gen: number;
+  genTable: Int32Array;
+  kindCodeTable: Uint8Array;
+  xTable: Float64Array;
+  yTable: Float64Array;
+  rTable: Float64Array;
+  overflowUsed: boolean;
+  readonly overflowKinds: Map<number, EnemyArchetype>;
+  readonly overflowAnchors: Map<number, MutableSimEnemyAnchor>;
+  readonly overflowAnchorPool: MutableSimEnemyAnchor[];
 }
 
 function createAdapterContextSlot(): AdapterContextSlot {
@@ -319,10 +363,49 @@ function createAdapterContextSlot(): AdapterContextSlot {
     maxHeat: 100,
     tide: 1,
     totalTides: 20,
-    enemyKinds: new Map<number, EnemyArchetype>(),
-    enemyAnchors: new Map<number, MutableSimEnemyAnchor>(),
-    anchorPool: [],
+    gen: 0,
+    genTable: new Int32Array(ADAPTER_FLAT_INITIAL_CAP),
+    kindCodeTable: new Uint8Array(ADAPTER_FLAT_INITIAL_CAP),
+    xTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    yTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    rTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    overflowUsed: false,
+    overflowKinds: new Map<number, EnemyArchetype>(),
+    overflowAnchors: new Map<number, MutableSimEnemyAnchor>(),
+    overflowAnchorPool: [],
   };
+}
+
+function ensureAdapterSlotCapacity(slot: AdapterContextSlot, id: number): void {
+  if (id < slot.genTable.length) {
+    return;
+  }
+  let nextCap = slot.genTable.length;
+  while (nextCap <= id) {
+    nextCap *= 2;
+  }
+  if (nextCap > ADAPTER_FLAT_LOOKUP_MAX_ID) {
+    nextCap = ADAPTER_FLAT_LOOKUP_MAX_ID;
+  }
+  const nextGen = new Int32Array(nextCap);
+  nextGen.set(slot.genTable);
+  slot.genTable = nextGen;
+
+  const nextKind = new Uint8Array(nextCap);
+  nextKind.set(slot.kindCodeTable);
+  slot.kindCodeTable = nextKind;
+
+  const nextX = new Float64Array(nextCap);
+  nextX.set(slot.xTable);
+  slot.xTable = nextX;
+
+  const nextY = new Float64Array(nextCap);
+  nextY.set(slot.yTable);
+  slot.yTable = nextY;
+
+  const nextR = new Float64Array(nextCap);
+  nextR.set(slot.rTable);
+  slot.rTable = nextR;
 }
 
 function fillAdapterContextSlot(slot: AdapterContextSlot, state: SimState): void {
@@ -333,27 +416,204 @@ function fillAdapterContextSlot(slot: AdapterContextSlot, state: SimState): void
   slot.maxHeat = state.turret.spec.maxHeat;
   slot.tide = state.tide;
   slot.totalTides = state.totalTides;
-  if (slot.enemyKinds.size > 0) {
-    slot.enemyKinds.clear();
+
+  slot.gen = (slot.gen + 1) | 0;
+  if (slot.gen <= 0) {
+    slot.genTable.fill(0);
+    slot.gen = 1;
   }
-  if (slot.enemyAnchors.size > 0) {
-    slot.enemyAnchors.clear();
+  if (slot.overflowUsed) {
+    slot.overflowKinds.clear();
+    slot.overflowAnchors.clear();
+    slot.overflowUsed = false;
   }
+
+  const gen = slot.gen;
   const ashers = state.ashers;
-  const pool = slot.anchorPool;
+  const pool = slot.overflowAnchorPool;
+  let overflowAnchorCursor = 0;
+
   for (let i = 0; i < ashers.length; i += 1) {
     const asher = ashers[i]!;
-    slot.enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
-    let anchorSlot = pool[i];
-    if (anchorSlot === undefined) {
-      anchorSlot = { x: 0, y: 0, radius: 0 };
-      pool.push(anchorSlot);
+    const id = asher.id;
+    if (id >= 0 && id < ADAPTER_FLAT_LOOKUP_MAX_ID && (id | 0) === id) {
+      ensureAdapterSlotCapacity(slot, id);
+      slot.genTable[id] = gen;
+      slot.kindCodeTable[id] = encodeEnemyArchetypeCode(asher.archetype, asher.isBoss);
+      slot.xTable[id] = asher.x;
+      slot.yTable[id] = asher.y;
+      slot.rTable[id] = asher.radius;
+    } else {
+      slot.overflowUsed = true;
+      slot.overflowKinds.set(id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+      let anchorSlot = pool[overflowAnchorCursor];
+      if (anchorSlot === undefined) {
+        anchorSlot = { x: 0, y: 0, radius: 0 };
+        pool.push(anchorSlot);
+      }
+      anchorSlot.x = asher.x;
+      anchorSlot.y = asher.y;
+      anchorSlot.radius = asher.radius;
+      slot.overflowAnchors.set(id, anchorSlot);
+      overflowAnchorCursor += 1;
     }
-    anchorSlot.x = asher.x;
-    anchorSlot.y = asher.y;
-    anchorSlot.radius = asher.radius;
-    slot.enemyAnchors.set(asher.id, anchorSlot);
   }
+}
+
+interface AdapterKillFallback {
+  active: boolean;
+  gen: number;
+  genTable: Int32Array;
+  xTable: Float64Array;
+  yTable: Float64Array;
+  rTable: Float64Array;
+  overflowUsed: boolean;
+  readonly overflowAnchors: Map<number, MutableSimEnemyAnchor>;
+  readonly overflowAnchorPool: MutableSimEnemyAnchor[];
+}
+
+function createAdapterKillFallback(): AdapterKillFallback {
+  return {
+    active: false,
+    gen: 0,
+    genTable: new Int32Array(ADAPTER_FLAT_INITIAL_CAP),
+    xTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    yTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    rTable: new Float64Array(ADAPTER_FLAT_INITIAL_CAP),
+    overflowUsed: false,
+    overflowAnchors: new Map<number, MutableSimEnemyAnchor>(),
+    overflowAnchorPool: [],
+  };
+}
+
+function ensureKillFallbackCapacity(fb: AdapterKillFallback, id: number): void {
+  if (id < fb.genTable.length) {
+    return;
+  }
+  let nextCap = fb.genTable.length;
+  while (nextCap <= id) {
+    nextCap *= 2;
+  }
+  if (nextCap > ADAPTER_FLAT_LOOKUP_MAX_ID) {
+    nextCap = ADAPTER_FLAT_LOOKUP_MAX_ID;
+  }
+  const nextGen = new Int32Array(nextCap);
+  nextGen.set(fb.genTable);
+  fb.genTable = nextGen;
+
+  const nextX = new Float64Array(nextCap);
+  nextX.set(fb.xTable);
+  fb.xTable = nextX;
+
+  const nextY = new Float64Array(nextCap);
+  nextY.set(fb.yTable);
+  fb.yTable = nextY;
+
+  const nextR = new Float64Array(nextCap);
+  nextR.set(fb.rTable);
+  fb.rTable = nextR;
+}
+
+function populateAdapterKillFallback(fb: AdapterKillFallback, simEvents: readonly SimEvent[]): void {
+  fb.active = false;
+  let stamped = false;
+  let gen = fb.gen;
+  let overflowCursor = 0;
+
+  for (let i = 0; i < simEvents.length; i += 1) {
+    const ev = simEvents[i]!;
+    if (ev.type !== 'kill') {
+      continue;
+    }
+    if (!stamped) {
+      gen = (fb.gen + 1) | 0;
+      if (gen <= 0) {
+        fb.genTable.fill(0);
+        gen = 1;
+      }
+      fb.gen = gen;
+      fb.active = true;
+      stamped = true;
+    }
+    const id = ev.targetId;
+    if (id >= 0 && id < ADAPTER_FLAT_LOOKUP_MAX_ID && (id | 0) === id) {
+      ensureKillFallbackCapacity(fb, id);
+      if (fb.genTable[id] !== gen) {
+        fb.genTable[id] = gen;
+        fb.xTable[id] = ev.x;
+        fb.yTable[id] = ev.y;
+        fb.rTable[id] = ev.radius;
+      }
+    } else if (!fb.overflowAnchors.has(id)) {
+      fb.overflowUsed = true;
+      let anchorSlot = fb.overflowAnchorPool[overflowCursor];
+      if (anchorSlot === undefined) {
+        anchorSlot = { x: 0, y: 0, radius: 0 };
+        fb.overflowAnchorPool.push(anchorSlot);
+      }
+      anchorSlot.x = ev.x;
+      anchorSlot.y = ev.y;
+      anchorSlot.radius = ev.radius;
+      fb.overflowAnchors.set(id, anchorSlot);
+      overflowCursor += 1;
+    }
+  }
+}
+
+function lookupAdapterSlotKind(
+  slot: AdapterContextSlot | null,
+  id: number,
+): EnemyArchetype | undefined {
+  if (slot === null || !slot.populated) {
+    return undefined;
+  }
+  if (id >= 0 && id < slot.genTable.length && (id | 0) === id) {
+    if (slot.genTable[id] === slot.gen) {
+      return ARCHETYPE_BY_CODE[slot.kindCodeTable[id]!];
+    }
+    return undefined;
+  }
+  return slot.overflowUsed ? slot.overflowKinds.get(id) : undefined;
+}
+
+function lookupAdapterSlotAnchor(
+  slot: AdapterContextSlot | null,
+  id: number,
+  out: MutableSimEnemyAnchor,
+): SimEnemyAnchor | undefined {
+  if (slot === null || !slot.populated) {
+    return undefined;
+  }
+  if (id >= 0 && id < slot.genTable.length && (id | 0) === id) {
+    if (slot.genTable[id] === slot.gen) {
+      out.x = slot.xTable[id]!;
+      out.y = slot.yTable[id]!;
+      out.radius = slot.rTable[id]!;
+      return out;
+    }
+    return undefined;
+  }
+  return slot.overflowUsed ? slot.overflowAnchors.get(id) : undefined;
+}
+
+function lookupAdapterKillFallbackAnchor(
+  fb: AdapterKillFallback,
+  id: number,
+  out: MutableSimEnemyAnchor,
+): SimEnemyAnchor | undefined {
+  if (!fb.active) {
+    return undefined;
+  }
+  if (id >= 0 && id < fb.genTable.length && (id | 0) === id) {
+    if (fb.genTable[id] === fb.gen) {
+      out.x = fb.xTable[id]!;
+      out.y = fb.yTable[id]!;
+      out.radius = fb.rTable[id]!;
+      return out;
+    }
+    return undefined;
+  }
+  return fb.overflowUsed ? fb.overflowAnchors.get(id) : undefined;
 }
 
 export interface RenderAsherSnapshot extends RenderEnemySnapshot {
@@ -1142,14 +1402,76 @@ export function adaptSimEventsToRenderEvents(
 }
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
-  // Per-instance reusable triple-buffered context slots & merge scratch (zero per-frame Map/Set/object allocations)
+  // Per-instance generation-stamped flat typed-array triple buffer (zero per-frame Map.clear/set/forEach churn)
   let prevSlot = createAdapterContextSlot();
   let currSlot = createAdapterContextSlot();
   let spareSlot = createAdapterContextSlot();
   let lastContextTick: number | undefined;
-  const mergedKinds = new Map<number, EnemyArchetype>();
-  const mergedAnchors = new Map<number, SimEnemyAnchor>();
-  const killAnchorPool: MutableSimEnemyAnchor[] = [];
+  const killFallback = createAdapterKillFallback();
+  let activeFreshSlot: AdapterContextSlot | null = null;
+  let activeCurrSlot: AdapterContextSlot | null = null;
+  let activePrevSlot: AdapterContextSlot | null = null;
+  const anchorScratch: MutableSimEnemyAnchor = { x: 0, y: 0, radius: 0 };
+
+  const kindLookupView: ReadonlyMap<number, EnemyArchetype> = {
+    get size(): number {
+      return 0;
+    },
+    get(id: number): EnemyArchetype | undefined {
+      return (
+        lookupAdapterSlotKind(activeFreshSlot, id) ??
+        lookupAdapterSlotKind(activeCurrSlot, id) ??
+        lookupAdapterSlotKind(activePrevSlot, id)
+      );
+    },
+    has(id: number): boolean {
+      return kindLookupView.get(id) !== undefined;
+    },
+    forEach(): void {},
+    entries() {
+      return EMPTY_READONLY_KIND_MAP.entries();
+    },
+    keys() {
+      return EMPTY_READONLY_KIND_MAP.keys();
+    },
+    values() {
+      return EMPTY_READONLY_KIND_MAP.values();
+    },
+    [Symbol.iterator]() {
+      return EMPTY_READONLY_KIND_MAP[Symbol.iterator]();
+    },
+  };
+
+  const anchorLookupView: ReadonlyMap<number, SimEnemyAnchor> = {
+    get size(): number {
+      return 0;
+    },
+    get(id: number): SimEnemyAnchor | undefined {
+      return (
+        lookupAdapterSlotAnchor(activeFreshSlot, id, anchorScratch) ??
+        lookupAdapterSlotAnchor(activeCurrSlot, id, anchorScratch) ??
+        lookupAdapterSlotAnchor(activePrevSlot, id, anchorScratch) ??
+        lookupAdapterKillFallbackAnchor(killFallback, id, anchorScratch)
+      );
+    },
+    has(id: number): boolean {
+      return anchorLookupView.get(id) !== undefined;
+    },
+    forEach(): void {},
+    entries() {
+      return EMPTY_READONLY_ANCHOR_MAP.entries();
+    },
+    keys() {
+      return EMPTY_READONLY_ANCHOR_MAP.keys();
+    },
+    values() {
+      return EMPTY_READONLY_ANCHOR_MAP.values();
+    },
+    [Symbol.iterator]() {
+      return EMPTY_READONLY_ANCHOR_MAP[Symbol.iterator]();
+    },
+  };
+
   const mergedCtx: MutableSimEventAdapterContext = {
     turretX: 0,
     turretY: 0,
@@ -1159,12 +1481,6 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     totalTides: 20,
     enemyKinds: undefined,
     enemyAnchors: undefined,
-  };
-  const copyKind = (kind: EnemyArchetype, id: number): void => {
-    mergedKinds.set(id, kind);
-  };
-  const copyAnchor = (anchor: MutableSimEnemyAnchor, id: number): void => {
-    mergedAnchors.set(id, anchor);
   };
   const pushSnapshotSlot = (simState: SimState): void => {
     if (currSlot.populated && simState.tick === lastContextTick) {
@@ -1212,57 +1528,14 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
         fillAdapterContextSlot(spareSlot, simSnapshot);
       }
       try {
-        if (needsKinds && mergedKinds.size > 0) {
-          mergedKinds.clear();
+        activeFreshSlot = hasFresh ? spareSlot : null;
+        activeCurrSlot = currSlot.populated ? currSlot : null;
+        activePrevSlot = prevSlot.populated ? prevSlot : null;
+
+        if (needsAnchors) {
+          populateAdapterKillFallback(killFallback, simEvents);
         }
-        if (needsAnchors && mergedAnchors.size > 0) {
-          mergedAnchors.clear();
-        }
-        if (needsKinds || needsAnchors) {
-          if (prevSlot.populated) {
-            if (needsKinds && prevSlot.enemyKinds.size > 0) {
-              prevSlot.enemyKinds.forEach(copyKind);
-            }
-            if (needsAnchors && prevSlot.enemyAnchors.size > 0) {
-              prevSlot.enemyAnchors.forEach(copyAnchor);
-            }
-          }
-          if (currSlot.populated) {
-            if (needsKinds && currSlot.enemyKinds.size > 0) {
-              currSlot.enemyKinds.forEach(copyKind);
-            }
-            if (needsAnchors && currSlot.enemyAnchors.size > 0) {
-              currSlot.enemyAnchors.forEach(copyAnchor);
-            }
-          }
-          if (hasFresh) {
-            if (needsKinds && spareSlot.enemyKinds.size > 0) {
-              spareSlot.enemyKinds.forEach(copyKind);
-            }
-            if (needsAnchors && spareSlot.enemyAnchors.size > 0) {
-              spareSlot.enemyAnchors.forEach(copyAnchor);
-            }
-          }
-          if (needsAnchors) {
-            // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
-            let killAnchorCursor = 0;
-            for (let i = 0; i < simEvents.length; i += 1) {
-              const ev = simEvents[i]!;
-              if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
-                let anchorSlot = killAnchorPool[killAnchorCursor];
-                if (anchorSlot === undefined) {
-                  anchorSlot = { x: 0, y: 0, radius: 0 };
-                  killAnchorPool.push(anchorSlot);
-                }
-                anchorSlot.x = ev.x;
-                anchorSlot.y = ev.y;
-                anchorSlot.radius = ev.radius;
-                mergedAnchors.set(ev.targetId, anchorSlot);
-                killAnchorCursor += 1;
-              }
-            }
-          }
-        }
+
         const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
         let ctx: SimEventAdapterContext | undefined;
         if (baseSlot !== undefined) {
@@ -1272,10 +1545,11 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedCtx.maxHeat = baseSlot.maxHeat;
           mergedCtx.tide = baseSlot.tide;
           mergedCtx.totalTides = baseSlot.totalTides;
-          mergedCtx.enemyKinds = needsKinds ? mergedKinds : undefined;
-          mergedCtx.enemyAnchors = needsAnchors ? mergedAnchors : undefined;
+          mergedCtx.enemyKinds = needsKinds ? kindLookupView : undefined;
+          mergedCtx.enemyAnchors = needsAnchors ? anchorLookupView : undefined;
           ctx = mergedCtx;
         }
+        const out = adaptSimEventsToRenderEvents(simEvents, ctx);
         if (hasFresh) {
           if (currSlot.populated && simSnapshot.tick === lastContextTick) {
             const oldCurr = currSlot;
@@ -1289,14 +1563,16 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
             lastContextTick = simSnapshot.tick;
           }
         }
-        return adaptSimEventsToRenderEvents(simEvents, ctx);
+        return out;
       } finally {
-        if (mergedKinds.size > 0) {
-          mergedKinds.clear();
+        activeFreshSlot = null;
+        activeCurrSlot = null;
+        activePrevSlot = null;
+        if (killFallback.overflowUsed) {
+          killFallback.overflowAnchors.clear();
+          killFallback.overflowUsed = false;
         }
-        if (mergedAnchors.size > 0) {
-          mergedAnchors.clear();
-        }
+        killFallback.active = false;
         mergedCtx.enemyKinds = undefined;
         mergedCtx.enemyAnchors = undefined;
       }

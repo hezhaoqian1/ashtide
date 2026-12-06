@@ -344,7 +344,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveSpitsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Spawn an older bolt first, age it by 50ms, then spawn 16 more bolts
+      // Spawn a bright bolt first, age it by 50ms (< 340ms cd), then spawn 16 dim bolts:
+      // [R65-F6] active bright===true slot (sourceX === 999) is preserved while oldest dim slot (100) is evicted
       fx.triggerSpitterAttack(999, 120, 270, 820);
       fx.update(50, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
@@ -354,13 +355,14 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveSpitsView();
       expect(active).toBe(spitsViewRef);
       expect(active.length).toBe(MAX_ACID_SPIT_BOLTS);
-      // Oldest bolt (sourceX === 999) must have been evicted
-      expect(active.some((b) => b.sourceX === 999)).toBe(false);
+      expect(active.some((b) => b.sourceX === 999 && b.bright)).toBe(true);
+      expect(active.some((b) => b.sourceX === 100)).toBe(false);
 
-      // Same-frame burst beyond cap evicts oldest by spawn order
+      // Same-frame dim burst beyond cap evicts next oldest dim slot (110) in FIFO order
       fx.triggerSpitterAttack(555, 160, 270, 820);
       expect(fx.getActiveSpitsView().length).toBe(MAX_ACID_SPIT_BOLTS);
-      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 100)).toBe(false);
+      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 999 && b.bright)).toBe(true);
+      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 110)).toBe(false);
       expect(fx.getActiveSpitsView().some((b) => b.sourceX === 555)).toBe(true);
 
       // Zero-GC slot object identity reuse across updates & invalid dtMs safety
@@ -476,7 +478,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveSplitsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Spawn oldest burst, age by 40ms, then fill past pool capacity
+      // Spawn bright burst first, age by 40ms (< 340ms cd), then fill past pool capacity with dim bursts:
+      // [R65-F6] bright slot (x = 888) is preserved while oldest 4 dim bursts (100, 112, 124, 136) evict FIFO
       fx.triggerSplitterRupture(888, 300, 15);
       fx.update(40, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_SPLIT_POD_BURSTS + 3; i += 1) {
@@ -486,12 +489,12 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveSplitsView();
       expect(active).toBe(splitsViewRef);
       expect(active.length).toBe(MAX_SPLIT_POD_BURSTS);
-      expect(active.some((b) => b.x === 888)).toBe(false);
-      // First 3 of the 15 same-frame spawns (x = 100, 112, 124) were evicted in FIFO order
+      expect(active.some((b) => b.x === 888 && b.bright)).toBe(true);
       expect(active.some((b) => b.x === 100)).toBe(false);
       expect(active.some((b) => b.x === 112)).toBe(false);
       expect(active.some((b) => b.x === 124)).toBe(false);
-      expect(active.some((b) => b.x === 136)).toBe(true);
+      expect(active.some((b) => b.x === 136)).toBe(false);
+      expect(active.some((b) => b.x === 148)).toBe(true);
 
       const firstSlotRef = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);
@@ -1329,7 +1332,9 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveVolatileDetonationsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Cap <= 10 oldest eviction + zero-GC slot/view identity reuse
+      // Cap <= 10 eviction + zero-GC slot/view identity reuse:
+      // 999 spawns dim (20ms cd left), update(40) clears cd -> i=0 (x=100) spawns bright & is preserved [R65-F6],
+      // while oldest dim slots (999, 115, 130) evict in FIFO order
       fx.triggerVolatileDetonation(999, 200, 16, DEFAULT_ACCESSIBILITY, 10);
       fx.update(40, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_VOLATILE_DETONATIONS + 2; i += 1) {
@@ -1339,9 +1344,10 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(active).toBe(viewRef);
       expect(active.length).toBe(MAX_VOLATILE_DETONATIONS);
       expect(active.some((b) => b.x === 999)).toBe(false);
-      expect(active.some((b) => b.x === 100)).toBe(false);
+      expect(active.some((b) => b.x === 100 && b.bright)).toBe(true);
       expect(active.some((b) => b.x === 115)).toBe(false);
-      expect(active.some((b) => b.x === 130)).toBe(true);
+      expect(active.some((b) => b.x === 130)).toBe(false);
+      expect(active.some((b) => b.x === 145)).toBe(true);
 
       const slot0 = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);
@@ -1478,7 +1484,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveEnrageIgnitionsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Pool cap <= 10 oldest eviction + zero-GC reuse
+      // Pool cap <= 10 eviction + zero-GC reuse:
+      // 777 spawns bright (340ms cd cleared), update(50) -> [R65-F6] 777 is preserved while oldest 4 dim slots (100..130) evict FIFO
       fx.triggerEnrageIgnition(777, 300, 18, DEFAULT_ACCESSIBILITY);
       fx.update(50, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_ENRAGE_IGNITIONS + 3; i += 1) {
@@ -1487,11 +1494,12 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveEnrageIgnitionsView();
       expect(active).toBe(viewRef);
       expect(active.length).toBe(MAX_ENRAGE_IGNITIONS);
-      expect(active.some((p) => p.x === 777)).toBe(false);
+      expect(active.some((p) => p.x === 777 && p.bright)).toBe(true);
       expect(active.some((p) => p.x === 100)).toBe(false);
       expect(active.some((p) => p.x === 110)).toBe(false);
       expect(active.some((p) => p.x === 120)).toBe(false);
-      expect(active.some((p) => p.x === 130)).toBe(true);
+      expect(active.some((p) => p.x === 130)).toBe(false);
+      expect(active.some((p) => p.x === 140)).toBe(true);
 
       const slot0 = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);

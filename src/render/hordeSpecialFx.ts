@@ -707,10 +707,18 @@ function sanitizeSplitCount(splitCount: number): 2 | 3 {
   return Math.round(splitCount) <= 2 ? 2 : 3;
 }
 
-function acquireOldestPoolIndex(metaList: readonly PoolSlotMeta[], capacity: number): number {
-  let oldestIdx = 0;
-  let oldestElapsed = -1;
-  let oldestSeq = Number.POSITIVE_INFINITY;
+function acquireOldestPoolIndex(
+  metaList: readonly PoolSlotMeta[],
+  capacity: number,
+  incomingBright: boolean,
+): number {
+  let oldestAnyIdx = 0;
+  let oldestAnyElapsed = -1;
+  let oldestAnySeq = Number.POSITIVE_INFINITY;
+
+  let oldestDimIdx = -1;
+  let oldestDimElapsed = -1;
+  let oldestDimSeq = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < capacity; i += 1) {
     const meta = metaList[i];
@@ -721,15 +729,25 @@ function acquireOldestPoolIndex(metaList: readonly PoolSlotMeta[], capacity: num
       return i;
     }
     if (
-      meta.elapsedMs > oldestElapsed ||
-      (meta.elapsedMs === oldestElapsed && meta.spawnSeq < oldestSeq)
+      meta.elapsedMs > oldestAnyElapsed ||
+      (meta.elapsedMs === oldestAnyElapsed && meta.spawnSeq < oldestAnySeq)
     ) {
-      oldestElapsed = meta.elapsedMs;
-      oldestSeq = meta.spawnSeq;
-      oldestIdx = i;
+      oldestAnyElapsed = meta.elapsedMs;
+      oldestAnySeq = meta.spawnSeq;
+      oldestAnyIdx = i;
+    }
+    if (
+      !incomingBright &&
+      !meta.bright &&
+      (meta.elapsedMs > oldestDimElapsed ||
+        (meta.elapsedMs === oldestDimElapsed && meta.spawnSeq < oldestDimSeq))
+    ) {
+      oldestDimElapsed = meta.elapsedMs;
+      oldestDimSeq = meta.spawnSeq;
+      oldestDimIdx = i;
     }
   }
-  return oldestIdx;
+  return !incomingBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
 }
 
 function easeOutQuad(t: number): number {
@@ -961,16 +979,16 @@ export class HordeSpecialFxController {
       return;
     }
 
-    const idx = acquireOldestPoolIndex(this.spitMeta, MAX_ACID_SPIT_BOLTS);
+    const isBright = this.consumeBrightBurst(this.spitBrightCdMs);
+    if (isBright) {
+      this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
+    const idx = acquireOldestPoolIndex(this.spitMeta, MAX_ACID_SPIT_BOLTS, isBright);
     const slot = this.spitSlots[idx];
     const meta = this.spitMeta[idx];
     if (!slot || !meta) {
       return;
-    }
-
-    const isBright = this.consumeBrightBurst(this.spitBrightCdMs);
-    if (isBright) {
-      this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
     }
 
     this.nextSpitSeq += 1;
@@ -1002,18 +1020,18 @@ export class HordeSpecialFxController {
       return;
     }
 
-    const idx = acquireOldestPoolIndex(this.splitMeta, MAX_SPLIT_POD_BURSTS);
-    const slot = this.splitSlots[idx];
-    const meta = this.splitMeta[idx];
-    if (!slot || !meta) {
-      return;
-    }
-
     const safeRadius = radius > 0 ? clamp(radius, 2, 160) : SPLIT_POD_DEFAULT_RADIUS;
 
     const isBright = this.consumeBrightBurst(this.splitBrightCdMs);
     if (isBright) {
       this.splitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
+    const idx = acquireOldestPoolIndex(this.splitMeta, MAX_SPLIT_POD_BURSTS, isBright);
+    const slot = this.splitSlots[idx];
+    const meta = this.splitMeta[idx];
+    if (!slot || !meta) {
+      return;
     }
 
     this.nextSplitSeq += 1;
@@ -1044,19 +1062,19 @@ export class HordeSpecialFxController {
       return;
     }
 
-    const idx = acquireOldestPoolIndex(this.volatileMeta, MAX_VOLATILE_DETONATIONS);
-    const slot = this.volatileSlots[idx];
-    const meta = this.volatileMeta[idx];
-    if (!slot || !meta) {
-      return;
-    }
-
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : VOLATILE_DETONATE_DEFAULT_RADIUS;
     const hasHeatSpike = Number.isFinite(heatAdded) && heatAdded > 0;
 
     const isBright = this.consumeBrightBurst(this.volatileBrightCdMs);
     if (isBright) {
       this.volatileBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
+    const idx = acquireOldestPoolIndex(this.volatileMeta, MAX_VOLATILE_DETONATIONS, isBright);
+    const slot = this.volatileSlots[idx];
+    const meta = this.volatileMeta[idx];
+    if (!slot || !meta) {
+      return;
     }
 
     this.nextVolatileSeq += 1;
@@ -1086,18 +1104,18 @@ export class HordeSpecialFxController {
       return;
     }
 
-    const idx = acquireOldestPoolIndex(this.enrageMeta, MAX_ENRAGE_IGNITIONS);
-    const slot = this.enrageSlots[idx];
-    const meta = this.enrageMeta[idx];
-    if (!slot || !meta) {
-      return;
-    }
-
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : ENRAGE_IGNITION_DEFAULT_RADIUS;
 
     const isBright = this.consumeBrightBurst(this.enrageBrightCdMs);
     if (isBright) {
       this.enrageBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
+    const idx = acquireOldestPoolIndex(this.enrageMeta, MAX_ENRAGE_IGNITIONS, isBright);
+    const slot = this.enrageSlots[idx];
+    const meta = this.enrageMeta[idx];
+    if (!slot || !meta) {
+      return;
     }
 
     this.nextEnrageSeq += 1;
