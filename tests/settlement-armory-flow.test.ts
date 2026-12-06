@@ -10824,7 +10824,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryLockedPulseRect).toEqual(card0Rect);
       expect(s.armoryUnlockPulseMs).toBe(0);
       s.renderOverlays();
-      expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（还差 45 \/ 需 65）：「冷膛首弹」 · /);
+      // Aligned to Commit 5I (95f1985): #07 cold-bore-chamber excludes cinderlob (不适余烬)
+      expect(s.armoryNoticeLabel.text).toMatch(
+        /^灰烬不足（还差 45 \/ 需 65）：「冷膛首弹」（不适余烬） · /,
+      );
       assertSingleLineDeficitNotice(s, 'card slot 0 冷膛首弹 at 20 Ash');
 
       const card3Rect = s.getArmoryCardSlotRect(3);
