@@ -6766,7 +6766,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (!hitstopStep.frozen && effDt > 0) {
         this.accumulatorMs += effDt;
         let ticksRan = 0;
-        let remainingBufferDtMs = safeBufferDtMs;
+        let remainingBufferDtMs = Math.min(safeBufferDtMs, effDt);
 
         while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
           this.accumulatorMs -= FIXED_DT_MS;
@@ -6777,6 +6777,7 @@ export class AshtideScene extends Phaser.Scene {
           const throttleDelta = this.pendingThrottleDelta;
           this.pendingThrottleDelta = 0;
           this.pendingThrottlePreviewed = false;
+          let stepBufferDt = 0;
           if (
             this.sim.phase !== 'combat' ||
             this.pointerDownRight ||
@@ -6787,9 +6788,8 @@ export class AshtideScene extends Phaser.Scene {
           } else if (this.sim.turret.overheated) {
             this.fireInputBufferMs = 0;
           } else if (this.fireInputBufferMs > 0 && remainingBufferDtMs > 0) {
-            const stepBufferDt = Math.min(FIXED_DT_MS, remainingBufferDtMs);
+            stepBufferDt = Math.min(FIXED_DT_MS, remainingBufferDtMs);
             remainingBufferDtMs = Math.max(0, remainingBufferDtMs - stepBufferDt);
-            this.fireInputBufferMs = Math.max(0, this.fireInputBufferMs - stepBufferDt);
           }
           const simInput = this.simInputScratch;
           if (isStressMode) {
@@ -6953,7 +6953,8 @@ export class AshtideScene extends Phaser.Scene {
             killVentRefunded,
           );
           // Lazy asherById index: avoid rebuilding 200-entry Map on 0-hit ticks; findAsherById rebuilds on demand
-          // Consume shot-input buffer immediately once a shot actually fires (or on overheat/phase leave)
+          // Consume shot-input buffer immediately once a shot actually fires (or on overheat/phase leave),
+          // otherwise decay by this tick's elapsed buffer time after computeHoldFire() had a chance to fire.
           if (this.sim.phase !== 'combat') {
             this.leftClickBuffered = false;
           } else if (
@@ -6961,6 +6962,8 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.overheated
           ) {
             this.leftClickBufferMs = 0;
+          } else if (this.fireInputBufferMs > 0 && stepBufferDt > 0) {
+            this.fireInputBufferMs = Math.max(0, this.fireInputBufferMs - stepBufferDt);
           }
           const triggeredHitstop = this.consumeSimEvents(events, overheatedBeforeTick);
           if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
@@ -6992,6 +6995,7 @@ export class AshtideScene extends Phaser.Scene {
             // and renderAlpha freezes smoothly across hitstop frames, while capping any
             // multi-tick slow-frame backlog to 1 fixed tick so unfreeze never lurches.
             this.accumulatorMs = Math.min(this.accumulatorMs, FIXED_DT_MS);
+            remainingBufferDtMs = 0;
             break;
           }
         }
@@ -7045,7 +7049,7 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
         } else if (this.sim.turret.overheated) {
           this.fireInputBufferMs = 0;
-        } else if (this.fireInputBufferMs > 0 && safeBufferDtMs > 0) {
+        } else if (!hitstopStep.frozen && this.fireInputBufferMs > 0 && safeBufferDtMs > 0) {
           this.fireInputBufferMs = Math.max(0, this.fireInputBufferMs - safeBufferDtMs);
         }
         this.prevPhase = this.getSimPhase();
@@ -9465,6 +9469,9 @@ export class AshtideScene extends Phaser.Scene {
             this.handleArmoryTurretAction(binding.index, false);
             return;
           }
+          if (event?.repeat === true) {
+            return;
+          }
           this.tryQueueUpgradeCard(binding.index);
         };
         key.on('down', onCardKeyDown);
@@ -10368,8 +10375,9 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
       this.soundEngine.unlock();
-      const isRightClick = !wasTouch && (pointer.rightButtonDown() || pointer.button === 2);
-      const isLeftClick = !isRightClick && (pointer.button === 0 || wasTouch);
+      const isRightClick =
+        !wasTouch && (pointer.button === 2 || (pointer.button !== 0 && pointer.rightButtonDown()));
+      const isLeftClick = wasTouch || pointer.button === 0;
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
@@ -10515,8 +10523,18 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      // Capture entire bottom-bar band (y >= 906) as 'ui' so missed touches NEVER snap turret aim downward
+      // Capture entire bottom-bar band (y >= 906) as 'ui' so missed touches NEVER snap turret aim downward.
+      // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (isInBottomBarBand(ly)) {
+        if (
+          !wasTouch &&
+          isRightClick &&
+          (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
+        ) {
+          this.pointerDownRight = true;
+          this.leftClickBuffered = false;
+          return;
+        }
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (
           isLeftClick &&
@@ -10711,8 +10729,18 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      // Capture entire Top HUD band (y < 66) in combat/intermission as 'ui' so touches NEVER snap aim to TOP_ENGAGE_Y or hijack secondary aim
+      // Capture entire Top HUD band (y < 66) in combat/intermission as 'ui' so touches NEVER snap aim to TOP_ENGAGE_Y or hijack secondary aim.
+      // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (ly < 66) {
+        if (
+          !wasTouch &&
+          isRightClick &&
+          (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
+        ) {
+          this.pointerDownRight = true;
+          this.leftClickBuffered = false;
+          return;
+        }
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
@@ -10762,6 +10790,9 @@ export class AshtideScene extends Phaser.Scene {
         this.suppressLeftFireUntilRelease = false;
         this.heldDesktopAimPointerId = wasTouch ? null : pointerId;
         this.pointerDownLeft = true;
+        if (!wasTouch && pointer.rightButtonDown()) {
+          this.pointerDownRight = true;
+        }
         const manualCoolPause =
           this.pointerDownRight ||
           this.touchTracker.isCoolPadHeld() ||
@@ -10805,7 +10836,11 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
-      const wasKnownActive = this.activePointerIds.delete(pointerId);
+      const desktopButtonStillHeld =
+        !wasTouch && !wasCanceled && (pointer.leftButtonDown() || pointer.rightButtonDown());
+      const wasKnownActive = desktopButtonStillHeld
+        ? this.activePointerIds.has(pointerId)
+        : this.activePointerIds.delete(pointerId);
       if (
         !wasTouch &&
         this.touchTracker.isTouchModeActive() &&
@@ -11031,7 +11066,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pendingWindowCancelDedupeCount += 1;
         this.lastPhaserCancelMs = nowMs;
         this.touchTracker.onPointerCancel(pointerId, nowMs);
-      } else {
+      } else if (wasTouch || !pointer.leftButtonDown()) {
         this.touchTracker.onPointerUp(pointerId, nowMs);
       }
 
@@ -11047,7 +11082,10 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
-        this.pillPointerCaptured = false;
+        const uiStillCaptured = !wasTouch && this.touchTracker.isUiPointerCaptured(pointerId);
+        if (!uiStillCaptured) {
+          this.pillPointerCaptured = false;
+        }
         if (wasCanceled) {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
@@ -11064,7 +11102,8 @@ export class AshtideScene extends Phaser.Scene {
             this.heldDesktopAimPointerId = null;
             this.suppressLeftFireUntilRelease = false;
           }
-          this.pointerDownLeft = leftDown && !this.suppressLeftFireUntilRelease;
+          this.pointerDownLeft =
+            leftDown && !this.suppressLeftFireUntilRelease && !uiStillCaptured;
         } else {
           if (!allowModalConfirm) {
             this.leftClickBuffered = false;
@@ -11521,14 +11560,32 @@ export class AshtideScene extends Phaser.Scene {
         this.startNewRun(this.runSeed);
       }
     };
-    const handleMuteToggleDown = (): void => {
+    const handleMuteToggleDown = (
+      _key?: Phaser.Input.Keyboard.Key,
+      event?: { readonly repeat?: boolean },
+    ): void => {
+      if (event?.repeat === true) {
+        return;
+      }
       this.toggleAudioMute();
     };
-    const handleShakeToggleDown = (): void => {
+    const handleShakeToggleDown = (
+      _key?: Phaser.Input.Keyboard.Key,
+      event?: { readonly repeat?: boolean },
+    ): void => {
+      if (event?.repeat === true) {
+        return;
+      }
       this.soundEngine.unlock();
       this.cycleShakeAccessibility();
     };
-    const handleFlashToggleDown = (): void => {
+    const handleFlashToggleDown = (
+      _key?: Phaser.Input.Keyboard.Key,
+      event?: { readonly repeat?: boolean },
+    ): void => {
+      if (event?.repeat === true) {
+        return;
+      }
       this.soundEngine.unlock();
       this.cycleFlashAccessibility();
     };
