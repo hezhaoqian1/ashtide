@@ -86,6 +86,30 @@ function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean
   return asher.tidebringerId === 'tidebringer-ashencrown';
 }
 
+/**
+ * [Commit #77A / R37-2] Zero-GC pure SSOT predicate: true ONLY when a live, shielded
+ * `tidebringer-ashencrown` Boss (`Number.isFinite(shield) && shield > 0`) is actively
+ * charging `ranged_barrage` with its core shield defense exposed
+ * (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`). Matches
+ * `AshtideScene.ts:isBossBarrageCoreExposed` — because Bosses have `armor: 0`, core
+ * exposure (`BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06`) amplifies damage strictly while `shield > 0`.
+ */
+export function isTidebringerBarrageCoreExposed(
+  asher: Pick<Asher, 'isBoss' | 'tidebringerId' | 'telegraphKind' | 'hardness' | 'hp' | 'shield'>,
+): boolean {
+  return (
+    asher.isBoss &&
+    Number.isFinite(asher.hp) &&
+    asher.hp > 0 &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
+    isBarrageCoreExposureBoss(asher) &&
+    asher.telegraphKind === 'ranged_barrage' &&
+    Number.isFinite(asher.hardness) &&
+    asher.hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6
+  );
+}
+
 function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): void {
   if (!isBarrageCoreExposureBoss(asher)) {
     return;
@@ -379,6 +403,10 @@ export function notifySummonedEscortKilled(
           Math.trunc(sanitizeFinite(boss.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000)),
         );
         boss.chargeInterruptStaggerTicks = Math.max(prevStagger, TETHER_BREAK_STAGGER_TICKS);
+        const wasActiveTelegraphOrSurge =
+          (boss.telegraphKind ?? null) !== null ||
+          (boss.telegraphTicksLeft ?? 0) > 0 ||
+          (boss.surgeTicksLeft ?? 0) > 0;
         const wasBarrageTelegraph = boss.telegraphKind === 'ranged_barrage';
         boss.telegraphKind = null;
         boss.telegraphTicksLeft = 0;
@@ -388,6 +416,28 @@ export function notifySummonedEscortKilled(
         boss.surgeTicksLeft = 0;
         if (wasBarrageTelegraph) {
           restoreTidebringerPhaseDefenseStats(boss);
+        }
+        if (wasActiveTelegraphOrSurge) {
+          boss.vx = 0;
+          boss.vy = 0;
+          const bossDef =
+            boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+          const bossPhase = bossDef?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+          if (bossPhase !== undefined) {
+            boss.kbResist = clamp(sanitizeFinite(bossPhase.knockbackResist, 0, 0, 1), 0, 1);
+            const pressure = bossPhase.pressure;
+            if (
+              pressure !== undefined &&
+              'intervalSec' in pressure &&
+              Number.isFinite(pressure.intervalSec) &&
+              pressure.intervalSec > 0
+            ) {
+              boss.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+            }
+          }
         }
       }
       events.push({
@@ -401,7 +451,7 @@ export function notifySummonedEscortKilled(
         y: boss.y,
         value: 0,
         ...(actualBackfire > 0 ? { backfireShieldDamage: actualBackfire } : {}),
-        ...(isPlayerTetherCounterplay ? { counterplayBreak: true } : {}),
+        counterplayBreak: isPlayerTetherCounterplay,
       });
       if (shieldBrokenByBackfire) {
         onBossShieldBroken?.(state, boss, events);
@@ -1176,6 +1226,7 @@ export function transitionTidebringerPhase(
       x: asher.x,
       y: asher.y,
       value: 0,
+      counterplayBreak: false,
     });
   }
 
@@ -1505,6 +1556,7 @@ function syncTidebringerShieldTetherCount(
       x: asher.x,
       y: asher.y,
       value: 0,
+      counterplayBreak: false,
     });
   } else if (prevCount === 0 && nextCount > 0) {
     events.push({

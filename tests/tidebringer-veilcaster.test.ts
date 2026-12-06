@@ -69,6 +69,7 @@ import {
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  isTidebringerBarrageCoreExposed,
   notifySummonedEscortKilled,
 } from '../src/sim/tidebringer.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
@@ -2117,7 +2118,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     }
   });
 
-  it('14. [Commit #75A / R65-D1] sets counterplayBreak: true strictly on genuine player final-anchor tether break (with or without shield) and omits it on creation, breach (even with Aegis absorb + same-tick fodder kill), self-destruct, phase unlink, and transition-invuln kill', () => {
+  it('14. [Commit #75A / R65-D1 + Commit #75C / R36-C2-2] emits counterplayBreak: true strictly on genuine player final-anchor tether break, explicit counterplayBreak: false on all non-player value=0 breaks, and omits it on value>0 creation/relock', () => {
     // 14A. Tether creation (value > 0) never sets counterplayBreak
     const state = createSimState(75101, {
       totalTides: 1,
@@ -2217,7 +2218,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(unshieldedBreakEv?.backfireShieldDamage).toBeUndefined();
     expect(unshieldedBreakEv?.counterplayBreak).toBe(true);
 
-    // 14D. Wall breach absorbed by #14 Aegis ON THE EXACT SAME TICK as an unrelated fodder kill -> counterplayBreak MUST be omitted
+    // 14D. Wall breach absorbed by #14 Aegis ON THE EXACT SAME TICK as an unrelated fodder kill -> counterplayBreak MUST be explicit false
     {
       const breachState = createSimState(75102, {
         totalTides: 1,
@@ -2283,11 +2284,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(breachTetherEv).toBeDefined();
-      expect(breachTetherEv?.counterplayBreak).not.toBe(true);
-      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+      expect(breachTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14D-2. Wall breach absorbed by ventBarrierHp (#16/#49/#50 shield absorb) on same tick as unrelated fodder kill -> counterplayBreak omitted
+    // 14D-2. Wall breach absorbed by ventBarrierHp (#16/#49/#50 shield absorb) on same tick as unrelated fodder kill -> counterplayBreak: false
     {
       const shieldAbsorbState = createSimState(75106, {
         totalTides: 1,
@@ -2349,10 +2349,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(absorbTetherEv).toBeDefined();
-      expect(absorbTetherEv?.counterplayBreak).toBeUndefined();
+      expect(absorbTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14E. Self-destruct ranged attack (1 -> 0) omits counterplayBreak
+    // 14E. Self-destruct ranged attack (1 -> 0) emits explicit counterplayBreak: false
     {
       const sdState = createSimState(75103, {
         totalTides: 1,
@@ -2386,10 +2386,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(sdTetherEv).toBeDefined();
-      expect(sdTetherEv?.counterplayBreak).toBeUndefined();
+      expect(sdTetherEv?.counterplayBreak).toBe(false);
     }
 
-    // 14F. Phase-change P1 -> P2 auto-unlink omits counterplayBreak
+    // 14F. Phase-change P1 -> P2 auto-unlink emits explicit counterplayBreak: false
     {
       const phaseState = createSimState(75104, {
         totalTides: 1,
@@ -2419,10 +2419,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       }
       expect(pBoss.formIndex).toBe(2);
       expect(phaseUnlinkEv).toBeDefined();
-      expect(phaseUnlinkEv?.counterplayBreak).toBeUndefined();
+      expect(phaseUnlinkEv?.counterplayBreak).toBe(false);
     }
 
-    // 14G. Anchor killed while Boss is in phaseTransitionTicks > 0 omits counterplayBreak
+    // 14G. Anchor killed while Boss is in phaseTransitionTicks > 0 emits explicit counterplayBreak: false
     {
       const invulnState = createSimState(75105, {
         totalTides: 1,
@@ -2463,7 +2463,39 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           );
       }
       expect(transBreakEv).toBeDefined();
-      expect(transBreakEv?.counterplayBreak).toBeUndefined();
+      expect(transBreakEv?.counterplayBreak).toBe(false);
+    }
+
+    // 14H. Passive syncTidebringerShieldTetherCount drop (activeTetherCount > 0 -> 0 with no live linked escorts) emits explicit counterplayBreak: false
+    {
+      const syncState = createSimState(75107, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const syncBoss = findBoss(syncState);
+      syncBoss.x = TURRET_X;
+      syncBoss.y = 300;
+      syncBoss.speed = 0;
+      syncBoss.vy = 0;
+      stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      syncBoss.summonCooldownTicks = 9999;
+      expect(syncBoss.activeTetherCount).toBe(2);
+      // Remove escorts silently without notifySummonedEscortKilled so stepTidebringerAbilities -> syncTidebringerShieldTetherCount emits value: 0
+      syncState.ashers = [syncBoss];
+      const syncEvs = stepSim(syncState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const syncBreakEv = syncEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(syncBreakEv).toBeDefined();
+      expect(syncBreakEv?.counterplayBreak).toBe(false);
     }
   });
 
@@ -2598,6 +2630,23 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       crownBoss.surgeTicksLeft = 12;
       crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
       crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      expect(crownBoss.shield).toBeGreaterThan(0);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 1 })).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 720 })).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 0 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: -1 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: Number.NaN })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: Number.POSITIVE_INFINITY })).toBe(false);
+      expect(
+        isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: BARRAGE_CORE_EXPOSED_HARDNESS + 5e-7 }),
+      ).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: p2.armorHardness })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hp: 0 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, isBoss: false })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, telegraphKind: 'lunge_surge' })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, tidebringerId: 'tidebringer-veilcaster' })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: Number.NaN })).toBe(false);
 
       // Player kills final anchor -> stagger clears telegraph/surge AND restores P2 armorHardness (0.38) & shieldDamageReduction (0.24)
       anchor.hp = 0;
@@ -2638,6 +2687,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(crownBoss.hardness).toBe(p2.armorHardness);
       expect(crownBoss.baseHardness).toBe(p2.armorHardness);
       expect(crownBoss.shieldDamageReduction).toBe(p2.shieldDamageReduction);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(false);
     }
 
     // 15C. Negative guard: non-player breach does NOT apply stagger or clear unrelated telegraph / surge / core-exposed stats
@@ -2683,7 +2733,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(breachTetherEv).toBeDefined();
-      expect(breachTetherEv?.counterplayBreak).toBeUndefined();
+      expect(breachTetherEv?.counterplayBreak).toBe(false);
       expect(bBoss.activeTetherCount).toBe(0);
       expect(bBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
       expect(bBoss.telegraphKind).toBe('ranged_barrage');
@@ -2694,6 +2744,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(bBoss.surgeTicksLeft).toBe(18);
       expect(bBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
       expect(bBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+      expect(isTidebringerBarrageCoreExposed(bBoss)).toBe(false);
     }
 
     // 15D. Non-player unlink on core-exposure Boss (tidebringer-ashencrown P2) also preserves telegraph, surge & exposed defense stats
@@ -2747,6 +2798,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       crownBoss.surgeTicksLeft = 12;
       crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
       crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
 
       // Non-player removal (no matching kill event)
       anchor.hp = 0;
@@ -2761,7 +2813,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
           e.value === 0,
       );
       expect(unlinkEv).toBeDefined();
-      expect(unlinkEv?.counterplayBreak).toBeUndefined();
+      expect(unlinkEv?.counterplayBreak).toBe(false);
       expect(crownBoss.activeTetherCount).toBe(0);
       expect(crownBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
       expect(crownBoss.telegraphKind).toBe('ranged_barrage');
@@ -2772,6 +2824,291 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(crownBoss.surgeTicksLeft).toBe(12);
       expect(crownBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
       expect(crownBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+    }
+  });
+
+  it('16. [Commit #76 / R67-D3] resets pressureCooldownTicks, velocity & surge kbResist when tether-break stagger interrupts active lunge_surge or ranged_barrage, while preserving non-telegraph Veilcaster P1 state bit-identically', () => {
+    // 16A. Interrupting an active lunge_surge (telegraphKind=null, surgeTicksLeft=30, kbResist=0.95, vx=12, vy=80, pressureCooldownTicks=0)
+    //      via player final-anchor tether break zeroes vx/vy, restores phase knockbackResist (0.75), and resets pressureCooldownTicks to full interval (270t).
+    {
+      const ironState = createSimState(76101, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 5,
+          name: '铁脊执潮者冲锋断链单测潮',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(5),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'synthetic_surge_anchor', maxHp: 100, speed: 0, armor: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[1]!],
+            },
+          ],
+        }),
+      });
+      stepSim(ironState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const ironBoss = findBoss(ironState);
+      const anchor = ironState.ashers.find((a) => a.kind === 'synthetic_surge_anchor')!;
+      const p3 = TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[2]!;
+      expect(p3.pressure?.kind).toBe('lunge_surge');
+      const expectedCooldown = Math.round(
+        (p3.pressure?.kind === 'lunge_surge' ? p3.pressure.intervalSec : 0) * TICK_RATE,
+      );
+      expect(expectedCooldown).toBe(Math.round(4.5 * TICK_RATE));
+
+      ironBoss.entranceComplete = true;
+      ironBoss.y = 320;
+      ironBoss.formIndex = 3;
+      ironBoss.phaseTransitionTicks = 0;
+      ironBoss.shieldTetherReduction = 0.45;
+      ironBoss.shieldTetherMaxLinks = 2;
+      ironBoss.activeTetherCount = 1;
+      anchor.summonerBossId = ironBoss.id;
+      anchor.y = 420;
+
+      // Seed active lunge_surge (mid-lunge: telegraphKind is null, surgeTicksLeft > 0, elevated surge kbResist & velocity, 0 cooldown)
+      ironBoss.telegraphKind = null;
+      ironBoss.telegraphTicksLeft = 0;
+      ironBoss.telegraphTotalTicks = 0;
+      ironBoss.surgeTicksLeft = 30;
+      ironBoss.kbResist = 0.95;
+      ironBoss.vx = 12;
+      ironBoss.vy = 80;
+      ironBoss.pressureCooldownTicks = 0;
+
+      anchor.hp = 0;
+      const events: SimEvent[] = [
+        {
+          type: 'kill',
+          tick: ironState.tick,
+          targetId: anchor.id,
+          kind: anchor.kind,
+          x: anchor.x,
+          y: anchor.y,
+          radius: anchor.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: anchor.reward,
+        },
+      ];
+      notifySummonedEscortKilled(ironState, anchor, events);
+
+      const breakEv = events.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breakEv?.counterplayBreak).toBe(true);
+      expect(ironBoss.activeTetherCount).toBe(0);
+      expect(ironBoss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(ironBoss.surgeTicksLeft).toBe(0);
+      expect(ironBoss.vx).toBe(0);
+      expect(ironBoss.vy).toBe(0);
+      expect(ironBoss.kbResist).toBe(p3.knockbackResist);
+      expect(ironBoss.pressureCooldownTicks).toBe(expectedCooldown);
+
+      // Stepping past the 18t stagger must NOT immediately restart lunge_surge on tick 1 after stagger
+      ironState.ashers = [ironBoss];
+      for (let t = 0; t < TETHER_BREAK_STAGGER_TICKS + 2; t += 1) {
+        stepSim(ironState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(ironBoss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+      expect(ironBoss.telegraphKind).toBeNull();
+      expect(ironBoss.pressureCooldownTicks).toBeGreaterThan(expectedCooldown - 5);
+    }
+
+    // 16B. Interrupting an active ranged_barrage telegraph resets pressureCooldownTicks & zeroes vx/vy while restoring phase defense stats
+    {
+      const crownState = createSimState(76102, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 20,
+          name: '终烬执潮者齐射断链单测潮',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(20),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'synthetic_barrage_anchor', maxHp: 100, speed: 0, armor: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[1]!],
+            },
+          ],
+        }),
+      });
+      stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const crownBoss = findBoss(crownState);
+      const anchor = crownState.ashers.find((a) => a.kind === 'synthetic_barrage_anchor')!;
+      const p2 = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1]!;
+      expect(p2.pressure?.kind).toBe('ranged_barrage');
+      const expectedBarrageCd = Math.round(
+        (p2.pressure?.kind === 'ranged_barrage' ? p2.pressure.intervalSec : 0) * TICK_RATE,
+      );
+      expect(expectedBarrageCd).toBe(Math.round(6.2 * TICK_RATE));
+
+      crownBoss.entranceComplete = true;
+      crownBoss.y = 320;
+      crownBoss.formIndex = 2;
+      crownBoss.phaseTransitionTicks = 0;
+      crownBoss.shieldTetherReduction = 0.45;
+      crownBoss.shieldTetherMaxLinks = 2;
+      crownBoss.activeTetherCount = 1;
+      anchor.summonerBossId = crownBoss.id;
+      anchor.y = 420;
+
+      crownBoss.telegraphKind = 'ranged_barrage';
+      crownBoss.telegraphTicksLeft = 40;
+      crownBoss.telegraphTotalTicks = 75;
+      crownBoss.telegraphDamageTaken = 90;
+      crownBoss.telegraphShieldDamageTaken = 25;
+      crownBoss.surgeTicksLeft = 0;
+      crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+      crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      crownBoss.kbResist = 0.95;
+      crownBoss.vx = -9;
+      crownBoss.vy = 42;
+      crownBoss.pressureCooldownTicks = 0;
+
+      anchor.hp = 0;
+      const events: SimEvent[] = [
+        {
+          type: 'kill',
+          tick: crownState.tick,
+          targetId: anchor.id,
+          kind: anchor.kind,
+          x: anchor.x,
+          y: anchor.y,
+          radius: anchor.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: anchor.reward,
+        },
+      ];
+      notifySummonedEscortKilled(crownState, anchor, events);
+
+      const breakEv = events.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breakEv?.counterplayBreak).toBe(true);
+      expect(crownBoss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(crownBoss.telegraphKind).toBeNull();
+      expect(crownBoss.telegraphTicksLeft).toBe(0);
+      expect(crownBoss.telegraphTotalTicks).toBe(0);
+      expect(crownBoss.telegraphDamageTaken).toBe(0);
+      expect(crownBoss.telegraphShieldDamageTaken).toBe(0);
+      expect(crownBoss.surgeTicksLeft).toBe(0);
+      expect(crownBoss.vx).toBe(0);
+      expect(crownBoss.vy).toBe(0);
+      expect(crownBoss.kbResist).toBe(p2.knockbackResist);
+      expect(crownBoss.pressureCooldownTicks).toBe(expectedBarrageCd);
+      expect(crownBoss.hardness).toBe(p2.armorHardness);
+      expect(crownBoss.baseHardness).toBe(p2.armorHardness);
+      expect(crownBoss.shieldDamageReduction).toBe(p2.shieldDamageReduction);
+      expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(false);
+    }
+
+    // 16C. Non-telegraph / non-surge Veilcaster P1 tether break (wasActiveTelegraphOrSurge === false)
+    //      preserves vx/vy, kbResist, and pressureCooldownTicks bit-identically (golden hash invariance).
+    {
+      const veilState = createSimState(76103, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: makeVeilcasterSoloTide(),
+      });
+      stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(veilState);
+      boss.x = TURRET_X;
+      boss.y = 300;
+      stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+      const escorts = veilState.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+      expect(escorts.length).toBe(2);
+      const finalAnchor = escorts[0]!;
+      veilState.ashers = [boss, finalAnchor];
+      boss.activeTetherCount = 1;
+
+      // Ensure no active telegraph or surge; plant sentinel vx/vy/kbResist/pressureCooldownTicks
+      boss.telegraphKind = null;
+      boss.telegraphTicksLeft = 0;
+      boss.surgeTicksLeft = 0;
+      boss.vx = 7;
+      boss.vy = 26;
+      boss.kbResist = 0.63;
+      boss.pressureCooldownTicks = 17;
+
+      finalAnchor.hp = 0;
+      const events: SimEvent[] = [
+        {
+          type: 'kill',
+          tick: veilState.tick,
+          targetId: finalAnchor.id,
+          kind: finalAnchor.kind,
+          x: finalAnchor.x,
+          y: finalAnchor.y,
+          radius: finalAnchor.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: finalAnchor.reward,
+        },
+      ];
+      notifySummonedEscortKilled(veilState, finalAnchor, events);
+
+      const breakEv = events.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'shield_tether' &&
+          e.phase === 'trigger' &&
+          e.value === 0,
+      );
+      expect(breakEv?.counterplayBreak).toBe(true);
+      expect(boss.activeTetherCount).toBe(0);
+      expect(boss.chargeInterruptStaggerTicks).toBe(TETHER_BREAK_STAGGER_TICKS);
+      expect(boss.vx).toBe(7);
+      expect(boss.vy).toBe(26);
+      expect(boss.kbResist).toBe(0.63);
+      expect(boss.pressureCooldownTicks).toBe(17);
     }
   });
 });

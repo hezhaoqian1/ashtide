@@ -90,7 +90,7 @@ const CONFIRM_FADE_TAIL_RATIO = 0.35;
 const PROMPT_AIM_DESKTOP = '移动瞄准 · 自动开火';
 const PROMPT_AIM_TOUCH = '按住屏幕拖动瞄准 · 自动开火';
 const PROMPT_THROTTLE_DESKTOP = '滚轮/Q·E 换档 · 红线区 +45%伤';
-const PROMPT_THROTTLE_TOUCH = '点下方 -/+ 换档 · 红线区 +45%伤';
+const PROMPT_THROTTLE_TOUCH = '轻点档位或-/+换档 · 红线 +45%伤';
 const PROMPT_PICK_CARD_DESKTOP = '点击或按 1/2/3 选卡 · 立刻改写打法';
 const PROMPT_PICK_CARD_TOUCH = '轻点一张卡片 · 立刻改写打法';
 

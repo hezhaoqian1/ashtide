@@ -1440,6 +1440,7 @@ export function fillThickLineFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  skipFillStyle = false,
 ): void {
   if (
     !Number.isFinite(x0) ||
@@ -1474,7 +1475,9 @@ export function fillThickLineFast(
     const cy = y1 - ny;
     const ex = x0 - nx;
     const ey = y0 - ny;
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     fillQuadFast(g, ax, ay, bx, by, cx, cy, ex, ey, clipBounds);
     return;
   }
@@ -1498,7 +1501,7 @@ export function fillThickLineFast(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      skipFillStyle,
     );
     return;
   }
@@ -2594,11 +2597,11 @@ export function drawSlagAegisShieldNonFlashCue(
 /**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
  * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
- * - Triple-prong tuning-fork thermal conduits (6 tris)
+ * - Triple-prong tuning-fork thermal conduits (Pass-0 0x0d1015 @ 0.84 dark contour backing + Pass-1 colored prongs => 6 backing + 6 colored tris)
  * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
- * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 tris => 33 tris charging <= 34)
+ * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 backing + 12 colored tris => 33 colored <= 34, 51 total charging)
  * - Forward glowing twin thermal eyes (0 tris)
- * Total: 21 tris idle / 33 tris charging, zero strokePath, WCAG >= 3.0:1, monotonic 0/25/50/100%, clipped via clipBounds.
+ * Total: 27 tris idle (21 colored + 6 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0/25/50/100%, clipped via clipBounds.
  */
 export function drawScorchHexerDetailOverlay(
   g: AshlingVisualGraphicsLike,
@@ -2690,9 +2693,51 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
 
-  // 3. Triple-prong tuning-fork thermal conduits (3 x fillThickLineFast => 6 tris)
+  // 3. Triple-prong tuning-fork thermal conduits:
+  //    Pass-0 batched 0x0d1015 @ 0.84 dark contour backing (+2.2px width, +1.0px coaxial tip pad => WCAG >= 3.05:1 over #464b56 & #bc8025)
+  //    followed by Pass-1 colored prongs (6 backing + 6 colored tris, batched fillStyle, 0 strokePath)
   const sideProngW = 1.7 + 0.5 * charge;
+  const centerProngW = 1.9 + 0.6 * charge;
   const sideProngAlpha = 0.88 + 0.1 * effFlash;
+  const centerProngAlpha = 0.92 + 0.06 * effFlash;
+  g.fillStyle(0x0d1015, 0.84);
+  fillThickLineFast(
+    g,
+    cx - r * 0.48 + 0.07,
+    cy + r * 0.36 - 0.8,
+    cx - r * 0.54 - 0.09,
+    cy + r * 1.04 + 1.0,
+    sideProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  fillThickLineFast(
+    g,
+    cx + r * 0.48 - 0.07,
+    cy + r * 0.36 - 0.8,
+    cx + r * 0.54 + 0.09,
+    cy + r * 1.04 + 1.0,
+    sideProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  fillThickLineFast(
+    g,
+    cx,
+    cy + r * 0.42 - 0.8,
+    cx,
+    cy + r * 1.16 + 1.0,
+    centerProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  g.fillStyle(outerColor, sideProngAlpha);
   fillThickLineFast(
     g,
     cx - r * 0.48,
@@ -2703,6 +2748,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -2714,6 +2760,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -2721,9 +2768,9 @@ export function drawScorchHexerDetailOverlay(
     cy + r * 0.42,
     cx,
     cy + r * 1.16,
-    1.9 + 0.6 * charge,
+    centerProngW,
     coreColor,
-    0.92 + 0.06 * effFlash,
+    centerProngAlpha,
     clipBounds,
   );
 
@@ -5447,7 +5494,7 @@ export function drawAshlingEliteAffixSigil(
       return;
     }
     const maxSpanX = r * 1.75 + 7.5;
-    const minTopY = cy - r - 5.0;
+    const minTopY = cy - r - 7.5;
     const maxBotY = cy - r * 0.52 + 2.5;
     if (
       cx + maxSpanX <= clipBounds.minX ||
@@ -5466,8 +5513,10 @@ export function drawAshlingEliteAffixSigil(
     effFlash > 0
       ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * ASHLING_ELITE_AFFIX_PULSE_HZ)
       : 0;
+  const steadyHex = affix.sigilSteadyAccentHex ?? affix.steadyAccentHex;
+  const flashHex = affix.sigilAccentHex ?? affix.accentHex;
   const sigilColor =
-    effFlash > 0 ? lerpColorHex(affix.steadyAccentHex, affix.accentHex, effFlash) : affix.steadyAccentHex;
+    effFlash > 0 ? lerpColorHex(steadyHex, flashHex, effFlash) : steadyHex;
   const sigilAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
 
   // Shared 0-overlap bilateral outer-shoulder corridor
@@ -5768,20 +5817,38 @@ export function drawAshlingEliteAffixSigil(
     return;
   }
 
-  // 'scorch-wake': Twin swept ember-fang exhaust fins per outer flank
-  const backPad = 1.2;
+  // 'scorch-wake': Bold, hull-tucked twin swept vermilion flame-crest fins per outer flank
+  // Clears ELITE_BRACKET (1.1328r + 1.9), AEGIS_CLAMP (-0.44r - 1.73), and HP_BAR (-r - 7.5)
+  // across r = 10..24 with >= 2.4px perpendicular altitude on both fangs, >= 1.0px beveled backing,
+  // and outer |dx| <= r * 1.56 (including dark backing) for r >= 18 (#12 kiln-ram).
+  const backPad = 1.08;
+  const fgIn = r * 1.1328 + 3.25;
+  const fgOut = Math.max(fgIn + 2.65, r * 1.56 - 2.05);
+  const scorchSpan = fgOut - fgIn;
+  const sTopY = cy - r - 5.1;
+  const sBotY = cy - r * 0.44 - 3.35;
+  const sMidY = (sTopY + sBotY) * 0.5;
+  const sHalfH = (sBotY - sTopY) * 0.5;
+  const p0y = sBotY;
+  const p1y = sMidY + 0.15;
+  const p2y = sMidY + sHalfH * 0.24;
+  const s0y = sMidY - 0.15;
+  const s1y = sTopY;
+  const s2y = sTopY + sHalfH * 0.34;
+  const s1OffX = fgIn + scorchSpan * 0.04;
+  const s2OffX = fgOut - scorchSpan * 0.04;
   // Pass 1: Outward edge-normal beveled-miter dark contour backing (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
-    // Primary flame-fang
+    // Primary lower flame-crest
     if (
       fillExpandedAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.4),
-        botY - 1.0,
-        cx + side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        cx + side * (outX - 0.8),
-        topY + 1.2,
+        cx + side * fgIn,
+        p0y,
+        cx + side * fgIn,
+        p1y,
+        cx + side * fgOut,
+        p2y,
         backPad,
         ASHLING_ELITE_BACKING_HEX,
         ASHLING_ELITE_BACKING_ALPHA,
@@ -5791,16 +5858,16 @@ export function drawAshlingEliteAffixSigil(
     ) {
       pass1Styled = true;
     }
-    // Secondary spark fin
+    // Secondary upper flame-crest
     if (
       fillExpandedAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.2),
-        midY - 0.2,
-        cx + side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        cx + side * (inX + spanX * 0.22),
-        topY + 0.8,
+        cx + side * fgIn,
+        s0y,
+        cx + side * s1OffX,
+        s1y,
+        cx + side * s2OffX,
+        s2y,
         backPad,
         ASHLING_ELITE_BACKING_HEX,
         ASHLING_ELITE_BACKING_ALPHA,
@@ -5811,17 +5878,17 @@ export function drawAshlingEliteAffixSigil(
       pass1Styled = true;
     }
   }
-  // Pass 2: Glowing molten amber-orange ember-fang exhaust fins (1 batched fillStyle call)
+  // Pass 2: Blazing vermilion flame-crest fins (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
     if (
       fillAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.4),
-        botY - 1.0,
-        cx + side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        cx + side * (outX - 0.8),
-        topY + 1.2,
+        cx + side * fgIn,
+        p0y,
+        cx + side * fgIn,
+        p1y,
+        cx + side * fgOut,
+        p2y,
         sigilColor,
         sigilAlpha,
         clipBounds,
@@ -5833,12 +5900,12 @@ export function drawAshlingEliteAffixSigil(
     if (
       fillAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.2),
-        midY - 0.2,
-        cx + side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        cx + side * (inX + spanX * 0.22),
-        topY + 0.8,
+        cx + side * fgIn,
+        s0y,
+        cx + side * s1OffX,
+        s1y,
+        cx + side * s2OffX,
+        s2y,
         sigilColor,
         sigilAlpha,
         clipBounds,

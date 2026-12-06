@@ -286,6 +286,7 @@ const BOSS_ABILITY_THROTTLE_KEYS: Readonly<
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
+export const THERMAL_BRINK_TICK_COOLDOWN_MS = 850;
 export const HEAT_VENT_COOLDOWN_MS = 260;
 export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
@@ -3165,6 +3166,28 @@ export class ProceduralSoundEngine {
     );
     this.setScratchToneFilter(1, 'bandpass', 1950 * pitchScale, undefined, 2.8);
     return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+  }
+
+  playThermalBrinkTick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'thermal_brink_tick',
+      THERMAL_BRINK_TICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle crisp metallic thermal pressure tick on Overheat Brink rising edge (35ms, peakGain <= 0.12, zero-GC)
+    this.setScratchTone(0, 'triangle', 1520, 1880, 0.035, 0.002, 0.068);
+    this.setScratchToneFilter(0, 'bandpass', 2100, undefined, 2.8);
+    this.setScratchNoise(0, 'white', 0.018, 0.001, 0.032, 'bandpass', 3200, 2200, 3.0);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playHeatVent(isKillVent = false): boolean {

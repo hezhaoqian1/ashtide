@@ -137,7 +137,10 @@ describe('OnboardingFlowController', () => {
     expect(throttleDesktop.aimGuideOffset).toBe(0);
     expect(throttleDesktop.promptText).not.toBe(throttleTouch.promptText);
     expect(throttleDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toBe('轻点档位或-/+换档 · 红线 +45%伤');
     expect(throttleTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toContain('档位');
+    expect(throttleTouch.promptText).toContain('-/+');
 
     // Toast fades out cleanly after ONBOARDING_CONFIRM_STEP_MS
     ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
@@ -3201,6 +3204,193 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(computeThrottleCycleDelta(Number.NaN)).toBe(1);
     expect(computeThrottleCycleDelta(Number.POSITIVE_INFINITY)).toBe(1);
     expect(computeThrottleCycleDelta(Number.NEGATIVE_INFINITY)).toBe(1);
+  });
+
+  it('R7B-01: Hold-to-Cool cancels immediately on drag-off past slop without hijacking aim, while keeping jitter inside slop held', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: true });
+    const scratch = createTouchPointerMoveScratch();
+
+    // Establish an existing combat aim coordinate before touching the Cool Pad
+    tracker.onPointerDown({ pointerId: 1, x: 220, y: 500, wasTouch: true, role: 'aim', nowMs: 900 });
+    tracker.onPointerUp(1, 950);
+    expect(tracker.getLastAimPoint()).toEqual({ x: 220, y: 458 });
+
+    // Accidental touch at the top edge of TOUCH_COOL_PAD_HIT_RECT (y=851, 1px below max aim rawY=850)
+    tracker.onPointerDown({
+      pointerId: 10,
+      x: 450,
+      y: 851,
+      wasTouch: true,
+      role: 'cool',
+      nowMs: 1000,
+    });
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.getCoolPointerId()).toBe(10);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    expect(tracker.hasActiveTouchPointer()).toBe(true);
+
+    // 1. Natural finger jitter inside TOUCH_COOL_PAD_HIT_RECT + TOUCH_UPGRADE_TAP_MAX_MOVE_PX (28px) keeps cool held
+    const slopMinX = TOUCH_COOL_PAD_HIT_RECT.x - TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 386
+    const slopMaxX =
+      TOUCH_COOL_PAD_HIT_RECT.x + TOUCH_COOL_PAD_HIT_RECT.w + TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 560
+    const slopMinY = TOUCH_COOL_PAD_HIT_RECT.y - TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 823
+    const slopMaxY =
+      TOUCH_COOL_PAD_HIT_RECT.y + TOUCH_COOL_PAD_HIT_RECT.h + TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 933
+    const jitterPoints = [
+      { x: 440, y: 845 },
+      { x: 490, y: 880 },
+      { x: slopMinX, y: slopMinY },
+      { x: slopMaxX, y: slopMaxY },
+    ];
+    for (let i = 0; i < jitterPoints.length; i += 1) {
+      const pt = jitterPoints[i]!;
+      const res = tracker.onPointerMove(
+        {
+          pointerId: 10,
+          x: pt.x,
+          y: pt.y,
+          isDown: true,
+          wasTouch: true,
+          nowMs: 1005 + i * 5,
+        },
+        scratch,
+      );
+      expect(res).toBe(scratch);
+      expect(res).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.getCoolPointerId()).toBe(10);
+      expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    }
+
+    // 2. Transient non-finite coords do not spuriously cancel hold-to-cool
+    tracker.onPointerMove({
+      pointerId: 10,
+      x: Number.NaN,
+      y: 400,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1030,
+    });
+    tracker.onPointerMove({
+      pointerId: 10,
+      x: 450,
+      y: Number.POSITIVE_INFINITY,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1035,
+    });
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+
+    // 3. Dragging thumb onto the highway (270, 400) immediately ends cool hold and captures pointer as UI (no aim hijack)
+    const dragOff = tracker.onPointerMove(
+      {
+        pointerId: 10,
+        x: 270,
+        y: 400,
+        isDown: true,
+        wasTouch: true,
+        nowMs: 1050,
+      },
+      scratch,
+    );
+    expect(dragOff).toBe(scratch);
+    expect(dragOff).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.getCoolPointerId()).toBeNull();
+    expect(tracker.isUiPointerCaptured(10)).toBe(true);
+    expect(tracker.hasActiveTouchPointer()).toBe(true);
+    expect(tracker.getLastAimPoint()).toEqual({ x: 220, y: 458 });
+
+    // Dragging back onto the Cool Pad without lifting does NOT re-arm cool or hijack aim
+    const dragBack = tracker.onPointerMove({
+      pointerId: 10,
+      x: 470,
+      y: 870,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1080,
+    });
+    expect(dragBack).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.isUiPointerCaptured(10)).toBe(true);
+
+    // Lifting cleans uiCapturedPointerIds and activeTouchPointerIds
+    tracker.onPointerUp(10, 1100);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+
+    // 4. Exact 1px-outside slop boundary cancels on all 4 edges; onPointerCancel / lost pointerup clean up without leaking
+    const outOfSlopCases = [
+      { id: 11, x: 450, y: slopMinY - 1, cleanup: 'cancel' as const },
+      { id: 12, x: slopMinX - 1, y: 870, cleanup: 'up' as const },
+      { id: 13, x: 450, y: slopMaxY + 1, cleanup: 'move_up' as const },
+      { id: 14, x: slopMaxX + 1, y: 870, cleanup: 'cancel' as const },
+    ];
+    for (const c of outOfSlopCases) {
+      tracker.onPointerDown({ pointerId: c.id, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      const res = tracker.onPointerMove({
+        pointerId: c.id,
+        x: c.x,
+        y: c.y,
+        isDown: true,
+        wasTouch: true,
+        nowMs: 1210,
+      });
+      expect(res.updatedAim).toBe(false);
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isUiPointerCaptured(c.id)).toBe(true);
+      if (c.cleanup === 'cancel') {
+        tracker.onPointerCancel(c.id, 1220);
+      } else if (c.cleanup === 'up') {
+        tracker.onPointerUp(c.id, 1220);
+      } else {
+        tracker.onPointerMove({
+          pointerId: c.id,
+          x: c.x,
+          y: c.y,
+          isDown: false,
+          wasTouch: true,
+          nowMs: 1220,
+        });
+      }
+      expect(tracker.isUiPointerCaptured(c.id)).toBe(false);
+    }
+
+    // Lost pointerup (isDown: false) outside slop deletes from coolPointerIds without leaking into uiCapturedPointerIds
+    tracker.onPointerDown({ pointerId: 15, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1300 });
+    tracker.onPointerMove({ pointerId: 15, x: 200, y: 300, isDown: false, wasTouch: true, nowMs: 1310 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.isUiPointerCaptured(15)).toBe(false);
+
+    // 5. Multi-touch isolation: dragging off one cool finger preserves second cool finger and concurrent aim finger
+    tracker.onPointerDown({ pointerId: 21, x: 200, y: 500, wasTouch: true, role: 'aim', nowMs: 1400 });
+    tracker.onPointerDown({ pointerId: 22, x: 460, y: 870, wasTouch: true, role: 'cool', nowMs: 1410 });
+    tracker.onPointerDown({ pointerId: 23, x: 490, y: 880, wasTouch: true, role: 'cool', nowMs: 1420 });
+    tracker.onPointerMove({ pointerId: 22, x: 270, y: 400, isDown: true, wasTouch: true, nowMs: 1430 });
+    expect(tracker.isUiPointerCaptured(22)).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.getCoolPointerId()).toBe(23);
+    tracker.onPointerMove({ pointerId: 23, x: 270, y: 400, isDown: true, wasTouch: true, nowMs: 1440 });
+    expect(tracker.isUiPointerCaptured(23)).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    const aimMove = tracker.onPointerMove({
+      pointerId: 21,
+      x: 340,
+      y: 420,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1450,
+    });
+    expect(aimMove).toEqual({ updatedAim: true, aimX: 340, aimY: 378 });
+    expect(tracker.getAimPointerId()).toBe(21);
+    tracker.onPointerUp(21, 1460);
+    tracker.onPointerUp(22, 1460);
+    tracker.onPointerUp(23, 1460);
+    expect(tracker.isUiPointerCaptured(22)).toBe(false);
+    expect(tracker.isUiPointerCaptured(23)).toBe(false);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
