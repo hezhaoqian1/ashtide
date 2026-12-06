@@ -714,7 +714,8 @@ describe('R62 Canvas2D Elite Affix Propagation & Bilateral Shoulder-Wing Renderi
       expect(lFgBox.minY).toBeCloseTo(rFgBox.minY, 2);
       expect(lFgBox.maxY).toBeCloseTo(rFgBox.maxY, 2);
 
-      const expectedHex = ASHLING_ELITE_AFFIX_BY_ID[affixId].accentHex;
+      const affixDef = ASHLING_ELITE_AFFIX_BY_ID[affixId];
+      const expectedHex = affixDef.sigilAccentHex ?? affixDef.accentHex;
       const actualHex = parseCssHex(fgOps[0]!.color);
       expect(actualHex).toBe(expectedHex);
       fgColorSet.add(fgOps[0]!.color.toUpperCase());

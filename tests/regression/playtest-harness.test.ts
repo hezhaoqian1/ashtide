@@ -157,10 +157,26 @@ function makeSampleRunReport(overrides?: {
   readonly screenshots?: PlaytestRunReport['screenshots'];
   readonly consoleErrors?: PlaytestRunReport['consoleErrors'];
 }): PlaytestRunReport {
-  const zeroStats = { count: 10, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 };
+  const makeFrameStats = (count: number) =>
+    count > 0
+      ? { count, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 }
+      : { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
   const mode = overrides?.mode ?? 'normal';
   const policy = overrides?.policy ?? 'tactical';
   const sampleTurret = overrides?.gameplay?.turretId ?? 'ashrain';
+  const combatFrames = overrides?.gameplay?.combatFrames ?? 28000;
+  const measuredFrames = overrides?.gameplay?.measuredFrames ?? Math.max(32000, combatFrames);
+  const targetRedlineRatio = overrides?.gameplay?.redlineFrameRatio ?? 0.75;
+  const derivedRedlineFrames =
+    overrides?.gameplay?.redlineFrames ??
+    Math.min(combatFrames, Math.max(0, Math.round(combatFrames * targetRedlineRatio)));
+  const derivedRedlineFrameRatio =
+    overrides?.gameplay?.redlineFrameRatio ??
+    (combatFrames > 0 ? Number((derivedRedlineFrames / combatFrames).toFixed(4)) : 0);
+  const derivedThrottleTierFrames: readonly [number, number, number, number] =
+    overrides?.gameplay?.throttleTierFrames ??
+    (combatFrames === 28000 ? [4000, 18000, 5000, 1000] : [0, combatFrames, 0, 0]);
+  const hitstopFrozenFrames = 0;
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: 'victory',
     turretId: sampleTurret,
@@ -172,9 +188,9 @@ function makeSampleRunReport(overrides?: {
     startTide: null,
     finalTide: 20,
     finalTick: 32000,
-    renderedFrames: 32000,
+    renderedFrames: measuredFrames,
     warmupFrames: 0,
-    measuredFrames: 32000,
+    measuredFrames,
     kills: 420,
     finalHp: 96,
     maxHp: 126,
@@ -183,12 +199,12 @@ function makeSampleRunReport(overrides?: {
     throttleDownCount: 12,
     throttleUpCount: 14,
     observedThrottleChanges: 26,
-    combatFrames: 28000,
-    redlineFrames: 21000,
-    redlineFrameRatio: 0.75,
+    combatFrames,
+    redlineFrames: derivedRedlineFrames,
+    redlineFrameRatio: derivedRedlineFrameRatio,
     overheatedFrames: 0,
     overheatedFrameRatio: 0,
-    throttleTierFrames: [4000, 18000, 5000, 1000],
+    throttleTierFrames: derivedThrottleTierFrames,
     upgradesPickedCount: 0,
     upgradesPicked: [],
     appliedUpgrades: [],
@@ -283,22 +299,22 @@ function makeSampleRunReport(overrides?: {
       combatWallDurationMs: 11800,
       screenshotPauseMs: 0,
       warmupFrames: 0,
-      measuredFrames: 32000,
-      hitstopFrozenFrames: 0,
+      measuredFrames: gameplay.measuredFrames,
+      hitstopFrozenFrames,
       hitstopFrozenFrameRatio: 0,
       effectiveFps: 2666.67,
       combatEffectiveFps: 2711.86,
-      rafDtMs: zeroStats,
-      frameWorkMs: zeroStats,
-      combatRafDtMs: zeroStats,
-      combatFrameWorkMs: zeroStats,
-      simActiveCombatFrameWorkMs: zeroStats,
+      rafDtMs: makeFrameStats(gameplay.measuredFrames),
+      frameWorkMs: makeFrameStats(gameplay.measuredFrames),
+      combatRafDtMs: makeFrameStats(gameplay.combatFrames),
+      combatFrameWorkMs: makeFrameStats(gameplay.combatFrames),
+      simActiveCombatFrameWorkMs: makeFrameStats(Math.max(0, gameplay.combatFrames - hitstopFrozenFrames)),
       perfByTide: {
         '1': {
           combatFrames: 1100,
-          frameWorkMs: zeroStats,
+          frameWorkMs: makeFrameStats(1100),
           simActiveCombatFrames: 1100,
-          simActiveFrameWorkMs: zeroStats,
+          simActiveFrameWorkMs: makeFrameStats(1100),
           peakConcurrent: 12,
         },
       },
@@ -16969,6 +16985,9 @@ describe('Playtest Harness Regression Suite', () => {
       expect(lanceProbe.overheats, 'ashlance+#22+#02+#55 must maintain 0 overheats').toBe(0);
       expect(lanceProbe.redlineRatio, 'ashlance+#22+#02+#55 must sustain strong Redline uptime').toBeGreaterThanOrEqual(0.5);
       expect(lanceProbe.maxShiftsIn1Sec, 'ashlance+#22+#02+#55 must not burst >=4 shifts/sec').toBeLessThanOrEqual(3);
+      expect(Number.isFinite(lanceProbe.minOppositeShiftGapTicks), 'ashlance+#22+#02+#55 must perform non-vacuous opposite shifts').toBe(true);
+      expect(lanceProbe.minOppositeShiftGapTicks, 'ashlance+#22+#02+#55 opposite shift gap must stay >=12t').toBeGreaterThanOrEqual(12);
+      expect(lanceProbe.totalHoldPulses, 'ashlance+#22+#02+#55 must exercise non-vacuous RMB hold pulses').toBeGreaterThan(0);
       expect(lanceProbe.oneTickHoldPulses, 'ashlance+#22+#02+#55 must emit ZERO 1-tick (17ms) RMB micro-flickers').toBe(0);
       expect(lanceProbe.shortHoldPulseRatio, 'ashlance+#22+#02+#55 <=2t RMB pulse ratio must stay <= 0.15').toBeLessThanOrEqual(0.15);
 
@@ -16980,6 +16999,9 @@ describe('Playtest Harness Regression Suite', () => {
       expect(rainProbe.overheats, 'ashrain+#22+#02+#21 must maintain 0 overheats').toBe(0);
       expect(rainProbe.redlineRatio, 'ashrain+#22+#02+#21 must sustain strong Redline uptime').toBeGreaterThanOrEqual(0.5);
       expect(rainProbe.maxShiftsIn1Sec, 'ashrain+#22+#02+#21 must not burst >=4 shifts/sec').toBeLessThanOrEqual(3);
+      expect(Number.isFinite(rainProbe.minOppositeShiftGapTicks), 'ashrain+#22+#02+#21 must perform non-vacuous opposite shifts').toBe(true);
+      expect(rainProbe.minOppositeShiftGapTicks, 'ashrain+#22+#02+#21 opposite shift gap must stay >=12t').toBeGreaterThanOrEqual(12);
+      expect(rainProbe.totalHoldPulses, 'ashrain+#22+#02+#21 must exercise non-vacuous RMB hold pulses').toBeGreaterThan(0);
       expect(rainProbe.oneTickHoldPulses, 'ashrain+#22+#02+#21 must emit ZERO 1-tick (17ms) RMB micro-flickers').toBe(0);
       expect(rainProbe.shortHoldPulseRatio, 'ashrain+#22+#02+#21 <=2t RMB pulse ratio must stay <= 0.15').toBeLessThanOrEqual(0.15);
 
@@ -17184,7 +17206,7 @@ describe('Playtest Harness Regression Suite', () => {
         ['chassis-redline-governor'],
       );
       expect(holdTick1.holdFire, '1 tick later (85.8%) must hold RMB for >=4t smooth cooling breath').toBe(true);
-      const holdBreachBypass = bot.decideThrottleAction(
+      const holdFrontlineStillHeld = bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
@@ -17200,7 +17222,24 @@ describe('Playtest Harness Regression Suite', () => {
         holdDwellCtrl,
         ['chassis-redline-governor'],
       );
-      expect(holdBreachBypass.holdFire, 'emergency wall breach (simY=660) must immediately bypass RMB holdFire dwell').toBe(false);
+      expect(holdFrontlineStillHeld.holdFire, 'frontline enemy (simY=660 < 740) must NOT break RMB holdFire dwell into micro-flickers').toBe(true);
+      const holdBreachBypass = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 203,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4753, kind: 'ash-dragger', simX: 270, simY: 750 })],
+          turret: { heat: 85.0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        holdDwellCtrl,
+        ['chassis-redline-governor'],
+      );
+      expect(holdBreachBypass.holdFire, 'rising-edge imminent wall breach (360->750 >= 740) must immediately bypass RMB holdFire dwell').toBe(false);
 
       // Cross-tide transition (tide 9 -> 10, tick 5000 -> 5001) & backward tick reset (tick 5000 -> 1)
       // MUST clear both shift dwell / pending ack AND RMB holdFire dwell cleanly for ALL loadouts (even cardless)!
@@ -17829,6 +17868,633 @@ describe('Playtest Harness Regression Suite', () => {
         ),
         'blank-VM bot must honor injected cardExcludedTurrets (#12 on tidereel -> score 5 < 10)',
       ).toBe(1);
+    });
+  });
+
+  describe('40. R48-A Bot Realism (Commit E5 Scorch-Wake + Frontline Pacing)', () => {
+    const ALL_SIX_TURRETS: readonly TurretId[] = [
+      'ashrain',
+      'ashlance',
+      'tidereel',
+      'mawbore',
+      'ridgebreaker',
+      'cinderlob',
+    ];
+
+    it('[R48-A1] handles Commit E5 kiln-ram-scorch-wake (1.08x speed, +12 breach heat, aim priority) with 0 overheats across all 6 turrets under 1-tick lag', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+
+      // (a) estimateAsherWorldSpeed honors 1.08x on scorch-wake (un-enraged & enraged, name & eliteAffix, non-Boss only)
+      const ssotScorchSpec = applyEliteAffixToSpec(
+        makeDataAsherSpec('kiln-ram', 13),
+        'scorch-wake',
+        13,
+      );
+      const baseRamSpeed = bot.estimateAsherWorldSpeed(
+        makeAsher({ id: 4801, kind: 'kiln-ram', name: '焦炉撞角', hp: 220, maxHp: 220, simY: 400 }),
+        [],
+      );
+      const namedScorchRamSpeed = bot.estimateAsherWorldSpeed(
+        makeAsher({ id: 4802, kind: 'kiln-ram', name: '灼尾·焦炉撞角', hp: 253, maxHp: 253, simY: 400 }),
+        [],
+      );
+      const affixScorchRam: TelemetryAsherSnapshot & { readonly eliteAffix: string } = {
+        ...makeAsher({ id: 4803, kind: 'kiln-ram', name: '焦炉撞角', hp: 253, maxHp: 253, simY: 400 }),
+        eliteAffix: 'scorch-wake',
+      };
+      const enragedScorchRamSpeed = bot.estimateAsherWorldSpeed(
+        makeAsher({ id: 4804, kind: 'kiln-ram', name: '灼尾·焦炉撞角', hp: 100, maxHp: 253, simY: 400 }),
+        [],
+      );
+      const bossWithScorchAffix: TelemetryAsherSnapshot & { readonly eliteAffix: string } = {
+        ...makeAsher({
+          id: 4805,
+          kind: 'tidebringer-ironspine',
+          name: '灼尾·铁脊执潮者',
+          isBoss: true,
+          formIndex: 1,
+          simY: 360,
+        }),
+        eliteAffix: 'scorch-wake',
+      };
+
+      expect(namedScorchRamSpeed, 'named scorch-wake kiln-ram speed must equal base * 1.08').toBeCloseTo(
+        baseRamSpeed * 1.08,
+        4,
+      );
+      expect(namedScorchRamSpeed, 'scorch-wake kiln-ram speed must match SSOT applyEliteAffixToSpec').toBeCloseTo(
+        ssotScorchSpec.speed,
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(affixScorchRam, []), 'eliteAffix="scorch-wake" must equal base * 1.08').toBeCloseTo(
+        baseRamSpeed * 1.08,
+        4,
+      );
+      expect(enragedScorchRamSpeed, 'enraged scorch-wake kiln-ram must stack 2.2x * 1.08x = 57.024').toBeCloseTo(
+        baseRamSpeed * 2.2 * 1.08,
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(bossWithScorchAffix, []), 'Boss must NOT inherit scorch-wake 1.08x').toBeCloseTo(
+        28,
+        4,
+      );
+
+      // (b) Near-wall scorch-wake (simY >= 580) outscores an equivalent non-elite kiln-ram across ALL 6 turrets
+      const regularRam = makeAsher({
+        id: 4810,
+        kind: 'kiln-ram',
+        name: '焦炉撞角',
+        simX: TURRET_X - 95,
+        simY: 600,
+        hp: 250,
+        maxHp: 250,
+        radius: 18,
+      });
+      const scorchWakeRam = makeAsher({
+        id: 4811,
+        kind: 'kiln-ram',
+        name: '灼尾·焦炉撞角',
+        simX: TURRET_X + 95,
+        simY: 600,
+        hp: 250,
+        maxHp: 250,
+        radius: 18,
+      });
+      for (const tid of ALL_SIX_TURRETS) {
+        const aim = bot.decideAim('tactical', tid, [regularRam, scorchWakeRam], []);
+        expect(
+          aim.aimX,
+          `${tid} must prioritize near-wall scorch-wake kiln-ram (simX=${scorchWakeRam.simX}) over equivalent non-elite kiln-ram (simX=${regularRam.simX})`,
+        ).toBeGreaterThan(TURRET_X + 20);
+      }
+
+      // (c) Real 1-tick-lag stepSim trial across ALL 6 turrets (cardless) + #22 redline-governor eligible turrets:
+      // approaching un-enraged and enraged kiln-ram-scorch-wake elites breach (+12 heat each) -> 0 overheats!
+      const runScorchWakeBreachTrial = (
+        turretId: TurretId,
+        cards: readonly string[],
+      ): { overheats: number; scorchBreaches: number; maxHeatObserved: number } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261206, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 40,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 13;
+        for (const cid of cards) {
+          expect(applyUpgradeCard(sim, cid, ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        }
+        // Persistent backline anchor keeps turret hot in Redline & ensures hasRemainingTideThreats === true on breach
+        const anchor = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 13), TURRET_X - 70, [], 380);
+        anchor.hp = 5_000_000;
+        anchor.maxHp = 5_000_000;
+        anchor.shield = 0;
+        anchor.maxShield = 0;
+        anchor.speed = 0;
+        anchor.vy = 0;
+        anchor.kbResist = 1;
+
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let scorchBreaches = 0;
+        let maxHeatObserved = 0;
+        const scorchIds = new Set<number>();
+
+        const spawnScorchRam = (enraged: boolean, laneX: number): void => {
+          const elite = spawnAsherFromSpec(sim, ssotScorchSpec, laneX, [], 580);
+          elite.maxHp = 500_000;
+          elite.hp = enraged ? 220_000 : 500_000;
+          elite.kbResist = 1;
+          scorchIds.add(elite.id);
+        };
+
+        for (let t = 0; t < 1100; t += 1) {
+          anchor.y = 380;
+          anchor.hp = 5_000_000;
+          if (t === 150) {
+            spawnScorchRam(false, TURRET_X + 70);
+          } else if (t === 700) {
+            spawnScorchRam(true, TURRET_X + 70);
+          }
+
+          const ashers: TelemetryAsherSnapshot[] = [];
+          for (let i = 0; i < sim.ashers.length; i += 1) {
+            const a = sim.ashers[i]!;
+            if (!(a.hp > 0)) continue;
+            ashers.push(
+              makeAsher({
+                id: a.id,
+                kind: a.kind,
+                name: a.name,
+                isBoss: a.isBoss,
+                formIndex: a.formIndex,
+                simX: a.x,
+                simY: a.y,
+                radius: a.radius,
+                hp: a.hp,
+                maxHp: a.maxHp,
+                shield: a.shield,
+              }),
+            );
+          }
+
+          const aim = bot.decideAim('tactical', turretId, ashers, cards);
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: sim.tide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: aim.hasEngageable,
+              aimHoldFire: aim.holdFire,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
+              ashers,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cards,
+          );
+
+          const tierToApply = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+
+          const wasOh = sim.turret.overheated;
+          const prevBreaches = sim.tideState.breachedInTide;
+          stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !(dec.holdFire || aim.holdFire),
+            throttleTier: tierToApply,
+          });
+          if (sim.tideState.breachedInTide > prevBreaches) {
+            scorchBreaches += sim.tideState.breachedInTide - prevBreaches;
+          }
+          if (sim.turret.heat > maxHeatObserved) {
+            maxHeatObserved = sim.turret.heat;
+          }
+          if (!wasOh && sim.turret.overheated) {
+            overheats += 1;
+          }
+        }
+        return { overheats, scorchBreaches, maxHeatObserved };
+      };
+
+      for (const tid of ALL_SIX_TURRETS) {
+        const res = runScorchWakeBreachTrial(tid, []);
+        expect(res.scorchBreaches, `${tid} (cardless) trial must register >=2 real scorch-wake breaches`).toBeGreaterThanOrEqual(2);
+        expect(res.overheats, `${tid} (cardless) must achieve 0 overheats across kiln-ram-scorch-wake +12 breach heat`).toBe(0);
+      }
+
+      for (const tid of ['ashrain', 'ashlance', 'tidereel'] as const) {
+        const res = runScorchWakeBreachTrial(tid, ['chassis-redline-governor', 'chassis-kill-vent']);
+        expect(res.scorchBreaches, `${tid}+#22+#02 trial must register >=2 real scorch-wake breaches`).toBeGreaterThanOrEqual(2);
+        expect(res.overheats, `${tid}+#22+#02 must achieve 0 overheats across kiln-ram-scorch-wake +12 breach heat`).toBe(0);
+      }
+    });
+
+    it('[R48-A2] enforces frontline simY>=640 shift/RMB pacing, cold same-direction >=4t shift gap, and rising-edge wall-breach RMB bypass with 0 overheats', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+
+      const runFrontlinePacingProbe = (
+        turretId: TurretId,
+        cards: readonly string[],
+        includeCloseSpecial: boolean,
+      ): {
+        overheats: number;
+        totalShifts: number;
+        maxShiftsIn1Sec: number;
+        minOppositeShiftGapTicks: number;
+        oppositeShiftCount: number;
+        minSameDirShiftGapTicks: number;
+        coldSameDirShiftCount: number;
+        minColdSameDirShiftGapTicks: number;
+        totalHoldPulses: number;
+        oneTickHoldPulses: number;
+        shortHoldPulseRatio: number;
+      } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261206, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 13;
+        for (const cid of cards) {
+          expect(applyUpgradeCard(sim, cid, ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        }
+        const frontline = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 13), TURRET_X, [], 650);
+        frontline.hp = 5_000_000;
+        frontline.maxHp = 5_000_000;
+        frontline.shield = 0;
+        frontline.maxShield = 0;
+        frontline.speed = 0;
+        frontline.vy = 0;
+        frontline.kbResist = 1;
+
+        let enragedRam: (typeof sim.ashers)[number] | null = null;
+        if (includeCloseSpecial) {
+          enragedRam = spawnAsherFromSpec(sim, makeDataAsherSpec('kiln-ram', 13), TURRET_X + 60, [], 650);
+          enragedRam.maxHp = 5_000_000;
+          enragedRam.hp = 2_000_000;
+          enragedRam.speed = 0;
+          enragedRam.vy = 0;
+          enragedRam.kbResist = 1;
+        }
+
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        const shiftEvents: Array<{ tick: number; action: 'up' | 'down'; heatRatio: number }> = [];
+        const holdPulseLengths: number[] = [];
+        let activeHoldLen = 0;
+        const totalTicks = 1800;
+
+        for (let t = 0; t < totalTicks; t += 1) {
+          frontline.y = 650;
+          frontline.hp = 5_000_000;
+          const ashers: TelemetryAsherSnapshot[] = [
+            makeAsher({
+              id: frontline.id,
+              kind: frontline.kind,
+              name: frontline.name,
+              simX: frontline.x,
+              simY: frontline.y,
+              hp: frontline.hp,
+              maxHp: frontline.maxHp,
+              radius: frontline.radius,
+            }),
+          ];
+          if (enragedRam !== null) {
+            enragedRam.y = 650;
+            enragedRam.hp = 2_000_000;
+            ashers.push(
+              makeAsher({
+                id: enragedRam.id,
+                kind: enragedRam.kind,
+                name: enragedRam.name,
+                simX: enragedRam.x,
+                simY: enragedRam.y,
+                hp: enragedRam.hp,
+                maxHp: enragedRam.maxHp,
+                radius: enragedRam.radius,
+              }),
+            );
+          }
+
+          const heatRatioNow = sim.turret.heat / sim.turret.spec.maxHeat;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: sim.tide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              aimX: TURRET_X,
+              aimY: 650,
+              ashers,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          if (dec.action === 'up' || dec.action === 'down') {
+            shiftEvents.push({ tick: t, action: dec.action, heatRatio: heatRatioNow });
+          }
+          if (dec.holdFire) {
+            activeHoldLen += 1;
+          } else if (activeHoldLen > 0) {
+            holdPulseLengths.push(activeHoldLen);
+            activeHoldLen = 0;
+          }
+
+          const tierToApply = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+
+          const wasOh = sim.turret.overheated;
+          stepSim(sim, {
+            aimX: TURRET_X,
+            aimY: 650,
+            holdFire: !dec.holdFire,
+            throttleTier: tierToApply,
+          });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+        }
+        if (activeHoldLen > 0) holdPulseLengths.push(activeHoldLen);
+
+        let maxShiftsIn1Sec = 0;
+        for (let i = 0; i < shiftEvents.length; i += 1) {
+          let count = 0;
+          for (let j = i; j < shiftEvents.length && shiftEvents[j]!.tick - shiftEvents[i]!.tick < 60; j += 1) {
+            count += 1;
+          }
+          if (count > maxShiftsIn1Sec) maxShiftsIn1Sec = count;
+        }
+
+        let minOppositeShiftGapTicks = Infinity;
+        let oppositeShiftCount = 0;
+        let minSameDirShiftGapTicks = Infinity;
+        let coldSameDirShiftCount = 0;
+        let minColdSameDirShiftGapTicks = Infinity;
+        for (let i = 1; i < shiftEvents.length; i += 1) {
+          const prev = shiftEvents[i - 1]!;
+          const curr = shiftEvents[i]!;
+          const gap = curr.tick - prev.tick;
+          if (curr.action !== prev.action) {
+            oppositeShiftCount += 1;
+            if (gap < minOppositeShiftGapTicks) minOppositeShiftGapTicks = gap;
+          } else {
+            if (gap < minSameDirShiftGapTicks) minSameDirShiftGapTicks = gap;
+            if (curr.heatRatio < 0.55) {
+              coldSameDirShiftCount += 1;
+              if (gap < minColdSameDirShiftGapTicks) minColdSameDirShiftGapTicks = gap;
+            }
+          }
+        }
+
+        const oneTickHoldPulses = holdPulseLengths.filter((len) => len === 1).length;
+        const shortHoldPulses = holdPulseLengths.filter((len) => len <= 2).length;
+        const shortHoldPulseRatio =
+          holdPulseLengths.length > 0 ? shortHoldPulses / holdPulseLengths.length : 0;
+
+        return {
+          overheats,
+          totalShifts: shiftEvents.length,
+          maxShiftsIn1Sec,
+          minOppositeShiftGapTicks,
+          oppositeShiftCount,
+          minSameDirShiftGapTicks,
+          coldSameDirShiftCount,
+          minColdSameDirShiftGapTicks,
+          totalHoldPulses: holdPulseLengths.length,
+          oneTickHoldPulses,
+          shortHoldPulseRatio,
+        };
+      };
+
+      const frontlineCases: ReadonlyArray<{
+        readonly label: string;
+        readonly turretId: TurretId;
+        readonly cards: readonly string[];
+        readonly includeCloseSpecial: boolean;
+      }> = [
+        {
+          label: 'ashrain+#22+#02+#21 frontline+enraged-ram',
+          turretId: 'ashrain',
+          cards: ['chassis-redline-governor', 'chassis-kill-vent', 'chassis-gearshift-surge'],
+          includeCloseSpecial: true,
+        },
+        {
+          label: 'ashlance+#22+#02+#55 frontline',
+          turretId: 'ashlance',
+          cards: ['chassis-redline-governor', 'chassis-kill-vent', 'chassis-shoulder-autocannon'],
+          includeCloseSpecial: false,
+        },
+        {
+          label: 'cinderlob cardless frontline+enraged-ram',
+          turretId: 'cinderlob',
+          cards: [],
+          includeCloseSpecial: true,
+        },
+      ];
+
+      for (const tc of frontlineCases) {
+        const res = runFrontlinePacingProbe(tc.turretId, tc.cards, tc.includeCloseSpecial);
+        expect(res.overheats, `${tc.label}: must maintain 0 overheats`).toBe(0);
+        expect(res.totalShifts, `${tc.label}: must execute non-vacuous shifts`).toBeGreaterThan(0);
+        expect(res.maxShiftsIn1Sec, `${tc.label}: must not burst >=4 shifts/sec on frontline`).toBeLessThanOrEqual(3);
+        if (res.oppositeShiftCount > 0) {
+          expect(res.minOppositeShiftGapTicks, `${tc.label}: opposite shift gap must stay >=12t on frontline`).toBeGreaterThanOrEqual(12);
+        }
+        if (res.coldSameDirShiftCount > 0) {
+          expect(res.minColdSameDirShiftGapTicks, `${tc.label}: cold tide-start same-dir gap must stay >=4t`).toBeGreaterThanOrEqual(4);
+        }
+        if (Number.isFinite(res.minSameDirShiftGapTicks)) {
+          expect(res.minSameDirShiftGapTicks, `${tc.label}: all same-dir shift gaps must stay >=4t`).toBeGreaterThanOrEqual(4);
+        }
+        expect(res.oneTickHoldPulses, `${tc.label}: must emit ZERO 1-tick RMB micro-flickers on frontline`).toBe(0);
+        expect(res.shortHoldPulseRatio, `${tc.label}: <=2t RMB pulse ratio must stay <=0.10 on frontline`).toBeLessThanOrEqual(0.1);
+      }
+
+      // Deterministic unit boundary checks:
+      // 1. Cold same-direction shift (<0.55 heat): blocked at 3t, allowed at 4t
+      const coldCtrl = bot.createControllerState();
+      const coldUp0 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 10,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4820, kind: 'slag-carapace', simX: TURRET_X, simY: 650 })],
+          turret: { heat: 10, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        coldCtrl,
+        [],
+      );
+      expect(coldUp0.action).toBe('up');
+      const coldUpBlocked3 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 13, // 3t < 4t cold same-dir dwell
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4820, kind: 'slag-carapace', simX: TURRET_X, simY: 650 })],
+          turret: { heat: 15, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        coldCtrl,
+        [],
+      );
+      expect(coldUpBlocked3.action, 'cold same-dir shift at 3t (<4t floor) must be held even at simY=650').toBe('none');
+      const coldUpAllowed4 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 14, // exact 4t floor
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4820, kind: 'slag-carapace', simX: TURRET_X, simY: 650 })],
+          turret: { heat: 15, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        coldCtrl,
+        [],
+      );
+      expect(coldUpAllowed4.action, 'cold same-dir shift at exact 4t floor must be allowed').toBe('up');
+
+      // 2. Sustained simY=750 wall presence does NOT oscillate RMB dwell, while rising-edge 360->750 DOES bypass!
+      const wallStayCtrl = bot.createControllerState();
+      const wallHold0 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 500,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4821, kind: 'slag-carapace', simX: TURRET_X, simY: 750 })],
+          turret: { heat: 87.0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        wallStayCtrl,
+        ['chassis-redline-governor'],
+      );
+      expect(wallHold0.holdFire, 'hot T0 near #22 cliff initiates RMB hold even at simY=750').toBe(true);
+      const wallHold1 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 501,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4821, kind: 'slag-carapace', simX: TURRET_X, simY: 750 })],
+          turret: { heat: 85.4, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        wallStayCtrl,
+        ['chassis-redline-governor'],
+      );
+      expect(wallHold1.holdFire, 'sustained simY=750 (non-rising-edge) must NOT flicker RMB off after 1 tick').toBe(true);
+    });
+
+    it('[R48-A3] makeSampleRunReport produces mathematically consistent frame counts and redlineFrames without legacy stub exemptions', () => {
+      const reports = [
+        makeSampleRunReport(),
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            turretId: 'cinderlob',
+            policy: 'tactical',
+            outcome: 'victory',
+            finalTide: 20,
+            combatFrames: 1000,
+            throttleTierFrames: [280, 520, 150, 50],
+          },
+        }),
+        makeSampleRunReport({
+          policy: 'dumb',
+          gameplay: {
+            turretId: 'ashrain',
+            policy: 'dumb',
+            outcome: 'defeat',
+            finalTide: 11,
+            combatFrames: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+          },
+        }),
+      ];
+
+      for (let i = 0; i < reports.length; i += 1) {
+        const rep = reports[i]!;
+        const expectedSimActive = rep.gameplay.combatFrames - rep.performance.hitstopFrozenFrames;
+        expect(rep.performance.combatFrameWorkMs.count, `sample[${i}] combatFrameWorkMs.count must equal combatFrames`).toBe(
+          rep.gameplay.combatFrames,
+        );
+        expect(
+          rep.performance.simActiveCombatFrameWorkMs.count,
+          `sample[${i}] simActiveCombatFrameWorkMs.count must equal combatFrames - hitstopFrozenFrames`,
+        ).toBe(expectedSimActive);
+        expect(
+          rep.gameplay.redlineFrames,
+          `sample[${i}] redlineFrames must stay <= combatFrames`,
+        ).toBeLessThanOrEqual(rep.gameplay.combatFrames);
+        const tierSum =
+          rep.gameplay.throttleTierFrames[0] +
+          rep.gameplay.throttleTierFrames[1] +
+          rep.gameplay.throttleTierFrames[2] +
+          rep.gameplay.throttleTierFrames[3];
+        expect(tierSum, `sample[${i}] throttleTierFrames sum must equal combatFrames`).toBe(
+          rep.gameplay.combatFrames,
+        );
+        if (rep.gameplay.combatFrames > 0) {
+          expect(validateRunReport(`Sample[${i}]`, rep).ok, `sample[${i}] must pass validateRunReport`).toBe(true);
+        }
+      }
     });
   });
 });

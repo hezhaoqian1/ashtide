@@ -31,10 +31,13 @@ import {
   TICK_RATE,
   TURRET_X,
   createSimState,
+  computeHeatFlareVentCoolAmount,
   getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
+  getOrCreateExpansionMods,
   hashSimState,
   isBossEntering,
+  isTurretHeatFlareVentReady,
   makeWardenSpec,
   notifyTidebringerKilled,
   resolveTidebringerPhaseInterruptThresholdRatio,
@@ -2437,5 +2440,199 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       '[R52-BUG-2] right-guardrail P1 periodic summon flips to open left flank (-95)',
     ).toBeCloseTo(altBoss.x - 95, 5);
     expect(rightWallEscort.y).toBeCloseTo(altBoss.y + 6, 5);
+  });
+
+  it('18. [Commit #78C / R38-10] awards disciplined cease-fire vent-deflect on T20 P1 heat_flare (+8 -> 0 & -8 instant vent bypassing 0.82x thermal_suppression), preserves active-fire +8 tax, resyncs inRedlineZone, sanitizes non-finite inputs, and stays deterministic', () => {
+    // 1. Pure helper SSOT + NaN / ±Infinity / negative sanitization
+    expect(computeHeatFlareVentCoolAmount(16)).toBe(12);
+    expect(computeHeatFlareVentCoolAmount(8)).toBe(8);
+    expect(computeHeatFlareVentCoolAmount(4)).toBe(8);
+    expect(computeHeatFlareVentCoolAmount(0)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(-16)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.NaN)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.NEGATIVE_INFINITY)).toBe(0);
+
+    const readyBase = {
+      overheated: false,
+      shotsFired: 1,
+      heat: 25,
+      recoil: 0,
+      fireCooldown: 0,
+    };
+    expect(isTurretHeatFlareVentReady(readyBase)).toBe(true);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, overheated: true })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: 0 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: -3 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: 0 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: -5 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: 0.05 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: Number.NEGATIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: 0.01 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: Number.POSITIVE_INFINITY })).toBe(false);
+
+    // 2. Real stepSim T20 P1 under 0.82x thermal_suppression:
+    //    (a) Releasing fire on a warm barrel vent-deflects +8 flare -> 0 spike + full -8 instant vent (NOT 8 * 0.82!)
+    //    (b) Holding fire through detonation -> takes full +8 spike with counterplayBreak: false
+    const setupAshencrownP1 = (seed: number, coolRate: number, heatPerShot: number) => {
+      const s = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot,
+          coolRate,
+          maxHeat: 100,
+        }),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const b = findBoss(s);
+      b.x = TURRET_X;
+      b.y = 320;
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(b.entranceComplete).toBe(true);
+      expect(getActiveTidebringerRuleOverride(s)?.kind).toBe('thermal_suppression');
+      s.ashers = [b];
+      b.summonCooldownTicks = 9999;
+      return { state: s, boss: b };
+    };
+
+    // (2a) End-to-end cease-fire vent-deflect on warm barrel (inRedlineZone 74 -> 66 exits redline cleanly!)
+    {
+      const { state, boss } = setupAshencrownP1(78101, 10, 18);
+      // Fire 4 shots to organically build warm barrel with shotsFired > 0
+      for (let t = 0; t < 45 && state.turret.shotsFired < 4; t += 1) {
+        stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      }
+      expect(state.turret.shotsFired).toBeGreaterThanOrEqual(4);
+      // Pin turret to exact redline heat = 74 and give boss 15 ticks left on heat_flare telegraph
+      // while player deliberately releases holdFire (cease-fire cooling window > 0.12s + cooldown)
+      state.turret.heat = 74;
+      state.turret.inRedlineZone = true;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 15;
+      boss.telegraphTotalTicks = 54;
+
+      let heatBeforeTrigger = 0;
+      let flareEv: BossAbilityEvent | undefined;
+      let adaptedFlareEv: ReturnType<typeof adaptSimEventsToRenderEvents>[number] | undefined;
+      for (let t = 0; t < 20 && !flareEv; t += 1) {
+        heatBeforeTrigger = state.turret.heat;
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+        flareEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+        );
+        if (flareEv) {
+          const rEvs = adaptSimEventsToRenderEvents(evs, state);
+          adaptedFlareEv = rEvs.find(
+            (e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+          );
+        }
+      }
+
+      expect(flareEv).toBeDefined();
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(adaptedFlareEv?.type === 'boss_ability' ? adaptedFlareEv.value : -1).toBe(0);
+      expect(adaptedFlareEv?.type === 'boss_ability' ? adaptedFlareEv.counterplayBreak : false).toBe(true);
+      // Exact passive cooling on trigger tick (0.82x thermal_suppression) + full -8.00 vent bypass!
+      const expectedPassiveCool = 10 * 0.82 * FIXED_DT;
+      expect(state.turret.heat).toBeCloseTo(heatBeforeTrigger - expectedPassiveCool - 8, 5);
+      // Dropped from >70% redline down into ~63% -> inRedlineZone resynced to false on the SAME tick!
+      expect(state.turret.inRedlineZone).toBe(false);
+    }
+
+    // (2b) End-to-end active-firing through T20 P1 heat_flare -> takes full +8 heat spike (counterplayBreak: false)
+    {
+      const { state, boss } = setupAshencrownP1(78102, 0, 5);
+      state.turret.heat = 40;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      const rEvs = adaptSimEventsToRenderEvents(evs, state);
+      const adaptedEv = rEvs.find(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv).toBeDefined();
+      expect(flareEv?.value).toBe(8);
+      expect(flareEv?.counterplayBreak).toBe(false);
+      expect(adaptedEv?.type === 'boss_ability' ? adaptedEv.value : -1).toBe(8);
+      expect(adaptedEv?.type === 'boss_ability' ? adaptedEv.counterplayBreak : true).toBe(false);
+      // 40 + 5 (shot) + 8 (heat_flare) = 53
+      expect(state.turret.heat).toBeCloseTo(53, 5);
+    }
+
+    // (2c) Resync inRedlineZone when venting drops heat INTO redline (94 -> 86) AND respects #24 Furnace Overpressure suppression
+    {
+      const { state, boss } = setupAshencrownP1(78103, 0, 0);
+      state.turret.shotsFired = 3;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      state.turret.heat = 94;
+      state.turret.inRedlineZone = false;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+      expect(state.turret.heat).toBeCloseTo(86, 5);
+      expect(state.turret.inRedlineZone).toBe(true);
+
+      // With #24 Furnace Overpressure armed at Tier 3, redline MUST stay suppressed even inside [70%, 90%]
+      getOrCreateExpansionMods(state).hasFurnaceOverpressure = true;
+      state.turret.throttleTier = 3;
+      state.turret.heat = 94;
+      state.turret.inRedlineZone = false;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false, throttleTier: 3 });
+      expect(state.turret.heat).toBeCloseTo(86, 5);
+      expect(state.turret.inRedlineZone).toBe(false);
+    }
+
+    // 3. Twin-run + JSON round-trip hashSimState determinism across vent-deflect detonation
+    const runTwin = (roundTripMid: boolean): string[] => {
+      const { state, boss } = setupAshencrownP1(78104, 12, 14);
+      let s = state;
+      const hashes: string[] = [];
+      for (let t = 0; t < 40; t += 1) {
+        const shouldFire = t < 18;
+        if (t === 18) {
+          const b = findBoss(s);
+          b.telegraphKind = 'heat_flare';
+          b.telegraphTicksLeft = 14;
+          b.telegraphTotalTicks = 54;
+        }
+        if (roundTripMid && t === 25) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        stepSim(s, { aimX: boss.x, aimY: boss.y, holdFire: shouldFire });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+
+    const twinA = runTwin(false);
+    const twinB = runTwin(false);
+    const twinRt = runTwin(true);
+    expect(twinA).toEqual(twinB);
+    expect(twinRt).toEqual(twinA);
   });
 });

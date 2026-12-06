@@ -69,7 +69,9 @@ import {
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  computeHeatFlareVentCoolAmount,
   isTidebringerBarrageCoreExposed,
+  isTurretHeatFlareVentReady,
   notifySummonedEscortKilled,
 } from '../src/sim/tidebringer.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
@@ -3110,5 +3112,350 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(boss.kbResist).toBe(0.63);
       expect(boss.pressureCooldownTicks).toBe(17);
     }
+  });
+
+  it('17. [Commit #78C / R38-10] awards -12 vent-deflect on T5 Ironspine P2 & T15 Breachfang P2 (+16 heat_flare), guards overheated/cold/unfired/active-recoil/active-cooldown states, clamps low heat at 0, and stays deterministic', () => {
+    expect(computeHeatFlareVentCoolAmount(16)).toBe(12);
+
+    const makePhase2HeatFlareState = (
+      seed: number,
+      tideNumber: 5 | 15,
+      turretOverrides: Partial<TurretSpec> = {},
+    ) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot: 10,
+          coolRate: 0,
+          maxHeat: 100,
+          ...turretOverrides,
+        }),
+        tideProvider: (tide) => ({
+          tide: tide === 1 ? tideNumber : tide,
+          name: tideNumber === 5 ? '铁脊泄压单测潮' : '蚀壁泄压单测潮',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(tideNumber),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 420;
+      boss.formIndex = 2;
+      boss.phaseTransitionTicks = 0;
+      boss.summonCooldownTicks = 9999;
+      boss.pressureCooldownTicks = 9999;
+      state.ashers = [boss];
+      return { state, boss };
+    };
+
+    // 1. Both T5 Ironspine P2 & T15 Breachfang P2 (+16 flare):
+    //    Disciplined cease-fire on warm barrel -> value: 0, counterplayBreak: true, -12 heat vent!
+    for (const tideNumber of [5, 15] as const) {
+      const { state, boss } = makePhase2HeatFlareState(78200 + tideNumber, tideNumber, {
+        coolRate: 0,
+        heatPerShot: 15,
+      });
+      // Real stepSim firing: build heat organically, then release holdFire before flare detonates
+      for (let t = 0; t < 35 && state.turret.shotsFired < 3; t += 1) {
+        stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      }
+      expect(state.turret.shotsFired).toBeGreaterThanOrEqual(3);
+      const warmHeat = state.turret.heat;
+      expect(warmHeat).toBeGreaterThanOrEqual(45);
+
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 20;
+      boss.telegraphTotalTicks = 54;
+
+      let flareEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 25 && !flareEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+        flareEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+        );
+      }
+
+      expect(flareEv, `T${tideNumber} P2 heat_flare trigger event must fire`).toBeDefined();
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(state.turret.heat).toBeCloseTo(warmHeat - 12, 5);
+      expect(state.turret.overheated).toBe(false);
+
+      // End-to-end active holdFire through detonation -> NO vent-deflect, takes full +16 spike
+      const activeRun = makePhase2HeatFlareState(78250 + tideNumber, tideNumber, {
+        coolRate: 0,
+        heatPerShot: 10,
+      });
+      activeRun.state.turret.heat = 40;
+      activeRun.state.turret.fireCooldown = 0;
+      activeRun.boss.telegraphKind = 'heat_flare';
+      activeRun.boss.telegraphTicksLeft = 1;
+      activeRun.boss.telegraphTotalTicks = 54;
+      const activeEvs = stepSim(activeRun.state, {
+        aimX: activeRun.boss.x,
+        aimY: activeRun.boss.y,
+        holdFire: true,
+      });
+      const activeFlare = activeEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(activeFlare?.value).toBe(16);
+      expect(activeFlare?.counterplayBreak).toBe(false);
+      expect(activeRun.state.turret.heat).toBeCloseTo(40 + 10 + 16, 5);
+    }
+
+    // 2. Partial-heat clamp: heat=5 < 12 vent -> drops cleanly to exact 0 (never negative)
+    {
+      const { state, boss } = makePhase2HeatFlareState(78210, 5);
+      state.turret.shotsFired = 2;
+      state.turret.heat = 5;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(state.turret.heat).toBe(0);
+    }
+
+    // 3. Exhaustive negative guards on T15 Breachfang P2 (+16):
+    //    overheated / shotsFired===0 / heat===0 / recoil>0 / fireCooldown>0 MUST NOT vent-deflect!
+    const guardCases: ReadonlyArray<{
+      readonly label: string;
+      readonly setup: (s: SimState) => void;
+      readonly expectedHeatAfter: number;
+    }> = [
+      {
+        label: 'overheated turret',
+        setup: (s) => {
+          s.turret.overheated = true;
+          s.turret.shotsFired = 5;
+          s.turret.heat = 60;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+        expectedHeatAfter: 60, // overheated ignores +16 flare; coolRate/overheatCoolRate=0 in setup below
+      },
+      {
+        label: 'unfired turret (shotsFired === 0)',
+        setup: (s) => {
+          s.turret.overheated = false;
+          s.turret.shotsFired = 0;
+          s.turret.heat = 30;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+        expectedHeatAfter: 46,
+      },
+      {
+        label: 'cold barrel (heat === 0)',
+        setup: (s) => {
+          s.turret.overheated = false;
+          s.turret.shotsFired = 5;
+          s.turret.heat = 0;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+        expectedHeatAfter: 16,
+      },
+      {
+        label: 'active recoil (recoil > 0 after stepSim decay)',
+        setup: (s) => {
+          s.turret.overheated = false;
+          s.turret.shotsFired = 5;
+          s.turret.heat = 30;
+          s.turret.recoil = 0.5; // stays > 0 after single FIXED_DT * 9 = 0.15 decay
+          s.turret.fireCooldown = 0;
+        },
+        expectedHeatAfter: 46,
+      },
+      {
+        label: 'active shot cooldown (fireCooldown > 0 after stepSim decay)',
+        setup: (s) => {
+          s.turret.overheated = false;
+          s.turret.shotsFired = 5;
+          s.turret.heat = 30;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0.25; // stays > 0 after single FIXED_DT decay
+        },
+        expectedHeatAfter: 46,
+      },
+    ];
+
+    for (let idx = 0; idx < guardCases.length; idx += 1) {
+      const tc = guardCases[idx]!;
+      const { state, boss } = makePhase2HeatFlareState(78220 + idx, 15, {
+        coolRate: 0,
+        overheatCoolRate: 0,
+      });
+      tc.setup(state);
+      expect(isTurretHeatFlareVentReady(state.turret), `${tc.label} must not be vent-ready`).toBe(false);
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv?.value, `${tc.label} must emit full value=16`).toBe(16);
+      expect(flareEv?.counterplayBreak, `${tc.label} must emit counterplayBreak=false`).toBe(false);
+      expect(state.turret.heat, `${tc.label} post-flare heat`).toBeCloseTo(tc.expectedHeatAfter, 5);
+    }
+
+    // 3B. [Commit #78C R2 P1] Greedy holdFire:true through the exact overheat-unlock tick MUST NOT vent-deflect!
+    //     Covers BOTH Path 1 (natural stepTurret unlock) and Path 2 (mid-tick kill_heat_vent unlock).
+    {
+      // Path 1: Natural overheat unlock via cooling on the exact heat_flare detonation tick
+      const { state, boss } = makePhase2HeatFlareState(78250, 15, {
+        maxHeat: 100,
+        coolRate: 20,
+        overheatCoolRate: 60,
+        heatPerShot: 10,
+      });
+      state.turret.shotsFired = 12;
+      state.turret.overheated = true;
+      state.turret.overheatExtraLockTicks = 0;
+      state.turret.fireCooldown = 0;
+      state.turret.recoil = 0;
+      // unlockThreshold = 25; 1 tick of overheatCoolRate=60 cools 1.0 -> 25.5 crosses <= 25 on this exact tick!
+      state.turret.heat = 25.5;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      const unlockEv = evs.find((e) => e.type === 'overheat' && !e.entered);
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(unlockEv, 'Path 1 natural overheat unlock emits overheat(entered:false) on this tick').toBeDefined();
+      expect(flareEv?.value, 'Path 1 greedy holdFire on unlock tick takes full value=16').toBe(16);
+      expect(flareEv?.counterplayBreak, 'Path 1 greedy holdFire on unlock tick does NOT vent-deflect').toBe(false);
+      expect(state.turret.heat, 'Path 1 heat spikes +16 instead of venting -12').toBeCloseTo(24.5 + 16, 4);
+    }
+
+    {
+      // Path 2: Mid-tick kill_heat_vent unlocks overheat right before stepTidebringerAbilities detonates heat_flare
+      const { state, boss } = makePhase2HeatFlareState(78251, 15, {
+        maxHeat: 100,
+        coolRate: 0,
+        overheatCoolRate: 60,
+        heatPerShot: 10,
+      });
+      state.cardMods.killOverheatCutSec = 0.5;
+      state.turret.shotsFired = 12;
+      state.turret.overheated = true;
+      state.turret.overheatExtraLockTicks = 0;
+      state.turret.fireCooldown = 0;
+      state.turret.recoil = 0;
+      // stepTurret cools 28 -> 27 (> 25 unlockThreshold, stays overheated); projectile kill then cuts 0.5s * 60 = 30 -> unlocks at 25 mid-tick!
+      state.turret.heat = 28;
+      const doomedFodder = {
+        ...boss,
+        id: 978251,
+        kind: 'ash-dragger',
+        name: '余灰行者',
+        archetype: 'crawler' as const,
+        x: 200,
+        y: 320,
+        vx: 0,
+        vy: 30,
+        speed: 30,
+        radius: 14,
+        hp: 5,
+        maxHp: 20,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        isBoss: false,
+        formIndex: 0,
+        tidebringerId: undefined,
+        telegraphKind: null,
+        telegraphTicksLeft: 0,
+        telegraphTotalTicks: 0,
+      };
+      state.ashers.push(doomedFodder);
+      state.projectiles.push({
+        id: 978252,
+        weaponId: state.turret.spec.id,
+        x: doomedFodder.x,
+        y: doomedFodder.y,
+        prevX: doomedFodder.x,
+        prevY: doomedFodder.y + 4,
+        vx: 0,
+        vy: -240,
+        radius: 12,
+        damage: 50,
+        baseDamage: 50,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 5,
+      });
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      const unlockEv = evs.find((e) => e.type === 'overheat' && !e.entered);
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(unlockEv, 'Path 2 kill_heat_vent emits overheat(entered:false) mid-tick').toBeDefined();
+      expect(flareEv?.value, 'Path 2 greedy holdFire on kill-vent unlock tick takes full value=16').toBe(16);
+      expect(flareEv?.counterplayBreak, 'Path 2 greedy holdFire on kill-vent unlock tick does NOT vent-deflect').toBe(false);
+      expect(state.turret.heat, 'Path 2 heat spikes +16 instead of venting -12').toBeGreaterThan(25);
+    }
+
+    // 4. Twin-run determinism across Breachfang P2 vent-deflect
+    const runTwin = (): string[] => {
+      const { state, boss } = makePhase2HeatFlareState(78299, 15, {
+        coolRate: 14,
+        heatPerShot: 14,
+      });
+      const hashes: string[] = [];
+      for (let t = 0; t < 40; t += 1) {
+        if (t === 15) {
+          boss.telegraphKind = 'heat_flare';
+          boss.telegraphTicksLeft = 16;
+          boss.telegraphTotalTicks = 54;
+        }
+        stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t < 15 });
+        hashes.push(hashSimState(state));
+      }
+      return hashes;
+    };
+    expect(runTwin()).toEqual(runTwin());
   });
 });

@@ -9,11 +9,16 @@ import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  DEFAULT_TURRET_SPEC,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
+  REDLINE_MAX_RATIO,
+  REDLINE_MIN_RATIO,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TOP_ENGAGE_Y,
+  clampThrottleTier,
+  isInRedlineZone,
 } from './constants.ts';
 import {
   BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
@@ -29,7 +34,7 @@ import {
   updateTideProgress,
 } from './tide.ts';
 export { hasTidebringerRuleOverride };
-import type { Asher, SimEvent, SimState } from './types.ts';
+import type { Asher, SimEvent, SimState, TurretState } from './types.ts';
 
 export interface TidebringerSummonHelpers {
   readonly beginPlacementBatch?: (occupied: readonly Asher[], extraCapacity: number) => void;
@@ -81,6 +86,71 @@ export const BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06;
 export const TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO = 0.1;
 export const TETHER_BREAK_SHIELD_BACKFIRE_RATIO = 0.25;
 export const TETHER_BREAK_STAGGER_TICKS = 18;
+export const HEAT_FLARE_VENT_COOL_RATIO = 0.75;
+export const HEAT_FLARE_VENT_MIN_COOL = 8;
+
+/**
+ * [Commit #78C / R38-10] Zero-GC pure SSOT predicate: true when the player has
+ * deliberately ceased firing on a warm, non-overheated barrel before `heat_flare`
+ * detonates (recoil & fireCooldown both settled to <= 0 after at least 1 shot).
+ */
+export function isTurretHeatFlareVentReady(
+  turret: Pick<TurretState, 'overheated' | 'shotsFired' | 'heat' | 'recoil' | 'fireCooldown'>,
+): boolean {
+  return (
+    !turret.overheated &&
+    Number.isFinite(turret.shotsFired) &&
+    turret.shotsFired > 0 &&
+    Number.isFinite(turret.heat) &&
+    turret.heat > 0 &&
+    Number.isFinite(turret.recoil) &&
+    turret.recoil <= 0 &&
+    Number.isFinite(turret.fireCooldown) &&
+    turret.fireCooldown <= 0
+  );
+}
+
+/**
+ * [Commit #78C / R38-10] Instant barrel coolant vent awarded on a successful
+ * `heat_flare` trigger-discipline vent-deflect (bypasses T20 P1 thermal_suppression).
+ * T5/T15 (+16) -> 12; T20 P1 (+8) -> 8; non-finite or <= 0 -> 0.
+ */
+export function computeHeatFlareVentCoolAmount(turretHeatAdd: number): number {
+  if (!Number.isFinite(turretHeatAdd) || turretHeatAdd <= 0) {
+    return 0;
+  }
+  const safeAdd = Math.min(1_000_000, turretHeatAdd);
+  return Math.max(HEAT_FLARE_VENT_MIN_COOL, Math.round(safeAdd * HEAT_FLARE_VENT_COOL_RATIO));
+}
+
+function syncTurretRedlineZoneAfterVent(state: SimState): void {
+  const turret = state.turret;
+  const tier = clampThrottleTier(turret.throttleTier);
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const minRatio = clamp(
+    sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+    0,
+    1,
+  );
+  const maxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, REDLINE_MAX_RATIO, 0, 1),
+    minRatio,
+    1,
+  );
+  const suppressRedline =
+    state.expansionMods?.hasFurnaceOverpressure === true &&
+    (tier === 3 ||
+      (state.expansionMods.furnaceOverpressureArmed === true &&
+        (state.expansionMods.furnaceStacks ?? 0) > 0));
+  turret.inRedlineZone =
+    !suppressRedline &&
+    isInRedlineZone(turret.heat, maxHeat, turret.overheated, minRatio, maxRatio);
+}
 
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
   return asher.tidebringerId === 'tidebringer-ashencrown';
@@ -1500,6 +1570,16 @@ export function maybeTriggerTidebringerChargeInterrupt(
   return true;
 }
 
+function exitedOverheatThisTick(events: readonly SimEvent[], tick: number): boolean {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type === 'overheat' && ev.tick === tick && !ev.entered) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function wasChargeInterruptedThisTick(
   events: readonly SimEvent[],
   tick: number,
@@ -1701,20 +1781,46 @@ export function stepTidebringerAbilities(
               1,
               Math.round(pressure.intervalSec * TICK_RATE),
             );
-            events.push({
-              type: 'boss_ability',
-              tick: state.tick,
-              targetId: asher.id,
-              kind: asher.kind,
-              abilityKind: 'heat_flare',
-              phase: 'trigger',
-              x: asher.x,
-              y: asher.y,
-              value: pressure.turretHeatAdd,
-            });
-            callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
-            if (state.hp <= 0) {
-              break;
+            const turret = state.turret;
+            const rawVentCool = computeHeatFlareVentCoolAmount(pressure.turretHeatAdd);
+            const heatFlareVentDeflected =
+              rawVentCool > 0 &&
+              !exitedOverheatThisTick(events, state.tick) &&
+              isTurretHeatFlareVentReady(turret);
+            if (heatFlareVentDeflected) {
+              const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+              const ventCool = Math.min(currentHeat, rawVentCool);
+              turret.heat = Math.max(0, currentHeat - ventCool);
+              syncTurretRedlineZoneAfterVent(state);
+              events.push({
+                type: 'boss_ability',
+                tick: state.tick,
+                targetId: asher.id,
+                kind: asher.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: asher.x,
+                y: asher.y,
+                value: 0,
+                counterplayBreak: true,
+              });
+            } else {
+              events.push({
+                type: 'boss_ability',
+                tick: state.tick,
+                targetId: asher.id,
+                kind: asher.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: asher.x,
+                y: asher.y,
+                value: pressure.turretHeatAdd,
+                counterplayBreak: false,
+              });
+              callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
+              if (state.hp <= 0) {
+                break;
+              }
             }
           }
         } else {

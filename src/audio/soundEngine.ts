@@ -34,9 +34,25 @@ import type {
   TurretDelivery,
 } from './types.ts';
 
+export interface BossAbilityEventLike {
+  readonly type: 'boss_ability';
+  readonly tick?: number | undefined;
+  readonly targetId?: number | undefined;
+  readonly kind?: string | undefined;
+  readonly abilityKind: BossAbilityKind;
+  readonly phase: BossAbilityPhase;
+  readonly x?: number | undefined;
+  readonly y?: number | undefined;
+  readonly value?: number | undefined;
+  readonly backfireShieldDamage?: number | undefined;
+  readonly counterplayBreak?: boolean | undefined;
+  readonly [key: string]: unknown;
+}
+
 export type SoundEngineEvent =
   | SimEvent
   | BossWarningEventLike
+  | BossAbilityEventLike
   | ThrottleChangeEventLike
   | MortarDetonateEventLike
   | BladePhaseEventLike;
@@ -549,6 +565,35 @@ function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1
   return 3;
 }
 
+const BOSS_TETHER_BATCH_SCRATCH_CAP = 8;
+const BOSS_TARGET_ID_UNKNOWN = -1;
+
+function normalizeBossTargetId(targetId: number | undefined): number {
+  return typeof targetId === 'number' && Number.isFinite(targetId)
+    ? Math.trunc(targetId) | 0
+    : BOSS_TARGET_ID_UNKNOWN;
+}
+
+function containsInt32(buf: Int32Array, count: number, value: number): boolean {
+  for (let i = 0; i < count; i += 1) {
+    if (buf[i] === value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pushUniqueInt32(buf: Int32Array, count: number, value: number): number {
+  if (containsInt32(buf, count, value)) {
+    return count;
+  }
+  if (count >= buf.length) {
+    return -1;
+  }
+  buf[count] = value;
+  return count + 1;
+}
+
 function sanitizePiercedCount(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) {
     return 0;
@@ -672,6 +717,9 @@ export class ProceduralSoundEngine {
     hardness: undefined,
     piercedCount: undefined,
   };
+  private readonly bossPhaseTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherLockTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherBreakTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
   private readonly toneFilterScratchPool: readonly [
     MutableFilterSpec,
     MutableFilterSpec,
@@ -1056,11 +1104,15 @@ export class ProceduralSoundEngine {
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
     let hasWarderKill = false;
-    let hasBossPhaseChange = false;
+    let bossPhaseCount = 0;
+    let bossPhaseOverflow = false;
     let hasTurretHit = false;
     let hasAnyKill = false;
-    let hasBossTetherBreak = false;
-    let hasBossTetherLock = false;
+    let tetherBreakCount = 0;
+    let tetherBreakOverflow = false;
+    let tetherLockCount = 0;
+    let tetherLockOverflow = false;
+    let hasExplicitCounterplayTetherBreak = false;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -1146,10 +1198,20 @@ export class ProceduralSoundEngine {
         case 'boss_spawn':
           this.playBossSpawn(event.name);
           break;
-        case 'boss_phase_change':
-          hasBossPhaseChange = true;
+        case 'boss_phase_change': {
+          const nextPhaseCount = pushUniqueInt32(
+            this.bossPhaseTargetIdsScratch,
+            bossPhaseCount,
+            normalizeBossTargetId(event.targetId),
+          );
+          if (nextPhaseCount < 0) {
+            bossPhaseOverflow = true;
+          } else {
+            bossPhaseCount = nextPhaseCount;
+          }
           this.playBossPhaseChange(event.toForm, event.kind);
           break;
+        }
         case 'boss_ability':
           if (
             event.abilityKind === 'shield_tether' &&
@@ -1158,10 +1220,36 @@ export class ProceduralSoundEngine {
             Number.isFinite(event.value)
           ) {
             if (event.value <= 0) {
-              hasBossTetherBreak = true;
+              const counterplayBreak =
+                'counterplayBreak' in event && typeof event.counterplayBreak === 'boolean'
+                  ? event.counterplayBreak
+                  : undefined;
+              if (counterplayBreak === true) {
+                hasExplicitCounterplayTetherBreak = true;
+              } else if (counterplayBreak === undefined) {
+                const nextBreakCount = pushUniqueInt32(
+                  this.bossTetherBreakTargetIdsScratch,
+                  tetherBreakCount,
+                  normalizeBossTargetId(event.targetId),
+                );
+                if (nextBreakCount < 0) {
+                  tetherBreakOverflow = true;
+                } else {
+                  tetherBreakCount = nextBreakCount;
+                }
+              }
               break;
             }
-            hasBossTetherLock = true;
+            const nextLockCount = pushUniqueInt32(
+              this.bossTetherLockTargetIdsScratch,
+              tetherLockCount,
+              normalizeBossTargetId(event.targetId),
+            );
+            if (nextLockCount < 0) {
+              tetherLockOverflow = true;
+            } else {
+              tetherLockCount = nextLockCount;
+            }
           }
           this.playBossAbility(event.abilityKind, event.phase, event.value);
           break;
@@ -1282,12 +1370,43 @@ export class ProceduralSoundEngine {
       }
     }
 
+    let shouldPlayBossTetherBreak = hasExplicitCounterplayTetherBreak;
     if (
-      hasBossTetherBreak &&
-      !hasBossPhaseChange &&
-      !hasBossTetherLock &&
+      !shouldPlayBossTetherBreak &&
+      (tetherBreakCount > 0 || tetherBreakOverflow) &&
       (!hasTurretHit || hasAnyKill)
     ) {
+      if (tetherBreakOverflow && !bossPhaseOverflow && !tetherLockOverflow) {
+        shouldPlayBossTetherBreak = true;
+      }
+      for (let i = 0; !shouldPlayBossTetherBreak && i < tetherBreakCount; i += 1) {
+        const tid = this.bossTetherBreakTargetIdsScratch[i]!;
+        const suppressedByPhase =
+          bossPhaseOverflow ||
+          (tid === BOSS_TARGET_ID_UNKNOWN
+            ? bossPhaseCount > 0
+            : containsInt32(this.bossPhaseTargetIdsScratch, bossPhaseCount, tid) ||
+              containsInt32(
+                this.bossPhaseTargetIdsScratch,
+                bossPhaseCount,
+                BOSS_TARGET_ID_UNKNOWN,
+              ));
+        const suppressedByLock =
+          tetherLockOverflow ||
+          (tid === BOSS_TARGET_ID_UNKNOWN
+            ? tetherLockCount > 0
+            : containsInt32(this.bossTetherLockTargetIdsScratch, tetherLockCount, tid) ||
+              containsInt32(
+                this.bossTetherLockTargetIdsScratch,
+                tetherLockCount,
+                BOSS_TARGET_ID_UNKNOWN,
+              ));
+        if (!suppressedByPhase && !suppressedByLock) {
+          shouldPlayBossTetherBreak = true;
+        }
+      }
+    }
+    if (shouldPlayBossTetherBreak) {
       this.playBossTetherBreak();
     }
     if (hasQuenchCone) {
@@ -3028,26 +3147,9 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-9);
-    return this.renderVoice(
-      [
-        {
-          shape: 'sine',
-          startHz: 440,
-          durationSec: 0.38,
-          attackSec: 0.01,
-          peakGain: base * 0.7,
-        },
-        {
-          shape: 'sine',
-          startHz: 660,
-          durationSec: 0.38,
-          attackSec: 0.01,
-          peakGain: base * 0.45,
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'sine', 440, undefined, 0.38, 0.01, base * 0.7);
+    this.setScratchTone(1, 'sine', 660, undefined, 0.38, 0.01, base * 0.45);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
   playUpgradeSelect(): boolean {
@@ -3061,20 +3163,8 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-8);
-    return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 520,
-          endHz: 780,
-          durationSec: 0.09,
-          attackSec: 0.001,
-          peakGain: base * 0.85,
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'triangle', 520, 780, 0.09, 0.001, base * 0.85);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
   }
 
   playThrottleChange(tier: number, prevTier?: number): boolean {

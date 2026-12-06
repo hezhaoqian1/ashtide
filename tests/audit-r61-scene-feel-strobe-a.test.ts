@@ -1573,13 +1573,13 @@ describe('[R61-Scene-Feel-Strobe-BatchA] 6-item strobe closure, Flash-OFF contra
     const setSilSpy = vi.spyOn(s.damageNumberPool, 'setBossSilhouetteExclusion');
     const visualR = computeBossVisualRadius(boss.radius);
 
-    // Ashencrown Form 3: pauldrons 1.14r, 3-petal crown 1.44r, monarch keel 1.14r
+    // Ashencrown Form 3: pauldrons/keel clamped >= r+18 ([R66-F4] Form 2/3 astral rings), 3-petal crown 1.44r
     s.syncDamageNumberBossSilhouette(1, boss);
     const extRef1 = setSilSpy.mock.calls[0]![3] as BossSilhouetteExtents | undefined;
     expect(extRef1, 'syncDamageNumberBossSilhouette passes 4th arg extents').toBeDefined();
-    expect(extRef1!.halfWidth).toBeCloseTo(visualR * 1.14, 3);
-    expect(extRef1!.topExtent).toBeCloseTo(visualR * 1.44, 3);
-    expect(extRef1!.bottomExtent).toBeCloseTo(visualR * 1.14, 3);
+    expect(extRef1!.halfWidth).toBeCloseTo(Math.max(visualR * 1.14, visualR + 18), 3);
+    expect(extRef1!.topExtent).toBeCloseTo(Math.max(visualR * 1.44, visualR + 18), 3);
+    expect(extRef1!.bottomExtent).toBeCloseTo(Math.max(visualR * 1.14, visualR + 18), 3);
 
     // Veilcaster Form 2: prism wings 1.62r, crest 1.24r, prow 1.04r (same zero-GC scratch reference!)
     const veil = makeAsher({

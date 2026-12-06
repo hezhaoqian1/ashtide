@@ -18909,4 +18909,790 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(computeBossLungeSnareMult(sampleAsher, 0.95, -20, 1.1)).toBeCloseTo(expectedNegTele, 8);
     });
   });
+
+  describe('Commit #78B: R38-2/4/5/6/7 Scene Quality, WCAG Backing & O(1) Hot-Path Closure', () => {
+    const makeCountingAsherProxyR38 = (
+      raw: Asher[],
+    ): { proxy: Asher[]; getReads: () => number; resetReads: () => void } => {
+      let reads = 0;
+      const proxy = new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            reads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return {
+        proxy,
+        getReads: () => reads,
+        resetReads: () => {
+          reads = 0;
+        },
+      };
+    };
+
+    const makeDirectHitProjectile = (id: number, x: number, y: number, damage: number): Projectile => ({
+      id,
+      weaponId: 'rapid-cannon',
+      x,
+      y,
+      prevX: x,
+      prevY: y + 6,
+      vx: 0,
+      vy: -240,
+      radius: 10,
+      damage,
+      baseDamage: damage,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 10,
+      delivery: 'rapid_stream',
+    });
+
+    const compositeOverHex = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const fr = (fgHex >> 16) & 0xff;
+      const fg = (fgHex >> 8) & 0xff;
+      const fb = fgHex & 0xff;
+      const br = (bgHex >> 16) & 0xff;
+      const bg = (bgHex >> 8) & 0xff;
+      const bb = bgHex & 0xff;
+      const r = Math.round(fr * a + br * (1 - a));
+      const g = Math.round(fg * a + bg * (1 - a));
+      const b = Math.round(fb * a + bb * (1 - a));
+      return (r << 16) | (g << 8) | b;
+    };
+
+    const contrastBetweenHex = (hexA: number, hexB: number): number => {
+      const la = relativeLuminance(hexA);
+      const lb = relativeLuminance(hexB);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    it('1. [R38-2 · P2] resyncs Top Boss HP Bar HP/shield/kill-drain on Frame 0 during phase-transition crit hitstop, standard Boss-kill 115ms hitstop, and climax Boss-kill 145ms hitstop without double warning horn', () => {
+      // 1A. Phase transition (T20 Ashencrown F1 -> F2 grants shield + crit hitstop) updates bar HP & shield on Frame 0
+      const sPhase = attachSceneMocks(new AshtideScene(), true);
+      const phaseInternals = sPhase as unknown as {
+        soundEngine: { playBossWarningHorn: (tide?: number) => boolean };
+        bossBarHpLabel: { text: string };
+        hitstopController: { isFrozen: boolean; remainingMs: number };
+      };
+      sPhase.sim.phase = 'combat';
+      sPhase.sim.tide = 20;
+      sPhase.sim.tideState.pendingSpawns = [];
+      sPhase.sim.tideState.totalToSpawn = 1;
+      sPhase.sim.tideState.spawnedCount = 1;
+      sPhase.sim.tideState.bossWarningEmitted = true;
+      sPhase.sim.turret.fireCooldown = 9999;
+      sPhase.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const crownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      const p1 = crownDef.phases[0]!;
+      const crown = makeAshencrownAsher({
+        id: 7851,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        hp: 4770,
+        maxHp: 7200,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: p1.armorHardness,
+        baseHardness: p1.armorHardness,
+        entranceComplete: true,
+        phaseTransitionTicks: 0,
+      });
+      sPhase.sim.ashers = [crown];
+
+      // Establish baseline Frame -1 (no impact yet)
+      sPhase.update(1000, 16);
+      const barBeforePhase = sPhase.bossPresentation.getState().bar;
+      expect(barBeforePhase.formIndex).toBe(1);
+      expect(barBeforePhase.hpCurrent).toBe(4770);
+      expect(barBeforePhase.shieldCurrent).toBe(0);
+
+      const hornSpy = vi.spyOn(phaseInternals.soundEngine, 'playBossWarningHorn');
+
+      // Frame 0: bullet crosses 66% phase threshold (4752) -> boss_phase_change + crit hitstop
+      sPhase.sim.turret.fireCooldown = 9999;
+      sPhase.sim.projectiles = [makeDirectHitProjectile(9851, crown.x, crown.y, 120)];
+      sPhase.update(1017, 17);
+
+      expect(crown.formIndex, 'stepSim transitioned Ashencrown to Form 2').toBe(2);
+      expect(crown.hp, 'stepSim clamped Ashencrown HP to <= 4752 phase floor').toBeLessThanOrEqual(4752);
+      expect(crown.hp, 'stepSim reduced Ashencrown HP below pre-step 4770').toBeLessThan(4770);
+      expect(crown.shield, 'stepSim granted Form 2 phase shield').toBeGreaterThan(0);
+      expect(phaseInternals.hitstopController.isFrozen, 'Frame 0 entered crit hitstop').toBe(true);
+
+      const barFrame0Phase = sPhase.bossPresentation.getState().bar;
+      expect(barFrame0Phase.formIndex, 'Frame 0 formIndex === 2').toBe(2);
+      expect(barFrame0Phase.hpCurrent, 'Frame 0 bar.hpCurrent synced to post-step HP (not stale 4770)').toBeCloseTo(
+        crown.hp,
+        3,
+      );
+      expect(barFrame0Phase.hpRatio, 'Frame 0 bar.hpRatio synced to post-step HP ratio').toBeCloseTo(
+        crown.hp / crown.maxHp,
+        5,
+      );
+      expect(barFrame0Phase.shieldCurrent, 'Frame 0 bar.shieldCurrent synced to granted shield (not stale 0)').toBeCloseTo(
+        crown.shield,
+        3,
+      );
+      expect(barFrame0Phase.shieldMax, 'Frame 0 bar.shieldMax synced to post-step maxShield').toBeCloseTo(
+        crown.maxShield,
+        3,
+      );
+      expect(barFrame0Phase.shieldRatio, 'Frame 0 bar.shieldRatio synced to 1.0').toBeCloseTo(1, 5);
+      expect(barFrame0Phase.phaseFlashAlpha, 'Frame 0 preserves full phase-flash peak (dt=0)').toBeCloseTo(
+        PHASE_FLASH_MAX_ALPHA,
+        5,
+      );
+      expect(phaseInternals.bossBarHpLabel.text, 'Frame 0 HUD label renders granted shield immediately').toContain(
+        `[盾 ${Math.ceil(crown.shield)}]`,
+      );
+      expect(hornSpy, 'zero-dt post-step resync MUST NOT double-play warning horn').not.toHaveBeenCalled();
+      hornSpy.mockRestore();
+
+      // 1B. Standard Boss kill (T5 Ironspine + surviving crawler keeps phase === combat) enters kill-drain at 0 HP on Frame 0
+      const sKill = attachSceneMocks(new AshtideScene(), true);
+      const killInternals = sKill as unknown as {
+        hitstopController: { isFrozen: boolean; remainingMs: number };
+      };
+      sKill.sim.phase = 'combat';
+      sKill.sim.tide = 5;
+      sKill.sim.tideState.pendingSpawns = [];
+      sKill.sim.tideState.totalToSpawn = 2;
+      sKill.sim.tideState.spawnedCount = 2;
+      sKill.sim.tideState.bossWarningEmitted = true;
+      sKill.sim.turret.fireCooldown = 9999;
+      sKill.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const iron = makeIronspineAsher({
+        id: 7852,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        hp: 25,
+        maxHp: 560,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        baseHardness: 0,
+        entranceComplete: true,
+        phaseTransitionTicks: 0,
+      });
+      const survivingCrawler: Asher = {
+        ...makeTetheredHusk(7853, 99999, 140, 340),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        hp: 100,
+        maxHp: 100,
+        summonerBossId: undefined,
+      };
+      sKill.sim.ashers = [iron, survivingCrawler];
+
+      sKill.update(2000, 16);
+      expect(sKill.bossPresentation.getState().bar.hpCurrent).toBe(25);
+
+      sKill.sim.turret.fireCooldown = 9999;
+      sKill.sim.projectiles = [makeDirectHitProjectile(9852, iron.x, iron.y, 120)];
+      sKill.update(2017, 17);
+
+      expect(sKill.sim.phase, 'tide stays combat with surviving crawler').toBe('combat');
+      expect(killInternals.hitstopController.isFrozen, 'Frame 0 entered 115ms boss_kill hitstop').toBe(true);
+      expect(killInternals.hitstopController.remainingMs).toBeCloseTo(BOSS_KILL_HITSTOP_MS, 2);
+
+      const barFrame0Kill = sKill.bossPresentation.getState().bar;
+      expect(barFrame0Kill.visible, 'Frame 0 kill-drain keeps bar visible').toBe(true);
+      expect(barFrame0Kill.alpha, 'Frame 0 kill-drain starts at full alpha=1 (zero-dt resync)').toBeCloseTo(1, 5);
+      expect(barFrame0Kill.hpCurrent, 'Frame 0 bar.hpCurrent drops to 0 (not stale 25)').toBe(0);
+      expect(barFrame0Kill.hpRatio, 'Frame 0 bar.hpRatio drops to 0').toBe(0);
+      expect(barFrame0Kill.hpTrailRatio, 'Frame 0 preserves pre-kill HP trail').toBeGreaterThan(0);
+      expect(barFrame0Kill.shieldCurrent, 'Frame 0 shieldCurrent === 0').toBe(0);
+
+      // 1C. Climax Boss kill (T20 Ashencrown -> victory holdingClimaxOutro + 145ms hitstop) resyncs to 0 HP & clears Law badge on Frame 0
+      const sClimax = attachSceneMocks(new AshtideScene(), true);
+      const climaxInternals = sClimax as unknown as {
+        bossLawBadgeVisible: boolean;
+        hitstopController: { isFrozen: boolean; remainingMs: number };
+      };
+      sClimax.sim.phase = 'combat';
+      sClimax.sim.tide = 20;
+      sClimax.sim.totalTides = 20;
+      sClimax.sim.tideState.pendingSpawns = [];
+      sClimax.sim.tideState.totalToSpawn = 1;
+      sClimax.sim.tideState.spawnedCount = 1;
+      sClimax.sim.tideState.bossWarningEmitted = true;
+      sClimax.sim.turret.fireCooldown = 9999;
+      sClimax.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const climaxCrown = makeAshencrownAsher({
+        id: 7854,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        hp: 25,
+        maxHp: 7200,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        baseHardness: 0,
+        entranceComplete: true,
+        phaseTransitionTicks: 0,
+      });
+      sClimax.sim.ashers = [climaxCrown];
+
+      sClimax.update(3000, 16);
+      expect(sClimax.bossPresentation.getState().bar.hpCurrent).toBe(25);
+      expect(climaxInternals.bossLawBadgeVisible).toBe(true);
+
+      sClimax.sim.turret.fireCooldown = 9999;
+      sClimax.sim.projectiles = [makeDirectHitProjectile(9854, climaxCrown.x, climaxCrown.y, 120)];
+      sClimax.update(3017, 17);
+
+      expect(sClimax.sim.phase, 'T20 Ashencrown kill enters victory phase').toBe('victory');
+      expect(sClimax.climaxVictoryOutro.isHoldingSettlement(), 'Climax victory holds settlement for 3-act outro').toBe(
+        true,
+      );
+      expect(climaxInternals.hitstopController.isFrozen, 'Frame 0 entered 145ms climax hitstop').toBe(true);
+      expect(climaxInternals.hitstopController.remainingMs).toBeCloseTo(BOSS_CLIMAX_KILL_HITSTOP_MS, 2);
+
+      const barFrame0Climax = sClimax.bossPresentation.getState().bar;
+      expect(barFrame0Climax.visible, 'Climax Frame 0 kill-drain keeps bar visible').toBe(true);
+      expect(barFrame0Climax.alpha, 'Climax Frame 0 kill-drain starts at alpha=1').toBeCloseTo(1, 5);
+      expect(barFrame0Climax.hpCurrent, 'Climax Frame 0 bar.hpCurrent drops to 0 (not stale 25)').toBe(0);
+      expect(barFrame0Climax.hpRatio, 'Climax Frame 0 bar.hpRatio drops to 0').toBe(0);
+      expect(climaxInternals.bossLawBadgeVisible, 'Climax Frame 0 clears Live Law Badge').toBe(false);
+    });
+
+    it('2. [R38-4 · P1] backs lunge_surge chevrons with 0x0d1015@0.85 on WebGL & Canvas2D for WCAG >= 3.0:1 across asphalt/centerline/burn+wash, 8-tier monotonic luminance, and strict top/bottom clearance', () => {
+      const cx = 270;
+      const cy = 260;
+
+      // 2A. WebGL: zero strokePath/strokeRect; 0x0d1015@0.85 dark backing triangles emitted strictly BEFORE bright chevron triangles
+      const sGl = attachSceneMocks(new AshtideScene(), true);
+      sGl.sim.phase = 'combat';
+      sGl.sim.tide = 5;
+      sGl.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const ironGl = makeIronspineAsher({
+        id: 7860,
+        formIndex: 3,
+        x: cx,
+        y: cy,
+        radius: 44,
+        speed: 48,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+      });
+      const rGl = computeBossVisualRadius(ironGl.radius);
+      const expectedChargeColorGl = (() => {
+        const ct = 0.35 + 0.5 * 0.65;
+        const cr = Math.round(0xfb + (0xf8 - 0xfb) * ct);
+        const cg = Math.round(0x92 + (0x71 - 0x92) * ct);
+        const cb = Math.round(0x3c + (0x71 - 0x3c) * ct);
+        return (cr << 16) | (cg << 8) | cb;
+      })();
+
+      sGl.worldGfx.clear();
+      sGl.drawAsher(sGl.worldGfx, ironGl, cx, cy, 1, 'elite', true);
+      expect(sGl.worldGfx.strokePathCount, 'WebGL lunge_surge chevrons emit 0 strokePath').toBe(0);
+      expect(sGl.worldGfx.strokeRectCount, 'WebGL lunge_surge chevrons emit 0 strokeRect').toBe(0);
+
+      const indexedChevBackTris = sGl.worldGfx.ops
+        .map((op, idx) => ({ op, idx }))
+        .filter(
+          ({ op }) =>
+            op.op === 'tri' &&
+            op.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(op.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            Math.min(op.y ?? 0, op.y1 ?? 0, op.y2 ?? 0) > cy + rGl + 16,
+        );
+      const indexedChevBrightTris = sGl.worldGfx.ops
+        .map((op, idx) => ({ op, idx }))
+        .filter(
+          ({ op }) =>
+            op.op === 'tri' &&
+            op.color === expectedChargeColorGl &&
+            Math.min(op.y ?? 0, op.y1 ?? 0, op.y2 ?? 0) > cy + rGl + 16,
+        );
+      expect(indexedChevBrightTris.length, '3 chevrons -> 12 bright triangles').toBe(12);
+      expect(indexedChevBackTris.length, '3 chevrons -> 12 dark 0x0d1015@0.85 backing triangles').toBe(12);
+
+      // Verify per-chevron backing-before-bright ordering (4 dark tris strictly before 4 bright tris for each chevron)
+      for (let c = 0; c < 3; c += 1) {
+        const lastBackIdx = indexedChevBackTris[c * 4 + 3]!.idx;
+        const firstBrightIdx = indexedChevBrightTris[c * 4]!.idx;
+        expect(
+          lastBackIdx,
+          `WebGL chevron ${c}: all 4 dark backing tris precede bright foreground tris`,
+        ).toBeLessThan(firstBrightIdx);
+      }
+
+      // 2B. Canvas2D: dark backing lineStyle (width > 2.8, 0x0d1015 @ 0.85) strictly BEFORE each 2.8px bright chevron stroke
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      s2d.sim.phase = 'combat';
+      s2d.sim.tide = 5;
+      s2d.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s2d.worldGfx.clear();
+      s2d.drawAsher(s2d.worldGfx, ironGl, cx, cy, 1, 'elite', true);
+
+      const indexed2dBack = s2d.worldGfx.lineCalls
+        .map((call, idx) => ({ call, idx }))
+        .filter(
+          ({ call }) =>
+            call.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(call.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            call.width >= 4.4 &&
+            call.width <= 5.2,
+        );
+      const indexed2dBright = s2d.worldGfx.lineCalls
+        .map((call, idx) => ({ call, idx }))
+        .filter(({ call }) => Math.abs(call.width - 2.8) < 0.05 && call.color === expectedChargeColorGl);
+      expect(indexed2dBright.length, 'Canvas2D emits 3 bright 2.8px chevrons').toBe(3);
+      expect(indexed2dBack.length, 'Canvas2D emits 3 matching dark backing chevrons').toBe(3);
+      for (let c = 0; c < 3; c += 1) {
+        expect(
+          indexed2dBack[c]!.idx,
+          `Canvas2D chevron ${c}: dark backing precedes 2.8px bright stroke`,
+        ).toBeLessThan(indexed2dBright[c]!.idx);
+      }
+
+      // 2C. WCAG 1.4.11 >= 3.0:1 across asphalt (#25282f), centerline (#685434), burn zone (#bc8025) + wash AND 8-tier monotonicity
+      const surfaces = [
+        { name: 'asphalt', hex: 0x25282f },
+        { name: 'centerline', hex: 0x685434 },
+        { name: 'burn', hex: 0xbc8025 },
+      ] as const;
+      const flashTiers = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1] as const;
+      const observedByTier = new Map<number, Array<{ color: number; alpha: number }>>();
+      for (const tier of flashTiers) {
+        s2d.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: tier > 0, flashIntensity: tier };
+        s2d.worldGfx.clear();
+        const onsetBoss = makeIronspineAsher({
+          id: 7861,
+          formIndex: 3,
+          x: cx,
+          y: cy,
+          radius: 44,
+          speed: 48,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 60,
+          telegraphTotalTicks: 60,
+        });
+        s2d.drawAsher(s2d.worldGfx, onsetBoss, cx, cy, 1, 'elite', true);
+        const brightCalls = s2d.worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05);
+        const backCalls = s2d.worldGfx.lineCalls.filter(
+          (l) =>
+            l.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(l.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            l.width >= 4.4 &&
+            l.width <= 5.2,
+        );
+        expect(brightCalls.length, `tier=${tier}: 3 bright chevrons`).toBe(3);
+        expect(backCalls.length, `tier=${tier}: 3 dark backing chevrons`).toBe(3);
+        observedByTier.set(tier, brightCalls.map((l) => ({ color: l.color, alpha: l.alpha })));
+      }
+      for (const surf of surfaces) {
+        for (const washHex of [0xf97316, 0xfb7185] as const) {
+          for (let c = 0; c < 3; c += 1) {
+            let prevLum = -1;
+            for (const tier of flashTiers) {
+              const washAlpha =
+                washHex === 0xfb7185
+                  ? tier > 0
+                    ? 0.16 + 0.03 * tier
+                    : 0.13
+                  : tier > 0
+                    ? 0.13 + 0.03 * tier
+                    : 0.11;
+              const surfWithWash = compositeOverHex(washHex, washAlpha, surf.hex);
+              const backedBg = compositeOverHex(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, surfWithWash);
+              const sample = observedByTier.get(tier)![c]!;
+              const fgComposite = compositeOverHex(sample.color, sample.alpha, backedBg);
+              const cr = contrastBetweenHex(fgComposite, backedBg);
+              expect(
+                cr,
+                `${surf.name}+wash(${washHex.toString(16)}) chev=${c} tier=${tier}: backed CR (${cr.toFixed(2)}) >= 3.0`,
+              ).toBeGreaterThanOrEqual(3.0);
+              const lum = relativeLuminance(fgComposite);
+              expect(
+                lum,
+                `${surf.name}+wash(${washHex.toString(16)}) chev=${c} tier=${tier}: monotonic luminance`,
+              ).toBeGreaterThanOrEqual(prevLum - 1e-6);
+              prevLum = lum;
+            }
+          }
+        }
+      }
+
+      // 2D. Strict vertical clearance of BOTH dark backing & bright triangles:
+      //     (i) Top clears Charge-Interrupt Arc outer rim; (ii) Wall-danger clears alertBackY=811.0; (iii) Non-wall clears barBackY=frontY-4.5
+      sGl.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      for (const wallCy of [716, 718, 720, 722, 724] as const) {
+        const wallBoss = makeIronspineAsher({
+          id: 7862 + wallCy,
+          formIndex: 3,
+          x: cx,
+          y: wallCy,
+          radius: 44,
+          speed: 48,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 30,
+          telegraphTotalTicks: 60,
+        });
+        const arcOuterMaxY = wallCy + (44 + 24) + 8.5 * 0.5 + 1.6;
+        sGl.worldGfx.clear();
+        sGl.drawAsher(sGl.worldGfx, wallBoss, cx, wallCy, 1, 'elite', true);
+        const backTris = sGl.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(o.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            Math.min(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0) > wallCy + 44 + 16,
+        );
+        expect(backTris.length, `wallCy=${wallCy}: renders backed chevron`).toBeGreaterThanOrEqual(4);
+        for (const tri of backTris) {
+          expect(Math.min(tri.y!, tri.y1!, tri.y2!), `wallCy=${wallCy}: dark backing clears arcOuterMaxY`).toBeGreaterThan(
+            arcOuterMaxY,
+          );
+          expect(Math.max(tri.y!, tri.y1!, tri.y2!), `wallCy=${wallCy}: dark backing clears alertBackY=811.0`).toBeLessThan(
+            811.0,
+          );
+        }
+      }
+
+      // Non-wall worst-case sweep: dark backing stays strictly above Pass-1 barBackY = terminusFrontY - 4.5
+      for (const speed of [28, 30, 34, 36, 40] as const) {
+        const bfNonWall = makeBreachfangAsher({
+          id: 7880 + speed,
+          formIndex: 1,
+          x: cx,
+          y: 280,
+          radius: 49,
+          speed,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 30,
+          telegraphTotalTicks: 60,
+        });
+        const termC = computeBossLungeTerminusY(280, 49, speed, 2.2, 0.9, DEFENSE_LINE_Y);
+        const barBackY = Math.min(DEFENSE_LINE_Y, termC + 49) - 4.5;
+        const arcOuterMaxY = 280 + Math.max(49 + 24, Math.ceil(49 * 1.48 + 7)) + 6.5 * 0.5 + 1.6;
+        sGl.worldGfx.clear();
+        sGl.drawAsher(sGl.worldGfx, bfNonWall, cx, 280, 1, 'elite', true);
+        const backTris = sGl.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(o.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            Math.min(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0) > 280 + 49 + 16,
+        );
+        expect(backTris.length, `BfP1 speed=${speed}: renders backed chevron`).toBeGreaterThanOrEqual(4);
+        for (const tri of backTris) {
+          expect(Math.min(tri.y!, tri.y1!, tri.y2!), `BfP1 speed=${speed}: dark backing clears arcOuterMaxY`).toBeGreaterThan(
+            arcOuterMaxY,
+          );
+          expect(Math.max(tri.y!, tri.y1!, tri.y2!), `BfP1 speed=${speed}: dark backing clears barBackY`).toBeLessThan(
+            barBackY,
+          );
+        }
+      }
+    });
+
+    it('3. [R38-5 · P1] renderWorld() short-circuits isBossCorridorActive(this.sim) when bossWarn.warningActive is false (0 redundant 200-asher scans)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'combat';
+      s.sim.tide = 16;
+      s.sim.tick = 600;
+      s.sim.tideState.bossWarningTicksLeft = 0;
+      s.sim.tideState.bossWarningName = '';
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const rawAshers: Asher[] = Array.from({ length: 200 }, (_, idx) => ({
+        ...makeTetheredHusk(7890 + idx, 99999, 90 + (idx % 10) * 38, 180 + Math.floor(idx / 10) * 26),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      }));
+      const tracked = makeCountingAsherProxyR38(rawAshers);
+      s.sim.ashers = tracked.proxy;
+
+      // Ensure bossWarn.warningActive === false
+      s.updateVisualEffects(16, 0, 0);
+      expect(s.bossPresentation.getState().warning.warningActive).toBe(false);
+
+      // Baseline with bossWarningEmitted = true (already skips isBossCorridorActive)
+      s.sim.tideState.bossWarningEmitted = true;
+      tracked.resetReads();
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const readsWithShortCircuit = tracked.getReads();
+
+      // Normal 0-boss frame (bossWarningEmitted = false, bossWarn.warningActive = false): MUST NOT pay +200 isBossCorridorActive scan!
+      s.sim.tideState.bossWarningEmitted = false;
+      tracked.resetReads();
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const readsNormalZeroBoss = tracked.getReads();
+
+      expect(
+        readsNormalZeroBoss - readsWithShortCircuit,
+        'renderWorld() performs 0 extra isBossCorridorActive element reads when bossWarn.warningActive === false',
+      ).toBe(0);
+    });
+
+    it('4. [R38-6 · P1] detectBossShieldTetherSnaps does 0 scans on 0-kill ticks, 0 scans on 0-boss kill ticks (warm cache), and O(1) check on single-Boss kill ticks while preserving Veilcaster snap VFX & multi-boss fallback', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+        sweepCalloutLabel: { text: string; visible: boolean };
+      };
+      s.sim.phase = 'combat';
+      s.sim.tide = 16;
+      s.sim.tick = 700;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 4A & 4B: 200 non-boss ashers (including 1 special fissure-husk so preStepAsherById.size > 0)
+      const rawNonBoss: Asher[] = Array.from({ length: 200 }, (_, idx) => ({
+        ...makeTetheredHusk(7900 + idx, 99999, 90 + (idx % 10) * 38, 180 + Math.floor(idx / 10) * 26),
+        kind: idx === 0 ? 'fissure-husk' : 'ash-dragger',
+        archetype: idx === 0 ? 'splitter' : 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      }));
+      const trackedNonBoss = makeCountingAsherProxyR38(rawNonBoss);
+      s.sim.ashers = trackedNonBoss.proxy;
+      s.capturePreStepAsherSnapshots();
+      expect(s.preStepAsherById.size).toBeGreaterThan(0);
+
+      // 4A. 0-kill combat tick with non-kill event: detectBossShieldTetherSnaps MUST NOT scan 200 ashers (0 reads!)
+      internals.resolveActiveRuleOverrideCached();
+      trackedNonBoss.resetReads();
+      s.consumeSimEvents([
+        {
+          type: 'fire',
+          tick: 700,
+          weaponId: 'rapid-cannon',
+          muzzleX: 270,
+          muzzleY: 820,
+          angle: -Math.PI / 2,
+          heatRatio: 0.06,
+        },
+      ]);
+      expect(trackedNonBoss.getReads(), '0-kill combat tick performs 0 ashers reads in detectBossShieldTetherSnaps').toBe(0);
+
+      // 4B. 0-boss kill tick with warm boss cache: 0 linear scans!
+      internals.resolveActiveRuleOverrideCached();
+      trackedNonBoss.resetReads();
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 700,
+          targetId: 7901,
+          kind: 'ash-dragger',
+          x: 128,
+          y: 180,
+          radius: 12,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 4,
+        } as SimEvent,
+      ]);
+      expect(
+        trackedNonBoss.getReads(),
+        '0-boss kill tick with warm cache performs 0 linear scans in detectBossShieldTetherSnaps',
+      ).toBe(0);
+
+      // 4C. Single-Boss Veilcaster at tail of 200-asher array: O(1) tether-snap check + full snap VFX & callout
+      s.sim.tide = 10;
+      s.sim.tick = 701;
+      const veil = makeVeilcasterAsher({
+        id: 7950,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 2,
+      });
+      const escort1 = makeTetheredHusk(7951, veil.id, 180, 310);
+      const escort2 = makeTetheredHusk(7952, veil.id, 360, 310);
+      const fodder: Asher[] = Array.from({ length: 197 }, (_, idx) => ({
+        ...makeTetheredHusk(7960 + idx, 99999, 90 + (idx % 10) * 38, 220 + Math.floor(idx / 10) * 24),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      }));
+      const rawSingleBoss: Asher[] = [...fodder, escort1, escort2, veil];
+      s.sim.ashers = rawSingleBoss;
+      s.capturePreStepAsherSnapshots();
+
+      // Simulate escort1 killed & compacted; prime warm boss cache at tick 702
+      s.sim.tick = 702;
+      veil.activeTetherCount = 1;
+      const postKillRaw: Asher[] = [...fodder, escort2, veil];
+      const trackedSingleBoss = makeCountingAsherProxyR38(postKillRaw);
+      s.sim.ashers = trackedSingleBoss.proxy;
+      internals.resolveActiveRuleOverrideCached();
+      for (const ring of internals.impactRings) ring.active = false;
+
+      trackedSingleBoss.resetReads();
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 702,
+          targetId: escort1.id,
+          kind: escort1.kind,
+          x: escort1.x,
+          y: escort1.y,
+          radius: escort1.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 8,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 8,
+        } as SimEvent,
+      ]);
+      expect(
+        trackedSingleBoss.getReads(),
+        'single-Boss kill tick with warm cache stays O(1) (<= 3 reads vs 200+ pre-R38-6)',
+      ).toBeLessThanOrEqual(3);
+      expect(
+        internals.impactRings.some((r) => r.active && Math.abs(r.x - escort1.x) < 1 && r.color === 0x7dd3fc),
+        'single-Boss O(1) path still spawns tether snap shatter ring',
+      ).toBe(true);
+      expect(internals.sweepCalloutLabel.text, 'single-Boss O(1) path still shows tether break callout').toBe(
+        '链结击破 · 余1链',
+      );
+
+      // 4D. Multi-Boss [Ironspine (no tether, idx 0), Veilcaster (2 -> 1 tether, idx 1)] still snaps Veilcaster tether
+      s.sim.tick = 703;
+      const ironOther = makeIronspineAsher({ id: 7990, x: 180, y: 250 });
+      veil.activeTetherCount = 2;
+      const escort3 = makeTetheredHusk(7991, veil.id, 340, 320);
+      s.sim.ashers = [ironOther, veil, escort2, escort3];
+      s.capturePreStepAsherSnapshots();
+      s.sim.tick = 704;
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [ironOther, veil, escort2];
+      internals.resolveActiveRuleOverrideCached();
+      for (const ring of internals.impactRings) ring.active = false;
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 704,
+          targetId: escort3.id,
+          kind: escort3.kind,
+          x: escort3.x,
+          y: escort3.y,
+          radius: escort3.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 8,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 8,
+        } as SimEvent,
+      ]);
+      expect(
+        internals.impactRings.some((r) => r.active && Math.abs(r.x - escort3.x) < 1 && r.color === 0x7dd3fc),
+        'multi-Boss fallback still detects Veilcaster tether snap when Veilcaster is Boss #2',
+      ).toBe(true);
+    });
+
+    it('5. [R38-7 · P2] capturePreStepAsherSnapshots eliminates redundant 200-asher hasClimaxBoss Loop 1 on 0-boss & 1-boss ticks while preserving climax phantom capture on single & multi-boss tides', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        preStepAsherCount: number;
+      };
+      s.sim.phase = 'combat';
+      s.sim.tide = 16;
+      s.sim.tick = 800;
+
+      // 5A. 0-boss 200 crawlers with warm cache -> single 200-element pass (0 Loop 1 reads!)
+      const rawZeroBoss: Asher[] = Array.from({ length: 200 }, (_, idx) => ({
+        ...makeTetheredHusk(8100 + idx, 99999, 90 + (idx % 10) * 38, 180 + Math.floor(idx / 10) * 26),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      }));
+      const trackedZero = makeCountingAsherProxyR38(rawZeroBoss);
+      s.sim.ashers = trackedZero.proxy;
+      internals.resolveActiveRuleOverrideCached();
+
+      trackedZero.resetReads();
+      s.capturePreStepAsherSnapshots();
+      expect(
+        trackedZero.getReads(),
+        '0-boss warm capturePreStepAsherSnapshots reads 200 elements ONCE (not 400 with redundant Loop 1)',
+      ).toBe(200);
+      expect(internals.preStepAsherCount, '0-boss skips ordinary crawlers in preStepAsherPool').toBe(0);
+
+      // 5B. 1-boss non-climax Ironspine + 199 crawlers with warm cache -> 201 reads (1 O(1) cache check + 200 Loop 2)
+      s.sim.tide = 5;
+      s.sim.tick = 801;
+      const iron = makeIronspineAsher({ id: 8199, x: 270, y: 260 });
+      const rawOneNonClimax: Asher[] = [...rawZeroBoss.slice(0, 199), iron];
+      const trackedOneNonClimax = makeCountingAsherProxyR38(rawOneNonClimax);
+      s.sim.ashers = trackedOneNonClimax.proxy;
+      internals.resolveActiveRuleOverrideCached();
+
+      trackedOneNonClimax.resetReads();
+      s.capturePreStepAsherSnapshots();
+      expect(
+        trackedOneNonClimax.getReads(),
+        '1-boss non-climax warm capturePreStepAsherSnapshots reads <= 201 elements (not 400)',
+      ).toBeLessThanOrEqual(201);
+      expect(internals.preStepAsherCount, 'non-climax Boss captures only the Boss (not routine crawlers)').toBe(1);
+
+      // 5C. 1-boss climax Ashencrown + 60 crawlers with warm cache -> <= 62 reads AND captures capped 48 routine crawlers for climax phantoms
+      s.sim.tide = 20;
+      s.sim.tick = 802;
+      const crown = makeAshencrownAsher({ id: 8200, x: 270, y: 260 });
+      const rawOneClimax: Asher[] = [...rawZeroBoss.slice(0, 60), crown];
+      const trackedOneClimax = makeCountingAsherProxyR38(rawOneClimax);
+      s.sim.ashers = trackedOneClimax.proxy;
+      internals.resolveActiveRuleOverrideCached();
+
+      trackedOneClimax.resetReads();
+      s.capturePreStepAsherSnapshots();
+      expect(
+        trackedOneClimax.getReads(),
+        '1-boss climax warm capturePreStepAsherSnapshots reads <= 62 elements (not 122)',
+      ).toBeLessThanOrEqual(62);
+      expect(internals.preStepAsherCount, 'climax Boss captures Boss + 48 capped routine crawlers for banished phantoms').toBe(49);
+
+      // 5D. Multi-Boss [Ironspine (idx 0), Ashencrown (idx 1)] + 10 crawlers -> detects Ashencrown & captures all 10 routine crawlers
+      s.sim.tick = 803;
+      s.sim.ashers = [iron, crown, ...rawZeroBoss.slice(0, 10)];
+      internals.resolveActiveRuleOverrideCached();
+      s.capturePreStepAsherSnapshots();
+      expect(
+        internals.preStepAsherCount,
+        'multi-boss [Ironspine, Ashencrown] detects climax Boss #2 and captures 2 bosses + 10 routine crawlers',
+      ).toBe(12);
+    });
+  });
 });

@@ -14947,6 +14947,611 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       });
     }
   });
+
+  it('Wave-24C R8-A BUG-R8A-1 [P1]: replayPendingMutations preserves trailing already-unlocked purchase_turret selection after earlier selection mutation without overwriting Tab B when selection was not mutated', () => {
+    // 1. Core P1 scenario: Tab A queues purchase_turret(ridgebreaker) then purchase_turret(mawbore) under quota,
+    //    while Tab B already unlocked & selected mawbore -> replay MUST NOT revert BOTH tabs to ridgebreaker!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 250,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+
+      let failTabAWrite = true;
+      const tabAStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failTabAWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(tabAStorage);
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 170, selected ridgebreaker
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 50, selected mawbore
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+
+      // Tab B buys mawbore on disk (-120 -> 130, unlocked: [ashrain, mawbore], selected: mawbore)
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.getState().ash).toBe(130);
+      expect(tabB.getState().selectedTurretId).toBe('mawbore');
+
+      // Tab A syncs while quota is STILL blocked -> ridgebreaker replays (-80 -> 50) and mawbore restores selection!
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(50);
+      expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(tabA.getState().unlockedTurretIds).toContain('mawbore');
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+
+      // A second external Tab B write while Tab A is STILL quota-blocked MUST still keep selectedTurretId === 'mawbore'
+      tabB.markOnboardingProgress({ aimed: true });
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(50);
+      expect(tabA.getState().onboarding.aimed).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+
+      // Quota clears -> Tab A flushes to disk; BOTH Tab B and fresh reload preserve mawbore (never reverted to ridgebreaker!)
+      failTabAWrite = false;
+      tabA.syncFromStorage();
+      expect(tabA.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+
+      expect(tabB.syncFromStorage()).toBe(true);
+      expect(tabB.getState().ash).toBe(50);
+      expect(tabB.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(tabB.getState().unlockedTurretIds).toContain('mawbore');
+      expect(tabB.getState().selectedTurretId).toBe('mawbore');
+
+      const reloaded = loadMetaSave(backing, { readOnly: true }).data;
+      expect(reloaded.ash).toBe(50);
+      expect(reloaded.unlockedTurretIds).toContain('ridgebreaker');
+      expect(reloaded.unlockedTurretIds).toContain('mawbore');
+      expect(reloaded.selectedTurretId).toBe('mawbore');
+    }
+
+    // 2. Chained trailing already-unlocked purchases (ridgebreaker -> mawbore -> ashlance) coalesce cleanly to 1 conditional restorer (0 select_turret)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 400,
+          totalAshEarned: 400,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWrite = true;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 320
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 200
+      expect(tabA.purchaseTurret('ashlance').ok).toBe(true); // -160 -> 40
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 280
+      expect(tabB.purchaseTurret('ashlance').ok).toBe(true); // -160 -> 120, selected ashlance
+
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(40);
+      expect(tabA.getState().selectedTurretId).toBe('ashlance');
+      const pendingOps = (
+        tabA as unknown as {
+          pendingMutations: readonly { readonly kind: string; readonly turretId?: string }[];
+        }
+      ).pendingMutations;
+      expect(pendingOps).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'purchase_turret', turretId: 'ashlance' },
+      ]);
+      expect(pendingOps.filter((op) => op.kind === 'select_turret').length).toBe(0);
+
+      failWrite = false;
+      tabA.syncFromStorage();
+      expect(loadMetaSave(backing, { readOnly: true }).data.selectedTurretId).toBe('ashlance');
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(40);
+    }
+
+    // 3. Preceding select_turret + already-unlocked purchase_turret:
+    //    (a) when Tab B already selected mawbore -> preserves mawbore, drops redundant pending ops, clears error with 0 writes
+    //    (b) when Tab B unlocked mawbore then switched to ashrain -> preserves Tab A's latest intent mawbore
+    {
+      const backingA = createMemoryStorage();
+      saveMetaSave(
+        backingA,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWriteA = true;
+      let writesA = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backingA.getItem(k),
+        setItem: (k, v) => {
+          writesA += 1;
+          if (failWriteA) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backingA.setItem(k, v);
+        },
+        removeItem: (k) => backingA.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backingA);
+
+      expect(tabA.selectTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true); // selected mawbore on disk
+
+      writesA = 0;
+      tabA.syncFromStorage();
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(writesA).toBe(0);
+      failWriteA = false;
+
+      // (b) Tab B buys mawbore then explicitly selects ashrain; Tab A queued select(ridgebreaker) -> purchase(mawbore)
+      const backingB = createMemoryStorage();
+      saveMetaSave(
+        backingB,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWriteB = true;
+      const tabA2 = new MetaProgressionStore({
+        getItem: (k) => backingB.getItem(k),
+        setItem: (k, v) => {
+          if (failWriteB) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backingB.setItem(k, v);
+        },
+        removeItem: (k) => backingB.removeItem(k),
+      });
+      const tabB2 = new MetaProgressionStore(backingB);
+
+      expect(tabA2.selectTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA2.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB2.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB2.selectTurret('ashrain').ok).toBe(true);
+
+      tabA2.syncFromStorage();
+      expect(tabA2.getState().selectedTurretId).toBe('mawbore');
+      failWriteB = false;
+      tabA2.syncFromStorage();
+      expect(loadMetaSave(backingB, { readOnly: true }).data.selectedTurretId).toBe('mawbore');
+    }
+
+    // 4. Negative guard (selectionMutatedByReplay === false): when ONLY purchase_turret(mawbore) is pending and
+    //    Tab B already unlocked mawbore & switched back to ashrain, Tab B's selection MUST NOT be overwritten!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWrite = true;
+      let setCalls = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+
+      setCalls = 0;
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe('ashrain');
+      expect(tabA.getState().unlockedTurretIds).toContain('mawbore');
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(setCalls).toBe(0);
+      failWrite = false;
+    }
+
+    // 5. Boot readError recovery path: transient SecurityError at boot with queued purchase_turret(ridgebreaker)
+    //    then purchase_turret(mawbore) over disk where mawbore is already unlocked & selected preserves mawbore!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 130,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain', 'mawbore'],
+          selectedTurretId: 'mawbore',
+        }),
+      );
+      let blockReads = true;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Transient boot read lock', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      });
+      // Queue enough Ash via settleRun during boot readError so store can purchase both turrets in memory
+      store.settleRun({ outcome: 'victory', finalTide: 20, kills: 400 }); // >= 200 Ash? Let's settle twice to guarantee >= 200
+      store.settleRun({ outcome: 'victory', finalTide: 20, kills: 400 });
+      expect(store.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(store.purchaseTurret('mawbore').ok).toBe(true);
+      expect(store.getState().selectedTurretId).toBe('mawbore');
+
+      blockReads = false;
+      store.syncFromStorage();
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(store.getState().unlockedTurretIds).toContain('mawbore');
+      expect(store.getState().selectedTurretId).toBe('mawbore');
+      expect(loadMetaSave(backing, { readOnly: true }).data.selectedTurretId).toBe('mawbore');
+    }
+  });
+
+  it('Wave-24C R2 [P2 Variant A]: multi-sync keeps trailing already-unlocked purchase_turret conditional so Tab B unlocking ridgebreaker + switching to ashrain/ridgebreaker is never clobbered', () => {
+    type PendingOpView = readonly { readonly kind: string; readonly turretId?: string }[];
+    const getPendingOps = (store: MetaProgressionStore): PendingOpView =>
+      (store as unknown as { pendingMutations: PendingOpView }).pendingMutations;
+
+    for (const finalTabBSelection of ['ashrain', 'ridgebreaker'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 250,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWrite = true;
+      let writes = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writes += 1;
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 170
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 50
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+
+      // Tab B buys mawbore (-120 -> 130)
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+
+      // Sync 1 while quota is still blocked
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(50);
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      const sync1PendingOps = [...getPendingOps(tabA)];
+
+      // Tab B now unlocks ridgebreaker (-80 -> 50) and explicitly chooses finalTabBSelection
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+      if (finalTabBSelection !== 'ridgebreaker') {
+        expect(tabB.selectTurret(finalTabBSelection).ok).toBe(true);
+      }
+
+      // Sync 2 on Tab A (still quota-blocked): MUST NOT clobber Tab B's selection, MUST drain cleanly with 0 writes
+      writes = 0;
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe(finalTabBSelection);
+      expect(tabA.getState().ash).toBe(50);
+      expect(getPendingOps(tabA)).toEqual([]);
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(writes).toBe(0);
+      expect(sync1PendingOps).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'purchase_turret', turretId: 'mawbore' },
+      ]);
+      failWrite = false;
+    }
+  });
+
+  it('Wave-24C R2 [P2 Variant B]: multi-sync drains cleanly with 0 writes when Tab B spends Ash (< 80) making ridgebreaker unaffordable and switches to ashrain', () => {
+    type PendingOpView = readonly { readonly kind: string; readonly turretId?: string }[];
+    const getPendingOps = (store: MetaProgressionStore): PendingOpView =>
+      (store as unknown as { pendingMutations: PendingOpView }).pendingMutations;
+
+    const backing = createMemoryStorage();
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 250,
+        totalAshEarned: 250,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      }),
+    );
+    let failWrite = true;
+    let writes = 0;
+    const tabA = new MetaProgressionStore({
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        writes += 1;
+        if (failWrite) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    });
+    const tabB = new MetaProgressionStore(backing);
+
+    expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 170
+    expect(tabA.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 50
+    expect(tabB.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 130
+
+    tabA.syncFromStorage();
+    expect(tabA.getState().selectedTurretId).toBe('mawbore');
+    const sync1PendingOps = [...getPendingOps(tabA)];
+
+    // Tab B spends 65 Ash on a card -> 65 Ash remaining (< 80 cost of ridgebreaker) and selects ashrain
+    expect(tabB.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(tabB.getState().ash).toBe(65);
+    expect(tabB.selectTurret('ashrain').ok).toBe(true);
+
+    writes = 0;
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(65);
+    expect(tabA.getState().unlockedTurretIds).not.toContain('ridgebreaker');
+    expect(tabA.getState().unlockedTurretIds).toContain('mawbore');
+    expect(tabA.getState().selectedTurretId).toBe('ashrain');
+    expect(getPendingOps(tabA)).toEqual([]);
+    expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+    expect(writes).toBe(0);
+    expect(sync1PendingOps).toEqual([
+      { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+      { kind: 'purchase_turret', turretId: 'mawbore' },
+    ]);
+    failWrite = false;
+  });
+
+  it('Wave-24C R2 [P2 Variant C & explicit select edge cases]: chained 3-turret coalescing keeps strictly 1 conditional restorer (0 select_turret) while preserving explicit select_turret overrides', () => {
+    type PendingOpView = readonly { readonly kind: string; readonly turretId?: string }[];
+    const getPendingOps = (store: MetaProgressionStore): PendingOpView =>
+      (store as unknown as { pendingMutations: PendingOpView }).pendingMutations;
+
+    // Variant C:
+    // Chained 3-turret coalescing: [purchase_turret(ridgebreaker), purchase_turret(mawbore), purchase_turret(cinderlob)]
+    // where BOTH mawbore and cinderlob are already unlocked in Tab B -> remaining coalesces strictly to
+    // [purchase_turret(ridgebreaker), purchase_turret(cinderlob)] (length === 2, 0 select_turret),
+    // and subsequently drains cleanly to [] if Tab B unlocks ridgebreaker & selects ashrain!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 500,
+          totalAshEarned: 500,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWrite = true;
+      let writes = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writes += 1;
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 420
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 300
+      expect(tabA.purchaseTurret('cinderlob').ok).toBe(true); // -210 -> 90
+
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true); // -120 -> 380
+      expect(tabB.purchaseTurret('cinderlob').ok).toBe(true); // -210 -> 170
+
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(90);
+      expect(tabA.getState().selectedTurretId).toBe('cinderlob');
+      expect(getPendingOps(tabA)).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'purchase_turret', turretId: 'cinderlob' },
+      ]);
+      expect(getPendingOps(tabA).length).toBe(2);
+      expect(getPendingOps(tabA).filter((op) => op.kind === 'select_turret').length).toBe(0);
+
+      // Tab B unlocks ridgebreaker and switches to ashrain -> Sync 2 drains cleanly with 0 writes
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+      writes = 0;
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe('ashrain');
+      expect(getPendingOps(tabA)).toEqual([]);
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(writes).toBe(0);
+      failWrite = false;
+    }
+
+    // Edge case D:
+    // [purchase_turret(ridgebreaker), select_turret(ashrain), purchase_turret(mawbore)] where Tab B unlocked mawbore
+    // and selected ashrain -> select_turret(ashrain) matches base.selectedTurretId so explicitSelectionDeviatedFromBase
+    // stays false; remaining keeps conditional [purchase_turret(ridgebreaker), purchase_turret(mawbore)] and drains
+    // cleanly if Tab B subsequently unlocks ridgebreaker while keeping ashrain!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 250,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+        }),
+      );
+      let failWrite = true;
+      let writes = 0;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writes += 1;
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.selectTurret('ashrain').ok).toBe(true);
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true);
+
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+
+      tabA.syncFromStorage();
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      expect(getPendingOps(tabA)).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'purchase_turret', turretId: 'mawbore' },
+      ]);
+
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+      writes = 0;
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe('ashrain');
+      expect(getPendingOps(tabA)).toEqual([]);
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(writes).toBe(0);
+      failWrite = false;
+    }
+
+    // Edge case E:
+    // Explicit selectTurret after a conditional restorer MUST NOT be dropped when current.selectedTurretId already equals
+    // the explicit target: [purchase_turret(ridgebreaker), purchase_turret(mawbore)] + sync (base.selected === ashrain)
+    // -> Tab A explicitly calls selectTurret(ridgebreaker) then selectTurret(mawbore) -> Sync 2 upgrades to select_turret(mawbore),
+    // preserving Tab A's explicit mawbore intent even if Tab B later unlocks ridgebreaker and keeps ashrain!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 250,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+      let failWrite = true;
+      const tabA = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrite) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+      const tabB = new MetaProgressionStore(backing);
+
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.purchaseTurret('mawbore').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+
+      tabA.syncFromStorage();
+      expect(getPendingOps(tabA)).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'purchase_turret', turretId: 'mawbore' },
+      ]);
+
+      // Explicit user selection on Tab A while still quota-blocked
+      expect(tabA.selectTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.selectTurret('mawbore').ok).toBe(true);
+
+      // External onboarding write triggers Sync 2 while quota is still blocked
+      tabB.markOnboardingProgress({ aimed: true });
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().onboarding.aimed).toBe(true);
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      expect(getPendingOps(tabA)).toEqual([
+        { kind: 'purchase_turret', turretId: 'ridgebreaker' },
+        { kind: 'select_turret', turretId: 'mawbore' },
+      ]);
+
+      // Tab B unlocks ridgebreaker and switches to ashrain -> Tab A's explicit select_turret(mawbore) still wins
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabB.selectTurret('ashrain').ok).toBe(true);
+      tabA.syncFromStorage();
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      expect(getPendingOps(tabA)).toEqual([{ kind: 'select_turret', turretId: 'mawbore' }]);
+
+      failWrite = false;
+      tabA.syncFromStorage();
+      expect(loadMetaSave(backing, { readOnly: true }).data.selectedTurretId).toBe('mawbore');
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
