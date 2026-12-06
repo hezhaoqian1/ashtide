@@ -266,10 +266,10 @@ function normalizeTierConfig(
   base: DamageNumberTierConfig,
 ): DamageNumberTierConfig {
   return {
-    fontSizePx: Math.max(8, finiteOr(partial?.fontSizePx, base.fontSizePx)),
+    fontSizePx: Math.min(48, Math.max(8, Math.round(finiteOr(partial?.fontSizePx, base.fontSizePx)))),
     risePx: nonNegativeOr(partial?.risePx, base.risePx),
     lifetimeMs: Math.max(50, finiteOr(partial?.lifetimeMs, base.lifetimeMs)),
-    popScaleStart: Math.max(1, finiteOr(partial?.popScaleStart, base.popScaleStart)),
+    popScaleStart: Math.min(2.5, Math.max(0.5, finiteOr(partial?.popScaleStart, base.popScaleStart))),
     popDurationMs: nonNegativeOr(partial?.popDurationMs, base.popDurationMs),
   };
 }

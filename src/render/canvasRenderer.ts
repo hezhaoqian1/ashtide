@@ -3445,10 +3445,10 @@ function drawDamageNumbers(
 
     const drawX = clamp(finiteOr(item.x, minX), minX, maxX);
     const drawY = clamp(finiteOr(item.y, minY), minY, maxY);
-    const drawScale = Math.max(0.5, finiteOr(item.scale, 1));
+    const drawScale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
     const drawAlpha = clamp01(finiteOr(item.alpha, 1));
     const drawTilt = finiteOr(item.tiltRad, 0);
-    const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
+    const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
 
     // Crit entity-edge impact X-slash (world space, first 130ms, gated by >= 340ms bright refractory cooldown)
     if (item.tier === 'crit') {
