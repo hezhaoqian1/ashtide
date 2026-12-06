@@ -17,6 +17,7 @@ import {
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
@@ -465,10 +466,9 @@ export function validateRunReport(
   for (let i = 0; i < consistencyIssues.length; i += 1) {
     pushUniqueError(`[${label}] ${consistencyIssues[i]!}`);
   }
-  if (!Array.isArray(g.unrecognizedAshlingKinds)) {
-    errors.push(
-      `[${label}] Invalid gameplay.unrecognizedAshlingKinds (expected array, got ${String(g.unrecognizedAshlingKinds)})`,
-    );
+  const badAshlingReason = formatInvalidEntityIdListReason(g.unrecognizedAshlingKinds);
+  if (badAshlingReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
   } else if (
     g.unrecognizedAshlingKinds.length > 0 &&
     options?.allowUnrecognizedEntities !== true
@@ -477,10 +477,9 @@ export function validateRunReport(
       `[${label}] Unrecognized ashling kind(s): [${g.unrecognizedAshlingKinds.join(', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  if (!Array.isArray(g.unrecognizedOfferedCardIds)) {
-    errors.push(
-      `[${label}] Invalid gameplay.unrecognizedOfferedCardIds (expected array, got ${String(g.unrecognizedOfferedCardIds)})`,
-    );
+  const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
+  if (badCardReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
   } else if (
     g.unrecognizedOfferedCardIds.length > 0 &&
     options?.allowUnrecognizedEntities !== true

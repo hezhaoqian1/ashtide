@@ -231,6 +231,51 @@ function isValidNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
 }
 
+/**
+ * [R49-8 R2] Returns the first invalid index in a candidate entity-ID array
+ * (sparse hole, non-string, or empty/whitespace-only string), or `-1` when every
+ * slot is an own non-empty trimmed string. Never calls `String()` or `.join()` on
+ * entries, preventing `TypeError` on null-prototype objects or `Symbol` values.
+ */
+export function findInvalidEntityIdIndex(arr: readonly unknown[]): number {
+  for (let i = 0; i < arr.length; i += 1) {
+    if (!(i in arr) || !Object.prototype.hasOwnProperty.call(arr, i)) {
+      return i;
+    }
+    const entry = arr[i];
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * [R49-8 R2] Validates a candidate entity-ID array without coercing values via
+ * `String()` or `.join()`. Returns `null` when valid (`readonly string[]` of dense
+ * non-empty trimmed strings), or a safe schema-error reason string otherwise.
+ */
+export function formatInvalidEntityIdListReason(value: unknown): string | null {
+  if (!Array.isArray(value)) {
+    const kind = value === null ? 'null' : typeof value;
+    return `expected array of non-empty strings (got ${kind})`;
+  }
+  const badIdx = findInvalidEntityIdIndex(value);
+  if (badIdx >= 0) {
+    const isHole = !(badIdx in value) || !Object.prototype.hasOwnProperty.call(value, badIdx);
+    const entry: unknown = isHole ? undefined : value[badIdx];
+    const entryKind = isHole
+      ? 'sparse hole'
+      : entry === null
+        ? 'null'
+        : typeof entry === 'string'
+          ? 'empty/whitespace string'
+          : typeof entry;
+    return `expected array of non-empty strings (invalid entry at index ${badIdx}: ${entryKind})`;
+  }
+  return null;
+}
+
 export function isValidTimerResolutionMs(
   crossOriginIsolated: unknown,
   timerResolutionMs: unknown,
@@ -876,19 +921,17 @@ export function validateRunProvenance(
     );
   }
 
-  if (!Array.isArray(r.gameplay.unrecognizedAshlingKinds)) {
-    issues.push(
-      `${label}: gameplay.unrecognizedAshlingKinds must be an array (got ${String(r.gameplay.unrecognizedAshlingKinds)})`,
-    );
+  const badAshlingReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedAshlingKinds);
+  if (badAshlingReason !== null) {
+    issues.push(`${label}: gameplay.unrecognizedAshlingKinds ${badAshlingReason}`);
   } else if (r.gameplay.unrecognizedAshlingKinds.length > 0) {
     issues.push(
       `${label}: gameplay.unrecognizedAshlingKinds=[${r.gameplay.unrecognizedAshlingKinds.join(', ')}] (bot harness does not recognize all live ashling kinds)`,
     );
   }
-  if (!Array.isArray(r.gameplay.unrecognizedOfferedCardIds)) {
-    issues.push(
-      `${label}: gameplay.unrecognizedOfferedCardIds must be an array (got ${String(r.gameplay.unrecognizedOfferedCardIds)})`,
-    );
+  const badCardReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedOfferedCardIds);
+  if (badCardReason !== null) {
+    issues.push(`${label}: gameplay.unrecognizedOfferedCardIds ${badCardReason}`);
   } else if (r.gameplay.unrecognizedOfferedCardIds.length > 0) {
     issues.push(
       `${label}: gameplay.unrecognizedOfferedCardIds=[${r.gameplay.unrecognizedOfferedCardIds.join(', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,

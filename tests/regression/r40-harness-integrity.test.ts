@@ -23,7 +23,9 @@ import {
   computeHitstopFrozenFrameRatio as barrelComputeHitstopFrozenFrameRatio,
   evaluateComparableMultiRunSpread as barrelEvaluateComparableMultiRunSpread,
   evaluateMultiRunSpread as barrelEvaluateMultiRunSpread,
+  findInvalidEntityIdIndex as barrelFindInvalidEntityIdIndex,
   formatComparableMultiRunSpreadSummary,
+  formatInvalidEntityIdListReason as barrelFormatInvalidEntityIdListReason,
   formatMultiRunSpreadSummary,
   formatPolicyPairSummary,
   formatRunSummary,
@@ -5939,6 +5941,88 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(ashSpreadGate.comparable).toBe(false);
       expect(ashSpreadGate.issues.some((e) => e.includes('exp-future-ashling-beta'))).toBe(true);
 
+      // 1c. [R49-8 R2] Malformed non-array & invalid element entries (including sparse holes, null-proto objects, Symbols)
+      //     MUST fail WITHOUT throwing TypeError across validateRunReport (even with allowUnrecognizedEntities: true!),
+      //     validateRunProvenance, evaluateComparableMultiRunSpread, and evaluatePolicyPairGate (pair_provenance_mismatch).
+      const nullProtoEntry: unknown = Object.create(null);
+      const symbolEntry: unknown = Symbol('x');
+      const sparseOne = new Array<string>(1);
+      const malformedEntityCases: ReadonlyArray<{ readonly tag: string; readonly value: unknown }> = [
+        { tag: 'null', value: null },
+        { tag: 'undefined', value: undefined },
+        { tag: 'string', value: 'foo' },
+        { tag: 'nullProtoRoot', value: Object.create(null) },
+        { tag: 'symbolRoot', value: Symbol('root') },
+        { tag: 'emptyString', value: [''] },
+        { tag: 'whitespace', value: ['   '] },
+        { tag: 'numberElem', value: [123] },
+        { tag: 'nullElem', value: [null] },
+        { tag: 'undefinedElem', value: [undefined] },
+        { tag: 'objectElem', value: [{}] },
+        { tag: 'mixedValidAndNumber', value: ['exp-future-card', 123] },
+        { tag: 'sparseHole', value: sparseOne },
+        { tag: 'nullProtoElem', value: [nullProtoEntry] },
+        { tag: 'symbolElem', value: [symbolEntry] },
+      ];
+      for (const field of ['unrecognizedAshlingKinds', 'unrecognizedOfferedCardIds'] as const) {
+        for (const { tag, value } of malformedEntityCases) {
+          const caseName = `${field}:${tag}`;
+          const badTact = makeSampleRunReport({
+            policy: 'tactical',
+            gameplay: {
+              ...validTact.gameplay,
+              [field]: value as readonly string[],
+            },
+            performance: validTact.performance,
+          });
+
+          const repStrict = validateRunReport(caseName, badTact);
+          expect(repStrict.ok, `[${caseName}] validateRunReport must reject`).toBe(false);
+          expect(
+            repStrict.errors.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] validateRunReport must emit clear schema error (got: ${repStrict.errors.join(' | ')})`,
+          ).toBe(true);
+
+          const repWaived = validateRunReport(caseName, badTact, {
+            allowUnrecognizedEntities: true,
+          });
+          expect(
+            repWaived.ok,
+            `[${caseName}] validateRunReport must STILL reject even with allowUnrecognizedEntities: true`,
+          ).toBe(false);
+          expect(
+            repWaived.errors.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] waived validateRunReport must emit clear schema error (got: ${repWaived.errors.join(' | ')})`,
+          ).toBe(true);
+
+          const provIssues = validateRunProvenance(badTact, caseName);
+          expect(provIssues.length, `[${caseName}] validateRunProvenance must reject`).toBeGreaterThan(0);
+          expect(
+            provIssues.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] validateRunProvenance must emit clear schema error (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+
+          const spreadRes = evaluateComparableMultiRunSpread([badTact, badTact]);
+          expect(spreadRes.comparable, `[${caseName}] evaluateComparableMultiRunSpread must reject`).toBe(false);
+          expect(
+            spreadRes.issues.some((e) => e.includes(field) && e.includes('expected array of non-empty strings')),
+            `[${caseName}] evaluateComparableMultiRunSpread must emit clear schema error`,
+          ).toBe(true);
+
+          const pairRes = evaluatePolicyPairGate(validDumb, badTact);
+          expect(pairRes.passed, `[${caseName}] evaluatePolicyPairGate must reject`).toBe(false);
+          expect(
+            pairRes.alarms.some(
+              (a) =>
+                a.code === 'pair_provenance_mismatch' &&
+                a.message.includes(field) &&
+                a.message.includes('expected array of non-empty strings'),
+            ),
+            `[${caseName}] evaluatePolicyPairGate must emit pair_provenance_mismatch schema error (got: ${pairRes.alarms.map((a) => `${a.code}:${a.message}`).join(' | ')})`,
+          ).toBe(true);
+        }
+      }
+
       // 2. Barrel export smoke test on tools/playtest/index.ts (compile-time named imports + runtime checks)
       expect(barrelLiveCardPoolCounts.fullPoolSize).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
       expect(barrelAllMetaCardIds.length).toBeGreaterThanOrEqual(barrelLiveCardPoolCounts.gatedCardCount);
@@ -5950,6 +6034,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(barrelValidateThrottleAndRedlineConsistency(validTact, 'barrel')).toEqual([]);
       expect(barrelValidateRunProvenance(validTact, 'barrel')).toEqual([]);
       expect(barrelComputeHitstopFrozenFrameRatio(50, 1000)).toBe(0.05);
+      expect(barrelFindInvalidEntityIdIndex(['valid-id'])).toBe(-1);
+      expect(barrelFindInvalidEntityIdIndex(['valid-id', 123])).toBe(1);
+      expect(barrelFindInvalidEntityIdIndex(sparseOne)).toBe(0);
+      expect(barrelFormatInvalidEntityIdListReason(sparseOne)).toContain('index 0: sparse hole');
+      expect(barrelFormatInvalidEntityIdListReason([symbolEntry])).toContain('index 0: symbol');
+      expect(barrelFormatInvalidEntityIdListReason([nullProtoEntry])).toContain('index 0: object');
     });
   });
 });

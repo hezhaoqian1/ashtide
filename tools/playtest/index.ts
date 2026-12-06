@@ -89,6 +89,8 @@ export {
   evaluateDifficultyGate,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  findInvalidEntityIdIndex,
+  formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
   roundMetric,
   validateFrameWorkStats,
