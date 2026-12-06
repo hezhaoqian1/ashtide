@@ -15789,7 +15789,20 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(staleTotal.data.selectedTurretId).toBe('ashrain');
     expect(staleTotal.data.ash).toBe(200);
 
-    // 5. Negative guard: .bak has an extra unlocked turret 'mawbore' beyond primary's rawSelectedTurretId ('ridgebreaker') -> heals from .bak
+    // 5. Negative guard: genuinely stale primary with explicit intact unlockedTurretIds ['ashrain', 'ridgebreaker']
+    //    lagging .bak's ['ashrain', 'ridgebreaker', 'mawbore'] -> heals from .bak
+    const primaryIntactTwoTurretsRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r13a3_intact_two',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 280,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
     const backupExtraTurretRaw = JSON.stringify({
       v: 2,
       checksum: 'bad_bak_r13a3_mawbore',
@@ -15802,10 +15815,360 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
       },
     });
-    const staleTurret = salvageCorruptedMetaSavePair(primaryEqualAshRaw, backupExtraTurretRaw);
+    const staleTurret = salvageCorruptedMetaSavePair(
+      primaryIntactTwoTurretsRaw,
+      backupExtraTurretRaw,
+    );
     expect(staleTurret.data.selectedTurretId).toBe('mawbore');
     expect(staleTurret.data.unlockedTurretIds).toContain('mawbore');
     expect(staleTurret.data.ash).toBe(200);
+  });
+
+  it('Wave-27A R14-A-1 [P1]: dual-corrupt 3-turret salvage with truncated primary unlockedTurretIds preserves primary selectedTurretId & ash without false stale fallback while still healing genuine lag', () => {
+    const backupThreeTurretsRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_r14a1_three',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 500,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        stats: { runsCompleted: 8, victories: 2, bestTide: 14, totalKills: 300 },
+      },
+    });
+
+    // 1. primary has post-spend lower ash (150) & selectedTurretId 'mawbore' with truncated unlockedTurretIds: null ->
+    //    must preserve 'mawbore' and ash 150 (NOT revert to 'ashrain' or duplicate ash to 200!)
+    const primaryLowerAshRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r14a1_low',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 500,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 8, victories: 2, bestTide: 14, totalKills: 300 },
+      },
+    });
+    const lowSalvaged = salvageCorruptedMetaSavePair(primaryLowerAshRaw, backupThreeTurretsRaw);
+    expect(lowSalvaged.data.selectedTurretId).toBe('mawbore');
+    expect(lowSalvaged.data.ash).toBe(150);
+    expect(lowSalvaged.data.unlockedTurretIds).toEqual(
+      expect.arrayContaining(['ashrain', 'ridgebreaker', 'mawbore']),
+    );
+
+    const lowLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: primaryLowerAshRaw,
+        [META_SAVE_BACKUP_KEY]: backupThreeTurretsRaw,
+      }),
+    );
+    expect(lowLoaded.status).toBe('repaired_corrupt');
+    expect(lowLoaded.data.selectedTurretId).toBe('mawbore');
+    expect(lowLoaded.data.ash).toBe(150);
+    expect(lowLoaded.data.unlockedTurretIds).toEqual(
+      expect.arrayContaining(['ashrain', 'ridgebreaker', 'mawbore']),
+    );
+
+    // 2. primary has equal ash (200) & selectedTurretId 'mawbore' with unlockedTurretIds: null ->
+    //    must still preserve 'mawbore' and ash 200
+    const primaryEqualAshRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r14a1_eq',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 500,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 8, victories: 2, bestTide: 14, totalKills: 300 },
+      },
+    });
+    const eqSalvaged = salvageCorruptedMetaSavePair(primaryEqualAshRaw, backupThreeTurretsRaw);
+    expect(eqSalvaged.data.selectedTurretId).toBe('mawbore');
+    expect(eqSalvaged.data.ash).toBe(200);
+    expect(eqSalvaged.data.unlockedTurretIds).toEqual(
+      expect.arrayContaining(['ashrain', 'ridgebreaker', 'mawbore']),
+    );
+
+    // 3. Negative guard: primary genuinely lags .bak on runsCompleted (4 < 8) -> heals from .bak
+    const primaryStaleRunsRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r14a1_stale_runs',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 500,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 4, victories: 2, bestTide: 14, totalKills: 300 },
+      },
+    });
+    const staleRuns = salvageCorruptedMetaSavePair(primaryStaleRunsRaw, backupThreeTurretsRaw);
+    expect(staleRuns.data.selectedTurretId).toBe('ashrain');
+    expect(staleRuns.data.ash).toBe(200);
+    expect(staleRuns.data.stats.runsCompleted).toBe(8);
+
+    // 4. Negative guard: primary genuinely lags .bak on totalAshEarned (400 < 500) -> heals from .bak
+    const primaryStaleTotalRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r14a1_stale_total',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 400,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 8, victories: 2, bestTide: 14, totalKills: 300 },
+      },
+    });
+    const staleTotal = salvageCorruptedMetaSavePair(primaryStaleTotalRaw, backupThreeTurretsRaw);
+    expect(staleTotal.data.selectedTurretId).toBe('ashrain');
+    expect(staleTotal.data.ash).toBe(200);
+    expect(staleTotal.data.totalAshEarned).toBe(500);
+  });
+
+  it('Wave-27A R14-A-2 [P2]: draining pendingMutations against external primary-only ok save arms retryBackupMirror(), keeps un-archived v99 .bak 0-write protected, and heals external migrated saves', () => {
+    const initialSave = migrateAndSanitizeMetaSave({
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+    });
+    const purchasedSave = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+    const purchasedV2Raw = JSON.stringify(createMetaSaveEnvelope(purchasedSave));
+
+    // (a) External ok primary + stale .bak -> promotes lastSaveResult to primarySaved: true, backupSaved: false
+    //     and arms pendingBackupMirrorRaw so subsequent retryBackupMirror() heals .bak to ok: true
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialSave);
+      const staleBakRaw = backing.getItem(META_SAVE_BACKUP_KEY)!;
+      let failAllWrites = false;
+      let setCalls = 0;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (failAllWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(flakyStorage);
+      let notifications = 0;
+      tabA.subscribe(() => {
+        notifications += 1;
+      });
+
+      // Tab A purchase fails completely -> buffers pendingMutations = [purchase_turret('ridgebreaker')]
+      failAllWrites = true;
+      const buyRes = tabA.purchaseTurret('ridgebreaker');
+      expect(buyRes.ok).toBe(true);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(false);
+      expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+
+      // Tab B writes matching purchased save to primary ONLY, leaving stale .bak
+      failAllWrites = false;
+      backing.setItem(META_SAVE_KEY, purchasedV2Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(staleBakRaw);
+
+      setCalls = 0;
+      const revBeforeSync = tabA.getRevision();
+      const notifsBeforeSync = notifications;
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(setCalls).toBe(0);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+      expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+      expect(tabA.getRevision()).toBe(revBeforeSync + 1);
+      expect(notifications).toBe(notifsBeforeSync + 1);
+
+      // retryBackupMirror() is now armed and heals .bak cleanly
+      setCalls = 0;
+      expect(tabA.retryBackupMirror()).toBe(true);
+      expect(setCalls).toBe(1);
+      expect(tabA.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(purchasedV2Raw);
+
+      // Subsequent retryBackupMirror() is a fast-path no-op
+      setCalls = 0;
+      expect(tabA.retryBackupMirror()).toBe(false);
+      expect(setCalls).toBe(0);
+    }
+
+    // (b) External ok primary + un-archived future v99 .bak -> syncFromStorage() does 0 writes
+    //     AND retryBackupMirror() returns false with 0 writes (Contract #2 preserved!)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialSave);
+      let failAllWrites = false;
+      let setCalls = 0;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          setCalls += 1;
+          if (failAllWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(flakyStorage);
+      failAllWrites = true;
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(false);
+
+      const v99Payload = {
+        ...migrateAndSanitizeMetaSave({ ash: 999, totalAshEarned: 999 }),
+        schemaVersion: 99,
+        futureRelics: ['void-prism'],
+      };
+      const v99BakRaw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      });
+
+      failAllWrites = false;
+      backing.setItem(META_SAVE_KEY, purchasedV2Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99BakRaw);
+
+      setCalls = 0;
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(setCalls).toBe(0);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+      expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+
+      setCalls = 0;
+      expect(tabA.retryBackupMirror()).toBe(false);
+      expect(setCalls).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99BakRaw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+    }
+
+    // (c) External migrated legacy v1 save matching drained mutation -> arms pendingStorageHeal
+    //     and heals both primary & .bak to v2 on syncFromStorage()
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialSave);
+      let failAllWrites = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failAllWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(flakyStorage);
+      failAllWrites = true;
+      expect(tabA.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(false);
+
+      const v1Payload = {
+        ...purchasedSave,
+        schemaVersion: 1,
+      };
+      const v1Raw = JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      });
+
+      failAllWrites = false;
+      backing.setItem(META_SAVE_KEY, v1Raw);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(tabA.getLoadStatus()).toBe('ok');
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      const healedBackup = backing.getItem(META_SAVE_BACKUP_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(healedBackup).toBe(healedPrimary);
+      expect((JSON.parse(healedPrimary!) as { v: number }).v).toBe(META_SAVE_SCHEMA_VERSION);
+    }
+  });
+
+  it('Wave-27A R14-A-3 [P2]: broken payload-only envelope missing both v and checksum salvages recognized save fields while unrecognized payload junk resets safely', () => {
+    // 1. Missing BOTH v and checksum, payload has recognized save fields -> salvages progress instead of wiping to 0
+    const payloadOnlyRaw = JSON.stringify({
+      payload: {
+        schemaVersion: 2,
+        ash: 350,
+        totalAshEarned: 500,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+      },
+    });
+    const salvaged = salvageCorruptedMetaSavePair(payloadOnlyRaw, null);
+    expect(salvaged.salvagedAnyField).toBe(true);
+    expect(salvaged.sourceVersion).toBe(2);
+    expect(salvaged.data.ash).toBe(350);
+    expect(salvaged.data.totalAshEarned).toBe(500);
+    expect(salvaged.data.selectedTurretId).toBe('mawbore');
+    expect(salvaged.data.unlockedTurretIds).toEqual(
+      expect.arrayContaining(['ashrain', 'mawbore']),
+    );
+
+    const loaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: payloadOnlyRaw,
+      }),
+    );
+    expect(loaded.status).toBe('repaired_corrupt');
+    expect(loaded.data.ash).toBe(350);
+    expect(loaded.data.totalAshEarned).toBe(500);
+    expect(loaded.data.selectedTurretId).toBe('mawbore');
+    expect(loaded.data.unlockedTurretIds).toEqual(expect.arrayContaining(['ashrain', 'mawbore']));
+
+    // 2. Missing v & checksum, payload has NO recognized save fields ({ payload: { junk: 1 } }) -> resets safely
+    const junkPayloadRaw = JSON.stringify({ payload: { junk: 1 } });
+    const junkSalvaged = salvageCorruptedMetaSavePair(junkPayloadRaw, null);
+    expect(junkSalvaged.salvagedAnyField).toBe(false);
+    expect(junkSalvaged.data.ash).toBe(0);
+    expect(junkSalvaged.data.unlockedTurretIds).toEqual(['ashrain']);
+
+    const junkLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: junkPayloadRaw,
+      }),
+    );
+    expect(junkLoaded.status).toBe('repaired_corrupt');
+    expect(junkLoaded.data.ash).toBe(0);
+    expect(junkLoaded.data.unlockedTurretIds).toEqual(['ashrain']);
+
+    // 3. Top-level object that already has recognized save fields plus an extra payload key -> keeps top-level fields
+    const topLevelWithPayloadRaw = JSON.stringify({
+      ash: 120,
+      totalAshEarned: 120,
+      payload: { ash: 999, totalAshEarned: 999 },
+    });
+    const topSalvaged = salvageCorruptedMetaSavePair(topLevelWithPayloadRaw, null);
+    expect(topSalvaged.salvagedAnyField).toBe(true);
+    expect(topSalvaged.data.ash).toBe(120);
+    expect(topSalvaged.data.totalAshEarned).toBe(120);
   });
 });
 

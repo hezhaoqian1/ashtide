@@ -295,7 +295,9 @@ function inspectAndMigrateMetaSave(
   if (
     hasOwn(raw, 'payload') &&
     isPlainObject(raw.payload) &&
-    (hasOwn(raw, 'v') || hasOwn(raw, 'checksum'))
+    (hasOwn(raw, 'v') ||
+      hasOwn(raw, 'checksum') ||
+      (!hasRecognizedSaveFields(raw) && hasRecognizedSaveFields(raw.payload)))
   ) {
     src = raw.payload;
     const rawV = hasOwn(raw, 'v') ? raw.v : undefined;
@@ -1581,16 +1583,12 @@ export function salvageCorruptedMetaSavePair(
       primaryCandidate.rawSelectedTurretId !== null &&
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate.data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId);
-    const primaryForStaleCheck: MetaSaveData =
-      primaryTruncatedSelectedTurret && primaryCandidate.rawSelectedTurretId !== null
-        ? {
-            ...primaryCandidate.data,
-            unlockedTurretIds: [
-              ...primaryCandidate.data.unlockedTurretIds,
-              primaryCandidate.rawSelectedTurretId,
-            ],
-          }
-        : primaryCandidate.data;
+    const primaryForStaleCheck: MetaSaveData = primaryTruncatedSelectedTurret
+      ? {
+          ...primaryCandidate.data,
+          unlockedTurretIds: merged.unlockedTurretIds,
+        }
+      : primaryCandidate.data;
     const primaryStrictlyStale =
       (primaryCandidate.data.ash <= backupCandidate.data.ash ||
         (primaryCandidate.hasExplicitMonotonicFields &&

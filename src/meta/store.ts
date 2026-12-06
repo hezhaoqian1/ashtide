@@ -1460,6 +1460,8 @@ export class MetaProgressionStore {
 
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevLastSaveError = this.lastSaveResult.error;
+    const prevPrimarySaved = this.lastSaveResult.primarySaved;
+    const prevBackupSaved = this.lastSaveResult.backupSaved;
     const inspected = inspectExternalMetaSave(this.storage, rawPrimary, rawBackup);
     switch (inspected.status) {
       case 'storage_error':
@@ -1624,14 +1626,27 @@ export class MetaProgressionStore {
           !this.readOnly &&
           replayed.remaining.length === 0 &&
           !this.pendingStorageHeal &&
-          externalHealthy &&
           !this.lastSaveResult.ok
         ) {
-          this.lastSaveResult = { ok: true };
+          if (externalHealthy) {
+            this.lastSaveResult = { ok: true };
+          } else if (inspected.status === 'ok' && rawPrimary !== null) {
+            this.lastSaveResult = {
+              ok: false,
+              error: this.lastSaveResult.error ?? 'backup_write_failed',
+              primarySaved: true,
+              backupSaved: false,
+            };
+            this.pendingBackupMirrorRaw = rawPrimary;
+          } else if (inspected.status === 'migrated') {
+            this.pendingStorageHeal = true;
+          }
         }
         const saveStatusChanged =
           prevLastSaveOk !== this.lastSaveResult.ok ||
-          prevLastSaveError !== this.lastSaveResult.error;
+          prevLastSaveError !== this.lastSaveResult.error ||
+          prevPrimarySaved !== this.lastSaveResult.primarySaved ||
+          prevBackupSaved !== this.lastSaveResult.backupSaved;
         if (areMetaSavesEqual(this.state, replayed.state)) {
           return { synced: false, saveStatusChanged };
         }
