@@ -214,19 +214,19 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量不超过 25% 时开火伤害提升至 146% 并额外获得 +30% 破甲；但被动散热速率降至 90%，且热量高于 55% 时开火伤害跌至 74%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
+      '热量不超过 25% 时开火伤害提升至 144% 并额外获得 +35% 破甲；但被动散热速率降至 90%，且热量高于 50% 时开火伤害跌至 78%（不适用于余烬迫炮）。',
     playstyleShift:
-      '把按住不放的持续倾泻与红线巡航改写为严苛的「冷膛点射循环」：在 25% 冰冷热量线以下换取高破甲、低散布与充裕抗热涌余量，同时以更慢回冷作为代价。',
+      '把按住不放的持续倾泻与红线巡航改写为高破甲「冷膛点射循环」：在 25% 冰冷热量线以下（含过热解锁瞬间）换取 +35% 破甲重穿、低散布与抗热涌余量，同时保留 78% 高热底线应对终潮硬战。',
     tradeoffSummary:
-      '被动散热永久降为 90% 且 55% 以上即坠入 74% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在天然冲突），一旦贪枪滑入高热或盲目连射则全程均伤低于白板。',
+      '被动散热永久降为 90% 且超过 50% 即进入 78% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在冲突），一旦盲目连射滑入高热则全程均伤不占优势。',
     effects: [
       {
         kind: 'cold_bore_burst',
         coldThreshold: 25,
-        coldDamageMultiplier: 1.46,
-        coldArmorShredBonus: 0.3,
-        hotThreshold: 55,
-        hotDamageMultiplier: 0.74,
+        coldDamageMultiplier: 1.44,
+        coldArmorShredBonus: 0.35,
+        hotThreshold: 50,
+        hotDamageMultiplier: 0.78,
         passiveCoolMultiplier: 0.9,
       },
     ],
@@ -235,6 +235,7 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     minTide: 1,
     maxStacks: 1,
     powerBudget: 6,
+    excludedTurrets: ['cinderlob'],
   },
 };
 
@@ -383,18 +384,18 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '命中距炮台 650 单位以外的灰者时伤害提升至 123% 且暴击率 +14%；但命中 350 单位以内的近身目标时伤害降至 70%（不适用于近距霰炮裂口与燃雷迫炮余烬）。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 123% 且暴击率 +14%；但命中 340 单位以内的近身目标时伤害降至 70%（不适用于近距霰炮裂口、燃雷迫炮余烬与回旋投刃折潮）。',
     playstyleShift:
-      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 350 近距衰减死线。',
+      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 340 近距衰减死线。',
     tradeoffSummary:
-      '一旦漏防让掠灰疾足或裂灰幼体冲进 350 单位近廊，输出骤跌至 70% 导致越近越打不动，极易被贴脸滚雪球破防。',
+      '一旦漏防让掠灰疾足或裂灰幼体冲进 340 单位近廊，输出骤跌至 70% 导致越近越打不动，极易被贴脸滚雪球破防。',
     effects: [
       {
         kind: 'long_range_acceleration',
         farThreshold: 650,
         farDamageMultiplier: 1.23,
         farCritChanceBonus: 0.14,
-        nearThreshold: 350,
+        nearThreshold: 340,
         nearDamageMultiplier: 0.7,
       },
     ],
@@ -403,7 +404,7 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     minTide: 1,
     maxStacks: 1,
     powerBudget: 5,
-    excludedTurrets: ['mawbore', 'cinderlob'],
+    excludedTurrets: ['mawbore', 'cinderlob', 'tidereel'],
   },
 };
 

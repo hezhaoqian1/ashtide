@@ -1028,22 +1028,22 @@ function scoreCardForAi(
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.05;
+            score += 0.02;
             break;
           case 'rapid_stream':
-            score += 0.11;
+            score += 0.05;
             break;
           case 'breach_scatter':
-            score += 0.06;
+            score += 0.02;
             break;
           case 'returning_blade':
-            score -= 0.05;
+            score -= 0.08;
             break;
           case 'pierce_slug':
-            score += 0.03;
+            score -= 0.02;
             break;
           case 'escalating_lance':
-            score += 0.1;
+            score += 0.04;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1057,20 +1057,22 @@ function scoreCardForAi(
       case 'missing_hp_overdrive':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.23;
+            score += 0.12;
             break;
           case 'rapid_stream':
-            score += 0.22;
+            score += 0.11;
             break;
           case 'pierce_slug':
+            score += 0.12;
+            break;
           case 'escalating_lance':
-            score += 0.23;
+            score += 0.06;
             break;
           case 'delayed_mortar':
-            score += 0.19;
+            score += 0.09;
             break;
           case 'returning_blade':
-            score += 0.2;
+            score += 0.03;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1078,7 +1080,7 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('cold_bore_burst')) {
-          clashPenalty -= 0.32;
+          clashPenalty -= 0.1;
         }
         break;
       case 'overheat_blast':
@@ -1096,13 +1098,13 @@ function scoreCardForAi(
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.12;
+            score += profile === 'ace' ? 0.03 : 0.12;
             break;
           case 'rapid_stream':
-            score += 0.04;
+            score -= 0.02;
             break;
           case 'pierce_slug':
-            score += 0.05;
+            score -= 0.01;
             break;
           case 'escalating_lance':
             score += 0.13;
@@ -1124,11 +1126,11 @@ function scoreCardForAi(
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
-          score += 0.03;
+          score -= 0.05;
         } else if (turret.delivery === 'rapid_stream') {
           score += 0.01;
         } else if (turret.delivery === 'delayed_mortar') {
-          score -= 0.04;
+          score += 0.14;
         } else if (turret.delivery === 'pierce_slug') {
           score += 0;
         } else if (turret.delivery === 'breach_scatter') {
@@ -1160,7 +1162,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.06;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? 0.05 : 0.06;
+            score += profile === 'ace' ? 0.26 : 0.06;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? -0.05 : 0.02;
@@ -1179,8 +1181,10 @@ function scoreCardForAi(
         if (ownedKinds.has('manual_vent_barrier') || ownedKinds.has('kill_heat_vent')) {
           score += 0.02;
         }
-        if (ownedKinds.has('overheat_blast') || ownedKinds.has('missing_hp_overdrive')) {
-          clashPenalty -= profile === 'ace' ? 0.42 : 0.28;
+        if (ownedKinds.has('overheat_blast')) {
+          clashPenalty -= profile === 'ace' ? 0.34 : 0.24;
+        } else if (ownedKinds.has('missing_hp_overdrive')) {
+          clashPenalty -= profile === 'ace' ? 0.1 : 0.08;
         }
         break;
       case 'charge_release_cadence':
@@ -1216,22 +1220,22 @@ function scoreCardForAi(
       case 'alternating_salvo_polarity':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.19;
+            score += 0.14;
             break;
           case 'escalating_lance':
-            score += 0.06;
+            score += 0.01;
             break;
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.04 : -0.06;
+            score += profile === 'ace' ? 0.0 : -0.1;
             break;
           case 'returning_blade':
-            score += 0.05;
+            score += 0.0;
             break;
           case 'pierce_slug':
-            score += 0.19;
+            score += 0.14;
             break;
           case 'delayed_mortar':
-            score += 0.04;
+            score += 0.0;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1248,19 +1252,19 @@ function scoreCardForAi(
             score += 0.07;
             break;
           case 'breach_scatter':
-            score += 0.07;
+            score += profile === 'ace' ? 0.0 : 0.08;
             break;
           case 'returning_blade':
-            score -= 0.12;
+            score -= 0.06;
             break;
           case 'pierce_slug':
-            score += 0.12;
+            score += 0.1;
             break;
           case 'escalating_lance':
-            score += 0.13;
+            score += 0.11;
             break;
           case 'rapid_stream':
-            score += 0.08;
+            score += 0.06;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1274,22 +1278,22 @@ function scoreCardForAi(
       case 'impact_snare_anchor':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.06;
+            score -= 0.05;
             break;
           case 'escalating_lance':
-            score += 0.16;
+            score += 0.03;
             break;
           case 'returning_blade':
-            score += 0.02;
+            score -= 0.02;
             break;
           case 'rapid_stream':
-            score += 0.15;
+            score += 0.06;
             break;
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.01 : -0.05;
+            score += profile === 'ace' ? 0.0 : -0.05;
             break;
           case 'pierce_slug':
-            score += 0.13;
+            score += 0.06;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1337,7 +1341,7 @@ function scoreCardForAi(
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
-          score -= 0.06;
+          score -= 0.16;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
@@ -1358,7 +1362,7 @@ function scoreCardForAi(
             score += 0.1;
             break;
           case 'returning_blade':
-            score += 0.1;
+            score -= 0.02;
             break;
           case 'rapid_stream':
             score += 0.1;
@@ -1413,7 +1417,7 @@ function scoreCardForAi(
             score += 0.17;
             break;
           case 'delayed_mortar':
-            score += 0.07;
+            score -= 0.1;
             break;
           case 'returning_blade':
             score += 0.15;
@@ -1448,13 +1452,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.14;
             break;
           case 'returning_blade':
-            score += 0.1;
+            score -= 0.02;
             break;
           case 'delayed_mortar':
             score += 0.09;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.09 : 0.1;
+            score += profile === 'ace' ? 0.06 : 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1474,7 +1478,7 @@ function scoreCardForAi(
             score += 0.15;
             break;
           case 'delayed_mortar':
-            score += 0.15;
+            score += 0.01;
             break;
           case 'returning_blade':
             score += 0.17;
@@ -1509,7 +1513,7 @@ function scoreCardForAi(
             }
             break;
           case 'delayed_mortar':
-            score += 0.16;
+            score += 0.02;
             break;
           case 'breach_scatter':
             score += 0.16;
@@ -1539,7 +1543,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'returning_blade':
-            score += 0.02;
+            score -= 0.24;
             break;
           case 'breach_scatter':
             score -= 0.05;
@@ -1548,7 +1552,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'delayed_mortar':
-            score -= 0.04;
+            score -= 0.16;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -4883,7 +4887,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 heatPct - mods.coldBoreColdThreshold <=
                   (passiveCoolPerSec * 0.35 / effectiveHeatMax) * HEAT_MAX
               ) {
-                // Just above coldThreshold (25-35%) with safe distance (>280u): briefly hold fire (<=0.35s) to snap < coldThreshold for 1.46x + shred instead of 1.00x Tier-0 dead-zone fire
+                // Just above coldThreshold (25-35%) with safe distance (>280u): briefly hold fire (<=0.35s) to snap < coldThreshold for 1.44x + shred instead of 1.00x Tier-0 dead-zone fire
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
                 isHoldingFire = true;
               } else {

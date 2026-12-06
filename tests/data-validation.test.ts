@@ -6694,9 +6694,9 @@ describe('Ashtide game data validation', () => {
     expect(coldBoreEff.kind).toBe('cold_bore_burst');
     if (coldBoreEff.kind === 'cold_bore_burst') {
       expect(coldBoreEff.coldThreshold).toBeGreaterThanOrEqual(25);
-      expect(coldBoreEff.coldArmorShredBonus).toBeGreaterThanOrEqual(0.3);
-      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(55);
-      expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.74);
+      expect(coldBoreEff.coldArmorShredBonus).toBeGreaterThanOrEqual(0.35);
+      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(50);
+      expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.78);
     }
     const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
     const glassEff = glassCard.ruleHook.effects[0]!;
@@ -7430,27 +7430,27 @@ describe('Ashtide game data validation', () => {
     }
 
     const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
-    expect(coldCard.draftPolicy.excludedTurrets ?? []).toEqual([]);
+    expect(coldCard.draftPolicy.excludedTurrets ?? []).toEqual(['cinderlob']);
     const coldEff = coldCard.ruleHook.effects[0]!;
     expect(coldEff.kind).toBe('cold_bore_burst');
     if (coldEff.kind === 'cold_bore_burst') {
       expect(coldEff.coldThreshold).toBe(25);
-      expect(coldEff.coldDamageMultiplier).toBeCloseTo(1.46, 6);
-      expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.3, 6);
-      expect(coldEff.hotThreshold).toBe(55);
-      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.74, 6);
+      expect(coldEff.coldDamageMultiplier).toBeCloseTo(1.44, 6);
+      expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
+      expect(coldEff.hotThreshold).toBe(50);
+      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.78, 6);
       expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.9, 6);
     }
 
     const sniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
-    expect(sniperCard.draftPolicy.excludedTurrets).toEqual(['mawbore', 'cinderlob']);
+    expect(sniperCard.draftPolicy.excludedTurrets).toEqual(['mawbore', 'cinderlob', 'tidereel']);
     const sniperEff = sniperCard.ruleHook.effects[0]!;
     expect(sniperEff.kind).toBe('long_range_acceleration');
     if (sniperEff.kind === 'long_range_acceleration') {
       expect(sniperEff.farThreshold).toBe(650);
       expect(sniperEff.farDamageMultiplier).toBeCloseTo(1.23, 6);
       expect(sniperEff.farCritChanceBonus).toBeCloseTo(0.14, 6);
-      expect(sniperEff.nearThreshold).toBe(350);
+      expect(sniperEff.nearThreshold).toBe(340);
       expect(sniperEff.nearDamageMultiplier).toBeCloseTo(0.7, 6);
     }
 
@@ -8245,6 +8245,55 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[R26-D6 / R27-P1-7] CODEX.md scorch-wake must document live +12 heat').toContain('+12');
     expect(codex, '[R26-D6] CODEX.md must reflect Q2 #24 2/3–4/5-stack lock cut (-20%/25%/30%)').toContain(
       '-20%/25%/30%',
+    );
+  });
+
+  it('[Commit 5I / R27-P1-3] rescues #07 cold-bore-chamber & #12 sniper-horizon post-R47-D while preserving blind-fire EV <= 1.0, T20 P2 clearance, and CODEX parity', () => {
+    const cold = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    expect(cold.draftPolicy.excludedTurrets).toEqual(['cinderlob']);
+    const coldEff = cold.ruleHook.effects[0]!;
+    expect(coldEff.kind).toBe('cold_bore_burst');
+    if (coldEff.kind === 'cold_bore_burst') {
+      const blindEv =
+        (coldEff.coldThreshold * coldEff.coldDamageMultiplier +
+          (coldEff.hotThreshold - coldEff.coldThreshold) * 1 +
+          (100 - coldEff.hotThreshold) * coldEff.hotDamageMultiplier) /
+        100;
+      expect(blindEv).toBeLessThanOrEqual(1 + 1e-9);
+      expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
+      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.78, 6);
+      // T20 Ashencrown P3 Law 3 pivot: 1.45 * 1.50 * hotDmg > coldDmg
+      expect(1.45 * 1.5 * coldEff.hotDamageMultiplier).toBeGreaterThan(coldEff.coldDamageMultiplier);
+      expect(cold.ruleHook.ruleChangeSummary).toContain('144%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('+35%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('50%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('78%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('余烬');
+    }
+
+    const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+    expect(sniper.draftPolicy.excludedTurrets).toEqual(['mawbore', 'cinderlob', 'tidereel']);
+    const sniperEff = sniper.ruleHook.effects[0]!;
+    expect(sniperEff.kind).toBe('long_range_acceleration');
+    if (sniperEff.kind === 'long_range_acceleration') {
+      const ashencrownP2 = TIDEBRINGER_BY_TIDE[20]?.phases[1];
+      expect(ashencrownP2).toBeDefined();
+      expect(sniperEff.nearThreshold).toBeLessThanOrEqual(ashencrownP2!.stopRange);
+      expect(sniper.ruleHook.ruleChangeSummary).toContain('340');
+      expect(sniper.ruleHook.ruleChangeSummary).toContain('折潮');
+    }
+
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[Commit 5I] CODEX.md #07 row must document 1.44x').toContain('1.44x');
+    expect(codex, '[Commit 5I] CODEX.md #07 row must document +35% armor shred').toContain('+35%');
+    expect(codex, '[Commit 5I] CODEX.md #07 row must document > 50% / 0.78x').toContain('0.78x');
+    expect(codex, '[Commit 5I] CODEX.md #07 row must exclude cinderlob').toContain('排除 `cinderlob`');
+    expect(codex, '[Commit 5I] CODEX.md §3.6 must have no stale +30% cold-bore shred').not.toContain(
+      '`+30%` 破甲',
+    );
+    expect(codex, '[Commit 5I] CODEX.md #12 row must document < 340').toContain('< 340');
+    expect(codex, '[Commit 5I] CODEX.md #12 row must exclude tidereel').toContain(
+      '排除 `mawbore`, `cinderlob`, `tidereel`',
     );
   });
 });
