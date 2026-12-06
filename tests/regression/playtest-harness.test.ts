@@ -19476,6 +19476,397 @@ describe('Playtest Harness Regression Suite', () => {
         Math.abs(tpf3Heuristic.detectedShots - tpf3Heuristic.realShots),
         `tpf=3 heuristic drift (${tpf3Heuristic.detectedShots} vs ${tpf3Heuristic.realShots}) must be <= 3`,
       ).toBeLessThanOrEqual(3);
+
+      // [R49-A R2] NaN shotsFired flap resets lastShotsFired so resuming valid telemetry does not double-count a heuristic shot
+      const flapCtrl = bot.createControllerState();
+      const baseSnap = {
+        tide: 6,
+        hitstopMs: 0,
+        hp: 116,
+        maxHp: 116,
+        hasEngageable: true,
+        ashers: [makeAsher({ id: 4990, kind: 'slag-carapace', simX: TURRET_X, simY: 440 })],
+      };
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          ...baseSnap,
+          tick: 10,
+          turret: { heat: 10, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false, shotsFired: 5 },
+        },
+        flapCtrl,
+        [],
+      );
+      expect(flapCtrl.lastShotsFired).toBe(5);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          ...baseSnap,
+          tick: 11,
+          turret: { heat: 13.0, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false, shotsFired: Number.NaN },
+        },
+        flapCtrl,
+        [],
+      );
+      expect(flapCtrl.lastShotsFired, 'NaN shotsFired flap must reset lastShotsFired to -1').toBe(-1);
+      const countAfterHeuristic = flapCtrl.detectedShotCount;
+      expect(countAfterHeuristic).toBe(1);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          ...baseSnap,
+          tick: 12,
+          turret: { heat: 12.6, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false, shotsFired: 6 },
+        },
+        flapCtrl,
+        [],
+      );
+      expect(flapCtrl.detectedShotCount, 'resuming valid shotsFired after NaN flap must NOT double-count shot #6').toBe(1);
+      expect(flapCtrl.lastShotsFired).toBe(6);
+    });
+
+    it('[R49-A R2 / BLK-1] eliminates #26 cryo mid-reload T0->T1 zero-shot bounce on cinderlob (+#21) and enforces <=3 shifts/sec & 6t hot same-dir dwell on ashlance T5P2 Ironspine', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+
+      const runCryoBounceProbe = (
+        turretId: TurretId,
+        cards: readonly string[],
+      ): {
+        overheats: number;
+        redlineRatio: number;
+        avgHeat: number;
+        damage: number;
+        upshifts: number;
+        zeroShotBounces: number;
+        maxShiftsIn1Sec: number;
+        minCryoSameDirGap: number;
+      } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261207, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: FULL_45_CARDS,
+        });
+        sim.tide = 8;
+        for (const cid of cards) {
+          expect(applyUpgradeCard(sim, cid, FULL_45_CARDS), `apply ${cid}`).toBe(true);
+        }
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 580);
+        target.maxHp = 5_000_000;
+        target.hp = 5_000_000;
+        target.shield = 0;
+        target.maxShield = 0;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let redlineTicks = 0;
+        let heatSum = 0;
+        let damage = 0;
+        let upshifts = 0;
+        let zeroShotBounces = 0;
+        let lastUpShots = -1;
+        let awaitingShotAfterUp = false;
+        const shifts: Array<{ tick: number; action: 'up' | 'down'; heatRatio: number }> = [];
+        const totalTicks = 1800;
+
+        for (let t = 0; t < totalTicks; t += 1) {
+          target.y = 580;
+          const prevHp = target.hp;
+          const hr = sim.turret.heat / sim.turret.spec.maxHeat;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: sim.tide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              aimX: target.x,
+              aimY: target.y,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                  radius: target.radius,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          if (dec.action === 'up' || dec.action === 'down') {
+            shifts.push({ tick: t, action: dec.action, heatRatio: hr });
+          }
+          const prevTier = sim.turret.throttleTier;
+          const tierToApply = (
+            pendingAction === 'up'
+              ? Math.min(3, prevTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, prevTier - 1)
+                : prevTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+          if (tierToApply > prevTier) {
+            upshifts += 1;
+            lastUpShots = sim.turret.shotsFired;
+            awaitingShotAfterUp = true;
+          } else if (tierToApply < prevTier && awaitingShotAfterUp) {
+            if (sim.turret.shotsFired === lastUpShots) {
+              zeroShotBounces += 1;
+            }
+            awaitingShotAfterUp = false;
+          }
+          const wasOh = sim.turret.overheated;
+          stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !dec.holdFire,
+            throttleTier: tierToApply,
+          });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+          if (sim.turret.inRedlineZone && !sim.turret.overheated) redlineTicks += 1;
+          heatSum += sim.turret.heat / sim.turret.spec.maxHeat;
+          damage += Math.max(0, prevHp - target.hp);
+          target.hp = 5_000_000;
+        }
+
+        let maxShiftsIn1Sec = 0;
+        for (let i = 0; i < shifts.length; i += 1) {
+          let c = 0;
+          for (let j = i; j < shifts.length && shifts[j]!.tick - shifts[i]!.tick < 60; j += 1) {
+            c += 1;
+          }
+          if (c > maxShiftsIn1Sec) maxShiftsIn1Sec = c;
+        }
+        let minCryoSameDirGap = Infinity;
+        for (let i = 1; i < shifts.length; i += 1) {
+          const prev = shifts[i - 1]!;
+          const curr = shifts[i]!;
+          if (curr.action === prev.action && curr.heatRatio >= 0.1) {
+            const gap = curr.tick - prev.tick;
+            if (gap < minCryoSameDirGap) minCryoSameDirGap = gap;
+          }
+        }
+        return {
+          overheats,
+          redlineRatio: redlineTicks / totalTicks,
+          avgHeat: heatSum / totalTicks,
+          damage,
+          upshifts,
+          zeroShotBounces,
+          maxShiftsIn1Sec,
+          minCryoSameDirGap,
+        };
+      };
+
+      // (a) cinderlob + #26
+      const cinderSolo = runCryoBounceProbe('cinderlob', ['chassis-cryo-inversion-core']);
+      expect(cinderSolo.overheats).toBe(0);
+      expect(cinderSolo.maxShiftsIn1Sec, 'cinderlob+#26 maxShiftsIn1Sec <= 3').toBeLessThanOrEqual(3);
+      expect(
+        cinderSolo.zeroShotBounces,
+        `cinderlob+#26 zero-shot bounces (${cinderSolo.zeroShotBounces}/${cinderSolo.upshifts}) must be <= 2`,
+      ).toBeLessThanOrEqual(2);
+      expect(cinderSolo.redlineRatio).toBeGreaterThanOrEqual(0.7);
+      expect(cinderSolo.avgHeat).toBeLessThanOrEqual(0.34);
+      expect(cinderSolo.damage).toBeGreaterThan(3600);
+      expect(cinderSolo.minCryoSameDirGap).toBeGreaterThanOrEqual(6);
+
+      // (b) cinderlob + #26 + #21
+      const cinderGs = runCryoBounceProbe('cinderlob', [
+        'chassis-cryo-inversion-core',
+        'chassis-gearshift-surge',
+      ]);
+      expect(cinderGs.overheats).toBe(0);
+      expect(cinderGs.maxShiftsIn1Sec, 'cinderlob+#26+#21 maxShiftsIn1Sec <= 3').toBeLessThanOrEqual(3);
+      expect(
+        cinderGs.zeroShotBounces,
+        `cinderlob+#26+#21 zero-shot bounces (${cinderGs.zeroShotBounces}/${cinderGs.upshifts}) must be <= 2`,
+      ).toBeLessThanOrEqual(2);
+      expect(cinderGs.redlineRatio).toBeGreaterThanOrEqual(0.7);
+      expect(cinderGs.avgHeat).toBeLessThanOrEqual(0.34);
+      expect(cinderGs.minCryoSameDirGap).toBeGreaterThanOrEqual(6);
+
+      // (c) ashlance + #26 on T5P2 Ironspine (heat_flare vent-deflect cools heat to 0)
+      const sim = createSimState(20261207, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+        startTide: 5,
+        enableUpgrades: false,
+        maxHp: 5000,
+        upgradeCards: FULL_45_CARDS,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-cryo-inversion-core', FULL_45_CARDS)).toBe(true);
+      for (let i = 0; i < 600 && !sim.ashers.some((a) => a.isBoss); i += 1) {
+        stepSim(sim, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 1 });
+      }
+      const boss = sim.ashers.find((a) => a.isBoss)!;
+      expect(boss).toBeDefined();
+      sim.ashers.splice(0, sim.ashers.length, boss);
+      boss.y = 480;
+      boss.formIndex = 2;
+      boss.phaseTransitionTicks = 0;
+      boss.telegraphKind = null;
+      boss.telegraphTicksLeft = 0;
+      boss.shield = 0;
+      boss.maxShield = 0;
+      boss.maxHp = 5_000_000;
+      boss.hp = 2_500_000;
+      boss.pressureCooldownTicks = 60;
+
+      const bossCtrl = bot.createControllerState();
+      let pendingBoss: 'up' | 'down' | 'none' = 'none';
+      let bossOh = 0;
+      let bossFlares = 0;
+      let bossDeflects = 0;
+      const bossShifts: Array<{ tick: number; action: 'up' | 'down'; heatRatio: number }> = [];
+      for (let t = 0; t < 2000; t += 1) {
+        boss.hp = 2_500_000;
+        if (sim.ashers.length > 1) sim.ashers.splice(0, sim.ashers.length, boss);
+        const hr = sim.turret.heat / sim.turret.spec.maxHeat;
+        const dec = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: sim.tick,
+            tide: 5,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: true,
+            aimX: boss.x,
+            aimY: boss.y,
+            ashers: [
+              makeAsher({
+                id: boss.id,
+                kind: boss.kind,
+                name: boss.name,
+                isBoss: true,
+                formIndex: boss.formIndex,
+                invulnerable: false,
+                telegraphKind: boss.telegraphKind ?? null,
+                simX: boss.x,
+                simY: boss.y,
+                hp: boss.hp,
+                maxHp: boss.maxHp,
+                shield: boss.shield,
+                radius: boss.radius,
+              }),
+            ],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: sim.turret.overheated,
+              throttleTier: sim.turret.throttleTier,
+              inRedlineZone: sim.turret.inRedlineZone,
+            },
+          },
+          bossCtrl,
+          ['chassis-cryo-inversion-core'],
+        );
+        if (dec.action === 'up' || dec.action === 'down') {
+          bossShifts.push({ tick: t, action: dec.action, heatRatio: hr });
+        }
+        const nt = (
+          pendingBoss === 'up'
+            ? Math.min(3, sim.turret.throttleTier + 1)
+            : pendingBoss === 'down'
+              ? Math.max(0, sim.turret.throttleTier - 1)
+              : sim.turret.throttleTier
+        ) as 0 | 1 | 2 | 3;
+        pendingBoss = dec.action;
+        const wasOh = sim.turret.overheated;
+        const evs = stepSim(sim, {
+          aimX: boss.x,
+          aimY: boss.y,
+          holdFire: !dec.holdFire,
+          throttleTier: nt,
+        });
+        for (const ev of evs) {
+          if (ev.type === 'boss_ability' && ev.abilityKind === 'heat_flare' && ev.phase === 'trigger') {
+            bossFlares += 1;
+            if (ev.counterplayBreak === true) bossDeflects += 1;
+          }
+        }
+        if (!wasOh && sim.turret.overheated) bossOh += 1;
+      }
+      let bossMax1s = 0;
+      for (let i = 0; i < bossShifts.length; i += 1) {
+        let c = 0;
+        for (let j = i; j < bossShifts.length && bossShifts[j]!.tick - bossShifts[i]!.tick < 60; j += 1) {
+          c += 1;
+        }
+        if (c > bossMax1s) bossMax1s = c;
+      }
+      let bossMinCryoSameGap = Infinity;
+      for (let i = 1; i < bossShifts.length; i += 1) {
+        if (bossShifts[i]!.action === bossShifts[i - 1]!.action && bossShifts[i]!.heatRatio >= 0.1) {
+          bossMinCryoSameGap = Math.min(bossMinCryoSameGap, bossShifts[i]!.tick - bossShifts[i - 1]!.tick);
+        }
+      }
+      expect(bossOh).toBe(0);
+      expect(bossMax1s, 'ashlance+#26 T5P2 Ironspine maxShiftsIn1Sec <= 3').toBeLessThanOrEqual(3);
+      expect(bossMinCryoSameGap, 'ashlance+#26 same-dir gap inside Cryo band >= 6t').toBeGreaterThanOrEqual(6);
+      expect(bossFlares).toBeGreaterThanOrEqual(3);
+      expect(bossDeflects / bossFlares).toBeGreaterThanOrEqual(0.8);
+
+      // (d) [R49-A R2] shotsFired === 0 suppresses heat_flare vent-deflect holdFire (matches tidebringer.ts:103)
+      const zeroShotBoss = makeAsher({
+        id: 4995,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        isBoss: true,
+        formIndex: 2,
+        telegraphKind: 'heat_flare',
+        simX: TURRET_X,
+        simY: 480,
+      }) as TelemetryAsherSnapshot & { telegraphTicksLeft?: number };
+      zeroShotBoss.telegraphTicksLeft = 5;
+      const zeroShotDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 20,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [zeroShotBoss],
+          turret: {
+            heat: 25,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 0,
+          },
+        },
+        bot.createControllerState(),
+        [],
+      );
+      expect(zeroShotDec.holdFire, 'shotsFired===0 cannot trigger #78C vent-deflect so must not hold fire').toBe(false);
     });
   });
 });

@@ -690,7 +690,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     !Array.isArray(cardConstants.cardConflicts)
       ? normalizeCardConflicts(cardConstants.cardConflicts)
       : normalizeCardConflicts(DEFAULT_CARD_CONFLICTS);
-  // [R47-D] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS on main@6377ba8.
+  // [R47-D / R49-2] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS (45 cards).
   const DEFAULT_CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> = {
     'ballistics-capacitor-strike': ['cinderlob', 'mawbore'],
     'ballistics-casing-bypass': ['cinderlob'],
@@ -2889,6 +2889,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       }
       controller.lastShotsFired = rawShotsFired;
     } else {
+      controller.lastShotsFired = -1;
       const lawCoolMultForDetect = ashencrownForm === 1 ? 0.82 : 1;
       const coolPerTickForDetect = (effCoolPerSec * lawCoolMultForDetect) / (60 * maxHeatSafe);
       const canCompensateMultiTickCool =
@@ -3202,6 +3203,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const canHeatFlareVentDeflect =
       hasHeatFlareTelegraph &&
       !turret.overheated &&
+      !(
+        typeof turret.shotsFired === 'number' &&
+        Number.isFinite(turret.shotsFired) &&
+        turret.shotsFired <= 0
+      ) &&
       turret.heat > 0 &&
       projectedImpactHeat > 0.1 &&
       maxNonBossSimY < 700 &&
@@ -3629,8 +3635,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         return false;
       }
+      const hotSameShiftThreshold = hasCryoInversion ? CRYO_LOW_REDLINE_MIN_RATIO : 0.55;
       const requiredGap = isSameDir
-        ? heatRatio >= 0.55
+        ? heatRatio >= hotSameShiftThreshold
           ? SAME_SHIFT_MIN_GAP_TICKS
           : COLD_SAME_SHIFT_MIN_GAP_TICKS
         : OPPOSITE_SHIFT_DWELL_TICKS;
@@ -3704,9 +3711,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       );
     }
 
-    // [R49-1] Batch 3A #26 chassis-cryo-inversion-core: inverted Redline [10%, 30%], hot fire-rate penalty >35%,
-    // 0.90x passive cooling. Rapidly warm from <10% into [10%, 30%], then cruise via T0/T1 hysteresis & controlled
-    // RMB pauses before crossing 30%/35% while honoring 0 overheats, interrupts, and human shift/RMB dwell floors.
+    // [R49-1 / R49-A R2] Batch 3A #26 chassis-cryo-inversion-core: inverted Redline [10%, 30%], hot fire-rate penalty >35%,
+    // 0.90x passive cooling. Rapidly warm from <10% into [10%, 30%], then cruise via T0/T1 hysteresis (>=4% band) with
+    // mid-reload surcharge guards (preventing zero-shot T0->T1->T0 bounces) and controlled RMB pauses before 35%.
     if (hasCryoInversion) {
       const cryoMin = CRYO_LOW_REDLINE_MIN_RATIO;
       const cryoMax = CRYO_LOW_REDLINE_MAX_RATIO;
@@ -3715,14 +3722,37 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.025 || imminentOverheatAtT0;
       const cryoT1DownThreshold = Math.min(
         cryoMax - 0.03,
-        Math.max(cryoMin + 0.015, cryoPenaltyStart - 0.015 - nextShot1),
+        Math.max(cryoMin + 0.045, cryoPenaltyStart - 0.015 - nextShot1),
       );
       const cryoT0UpThreshold = Math.max(
-        cryoMin + 0.01,
+        cryoMin + 0.002,
         Math.min(cryoT1DownThreshold - 0.04, cryoMin + 0.055),
       );
+      const canCryoUpshiftTo = (targetTier: number): boolean => {
+        const postSurcharge = heatRatio + estimateUpshiftSurcharge(targetTier);
+        if (postSurcharge > cryoMax - 0.02) {
+          return false;
+        }
+        if (targetTier === 1) {
+          if (postSurcharge >= cryoT1DownThreshold - 0.01) {
+            return false;
+          }
+          if (nextShot1 >= 0.2 && remFrac > 0.28) {
+            return false;
+          }
+        }
+        if (targetTier >= 2) {
+          if (controller.lastShotTick >= 0 && remFrac > 0.25) {
+            return false;
+          }
+          if (postSurcharge + nextShot2 > cryoMax - 0.01) {
+            return false;
+          }
+        }
+        return canSafelyUpshiftTo(targetTier);
+      };
 
-      // Regime 1: Too hot (>= cryoMax or > cryoPenaltyStart) -> downshift & cool cleanly back inside [10%, 30%]
+      // Regime 1: Too hot (>= cryoPenaltyStart - 1%) -> downshift & cool cleanly back inside [10%, 30%]
       if (heatRatio >= cryoPenaltyStart - 0.01 || heatRatio >= safeCeiling || cryoOverheatImminent) {
         if (
           currentTier > 0 &&
@@ -3745,13 +3775,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return finish('none', cryoOverheatImminent || holdAbovePenalty);
       }
 
-      // Regime 2: Cold (< cryoMin + 0.012) -> warm rapidly via T2 (avoids 4-shift/sec T1->T2->T3->T2->T1 burst)
-      if (heatRatio < cryoMin + 0.012 && snapshot.hasEngageable) {
+      // Regime 2: Cold (< cryoMin) -> warm rapidly via T1/T2 without mid-reload zero-shot surcharge bounces
+      if (heatRatio < cryoMin && snapshot.hasEngageable) {
+        const wantHoldWarmT2 =
+          currentTier === 2 &&
+          heatRatio + nextShot2 <= cryoMax &&
+          heatRatio + nextShot2 + flareMargin < overheatLimit - 0.08;
         let cryoWarmTier = 1;
         if (
-          heatRatio < Math.max(0.02, cryoMin - 0.03) &&
-          heatRatio + nextShot2 + estimateUpshiftSurcharge(2) <= cryoMax - 0.01 &&
-          heatRatio + nextShot2 + flareMargin < overheatLimit - 0.08
+          wantHoldWarmT2 ||
+          (heatRatio < Math.max(0.02, cryoMin - 0.045) &&
+            heatRatio + nextShot2 + estimateUpshiftSurcharge(2) <= cryoMax - 0.01 &&
+            heatRatio + nextShot2 + flareMargin < overheatLimit - 0.08)
         ) {
           cryoWarmTier = 2;
         } else if (heatRatio + nextShot1 + flareMargin < overheatLimit - 0.04) {
@@ -3766,7 +3801,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             canEmitShift &&
             !isBlockedByShiftDwell('up') &&
             !wouldStripGearshiftOrigin(nextTier) &&
-            canSafelyUpshiftTo(nextTier)
+            canCryoUpshiftTo(nextTier)
           ) {
             controller.lastThrottleTick = tick;
             controller.pendingTargetTier = nextTier;
@@ -3819,11 +3854,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         currentTier === 0 &&
         snapshot.hasEngageable &&
         heatRatio <= cryoT0UpThreshold &&
-        heatRatio + estimateUpshiftSurcharge(1) <= cryoMax - 0.02 &&
         canEmitShift &&
         !isBlockedByShiftDwell('up') &&
         !wouldStripGearshiftOrigin(1) &&
-        canSafelyUpshiftTo(1)
+        canCryoUpshiftTo(1)
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
