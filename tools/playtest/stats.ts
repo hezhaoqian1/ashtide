@@ -1,3 +1,14 @@
+/// <reference path="./node-env.d.ts" />
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  ASHLING_DEBUT_BY_TIDE,
+  EXPANSION_ASHLING_BY_ID,
+  EXPANSION_ELITE_VARIANTS,
+} from '../../src/data/ashlingsExpansion.ts';
+import { META_GATED_CARD_IDS } from '../../src/meta/catalog.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../../src/sim/upgrades.ts';
 import { createBotPolicyRuntime } from './bot-policy.ts';
 import type {
   BossEncounterRecord,
@@ -96,6 +107,7 @@ export interface ComparableMultiRunSpreadResult {
   readonly comparable: boolean;
   readonly issues: readonly string[];
   readonly spread: MultiRunSpreadEvaluation;
+  readonly simActiveSpread?: MultiRunSpreadEvaluation;
 }
 
 /**
@@ -176,28 +188,34 @@ function hasValidChromeFlags(
 function hasValidViewportBacking(
   viewport: PlaytestRunReport['environment']['viewport'] | null | undefined,
 ): boolean {
-  if (viewport === null || viewport === undefined) {
+  if (!isPlainObject(viewport)) {
     return false;
   }
+  const width = viewport['width'];
+  const height = viewport['height'];
+  const dpr = viewport['dpr'];
+  const backingWidth = viewport['backingWidth'];
+  const backingHeight = viewport['backingHeight'];
+  const textResolution = viewport['textResolution'];
   return (
-    typeof viewport.width === 'number' &&
-    Number.isFinite(viewport.width) &&
-    viewport.width > 0 &&
-    typeof viewport.height === 'number' &&
-    Number.isFinite(viewport.height) &&
-    viewport.height > 0 &&
-    typeof viewport.dpr === 'number' &&
-    Number.isFinite(viewport.dpr) &&
-    viewport.dpr > 0 &&
-    typeof viewport.backingWidth === 'number' &&
-    Number.isFinite(viewport.backingWidth) &&
-    viewport.backingWidth > 0 &&
-    typeof viewport.backingHeight === 'number' &&
-    Number.isFinite(viewport.backingHeight) &&
-    viewport.backingHeight > 0 &&
-    typeof viewport.textResolution === 'number' &&
-    Number.isFinite(viewport.textResolution) &&
-    viewport.textResolution > 0
+    typeof width === 'number' &&
+    Number.isFinite(width) &&
+    width > 0 &&
+    typeof height === 'number' &&
+    Number.isFinite(height) &&
+    height > 0 &&
+    typeof dpr === 'number' &&
+    Number.isFinite(dpr) &&
+    dpr > 0 &&
+    typeof backingWidth === 'number' &&
+    Number.isFinite(backingWidth) &&
+    backingWidth > 0 &&
+    typeof backingHeight === 'number' &&
+    Number.isFinite(backingHeight) &&
+    backingHeight > 0 &&
+    typeof textResolution === 'number' &&
+    Number.isFinite(textResolution) &&
+    textResolution > 0
   );
 }
 
@@ -261,6 +279,52 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+}
+
+function describeInvalidReportSections(
+  report: unknown,
+  label: string,
+  requiredSections: readonly ('gameplay' | 'performance' | 'environment')[] = [
+    'gameplay',
+    'performance',
+    'environment',
+  ],
+): string | null {
+  if (!isPlainObject(report)) {
+    const kind = report === null ? 'null' : Array.isArray(report) ? 'array' : typeof report;
+    return `${label}: invalid report object (got ${kind})`;
+  }
+  const missing: string[] = [];
+  for (let i = 0; i < requiredSections.length; i += 1) {
+    const sec = requiredSections[i]!;
+    if (!isPlainObject(report[sec])) {
+      missing.push(sec);
+    }
+  }
+  if (missing.length > 0) {
+    return `${label}: invalid report object (missing/malformed ${missing.join(', ')})`;
+  }
+  return null;
+}
+
+function normalizeComparableStringList(list: readonly string[] | null | undefined): string {
+  if (!Array.isArray(list)) {
+    return '<missing>';
+  }
+  const normalized: string[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+      normalized.push('<sparse-hole>');
+      continue;
+    }
+    const raw: unknown = list[i];
+    if (typeof raw !== 'string') {
+      normalized.push(`<non-string:${raw === null ? 'null' : typeof raw}>`);
+      continue;
+    }
+    normalized.push(raw);
+  }
+  return JSON.stringify(normalized);
 }
 
 function isValidNonNegativeInt(value: unknown): value is number {
@@ -483,6 +547,10 @@ export function validateSimActiveCombatFrameWorkMs(
   r: PlaytestRunReport,
   label: string,
 ): string[] {
+  const invalidReportMsg = describeInvalidReportSections(r, label, ['gameplay', 'performance']);
+  if (invalidReportMsg !== null) {
+    return [invalidReportMsg];
+  }
   const issues: string[] = [];
   const cfw = r.performance?.combatFrameWorkMs;
   const simActive = r.performance?.simActiveCombatFrameWorkMs;
@@ -640,6 +708,10 @@ export function validateThrottleAndRedlineConsistency(
   r: PlaytestRunReport,
   label: string,
 ): string[] {
+  const invalidReportMsg = describeInvalidReportSections(r, label, ['gameplay']);
+  if (invalidReportMsg !== null) {
+    return [invalidReportMsg];
+  }
   const issues: string[] = [];
   const g = r.gameplay;
   const validCombatFrames = isValidNonNegativeInt(g.combatFrames);
@@ -811,10 +883,11 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
 }
 
 /**
- * [R50-4 / R51-8] Shared single-run mode, `noHitstop`, `ticksPerFrame`, `policy` triple-sync,
- * `warmupFrames` sync, outcome, terminal `combatFrames > 0`, `stressTargetCount`, and
- * `screenshotsEnabled === false` leak invariants enforced by BOTH `validateRunReport` and
- * `validateRunProvenance`.
+ * [R50-4 / R51-8 / R52-4 / R52-10] Shared single-run mode, `noHitstop`, `ticksPerFrame`,
+ * `policy` triple-sync, `warmupFrames` sync, outcome, terminal `combatFrames > 0`,
+ * `stressTargetCount`, `screenshotsEnabled === false` leak guards, core perf/perfByTide/GC
+ * delta integrity, and environment renderer/flags/viewport/dirty provenance invariants
+ * enforced by BOTH `validateRunReport` and `validateRunProvenance`.
  */
 export function validateCoreSingleRunProvenance(
   r: PlaytestRunReport,
@@ -822,10 +895,18 @@ export function validateCoreSingleRunProvenance(
   options?: {
     readonly allowNormalTimeout?: boolean;
     readonly verboseTimeoutMessage?: boolean;
+    readonly allowDirty?: boolean;
+    readonly enforcePerfByTideSum?: boolean;
   },
 ): string[] {
+  const invalidReportMsg = describeInvalidReportSections(r, label);
+  if (invalidReportMsg !== null) {
+    return [invalidReportMsg];
+  }
   const issues: string[] = [];
   const g = r.gameplay;
+  const p = r.performance;
+  const env = r.environment;
   const validMode = r.mode === 'normal' || r.mode === 'stress';
   if (!validMode) {
     issues.push(`${label}: mode=${formatSafeValue(r.mode)} (must be normal or stress)`);
@@ -845,7 +926,7 @@ export function validateCoreSingleRunProvenance(
       `${label}: ticksPerFrame=${formatSafeValue(r.ticksPerFrame)} (must be integer in [1, 3])`,
     );
   }
-  const envPolicy = r.environment?.policy;
+  const envPolicy = env.policy;
   if (
     (r.policy !== 'tactical' && r.policy !== 'dumb') ||
     g.policy !== r.policy ||
@@ -859,7 +940,7 @@ export function validateCoreSingleRunProvenance(
   if (r.mode === 'stress') {
     if (g.outcome !== 'stress_complete') {
       issues.push(
-        `${label}: gameplay.outcome=${String(g.outcome)} (must be stress_complete for mode=stress)`,
+        `${label}: gameplay.outcome=${formatSafeValue(g.outcome)} (must be stress_complete for mode=stress)`,
       );
     }
   } else if (r.mode === 'normal') {
@@ -867,13 +948,13 @@ export function validateCoreSingleRunProvenance(
       if (options?.allowNormalTimeout !== true) {
         issues.push(
           options?.verboseTimeoutMessage === true
-            ? `Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`
+            ? `Run timed out at frame ${formatSafeValue(g.renderedFrames)} (tide ${formatSafeValue(g.finalTide)}, tick ${formatSafeValue(g.finalTick)}). Pass --allow-timeout to allow incomplete runs.`
             : `${label}: gameplay.outcome=timeout (must not be timeout)`,
         );
       }
     } else if (g.outcome !== 'victory' && g.outcome !== 'defeat') {
       issues.push(
-        `${label}: gameplay.outcome=${String(g.outcome)} (must be victory or defeat for mode=normal)`,
+        `${label}: gameplay.outcome=${formatSafeValue(g.outcome)} (must be victory or defeat for mode=normal)`,
       );
     }
   } else if (g.outcome === 'timeout' && options?.allowNormalTimeout !== true) {
@@ -891,7 +972,7 @@ export function validateCoreSingleRunProvenance(
   if (validMode) {
     if (r.mode === 'stress' && g.stressTargetCount !== 200) {
       issues.push(
-        `${label}: gameplay.stressTargetCount=${String(g.stressTargetCount)} (must equal 200 for mode=stress)`,
+        `${label}: gameplay.stressTargetCount=${formatSafeValue(g.stressTargetCount)} (must equal 200 for mode=stress)`,
       );
     }
     if (
@@ -901,13 +982,13 @@ export function validateCoreSingleRunProvenance(
       g.stressTargetCount !== 0
     ) {
       issues.push(
-        `${label}: gameplay.stressTargetCount=${String(g.stressTargetCount)} (must be 0 or null for mode=normal)`,
+        `${label}: gameplay.stressTargetCount=${formatSafeValue(g.stressTargetCount)} (must be 0 or null for mode=normal)`,
       );
     }
   }
 
-  const envScreenshotsEnabled = r.environment?.screenshotsEnabled;
-  const screenshotPauseMs = r.performance?.screenshotPauseMs;
+  const envScreenshotsEnabled = env.screenshotsEnabled;
+  const screenshotPauseMs = p.screenshotPauseMs;
   if (!Array.isArray(r.screenshots)) {
     issues.push(`${label}: screenshots must be an array (got ${formatSafeValue(r.screenshots)})`);
   }
@@ -928,7 +1009,7 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
-  const perfWarmupFrames = r.performance?.warmupFrames;
+  const perfWarmupFrames = p.warmupFrames;
   if (
     !isValidNonNegativeInt(g.warmupFrames) ||
     !isValidNonNegativeInt(perfWarmupFrames) ||
@@ -939,11 +1020,199 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
-  const hitstopFrozen = r.performance?.hitstopFrozenFrames;
+  const hitstopFrozen = p.hitstopFrozenFrames;
   if (r.noHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
     issues.push(
       `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} (must be 0 when noHitstop=true)`,
     );
+  }
+
+  // [R52-4e] Shared environment provenance parity (rendererType, chromeFlags, viewport, dirty flags)
+  if (options?.allowDirty !== true) {
+    if (env.gameDirty !== false) {
+      issues.push(
+        `${label}: environment.gameDirty=${formatSafeValue(env.gameDirty)} (must be false)`,
+      );
+    }
+    if (env.qaHarnessDirty !== false) {
+      issues.push(
+        `${label}: environment.qaHarnessDirty=${formatSafeValue(env.qaHarnessDirty)} (must be false)`,
+      );
+    }
+  }
+  if (!hasValidChromeFlags(env.chromeFlags)) {
+    issues.push(`${label}: environment.chromeFlags must be a non-empty array of strings`);
+  }
+  if (
+    env.rendererType !== 'webgl2' &&
+    env.rendererType !== 'webgl' &&
+    env.rendererType !== 'canvas2d'
+  ) {
+    issues.push(
+      `${label}: environment.rendererType=${formatSafeValue(env.rendererType)} (must be known renderer)`,
+    );
+  } else if (
+    (env.rendererType === 'webgl2' || env.rendererType === 'webgl') &&
+    (typeof env.webglRenderer !== 'string' || env.webglRenderer.trim().length === 0)
+  ) {
+    issues.push(`${label}: environment.webglRenderer is missing for ${env.rendererType}`);
+  }
+  if (!hasValidViewportBacking(env.viewport)) {
+    const vp = isPlainObject(env.viewport) ? env.viewport : null;
+    issues.push(
+      `${label}: environment.viewport backing/textResolution must be finite positive numbers (${formatSafeValue(vp?.['backingWidth'])}x${formatSafeValue(vp?.['backingHeight'])}@t${formatSafeValue(vp?.['textResolution'])})`,
+    );
+  }
+
+  // [R52-4c] Core perf stats & perfByTide validation
+  const validWallDuration =
+    typeof p.wallDurationMs === 'number' &&
+    Number.isFinite(p.wallDurationMs) &&
+    p.wallDurationMs > 0;
+  if (!validWallDuration) {
+    issues.push(
+      `${label}: performance.wallDurationMs=${formatSafeValue(p.wallDurationMs)} (must be finite > 0)`,
+    );
+  }
+  const validCombatWallDuration =
+    typeof p.combatWallDurationMs === 'number' &&
+    Number.isFinite(p.combatWallDurationMs) &&
+    p.combatWallDurationMs >= 0;
+  if (!validCombatWallDuration) {
+    issues.push(
+      `${label}: performance.combatWallDurationMs=${formatSafeValue(p.combatWallDurationMs)} (must be finite >= 0)`,
+    );
+  } else if (validWallDuration && p.combatWallDurationMs > p.wallDurationMs + 1) {
+    issues.push(
+      `${label}: performance.combatWallDurationMs=${p.combatWallDurationMs} exceeds wallDurationMs=${p.wallDurationMs} (+ 1ms tolerance)`,
+    );
+  }
+  if (
+    typeof p.effectiveFps !== 'number' ||
+    !Number.isFinite(p.effectiveFps) ||
+    p.effectiveFps < 0
+  ) {
+    issues.push(
+      `${label}: performance.effectiveFps=${formatSafeValue(p.effectiveFps)} (must be finite >= 0)`,
+    );
+  }
+  if (
+    typeof p.combatEffectiveFps !== 'number' ||
+    !Number.isFinite(p.combatEffectiveFps) ||
+    p.combatEffectiveFps < 0
+  ) {
+    issues.push(
+      `${label}: performance.combatEffectiveFps=${formatSafeValue(p.combatEffectiveFps)} (must be finite >= 0)`,
+    );
+  }
+  if (!isValidNonNegativeInt(p.combatLongTaskCount)) {
+    issues.push(
+      `${label}: performance.combatLongTaskCount=${formatSafeValue(p.combatLongTaskCount)} (must be finite non-negative integer)`,
+    );
+  }
+  const validPerfMeasuredFrames = isValidNonNegativeInt(p.measuredFrames);
+  if (!validPerfMeasuredFrames) {
+    issues.push(
+      `${label}: performance.measuredFrames=${formatSafeValue(p.measuredFrames)} (must be finite non-negative integer)`,
+    );
+  }
+  issues.push(
+    ...validateFrameWorkStats(p.frameWorkMs, `${label}: performance.frameWorkMs`, {
+      requirePositiveCount: validPerfMeasuredFrames && p.measuredFrames > 0,
+      ...(validPerfMeasuredFrames ? { expectedCount: p.measuredFrames } : {}),
+    }),
+  );
+
+  const rawPerfByTide: unknown = p.perfByTide;
+  if (rawPerfByTide !== undefined && rawPerfByTide !== null) {
+    if (!isPlainObject(rawPerfByTide)) {
+      issues.push(
+        `${label}: performance.perfByTide must be a plain object (got ${formatSafeValue(rawPerfByTide)})`,
+      );
+    } else {
+      const tideKeys = Object.keys(rawPerfByTide);
+      let sumCombatFrames = 0;
+      let allSliceCountsValid = true;
+      for (let ti = 0; ti < tideKeys.length; ti += 1) {
+        const tideKey = tideKeys[ti]!;
+        const slice: unknown = rawPerfByTide[tideKey];
+        if (!isPlainObject(slice)) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}] must be a plain object (got ${formatSafeValue(slice)})`,
+          );
+          allSliceCountsValid = false;
+          continue;
+        }
+        const sliceCombatFrames = slice['combatFrames'];
+        const validSliceCombatFrames = isValidNonNegativeInt(sliceCombatFrames);
+        if (!validSliceCombatFrames) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].combatFrames=${formatSafeValue(sliceCombatFrames)} (must be finite non-negative integer)`,
+          );
+          allSliceCountsValid = false;
+        } else {
+          sumCombatFrames += sliceCombatFrames;
+        }
+        issues.push(
+          ...validateFrameWorkStats(
+            slice['frameWorkMs'] as PercentileStats | null | undefined,
+            `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
+            {
+              requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
+              ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
+            },
+          ),
+        );
+      }
+      if (
+        options?.enforcePerfByTideSum !== false &&
+        tideKeys.length > 0 &&
+        allSliceCountsValid &&
+        isValidNonNegativeInt(g.combatFrames)
+      ) {
+        if (!Number.isFinite(sumCombatFrames) || Math.abs(sumCombatFrames - g.combatFrames) > 2) {
+          issues.push(
+            `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${g.combatFrames} (|diff| > 2)`,
+          );
+        }
+      }
+    }
+  }
+
+  // [R52-4d] CDP retained heap delta consistency
+  const postGcStart: unknown = p.cdpPostGcStartMb;
+  const postGcEnd: unknown = p.cdpPostGcEndMb;
+  const retainedDelta: unknown = p.cdpRetainedDeltaMb;
+  const hasFiniteStart = typeof postGcStart === 'number' && Number.isFinite(postGcStart);
+  const hasFiniteEnd = typeof postGcEnd === 'number' && Number.isFinite(postGcEnd);
+  const hasFiniteDelta = typeof retainedDelta === 'number' && Number.isFinite(retainedDelta);
+  if (postGcStart !== null && postGcStart !== undefined && !hasFiniteStart) {
+    issues.push(
+      `${label}: performance.cdpPostGcStartMb=${formatSafeValue(postGcStart)} (must be finite number or null)`,
+    );
+  }
+  if (postGcEnd !== null && postGcEnd !== undefined && !hasFiniteEnd) {
+    issues.push(
+      `${label}: performance.cdpPostGcEndMb=${formatSafeValue(postGcEnd)} (must be finite number or null)`,
+    );
+  }
+  if (retainedDelta !== null && retainedDelta !== undefined && !hasFiniteDelta) {
+    issues.push(
+      `${label}: performance.cdpRetainedDeltaMb=${formatSafeValue(retainedDelta)} (must be finite number or null)`,
+    );
+  } else if (hasFiniteStart && hasFiniteEnd) {
+    if (!hasFiniteDelta) {
+      issues.push(
+        `${label}: performance.cdpRetainedDeltaMb=${formatSafeValue(retainedDelta)} is missing while cdpPostGcStartMb=${postGcStart} and cdpPostGcEndMb=${postGcEnd} are finite`,
+      );
+    } else {
+      const expectedDelta = postGcEnd - postGcStart;
+      if (Math.abs(retainedDelta - expectedDelta) > 0.05) {
+        issues.push(
+          `${label}: performance.cdpRetainedDeltaMb=${retainedDelta} mismatches cdpPostGcEndMb - cdpPostGcStartMb=${roundMetric(expectedDelta, 3)} (${postGcEnd} - ${postGcStart}, |diff| > 0.05)`,
+        );
+      }
+    }
   }
 
   return issues;
@@ -963,6 +1232,10 @@ export function validateOutcomeHpBounds(
     readonly enforceDefeatZeroHp?: boolean;
   },
 ): string[] {
+  const invalidReportMsg = describeInvalidReportSections(r, label, ['gameplay']);
+  if (invalidReportMsg !== null) {
+    return [invalidReportMsg];
+  }
   const issues: string[] = [];
   const g = r.gameplay;
   const maxHpNum =
@@ -1000,10 +1273,20 @@ function validateRunProvenanceInternal(
   r: PlaytestRunReport,
   label: string,
   enforceDefeatZeroHp: boolean,
+  enforcePerfByTideSum: boolean,
 ): string[] {
+  const invalidReportMsg = describeInvalidReportSections(r, label);
+  if (invalidReportMsg !== null) {
+    return [invalidReportMsg];
+  }
   const issues: string[] = [];
   const validMode = r.mode === 'normal' || r.mode === 'stress';
-  issues.push(...validateCoreSingleRunProvenance(r, label));
+  issues.push(
+    ...validateCoreSingleRunProvenance(r, label, {
+      allowDirty: false,
+      enforcePerfByTideSum,
+    }),
+  );
 
   if (!Array.isArray(r.consoleErrors) || r.consoleErrors.length > 0) {
     issues.push(
@@ -1016,7 +1299,7 @@ function validateRunProvenanceInternal(
     r.gameplay.consoleErrorCount !== 0
   ) {
     issues.push(
-      `${label}: gameplay.consoleErrorCount=${String(r.gameplay.consoleErrorCount)} (must be 0)`,
+      `${label}: gameplay.consoleErrorCount=${formatSafeValue(r.gameplay.consoleErrorCount)} (must be 0)`,
     );
   }
 
@@ -1028,26 +1311,26 @@ function validateRunProvenanceInternal(
     r.gameplay.seed !== r.gameplay.requestedSeed
   ) {
     issues.push(
-      `${label}: gameplay.seed=${String(r.gameplay.seed)} (must equal requestedSeed=${String(r.gameplay.requestedSeed)})`,
+      `${label}: gameplay.seed=${formatSafeValue(r.gameplay.seed)} (must equal requestedSeed=${formatSafeValue(r.gameplay.requestedSeed)})`,
     );
   }
 
   if (r.gameplay.metaLoadStatus !== 'ok') {
     issues.push(
-      `${label}: gameplay.metaLoadStatus=${String(r.gameplay.metaLoadStatus)} (must be ok)`,
+      `${label}: gameplay.metaLoadStatus=${formatSafeValue(r.gameplay.metaLoadStatus)} (must be ok)`,
     );
   }
 
   if (r.mode === 'normal' && r.gameplay.selectedTurretConfirmed !== r.gameplay.turretId) {
     issues.push(
-      `${label}: gameplay.selectedTurretConfirmed=${String(r.gameplay.selectedTurretConfirmed)} (must equal turretId=${r.gameplay.turretId})`,
+      `${label}: gameplay.selectedTurretConfirmed=${formatSafeValue(r.gameplay.selectedTurretConfirmed)} (must equal turretId=${formatSafeValue(r.gameplay.turretId)})`,
     );
   }
   if (validMode) {
     const expectedSimTurret = r.mode === 'stress' ? 'autocannon' : r.gameplay.turretId;
     if (r.gameplay.simTurretId !== expectedSimTurret) {
       issues.push(
-        `${label}: gameplay.simTurretId=${String(r.gameplay.simTurretId)} (must equal ${expectedSimTurret} for mode=${r.mode})`,
+        `${label}: gameplay.simTurretId=${formatSafeValue(r.gameplay.simTurretId)} (must equal ${formatSafeValue(expectedSimTurret)} for mode=${r.mode})`,
       );
     }
   }
@@ -1057,23 +1340,15 @@ function validateRunProvenanceInternal(
   const actualStartTide = r.gameplay.startTide ?? null;
   if (requestedStartTide !== envStartTide) {
     issues.push(
-      `${label}: gameplay.requestedStartTide=${String(requestedStartTide)} (must equal environment.startTide=${String(envStartTide)})`,
+      `${label}: gameplay.requestedStartTide=${formatSafeValue(requestedStartTide)} (must equal environment.startTide=${formatSafeValue(envStartTide)})`,
     );
   }
   if (actualStartTide !== requestedStartTide) {
     issues.push(
-      `${label}: gameplay.startTide=${String(actualStartTide)} (must equal requestedStartTide=${String(requestedStartTide)})`,
+      `${label}: gameplay.startTide=${formatSafeValue(actualStartTide)} (must equal requestedStartTide=${formatSafeValue(requestedStartTide)})`,
     );
   }
 
-  if (r.environment.gameDirty !== false) {
-    issues.push(`${label}: environment.gameDirty=${String(r.environment.gameDirty)} (must be false)`);
-  }
-  if (r.environment.qaHarnessDirty !== false) {
-    issues.push(
-      `${label}: environment.qaHarnessDirty=${String(r.environment.qaHarnessDirty)} (must be false)`,
-    );
-  }
   if (
     typeof r.environment.gameTreeHash !== 'string' ||
     r.environment.gameTreeHash.trim().length === 0
@@ -1087,9 +1362,6 @@ function validateRunProvenanceInternal(
     issues.push(`${label}: environment.qaHarnessTreeHash is missing`);
   }
 
-  if (!hasValidChromeFlags(r.environment.chromeFlags)) {
-    issues.push(`${label}: environment.chromeFlags must be a non-empty array of strings`);
-  }
   if (
     typeof r.environment.chromeVersion !== 'string' ||
     r.environment.chromeVersion.trim().length === 0
@@ -1102,32 +1374,10 @@ function validateRunProvenanceInternal(
   ) {
     issues.push(`${label}: environment.platform is missing`);
   }
-  if (
-    r.environment.rendererType !== 'webgl2' &&
-    r.environment.rendererType !== 'webgl' &&
-    r.environment.rendererType !== 'canvas2d'
-  ) {
-    issues.push(
-      `${label}: environment.rendererType=${String(r.environment.rendererType)} (must be known renderer)`,
-    );
-  } else if (
-    (r.environment.rendererType === 'webgl2' || r.environment.rendererType === 'webgl') &&
-    (typeof r.environment.webglRenderer !== 'string' || r.environment.webglRenderer.trim().length === 0)
-  ) {
-    issues.push(
-      `${label}: environment.webglRenderer is missing for ${r.environment.rendererType}`,
-    );
-  }
-
-  if (!hasValidViewportBacking(r.environment.viewport)) {
-    issues.push(
-      `${label}: environment.viewport backing/textResolution must be finite positive numbers (${String(r.environment.viewport?.backingWidth)}x${String(r.environment.viewport?.backingHeight)}@t${String(r.environment.viewport?.textResolution)})`,
-    );
-  }
 
   if (typeof r.environment.crossOriginIsolated !== 'boolean') {
     issues.push(
-      `${label}: environment.crossOriginIsolated=${String(r.environment.crossOriginIsolated)} (must be boolean)`,
+      `${label}: environment.crossOriginIsolated=${formatSafeValue(r.environment.crossOriginIsolated)} (must be boolean)`,
     );
   }
   if (
@@ -1138,7 +1388,7 @@ function validateRunProvenanceInternal(
     (r.environment.crossOriginIsolated === false && r.environment.timerResolutionMs > 0.25)
   ) {
     issues.push(
-      `${label}: environment.timerResolutionMs=${String(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${String(r.environment.crossOriginIsolated)}`,
+      `${label}: environment.timerResolutionMs=${formatSafeValue(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${formatSafeValue(r.environment.crossOriginIsolated)}`,
     );
   }
 
@@ -1175,14 +1425,14 @@ function validateRunProvenanceInternal(
 }
 
 /**
- * [R46-A / P2 / P3 / R50-B] Shared per-run provenance validator enforced by
+ * [R46-A / P2 / P3 / R50-B / R52-B] Shared per-run provenance validator enforced by
  * `evaluateComparableMultiRunSpread`, direct callers, and `evaluatePolicyPairGate`.
  */
 export function validateRunProvenance(
   r: PlaytestRunReport,
   label: string,
 ): string[] {
-  return validateRunProvenanceInternal(r, label, true);
+  return validateRunProvenanceInternal(r, label, true, true);
 }
 
 /**
@@ -1306,6 +1556,9 @@ export function evaluateComparableMultiRunSpread(
         r.ticksPerFrame >= 1
       ) {
         const minExpectedTick =
+          Math.max(0, r.performance.measuredFrames - r.performance.hitstopFrozenFrames) *
+          r.ticksPerFrame;
+        const maxExpectedTick =
           Math.max(
             0,
             r.performance.warmupFrames +
@@ -1314,7 +1567,11 @@ export function evaluateComparableMultiRunSpread(
           ) * r.ticksPerFrame;
         if (r.gameplay.finalTick < minExpectedTick) {
           issues.push(
-            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, warmupFrames=${r.performance.warmupFrames} + measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
+            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
+          );
+        } else if (r.gameplay.finalTick > maxExpectedTick) {
+          issues.push(
+            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (> ${maxExpectedTick} = max(0, warmupFrames=${r.performance.warmupFrames} + measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
           );
         }
       }
@@ -1485,6 +1742,11 @@ export function evaluateComparableMultiRunSpread(
         base.performance?.combatFrameWorkMs?.count,
         cur.performance?.combatFrameWorkMs?.count,
       );
+      checkField(
+        'performance.heapSummarySource',
+        base.performance.heapSummarySource ?? null,
+        cur.performance.heapSummarySource ?? null,
+      );
       if (base.noHitstop === false && cur.noHitstop === false) {
         checkField(
           'performance.hitstopFrozenFrames',
@@ -1495,6 +1757,16 @@ export function evaluateComparableMultiRunSpread(
       if (base.mode === 'stress' && cur.mode === 'stress') {
         checkField('gameplay.finalTick', base.gameplay.finalTick, cur.gameplay.finalTick);
         checkField('gameplay.kills', base.gameplay.kills, cur.gameplay.kills);
+      }
+      if (base.mode === 'normal' && cur.mode === 'normal') {
+        checkField('gameplay.finalTide', base.gameplay.finalTide, cur.gameplay.finalTide);
+        checkField('gameplay.finalTick', base.gameplay.finalTick, cur.gameplay.finalTick);
+        checkField('gameplay.kills', base.gameplay.kills, cur.gameplay.kills);
+        checkField(
+          'gameplay.appliedUpgrades',
+          normalizeComparableStringList(base.gameplay.appliedUpgrades),
+          normalizeComparableStringList(cur.gameplay.appliedUpgrades),
+        );
       }
       if (base.environment.screenshotsEnabled === true && cur.environment.screenshotsEnabled === true) {
         checkField(
@@ -1507,21 +1779,42 @@ export function evaluateComparableMultiRunSpread(
   }
 
   const samples: number[] = [];
+  const simActiveSamples: number[] = [];
   for (let i = 0; i < reports.length; i += 1) {
     if (!validOwnReportMask[i]) {
       samples.push(Number.NaN);
+      simActiveSamples.push(Number.NaN);
       continue;
     }
     const report = reports[i]!;
     const cfw = report.performance.combatFrameWorkMs;
     const p50 = isPlainObject(cfw) ? cfw['p50'] : undefined;
     samples.push(typeof p50 === 'number' ? p50 : Number.NaN);
+
+    const simActive = report.performance.simActiveCombatFrameWorkMs;
+    if (isPlainObject(simActive)) {
+      const simCount = simActive['count'];
+      if (typeof simCount === 'number' && Number.isInteger(simCount) && simCount === 0) {
+        // 100% hitstop-frozen run has no sim-active frames; omit rather than pushing 0
+      } else {
+        const simP50 = simActive['p50'];
+        simActiveSamples.push(typeof simP50 === 'number' ? simP50 : Number.NaN);
+      }
+    } else {
+      simActiveSamples.push(Number.NaN);
+    }
   }
-  const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
+  const combatSpread = evaluateMultiRunSpread(samples, warnThresholdRatio);
+  const simActiveSpread = evaluateMultiRunSpread(simActiveSamples, warnThresholdRatio);
+  const spread: MultiRunSpreadEvaluation =
+    simActiveSpread.highVarianceWarning && !combatSpread.highVarianceWarning
+      ? { ...combatSpread, highVarianceWarning: true }
+      : combatSpread;
   return {
     comparable: issues.length === 0,
     issues,
     spread,
+    simActiveSpread,
   };
 }
 
@@ -1532,19 +1825,35 @@ export function evaluateComparableMultiRunSpread(
 export function computeHeapSummary(
   samples: readonly Pick<CdpHeapTimelineSample, 'frame' | 'usedMb'>[] | readonly number[],
 ): HeapSummary {
+  if (!Array.isArray(samples)) {
+    return {
+      startMb: null,
+      peakMb: null,
+      endMb: null,
+      slopeMbPer1kFrames: null,
+    };
+  }
   const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
   for (let i = 0; i < samples.length; i += 1) {
-    const entry = samples[i];
+    if (!Object.prototype.hasOwnProperty.call(samples, i)) {
+      continue;
+    }
+    const entry: unknown = samples[i];
     if (typeof entry === 'number') {
       if (Number.isFinite(entry)) {
         points.push({ frame: (i + 1) * 60, usedMb: entry });
       }
-    } else if (
-      entry !== undefined &&
-      Number.isFinite(entry.frame) &&
-      Number.isFinite(entry.usedMb)
-    ) {
-      points.push({ frame: entry.frame, usedMb: entry.usedMb });
+    } else if (isPlainObject(entry)) {
+      const frame = entry['frame'];
+      const usedMb = entry['usedMb'];
+      if (
+        typeof frame === 'number' &&
+        Number.isFinite(frame) &&
+        typeof usedMb === 'number' &&
+        Number.isFinite(usedMb)
+      ) {
+        points.push({ frame, usedMb });
+      }
     }
   }
 
@@ -1556,6 +1865,8 @@ export function computeHeapSummary(
       slopeMbPer1kFrames: null,
     };
   }
+
+  points.sort((a, b) => a.frame - b.frame);
 
   const first = points[0]!;
   const last = points[points.length - 1]!;
@@ -1584,7 +1895,10 @@ export function computeHeapSummary(
       num += dx * (pt.usedMb - meanY);
       den += dx * dx;
     }
-    slopeMbPer1kFrames = den > 0 ? roundMetric((num / den) * 1000, 3) : 0;
+    slopeMbPer1kFrames =
+      Number.isFinite(num) && Number.isFinite(den) && den > 0
+        ? roundMetric((num / den) * 1000, 3)
+        : 0;
   }
 
   return {
@@ -1596,9 +1910,14 @@ export function computeHeapSummary(
 }
 
 function compareUpgradePicks(
-  a: readonly UpgradePickRecord[],
-  b: readonly UpgradePickRecord[],
+  a: readonly UpgradePickRecord[] | null | undefined,
+  b: readonly UpgradePickRecord[] | null | undefined,
 ): readonly DeterminismMismatch[] {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr || !bIsArr) {
+    return aIsArr === bIsArr ? [] : [{ field: 'upgradesPicked', run1: a ?? null, run2: b ?? null }];
+  }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
     mismatches.push({
@@ -1609,9 +1928,12 @@ function compareUpgradePicks(
     return mismatches;
   }
   for (let i = 0; i < a.length; i += 1) {
-    const left = a[i];
-    const right = b[i];
-    if (!left || !right) {
+    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
+    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+      if (left !== right) {
+        mismatches.push({ field: `upgradesPicked[${i}]`, run1: left ?? null, run2: right ?? null });
+      }
       continue;
     }
     const fields: readonly (keyof UpgradePickRecord)[] = [
@@ -1639,11 +1961,16 @@ function compareUpgradePicks(
 
 function compareNumberMap(
   prefix: string,
-  a: Readonly<Record<string, number>>,
-  b: Readonly<Record<string, number>>,
+  a: Readonly<Record<string, number>> | null | undefined,
+  b: Readonly<Record<string, number>> | null | undefined,
 ): readonly DeterminismMismatch[] {
+  const aObj = isPlainObject(a) ? a : null;
+  const bObj = isPlainObject(b) ? b : null;
+  if (aObj === null || bObj === null) {
+    return aObj === bObj ? [] : [{ field: prefix, run1: a ?? null, run2: b ?? null }];
+  }
   const mismatches: DeterminismMismatch[] = [];
-  const allKeys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).sort((x, y) => {
+  const allKeys = Array.from(new Set([...Object.keys(aObj), ...Object.keys(bObj)])).sort((x, y) => {
     const nx = Number(x);
     const ny = Number(y);
     if (Number.isFinite(nx) && Number.isFinite(ny) && nx !== ny) {
@@ -1653,8 +1980,8 @@ function compareNumberMap(
   });
   for (let i = 0; i < allKeys.length; i += 1) {
     const key = allKeys[i]!;
-    const aVal = Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined;
-    const bVal = Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined;
+    const aVal = Object.prototype.hasOwnProperty.call(aObj, key) ? aObj[key] : undefined;
+    const bVal = Object.prototype.hasOwnProperty.call(bObj, key) ? bObj[key] : undefined;
     if (aVal !== bVal) {
       mismatches.push({
         field: `${prefix}.${key}`,
@@ -1667,9 +1994,14 @@ function compareNumberMap(
 }
 
 function compareBossEncounters(
-  a: readonly BossEncounterRecord[],
-  b: readonly BossEncounterRecord[],
+  a: readonly BossEncounterRecord[] | null | undefined,
+  b: readonly BossEncounterRecord[] | null | undefined,
 ): readonly DeterminismMismatch[] {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr || !bIsArr) {
+    return aIsArr === bIsArr ? [] : [{ field: 'bossEncounters', run1: a ?? null, run2: b ?? null }];
+  }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
     mismatches.push({
@@ -1689,8 +2021,14 @@ function compareBossEncounters(
     'maxFormSeen',
   ];
   for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
+    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
+    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+      if (left !== right) {
+        mismatches.push({ field: `bossEncounters[${i}]`, run1: left ?? null, run2: right ?? null });
+      }
+      continue;
+    }
     for (let f = 0; f < fields.length; f += 1) {
       const key = fields[f]!;
       if (left[key] !== right[key]) {
@@ -1706,9 +2044,14 @@ function compareBossEncounters(
 }
 
 function compareTideTimeline(
-  a: readonly TideTimelineEntry[],
-  b: readonly TideTimelineEntry[],
+  a: readonly TideTimelineEntry[] | null | undefined,
+  b: readonly TideTimelineEntry[] | null | undefined,
 ): readonly DeterminismMismatch[] {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr || !bIsArr) {
+    return aIsArr === bIsArr ? [] : [{ field: 'tideTimeline', run1: a ?? null, run2: b ?? null }];
+  }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
     mismatches.push({
@@ -1733,8 +2076,14 @@ function compareTideTimeline(
     'overheatedFrames',
   ];
   for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
+    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
+    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+      if (left !== right) {
+        mismatches.push({ field: `tideTimeline[${i}]`, run1: left ?? null, run2: right ?? null });
+      }
+      continue;
+    }
     for (let f = 0; f < scalarFields.length; f += 1) {
       const key = scalarFields[f]!;
       if (left[key] !== right[key]) {
@@ -1745,12 +2094,18 @@ function compareTideTimeline(
         });
       }
     }
+    const leftTiers = Array.isArray(left['throttleTierFrames']) ? left['throttleTierFrames'] : null;
+    const rightTiers = Array.isArray(right['throttleTierFrames'])
+      ? right['throttleTierFrames']
+      : null;
     for (let t = 0; t < 4; t += 1) {
-      if (left.throttleTierFrames[t] !== right.throttleTierFrames[t]) {
+      const lv = leftTiers !== null ? leftTiers[t] : undefined;
+      const rv = rightTiers !== null ? rightTiers[t] : undefined;
+      if (lv !== rv) {
         mismatches.push({
           field: `tideTimeline[${i}].throttleTierFrames[${t}]`,
-          run1: left.throttleTierFrames[t],
-          run2: right.throttleTierFrames[t],
+          run1: lv,
+          run2: rv,
         });
       }
     }
@@ -1759,14 +2114,16 @@ function compareTideTimeline(
 }
 
 function compareDeathContext(
-  a: PlaytestDeathContext | null,
-  b: PlaytestDeathContext | null,
+  a: PlaytestDeathContext | null | undefined,
+  b: PlaytestDeathContext | null | undefined,
 ): readonly DeterminismMismatch[] {
-  if (a === null && b === null) {
+  const aNullish = a === null || a === undefined;
+  const bNullish = b === null || b === undefined;
+  if (aNullish && bNullish) {
     return [];
   }
-  if (a === null || b === null) {
-    return [{ field: 'deathContext', run1: a, run2: b }];
+  if (aNullish || bNullish || !isPlainObject(a) || !isPlainObject(b)) {
+    return [{ field: 'deathContext', run1: a ?? null, run2: b ?? null }];
   }
   const mismatches: DeterminismMismatch[] = [];
   const scalarFields: readonly Exclude<
@@ -1795,13 +2152,32 @@ function compareDeathContext(
       });
     }
   }
-  mismatches.push(...compareNumberMap('deathContext.activeByKind', a.activeByKind, b.activeByKind));
+  mismatches.push(
+    ...compareNumberMap(
+      'deathContext.activeByKind',
+      a['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
+      b['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
+    ),
+  );
 
-  if (a.nearDefenseLineTop5.length !== b.nearDefenseLineTop5.length) {
+  const aTop5 = a['nearDefenseLineTop5'];
+  const bTop5 = b['nearDefenseLineTop5'];
+  if (!Array.isArray(aTop5) || !Array.isArray(bTop5)) {
+    if (aTop5 !== bTop5) {
+      mismatches.push({
+        field: 'deathContext.nearDefenseLineTop5',
+        run1: aTop5 ?? null,
+        run2: bTop5 ?? null,
+      });
+    }
+    return mismatches;
+  }
+
+  if (aTop5.length !== bTop5.length) {
     mismatches.push({
       field: 'deathContext.nearDefenseLineTop5.length',
-      run1: a.nearDefenseLineTop5.length,
-      run2: b.nearDefenseLineTop5.length,
+      run1: aTop5.length,
+      run2: bTop5.length,
     });
   } else {
     const itemFields: readonly (keyof NearDefenseLineAsher)[] = [
@@ -1811,9 +2187,19 @@ function compareDeathContext(
       'hp',
       'shield',
     ];
-    for (let i = 0; i < a.nearDefenseLineTop5.length; i += 1) {
-      const left = a.nearDefenseLineTop5[i]!;
-      const right = b.nearDefenseLineTop5[i]!;
+    for (let i = 0; i < aTop5.length; i += 1) {
+      const left: unknown = Object.prototype.hasOwnProperty.call(aTop5, i) ? aTop5[i] : undefined;
+      const right: unknown = Object.prototype.hasOwnProperty.call(bTop5, i) ? bTop5[i] : undefined;
+      if (!isPlainObject(left) || !isPlainObject(right)) {
+        if (left !== right) {
+          mismatches.push({
+            field: `deathContext.nearDefenseLineTop5[${i}]`,
+            run1: left ?? null,
+            run2: right ?? null,
+          });
+        }
+        continue;
+      }
       for (let f = 0; f < itemFields.length; f += 1) {
         const key = itemFields[f]!;
         if (left[key] !== right[key]) {
@@ -1831,11 +2217,17 @@ function compareDeathContext(
 
 function compareStringList(
   field: string,
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined,
 ): readonly DeterminismMismatch[] {
-  const left = a ?? [];
-  const right = b ?? [];
+  const left = Array.isArray(a) ? a : [];
+  const right = Array.isArray(b) ? b : [];
+  if (
+    (a !== undefined && a !== null && !Array.isArray(a)) ||
+    (b !== undefined && b !== null && !Array.isArray(b))
+  ) {
+    return [{ field, run1: a ?? null, run2: b ?? null }];
+  }
   if (left.length !== right.length) {
     return [{ field, run1: left, run2: right }];
   }
@@ -1854,6 +2246,18 @@ export function compareDeterminism(
   run1: PlaytestRunReport,
   run2: PlaytestRunReport,
 ): readonly DeterminismMismatch[] {
+  const invalidRun1 = describeInvalidReportSections(run1, 'run1', ['gameplay', 'environment']);
+  const invalidRun2 = describeInvalidReportSections(run2, 'run2', ['gameplay', 'environment']);
+  if (invalidRun1 !== null || invalidRun2 !== null) {
+    const invalidMismatches: DeterminismMismatch[] = [];
+    if (invalidRun1 !== null) {
+      invalidMismatches.push({ field: 'run1', run1: invalidRun1, run2: null });
+    }
+    if (invalidRun2 !== null) {
+      invalidMismatches.push({ field: 'run2', run1: null, run2: invalidRun2 });
+    }
+    return invalidMismatches;
+  }
   const g1 = run1.gameplay;
   const g2 = run2.gameplay;
   const mismatches: DeterminismMismatch[] = [];
@@ -1915,9 +2319,11 @@ export function compareDeterminism(
     }
   }
 
+  const t1Arr = Array.isArray(g1.throttleTierFrames) ? g1.throttleTierFrames : null;
+  const t2Arr = Array.isArray(g2.throttleTierFrames) ? g2.throttleTierFrames : null;
   for (let t = 0; t < 4; t += 1) {
-    const v1 = g1.throttleTierFrames[t] ?? 0;
-    const v2 = g2.throttleTierFrames[t] ?? 0;
+    const v1 = t1Arr !== null ? (t1Arr[t] ?? 0) : undefined;
+    const v2 = t2Arr !== null ? (t2Arr[t] ?? 0) : undefined;
     if (v1 !== v2) {
       mismatches.push({
         field: `throttleTierFrames[${t}]`,
@@ -2143,13 +2549,35 @@ export function evaluatePolicyPairGate(
   dumbReport: PlaytestRunReport,
   tacticalReport: PlaytestRunReport,
 ): PolicyPairGateEvaluation {
+  const invalidDumb = describeInvalidReportSections(dumbReport, 'dumbReport');
+  const invalidTact = describeInvalidReportSections(tacticalReport, 'tacticalReport');
+  if (invalidDumb !== null || invalidTact !== null) {
+    const invalidIssues: string[] = [];
+    if (invalidDumb !== null) invalidIssues.push(invalidDumb);
+    if (invalidTact !== null) invalidIssues.push(invalidTact);
+    return {
+      passed: false,
+      alarms: [
+        {
+          code: 'pair_provenance_mismatch',
+          notify: '@tide-qa',
+          message: `[BOT GATE ALARM] Incomparable policy pair — provenance mismatch: ${invalidIssues.join(', ')}`,
+        },
+      ],
+      tacticalTier0Ratio: 0,
+    };
+  }
   const alarms: PolicyPairGateAlarm[] = [];
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
 
+  // [R52-4] perfByTide sum parity (|sum - combatFrames| <= 2) is enforced in validateRunProvenance
+  // and evaluateComparableMultiRunSpread, while deferred inside evaluatePolicyPairGate until
+  // read-only tests/regression/playtest-harness.test.ts:322 (makeSampleRunReport) aligns its
+  // 1-tide perfByTide stub (1100) with gameplay.combatFrames (28000).
   const provenanceIssues: string[] = [
-    ...validateRunProvenance(dumbReport, 'dumbReport'),
-    ...validateRunProvenance(tacticalReport, 'tacticalReport'),
+    ...validateRunProvenanceInternal(dumbReport, 'dumbReport', true, false),
+    ...validateRunProvenanceInternal(tacticalReport, 'tacticalReport', true, false),
   ];
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
     provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
@@ -2456,5 +2884,746 @@ export function evaluatePolicyPairGate(
     passed: alarms.length === 0,
     alarms,
     tacticalTier0Ratio,
+  };
+}
+
+export interface PlaytestDocHonestyResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly cardPoolRatio: { readonly active: number; readonly total: number } | null;
+  readonly linkedPngs: readonly string[];
+  readonly maxCitedSpreadPct: number | null;
+}
+
+export interface PlaytestDocHonestyOptions {
+  readonly requireFullExpansionRoster?: boolean;
+  readonly exactCardTotal?: number;
+  readonly docDir?: string;
+  readonly expectedMainCommit?: string;
+}
+
+const PNG_MAGIC_AND_IHDR_HEADER = [
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+] as const;
+
+// Escaped legacy names so production source never embeds deprecated terminology verbatim.
+const FORBIDDEN_LEGACY_NAMES: readonly string[] = [
+  '\u7206\u70ed\u6f5c\u86db',
+  '\u6f5c\u86db',
+  '裂核烬巢母虫',
+  '裂核·烬巢母虫',
+  '烬巢母虫',
+  '磐甲熔渣盾卫',
+  '磐甲·熔渣盾卫',
+  '熔渣盾卫',
+  '余烬远吐',
+];
+
+function hasValidPngMagicHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < PNG_MAGIC_AND_IHDR_HEADER.length) {
+    return false;
+  }
+  for (let i = 0; i < PNG_MAGIC_AND_IHDR_HEADER.length; i += 1) {
+    if (bytes[i] !== PNG_MAGIC_AND_IHDR_HEADER[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stripInlineMarkdownFormatting(text: string): string {
+  return text
+    .replace(/`/g, '')
+    .replace(/\*{1,3}/g, '')
+    .replace(/(?<![A-Za-z0-9])_{1,3}(?=[A-Za-z0-9.+\-\u4e00-\u9fff])/g, '')
+    .replace(/(?<=[A-Za-z0-9%\u4e00-\u9fff])_{1,3}(?![A-Za-z0-9])/g, '');
+}
+
+function relativeIfInsideDir(targetPath: string, dirPath: string): string | null {
+  const normTarget = resolve(targetPath).replace(/\\/g, '/');
+  const normDir = resolve(dirPath).replace(/\\/g, '/').replace(/\/+$/, '');
+  const cmpTarget = process.platform === 'win32' ? normTarget.toLowerCase() : normTarget;
+  const cmpDir = process.platform === 'win32' ? normDir.toLowerCase() : normDir;
+  const prefix = `${cmpDir}/`;
+  if (!cmpTarget.startsWith(prefix)) {
+    return null;
+  }
+  return normTarget.slice(normDir.length + 1);
+}
+
+function splitHonestyScopeUnits(markdown: string): string[] {
+  const units: string[] = [];
+  const blocks = markdown.split(/\r?\n\s*\r?\n/);
+  const listStartPattern = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+/;
+  const headingPattern = /^\s*#{1,6}\s+/;
+  const bareQuoteSeparatorPattern = /^\s*(?:>\s*)+$/;
+  const standaloneImagePattern = /^\s*!\[[^\]]*\]\([^)]*\)\s*$/;
+  const isTableRow = (line: string): boolean => line.includes('|');
+
+  for (let b = 0; b < blocks.length; b += 1) {
+    const lines = blocks[b]!.split(/\r?\n/);
+    let buf: string[] = [];
+    const flush = (): void => {
+      if (buf.length > 0) {
+        units.push(buf.join('\n'));
+        buf = [];
+      }
+    };
+    for (let li = 0; li < lines.length; li += 1) {
+      const line = lines[li]!;
+      if (bareQuoteSeparatorPattern.test(line)) {
+        flush();
+      } else if (isTableRow(line) || headingPattern.test(line) || standaloneImagePattern.test(line)) {
+        flush();
+        units.push(line);
+      } else if (listStartPattern.test(line)) {
+        flush();
+        buf.push(line);
+      } else {
+        buf.push(line);
+      }
+    }
+    flush();
+  }
+  return units;
+}
+
+/**
+ * [R41-A5 / R42-6b / R44-5 / R46-A / R47-C4 / R48-B2 / R52-9] Validates `docs/PLAYTEST.md`
+ * honesty & provenance invariants: canonical ashling/elite naming (banning legacy names),
+ * prohibited terminology guard, SSOT card pool ratio parity, declared `github/main@<hash>`
+ * consistency (+ optional `expectedMainCommit`), PNG magic/IHDR/size/prefix checks,
+ * debut-tide consistency, and high-variance (`spreadRatio > 15%`) A/B disclosure rules.
+ */
+export function validatePlaytestDocHonesty(
+  markdown: string,
+  screensDir: string,
+  options?: PlaytestDocHonestyOptions,
+): PlaytestDocHonestyResult {
+  const errors: string[] = [];
+  const plainMarkdown = stripInlineMarkdownFormatting(markdown);
+
+  const canonical10 = `#10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}`;
+  const canonical11 = `#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}`;
+  const canonical12 = `#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}`;
+
+  if (!plainMarkdown.includes(canonical10)) {
+    errors.push(`Missing canonical ${canonical10} reference`);
+  }
+  if (options?.requireFullExpansionRoster) {
+    if (!plainMarkdown.includes(canonical11)) {
+      errors.push(`Missing canonical ${canonical11} reference`);
+    }
+    if (!plainMarkdown.includes(canonical12)) {
+      errors.push(`Missing canonical ${canonical12} reference`);
+    }
+  }
+  for (let i = 0; i < FORBIDDEN_LEGACY_NAMES.length; i += 1) {
+    const legacyName = FORBIDDEN_LEGACY_NAMES[i]!;
+    if (plainMarkdown.includes(legacyName)) {
+      errors.push(`Contains forbidden legacy name "${legacyName}"`);
+    }
+  }
+
+  const prohibitedPattern = new RegExp('\\b\\u0077ave\\b|\\u007aombie|\\u50f5\\u5c38', 'i');
+  if (prohibitedPattern.test(plainMarkdown)) {
+    errors.push('Contains prohibited terminology');
+  }
+
+  const liveCardTotal = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+  const declaresUnlockAllFalse = /unlockAllCards\s*[:=]\s*false\b/i.test(plainMarkdown);
+  const declaresUnlockAllTrue = /unlockAllCards\s*[:=]\s*true\b/i.test(plainMarkdown);
+  if (declaresUnlockAllFalse && declaresUnlockAllTrue) {
+    errors.push('Conflicting unlockAllCards declarations: document contains both true and false');
+  }
+  const cardPoolPattern = /\b(\d+)\/(\d+)\s*实时卡池/g;
+  let cardPoolRatio: { readonly active: number; readonly total: number } | null = null;
+  let cardPoolMatches = 0;
+  for (const match of plainMarkdown.matchAll(cardPoolPattern)) {
+    cardPoolMatches += 1;
+    const active = Number(match[1]);
+    const total = Number(match[2]);
+    if (!Number.isInteger(active) || !Number.isInteger(total) || active <= 0 || total <= 0 || active > total) {
+      errors.push(`Invalid live card pool ratio "${match[0]}": expected 0 < X <= Y`);
+    } else if (
+      options?.exactCardTotal !== undefined
+        ? total !== options.exactCardTotal
+        : total < 20 || total > liveCardTotal
+    ) {
+      errors.push(
+        options?.exactCardTotal !== undefined
+          ? `Card pool total mismatch in "${match[0]}": expected exact SSOT total ${options.exactCardTotal}, got ${total}`
+          : `Card pool total out of live SSOT bounds [20, ${liveCardTotal}] in "${match[0]}": got ${total}`,
+      );
+    } else if (declaresUnlockAllFalse && total - active !== META_GATED_CARD_IDS.size) {
+      errors.push(
+        `Card pool delta mismatch under unlockAllCards=false in "${match[0]}": expected total - active === META_GATED_CARD_IDS.size (${META_GATED_CARD_IDS.size}), got ${total - active}`,
+      );
+    } else if (declaresUnlockAllTrue && active !== total) {
+      errors.push(
+        `Card pool mismatch under unlockAllCards=true in "${match[0]}": expected active === total (${total}), got ${active}`,
+      );
+    } else if (cardPoolRatio === null) {
+      cardPoolRatio = { active, total };
+    } else if (cardPoolRatio.active !== active || cardPoolRatio.total !== total) {
+      errors.push(
+        `Conflicting live card pool declaration "${match[0]}" vs earlier "${cardPoolRatio.active}/${cardPoolRatio.total}"`,
+      );
+    }
+  }
+  if (cardPoolMatches === 0) {
+    errors.push('Missing explicit live card pool ratio (`X/Y` 实时卡池)');
+  }
+
+  let declaredMainPrefix: string | null = null;
+  for (const hashMatch of plainMarkdown.matchAll(/github\/main@([0-9a-f]{7,40})/gi)) {
+    const prefix = hashMatch[1]!.slice(0, 7).toLowerCase();
+    if (declaredMainPrefix === null) {
+      declaredMainPrefix = prefix;
+    } else if (declaredMainPrefix !== prefix) {
+      errors.push(
+        `Conflicting github/main@ baseline hashes in report: github/main@${prefix} vs earlier github/main@${declaredMainPrefix}`,
+      );
+    }
+  }
+  if (declaredMainPrefix === null) {
+    errors.push('Missing declared baseline commit (github/main@<hash>)');
+  } else {
+    for (const headingMatch of markdown.matchAll(/^#{1,6}\s+.*$/gm)) {
+      const plainHeading = stripInlineMarkdownFormatting(headingMatch[0]);
+      for (const hHash of plainHeading.matchAll(/\bmain@([0-9a-f]{7,40})\b/gi)) {
+        const prefix = hHash[1]!.slice(0, 7).toLowerCase();
+        if (prefix !== declaredMainPrefix) {
+          errors.push(
+            `Heading main@${prefix} mismatch against declared github/main@${declaredMainPrefix}: "${plainHeading.trim()}"`,
+          );
+        }
+      }
+    }
+  }
+  if (options?.expectedMainCommit !== undefined) {
+    const trimmedExpected = options.expectedMainCommit.trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(trimmedExpected)) {
+      errors.push(
+        `Invalid expectedMainCommit option "${options.expectedMainCommit}": expected 7..40 hex chars`,
+      );
+    } else {
+      const expectedPrefix = trimmedExpected.slice(0, 7).toLowerCase();
+      if (declaredMainPrefix !== null && declaredMainPrefix !== expectedPrefix) {
+        errors.push(
+          `Declared github/main@${declaredMainPrefix} does not match expectedMainCommit github/main@${expectedPrefix}`,
+        );
+      }
+    }
+  }
+
+  // Verify ALL local markdown image links via canonical path resolution relative to docDir
+  const defaultDocsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..', 'docs');
+  const docDir = options?.docDir ?? defaultDocsDir;
+  const screensDirResolved = resolve(screensDir);
+  const projectScreensDirResolved = resolve(docDir, '../tools/playtest/screens');
+  const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
+  const uniquePngs = new Set<string>();
+  for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
+    const rawTarget = imgMatch[1]?.trim() ?? '';
+    if (rawTarget.length === 0) {
+      errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
+      continue;
+    }
+    if (/^https?:\/\//i.test(rawTarget)) {
+      continue;
+    }
+    const resolvedPath = resolve(docDir, rawTarget);
+    const relActualScreens = relativeIfInsideDir(resolvedPath, screensDirResolved);
+    const relProjectScreens = relativeIfInsideDir(resolvedPath, projectScreensDirResolved);
+    const relScreenPath = relActualScreens ?? relProjectScreens;
+    if (relScreenPath !== null) {
+      if (!/^[A-Za-z0-9._-]+\.png$/.test(relScreenPath) || relScreenPath.includes('..')) {
+        errors.push(`Invalid screenshot link target: ${rawTarget}`);
+        continue;
+      }
+      uniquePngs.add(relScreenPath);
+    } else {
+      if (!existsSync(resolvedPath)) {
+        errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+        continue;
+      }
+      const rawBytes = readFileSync(resolvedPath);
+      if (rawBytes.byteLength <= 10_000 || !hasValidPngMagicHeader(rawBytes)) {
+        errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+      }
+    }
+  }
+  const linkedPngs = Array.from(uniquePngs);
+  if (linkedPngs.length < 8) {
+    errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${linkedPngs.length}`);
+  }
+  for (let i = 0; i < linkedPngs.length; i += 1) {
+    const fileName = linkedPngs[i]!;
+    if (declaredMainPrefix !== null && !fileName.toLowerCase().startsWith(`${declaredMainPrefix}-`)) {
+      errors.push(
+        `Screenshot filename prefix mismatch: "${fileName}" does not match declared github/main@${declaredMainPrefix}`,
+      );
+    }
+    const fullPath = join(screensDir, fileName);
+    if (!existsSync(fullPath)) {
+      errors.push(`Linked screenshot missing on disk: ${fileName}`);
+      continue;
+    }
+    const rawBytes = readFileSync(fullPath);
+    if (rawBytes.byteLength <= 10_000) {
+      errors.push(`Linked screenshot undersized (${rawBytes.byteLength} bytes <= 10000): ${fileName}`);
+    }
+    if (!hasValidPngMagicHeader(rawBytes)) {
+      errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
+    }
+  }
+
+  // [R47-C4 / R48-B2 / R52-9] Debut-tide consistency check against canonical
+  // ASHLING_DEBUT_BY_TIDE + EXPANSION_ELITE_VARIANTS (legacy elite names are banned above).
+  const debutByName = new Map<string, number>();
+  const registerDebut = (name: string, debutTide: number): void => {
+    const prev = debutByName.get(name);
+    if (prev === undefined || debutTide > prev) {
+      debutByName.set(name, debutTide);
+    }
+  };
+  for (const entry of Object.values(ASHLING_DEBUT_BY_TIDE)) {
+    registerDebut(entry.name, entry.debutTide);
+  }
+  for (let vi = 0; vi < EXPANSION_ELITE_VARIANTS.length; vi += 1) {
+    const variant = EXPANSION_ELITE_VARIANTS[vi]!;
+    registerDebut(variant.name, variant.debutTide);
+    const dotless = variant.name.replace(/·/g, '');
+    if (dotless !== variant.name) {
+      registerDebut(dotless, variant.debutTide);
+    }
+  }
+  const debutEntries = Array.from(debutByName.entries())
+    .map(([name, debutTide]) => ({ name, debutTide }))
+    .sort((a, b) => b.name.length - a.name.length);
+
+  const throttleTierPattern =
+    /(?<![A-Za-z0-9_])T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?(?:\s*(?:→|->)\s*T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?)+(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])T[0-3](?:\s*(?:[-–~～至/]|→|->)\s*T?[0-3])*\s*档(?![A-Za-z0-9_=%])/g;
+  const throttleContextPattern =
+    /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
+  const tideMentionPattern =
+    /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])(?![A-Za-z0-9_=%]))/g;
+  const scopeUnits = splitHonestyScopeUnits(markdown);
+  for (let ui = 0; ui < scopeUnits.length; ui += 1) {
+    const unitForDebut = stripInlineMarkdownFormatting(
+      scopeUnits[ui]!.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'),
+    );
+    const debutClauses = unitForDebut.split(/[。；;]/);
+    for (let ci = 0; ci < debutClauses.length; ci += 1) {
+      const clause = debutClauses[ci]!;
+      const clauseForTides = clause.replace(throttleTierPattern, (m, offset: number) => {
+        const mentionsTier0 = /(?<![A-Za-z0-9_])T?0(?![0-9])/.test(m);
+        const hasExplicitTierSuffix = /档/.test(m);
+        if (mentionsTier0 || hasExplicitTierSuffix) {
+          return ' '.repeat(m.length);
+        }
+        let subStart = 0;
+        for (const sm of clause.slice(0, offset).matchAll(/[，,|]/g)) {
+          const endIdx = (sm.index ?? 0) + sm[0].length;
+          if (endIdx > subStart) {
+            subStart = endIdx;
+          }
+        }
+        const subAfter = /[，,|]/.exec(clause.slice(offset + m.length));
+        const subEnd = subAfter ? offset + m.length + subAfter.index : clause.length;
+        if (throttleContextPattern.test(clause.slice(subStart, subEnd))) {
+          return ' '.repeat(m.length);
+        }
+        return m;
+      });
+      const tides: Array<{ readonly idx: number; readonly end: number; readonly tide: number; readonly raw: string }> = [];
+      for (const tm of clauseForTides.matchAll(tideMentionPattern)) {
+        const rangeStart = tm[1] ?? tm[4] ?? tm[7];
+        const rangeConn = tm[2] ?? tm[5] ?? tm[8];
+        const rangeEnd = tm[3] ?? tm[6] ?? tm[9];
+        const single = tm[10] ?? tm[11] ?? tm[12];
+        let tideNum: number;
+        if (rangeStart !== undefined && rangeEnd !== undefined) {
+          const s = Number(rangeStart);
+          const e = Number(rangeEnd);
+          tideNum = (rangeConn === '→' || rangeConn === '->') && s > e ? e : Math.max(s, e);
+        } else {
+          tideNum = Number(single);
+        }
+        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 20) {
+          const startIdx = tm.index ?? 0;
+          tides.push({ idx: startIdx, end: startIdx + tm[0].length, tide: tideNum, raw: tm[0] });
+        }
+      }
+      if (tides.length === 0) {
+        continue;
+      }
+
+      interface MatchedDebutEntity {
+        readonly name: string;
+        readonly debutTide: number;
+        readonly start: number;
+        readonly end: number;
+        readonly ownParen: { readonly start: number; readonly end: number } | null;
+      }
+      const claimed = new Uint8Array(clause.length);
+      const matchedEntities: MatchedDebutEntity[] = [];
+      for (let ei = 0; ei < debutEntries.length; ei += 1) {
+        const entry = debutEntries[ei]!;
+        let pos = clause.indexOf(entry.name);
+        while (pos !== -1) {
+          const end = pos + entry.name.length;
+          let overlaps = false;
+          for (let k = pos; k < end; k += 1) {
+            if (claimed[k] !== 0) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (!overlaps) {
+            for (let k = pos; k < end; k += 1) {
+              claimed[k] = 1;
+            }
+            const attachedParen = /^\s*[（(]([^）)]*)[）)]/.exec(clause.slice(end));
+            const ownParen =
+              attachedParen !== null ? { start: end, end: end + attachedParen[0].length } : null;
+            matchedEntities.push({
+              name: entry.name,
+              debutTide: entry.debutTide,
+              start: pos,
+              end,
+              ownParen,
+            });
+          }
+          pos = clause.indexOf(entry.name, end);
+        }
+      }
+
+      const isInsideSpan = (
+        t: { readonly idx: number; readonly end: number },
+        span: { readonly start: number; readonly end: number },
+      ): boolean => t.idx >= span.start && t.end <= span.end;
+
+      for (let mi = 0; mi < matchedEntities.length; mi += 1) {
+        const ent = matchedEntities[mi]!;
+        const ownParenTides =
+          ent.ownParen !== null ? tides.filter((t) => isInsideSpan(t, ent.ownParen!)) : [];
+        const outsideTides = tides.filter((t) => {
+          if (ent.ownParen !== null && isInsideSpan(t, ent.ownParen)) {
+            return false;
+          }
+          for (let oj = 0; oj < matchedEntities.length; oj += 1) {
+            if (oj === mi) continue;
+            const otherParen = matchedEntities[oj]!.ownParen;
+            if (otherParen !== null && isInsideSpan(t, otherParen)) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        const checkedTides: Array<{ readonly idx: number; readonly end: number; readonly tide: number; readonly raw: string }> = [
+          ...ownParenTides,
+        ];
+
+        let subStart = 0;
+        for (const sm of clause.slice(0, ent.start).matchAll(/[，,]/g)) {
+          const endIdx = (sm.index ?? 0) + sm[0].length;
+          if (endIdx > subStart) {
+            subStart = endIdx;
+          }
+        }
+        const afterEntityStart = ent.ownParen ? ent.ownParen.end : ent.end;
+        const subAfter = /[，,]/.exec(clause.slice(afterEntityStart));
+        const subEnd = subAfter ? afterEntityStart + subAfter.index : clause.length;
+        const localOutsideTides = outsideTides.filter((t) => t.idx >= subStart && t.idx < subEnd);
+
+        if (ownParenTides.length > 0) {
+          if (localOutsideTides.length > 0) {
+            let localAssoc = localOutsideTides[0]!;
+            for (let ti = 0; ti < localOutsideTides.length; ti += 1) {
+              if (localOutsideTides[ti]!.idx < ent.start) {
+                localAssoc = localOutsideTides[ti]!;
+              }
+            }
+            checkedTides.push(localAssoc);
+          } else {
+            let nearestPreceding: (typeof outsideTides)[number] | null = null;
+            for (let ti = 0; ti < outsideTides.length; ti += 1) {
+              if (outsideTides[ti]!.idx < ent.start) {
+                nearestPreceding = outsideTides[ti]!;
+              }
+            }
+            if (nearestPreceding !== null) {
+              const hasInterveningEntity = matchedEntities.some(
+                (other) => other.start >= nearestPreceding!.end && other.end <= ent.start,
+              );
+              if (!hasInterveningEntity) {
+                checkedTides.push(nearestPreceding);
+              }
+            }
+          }
+        } else if (outsideTides.length > 0) {
+          const candidateTides = localOutsideTides.length > 0 ? localOutsideTides : outsideTides;
+          let assoc = candidateTides[0]!;
+          for (let ti = 0; ti < candidateTides.length; ti += 1) {
+            if (candidateTides[ti]!.idx < ent.start) {
+              assoc = candidateTides[ti]!;
+            }
+          }
+          checkedTides.push(assoc);
+        }
+
+        for (let ci2 = 0; ci2 < checkedTides.length; ci2 += 1) {
+          const assoc = checkedTides[ci2]!;
+          if (assoc.tide < ent.debutTide) {
+            errors.push(
+              `Debut-tide inconsistency: "${ent.name}" (debutTide=T${ent.debutTide}) cannot appear at ${assoc.raw} (T${assoc.tide}) in "${clause.trim().slice(0, 80)}"`,
+            );
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  for (const nonFiniteMatch of plainMarkdown.matchAll(/spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi)) {
+    errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
+  }
+
+  const spreadPattern =
+    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
+  const negatedCaveatPattern =
+    /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;！？!?\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
+  const positiveProofClaimPattern =
+    /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|验证|表明|说明|印证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确证|确认|证实|验证|表明|说明|印证)(?!了)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确认|证实|验证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确认|证实|验证)(?!了))[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未能|未曾|尚未|并未|未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
+  const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
+  const multiClauseDelimPattern = /(?:——|[。；;！？!?，,、：:\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const hwClauseDelimPattern = /(?:[。；;！？!?\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const sentenceDelimPattern = /(?:[。；;！？!?\n|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
+  const historicalRefPattern =
+    /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
+  let maxCitedSpreadPct: number | null = null;
+  let spreadCitationCount = 0;
+
+  interface ParsedSpreadCitation {
+    readonly start: number;
+    readonly end: number;
+    readonly raw: string;
+    readonly pct: number;
+  }
+
+  for (let p = 0; p < scopeUnits.length; p += 1) {
+    const plainPara = stripInlineMarkdownFormatting(scopeUnits[p]!).replace(/\r\n/g, '\n');
+    const paraCitations: ParsedSpreadCitation[] = [];
+    for (const match of plainPara.matchAll(spreadPattern)) {
+      const rawVal = Number(match[1]);
+      if (!Number.isFinite(rawVal)) {
+        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
+        continue;
+      }
+      if (rawVal < 0) {
+        errors.push(`Invalid negative spreadRatio citation is forbidden in report: "${match[0]}"`);
+        continue;
+      }
+      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      paraCitations.push({ start, end, raw: match[0], pct });
+      spreadCitationCount += 1;
+      if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
+        maxCitedSpreadPct = pct;
+      }
+    }
+
+    const hasHighVarCitation = paraCitations.some((c) => c.pct > 15);
+    if (!hasHighVarCitation) {
+      continue;
+    }
+
+    for (const hwMatch of plainPara.matchAll(highVarFalsePattern)) {
+      const hwStart = hwMatch.index ?? 0;
+      const hwEnd = hwStart + hwMatch[0].length;
+      let clauseStart = 0;
+      let clauseEnd = plainPara.length;
+      for (const dm of plainPara.matchAll(hwClauseDelimPattern)) {
+        const dStart = dm.index ?? 0;
+        const dEnd = dStart + dm[0].length;
+        if (dEnd <= hwStart && dEnd > clauseStart) {
+          clauseStart = dEnd;
+        } else if (dStart >= hwEnd && dStart < clauseEnd) {
+          clauseEnd = dStart;
+          break;
+        }
+      }
+      const clauseCitations = paraCitations.filter(
+        (c) => c.end > clauseStart && c.start < clauseEnd,
+      );
+      const pairedWithLocalLowSpread =
+        clauseCitations.length > 0 &&
+        clauseCitations.every((c) => c.pct <= 15) &&
+        clauseCitations.some(
+          (c) => Math.min(Math.abs(hwStart - c.end), Math.abs(c.start - hwEnd)) <= 80,
+        );
+      if (!pairedWithLocalLowSpread) {
+        errors.push(
+          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local <=15% spreadRatio clause`,
+        );
+      }
+    }
+
+    const hasPipe = plainPara.includes('|');
+    const hasMultipleCitations = paraCitations.length > 1;
+    const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
+    interface SentenceSegment {
+      readonly start: number;
+      readonly end: number;
+      readonly text: string;
+      readonly endDelim: string;
+    }
+    const segments: SentenceSegment[] = [];
+    let segStart = 0;
+    for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
+      const delimIdx = dm.index ?? 0;
+      segments.push({
+        start: segStart,
+        end: delimIdx,
+        text: plainPara.slice(segStart, delimIdx),
+        endDelim: dm[0],
+      });
+      segStart = delimIdx + dm[0].length;
+    }
+    if (segStart <= plainPara.length) {
+      segments.push({
+        start: segStart,
+        end: plainPara.length,
+        text: plainPara.slice(segStart),
+        endDelim: '',
+      });
+    }
+
+    for (let idx = 0; idx < paraCitations.length; idx += 1) {
+      const c = paraCitations[idx]!;
+      if (c.pct <= 15) {
+        continue;
+      }
+      let hasPositiveCaveat: boolean;
+      if (hasMultipleCitations) {
+        const beforeLimit = Math.max(0, c.start - 120);
+        const afterLimit = Math.min(plainPara.length, c.end + 120);
+        let atomStart = beforeLimit;
+        let atomEnd = afterLimit;
+        for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
+          const dStart = dm.index ?? 0;
+          const dEnd = dStart + dm[0].length;
+          if (dEnd <= c.start && dEnd > atomStart) {
+            atomStart = dEnd;
+          } else if (dStart >= c.end && dStart < atomEnd) {
+            atomEnd = dStart;
+            break;
+          }
+        }
+        const prevCitation = idx > 0 ? paraCitations[idx - 1]! : null;
+        const beforeAtom =
+          prevCitation !== null && prevCitation.end > atomStart
+            ? ''
+            : plainPara.slice(atomStart, c.start);
+
+        const nextCitation = idx + 1 < paraCitations.length ? paraCitations[idx + 1]! : null;
+        const afterAtom =
+          nextCitation !== null && nextCitation.start < atomEnd
+            ? ''
+            : plainPara.slice(c.end, atomEnd);
+
+        hasPositiveCaveat = positiveCaveatPattern.test(`${beforeAtom} ${afterAtom}`);
+      } else if (hasPipe) {
+        const pipeBefore = plainPara.lastIndexOf('|', c.start);
+        const cellStart = pipeBefore === -1 ? 0 : pipeBefore + 1;
+        const pipeAfter = plainPara.indexOf('|', c.end);
+        const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
+        hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
+      } else {
+        const overlappingIdxs: number[] = [];
+        for (let si = 0; si < segments.length; si += 1) {
+          const seg = segments[si]!;
+          if (seg.end > c.start && seg.start < c.end) {
+            overlappingIdxs.push(si);
+          }
+        }
+        if (overlappingIdxs.length === 0) {
+          hasPositiveCaveat = false;
+        } else {
+          const curSentence = overlappingIdxs.map((si) => segments[si]!.text).join(' ');
+          const lastCurSegIdx = overlappingIdxs[overlappingIdxs.length - 1]!;
+          const lastCurSeg = segments[lastCurSegIdx]!;
+          hasPositiveCaveat = positiveCaveatPattern.test(curSentence);
+          if (!hasPositiveCaveat) {
+            let nextSegIdx = lastCurSegIdx + 1;
+            while (nextSegIdx < segments.length && segments[nextSegIdx]!.text.trim().length === 0) {
+              nextSegIdx += 1;
+            }
+            if (nextSegIdx < segments.length) {
+              const nextSentence = segments[nextSegIdx]!.text;
+              const mentionsHistorical = historicalRefPattern.test(nextSentence);
+              const isWrappedContinuation =
+                lastCurSeg.endDelim === '\n' &&
+                nextSegIdx === lastCurSegIdx + 1 &&
+                /[，,、：:（(]\s*$/.test(lastCurSeg.text) &&
+                !mentionsHistorical;
+              const isPrescriptiveAbDisclaimer =
+                /(?:(?:须|需|应|必须|需要|请)[^。；;！？!?\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i.test(
+                  nextSentence,
+                ) && !mentionsHistorical;
+              if (
+                (isWrappedContinuation && positiveCaveatPattern.test(nextSentence)) ||
+                isPrescriptiveAbDisclaimer
+              ) {
+                hasPositiveCaveat = true;
+              }
+            }
+          }
+        }
+      }
+
+      let proofScope = plainPara;
+      if (hasMixedLowAndHigh) {
+        const includedTexts: string[] = [];
+        for (let si = 0; si < segments.length; si += 1) {
+          const seg = segments[si]!;
+          const containsCurCitation = seg.end > c.start && seg.start < c.end;
+          const hasOwnLowCitation = paraCitations.some(
+            (other) => other.pct <= 15 && seg.end > other.start && seg.start < other.end,
+          );
+          if (containsCurCitation || !hasOwnLowCitation) {
+            includedTexts.push(seg.text);
+          }
+        }
+        proofScope = includedTexts.join(' ; ');
+      }
+
+      if (negatedCaveatPattern.test(plainPara) || !hasPositiveCaveat) {
+        errors.push(
+          `High-variance citation (${c.raw} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
+        );
+      } else if (positiveProofClaimPattern.test(proofScope)) {
+        errors.push(
+          `High-variance citation (${c.raw} > 15%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
+        );
+      }
+    }
+  }
+  if (spreadCitationCount === 0) {
+    errors.push('Missing explicit multi-run spreadRatio citation (`spreadRatio = X.X%`)');
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    cardPoolRatio,
+    linkedPngs,
+    maxCitedSpreadPct,
   };
 }

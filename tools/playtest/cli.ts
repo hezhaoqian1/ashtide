@@ -68,6 +68,8 @@ export interface ParsedCliArgs {
 export interface RunValidationOptions {
   readonly allowTimeout?: boolean;
   readonly allowUnrecognizedEntities?: boolean;
+  readonly allowDirty?: boolean;
+  readonly enforcePerfByTideSum?: boolean;
 }
 
 export interface RunValidationResult {
@@ -434,6 +436,33 @@ export function validateRunReport(
   report: PlaytestRunReport,
   options?: RunValidationOptions,
 ): RunValidationResult {
+  const safeLabel = safeScalarString(label);
+  if (!isPlainRecord(report)) {
+    const kind = report === null ? 'null' : Array.isArray(report) ? 'array' : typeof report;
+    return {
+      ok: false,
+      errors: [`[${safeLabel}] Invalid report object (got ${kind})`],
+    };
+  }
+  const missingSections: string[] = [];
+  if (!isPlainRecord(report['gameplay'])) {
+    missingSections.push('gameplay');
+  }
+  if (!isPlainRecord(report['performance'])) {
+    missingSections.push('performance');
+  }
+  if (!isPlainRecord(report['environment'])) {
+    missingSections.push('environment');
+  }
+  if (missingSections.length > 0) {
+    return {
+      ok: false,
+      errors: [
+        `[${safeLabel}] Invalid report object (missing/malformed ${missingSections.join(', ')})`,
+      ],
+    };
+  }
+
   const g = report.gameplay;
   const errors: string[] = [];
   const pushUniqueError = (msg: string): void => {
@@ -444,104 +473,115 @@ export function validateRunReport(
 
   if (g.metaLoadStatus !== 'ok') {
     errors.push(
-      `[${label}] Meta save load status mismatch: expected "ok", got "${String(g.metaLoadStatus)}"`,
+      `[${safeLabel}] Meta save load status mismatch: expected "ok", got "${safeScalarString(g.metaLoadStatus)}"`,
     );
   }
   if (report.mode === 'normal' && g.selectedTurretConfirmed !== g.turretId) {
     errors.push(
-      `[${label}] Selected turret mismatch: requested "${g.turretId}", confirmed "${String(g.selectedTurretConfirmed)}"`,
+      `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(g.turretId)}", confirmed "${safeScalarString(g.selectedTurretConfirmed)}"`,
     );
   }
   if (report.mode === 'normal' || report.mode === 'stress') {
     const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
     if (g.simTurretId !== expectedSimTurretId) {
       errors.push(
-        `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
+        `[${safeLabel}] Sim turret mismatch: expected "${safeScalarString(expectedSimTurretId)}" for mode="${report.mode}", reported "${safeScalarString(g.simTurretId)}"`,
       );
     }
   }
-  const coreProvenanceIssues = validateCoreSingleRunProvenance(report, label, {
+  // [R52-4] perfByTide sum parity defaults to false here until read-only
+  // tests/regression/playtest-harness.test.ts:322 aligns its 1-tide perfByTide stub (1100)
+  // with gameplay.combatFrames (28000 / 1000); live CLI passes enforcePerfByTideSum: true.
+  const coreProvenanceIssues = validateCoreSingleRunProvenance(report, safeLabel, {
     allowNormalTimeout: options?.allowTimeout === true,
     verboseTimeoutMessage: true,
+    allowDirty: options?.allowDirty === true,
+    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? false,
   });
   for (let i = 0; i < coreProvenanceIssues.length; i += 1) {
-    pushUniqueError(`[${label}] ${coreProvenanceIssues[i]!}`);
+    pushUniqueError(`[${safeLabel}] ${coreProvenanceIssues[i]!}`);
   }
-  const hpBoundIssues = validateOutcomeHpBounds(report, label, {
+  const hpBoundIssues = validateOutcomeHpBounds(report, safeLabel, {
     enforceDefeatZeroHp: true,
   });
   for (let i = 0; i < hpBoundIssues.length; i += 1) {
-    pushUniqueError(`[${label}] ${hpBoundIssues[i]!}`);
+    pushUniqueError(`[${safeLabel}] ${hpBoundIssues[i]!}`);
   }
-  const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, label);
+  const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, safeLabel);
   for (let i = 0; i < simActiveIssues.length; i += 1) {
-    pushUniqueError(`[${label}] ${simActiveIssues[i]!}`);
+    pushUniqueError(`[${safeLabel}] ${simActiveIssues[i]!}`);
   }
-  const consistencyIssues = validateThrottleAndRedlineConsistency(report, label);
+  const consistencyIssues = validateThrottleAndRedlineConsistency(report, safeLabel);
   for (let i = 0; i < consistencyIssues.length; i += 1) {
-    pushUniqueError(`[${label}] ${consistencyIssues[i]!}`);
+    pushUniqueError(`[${safeLabel}] ${consistencyIssues[i]!}`);
   }
   const badAshlingReason = formatInvalidEntityIdListReason(g.unrecognizedAshlingKinds);
   if (badAshlingReason !== null) {
-    errors.push(`[${label}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
+    errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
   } else if (
     g.unrecognizedAshlingKinds.length > 0 &&
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${label}] Unrecognized ashling kind(s): [${Array.prototype.join.call(g.unrecognizedAshlingKinds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Unrecognized ashling kind(s): [${Array.prototype.join.call(g.unrecognizedAshlingKinds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
   const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
   if (badCardReason !== null) {
-    errors.push(`[${label}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
+    errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
   } else if (
     g.unrecognizedOfferedCardIds.length > 0 &&
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${label}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
   if (
     !isValidTimerResolutionMs(
-      report.environment?.crossOriginIsolated,
-      report.environment?.timerResolutionMs,
+      report.environment.crossOriginIsolated,
+      report.environment.timerResolutionMs,
     )
   ) {
     errors.push(
-      `[${label}] Invalid environment.timerResolutionMs=${String(report.environment?.timerResolutionMs)} for crossOriginIsolated=${String(report.environment?.crossOriginIsolated)}`,
+      `[${safeLabel}] Invalid environment.timerResolutionMs=${safeScalarString(report.environment.timerResolutionMs)} for crossOriginIsolated=${safeScalarString(report.environment.crossOriginIsolated)}`,
     );
   }
-  if (g.seed === null || g.seed !== g.requestedSeed) {
+  if (
+    typeof g.requestedSeed !== 'number' ||
+    !Number.isFinite(g.requestedSeed) ||
+    typeof g.seed !== 'number' ||
+    !Number.isFinite(g.seed) ||
+    g.seed !== g.requestedSeed
+  ) {
     errors.push(
-      `[${label}] Seed mismatch: requested ${g.requestedSeed}, reported ${String(g.seed)}`,
+      `[${safeLabel}] Seed mismatch: requested ${safeScalarString(g.requestedSeed)}, reported ${safeScalarString(g.seed)}`,
     );
   }
   if ((g.requestedStartTide ?? null) !== (g.startTide ?? null)) {
     errors.push(
-      `[${label}] Start tide mismatch: requested ${String(g.requestedStartTide ?? null)}, reported ${String(g.startTide ?? null)}`,
+      `[${safeLabel}] Start tide mismatch: requested ${safeScalarString(g.requestedStartTide ?? null)}, reported ${safeScalarString(g.startTide ?? null)}`,
     );
   }
   const consoleErrorsIsArray = Array.isArray(report.consoleErrors);
   if (!consoleErrorsIsArray) {
     const kind = report.consoleErrors === null ? 'null' : typeof report.consoleErrors;
-    errors.push(`[${label}] Invalid consoleErrors: expected array (got ${kind})`);
+    errors.push(`[${safeLabel}] Invalid consoleErrors: expected array (got ${kind})`);
   } else {
     for (let i = 0; i < report.consoleErrors.length; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(report.consoleErrors, i)) {
-        errors.push(`[${label}] Invalid consoleErrors[${i}]: sparse hole`);
+        errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: sparse hole`);
         continue;
       }
       const entry: unknown = report.consoleErrors[i];
       if (!isPlainRecord(entry)) {
         const kind = entry === null ? 'null' : Array.isArray(entry) ? 'array' : typeof entry;
-        errors.push(`[${label}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
+        errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
         continue;
       }
       if (typeof entry['source'] !== 'string' || typeof entry['text'] !== 'string') {
         errors.push(
-          `[${label}] Invalid consoleErrors[${i}]: expected string source and text fields`,
+          `[${safeLabel}] Invalid consoleErrors[${i}]: expected string source and text fields`,
         );
       }
     }
@@ -559,18 +599,18 @@ export function validateRunReport(
       g.consoleErrorCount >= 0
         ? String(Math.max(g.consoleErrorCount, consoleErrorsLen))
         : safeScalarString(g.consoleErrorCount);
-    errors.push(`[${label}] Captured ${countLabel} runtime/console error(s)`);
+    errors.push(`[${safeLabel}] Captured ${countLabel} runtime/console error(s)`);
   }
   if (Array.isArray(report.screenshots)) {
     for (let i = 0; i < report.screenshots.length; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
-        errors.push(`[${label}] Invalid screenshots[${i}]: sparse hole`);
+        errors.push(`[${safeLabel}] Invalid screenshots[${i}]: sparse hole`);
         continue;
       }
       const shot: unknown = report.screenshots[i];
       if (!isPlainRecord(shot)) {
         const kind = shot === null ? 'null' : Array.isArray(shot) ? 'array' : typeof shot;
-        errors.push(`[${label}] Invalid screenshots[${i}]: expected object (got ${kind})`);
+        errors.push(`[${safeLabel}] Invalid screenshots[${i}]: expected object (got ${kind})`);
         continue;
       }
       const bytes = shot['bytes'];
@@ -582,7 +622,7 @@ export function validateRunReport(
         bytes < MIN_VALID_SCREENSHOT_BYTES
       ) {
         errors.push(
-          `[${label}] Screenshot "${keyLabel}" is undersized (${safeScalarString(bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${pathLabel}`,
+          `[${safeLabel}] Screenshot "${keyLabel}" is undersized (${safeScalarString(bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${pathLabel}`,
         );
       }
     }
@@ -677,9 +717,26 @@ function formatDisplayRatioPct(ratio: number | null): string {
 }
 
 export function formatRunSummary(label: string, report: PlaytestRunReport): string {
-  const g = report.gameplay;
-  const p = report.performance;
-  const env = report.environment;
+  const safeLabel = safeScalarString(label);
+  if (!isPlainRecord(report)) {
+    const kind = report === null ? 'null' : Array.isArray(report) ? 'array' : typeof report;
+    return `[${safeLabel}] <invalid report: ${kind}>`;
+  }
+  const g = isPlainRecord(report['gameplay'])
+    ? (report['gameplay'] as unknown as PlaytestRunReport['gameplay'])
+    : null;
+  const p = isPlainRecord(report['performance'])
+    ? (report['performance'] as unknown as PlaytestRunReport['performance'])
+    : null;
+  const env = isPlainRecord(report['environment'])
+    ? (report['environment'] as unknown as PlaytestRunReport['environment'])
+    : null;
+  if (g === null) {
+    const missing: string[] = ['gameplay'];
+    if (p === null) missing.push('performance');
+    if (env === null) missing.push('environment');
+    return `[${safeLabel}] <invalid report: missing/malformed ${missing.join(', ')}>`;
+  }
   const peaks = isPlainRecord(g.peakConcurrentByTide)
     ? Object.entries(g.peakConcurrentByTide)
         .sort((a, b) => Number(a[0]) - Number(b[0]))
@@ -771,16 +828,47 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   appendEntityCoverageWarning('unrecognizedCards', g.unrecognizedOfferedCardIds);
   const coverageLine = `  coverage: seenKinds=${seenKindsStr}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
   const gameHashStr = `${safeScalarString(env?.gameTreeHash ?? 'n/a')}${env?.gameDirty === true ? '(dirty)' : ''}`;
+  const qaHashStr = `${safeScalarString(env?.qaHarnessTreeHash ?? 'n/a')}${env?.qaHarnessDirty === true ? '(dirty)' : ''}`;
+  const stressTargetsNote =
+    report.mode === 'stress'
+      ? ` stressTargets=${safeScalarString(g.stressTargetCount ?? 'n/a')}`
+      : '';
   const redlineRatio = computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio);
   const overheatedRatio = computeDisplayRatio(
     g.overheatedFrames,
     g.combatFrames,
     g.overheatedFrameRatio,
   );
+  let tier0Ratio: number | null = null;
+  if (
+    Array.isArray(g.throttleTierFrames) &&
+    g.throttleTierFrames.length === 4 &&
+    typeof g.combatFrames === 'number' &&
+    Number.isInteger(g.combatFrames) &&
+    g.combatFrames > 0
+  ) {
+    let tierSum = 0;
+    let allValidTiers = true;
+    for (let ti = 0; ti < 4; ti += 1) {
+      if (!Object.prototype.hasOwnProperty.call(g.throttleTierFrames, ti)) {
+        allValidTiers = false;
+        break;
+      }
+      const count: unknown = g.throttleTierFrames[ti];
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+        allValidTiers = false;
+        break;
+      }
+      tierSum += count;
+    }
+    if (allValidTiers && Number.isFinite(tierSum) && tierSum > 0) {
+      tier0Ratio = (g.throttleTierFrames[0] as number) / tierSum;
+    }
+  }
   const hitstopFrozenRatio = computeDisplayRatio(
-    p?.hitstopFrozenFrames,
+    p?.hitstopFrozenFrames ?? Number.NaN,
     g.combatFrames,
-    p?.hitstopFrozenFrameRatio,
+    p?.hitstopFrozenFrameRatio ?? Number.NaN,
   );
 
   let bossStr: string;
@@ -835,8 +923,8 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : 'n/a';
 
   return [
-    `[${label}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr}`,
-    `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
+    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr}${stressTargetsNote}`,
+    `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks}`,
@@ -850,17 +938,19 @@ export function formatPolicyPairSummary(
   tacticalReport: PlaytestRunReport,
   pairEval: PolicyPairGateEvaluation,
 ): string {
-  const redlineRatio = computeDisplayRatio(
-    tacticalReport.gameplay.redlineFrames,
-    tacticalReport.gameplay.combatFrames,
-    tacticalReport.gameplay.redlineFrameRatio,
-  );
-  const tier0Ratio =
-    typeof pairEval.tacticalTier0Ratio === 'number' && Number.isFinite(pairEval.tacticalTier0Ratio)
-      ? pairEval.tacticalTier0Ratio
+  const g =
+    isPlainRecord(tacticalReport) && isPlainRecord(tacticalReport['gameplay'])
+      ? (tacticalReport['gameplay'] as unknown as PlaytestRunReport['gameplay'])
       : null;
-  const alarmCount = Array.isArray(pairEval.alarms) ? String(pairEval.alarms.length) : 'n/a';
-  return `[PolicyPairGate] turret=${safeScalarString(tacticalReport.gameplay.turretId)} passed=${safeScalarString(pairEval.passed)} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
+  const redlineRatio =
+    g !== null ? computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio) : null;
+  const evalObj = isPlainRecord(pairEval) ? pairEval : null;
+  const rawTier0 = evalObj?.['tacticalTier0Ratio'];
+  const tier0Ratio =
+    typeof rawTier0 === 'number' && Number.isFinite(rawTier0) ? rawTier0 : null;
+  const rawAlarms = evalObj?.['alarms'];
+  const alarmCount = Array.isArray(rawAlarms) ? String(rawAlarms.length) : 'n/a';
+  return `[PolicyPairGate] turret=${safeScalarString(g?.turretId ?? 'n/a')} passed=${safeScalarString(evalObj?.['passed'])} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
 export function formatMultiRunSpreadSummary(
@@ -895,11 +985,15 @@ export function formatMultiRunSpreadSummary(
 export function formatComparableMultiRunSpreadSummary(
   result: ComparableMultiRunSpreadResult,
 ): string {
-  const { spread } = result;
+  const { spread, simActiveSpread } = result;
   const spreadPct = Number.isFinite(spread.spreadRatio)
     ? `${(spread.spreadRatio * 100).toFixed(1)}%`
     : 'Infinity';
-  return `[MultiRunSpread] comparable=${String(result.comparable)} count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)} issues=${result.issues.length}`;
+  const simActiveNote =
+    simActiveSpread !== undefined && simActiveSpread.count >= 2
+      ? ` simActiveSpreadRatio=${Number.isFinite(simActiveSpread.spreadRatio) ? `${(simActiveSpread.spreadRatio * 100).toFixed(1)}%` : 'Infinity'}`
+      : '';
+  return `[MultiRunSpread] comparable=${String(result.comparable)} count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)} issues=${result.issues.length}${simActiveNote}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
@@ -949,8 +1043,12 @@ async function main(): Promise<void> {
       const spreadPct = Number.isFinite(result.spread.spreadRatio)
         ? `${(result.spread.spreadRatio * 100).toFixed(1)}%`
         : 'Infinity';
+      const simNote =
+        result.simActiveSpread !== undefined && result.simActiveSpread.highVarianceWarning
+          ? ` / simActiveSpreadRatio=${Number.isFinite(result.simActiveSpread.spreadRatio) ? `${(result.simActiveSpread.spreadRatio * 100).toFixed(1)}%` : 'Infinity'}`
+          : '';
       console.warn(
-        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${spreadPct} (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
+        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${spreadPct}${simNote} (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
       );
     }
     return;
@@ -996,8 +1094,14 @@ async function main(): Promise<void> {
       console.log(`[Report] Written to ${args.outPath}`);
     }
 
-    const v1 = validateRunReport('Run 1', verification.run1, { allowTimeout: args.allowTimeout });
-    const v2 = validateRunReport('Run 2', verification.run2, { allowTimeout: args.allowTimeout });
+    const v1 = validateRunReport('Run 1', verification.run1, {
+      allowTimeout: args.allowTimeout,
+      enforcePerfByTideSum: true,
+    });
+    const v2 = validateRunReport('Run 2', verification.run2, {
+      allowTimeout: args.allowTimeout,
+      enforcePerfByTideSum: true,
+    });
     for (let i = 0; i < v1.errors.length; i += 1) {
       console.error(v1.errors[i]);
     }
@@ -1019,7 +1123,10 @@ async function main(): Promise<void> {
     console.log(`[Report] Written to ${args.outPath}`);
   }
 
-  const validation = validateRunReport('Playtest', report, { allowTimeout: args.allowTimeout });
+  const validation = validateRunReport('Playtest', report, {
+    allowTimeout: args.allowTimeout,
+    enforcePerfByTideSum: true,
+  });
   for (let i = 0; i < validation.errors.length; i += 1) {
     console.error(validation.errors[i]);
   }
