@@ -676,8 +676,8 @@ export function buildRunSettlementViewState(
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
     secondaryHintText: saveFailed
       ? isTouchMode
-        ? '⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续'
-        : '⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续'
+        ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
+        : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
       : isTouchMode
         ? input.isStressMode
           ? '轻点屏幕任意处重新开局'

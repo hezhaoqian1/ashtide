@@ -907,6 +907,13 @@ export class TouchInputTracker {
     if (this.coolPointerIds.has(pointerId)) {
       if (!ev.isDown) {
         this.coolPointerIds.delete(pointerId);
+      } else if (
+        Number.isFinite(ev.x) &&
+        Number.isFinite(ev.y) &&
+        !hitTestRectWithSlop(ev.x, ev.y, TOUCH_COOL_PAD_HIT_RECT, TOUCH_UPGRADE_TAP_MAX_MOVE_PX)
+      ) {
+        this.coolPointerIds.delete(pointerId);
+        this.uiCapturedPointerIds.add(pointerId);
       }
       return this.writeMoveResult(false, out);
     }
