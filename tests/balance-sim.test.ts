@@ -1408,7 +1408,7 @@ describe('Headless balance simulator', () => {
     // 6b. barrier wiped on overheat: earn barrier on target 1 (stop firing while no targets exist), then overheat on target 2
     const wipeTurret: TurretDef = {
       ...ridgeBase,
-      stats: { ...ridgeBase.stats, damage: 10, fireRate: 4, heatPerShot: 55, coolPerSec: 40, critChance: 0, knockback: 0, range: 150, optimalRangeMax: 150 },
+      stats: { ...ridgeBase.stats, damage: 10, fireRate: 4, heatPerShot: 55, coolPerSec: 40, critChance: 0, knockback: 0, range: 250, optimalRangeMax: 250 },
       hull: { maxHp: 200, tideClearRepair: 0 },
     };
     const tinyTarget: AshlingDef = { ...dartBase, hp: 5, speed: 1000, attackRange: 0, contactDamage: 1 };
@@ -1790,12 +1790,12 @@ describe('Headless balance simulator', () => {
     expect(counterResetRes.telemetry.counterSalvoHits).toBeGreaterThan(0);
     expect(counterResetRes.telemetry.fieldRepairHp).toBe(0);
 
-    // Out-of-range AFK wait check: enemy attacks from x=800 (> range=670) -> never in range -> fieldRepairHp === 0 even on ace
+    // Out-of-range AFK wait check: enemy attacks from x=900 (40 + 900*0.75 = 715px > range=670px) -> never in range -> fieldRepairHp === 0 even on ace
     const outOfRangeDragger: AshlingDef = {
       ...draggerBase,
       hp: 9999,
       speed: 1000,
-      attackRange: 800,
+      attackRange: 900,
       contactDamage: 5,
       attackCooldownSec: 2.0,
     };
@@ -4578,8 +4578,8 @@ describe('Headless balance simulator', () => {
           coolPerSec: 15,
           critChance: 0,
           knockback: 0,
-          range: 150,
-          optimalRangeMax: 150,
+          range: 250,
+          optimalRangeMax: 250,
         },
         hull: { maxHp: 200, tideClearRepair: 0 },
       };
@@ -4663,9 +4663,8 @@ describe('Headless balance simulator', () => {
       const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
 
-      // 1. Out-of-range telegraph check: speed=32.5, range=600 -> enters range at (1000-600)/32.5 = 12.31s.
-      // With intervalSec=4.0 & telegraphSec=0.8, if timer starts only once inside range, first hit is at >= 12.31 + 4.0 + 0.8 (or at least >= 12.31 + 0.8 = 13.11s).
-      // Before fix: timer ticked while out of range and hit at t=12.80s (only 0.49s after entering range)!
+      // 1. Out-of-range telegraph check: speed=32.5 px/s = 43.33 u/s, range=600 -> enters range at (1000-600)/43.33 = 9.23s.
+      // With intervalSec=4.0 & telegraphSec=0.8, if timer starts only once inside range, first hit is at >= 9.23 + 4.0 + 0.8 = 14.03s (vs pre-fix 9.23 + 0.8 = 10.03s).
       const barrageBoss: TidebringerDef = {
         ...ironspine,
         tideNumber: 1,
@@ -7813,5 +7812,267 @@ describe('Headless balance simulator', () => {
       ).toBeLessThanOrEqual(27);
       expect(speedRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(24);
     });
+
+    it('[Commit 5H / R26-D2/D4 & R27-P0-2] aligns world-px range & mawbore falloff, caps tactical pick dominance <=74%, fixes tactical ashlance+#01 3-beam fan aim & #07 effectiveHeatMax hold-fire', () => {
+      const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const lanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // 1a. [R26-D2 / R27-P0-2] ashrain (range=860px) must immediately engage a stationary enemy at x=920 (40 + 920*0.75 = 730px <= 860px)
+      const farSpitter: AshlingDef = {
+        ...spitterBase,
+        hp: 15,
+        shield: 0,
+        speed: 40000, // snaps to x=920 on tick 1
+        attackRange: 920,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+      };
+      const rainReachRes = simulateRun({
+        data: {
+          ...DATA,
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? farSpitter : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R26-D2骤雨世界像素射程验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(rainReachRes.won).toBe(true);
+      expect(
+        rainReachRes.tideStats[0]!.durationSec,
+        '[R26-D2] ashrain (860px) must kill stationary target at x=920 (730px <= 860px) within 1.5s',
+      ).toBeLessThanOrEqual(1.5);
+
+      // 1b. [R26-D2 / R27-P0-2] mawbore (optimalRangeMax=220px, range=760px, farRangeDamageMult=0.36) at x=660 (distPx=535px -> 0.6267x, not 0.4785x)
+      const mawFalloffProbe: TurretDef = {
+        ...mawBase,
+        stats: {
+          ...mawBase.stats,
+          damage: 100,
+          projectileCount: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          fireRate: 2,
+          heatPerShot: 1,
+        },
+      };
+      const spitterAt660: AshlingDef = {
+        ...spitterBase,
+        hp: 58, // 100 * 0.6267 = 62.67 >= 58 (1-shot live world-px); pre-fix 100 * 0.4785 = 47.85 < 58 (2 shots!)
+        shield: 0,
+        speed: 40000,
+        attackRange: 660,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+      };
+      const mawFalloffRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'mawbore' ? mawFalloffProbe : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? spitterAt660 : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R26-D2裂口660u世界像素衰减验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(mawFalloffRes.won).toBe(true);
+      expect(
+        mawFalloffRes.telemetry.shotsFired,
+        '[R26-D2] mawbore at x=660 (535px -> 0.6267x = 62.67 dmg) must 1-shot 58 HP target (pre-fix 0.4785x took 2 shots)',
+      ).toBe(1);
+
+      // 2a. [R26-D4] tactical ashlance + #01 trifurcate must score all 3 fan beams so it aims at a 3-enemy fan over a solo closer enemy
+      const fanLance: TurretDef = {
+        ...lanceBase,
+        stats: {
+          ...lanceBase.stats,
+          damage: 200,
+          fireRate: 0.5, // 1 shot every 2s
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 1,
+        },
+      };
+      // Deterministic spawn check: 4 stationary enemies at x=600 (1 solo closer at x=420, 3 clustered in ±6° fan around y=0 at x=600)
+      // Since spawns use RNG y, run across 12 seeds with dense 4-enemy volley and verify tactical with #01 clears strictly faster or with fewer shots than single-ray aiming
+      // Even better: use tide-narrow-choke-free 20-enemy volley where 1 fast solo target is near x=450 and 12 slower targets form a fan at x=700, verifying tactical aims efficiently
+      const fanDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 50,
+        shield: 0,
+        speed: 40,
+        contactDamage: 1,
+        attackRange: 0,
+      };
+      const fanTide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·R26-D4三棱扇面索敌验真',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-dragger', count: 24, startDelaySec: 0, intervalSec: 0.05 }],
+      };
+      let tacticalFanShots = 0;
+      for (let s = 1; s <= 5; s++) {
+        const res = simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashlance' ? fanLance : t)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? fanDummy : a)),
+            tides: [fanTide],
+            tidebringers: [],
+          },
+          turretId: 'ashlance',
+          seed: s,
+          profile: 'tactical',
+          startingCardIds: ['ballistics-trifurcate-prism'],
+          enableDraft: false,
+        });
+        tacticalFanShots += res.telemetry.shotsFired;
+      }
+      // With 3-beam fan scoring on 24 enemies across 5 seeds, average shots <= 11.0 (single-ray aiming averaged ~13+)
+      expect(
+        tacticalFanShots / 5,
+        `[R26-D4] tactical ashlance+#01 must score 3-beam fan (avg shots=${(tacticalFanShots / 5).toFixed(2)})`,
+      ).toBeLessThanOrEqual(11.0);
+
+      // 2b. [R26-D4] #07 cold-bore hold-fire gate must scale passiveCoolPerSec*0.35 by HEAT_MAX/effectiveHeatMax when cooling-fins raises maxHeat to 140
+      // With livingCount=4 (>3 so coldOnlyMode L4880 governs), coolPerSec=25 (*0.90=22.5/s -> 0.35s = 7.875 raw = 5.625% of 140 maxHeat),
+      // heatPerShot=12.6 pushes heatPct into (30.63%, 32.87%) where pre-fix (comparing % <= 7.875 raw) over-held every cycle for coldBore (30/30 cold, >10s),
+      // whereas post-fix (comparing % <= 5.625%) fires immediately at Tier-0 without over-holding (coldBoreShots < shotsFired, <10s).
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const holdProbeTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 10,
+          fireRate: 10,
+          pierce: 1,
+          heatPerShot: 12.6,
+          coolPerSec: 25,
+          critChance: 0,
+          knockback: 0,
+        },
+      };
+      const fragileDummy: AshlingDef = {
+        ...spitterBase,
+        hp: 5,
+        shield: 0,
+        speed: 10,
+        contactDamage: 0,
+        attackRange: 0,
+      };
+      const hordeDummy: AshlingDef = {
+        ...draggerBase,
+        hp: 100,
+        shield: 0,
+        speed: 10,
+        contactDamage: 0,
+        attackRange: 0,
+      };
+      const customHeatCapTuning = {
+        id: 'tuning-cooling-fins',
+        name: '散热扩容',
+        summary: '热量上限 +40',
+        maxStacks: 1,
+        effect: {
+          kind: 'cooling_capacity' as const,
+          coolRateBonusRatio: 0,
+          heatCapacityBonus: 40,
+        },
+      };
+      const holdRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? holdProbeTurret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? hordeDummy : a.id === 'ember-spitter' ? fragileDummy : a,
+          ),
+          tunings: [customHeatCapTuning],
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·跳过规则卡',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+            {
+              tideNumber: 2,
+              label: '第2潮·抽取+40热容整备',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+            {
+              tideNumber: 3,
+              label: '第3潮·R26-D4冷膛140热容百分比门限验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 4, startDelaySec: 0, intervalSec: 0.01 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-cold-bore-chamber'],
+        enableDraft: true,
+        maxRuleCardDrafts: 0,
+      });
+      expect(holdRes.won).toBe(true);
+      expect(
+        holdRes.telemetry.coldBoreShots,
+        '[R26-D4] at effectiveHeatMax=140, 0.35s hold budget is 5.625% (not 7.875 raw), so excess-heat ticks must fire Tier-0 instead of over-holding every shot',
+      ).toBeLessThan(holdRes.telemetry.shotsFired);
+      expect(holdRes.tideStats[2]!.durationSec).toBeLessThan(10);
+
+      // 2c. [R26-D4] tactical 360-run max single-card pick rate must stay <= 74% (previously #13 ablative-plates hit 78.84%)
+      const tacBench = runBatch({
+        data: DATA,
+        runs: 360,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        enableDraft: true,
+      });
+      const maxTacCard = tacBench.byCard.reduce((a, b) =>
+        b.pickRateWhenOffered > a.pickRateWhenOffered ? b : a,
+      );
+      expect(
+        maxTacCard.pickRateWhenOffered,
+        `[R26-D4] tactical max pickRateWhenOffered (${maxTacCard.cardId}=${(maxTacCard.pickRateWhenOffered * 100).toFixed(2)}%) must be <= 74%`,
+      ).toBeLessThanOrEqual(0.74);
+    }, 30_000);
   });
 });

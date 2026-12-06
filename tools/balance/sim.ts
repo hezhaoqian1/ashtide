@@ -37,6 +37,8 @@ import {
   REDLINE_MAX_RATIO,
   REDLINE_MIN_RATIO,
   RICOCHET_SEARCH_SCALE,
+  ROAD_LEFT,
+  ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_Y,
@@ -61,6 +63,9 @@ export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 /** [R25-D4] Mirrors live src/sim/constants.ts turret setback behind defenseLineY: (860 - 820) / 0.75 = 53.3333 road units. */
 const TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE;
+/** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
+const TURRET_SETBACK_PX = TURRET_Y - DEFENSE_LINE_Y;
+const WORLD_LATERAL_SCALE = ((ROAD_RIGHT - ROAD_LEFT) * 0.5) / CORRIDOR_HALF_WIDTH;
 export const RAY_HIT_RADIUS = 22;
 /** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
@@ -546,15 +551,25 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-function computeDistanceDamageMult(dist: number, stats: TurretStats): number {
-  if (stats.farRangeDamageMult >= 1 || dist <= stats.optimalRangeMax) {
+function roadToWorldDistPx(x: number, y: number): number {
+  const dy = TURRET_SETBACK_PX + x * ROAD_TO_WORLD_SCALE;
+  const dx = y * WORLD_LATERAL_SCALE;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function worldRangePxToCenterlineRoad(rangePx: number): number {
+  return Math.max(0, (rangePx - TURRET_SETBACK_PX) / ROAD_TO_WORLD_SCALE);
+}
+
+function computeDistanceDamageMult(distPx: number, stats: TurretStats): number {
+  if (stats.farRangeDamageMult >= 1 || distPx <= stats.optimalRangeMax) {
     return 1;
   }
   const span = stats.range - stats.optimalRangeMax;
   if (span <= 0) {
     return stats.farRangeDamageMult;
   }
-  const t = clamp((dist - stats.optimalRangeMax) / span, 0, 1);
+  const t = clamp((distPx - stats.optimalRangeMax) / span, 0, 1);
   return 1 - t * (1 - stats.farRangeDamageMult);
 }
 
@@ -1016,19 +1031,19 @@ function scoreCardForAi(
             score += 0.05;
             break;
           case 'rapid_stream':
-            score += 0.16;
-            break;
-          case 'breach_scatter':
             score += 0.11;
             break;
+          case 'breach_scatter':
+            score += 0.06;
+            break;
           case 'returning_blade':
-            score -= 0.02;
+            score -= 0.05;
             break;
           case 'pierce_slug':
-            score += 0.08;
+            score += 0.03;
             break;
           case 'escalating_lance':
-            score += 0.15;
+            score += 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1084,19 +1099,19 @@ function scoreCardForAi(
             score += 0.12;
             break;
           case 'rapid_stream':
-            score += 0.05;
+            score += 0.04;
             break;
           case 'pierce_slug':
-            score += 0.06;
+            score += 0.05;
             break;
           case 'escalating_lance':
-            score += 0.15;
+            score += 0.13;
             break;
           case 'returning_blade':
-            score += 0.15;
+            score += 0.13;
             break;
           case 'delayed_mortar':
-            score += 0.14;
+            score += 0.12;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1148,7 +1163,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.06;
             break;
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.01 : 0.02;
+            score += profile === 'ace' ? -0.05 : 0.02;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? 0.01 : 0.03;
@@ -1171,10 +1186,10 @@ function scoreCardForAi(
       case 'charge_release_cadence':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.01;
+            score -= 0.03;
             break;
           case 'breach_scatter':
-            score += 0.01;
+            score -= 0.03;
             break;
           case 'pierce_slug':
             score += 0.14;
@@ -1230,22 +1245,22 @@ function scoreCardForAi(
       case 'corpse_shrapnel_burst':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.1;
+            score += 0.07;
             break;
           case 'breach_scatter':
-            score += 0.13;
+            score += 0.07;
             break;
           case 'returning_blade':
             score -= 0.12;
             break;
           case 'pierce_slug':
-            score += 0.15;
+            score += 0.12;
             break;
           case 'escalating_lance':
-            score += 0.16;
+            score += 0.13;
             break;
           case 'rapid_stream':
-            score += 0.11;
+            score += 0.08;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1318,7 +1333,7 @@ function scoreCardForAi(
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? 0.04 : 0.25;
+        score += profile === 'ace' ? 0.04 : 0.1;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
@@ -1331,7 +1346,7 @@ function scoreCardForAi(
       case 'hold_fire_field_repair':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.09;
+            score += 0.04;
             break;
           case 'pierce_slug':
             score += 0.1;
@@ -1392,7 +1407,7 @@ function scoreCardForAi(
       case 'manual_vent_barrier':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.14;
+            score += 0.03;
             break;
           case 'pierce_slug':
             score += 0.17;
@@ -1500,7 +1515,7 @@ function scoreCardForAi(
             score += 0.16;
             break;
           case 'returning_blade':
-            score += 0.04;
+            score -= 0.01;
             break;
           case 'escalating_lance':
             score += 0.16;
@@ -1527,13 +1542,13 @@ function scoreCardForAi(
             score += 0.02;
             break;
           case 'breach_scatter':
-            score += 0.03;
+            score -= 0.05;
             break;
           case 'rapid_stream':
             score += 0.03;
             break;
           case 'delayed_mortar':
-            score += 0.02;
+            score -= 0.04;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1768,8 +1783,11 @@ function enemyThreatScore(
   return score;
 }
 
-function isWithinTurretRange(enemy: ActiveEnemy, range: number): boolean {
-  return enemy.x * enemy.x + enemy.y * enemy.y <= range * range;
+function isWithinTurretRange(enemy: ActiveEnemy, rangePx: number): boolean {
+  const dy = TURRET_SETBACK_PX + enemy.x * ROAD_TO_WORLD_SCALE;
+  const dx = enemy.y * WORLD_LATERAL_SCALE;
+  const lim = rangePx + 1e-9;
+  return dx * dx + dy * dy <= lim * lim;
 }
 
 function selectTargetForTurret(
@@ -1817,7 +1835,9 @@ function selectTargetForTurret(
     }
     // Casual first-time human shoots an obvious flashing charging Tidebringer or actively firing spitter when no melee is immediately pressing its danger zone
     const spitterSafeMinX =
-      turret.delivery === 'breach_scatter' ? turret.stats.optimalRangeMax : 90;
+      turret.delivery === 'breach_scatter'
+        ? Math.max(90, worldRangePxToCenterlineRoad(turret.stats.optimalRangeMax))
+        : 90;
     const chosen =
       minX > spitterSafeMinX && telegraphBoss !== undefined
         ? telegraphBoss
@@ -1862,8 +1882,8 @@ function selectTargetForTurret(
       let score = enemyThreatScore(e, profile, mods, nextShotIsOdd, activeTetherBossId);
       switch (turret.delivery) {
         case 'breach_scatter': {
-          const dist = Math.hypot(e.x, e.y);
-          const distMult = computeDistanceDamageMult(dist, turret.stats);
+          const distPx = roadToWorldDistPx(e.x, e.y);
+          const distMult = computeDistanceDamageMult(distPx, turret.stats);
           if (e.def.archetype === 'spitter' && e.x > 400) {
             score *= 0.42 + 0.58 * distMult;
           } else {
@@ -1895,7 +1915,59 @@ function selectTargetForTurret(
         case 'escalating_lance':
         case 'pierce_slug': {
           const isLance = turret.delivery === 'escalating_lance';
-          if (effectivePierce > 1 && e.x > (isLance ? 220 : 250)) {
+          if (isLance && mods.hasSplitProjectile) {
+            // [R26-D4] Mirror 3-beam fan scoring for tactical ashlance + #01 trifurcate (previously only scored center ray)
+            const len = Math.hypot(e.x, e.y);
+            const baseAngle = len <= 1e-6 ? 0 : Math.atan2(e.y, e.x);
+            const beamCount = Math.max(1, Math.round(turret.stats.projectileCount * mods.projectileCountMult));
+            const fanSpanRad =
+              (mods.spreadAddDeg > 0 ? mods.spreadAddDeg : turret.stats.spreadDeg) * DEG_TO_RAD;
+            const ramp = turret.stats.pierceDamageRamp;
+            let fanScore = 0;
+            for (let b = 0; b < beamCount; b++) {
+              const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
+              const beamAngle = baseAngle + offsetRad;
+              const cosA = Math.cos(beamAngle);
+              const sinA = Math.sin(beamAngle);
+              lineScratch.length = 0;
+              for (let j = 0; j < enemies.length; j++) {
+                const other = enemies[j];
+                if (
+                  other === undefined ||
+                  !other.alive ||
+                  other.tbStaggerTimer > 0 ||
+                  !isWithinTurretRange(other, range)
+                ) {
+                  continue;
+                }
+                const proj = other.x * cosA + other.y * sinA;
+                if (proj < 0) {
+                  continue;
+                }
+                const perp = Math.abs(-other.x * sinA + other.y * cosA);
+                const otherHitR =
+                  other.tidebringer !== undefined
+                    ? Math.max(LANCE_HIT_RADIUS, other.tidebringer.bodyRadius * 0.72)
+                    : LANCE_HIT_RADIUS;
+                if (perp <= otherHitR) {
+                  lineScratch.push(other);
+                }
+              }
+              if (lineScratch.length > 1) {
+                lineScratch.sort((a, b2) => a.x - b2.x || a.id - b2.id);
+              }
+              const maxHits = Math.min(effectivePierce, lineScratch.length);
+              for (let h = 0; h < maxHits; h++) {
+                const hit = lineScratch[h];
+                if (hit !== undefined) {
+                  fanScore +=
+                    enemyThreatScore(hit, profile, mods, nextShotIsOdd, activeTetherBossId) *
+                    (1 + Math.min(h, ASHLANCE_NATIVE_RAMP_MAX_STACKS) * ramp);
+                }
+              }
+            }
+            score = Math.max(score, fanScore);
+          } else if (effectivePierce > 1 && e.x > (isLance ? 220 : 250)) {
             const len = Math.hypot(e.x, e.y);
             if (len > 1e-6) {
               const ux = e.x / len;
@@ -1911,7 +1983,7 @@ function selectTargetForTurret(
                   continue;
                 }
                 const proj = other.x * ux + other.y * uy;
-                if (proj <= 0 || proj > range) {
+                if (proj <= 0) {
                   continue;
                 }
                 const perp = Math.abs(other.x * uy - other.y * ux);
@@ -1994,11 +2066,11 @@ function selectTargetForTurret(
             lineScratch.length = 0;
             for (let j = 0; j < enemies.length; j++) {
               const other = enemies[j];
-              if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
+              if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
                 continue;
               }
               const proj = other.x * cosA + other.y * sinA;
-              if (proj < 0 || proj > range) {
+              if (proj < 0) {
                 continue;
               }
               const perp = Math.abs(-other.x * sinA + other.y * cosA);
@@ -2048,11 +2120,11 @@ function selectTargetForTurret(
           const maxExtra = effectivePierce - 1;
           for (let j = 0; j < enemies.length; j++) {
             const other = enemies[j];
-            if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.id === cand.id) {
+            if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.id === cand.id || !isWithinTurretRange(other, range)) {
               continue;
             }
             const proj = other.x * cosA + other.y * sinA;
-            if (proj < 0 || proj > range) {
+            if (proj < 0) {
               continue;
             }
             const perp = Math.abs(-other.x * sinA + other.y * cosA);
@@ -2120,11 +2192,11 @@ function selectTargetForTurret(
           lineScratch.length = 0;
           for (let j = 0; j < enemies.length; j++) {
             const other = enemies[j];
-            if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
+            if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
               continue;
             }
             const proj = other.x * cosA + other.y * sinA;
-            if (proj < 0 || proj > range) {
+            if (proj < 0) {
               continue;
             }
             const perp = Math.abs(-other.x * sinA + other.y * cosA);
@@ -2287,17 +2359,14 @@ function selectTargetForTurret(
         let coversImminent = false;
         for (let j = 0; j < enemies.length; j++) {
           const other = enemies[j];
-          if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.x > range) {
+          if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
             continue;
           }
-          const dist = Math.hypot(other.x, other.y);
-          if (dist > range) {
-            continue;
-          }
+          const distRoad = Math.hypot(other.x, other.y);
           const angDiff = Math.abs(Math.atan2(other.y, other.x) - candAngle);
-          const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, dist));
+          const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, distRoad));
           if (angDiff <= halfConeRad + targetAngularRadius) {
-            const distMult = computeDistanceDamageMult(dist, turret.stats);
+            const distMult = computeDistanceDamageMult(roadToWorldDistPx(other.x, other.y), turret.stats);
             const isAttacking = isEnemyAttackingHull(other, 20);
             const closeThreshold = getLiveEnemySpeed(other) >= 100 ? 250 : 190;
             const isImminent = isEnemyImminentMelee(other, closeThreshold);
@@ -2369,7 +2438,8 @@ function selectTargetForTurret(
         const len = Math.hypot(cand.x, cand.y);
         const cosA = len <= 1e-6 ? 1 : cand.x / len;
         const sinA = len <= 1e-6 ? 0 : cand.y / len;
-        const apexDist = clamp(len, BLADE_MIN_APEX_DIST, range);
+        const maxBladeRoad = Math.max(BLADE_MIN_APEX_DIST, worldRangePxToCenterlineRoad(range));
+        const apexDist = clamp(len, BLADE_MIN_APEX_DIST, maxBladeRoad);
         const apexY = sinA * apexDist;
         const flankSign = Math.abs(apexY) > 10 ? (apexY > 0 ? -1 : 1) : 1;
         const flankOffset = flankSign * Math.min(effectiveBlastRadius * 0.85, BLADE_MAX_FLANK_ARC);
@@ -2852,7 +2922,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbSurgeTimer: 0,
         shieldDamageReduction: p0.shieldDamageReduction,
         knockbackResist: p0.knockbackResist,
-        // [R25-D5] Mirror live src/sim/tide.ts:546 & tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> divide by ROAD_TO_WORLD_SCALE (0.75) for road units/s
+        // [R25-D5] Mirror live src/sim/tide.ts:546 & tidebringer.ts:1152-1160: Tidebringer phase.speed is in world px/s -> divide by ROAD_TO_WORLD_SCALE (0.75) for road units/s
         moveSpeedBase: p0.speed / ROAD_TO_WORLD_SCALE,
         stopRange: p0.stopRange,
       };
@@ -2922,7 +2992,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.shield = target.maxHp * nextPhase.shieldGrantRatio;
       target.shieldDamageReduction = nextPhase.shieldDamageReduction;
       target.knockbackResist = nextPhase.knockbackResist;
-      // [R25-D5] Mirror live src/sim/tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> road units/s
+      // [R25-D5] Mirror live src/sim/tidebringer.ts:1152-1160: Tidebringer phase.speed is in world px/s -> road units/s
       target.moveSpeedBase = nextPhase.speed / ROAD_TO_WORLD_SCALE;
       target.stopRange = nextPhase.stopRange;
       // [R57-D3] Mirror src/sim/tidebringer.ts:937-947 — wall-parked Boss entering a standoff phase recoils cleanly off the defense line
@@ -3452,7 +3522,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         dmg *= mods.corpseHealthyDamageMult;
       }
       if (mods.hasLongRangeAccel) {
-        // [R25-D4] Mirror live src/sim/engine.ts:6498-6499: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
+        // [R25-D4] Mirror live src/sim/engine.ts:6535-6536: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
         const targetDist = Math.hypot(target.x + TURRET_SETBACK_ROAD, target.y);
         if (targetDist > mods.longRangeFarThreshold) {
           dmg *= mods.longRangeFarDamageMult;
@@ -3740,18 +3810,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             } else if (!attacker.alive) {
               let bestDistSq = Number.POSITIVE_INFINITY;
-              const rangeSq = turret.stats.range * turret.stats.range;
               for (const candidate of enemies) {
-                if (!candidate.alive || candidate.tbStaggerTimer > 0 || candidate.id === attacker.id) {
+                if (
+                  !candidate.alive ||
+                  candidate.tbStaggerTimer > 0 ||
+                  candidate.id === attacker.id ||
+                  !isWithinTurretRange(candidate, turret.stats.range)
+                ) {
                   continue;
                 }
                 const distSq = candidate.x * candidate.x + candidate.y * candidate.y;
                 if (
-                  distSq <= rangeSq &&
-                  (distSq < bestDistSq ||
-                    (distSq === bestDistSq &&
-                      counterTarget !== undefined &&
-                      candidate.id < counterTarget.id))
+                  distSq < bestDistSq ||
+                  (distSq === bestDistSq &&
+                    counterTarget !== undefined &&
+                    candidate.id < counterTarget.id)
                 ) {
                   bestDistSq = distSq;
                   counterTarget = candidate;
@@ -3762,7 +3835,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               const counterDistMult =
                 turret.delivery === 'breach_scatter'
                   ? computeDistanceDamageMult(
-                      Math.hypot(counterTarget.x, counterTarget.y),
+                      roadToWorldDistPx(counterTarget.x, counterTarget.y),
                       turret.stats,
                     )
                   : 1;
@@ -4387,7 +4460,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
           if (
             (e.x <= 1e-6 && (e.tidebringer === undefined || e.stopRange === 0)) ||
-            ((e.stopRange <= 40 || (e.def.archetype !== 'spitter' && e.x <= turret.stats.optimalRangeMax)) &&
+            ((e.stopRange <= 40 ||
+              (e.def.archetype !== 'spitter' &&
+                e.x <= worldRangePxToCenterlineRoad(turret.stats.optimalRangeMax))) &&
               isEnemyAttackingHull(e, 8))
           ) {
             attackingNow = true;
@@ -4716,7 +4791,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               !spitterInRange &&
               !hasRangedBossThreat &&
               turret.stats.farRangeDamageMult < 1 &&
-              nearestX > turret.stats.optimalRangeMax * closeHoldFactor;
+              nearestX > worldRangePxToCenterlineRoad(turret.stats.optimalRangeMax) * closeHoldFactor;
 
             if (
               isManualVenting ||
@@ -4805,7 +4880,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 passiveCoolPerSec > 0 &&
                 nearestX > 280 &&
                 heatPct < mods.coldBoreColdThreshold + 10 &&
-                heatPct - mods.coldBoreColdThreshold <= passiveCoolPerSec * 0.35
+                heatPct - mods.coldBoreColdThreshold <=
+                  (passiveCoolPerSec * 0.35 / effectiveHeatMax) * HEAT_MAX
               ) {
                 // Just above coldThreshold (25-35%) with safe distance (>280u): briefly hold fire (<=0.35s) to snap < coldThreshold for 1.46x + shred instead of 1.00x Tier-0 dead-zone fire
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
@@ -5093,11 +5169,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   (1 + activeOverclockDamageBonus);
                 const burnDpsScaled = turret.stats.burnDps * burnBaseDamageMult * coldBoreShotMult;
 
+                const maxMortarRoad = Math.max(10, worldRangePxToCenterlineRoad(turret.stats.range));
                 for (let p = 0; p < projCount; p++) {
                   const fanOffsetDeg =
                     projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
                   const angle = centerAngle + fanOffsetDeg * DEG_TO_RAD;
-                  const landingDist = clamp(baseDist, 10, turret.stats.range);
+                  const landingDist = clamp(baseDist, 10, maxMortarRoad);
                   const tx = clamp(Math.cos(angle) * landingDist, 0, ROAD_LENGTH);
                   const ty = clamp(Math.sin(angle) * landingDist, -CORRIDOR_HALF_WIDTH, CORRIDOR_HALF_WIDTH);
 
@@ -5131,10 +5208,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     ? Math.max(7.5, Math.min(18, effectiveBlastRadius * 0.55))
                     : 7.5;
                 const hoverRadius = Math.max(sweepRadius, effectiveBlastRadius);
+                const maxBladeRoad = Math.max(
+                  BLADE_MIN_APEX_DIST,
+                  worldRangePxToCenterlineRoad(turret.stats.range),
+                );
                 const apexDist = clamp(
                   Math.hypot(targetInfo.aimX, targetInfo.aimY),
                   BLADE_MIN_APEX_DIST,
-                  turret.stats.range,
+                  maxBladeRoad,
                 );
 
                 for (let p = 0; p < projCount; p++) {
@@ -5260,23 +5341,23 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
-                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
+                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, turret.stats.range)) {
                       continue;
                     }
                     const proj = e.x * cosA + e.y * sinA;
-                    if (proj < 0 || proj > turret.stats.range) {
+                    if (proj < 0) {
                       continue;
                     }
                     const perp = Math.abs(-e.x * sinA + e.y * cosA);
-                    // Highway-proportional pellet collision radii (mirrors 440px live src/sim highway vs compressed ±95u 1D corridor)
+                    // [R26-D2] Highway-proportional pellet collision radii on ±95u corridor (scaled alongside world-px falloff parity)
                     const targetHitR =
                       e.tidebringer !== undefined
-                        ? Math.max(20, Math.round(e.tidebringer.bodyRadius * 0.62))
+                        ? Math.max(15, Math.round(e.tidebringer.bodyRadius * 0.48))
                         : e.def.archetype === 'armored'
-                          ? 22.5
+                          ? 16
                           : e.def.archetype === 'splitter'
-                            ? 19
-                            : 16;
+                            ? 13.5
+                            : 11.5;
                     if (perp <= targetHitR) {
                       rayHitsScratch.push(e);
                     }
@@ -5312,10 +5393,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
-                    const dist = Math.hypot(impactX, impactY);
-                    const distMult = computeDistanceDamageMult(dist, turret.stats);
+                    const distPx = roadToWorldDistPx(impactX, impactY);
+                    const distMult = computeDistanceDamageMult(distPx, turret.stats);
                     if (turret.stats.farRangeDamageMult < 1) {
-                      if (dist <= turret.stats.optimalRangeMax) {
+                      if (distPx <= turret.stats.optimalRangeMax) {
                         telemetry.closeRangePelletHits += 1;
                       } else {
                         telemetry.falloffPelletHits += 1;
@@ -5376,11 +5457,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
-                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
+                    if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, turret.stats.range)) {
                       continue;
                     }
                     const proj = e.x * cosA + e.y * sinA;
-                    if (proj < 0 || proj > turret.stats.range) {
+                    if (proj < 0) {
                       continue;
                     }
                     const perp = Math.abs(-e.x * sinA + e.y * cosA);

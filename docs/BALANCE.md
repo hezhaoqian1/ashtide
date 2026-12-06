@@ -836,7 +836,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 1. **`tools/balance/validate.ts`（`R25-D1/D2/D3/D6`）**：
 >    - **`R25-D1 [P0]`**：`#26 cryo_inversion_redline` 严禁在 `overheatLockReductionRatio > 0` 时与 `#04 chassis-overheat-blast` 或 `#24 chassis-furnace-overpressure` 同抽（堵死 `82.86–88.05 > 72 AoE DPS` 过热周期绕过），与 `#07` 改走对称 `canCoDraft`，并将 `passiveCoolMultiplier` 上限从 `0.96` 收紧至 **`0.90`**（消除低热红线 + 减半散射 + 防热浪缓冲下的 `0.983×` 纯数值碾压漏洞）；
 >    - **`R25-D2 [P0]`**：实机 `#44 capacitor_five_hit_strike` 归零常规暴击（`src/sim/engine.ts:5181`），强制与 `#39 cluster_cinderlets_on_crit`（零烬子且砍 53–59% 暴伤转换自毁）及 `#33 terminal_pierce_execution (terminalGuaranteedCrit)` 互斥（保留 `#19`/`#21` 合法暴击转伤联动）；
->    - **`R25-D3 [P1]`**：`#24 furnace_overpressure_chamber` 离散 60Hz 过热周期校验补齐解锁后首发零热射间隔与 `>=3` 层 `-25%` 过热锁死缩减（`4/3` 散热倍率，对齐 `src/sim/cardsExpansion.ts:631-641`），精准拦截实测 `80.36 > 72 AoE DPS` 的快解锁绕过（正式 `ridgebreaker`/`ashlance` 分别稳居 `66.4`/`67.7 <= 72`）；
+>    - **`R25-D3 [P1]`**：`#24 furnace_overpressure_chamber` 离散 60Hz 过热周期校验补齐解锁后首发零热射间隔与锁死缩减（Commit 5H 已同步对齐 Q2 `2/3–4/5` 层 `-20%/25%/30%` 实机 `cardsExpansion.ts:666-675`，正式 `ridgebreaker`/`ashlance` 0 膛线为 `69.82`/`71.03 <= 72`，5× 膛线告警 `74.71`/`76.01`）；
 >    - **`R25-D6 [P2]`**：`#59 weld_drone_bay` 补齐 `<= 2.5pp` 潮间修复整数舍入守卫（与 `#03`/`#14` 一致，拦截 `0.75 → 8/10 = 80%` 的 `+5.0pp` 隐性漂移）。
 > 2. **`tools/balance/sim.ts`（`R25-D4/D5`）**：
 >    - **`R25-D4 [P1]`**：`#12 远界惯性` 测距与索敌评分统一引入实机炮台后退距 `TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE = 53.33u`（对齐 `src/sim/engine.ts:6498-6499`），彻底消除原 `-6.0pp..-10.3pp` 几何 EV 虚低；
@@ -853,7 +853,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `ashlance` **贯灰** | `19.00T` / `23.3%` | `19.92T` / `50.0%` | 稳健单调（`+26.7pp` 技术梯度） |
 | `tidereel` **折潮** | `18.23T` / `40.0%` | `19.88T` / `65.0%` | `ace` 升至 `65.0%`（`+25.0pp` 技术梯度） |
 
-> 360 局总体胜率：`tactical 41.4% < ace 65.6%`；`[F2]` 最高单卡抓率 **`73.74% <= 74%`**（`ballistics-ricochet-edge`，`#12` 回落至第 5 名 `72.46%`）；全 6 炮 `[R5-C3]` 单炮抓率 `74.1%–81.7% <= 82%`。
+> 360 局总体胜率：`tactical 41.4% < ace 65.6%`；`[F2]` 最高单卡抓率 **`73.74% <= 74%`**（`ballistics-ricochet-edge`，`#12` 位列第 4 名 `72.46%`）；全 6 炮 `[R5-C3]` 单炮抓率 `74.1%–81.7% <= 82%`。
 
 ### 15.2 Post-5G 10 张核心卡模拟器胜率贡献消融（`15 seeds × 适用炮`，`--seed=20261206`）
 
@@ -869,6 +869,35 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.70T | -4.4pp / **-0.99T** | +3.3pp / -0.53T | -2.2pp / -0.18T | `ridgebreaker` (-2.53T / -2.33T) | **高风险负潮赌注**（`ace` Solo 正胜率但均潮仍负） |
 | `ballistics-trifurcate-prism` **三棱折裂** | 2/6 | +0.0pp / +1.00T | **-13.3pp** / -0.33T | +0.0pp / +0.27T | -3.3pp / -0.03T | `ashlance` (**-3.80T** tac / -1.27T ace) | **明显单炮陷阱**（`ridgebreaker` 强、`ashlance` 严重负收益） |
 | `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.30T** | **-20.0pp** / **-0.97T** | +0.0pp / **-0.77T** | **-21.1pp** / **-0.24T** | `cinderlob` (**-4.53T** tac / **-2.00T** ace) | **全场最明显没用/负收益弱卡**（双档全深负，亟待 `@tide-qa` 解耦 `excludedTurrets` 排除 `cinderlob` 并深化冷膛机制收益） |
+
+---
+
+## 16. Commit 5H：R26 + R27 双轮独立四类严审系统侧闭环（`R26-D1..D6` & `R27-P0-2/P1-1/4/5/7`）
+
+> 范围：同步最新 `github/main@46abc27`（含 `@tide-qa R47-D` 动态 `excludedTurrets` 解耦、`@tide-cards` Batch 3A Core `#26/#33/#39/#52/#59`、`@tide-ashlings 35G R2` `surge 1.35×` 与 `@tide-boss Commit #78C` `heat_flare` 停火泄压反制）后，先红后绿闭环 R26 + R27 全部系统侧真缺陷：
+> 1. **`tools/balance/validate.ts`（`R26-D1/D3/D5`、`R27-P1-1/4/5`）**：
+>    - **`R26-D1 / R27-P1-1 [P0]`**：`#24 furnace_overpressure_chamber` 60Hz 过热周期硬校验升级为 Q2 实机 3 档锁死缩减（`>=5` 层 `0.70×`、`>=3` 层 `0.75×`、`>=2` 层 `0.80×`，对齐 `src/sim/cardsExpansion.ts:666-675`），堵死 `ashlance lock=4.00s`（`73.47 > 72`）与 2 层炉压 `lock=2.15s`（`79.91 > 72`）两类绕过，并对 `5× tuning-barrel-rifling` 放大后越界（`ridgebreaker 74.71` / `ashlance 76.01 > 72`）输出非阻塞监控告警；
+>    - **`R26-D3 [P1]`**：`#22 redline_governor_valve` 对齐 Q1 红线内中和 `tuningCoolRateBonus`（`cardsExpansion.ts:2715-2752`），消除 `tidereel` 过时假阳性告警，并把真实 0 整备无限 Tier-1 红线续航（如 `redlineHeatMultiplier=0.80` → `-1.12/s <= 0`）升级为硬报错；
+>    - **`R26-D5 [P2]`**：`#31 casing_bypass_core` TTK 塌缩告警补全解析后的 `bundle.eliteVariants`（命中 `slag-aegis-bastion 5.47×`）；`#16 + #50` 独立评估（不再被 `#49↔#50` 互斥吞没，`combined cap=48 > 36`）；`#59 weld_drone_bay` 互容单潮护罩监控计入伙伴全额单潮预算（`#16 barrierGrant × maxGrantsPerTide`、`#49 tideStartShield + maxShieldForgedPerTide`、`#50 tideStartShield + 12`）；
+>    - **`R27-P1-4 / P1-5 [P1]`**：CLI `runCli()` 全量接入 `BATCH3A_EXPANSION_CARDS` + `BATCH3A_VISUAL_META_BY_ID`（45 卡 0 错），并新增 `#59` 静默清零 `#12/#21` 附加暴击告警、`#52` 炮心半圆 `90px < 50%` 防线覆盖率告警与 `#33` 单体 EV `< 0.90×`（`ridgebreaker 0.874×` / `ashlance 0.893×`）告警。
+> 2. **`tools/balance/sim.ts`（`R26-D2/D4/D6`、`R27-P0-2`）**：
+>    - **`R26-D2 / R27-P0-2 [P0/P1]`**：全量射程判据（`isWithinTurretRange` 零 `Math.hypot` 平方世界距离）与 `mawbore` 衰减（`computeDistanceDamageMult`）统一换算至实机世界像素系（`40px` 后退距 + `0.75` 纵向 + `2.0` 横向），消除 `ashrain/tidereel/cinderlob` 远段致盲与 `mawbore` `660u` 处 `-23.6%` 虚弱衰减，并同步将 `breach_scatter` `±95u` 弹片碰撞半径收拢至比例真实的 `11.5 / 13.5 / 16`；
+>    - **`R26-D4 [P1]`**：下调 `tactical` `#13` 抓位权重（`0.25 → 0.10`）并收拢 6 炮单炮抓率；`tactical` `ashlance + #01` 补齐 3 束扇面全线评分（`ashlance tactical` 胜率 `+10.0pp`）；修正 `#07` `coldOnlyMode` `0.35s` 停火门限按 `HEAT_MAX / effectiveHeatMax` 换算百分比。
+> 3. **文档与注释 1:1 对齐（`R26-D6`、`R27-P1-7`）**：同步 `docs/CODEX.md` `surge 1.35×`、`scorch-wake` 移速 `1.08×` 与 `+12` 炮热、`#24` Q2 3 档缩锁，及 `docs/BALANCE.md` §15 `#12` 第 4 名与 `tests/balance-sim.test.ts` 行号/时序注释。
+
+### 16.1 Commit 5H 360 局全 6 炮基准（`baseSeed=20261129`，60 runs/炮）
+
+| 炮台 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | `ace` 单炮最高抓率 (`<=82%`) | 关键变化 |
+|---|---:|---:|---:|---|
+| `ridgebreaker` **断脊** | `19.52T` / `33.3%` | `19.80T` / `73.3%` | `79.3%` (`#15`) | 稳健单调（`+40.0pp`） |
+| `ashrain` **骤雨** | `20.00T` / `71.7%` | `20.00T` / `80.0%` | `76.3%` (`#02`) | 世界像素全路程覆盖，稳健单调（`+8.3pp`） |
+| `cinderlob` **余烬** | `18.32T` / `35.0%` | `19.33T` / `80.0%` | `80.7%` (`#19`) | 稳健单调（`+45.0pp`） |
+| `mawbore` **裂口** | `18.07T` / `70.0%` | `19.95T` / `85.0%` | `80.0%` (`#10`) | 世界像素 `220..760px` 真实衰减 + 比例弹片半径（`+15.0pp`） |
+| `ashlance` **贯灰** | `19.03T` / `33.3%` | `19.92T` / `53.3%` | `71.2%` (`#15`) | `tactical` `#01` 3 束扇面索敌拉升 `+10.0pp`（`+20.0pp`） |
+| `tidereel` **折潮** | `18.33T` / `38.3%` | `19.98T` / `78.3%` | `80.0%` (`#11`) | 稳健单调（`+40.0pp`） |
+
+> 360 局总体胜率：`tactical 46.9% < ace 75.0%`；双档全局最高单卡抓率均稳落 `<= 74%`（`tactical 72.65%` `chassis-charge-capacitor` / `ace 73.82%` `chassis-kill-vent`）；全 6 炮单炮最高抓率 `71.2%–80.7% <= 82%`。
+
 
 
 

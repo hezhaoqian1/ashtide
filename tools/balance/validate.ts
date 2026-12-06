@@ -3369,29 +3369,22 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               }
             }
           }
-          // [R23-2b] Cross-tuning #22 redline_governor_valve x cooling_capacity Tier-1 Redline infinite-sustain warning
-          for (const tuning of bundle.tunings ?? []) {
-            if (tuning.effect.kind !== 'cooling_capacity') continue;
-            const maxStacks =
-              isFiniteNum(tuning.maxStacks) && tuning.maxStacks > 0 ? tuning.maxStacks : 5;
-            const maxCoolMult = 1 + tuning.effect.coolRateBonusRatio * maxStacks;
-            for (const t of bundle.turrets) {
-              if (
-                excludedSet.has(t.id) ||
-                !isFiniteNum(t.stats.fireRate) ||
-                !isFiniteNum(t.stats.heatPerShot) ||
-                !isFiniteNum(t.stats.coolPerSec)
-              ) {
-                continue;
-              }
-              const t1RedlineGross = t.stats.fireRate * t.stats.heatPerShot * effect.redlineHeatMultiplier;
-              const maxCool = t.stats.coolPerSec * maxCoolMult;
-              const netHeat = t1RedlineGross - maxCool;
-              if (netHeat <= 0) {
-                warnings.push(
-                  `${cardContext}[redline_governor_valve]: with ${maxStacks}x tuning[${tuning.id}], turret[${t.id}] Tier-1 Redline net heat (${netHeat.toFixed(2)}/s) <= 0 (infinite Tier-1 Redline sustain)`,
-                );
-              }
+          // [R26-D3] Mirror Commit Q1 src/sim/cardsExpansion.ts:2715-2752: #22 neutralizes tuningCoolRateBonus inside Redline [redlineMinRatio, forcedOverheatRatio), so base coolPerSec governs Tier-1 Redline net heat; reject genuine 0-tuning infinite sustain (netHeat <= 0).
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.fireRate) ||
+              !isFiniteNum(t.stats.heatPerShot) ||
+              !isFiniteNum(t.stats.coolPerSec)
+            ) {
+              continue;
+            }
+            const t1RedlineGross = t.stats.fireRate * t.stats.heatPerShot * effect.redlineHeatMultiplier;
+            const netHeat = t1RedlineGross - t.stats.coolPerSec;
+            if (netHeat <= 0) {
+              errors.push(
+                `${cardContext}[redline_governor_valve]: turret[${t.id}] base Tier-1 Redline net heat (${netHeat.toFixed(2)}/s) <= 0 (infinite Tier-1 Redline sustain without tunings)`,
+              );
             }
           }
         }
@@ -3975,13 +3968,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // Tower-shield TTK collapse warning across base + expansion shielded ashlings
+        // Tower-shield TTK collapse warning across base + expansion + resolved eliteVariants shielded ashlings [R26-D5]
         const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
         if (validBypass && eligibleTurrets.length > 0) {
           const minShred = Math.min(...eligibleTurrets.map((t) => (isFiniteNum(t.stats.armorShred) ? t.stats.armorShred : 0)));
-          const shieldedUnits: ReadonlyArray<{ readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }> = [
+          const baseAndExpAshlings: readonly AshlingDef[] = [
             ...bundle.ashlings,
             ...(bundle.expansionAshlings ?? []),
+          ];
+          const baseAshlingById = new Map(baseAndExpAshlings.map((a) => [a.id, a]));
+          const affixById = new Map((bundle.eliteAffixes ?? []).map((a) => [a.id, a]));
+          const resolvedElites: { readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }[] = [];
+          for (const variant of bundle.eliteVariants ?? []) {
+            if (variant === undefined || variant === null) continue;
+            const baseUnit = baseAshlingById.get(variant.baseAshlingId);
+            const affix = affixById.get(variant.affixId);
+            if (baseUnit === undefined || affix === undefined) continue;
+            const hp = Math.round(baseUnit.hp * affix.hpMultiplier);
+            const shield =
+              baseUnit.shield > 0
+                ? Math.round(baseUnit.shield * (affix.shieldMultiplier ?? 1))
+                : isFiniteNum(affix.grantShieldHpRatio) && affix.grantShieldHpRatio > 0
+                  ? Math.max(
+                      isFiniteNum(affix.grantShieldMin) ? affix.grantShieldMin : 0,
+                      Math.round(hp * affix.grantShieldHpRatio),
+                    )
+                  : 0;
+            const shieldDamageReduction =
+              shield > 0
+                ? Math.max(
+                    isFiniteNum(baseUnit.shieldDamageReduction) ? baseUnit.shieldDamageReduction : 0,
+                    isFiniteNum(affix.shieldDamageReductionFloor) ? affix.shieldDamageReductionFloor : 0,
+                  )
+                : 0;
+            resolvedElites.push({ id: variant.id, hp, shield, shieldDamageReduction });
+          }
+          const shieldedUnits: ReadonlyArray<{ readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }> = [
+            ...baseAndExpAshlings,
+            ...resolvedElites,
           ];
           for (const unit of shieldedUnits) {
             if (!isFiniteNum(unit.shield) || unit.shield <= 0 || !isFiniteNum(unit.hp) || unit.hp <= 0) continue;
@@ -4424,7 +4448,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const t3ShotHeat = t.stats.heatPerShot * 1.9;
             const t3Interval = 1 / (t.stats.fireRate * 1.55);
             const coolPerTick = t.stats.coolPerSec * dt;
-            // [R25-D3] Mirror live src/sim/cardsExpansion.ts:631-641: armed zero-heat shot interval before reheat resumes + -25% overheat-lock cut (4/3 cool rate) when >=3 furnace stacks are reached
+            // [R26-D1 / R27-P1-1] Mirror live Commit Q2 src/sim/cardsExpansion.ts:666-675: armed zero-heat shot interval before reheat resumes + 3-tier overheat-lock cut (2->0.80x, 3-4->0.75x, >=5->0.70x)
             let simHeat = HEAT_MAX * 0.25;
             let cdSec = t3Interval;
             let heatSpent = 0;
@@ -4447,14 +4471,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               isFiniteNum(heatPerStack) && heatPerStack > 0 && isFiniteNum(maxStacks)
                 ? Math.min(maxStacks, Math.floor(heatSpent / heatPerStack + 1e-9))
                 : 0;
-            const effectiveLockSec =
-              achievedStacks >= 3 ? t.stats.overheatLockSec * 0.75 : t.stats.overheatLockSec;
+            const lockScale =
+              achievedStacks >= 5
+                ? 0.7
+                : achievedStacks >= 3
+                  ? 0.75
+                  : achievedStacks >= 2
+                    ? 0.8
+                    : 1;
+            const effectiveLockSec = t.stats.overheatLockSec * lockScale;
             const cycleSec = (reheatTicks + 1) / 60 + effectiveLockSec;
             const cycleAoeDps = maxFurnaceBlast / cycleSec;
             if (cycleAoeDps > 72 + 1e-9) {
               errors.push(
-                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, effectiveLock=${effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
+                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, stacks=${achievedStacks}, effectiveLock=${effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
               );
+            } else {
+              const dmgTuning = (bundle.tunings ?? []).find((tn) => tn.effect.kind === 'barrel_damage');
+              if (dmgTuning !== undefined && dmgTuning.effect.kind === 'barrel_damage') {
+                const tnStacks =
+                  isFiniteNum(dmgTuning.maxStacks) && dmgTuning.maxStacks > 0 ? dmgTuning.maxStacks : 5;
+                const riflingMult = 1 + dmgTuning.effect.damageBonusRatio * tnStacks;
+                const scaledAoeDps = cycleAoeDps * riflingMult;
+                if (scaledAoeDps > 72 + 1e-9) {
+                  warnings.push(
+                    `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] with ${tnStacks}x ${dmgTuning.id} (${riflingMult.toFixed(2)}x rifling) pushes 60Hz AoE DPS to ${scaledAoeDps.toFixed(2)} > 72 (0-rifling=${cycleAoeDps.toFixed(2)})`,
+                  );
+                }
+              }
             }
           }
         }
@@ -4824,10 +4868,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             const effDelta = validDelta ? initDelta : -1;
             for (const t of bundle.turrets) {
-              if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce) && t.stats.pierce + effDelta < 2) {
-                errors.push(
-                  `${cardContext}[terminal_pierce_execution]: turret "${t.id}" (pierce=${t.stats.pierce}) must be in excludedTurrets because pierce + initialPierceDelta < 2 turns shot 1 into an unconditional terminal crit`,
-                );
+              if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce)) {
+                if (t.stats.pierce + effDelta < 2) {
+                  errors.push(
+                    `${cardContext}[terminal_pierce_execution]: turret "${t.id}" (pierce=${t.stats.pierce}) must be in excludedTurrets because pierce + initialPierceDelta < 2 turns shot 1 into an unconditional terminal crit`,
+                  );
+                } else if (
+                  isFiniteNum(t.stats.critChance) &&
+                  isFiniteNum(t.stats.critMultiplier)
+                ) {
+                  // [R27-P1-5] Non-blocking monitor: flag severe single-target / non-terminal EV collapse (< 0.90x vs baseline crit EV)
+                  const baseCritEv = 1 + t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
+                  const singleTargetEv = baseCritEv > 0 ? 1 / baseCritEv : 1;
+                  if (singleTargetEv < 0.9 - 1e-9) {
+                    warnings.push(
+                      `${cardContext}[terminal_pierce_execution]: turret[${t.id}] single-target / non-terminal EV (${singleTargetEv.toFixed(3)}x vs baseline crit EV ${baseCritEv.toFixed(3)}x) < 0.90x (negative-EV trap on sparse/Boss waves)`,
+                    );
+                  }
+                }
               }
             }
             return { hasDownside: validDelta };
@@ -4905,6 +4963,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             if (!isFiniteNum(radius) || radius < 50 - 1e-9 || radius > 200 + 1e-9) {
               errors.push(`${cardContext}[trench_baffle_thorns]: spikeRadiusRoadUnits must be in [50, 200]`);
+            } else if (radius * ROAD_TO_WORLD_SCALE < WORLD_ROAD_HALF_WIDTH_PX * 0.5 - 1e-9) {
+              // [R27-P1-5] Non-blocking monitor: turret-center semicircle leaves >50% of 440px defense line uncovered
+              warnings.push(
+                `${cardContext}[trench_baffle_thorns]: turret-center semicircle radius ${(radius * ROAD_TO_WORLD_SCALE).toFixed(1)}px gives < 50% defense-line coverage across ${WORLD_ROAD_HALF_WIDTH_PX * 2}px highway`,
+              );
             }
             if (!isFiniteNum(dmg) || dmg < 8 - 1e-9 || dmg > 80 + 1e-9) {
               errors.push(`${cardContext}[trench_baffle_thorns]: spikeDamage must be in [8, 80]`);
@@ -5368,6 +5431,25 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(
             `expansionCard[${expCard.id}]: weld_drone_bay (critChanceOverride=0) must conflict with crit-dependent card ${other.id}`,
           );
+        } else if (!isCritDependent && canCoDraft(expCard, other)) {
+          // [R27-P1-4] Non-blocking monitor: warn when #59 critChanceOverride=0 silently nullifies secondary crit bonuses (#12/#21)
+          const grantsBonusCrit = other.effects.some(
+            (e) =>
+              e !== null &&
+              e !== undefined &&
+              typeof e === 'object' &&
+              ((e.kind === 'long_range_acceleration' &&
+                isFiniteNum((e as Record<string, unknown>).farCritChanceBonus) &&
+                Number((e as Record<string, unknown>).farCritChanceBonus) > 0) ||
+                (e.kind === 'throttle_gearshift_surge' &&
+                  isFiniteNum((e as Record<string, unknown>).bonusCritChance) &&
+                  Number((e as Record<string, unknown>).bonusCritChance) > 0)),
+          );
+          if (grantsBonusCrit) {
+            warnings.push(
+              `expansionCard[${expCard.id}]: weld_drone_bay (critChanceOverride=0) silently nullifies bonus crit from co-draftable ${other.id}`,
+            );
+          }
         }
       }
     }
@@ -5394,33 +5476,54 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   const purgeBaseCard = bundle.cards.find((c) => c.id === 'survival-emergency-purge-shield');
   const aegisExpCard = expansionCardMap.get('survival-aegis-discharge');
   const bulwarkExpCard = expansionCardMap.get('survival-kinetic-bulwark-slam');
-  if (purgeBaseCard !== undefined && aegisExpCard !== undefined) {
-    if (canCoDraft(purgeBaseCard, aegisExpCard)) {
-      const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
-      const aegisEff = aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge');
-      const bulwarkCoDraftable =
-        bulwarkExpCard !== undefined &&
-        canCoDraft(purgeBaseCard, bulwarkExpCard) &&
-        canCoDraft(aegisExpCard, bulwarkExpCard);
-      const bulwarkEff = bulwarkCoDraftable
+  // [R26-D5] Evaluate #16 + #49 and #16 + #50 independently (and 3-way only if all three co-draft) so #49<->#50 mutual exclusion never swallows #16+#50 cap=48 > 36
+  if (purgeBaseCard !== undefined) {
+    const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
+    if (purgeEff !== undefined && purgeEff.kind === 'manual_vent_barrier') {
+      const aegisCo = aegisExpCard !== undefined && canCoDraft(purgeBaseCard, aegisExpCard);
+      const bulwarkCo = bulwarkExpCard !== undefined && canCoDraft(purgeBaseCard, bulwarkExpCard);
+      const aegisEff = aegisCo
+        ? aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge')
+        : undefined;
+      const bulwarkEff = bulwarkCo
         ? bulwarkExpCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam')
         : undefined;
-      if (purgeEff !== undefined && purgeEff.kind === 'manual_vent_barrier' && aegisEff !== undefined && aegisEff.kind === 'aegis_shield_discharge') {
-        const combinedCap = Math.max(
-          purgeEff.maxBarrier,
-          aegisEff.minMaxBarrier,
-          bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.minMaxBarrier : 0,
-        );
-        const passiveStart =
-          aegisEff.tideStartShield +
-          (bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 0);
-        const startPlusPurge = passiveStart + purgeEff.barrierGrant;
+      const threeWayCo =
+        aegisCo && bulwarkCo && aegisExpCard !== undefined && bulwarkExpCard !== undefined && canCoDraft(aegisExpCard, bulwarkExpCard);
+      const combos: {
+        readonly partners: string[];
+        readonly cap: number;
+        readonly startPlusPurge: number;
+      }[] = [];
+      if (threeWayCo && aegisEff?.kind === 'aegis_shield_discharge' && bulwarkEff?.kind === 'kinetic_bulwark_slam') {
+        combos.push({
+          partners: [aegisExpCard.id, bulwarkExpCard.id],
+          cap: Math.max(purgeEff.maxBarrier, aegisEff.minMaxBarrier, bulwarkEff.minMaxBarrier),
+          startPlusPurge: aegisEff.tideStartShield + bulwarkEff.tideStartShield + purgeEff.barrierGrant,
+        });
+      } else {
+        if (aegisCo && aegisExpCard !== undefined && aegisEff?.kind === 'aegis_shield_discharge') {
+          combos.push({
+            partners: [aegisExpCard.id],
+            cap: Math.max(purgeEff.maxBarrier, aegisEff.minMaxBarrier),
+            startPlusPurge: aegisEff.tideStartShield + purgeEff.barrierGrant,
+          });
+        }
+        if (bulwarkCo && bulwarkExpCard !== undefined && bulwarkEff?.kind === 'kinetic_bulwark_slam') {
+          combos.push({
+            partners: [bulwarkExpCard.id],
+            cap: Math.max(purgeEff.maxBarrier, bulwarkEff.minMaxBarrier),
+            startPlusPurge: bulwarkEff.tideStartShield + purgeEff.barrierGrant,
+          });
+        }
+      }
+      for (const combo of combos) {
         const reasons: string[] = [];
-        if (combinedCap > 36 + 1e-9) reasons.push(`combined cap=${combinedCap} > 36`);
-        if (startPlusPurge > 36 + 1e-9) reasons.push(`tide-start+purge=${startPlusPurge} > 36`);
+        if (combo.cap > 36 + 1e-9) reasons.push(`combined cap=${combo.cap} > 36`);
+        if (combo.startPlusPurge > 36 + 1e-9) reasons.push(`tide-start+purge=${combo.startPlusPurge} > 36`);
         if (reasons.length > 0) {
           warnings.push(
-            `cross-card barrier stacking: ${purgeBaseCard.id} + ${aegisExpCard.id}${bulwarkCoDraftable ? ' + ' + bulwarkExpCard.id : ''} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
+            `cross-card barrier stacking: ${purgeBaseCard.id} + ${combo.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
           );
         }
       }
@@ -5443,19 +5546,42 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (purgeBaseCard !== undefined && canCoDraft(weldCard, purgeBaseCard)) {
       const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
       if (purgeEff !== undefined && purgeEff.kind === 'manual_vent_barrier') {
-        candidates.push({ card: purgeBaseCard, cap: purgeEff.maxBarrier, perTide: purgeEff.barrierGrant });
+        const maxGrants =
+          isFiniteNum(purgeEff.maxGrantsPerTide) && purgeEff.maxGrantsPerTide > 0 ? purgeEff.maxGrantsPerTide : 1;
+        candidates.push({
+          card: purgeBaseCard,
+          cap: purgeEff.maxBarrier,
+          perTide: purgeEff.barrierGrant * maxGrants,
+        });
       }
     }
     if (aegisExpCard !== undefined && canCoDraft(weldCard, aegisExpCard)) {
       const aegisEff = aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge');
       if (aegisEff !== undefined && aegisEff.kind === 'aegis_shield_discharge') {
-        candidates.push({ card: aegisExpCard, cap: aegisEff.minMaxBarrier, perTide: aegisEff.tideStartShield });
+        const forgedCap =
+          isFiniteNum(aegisEff.maxShieldForgedPerTide) && aegisEff.maxShieldForgedPerTide > 0
+            ? aegisEff.maxShieldForgedPerTide
+            : 0;
+        candidates.push({
+          card: aegisExpCard,
+          cap: aegisEff.minMaxBarrier,
+          perTide: aegisEff.tideStartShield + forgedCap,
+        });
       }
     }
     if (bulwarkExpCard !== undefined && canCoDraft(weldCard, bulwarkExpCard)) {
       const bulwarkEff = bulwarkExpCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
       if (bulwarkEff !== undefined && bulwarkEff.kind === 'kinetic_bulwark_slam') {
-        candidates.push({ card: bulwarkExpCard, cap: bulwarkEff.minMaxBarrier, perTide: bulwarkEff.tideStartShield });
+        // [R26-D5] Include live #50 near-kill rebuild cap (+12 per tide per src/data/cardsExpansion.ts:1320 & src/sim/cardsExpansion.ts:308 BULWARK_MAX_REBUILD_PER_TIDE)
+        const rebuildCap =
+          isFiniteNum((bulwarkEff as unknown as Record<string, unknown>).maxNearKillShieldPerTide)
+            ? Math.max(0, Number((bulwarkEff as unknown as Record<string, unknown>).maxNearKillShieldPerTide))
+            : 12;
+        candidates.push({
+          card: bulwarkExpCard,
+          cap: bulwarkEff.minMaxBarrier,
+          perTide: bulwarkEff.tideStartShield + rebuildCap,
+        });
       }
     }
     // Evaluate only mutually co-draftable partner subsets (e.g. never sum mutually exclusive #49 + #55)
@@ -6382,6 +6508,16 @@ async function runCli(): Promise<void> {
     import('../../src/data/cardsExpansion.ts'),
     import('../../src/data/ashlingsExpansion.ts'),
   ]);
+  // [R27-P1-5] Include staged BATCH3A_EXPANSION_CARDS & BATCH3A_VISUAL_META_BY_ID (deduped by ID for seamless post-promotion parity)
+  const expCardSeen = new Set(cardsExp.EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+  const combinedExpansionCards: readonly ExpansionUpgradeCardDef[] = [
+    ...cardsExp.EXPANSION_UPGRADE_CARDS,
+    ...(cardsExp.BATCH3A_EXPANSION_CARDS ?? []).filter((c) => !expCardSeen.has(c.id)),
+  ];
+  const combinedVisualMeta: Readonly<Record<string, CardVisualMeta>> = {
+    ...(cardsExp.BATCH3A_VISUAL_META_BY_ID ?? {}),
+    ...cardsExp.CARD_VISUAL_META_BY_ID,
+  };
   const result = validateGameData({
     turrets: data.TURRETS,
     cards: data.UPGRADE_CARDS,
@@ -6389,8 +6525,8 @@ async function runCli(): Promise<void> {
     tides: data.TIDES,
     tunings: data.FIELD_TUNINGS,
     tidebringers: data.TIDEBRINGERS,
-    expansionCards: cardsExp.EXPANSION_UPGRADE_CARDS,
-    cardVisualMeta: cardsExp.CARD_VISUAL_META_BY_ID,
+    expansionCards: combinedExpansionCards,
+    cardVisualMeta: combinedVisualMeta,
     expansionAshlings: ashlingsExp.EXPANSION_ASHLINGS,
     ashlingDebutByTide: ashlingsExp.ASHLING_DEBUT_BY_TIDE,
     expansionTideReplacements: ashlingsExp.EXPANSION_TIDE_REPLACEMENTS,
@@ -6401,7 +6537,7 @@ async function runCli(): Promise<void> {
   });
 
   console.log(
-    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length}+${cardsExp.EXPANSION_UPGRADE_CARDS.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length}+${ashlingsExp.EXPANSION_ASHLINGS.length} eliteAffixes=${ashlingsExp.ASHLING_ELITE_AFFIXES.length} tidebringers=${data.TIDEBRINGERS.length} tides=${data.TIDES.length}`,
+    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length}+${combinedExpansionCards.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length}+${ashlingsExp.EXPANSION_ASHLINGS.length} eliteAffixes=${ashlingsExp.ASHLING_ELITE_AFFIXES.length} tidebringers=${data.TIDEBRINGERS.length} tides=${data.TIDES.length}`,
   );
   if (result.warnings.length > 0) {
     console.log(`Warnings (${result.warnings.length}):`);
