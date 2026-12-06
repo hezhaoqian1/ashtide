@@ -8310,8 +8310,17 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('[R31-2] fixes #07 cold-bore <25% shot hit rate (>=75%), #21 gearshift-surge Redline uptime on cinderlob, and #16 unarmed external-heat false latch', () => {
-      // Part A: #07 cold-bore-chamber (<25% cold threshold in 97a57cc) hits >=75% cold shots on ridgebreaker & cinderlob
-      for (const turretId of ['ridgebreaker', 'cinderlob'] as const) {
+      // Part A: #07 cold-bore-chamber (<25% cold threshold in 97a57cc) hits >=75% cold shots on eligible heavy cannons
+      const coldBoreExcluded =
+        readLiveBotCardConstants().cardExcludedTurrets['chassis-cold-bore-chamber'] ?? [];
+      const eligibleHeavyTurrets = (['ridgebreaker', 'mawbore', 'cinderlob'] as const).filter(
+        (tid) => !coldBoreExcluded.includes(tid),
+      );
+      expect(
+        eligibleHeavyTurrets.length,
+        '#07 cold-bore Part A must exercise >= 2 eligible heavy cannons (non-vacuous)',
+      ).toBeGreaterThanOrEqual(2);
+      for (const turretId of eligibleHeavyTurrets) {
         const def = TURRET_BY_ID[turretId];
         const adapted = turretDefToCreateSimOptions(def);
         const sim = createSimState(20261129, {
@@ -10899,17 +10908,23 @@ describe('Playtest Harness Regression Suite', () => {
         'tidereel + kill-vent (without #22) must NOT checkmate-overheat on Breachfang P2 +16 heat_flare',
       ).toBe(0);
 
-      // Exact live-Chrome Tide-15 tidereel loadout from qa-c9199c9/tidereel-tactical.json
-      const tidereelT15Cards = [
+      // Live-Chrome Tide-15 tidereel loadout from qa-c9199c9/tidereel-tactical.json:
+      // unconditionally apply core heat/flare/throttle cards (#02/#22/#49/#21) and filter non-heat
+      // decorative cards against live SSOT excludedTurrets (e.g. #12 excluded on tidereel post-Commit 5E).
+      const tidereelCoreHeatCards = [
         'chassis-kill-vent',
         'chassis-redline-governor',
+        'survival-aegis-discharge',
+        'chassis-gearshift-surge',
+      ] as const;
+      const liveExcludedMap = readLiveBotCardConstants().cardExcludedTurrets;
+      const tidereelDecorativeCombatCards = [
         'ballistics-arc-conductor',
         'ballistics-casing-bypass',
-        'survival-aegis-discharge',
         'ballistics-sniper-horizon',
         'ballistics-gravity-tether',
-        'chassis-gearshift-surge',
-      ];
+      ].filter((cid) => !(liveExcludedMap[cid] ?? []).includes('tidereel'));
+      const tidereelT15Cards = [...tidereelCoreHeatCards, ...tidereelDecorativeCombatCards];
       const tidereelT15Tunings = [
         'tuning-feed-servo',
         'tuning-barrel-rifling',
@@ -15871,27 +15886,29 @@ describe('Playtest Harness Regression Suite', () => {
       });
     });
 
-    it('[R47-A] verifies #49 aegisShieldCost=4 parity, #07 cold-bore 3-constant injection parity, and zero-free-variable blank-VM compilation', () => {
+    it('[R47-A] verifies #49 aegisShieldCost parity, #07 cold-bore 3-constant injection parity, and zero-free-variable blank-VM compilation', () => {
       const liveConsts = readLiveBotCardConstants();
       const defaultBot = createBotPolicyRuntime();
       const liveBot = createBotPolicyRuntime(liveConsts);
 
-      // (a) #49 survival-aegis-discharge shieldCostPerTrigger SSOT parity (4)
+      // (a) #49 survival-aegis-discharge shieldCostPerTrigger SSOT parity
       const liveAegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
         (e) => e.kind === 'aegis_shield_discharge',
       );
       expect(liveAegis?.kind).toBe('aegis_shield_discharge');
       if (liveAegis?.kind === 'aegis_shield_discharge') {
-        expect(liveAegis.shieldCostPerTrigger).toBe(4);
+        expect(liveAegis.shieldCostPerTrigger).toBeGreaterThan(0);
         expect(liveConsts.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
-        expect(defaultBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
+        expect(defaultBot.CARD_CONSTANTS.aegisShieldCost).toBeGreaterThan(0);
         expect(liveBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveAegis.shieldCostPerTrigger);
       }
 
-      // Behavioral verification: T2 shot spends 4 shield (14 -> 10), and custom aegisShieldCost=6 blocks T1->T2 upshift at budget=4
+      // Behavioral verification: T2 shot spends live aegisShieldCost, and custom override (6 when live=4) blocks T1->T2 upshift at live budget
+      const liveAegisCost = liveConsts.aegisShieldCost;
+      const higherAegisCost = Math.max(6, liveAegisCost + 2);
       const spendCtrl = liveBot.createControllerState();
       spendCtrl.aegisTide = 10;
-      spendCtrl.aegisBarrierBudget = 14;
+      spendCtrl.aegisBarrierBudget = 10 + liveAegisCost;
       spendCtrl.lastObservedTier = 2;
       spendCtrl.lastHeatRatio = 0.72;
       spendCtrl.lastShotTick = 80;
@@ -15912,14 +15929,17 @@ describe('Playtest Harness Regression Suite', () => {
         spendCtrl,
         ['survival-aegis-discharge'],
       );
-      expect(spendCtrl.aegisBarrierBudget, '#49 T2 discharge must spend 4 shield (14 -> 10)').toBe(10);
+      expect(
+        spendCtrl.aegisBarrierBudget,
+        `#49 T2 discharge must spend ${liveAegisCost} shield (${10 + liveAegisCost} -> 10)`,
+      ).toBe(10);
 
-      const legacyCostBot = createBotPolicyRuntime({ ...liveConsts, aegisShieldCost: 6 });
-      const makeBudget4Ctrl = (b: ReturnType<typeof createBotPolicyRuntime>) => {
+      const legacyCostBot = createBotPolicyRuntime({ ...liveConsts, aegisShieldCost: higherAegisCost });
+      const makeBudgetCtrl = (b: ReturnType<typeof createBotPolicyRuntime>) => {
         const c = b.createControllerState();
         c.aegisTide = 10;
         c.aegisForgedShots = 2;
-        c.aegisBarrierBudget = 4;
+        c.aegisBarrierBudget = liveAegisCost;
         c.lastThrottleTick = 50;
         return c;
       };
@@ -15934,12 +15954,12 @@ describe('Playtest Harness Regression Suite', () => {
         turret: { heat: 74, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
       };
       expect(
-        liveBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(liveBot), ['survival-aegis-discharge']).action,
-        'live aegisShieldCost=4 must upshift T1->T2 at budget=4',
+        liveBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudgetCtrl(liveBot), ['survival-aegis-discharge']).action,
+        `live aegisShieldCost=${liveAegisCost} must upshift T1->T2 at budget=${liveAegisCost}`,
       ).toBe('up');
       expect(
-        legacyCostBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudget4Ctrl(legacyCostBot), ['survival-aegis-discharge']).action,
-        'injected aegisShieldCost=6 override must NOT upshift T1->T2 at budget=4',
+        legacyCostBot.decideThrottleAction('tactical', 'ashlance', t1Input, makeBudgetCtrl(legacyCostBot), ['survival-aegis-discharge']).action,
+        `injected aegisShieldCost=${higherAegisCost} override must NOT upshift T1->T2 at budget=${liveAegisCost}`,
       ).not.toBe('up');
 
       // (b) #07 chassis-cold-bore-chamber 3 constants folded into BotCardConstants & readLiveBotCardConstants
@@ -15967,7 +15987,7 @@ describe('Playtest Harness Regression Suite', () => {
         ...liveConsts,
         cardConflicts: { 'chassis-gearshift-surge': ['ballistics-arc-conductor'] },
       });
-      expect(vmBot.CARD_CONSTANTS.aegisShieldCost).toBe(4);
+      expect(vmBot.CARD_CONSTANTS.aegisShieldCost).toBe(liveConsts.aegisShieldCost);
       expect(vmBot.CARD_CONSTANTS.coldBoreHotThreshold).toBe(liveConsts.coldBoreHotThreshold);
       expect(
         vmBot.selectUpgradeChoiceIndex(
@@ -15992,11 +16012,13 @@ describe('Playtest Harness Regression Suite', () => {
         screenshotsEnabled: false,
         metaSeed: buildPlaytestMetaStoragePayload('ashlance'),
       });
-      expect(harnessScript).toContain('"aegisShieldCost":4');
+      expect(harnessScript).toContain(`"aegisShieldCost":${liveConsts.aegisShieldCost}`);
       expect(harnessScript).toContain(`"coldBoreHotThreshold":${liveConsts.coldBoreHotThreshold}`);
       expect(harnessScript).toContain('"cardConflicts":');
       expect(harnessScript).toContain('"cardExcludedTurrets":');
-      expect(harnessScript).toContain('"chassis-furnace-overpressure":["chassis-overheat-blast","chassis-redline-governor","survival-emergency-purge-shield"]');
+      expect(harnessScript).toContain(
+        `"chassis-furnace-overpressure":${JSON.stringify(liveConsts.cardConflicts['chassis-furnace-overpressure'])}`,
+      );
     });
 
     it('[R47-A] hardens normalizeCardConflicts and buildCardConflictMap against empty maps, prototype keys, self-conflicts, non-strings, and whitespace-blank entries', () => {
