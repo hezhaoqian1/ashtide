@@ -2630,8 +2630,14 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       crownBoss.surgeTicksLeft = 12;
       crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
       crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+      expect(crownBoss.shield).toBeGreaterThan(0);
       expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
-      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 0 })).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 1 })).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 720 })).toBe(true);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: 0 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: -1 })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: Number.NaN })).toBe(false);
+      expect(isTidebringerBarrageCoreExposed({ ...crownBoss, shield: Number.POSITIVE_INFINITY })).toBe(false);
       expect(
         isTidebringerBarrageCoreExposed({ ...crownBoss, hardness: BARRAGE_CORE_EXPOSED_HARDNESS + 5e-7 }),
       ).toBe(true);
