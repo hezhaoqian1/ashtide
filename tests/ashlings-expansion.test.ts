@@ -45315,4 +45315,1001 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('56. Commit 35J-VisPerf — Audit 7b1e17d9 Wake Clearance & fillStyle Batching (AUD-05b/AUD-06b)', () => {
+    const convexPolysOverlap56 = (
+      polyA: ReadonlyArray<readonly [number, number]>,
+      polyB: ReadonlyArray<readonly [number, number]>,
+      eps = 1e-6,
+    ): boolean => {
+      const checkAxes = (
+        src: ReadonlyArray<readonly [number, number]>,
+        other: ReadonlyArray<readonly [number, number]>,
+      ): boolean => {
+        for (let i = 0; i < src.length; i += 1) {
+          const p0 = src[i]!;
+          const p1 = src[(i + 1) % src.length]!;
+          const ax = -(p1[1] - p0[1]);
+          const ay = p1[0] - p0[0];
+          const len = Math.hypot(ax, ay);
+          if (len < 1e-9) continue;
+          const nx = ax / len;
+          const ny = ay / len;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          for (const v of src) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minA) minA = d;
+            if (d > maxA) maxA = d;
+          }
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const v of other) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minB) minB = d;
+            if (d > maxB) maxB = d;
+          }
+          if (maxA <= minB + eps || maxB <= minA + eps) {
+            return false;
+          }
+        }
+        return true;
+      };
+      return checkAxes(polyA, polyB) && checkAxes(polyB, polyA);
+    };
+
+    const createCanvas2DRecorder56 = () => {
+      const polys: Array<{
+        readonly color: number;
+        readonly alpha: number;
+        readonly pts: ReadonlyArray<readonly [number, number]>;
+      }> = [];
+      const rects: Array<{
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+        readonly color: number;
+        readonly alpha: number;
+      }> = [];
+      let curColor = 0xffffff;
+      let curAlpha = 1;
+      let curPts: Array<readonly [number, number]> = [];
+      let strokePathCount = 0;
+      let fillStyleCallCount = 0;
+      return {
+        polys,
+        rects,
+        getStrokePathCount: () => strokePathCount,
+        getFillStyleCallCount: () => fillStyleCallCount,
+        gfx: {
+          fillStyle(c: number, a = 1) {
+            curColor = c;
+            curAlpha = a;
+            fillStyleCallCount += 1;
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          beginPath() {
+            curPts = [];
+            return this;
+          },
+          moveTo(x: number, y: number) {
+            curPts.push([x, y]);
+            return this;
+          },
+          lineTo(x: number, y: number) {
+            curPts.push([x, y]);
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            polys.push({ color: curColor, alpha: curAlpha, pts: curPts.slice() });
+            return this;
+          },
+          strokePath() {
+            strokePathCount += 1;
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            rects.push({ x, y, w, h, color: curColor, alpha: curAlpha });
+            return this;
+          },
+          strokeRect() {
+            return this;
+          },
+          clear() {
+            polys.length = 0;
+            rects.length = 0;
+            curPts = [];
+            strokePathCount = 0;
+            fillStyleCallCount = 0;
+            return this;
+          },
+        },
+      };
+    };
+
+    it('56.1 [AUD-05(b) · P2 Class 2] enraged #12 kiln-ram (r=18) at flipped-below-bar heights under #9 Bulwark, Boss escort_bulwark & Law-2 Tempo Surge keeps >= 1.0px clearance & 0 2D SAT overlap between wake Pass-1 dark backing and top-crown dark backing, 0 hull intrusion, 0 Top-HUD bleed (74/110/131), 0 strokePath, and preserves overhead-bar wake at y=360', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      const prevLaw2 = s.activeLaw2TempoSurge;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.visualTimeMs = 143;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const makeRam = (y: number): Asher => ({
+          id: 56101,
+          kind: 'kiln-ram',
+          name: '焦炉撞角',
+          archetype: 'crawler',
+          x: 270,
+          y,
+          vx: 0,
+          vy: 52.8,
+          speed: 52.8,
+          radius: 18,
+          hp: 90,
+          maxHp: 220,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.8,
+          contactDamage: 24,
+          reward: 37,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+          enraged: true,
+        });
+
+        const primeTopEmblem = (
+          emblemMode: 'bulwark9' | 'bulwarkBoss' | 'law2' | 'solo',
+          refY: number,
+          bossHudActive: boolean,
+          lawBadgeVis: boolean,
+        ): void => {
+          if (emblemMode === 'bulwark9') {
+            s.sim.ashers = [
+              {
+                id: 56111,
+                kind: 'ash-warder',
+                name: '灰幕护卫',
+                archetype: 'armored',
+                x: 240,
+                y: refY,
+                vx: 0,
+                vy: 28,
+                speed: 28,
+                radius: 20,
+                hp: 72,
+                maxHp: 72,
+                armor: 0,
+                shield: 48,
+                maxShield: 48,
+                hardness: 0.62,
+                contactDamage: 6,
+                reward: 26,
+                isBoss: false,
+                formIndex: 0,
+                hitFlashMs: 0,
+                bulwarkAura: { radius: 135, damageReduction: 0.32 },
+              },
+            ];
+          } else if (emblemMode === 'bulwarkBoss') {
+            s.sim.ashers = [
+              {
+                id: 56112,
+                kind: 'tidebringer-ironspine',
+                name: '铁脊潮主',
+                archetype: 'warden',
+                x: 240,
+                y: refY,
+                vx: 0,
+                vy: 16,
+                speed: 16,
+                radius: 38,
+                hp: 900,
+                maxHp: 1200,
+                armor: 0,
+                shield: 0,
+                maxShield: 0,
+                hardness: 0.5,
+                contactDamage: 20,
+                reward: 150,
+                isBoss: true,
+                formIndex: 1,
+                hitFlashMs: 0,
+                entranceComplete: true,
+                escortAuraRadius: 150,
+                escortDamageReduction: 0.25,
+              },
+            ];
+          } else if (emblemMode === 'law2') {
+            s.sim.ashers = [
+              {
+                id: 56113,
+                kind: 'tidebringer-ashencrown',
+                tidebringerId: 'tidebringer-ashencrown',
+                name: '终烬执潮者',
+                archetype: 'warden',
+                x: 240,
+                y: Math.max(260, refY + 120),
+                vx: 0,
+                vy: 14,
+                speed: 14,
+                radius: 40,
+                hp: 1600,
+                maxHp: 2400,
+                armor: 0,
+                shield: 0,
+                maxShield: 0,
+                hardness: 0.5,
+                contactDamage: 24,
+                reward: 250,
+                isBoss: true,
+                formIndex: 2,
+                hitFlashMs: 0,
+                entranceComplete: true,
+              },
+            ];
+          } else {
+            s.sim.ashers = [];
+          }
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          s.bossBarBoundsApplied = bossHudActive;
+          s.bossLawBadgeVisible = lawBadgeVis;
+          if (emblemMode === 'law2') {
+            expect(s.activeLaw2TempoSurge, 'Ashencrown P2 activates Law-2 Tempo Surge').toBe(true);
+          } else {
+            s.activeLaw2TempoSurge = false;
+          }
+        };
+
+        // Sweep A: Explicit flipped-below-bar heights y ∈ {96, 110, 120, 136} (plus visible-wake Boss/Law HUD flipped-below rows)
+        // across ALL 3 top emblems (#9 Bulwark, Boss escort_bulwark, Law-2 Tempo Surge) and Top-HUD modes (74 / 110 / 131)
+        const hudScenarios: ReadonlyArray<{
+          readonly label: string;
+          readonly bossHud: boolean;
+          readonly lawHud: boolean;
+          readonly hudMinY: number;
+          readonly rows: readonly number[];
+          readonly mustBeVisibleRows: readonly number[];
+        }> = [
+          {
+            label: 'TopHUD-74',
+            bossHud: false,
+            lawHud: false,
+            hudMinY: TOP_ENGAGE_Y,
+            rows: [96, 110, 120],
+            mustBeVisibleRows: [110, 120],
+          },
+          {
+            label: 'BossHUD-110',
+            bossHud: true,
+            lawHud: false,
+            hudMinY: 110,
+            rows: [136, 148, 156],
+            mustBeVisibleRows: [148, 156],
+          },
+          {
+            label: 'LawHUD-131',
+            bossHud: true,
+            lawHud: true,
+            hudMinY: 131,
+            rows: [136, 168, 176],
+            mustBeVisibleRows: [168, 176],
+          },
+        ];
+
+        const r = 18;
+        const hullHalfTop = (r + 2 + 1.6) * 0.88;
+
+        for (const scenario of hudScenarios) {
+          for (const emblemMode of ['bulwarkBoss', 'bulwark9', 'law2'] as const) {
+            const expectedSrc = emblemMode === 'bulwark9' ? 2 : emblemMode === 'bulwarkBoss' ? 1 : 0;
+            for (const yPos of scenario.rows) {
+              primeTopEmblem(emblemMode, yPos, scenario.bossHud, scenario.lawHud);
+              const ram = makeRam(yPos);
+              expect(
+                s.classifyBulwarkProtectionSource(ram),
+                `${scenario.label} ${emblemMode} y=${yPos} bulwarkSrc`,
+              ).toBe(expectedSrc);
+
+              s.worldGfx.clear();
+              s.drawAsher(s.worldGfx, ram, 270, yPos, 1, 'elite');
+              const tag = `${scenario.label} ${emblemMode} y=${yPos}`;
+              expect(s.worldGfx.strokePathCount, `${tag} 0 strokePath`).toBe(0);
+
+              // Confirm HP bar actually flipped below hull on every tested row
+              const hpBarRects = s.worldGfx.rects.filter((rc) => rc.w >= 34 && rc.h <= 10);
+              expect(hpBarRects.length, `${tag} HP bar rendered`).toBeGreaterThanOrEqual(2);
+              expect(
+                Math.min(...hpBarRects.map((rc) => rc.y)),
+                `${tag} HP bar must be flipped below hull`,
+              ).toBeGreaterThan(yPos);
+
+              // Strict Top-HUD clipping on EVERY emitted triangle
+              for (const t of s.worldGfx.triangles) {
+                expect(
+                  Math.min(t.y0, t.y1, t.y2),
+                  `${tag} tri minY >= ${scenario.hudMinY}`,
+                ).toBeGreaterThanOrEqual(scenario.hudMinY - 1e-6);
+              }
+
+              // Partition wake triangles (Pass-1 0x0d1015 backing + Pass-2 fg, emitted before hull)
+              // vs top-crown triangles (Pass-1 0x0d1015@0.59 backing + Pass-2 fg, emitted after hull)
+              const firstHullIdx = s.worldGfx.triangles.findIndex(
+                (t) => Math.max(t.y0, t.y1, t.y2) > yPos - r,
+              );
+              expect(firstHullIdx, `${tag} hull tris present`).toBeGreaterThanOrEqual(0);
+              const wakeAllTris = s.worldGfx.triangles.slice(0, firstHullIdx);
+              const wakeBackTris = wakeAllTris.filter((t) => t.color === 0x0d1015);
+              const wakeFgTris = wakeAllTris.filter((t) => t.color !== 0x0d1015);
+
+              const firstCrownIdx = s.worldGfx.triangles.findIndex(
+                (t, idx) => idx > firstHullIdx && t.color === 0x0d1015 && Math.abs(t.alpha - 0.59) < 1e-4,
+              );
+              const crownAllTris = firstCrownIdx > firstHullIdx ? s.worldGfx.triangles.slice(firstCrownIdx) : [];
+              const crownBackTris = crownAllTris.filter(
+                (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.59) < 1e-4,
+              );
+
+              if (scenario.mustBeVisibleRows.includes(yPos)) {
+                expect(firstCrownIdx, `${tag} top-crown dark backing present`).toBeGreaterThan(firstHullIdx);
+                expect(crownBackTris.length, `${tag} top-crown Pass-1 backing tris`).toBeGreaterThan(0);
+                expect(wakeBackTris.length, `${tag} wake Pass-1 backing visible`).toBeGreaterThan(0);
+                expect(wakeFgTris.length, `${tag} wake Pass-2 fg visible`).toBeGreaterThan(0);
+              }
+
+              if (wakeBackTris.length > 0 && crownBackTris.length > 0) {
+                const wakeBackMaxY = Math.max(...wakeBackTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+                const crownBackMinY = Math.min(...crownBackTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+                const hullTopY = yPos - hullHalfTop;
+
+                // 1. Exact >= 1.0px vertical clearance between wake Pass-1 dark backing bottom and top-crown dark backing top
+                expect(
+                  crownBackMinY - wakeBackMaxY,
+                  `${tag}: crownBackMinY (${crownBackMinY.toFixed(3)}) - wakeBackMaxY (${wakeBackMaxY.toFixed(3)}) must be >= 1.0px`,
+                ).toBeGreaterThanOrEqual(1.0 - 1e-6);
+
+                // 2. Zero overlap with hull (<= hullTopY)
+                expect(
+                  wakeBackMaxY,
+                  `${tag}: wakeBackMaxY (${wakeBackMaxY.toFixed(3)}) <= hullTopY (${hullTopY.toFixed(3)})`,
+                ).toBeLessThanOrEqual(hullTopY + 1e-6);
+
+                // 3. Exact 0 2D SAT overlap between ALL wake triangles (backing+fg) and ALL crown triangles (backing+fg)
+                for (const wt of wakeAllTris) {
+                  const wPoly: ReadonlyArray<readonly [number, number]> = [
+                    [wt.x0, wt.y0],
+                    [wt.x1, wt.y1],
+                    [wt.x2, wt.y2],
+                  ];
+                  for (const ct of crownAllTris) {
+                    const cPoly: ReadonlyArray<readonly [number, number]> = [
+                      [ct.x0, ct.y0],
+                      [ct.x1, ct.y1],
+                      [ct.x2, ct.y2],
+                    ];
+                    expect(
+                      convexPolysOverlap56(wPoly, cPoly),
+                      `${tag}: wake tri overlapped top-crown tri (SAT)!`,
+                    ).toBe(false);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Sweep B: Positive control — overhead-bar case (y = 360) stays untouched (wakeBaseY = topEdge - 7.5)
+        for (const emblemMode of ['solo', 'bulwark9', 'bulwarkBoss', 'law2'] as const) {
+          primeTopEmblem(emblemMode, 360, false, false);
+          const ram360 = makeRam(360);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ram360, 270, 360, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const firstHullIdx = s.worldGfx.triangles.findIndex(
+            (t) => Math.max(t.y0, t.y1, t.y2) > 360 - r,
+          );
+          const wakeBackTris = s.worldGfx.triangles.slice(0, firstHullIdx).filter((t) => t.color === 0x0d1015);
+          expect(wakeBackTris).toHaveLength(8);
+          const wakeSpan = r * 0.68;
+          const expectedOverheadWakeBaseY = 360 - r - 15 - 1.5 - 7.5; // topEdge - 7.5 = 318
+          const expectedWakeBackMaxY =
+            expectedOverheadWakeBaseY + 2.5 + 2.3 * (wakeSpan / Math.hypot(wakeSpan, 8));
+          const actualWakeBackMaxY = Math.max(...wakeBackTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+          expect(
+            actualWakeBackMaxY,
+            `y=360 (${emblemMode}) overhead-bar wakeBaseY untouched`,
+          ).toBeCloseTo(expectedWakeBackMaxY, 4);
+        }
+      } finally {
+        s.activeLaw2TempoSurge = prevLaw2;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.sim.ashers = [];
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('56.2 [AUD-06(b) · P2 Class 3] batches fillThickLineFast fillStyle state churn on swarm_lod Bulwark/Law-2 chevrons (4 -> 2 delta), drawSlagAegisDetailOverlay (9 -> 6, -3 calls), and drawAshWarderDetailOverlay (13 -> 9, -4 calls) with bit-identical WebGL & Canvas2D geometry/colors and 0 strokePath', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      const prevLaw2 = s.activeLaw2TempoSurge;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.visualTimeMs = 143;
+
+        const dragger: Asher = {
+          id: 56201,
+          kind: 'ash-dragger',
+          name: '拖行灰骸',
+          archetype: 'crawler',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 30,
+          speed: 30,
+          radius: 12,
+          hp: 70,
+          maxHp: 70,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.3,
+          contactDamage: 5,
+          reward: 10,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+
+        const bossBulwarkEmitter: Asher = {
+          id: 56202,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊潮主',
+          archetype: 'warden',
+          x: 250,
+          y: 360,
+          vx: 0,
+          vy: 16,
+          speed: 16,
+          radius: 38,
+          hp: 900,
+          maxHp: 1200,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.5,
+          contactDamage: 20,
+          reward: 150,
+          isBoss: true,
+          formIndex: 1,
+          hitFlashMs: 0,
+          entranceComplete: true,
+          escortAuraRadius: 150,
+          escortDamageReduction: 0.25,
+        };
+
+        const law2BossEmitter: Asher = {
+          id: 56203,
+          kind: 'tidebringer-ashencrown',
+          tidebringerId: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          archetype: 'warden',
+          x: 250,
+          y: 360,
+          vx: 0,
+          vy: 14,
+          speed: 14,
+          radius: 40,
+          hp: 1600,
+          maxHp: 2400,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.5,
+          contactDamage: 24,
+          reward: 250,
+          isBoss: true,
+          formIndex: 2,
+          hitFlashMs: 0,
+          entranceComplete: true,
+        };
+
+        const assertThickLineTrisExact = (
+          tris: readonly RecordedTri[],
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+          width: number,
+          color: number,
+          alpha: number,
+          label: string,
+        ): void => {
+          expect(tris, `${label} 2 tris`).toHaveLength(2);
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const invLen = (width * 0.5) / Math.hypot(dx, dy);
+          const nx = -dy * invLen;
+          const ny = dx * invLen;
+          const t0 = tris[0]!;
+          const t1 = tris[1]!;
+          for (const t of [t0, t1]) {
+            expect(t.color, `${label} color`).toBe(color);
+            expect(t.alpha, `${label} alpha`).toBeCloseTo(alpha, 6);
+          }
+          expect(t0.x0).toBeCloseTo(x0 + nx, 6);
+          expect(t0.y0).toBeCloseTo(y0 + ny, 6);
+          expect(t0.x1).toBeCloseTo(x1 + nx, 6);
+          expect(t0.y1).toBeCloseTo(y1 + ny, 6);
+          expect(t0.x2).toBeCloseTo(x1 - nx, 6);
+          expect(t0.y2).toBeCloseTo(y1 - ny, 6);
+          expect(t1.x0).toBeCloseTo(x0 + nx, 6);
+          expect(t1.y0).toBeCloseTo(y0 + ny, 6);
+          expect(t1.x1).toBeCloseTo(x1 - nx, 6);
+          expect(t1.y1).toBeCloseTo(y1 - ny, 6);
+          expect(t1.x2).toBeCloseTo(x0 - nx, 6);
+          expect(t1.y2).toBeCloseTo(y0 - ny, 6);
+        };
+
+        // 1. swarm_lod Boss escort_bulwark chevron & Law-2 Tempo Surge chevron (WebGL & Canvas2D)
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          const effFlash = fOn ? fInt : 0;
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+
+          // Solo baseline
+          s.sim.ashers = [];
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          s.activeLaw2TempoSurge = false;
+          const baseWebGL = new RecordingWebGLGraphics();
+          const baseC2d = createCanvas2DRecorder56();
+          s.drawAsher(baseWebGL as never, dragger, 270, 360, 200, 'swarm_lod');
+          s.drawAsher(baseC2d.gfx as never, dragger, 270, 360, 200, 'swarm_lod');
+          expect(baseWebGL.strokePathCount).toBe(0);
+          expect(baseC2d.getStrokePathCount()).toBe(0);
+
+          // A. swarm_lod Boss escort_bulwark chevron (lodBulwarkSource === 1): 4 -> 2 fillStyle calls delta
+          s.sim.ashers = [bossBulwarkEmitter];
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          expect(s.classifyBulwarkProtectionSource(dragger)).toBe(1);
+          const bulWebGL = new RecordingWebGLGraphics();
+          const bulC2d = createCanvas2DRecorder56();
+          s.drawAsher(bulWebGL as never, dragger, 270, 360, 200, 'swarm_lod');
+          s.drawAsher(bulC2d.gfx as never, dragger, 270, 360, 200, 'swarm_lod');
+          expect(bulWebGL.strokePathCount).toBe(0);
+          expect(bulC2d.getStrokePathCount()).toBe(0);
+          expect(
+            bulWebGL.fillStyleCallCount - baseWebGL.fillStyleCallCount,
+            `swarm_lod Boss Bulwark WebGL fillStyle delta @f=${effFlash} must be 2 (was 4)`,
+          ).toBe(2);
+          expect(
+            bulC2d.getFillStyleCallCount() - baseC2d.getFillStyleCallCount(),
+            `swarm_lod Boss Bulwark Canvas2D fillStyle delta @f=${effFlash} must be 2 (was 4)`,
+          ).toBe(2);
+
+          // Bit-identical WebGL triangle geometry & Canvas2D polygon parity for Boss Bulwark chevron
+          const bulAddedTris = bulWebGL.triangles.slice(baseWebGL.triangles.length);
+          expect(bulAddedTris).toHaveLength(8);
+          const bulOuterTopY = 360 - (12 + 1.8) * 0.82;
+          const bulChevW = 12 * 0.58;
+          const bulChevY = bulOuterTopY - 5.5;
+          const bulFgColor = bulAddedTris[4]!.color;
+          const bulFgAlpha = bulAddedTris[4]!.alpha;
+          assertThickLineTrisExact(
+            bulAddedTris.slice(0, 2),
+            270 - bulChevW,
+            bulChevY + 1.4,
+            270,
+            bulChevY - 1.4,
+            3.8,
+            0x0d1015,
+            0.59,
+            'swarm_lod bulwark back-L',
+          );
+          assertThickLineTrisExact(
+            bulAddedTris.slice(2, 4),
+            270,
+            bulChevY - 1.4,
+            270 + bulChevW,
+            bulChevY + 1.4,
+            3.8,
+            0x0d1015,
+            0.59,
+            'swarm_lod bulwark back-R',
+          );
+          assertThickLineTrisExact(
+            bulAddedTris.slice(4, 6),
+            270 - bulChevW,
+            bulChevY + 1.4,
+            270,
+            bulChevY - 1.4,
+            1.8,
+            bulFgColor,
+            bulFgAlpha,
+            'swarm_lod bulwark fg-L',
+          );
+          assertThickLineTrisExact(
+            bulAddedTris.slice(6, 8),
+            270,
+            bulChevY - 1.4,
+            270 + bulChevW,
+            bulChevY + 1.4,
+            1.8,
+            bulFgColor,
+            bulFgAlpha,
+            'swarm_lod bulwark fg-R',
+          );
+          const bulAddedPolys = bulC2d.polys.slice(baseC2d.polys.length);
+          expect(bulAddedPolys).toHaveLength(4);
+          expect(bulAddedPolys[0]!.color).toBe(0x0d1015);
+          expect(bulAddedPolys[1]!.color).toBe(0x0d1015);
+          expect(bulAddedPolys[0]!.alpha).toBeCloseTo(0.59, 6);
+          expect(bulAddedPolys[1]!.alpha).toBeCloseTo(0.59, 6);
+          expect(bulAddedPolys[2]!.color).toBe(bulFgColor);
+          expect(bulAddedPolys[3]!.color).toBe(bulFgColor);
+          expect(bulAddedPolys[2]!.alpha).toBeCloseTo(bulFgAlpha, 6);
+          expect(bulAddedPolys[3]!.alpha).toBeCloseTo(bulFgAlpha, 6);
+
+          // B. swarm_lod Law-2 Tempo Surge chevron (activeLaw2TempoSurge === true): 4 -> 2 fillStyle calls delta
+          s.sim.ashers = [law2BossEmitter];
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          expect(s.classifyBulwarkProtectionSource(dragger)).toBe(0);
+          expect(s.activeLaw2TempoSurge).toBe(true);
+          const lawWebGL = new RecordingWebGLGraphics();
+          const lawC2d = createCanvas2DRecorder56();
+          s.drawAsher(lawWebGL as never, dragger, 270, 360, 200, 'swarm_lod');
+          s.drawAsher(lawC2d.gfx as never, dragger, 270, 360, 200, 'swarm_lod');
+          expect(lawWebGL.strokePathCount).toBe(0);
+          expect(lawC2d.getStrokePathCount()).toBe(0);
+          expect(
+            lawWebGL.fillStyleCallCount - baseWebGL.fillStyleCallCount,
+            `swarm_lod Law-2 WebGL fillStyle delta @f=${effFlash} must be 2 (was 4)`,
+          ).toBe(2);
+          expect(
+            lawC2d.getFillStyleCallCount() - baseC2d.getFillStyleCallCount(),
+            `swarm_lod Law-2 Canvas2D fillStyle delta @f=${effFlash} must be 2 (was 4)`,
+          ).toBe(2);
+
+          const lawAddedTris = lawWebGL.triangles.slice(baseWebGL.triangles.length);
+          expect(lawAddedTris).toHaveLength(8);
+          const lawChevW = Math.max(3.2, 12 * 0.42);
+          const lawApexY = 360 - 12 - 5.55;
+          const lawBaseY = lawApexY + 1.55;
+          const expectedLawColor = fOn ? 0xfbbf24 : 0xf2a824;
+          const expectedLawAlpha = 0.86 + 0.1 * effFlash;
+          assertThickLineTrisExact(
+            lawAddedTris.slice(0, 2),
+            270 - lawChevW,
+            lawBaseY,
+            270,
+            lawApexY,
+            3.2,
+            0x0d1015,
+            0.59,
+            'swarm_lod law2 back-L',
+          );
+          assertThickLineTrisExact(
+            lawAddedTris.slice(2, 4),
+            270,
+            lawApexY,
+            270 + lawChevW,
+            lawBaseY,
+            3.2,
+            0x0d1015,
+            0.59,
+            'swarm_lod law2 back-R',
+          );
+          assertThickLineTrisExact(
+            lawAddedTris.slice(4, 6),
+            270 - lawChevW,
+            lawBaseY,
+            270,
+            lawApexY,
+            1.6,
+            expectedLawColor,
+            expectedLawAlpha,
+            'swarm_lod law2 fg-L',
+          );
+          assertThickLineTrisExact(
+            lawAddedTris.slice(6, 8),
+            270,
+            lawApexY,
+            270 + lawChevW,
+            lawBaseY,
+            1.6,
+            expectedLawColor,
+            expectedLawAlpha,
+            'swarm_lod law2 fg-R',
+          );
+          const lawAddedPolys = lawC2d.polys.slice(baseC2d.polys.length);
+          expect(lawAddedPolys).toHaveLength(4);
+          expect(lawAddedPolys[0]!.color).toBe(0x0d1015);
+          expect(lawAddedPolys[1]!.color).toBe(0x0d1015);
+          expect(lawAddedPolys[2]!.color).toBe(expectedLawColor);
+          expect(lawAddedPolys[3]!.color).toBe(expectedLawColor);
+          expect(lawAddedPolys[2]!.alpha).toBeCloseTo(expectedLawAlpha, 6);
+          expect(lawAddedPolys[3]!.alpha).toBeCloseTo(expectedLawAlpha, 6);
+        }
+
+        // 2. drawSlagAegisDetailOverlay (unshielded): 9 -> 6 fillStyle calls (-3 calls) on WebGL & Canvas2D
+        const overlayClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+        const unshieldedAegis = { kind: 'slag-aegis', shield: 0, maxShield: 155, hp: 42, maxHp: 42 };
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          const effFlash = fOn ? fInt : 0;
+          const expectedCrackColor = effFlash > 0 ? 0xfde68a : 0xd99226;
+          const expectedCrackAlpha = 0.88 + 0.08 * effFlash;
+          const gWebGL = new RecordingWebGLGraphics();
+          const gC2d = createCanvas2DRecorder56();
+          drawSlagAegisDetailOverlay(gWebGL, unshieldedAegis, 270, 360, 20, 0, fOn, fInt, 185, overlayClip);
+          drawSlagAegisDetailOverlay(
+            gC2d.gfx as unknown as AshlingVisualGraphicsLike,
+            unshieldedAegis,
+            270,
+            360,
+            20,
+            0,
+            fOn,
+            fInt,
+            185,
+            overlayClip,
+          );
+          expect(gWebGL.strokePathCount).toBe(0);
+          expect(gC2d.getStrokePathCount()).toBe(0);
+          expect(
+            gWebGL.fillStyleCallCount,
+            `drawSlagAegisDetailOverlay WebGL fillStyle calls @f=${effFlash} must be 6 (was 9)`,
+          ).toBe(6);
+          expect(
+            gC2d.getFillStyleCallCount(),
+            `drawSlagAegisDetailOverlay Canvas2D fillStyle calls @f=${effFlash} must be 6 (was 9)`,
+          ).toBe(6);
+
+          // Exact fracture-line geometry (last 8 tris of 4 cavity + 8 outer core + 8 inner core + 8 fracture = 28 tris)
+          expect(gWebGL.triangles).toHaveLength(28);
+          const crackTris = gWebGL.triangles.slice(20, 28);
+          assertThickLineTrisExact(
+            crackTris.slice(0, 2),
+            270 - 20 * 0.62,
+            360 - 20 * 0.24,
+            270 - 20 * 0.38,
+            360 - 20 * 0.04,
+            1.8,
+            expectedCrackColor,
+            expectedCrackAlpha,
+            'slag-aegis crack L1',
+          );
+          assertThickLineTrisExact(
+            crackTris.slice(2, 4),
+            270 - 20 * 0.38,
+            360 - 20 * 0.04,
+            270 - 20 * 0.54,
+            360 + 20 * 0.24,
+            1.8,
+            expectedCrackColor,
+            expectedCrackAlpha,
+            'slag-aegis crack L2',
+          );
+          assertThickLineTrisExact(
+            crackTris.slice(4, 6),
+            270 + 20 * 0.62,
+            360 - 20 * 0.24,
+            270 + 20 * 0.38,
+            360 - 20 * 0.04,
+            1.8,
+            expectedCrackColor,
+            expectedCrackAlpha,
+            'slag-aegis crack R1',
+          );
+          assertThickLineTrisExact(
+            crackTris.slice(6, 8),
+            270 + 20 * 0.38,
+            360 - 20 * 0.04,
+            270 + 20 * 0.54,
+            360 + 20 * 0.24,
+            1.8,
+            expectedCrackColor,
+            expectedCrackAlpha,
+            'slag-aegis crack R2',
+          );
+          // Canvas2D: 1 cavity poly + 2 core disks + 4 fracture quads = 7 filled polys
+          expect(gC2d.polys).toHaveLength(7);
+          for (let k = 3; k < 7; k += 1) {
+            expect(gC2d.polys[k]!.color).toBe(expectedCrackColor);
+            expect(gC2d.polys[k]!.alpha).toBeCloseTo(expectedCrackAlpha, 6);
+            expect(gC2d.polys[k]!.pts).toHaveLength(4);
+          }
+        }
+
+        // 3. drawAshWarderDetailOverlay (#9 ash-warder): 13 -> 9 fillStyle calls (-4 calls) on WebGL & Canvas2D
+        const warderSnap = { kind: 'ash-warder', shield: 48, maxShield: 48, hp: 72, maxHp: 72 };
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          const effFlash = fOn ? fInt : 0;
+          const expectedWingColor = effFlash > 0 ? 0x2dd4bf : 0x38a89d;
+          const expectedWingAlpha = 0.94 + 0.06 * effFlash;
+          const gWebGL = new RecordingWebGLGraphics();
+          const gC2d = createCanvas2DRecorder56();
+          drawAshWarderDetailOverlay(gWebGL, warderSnap, 270, 360, 20, 0, fOn, fInt, 185, overlayClip);
+          drawAshWarderDetailOverlay(
+            gC2d.gfx as unknown as AshlingVisualGraphicsLike,
+            warderSnap,
+            270,
+            360,
+            20,
+            0,
+            fOn,
+            fInt,
+            185,
+            overlayClip,
+          );
+          expect(gWebGL.strokePathCount).toBe(0);
+          expect(gC2d.getStrokePathCount()).toBe(0);
+          expect(
+            gWebGL.fillStyleCallCount,
+            `drawAshWarderDetailOverlay WebGL fillStyle calls @f=${effFlash} must be 9 (was 13)`,
+          ).toBe(9);
+          expect(
+            gC2d.getFillStyleCallCount(),
+            `drawAshWarderDetailOverlay Canvas2D fillStyle calls @f=${effFlash} must be 9 (was 13)`,
+          ).toBe(9);
+
+          // Exact 32 tris: 4 sanctum + 4 wing fins + 4 tip backings + 8 wing/conduit lines + 4 tip diamonds + 4 beacon + 4 prow ribs
+          expect(gWebGL.triangles).toHaveLength(32);
+          const wingLineTris = gWebGL.triangles.slice(12, 20);
+          assertThickLineTrisExact(
+            wingLineTris.slice(0, 2),
+            270 + 20 * 1.26,
+            360 - 20 * 0.2,
+            270 + 20 * 1.16,
+            360 + 20 * 0.24,
+            2.2,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder wing R',
+          );
+          assertThickLineTrisExact(
+            wingLineTris.slice(2, 4),
+            270 - 20 * 1.26,
+            360 - 20 * 0.2,
+            270 - 20 * 1.16,
+            360 + 20 * 0.24,
+            2.2,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder wing L',
+          );
+          assertThickLineTrisExact(
+            wingLineTris.slice(4, 6),
+            270 + 20 * 0.42,
+            360 - 20 * 0.14,
+            270 + 20 * 1.18,
+            360 - 20 * 0.06,
+            1.8,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder conduit R',
+          );
+          assertThickLineTrisExact(
+            wingLineTris.slice(6, 8),
+            270 - 20 * 0.42,
+            360 - 20 * 0.14,
+            270 - 20 * 1.18,
+            360 - 20 * 0.06,
+            1.8,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder conduit L',
+          );
+          const prowRibTris = gWebGL.triangles.slice(28, 32);
+          assertThickLineTrisExact(
+            prowRibTris.slice(0, 2),
+            270 - 20 * 0.64,
+            360 + 20 * 0.46,
+            270,
+            360 + 20 * 0.88,
+            1.8,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder prow rib L',
+          );
+          assertThickLineTrisExact(
+            prowRibTris.slice(2, 4),
+            270 + 20 * 0.64,
+            360 + 20 * 0.46,
+            270,
+            360 + 20 * 0.88,
+            1.8,
+            expectedWingColor,
+            expectedWingAlpha,
+            'ash-warder prow rib R',
+          );
+          // Canvas2D: 1 sanctum + 4 wing/tip back quads + 4 wing/conduit quads + 2 tip quads + 2 beacon quads + 2 prow rib quads = 15 polys
+          expect(gC2d.polys).toHaveLength(15);
+          for (const idx of [5, 6, 7, 8, 13, 14] as const) {
+            expect(gC2d.polys[idx]!.color).toBe(expectedWingColor);
+            expect(gC2d.polys[idx]!.alpha).toBeCloseTo(expectedWingAlpha, 6);
+            expect(gC2d.polys[idx]!.pts).toHaveLength(4);
+          }
+        }
+
+        // 4. Offscreen AABB cull still emits 0 fillStyle & 0 draw calls on both overlays
+        const offWebGL = new RecordingWebGLGraphics();
+        const offC2d = createCanvas2DRecorder56();
+        drawSlagAegisDetailOverlay(offWebGL, unshieldedAegis, -200, 360, 20, 0, true, 1, 185, overlayClip);
+        drawAshWarderDetailOverlay(offWebGL, warderSnap, -200, 360, 20, 0, true, 1, 185, overlayClip);
+        drawSlagAegisDetailOverlay(
+          offC2d.gfx as unknown as AshlingVisualGraphicsLike,
+          unshieldedAegis,
+          -200,
+          360,
+          20,
+          0,
+          true,
+          1,
+          185,
+          overlayClip,
+        );
+        drawAshWarderDetailOverlay(
+          offC2d.gfx as unknown as AshlingVisualGraphicsLike,
+          warderSnap,
+          -200,
+          360,
+          20,
+          0,
+          true,
+          1,
+          185,
+          overlayClip,
+        );
+        expect(offWebGL.fillStyleCallCount).toBe(0);
+        expect(offWebGL.triangles).toHaveLength(0);
+        expect(offC2d.getFillStyleCallCount()).toBe(0);
+        expect(offC2d.polys).toHaveLength(0);
+      } finally {
+        s.activeLaw2TempoSurge = prevLaw2;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.sim.ashers = [];
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });

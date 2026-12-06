@@ -26934,6 +26934,7 @@ export class AshtideScene extends Phaser.Scene {
           const chevY = outerTopY - 5.5;
           const chevColor = bTone.memberRimColor;
           const chevAlpha = clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
+          g.fillStyle(0x0d1015, 0.59);
           fillThickLineFast(
             g,
             cx - chevW,
@@ -26944,6 +26945,7 @@ export class AshtideScene extends Phaser.Scene {
             0x0d1015,
             0.59,
             overlayClip,
+            true,
           );
           fillThickLineFast(
             g,
@@ -26955,7 +26957,9 @@ export class AshtideScene extends Phaser.Scene {
             0x0d1015,
             0.59,
             overlayClip,
+            true,
           );
+          g.fillStyle(chevColor, chevAlpha);
           fillThickLineFast(
             g,
             cx - chevW,
@@ -26966,6 +26970,7 @@ export class AshtideScene extends Phaser.Scene {
             chevColor,
             chevAlpha,
             overlayClip,
+            true,
           );
           fillThickLineFast(
             g,
@@ -26977,6 +26982,7 @@ export class AshtideScene extends Phaser.Scene {
             chevColor,
             chevAlpha,
             overlayClip,
+            true,
           );
         }
       } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
@@ -26989,10 +26995,12 @@ export class AshtideScene extends Phaser.Scene {
         const chevW = Math.max(3.2, r * 0.42);
         const apexY = cy - r - 5.55;
         const baseY = apexY + 1.55;
-        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip);
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip);
-        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip);
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip);
+        g.fillStyle(0x0d1015, 0.59);
+        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, true);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, true);
+        g.fillStyle(lawColor, lawAlpha);
+        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, true);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, true);
       }
 
       if (!isWarden && asher.eliteAffix !== undefined) {
@@ -27286,10 +27294,11 @@ export class AshtideScene extends Phaser.Scene {
         ).visible &&
         !this.barLayoutScratch.flippedBelow;
       const wakeBulwarkSrc = this.classifyBulwarkProtectionSource(asher);
-      const wakeHasTopEmblem = wakeBulwarkSrc !== 0 || this.activeLaw2TempoSurge;
+      const wakeHasTopEmblem =
+        wakeBulwarkSrc !== 0 || (asher.bulwarkAura === undefined && this.activeLaw2TempoSurge);
       let wakeBaseY = wakeHasOverheadBar
         ? this.barLayoutScratch.topEdge - 7.5
-        : wakeBulwarkSrc === 0 && this.activeLaw2TempoSurge
+        : wakeHasTopEmblem
           ? cy - r - 13.5
           : cy - r - 12;
       const wakeSpan = r * 0.68;
