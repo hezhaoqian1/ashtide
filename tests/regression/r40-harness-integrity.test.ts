@@ -50,6 +50,7 @@ import {
   evaluatePolicyPairGate,
   roundMetric,
   validateFrameWorkStats,
+  validateRunProvenance,
 } from '../../tools/playtest/stats.ts';
 import type {
   HarnessResultPayload,
@@ -5238,6 +5239,241 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(zeroSummary).toContain('overheated=4.5%');
       expect(zeroSummary).toContain('frz=6.7%');
       expect(zeroSummary).not.toContain('NaN');
+    });
+  });
+
+  describe('[R48-C] Legacy count=10 Stats Stub Removal (R48-C1)', () => {
+    it('[R48-C1] rejects legacy count=10 combatFrameWorkMs/simActive stubs and legacy healthy over-redline stubs across all 4 gates', () => {
+      const legacyCount10Stats = {
+        count: 10,
+        min: 1,
+        avg: 2,
+        p50: 2,
+        p95: 3,
+        p99: 4,
+        max: 5,
+      } as const;
+
+      const validDumb30k = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 900,
+          overheatCount: 4,
+          combatFrames: 30000,
+          redlineFrames: 4500,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 30000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const validTact30k = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 30000,
+          redlineFrames: 22500,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [4000, 20000, 5000, 1000],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const validTact30kPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { count: 30000, min: 1, avg: 2.02, p50: 2.02, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 30000, min: 1, avg: 2.02, p50: 2.02, p95: 3, p99: 4, max: 5 },
+        },
+      });
+
+      // Baseline control: matching count === combatFrames (30000) passes all 4 gates
+      expect(validateRunReport('Valid30k', validTact30k).ok).toBe(true);
+      expect(validateRunProvenance(validTact30k, 'Valid30k')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validTact30k, validTact30kPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb30k, validTact30k).passed).toBe(true);
+
+      // 1. Legacy count=10 stub on combatFrames=30000 MUST be rejected by ALL 4 gates
+      const legacyCount10Report = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const legacyCount10Peer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+
+      const reportGate = validateRunReport('LegacyCount10', legacyCount10Report);
+      expect(reportGate.ok).toBe(false);
+      expect(reportGate.errors.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(reportGate.errors.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const provenanceIssues = validateRunProvenance(legacyCount10Report, 'LegacyCount10');
+      expect(provenanceIssues.length).toBeGreaterThan(0);
+      expect(provenanceIssues.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(provenanceIssues.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const spreadGate = evaluateComparableMultiRunSpread([legacyCount10Report, legacyCount10Peer]);
+      expect(spreadGate.comparable).toBe(false);
+      expect(spreadGate.issues.some((e) => e.includes('combatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+      expect(spreadGate.issues.some((e) => e.includes('simActiveCombatFrameWorkMs.count=10 (expected 30000)'))).toBe(true);
+
+      const pairGateTact = evaluatePolicyPairGate(validDumb30k, legacyCount10Report);
+      expect(pairGateTact.passed).toBe(false);
+      expect(
+        pairGateTact.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 30000)'),
+        ),
+      ).toBe(true);
+
+      const legacyCount10Dumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: validDumb30k.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const pairGateDumb = evaluatePolicyPairGate(legacyCount10Dumb, validTact30k);
+      expect(pairGateDumb.passed).toBe(false);
+      expect(
+        pairGateDumb.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 30000)'),
+        ),
+      ).toBe(true);
+
+      // 2. Former isLegacyHealthyStub signature (combatFrames=1000, redlineFrames=21000, ratio=0.75, tier0<=65%, count=10)
+      //    MUST be rejected by ALL 4 gates AND must report BOTH count mismatch AND redlineFrames > combatFrames
+      const legacyHealthyStubTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 21000,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const legacyHealthyStubPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: legacyHealthyStubTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+
+      expect(validateRunReport('LegacyHealthyStub', legacyHealthyStubTact).ok).toBe(false);
+      expect(validateRunProvenance(legacyHealthyStubTact, 'LegacyHealthyStub').length).toBeGreaterThan(0);
+      expect(evaluateComparableMultiRunSpread([legacyHealthyStubTact, legacyHealthyStubPeer]).comparable).toBe(false);
+      const healthyStubPairGate = evaluatePolicyPairGate(validDumb30k, legacyHealthyStubTact);
+      expect(healthyStubPairGate.passed).toBe(false);
+      expect(
+        healthyStubPairGate.alarms.some(
+          (a) =>
+            a.code === 'pair_provenance_mismatch' &&
+            a.message.includes('combatFrameWorkMs.count=10 (expected 1000)') &&
+            a.message.includes('redlineFrames=21000 exceeds combatFrames=1000'),
+        ),
+      ).toBe(true);
+
+      // 3. Genuine 10-combat-frame run (combatFrames === 10 && count === 10) still passes all 4 gates
+      const real10Dumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 1,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 2,
+          overheatCount: 0,
+          combatFrames: 10,
+          redlineFrames: 2,
+          redlineFrameRatio: 0.2,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const real10Tact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          maxHp: 120,
+          kills: 20,
+          overheatCount: 0,
+          combatFrames: 10,
+          redlineFrames: 8,
+          redlineFrameRatio: 0.8,
+          throttleTierFrames: [2, 6, 1, 1],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: legacyCount10Stats,
+          simActiveCombatFrameWorkMs: legacyCount10Stats,
+        },
+      });
+      const real10TactPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: real10Tact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          combatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+          simActiveCombatFrameWorkMs: { ...legacyCount10Stats, avg: 2.02, p50: 2.02 },
+        },
+      });
+      expect(validateRunReport('Real10Frames', real10Tact).ok).toBe(true);
+      expect(validateRunProvenance(real10Tact, 'Real10Frames')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([real10Tact, real10TactPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(real10Dumb, real10Tact).passed).toBe(true);
     });
   });
 });

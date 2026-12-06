@@ -1330,8 +1330,9 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(overheatBlastFired).toBe(true);
     expect(knockbackOccurred).toBe(true);
     // Verify congested knockback genuinely displaced the dense crowd vertically & laterally
-    // without requiring excessive lateral drift (compatible with both pre- and post-vertical-first placement).
-    expect(maxVerticalKnockback).toBeGreaterThan(20);
+    // without requiring excessive lateral drift or tunneling: under 84ee366 anti-tunneling
+    // (KNOCKBACK_TUNNEL_RATIO = 0.65 / MAX_KNOCKBACK_LATERAL_SHIFT_PX = 14), packed push reaches ~13.5px (> 10px).
+    expect(maxVerticalKnockback).toBeGreaterThan(10);
     expect(maxLateralShift).toBeGreaterThan(1);
     expect(maxLateralShift).toBeLessThanOrEqual(72 + 1e-6);
   });
