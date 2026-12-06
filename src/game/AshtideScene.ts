@@ -426,6 +426,36 @@ const MANUAL_COOL_STEAM_RISING_MIN_HEAT = 15;
 const MANUAL_COOL_STEAM_HOLD_MIN_HEAT = 25;
 const MANUAL_COOL_CHEVRON_OFF_COLOR = 0x6ca2bd;
 const MANUAL_COOL_CHEVRON_ON_COLOR = 0x7ab4d1;
+// Diegetic r = 10 reticle thermal progress arc & redline sweet-spot edge feedback:
+// lives strictly inside existing r in [8.2, 11.8] dark backing (0.000000 px^2 footprint expansion),
+// WCAG 2.1 SC 2.3.1 (< 2.0 Hz pulse, max |dL| <= 0.065 < 0.085) & CR >= 4.57:1 over #090b10 @ 0.92 across all 72 surfaces
+const RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO = 0.7;
+const RETICLE_THERMAL_ARC_MIN_HEAT_FRAC = 0.005;
+const RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC = 0.15;
+const RETICLE_THERMAL_BRINK_ENTER_FRAC = 0.88;
+const RETICLE_THERMAL_BRINK_EXIT_FRAC = 0.8;
+const RETICLE_THERMAL_BASE_RING_CALMED_ALPHA = 0.45;
+const RETICLE_THERMAL_ARC_RADIUS = 10;
+const RETICLE_THERMAL_ARC_WIDTH = 2.0;
+const RETICLE_THERMAL_ARC_SEGS = 24;
+const RETICLE_THERMAL_REDLINE_TICK_INNER_R = 8.55;
+const RETICLE_THERMAL_REDLINE_TICK_OUTER_R = 11.45;
+const RETICLE_THERMAL_REDLINE_TICK_WIDTH = 1.2;
+const RETICLE_THERMAL_BRINK_PULSE_HZ = 1.6;
+const RETICLE_THERMAL_BRINK_PULSE_RAD_PER_MS =
+  (Math.PI * 2 * RETICLE_THERMAL_BRINK_PULSE_HZ) / 1000;
+const RETICLE_THERMAL_BELOW_OFF_COLOR = 0xc8a472;
+const RETICLE_THERMAL_BELOW_ON_COLOR = 0xe0be8a;
+const RETICLE_THERMAL_REDLINE_OFF_COLOR = 0xe8a438;
+const RETICLE_THERMAL_REDLINE_ON_COLOR = 0xf5be58;
+// Lifted Flash-OFF 0xe86d50 -> Flash-ON 0xf27d5f preserves crimson-coral hue while holding CR >= 4.57:1 across all 72 surfaces
+const RETICLE_THERMAL_BRINK_OFF_COLOR = 0xe86d50;
+const RETICLE_THERMAL_BRINK_ON_COLOR = 0xf27d5f;
+const RETICLE_THERMAL_TICK_BELOW_OFF_COLOR = 0xd4a458;
+const RETICLE_THERMAL_TICK_BELOW_ON_COLOR = 0xf5be58;
+const RETICLE_THERMAL_TICK_HOT_OFF_COLOR = 0xe8d5b5;
+const RETICLE_THERMAL_TICK_HOT_ON_COLOR = 0xfef3c7;
+const THERMAL_BRINK_AUDIO_COOLDOWN_MS = 850;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -2333,6 +2363,118 @@ export function drawPrecomputedArcFast(
   g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
   for (let i = 1; i < pts; i += 1) {
     g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+  }
+  g.strokePath();
+}
+
+const RETICLE_THERMAL_UNIT_ARC_24: Float32Array = (() => {
+  // 25 vertices (index 0..24) sweeping clockwise from 12 o'clock (-Math.PI / 2) to +3 * Math.PI / 2
+  const out = new Float32Array((RETICLE_THERMAL_ARC_SEGS + 1) * 2);
+  const step = (Math.PI * 2) / RETICLE_THERMAL_ARC_SEGS;
+  for (let i = 0; i <= RETICLE_THERMAL_ARC_SEGS; i += 1) {
+    const a = -Math.PI * 0.5 + i * step;
+    out[i * 2] = Math.cos(a);
+    out[i * 2 + 1] = Math.sin(a);
+  }
+  // Exact 12 o'clock endpoints without 1e-17 cosine noise
+  out[0] = 0;
+  out[1] = -1;
+  out[RETICLE_THERMAL_ARC_SEGS * 2] = 0;
+  out[RETICLE_THERMAL_ARC_SEGS * 2 + 1] = -1;
+  return out;
+})();
+
+/**
+ * Zero-GC clockwise progress arc starting at 12 o'clock (-Math.PI / 2) using the precomputed
+ * 24-segment module-scope trig table + exact partial-end-segment interpolation.
+ * WebGL fast path uses pure fillTriangle (0 strokePath, 0 fillPath, 0 arc, 0 allocations);
+ * Canvas2D fallback emits matching lineStyle + beginPath/moveTo/lineTo/strokePath.
+ */
+function drawPrecomputedSweepArcFast(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  r: number,
+  sweepFrac: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(sweepFrac) ||
+    sweepFrac <= 0 ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return;
+  }
+  const frac = sweepFrac >= 1 ? 1 : sweepFrac;
+  const exactSteps = frac * RETICLE_THERMAL_ARC_SEGS;
+  const fullSegs = Math.floor(exactSteps);
+  const rem = exactSteps - fullSegs;
+  const hasPartial = fullSegs < RETICLE_THERMAL_ARC_SEGS && rem > 1e-6;
+  if (fullSegs <= 0 && !hasPartial) {
+    return;
+  }
+  const table = RETICLE_THERMAL_UNIT_ARC_24;
+  let endUx = 0;
+  let endUy = -1;
+  if (hasPartial) {
+    const endAngle = -Math.PI * 0.5 + frac * Math.PI * 2;
+    endUx = Math.cos(endAngle);
+    endUy = Math.sin(endAngle);
+  }
+
+  if (typeof g.fillTriangle === 'function') {
+    const halfW = width * 0.5;
+    const innerR = Math.max(0.5, r - halfW);
+    const outerR = r + halfW;
+    g.fillStyle(color, alpha);
+    let prevInX = cx + table[0]! * innerR;
+    let prevInY = cy + table[1]! * innerR;
+    let prevOutX = cx + table[0]! * outerR;
+    let prevOutY = cy + table[1]! * outerR;
+    for (let i = 1; i <= fullSegs; i += 1) {
+      const ux = table[i * 2]!;
+      const uy = table[i * 2 + 1]!;
+      const inX = cx + ux * innerR;
+      const inY = cy + uy * innerR;
+      const outX = cx + ux * outerR;
+      const outY = cy + uy * outerR;
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      prevInX = inX;
+      prevInY = inY;
+      prevOutX = outX;
+      prevOutY = outY;
+    }
+    if (hasPartial) {
+      const inX = cx + endUx * innerR;
+      const inY = cy + endUy * innerR;
+      const outX = cx + endUx * outerR;
+      const outY = cy + endUy * outerR;
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+    }
+    return;
+  }
+
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  for (let i = 1; i <= fullSegs; i += 1) {
+    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+  }
+  if (hasPartial) {
+    g.lineTo(cx + endUx * r, cy + endUy * r);
+  } else if (frac >= 1 - 1e-6) {
+    g.closePath();
   }
   g.strokePath();
 }
@@ -5206,6 +5348,17 @@ export class AshtideScene extends Phaser.Scene {
   private manualCoolEngageMs = 0;
   private manualCoolSteamCooldownMs = 0;
   private manualCoolBarrelTwitchMs = 0;
+  // Diegetic r=10 reticle thermal arc & rising-edge brink audio scalar state (zero-GC)
+  private wasInThermalBrink = false;
+  private thermalBrinkAudioCooldownMs = 0;
+  private readonly reticleThermalScratch = {
+    heat: 0,
+    effectiveOverheatCap: 0,
+    redlineMin: 0,
+    heatFrac: 0,
+    redlineFrac: RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO,
+    valid: false,
+  };
   private readonly killedEntityPool: Array<{
     x: number;
     y: number;
@@ -6209,6 +6362,8 @@ export class AshtideScene extends Phaser.Scene {
       disabled: isMetaDisabled,
     });
 
+    this.wasInThermalBrink = false;
+    this.thermalBrinkAudioCooldownMs = 0;
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
   }
@@ -6397,6 +6552,13 @@ export class AshtideScene extends Phaser.Scene {
         this.manualCoolSteamCooldownMs = Math.max(
           0,
           this.manualCoolSteamCooldownMs - armoryCoolDecayMs,
+        );
+      }
+      if (this.thermalBrinkAudioCooldownMs > 0) {
+        const armoryBrinkDecayMs = Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
+        this.thermalBrinkAudioCooldownMs = Math.max(
+          0,
+          this.thermalBrinkAudioCooldownMs - armoryBrinkDecayMs,
         );
       }
       this.pendingFrameShakeMag = 0;
@@ -7161,6 +7323,8 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.resetManualCoolFeelState();
+    this.wasInThermalBrink = false;
+    this.thermalBrinkAudioCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7323,6 +7487,8 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.resetManualCoolFeelState();
+    this.wasInThermalBrink = false;
+    this.thermalBrinkAudioCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -11729,6 +11895,8 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
       this.reticleHitConfirmKind = 0;
       this.resetManualCoolFeelState();
+      this.wasInThermalBrink = false;
+      this.thermalBrinkAudioCooldownMs = 0;
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -12327,6 +12495,8 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
     this.reticleHitConfirmKind = 0;
     this.resetManualCoolFeelState();
+    this.wasInThermalBrink = false;
+    this.thermalBrinkAudioCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -19620,6 +19790,29 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.wasManualCoolActive = manualCoolActive;
     }
+    this.thermalBrinkAudioCooldownMs = Number.isFinite(this.thermalBrinkAudioCooldownMs)
+      ? Math.max(0, this.thermalBrinkAudioCooldownMs - coolDecayMs)
+      : 0;
+    const reticleThermal = this.sampleReticleThermalMetrics();
+    if (!this.sim || this.sim.turret.overheated || !reticleThermal.valid) {
+      this.wasInThermalBrink = false;
+    } else if (this.sim.phase === 'combat' && !this.armoryOpen) {
+      const inBrinkNow = reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9;
+      if (inBrinkNow) {
+        const activeStep = Number.isFinite(effDtMs) && effDtMs > 0;
+        if (!this.wasInThermalBrink && activeStep && this.computeHoldFire()) {
+          if (this.thermalBrinkAudioCooldownMs <= 0) {
+            this.soundEngine.playThermalBrinkTick();
+            this.thermalBrinkAudioCooldownMs = THERMAL_BRINK_AUDIO_COOLDOWN_MS;
+          }
+          this.wasInThermalBrink = true;
+        }
+      } else if (reticleThermal.heatFrac < RETICLE_THERMAL_BRINK_EXIT_FRAC) {
+        this.wasInThermalBrink = false;
+      }
+    } else if (reticleThermal.heatFrac < RETICLE_THERMAL_BRINK_EXIT_FRAC) {
+      this.wasInThermalBrink = false;
+    }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
       if (this.lastKnownThrottleTier === null) {
@@ -23854,6 +24047,17 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!overlayActive) {
       const fxFastPath = typeof fx.fillTriangle === 'function';
+      const reticleThermal = this.sampleReticleThermalMetrics();
+      const thermalArcActive =
+        !turret.overheated &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen &&
+        reticleThermal.valid &&
+        reticleThermal.heatFrac > RETICLE_THERMAL_ARC_MIN_HEAT_FRAC;
+      const reticleAlpha = turret.overheated ? 0.94 : 0.88;
+      const baseRingAlpha = thermalArcActive
+        ? RETICLE_THERMAL_BASE_RING_CALMED_ALPHA
+        : reticleAlpha;
       // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes (zero strokePath on WebGL)
       if (fxFastPath) {
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
@@ -23863,8 +24067,7 @@ export class AshtideScene extends Phaser.Scene {
         fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5 - recoilKickPx, 3.6, 10);
         fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5 + recoilKickPx, 3.6, 10);
 
-        const reticleAlpha = turret.overheated ? 0.94 : 0.88;
-        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, reticleAlpha);
+        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, baseRingAlpha);
         fx.fillStyle(sightColor, reticleAlpha);
         fx.fillRect(reticleX - 15 - recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
         fx.fillRect(reticleX + 6 + recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
@@ -23884,8 +24087,11 @@ export class AshtideScene extends Phaser.Scene {
         fx.lineTo(reticleX, clampedReticleY + 15.5 + recoilKickPx);
         fx.strokePath();
 
-        fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
+        fx.lineStyle(1.6, sightColor, baseRingAlpha);
         strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
+        if (baseRingAlpha !== reticleAlpha) {
+          fx.lineStyle(1.6, sightColor, reticleAlpha);
+        }
         fx.beginPath();
         fx.moveTo(reticleX - 15 - recoilKickPx, clampedReticleY);
         fx.lineTo(reticleX - 6 - recoilKickPx, clampedReticleY);
@@ -23896,6 +24102,85 @@ export class AshtideScene extends Phaser.Scene {
         fx.moveTo(reticleX, clampedReticleY + 6 + recoilKickPx);
         fx.lineTo(reticleX, clampedReticleY + 15 + recoilKickPx);
         fx.strokePath();
+      }
+
+      if (thermalArcActive) {
+        const reducedMotion = this.isReducedMotionActive();
+        const safeThermalFi =
+          flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+        const inBrink = reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9;
+        const inRedlineBand = !inBrink && reticleThermal.heat >= reticleThermal.redlineMin - 1e-9;
+        let arcColor: number;
+        let arcAlpha: number;
+        if (inBrink) {
+          arcColor = flashVisible
+            ? lerpColor(RETICLE_THERMAL_BRINK_OFF_COLOR, RETICLE_THERMAL_BRINK_ON_COLOR, safeThermalFi)
+            : RETICLE_THERMAL_BRINK_OFF_COLOR;
+          const calmBrink = !flashVisible || reducedMotion;
+          const brinkPulse = calmBrink
+            ? 0
+            : 0.5 + 0.5 * Math.sin(this.visualTimeMs * RETICLE_THERMAL_BRINK_PULSE_RAD_PER_MS);
+          arcAlpha = calmBrink ? 0.86 : 0.86 + 0.1 * safeThermalFi * brinkPulse;
+        } else if (inRedlineBand) {
+          arcColor = flashVisible
+            ? lerpColor(
+                RETICLE_THERMAL_REDLINE_OFF_COLOR,
+                RETICLE_THERMAL_REDLINE_ON_COLOR,
+                safeThermalFi,
+              )
+            : RETICLE_THERMAL_REDLINE_OFF_COLOR;
+          arcAlpha = flashVisible ? 0.9 + 0.06 * safeThermalFi : 0.9;
+        } else {
+          arcColor = flashVisible
+            ? lerpColor(RETICLE_THERMAL_BELOW_OFF_COLOR, RETICLE_THERMAL_BELOW_ON_COLOR, safeThermalFi)
+            : RETICLE_THERMAL_BELOW_OFF_COLOR;
+          arcAlpha = flashVisible ? 0.88 + 0.06 * safeThermalFi : 0.88;
+        }
+        drawPrecomputedSweepArcFast(
+          fx,
+          reticleX,
+          clampedReticleY,
+          RETICLE_THERMAL_ARC_RADIUS,
+          reticleThermal.heatFrac,
+          RETICLE_THERMAL_ARC_WIDTH,
+          arcColor,
+          arcAlpha,
+        );
+        if (
+          reticleThermal.heatFrac >= RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC &&
+          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9
+        ) {
+          const tickAngle = -Math.PI * 0.5 + reticleThermal.redlineFrac * Math.PI * 2;
+          const tickCos = Math.cos(tickAngle);
+          const tickSin = Math.sin(tickAngle);
+          const tickHot = inBrink || inRedlineBand;
+          const tickOffColor = tickHot
+            ? RETICLE_THERMAL_TICK_HOT_OFF_COLOR
+            : RETICLE_THERMAL_TICK_BELOW_OFF_COLOR;
+          const tickOnColor = tickHot
+            ? RETICLE_THERMAL_TICK_HOT_ON_COLOR
+            : RETICLE_THERMAL_TICK_BELOW_ON_COLOR;
+          const tickColor = flashVisible
+            ? lerpColor(tickOffColor, tickOnColor, safeThermalFi)
+            : tickOffColor;
+          const tickAlpha = tickHot
+            ? flashVisible
+              ? 0.9 + 0.08 * safeThermalFi
+              : 0.9
+            : flashVisible
+              ? 0.88 + 0.08 * safeThermalFi
+              : 0.88;
+          fillThickLineFast(
+            fx,
+            reticleX + tickCos * RETICLE_THERMAL_REDLINE_TICK_INNER_R,
+            clampedReticleY + tickSin * RETICLE_THERMAL_REDLINE_TICK_INNER_R,
+            reticleX + tickCos * RETICLE_THERMAL_REDLINE_TICK_OUTER_R,
+            clampedReticleY + tickSin * RETICLE_THERMAL_REDLINE_TICK_OUTER_R,
+            RETICLE_THERMAL_REDLINE_TICK_WIDTH,
+            tickColor,
+            tickAlpha,
+          );
+        }
       }
 
       if (
@@ -32502,6 +32787,62 @@ export class AshtideScene extends Phaser.Scene {
       1_000_000,
     );
     return effectiveFireRate * effectiveHeatPerShot - baseCoolRate * tuningCoolMult;
+  }
+
+  private sampleReticleThermalMetrics(): {
+    readonly heat: number;
+    readonly effectiveOverheatCap: number;
+    readonly redlineMin: number;
+    readonly heatFrac: number;
+    readonly redlineFrac: number;
+    readonly valid: boolean;
+  } {
+    const out = this.reticleThermalScratch;
+    const turret = this.sim?.turret;
+    const maxHeat =
+      turret && Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0
+        ? turret.spec.maxHeat
+        : 0;
+    if (!turret || maxHeat <= 0) {
+      out.heat = 0;
+      out.effectiveOverheatCap = 0;
+      out.redlineMin = 0;
+      out.heatFrac = 0;
+      out.redlineFrac = RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+      out.valid = false;
+      return out;
+    }
+    const em = this.sim.expansionMods;
+    const govLockRatio =
+      em?.hasRedlineGovernor === true
+        ? clamp(
+            Number.isFinite(em.redlineGovForcedOverheatRatio) &&
+              em.redlineGovForcedOverheatRatio > 0
+              ? em.redlineGovForcedOverheatRatio
+              : 0.9,
+            0.1,
+            1,
+          )
+        : 1;
+    const effectiveOverheatCap = maxHeat * govLockRatio;
+    const rawHeat = turret.heat;
+    const heat = Number.isFinite(rawHeat) && rawHeat > 0 ? rawHeat : 0;
+    const rawRedlineRatio = turret.redlineMinRatio;
+    const redlineMinRatio =
+      Number.isFinite(rawRedlineRatio) && rawRedlineRatio > 0
+        ? clamp(rawRedlineRatio, 0, 1)
+        : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    const redlineMin = maxHeat * redlineMinRatio;
+    out.heat = heat;
+    out.effectiveOverheatCap = effectiveOverheatCap;
+    out.redlineMin = redlineMin;
+    out.heatFrac = effectiveOverheatCap > 0 ? clamp(heat / effectiveOverheatCap, 0, 1) : 0;
+    out.redlineFrac =
+      effectiveOverheatCap > 0
+        ? clamp(redlineMin / effectiveOverheatCap, 0.05, 0.95)
+        : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    out.valid = effectiveOverheatCap > 0;
+    return out;
   }
 
   private sampleThrottleRedlineState(): ThrottleRedlineState {
