@@ -101,8 +101,8 @@ const MUTED_AFFIX_BASTION = '#D9A838';
 const BRIGHT_AFFIX_BASTION = '#F5C451';
 const MUTED_AFFIX_FISSION = '#CF6BE0';
 const BRIGHT_AFFIX_FISSION = '#E879F9';
-const MUTED_AFFIX_SCORCH_WAKE = '#D99226';
-const BRIGHT_AFFIX_SCORCH_WAKE = '#FBA83C';
+const MUTED_AFFIX_SCORCH_WAKE = '#FF623E';
+const BRIGHT_AFFIX_SCORCH_WAKE = '#FF734E';
 const ELITE_AFFIX_BACKING_ALPHA = 0.84;
 const ELITE_AFFIX_PULSE_HZ = 1.5;
 const TWO_PI = Math.PI * 2;
@@ -341,7 +341,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.affixSurge = lerpHexRgb(224, 93, 114, 251, 113, 133, flashIntensity);
     FLASH_PALETTE_CACHE.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, flashIntensity);
     FLASH_PALETTE_CACHE.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, flashIntensity);
-    FLASH_PALETTE_CACHE.affixScorchWake = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
+    FLASH_PALETTE_CACHE.affixScorchWake = lerpHexRgb(255, 98, 62, 255, 115, 78, flashIntensity);
   }
   return FLASH_PALETTE_CACHE;
 }
@@ -1466,8 +1466,11 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
 
     // Bespoke teal front shield arc when warder carries active shield
-    if (enemy.shield > 0 && enemy.maxShield > 0) {
-      const shieldRatio = clamp01(enemy.shield / enemy.maxShield);
+    if (Number.isFinite(enemy.shield) && enemy.shield > 0) {
+      const shieldRatio =
+        Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+          ? clamp01(enemy.shield / enemy.maxShield)
+          : 1;
       const shieldR = r + 5;
       ctx.globalAlpha = SPECIES_BACKING_ALPHA;
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
@@ -1759,9 +1762,9 @@ function drawExpansionBastionShieldArc(
       : 1;
   const shieldR =
     enemy.species === 'kiln-ram'
-      ? Math.max(r + 5, r * 1.48)
+      ? Math.max(r + 12, r * 1.62)
       : enemy.species === 'scorch-hexer'
-        ? Math.max(r + 5, r * 1.56)
+        ? Math.max(r + 12, r * 1.85)
         : r + 6;
   const fgWidth = 2.4 + shieldRatio * 1.1;
   const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
@@ -2598,8 +2601,8 @@ function drawEnemy(
     ctx.fillStyle = hpRatio < 0.3 ? PALETTE.hud.hpLow : PALETTE.hud.hpFill;
     ctx.fillRect(bx, by, barW * hpRatio, barH);
 
-    if (safeMaxShield > 0 && safeShield > 0) {
-      const shieldRatio = clamp01(safeShield / safeMaxShield);
+    if (safeShield > 0) {
+      const shieldRatio = safeMaxShield > 0 ? clamp01(safeShield / safeMaxShield) : 1;
       const sby = by - 5;
       ctx.fillStyle = PALETTE.damageNumber.stroke;
       ctx.fillRect(bx - 1, sby - 1, barW + 2, 4);
@@ -2854,6 +2857,11 @@ function drawProjectiles(
       traceRoundedRect(ctx, -r * 1.4, -r * 0.95, r * 2.8, r * 1.9, r * 0.45);
       ctx.lineWidth = 1.4 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
       ctx.stroke();
+
+      const noseR = Math.max(2, r * 0.45);
+      ctx.beginPath();
+      ctx.arc(r * 0.95, 0, noseR + CANVAS_DARK_BACKING_WIDTH_PAD_PX * 0.5, 0, Math.PI * 2);
+      ctx.fill();
     } else if (isLance) {
       ctx.beginPath();
       ctx.moveTo(r * 2.8, 0);
@@ -2933,14 +2941,7 @@ function drawProjectiles(
       ctx.fill();
       ctx.stroke();
 
-      // Retain internal nose-dot dark backing over its own armored mortar shell
       const noseR = Math.max(2, r * 0.45);
-      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-      ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
-      ctx.beginPath();
-      ctx.arc(r * 0.95, 0, noseR + CANVAS_DARK_BACKING_WIDTH_PAD_PX * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-
       ctx.globalAlpha = 1;
       ctx.fillStyle = PALETTE.heat.hot;
       ctx.beginPath();
@@ -3045,7 +3046,7 @@ function drawBackParticles(
         ctx.arc(p.x, p.y, bkOuterR, 0, TWO_PI, false);
         if (bkInnerR > 0.25) {
           ctx.moveTo(p.x + bkInnerR, p.y);
-          ctx.arc(p.x, p.y, bkInnerR, 0, TWO_PI, true);
+          ctx.arc(p.x, p.y, bkInnerR, TWO_PI, 0, true);
         }
         ctx.closePath();
         ctx.fill();
@@ -3103,18 +3104,26 @@ function drawFrontParticles(
       if (!isBright) {
         continue;
       }
+      const muzzleAlpha = clamp01(p.alpha * safeFlashIntensity);
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      ctx.globalAlpha = clamp01(p.alpha * safeFlashIntensity);
 
-      // Outer ember cone
-      ctx.fillStyle = p.strokeColor;
+      // Outer ember cone path with #0D1015 contour backing strictly before filling ember cone & white-hot core
       ctx.beginPath();
       ctx.moveTo(0, -p.size * 0.52);
       ctx.lineTo(p.length, 0);
       ctx.lineTo(0, p.size * 0.52);
       ctx.closePath();
+
+      ctx.globalAlpha = muzzleAlpha * PARTICLE_BRIGHT_BACKING_ALPHA;
+      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+      ctx.lineWidth = CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      ctx.globalAlpha = muzzleAlpha;
+      ctx.fillStyle = p.strokeColor;
       ctx.fill();
 
       // White-hot inner core
@@ -3175,21 +3184,32 @@ function drawFrontParticles(
     } else if (p.kind === 'shell_shard') {
       const isBright =
         i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
+      const fade = clamp01(p.alpha);
       const s = Math.max(1.5, p.size);
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      // Share particleBurstOpenedThisFrame with ash_ring; throttled (!isBright) forces muted rim #B5A692 with frame budget min(0.05, 0.20/N) so Boss 6x & multi-kill 12x..80x |ΔL| <= 0.076 < 0.09
-      ctx.globalAlpha = clamp01(p.alpha) * (isBright ? 1 : throttledShellShardAlpha);
-      ctx.fillStyle = p.color;
-      ctx.strokeStyle = isBright ? p.strokeColor : MUTED_ASH_RING_OUTER;
-      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(s * 1.1, 0);
       ctx.lineTo(0, s * 0.72);
       ctx.lineTo(-s * 0.95, s * 0.25);
       ctx.lineTo(-s * 0.55, -s * 0.78);
       ctx.closePath();
+      if (isBright) {
+        ctx.globalAlpha = fade * PARTICLE_BRIGHT_BACKING_ALPHA;
+        ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+        ctx.lineWidth = 1.2 + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+      // Share particleBurstOpenedThisFrame with ash_ring; bright rim scales Flash 0%..100% via resolveAshRingOuterColor (#B5A692 L=0.3917 -> #D9CBB5);
+      // throttled (!isBright) stays strictly unbacked with muted rim #B5A692 and frame budget min(0.05, 0.20/N) so Boss 6x & multi-kill 12x..80x |ΔL| <= 0.076 < 0.09
+      ctx.globalAlpha = fade * (isBright ? 1 : throttledShellShardAlpha);
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = isBright
+        ? resolveAshRingOuterColor(p.strokeColor, safeFlashIntensity, colors)
+        : MUTED_ASH_RING_OUTER;
+      ctx.lineWidth = 1.2;
       ctx.fill();
       ctx.stroke();
       ctx.restore();

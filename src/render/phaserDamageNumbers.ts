@@ -1539,6 +1539,24 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  notifyExternalBrightBurst(cooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS): void {
+    if (this.destroyed) {
+      return;
+    }
+    const safeCooldown = Number.isFinite(cooldownMs) && cooldownMs > 0 ? cooldownMs : 0;
+    if (safeCooldown > this.globalBrightCdMs) {
+      this.globalBrightCdMs = safeCooldown;
+    }
+  }
+
+  get globalBrightCooldownRemainingMs(): number {
+    return this.globalBrightCdMs;
+  }
+
+  get openedBrightBurstThisFrame(): boolean {
+    return this.globalBrightBurstOpenedThisFrame;
+  }
+
   clear(): void {
     if (this.destroyed) {
       return;

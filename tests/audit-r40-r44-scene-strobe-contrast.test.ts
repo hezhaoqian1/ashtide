@@ -1464,28 +1464,70 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
       'Boss isWarden lunge_surge matches Commit #43 [R44-J5 Boss] 0xf4ad48 @ 0.88',
     ).toBe(true);
 
-    // 6B. Enemy overhead shield bar outer rim lifted to 0x7dd3fc @ 0.94 (>= 3.10:1 over 0/1/2x Bulwark)
+    // 6B. Enemy overhead shield bar outer rim (35D-Vis 7becc3e: Flash-OFF 0x5ea3cc @ 0.92 -> Flash-ON 0x7dd3fc @ 1.0, dark-backed by 0x0d1015 @ 0.84, >= 3.05:1 over 0/1/2x Bulwark & strictly Flash-monotonic)
     const shieldedEnemy = makeAsher({ id: 4422, isBoss: false, shield: 80, maxShield: 120, hp: 120, maxHp: 180 });
-    worldGfx.clear();
-    s.drawAsher(worldGfx, shieldedEnemy, 270, 360, 1, 'standard', true);
-    const rimRect = worldGfx.fillRects.find(
-      (rc) => rc.color === 0x7dd3fc && Math.abs(rc.alpha - 0.94) < 1e-4 && Math.abs(rc.h - 6) < 0.05,
-    );
-    expect(rimRect, 'enemy overhead shield bar outer rim renders 0x7dd3fc @ 0.94').toBeDefined();
-    expect(
-      worldGfx.fillRects.some((rc) => rc.color === 0x5ea3cc && Math.abs(rc.alpha - 0.85) < 1e-4),
-      'legacy 0x5ea3cc @ 0.85 shield bar rim removed',
-    ).toBe(false);
+    const rimSamples: Array<{ label: string; color: number; alpha: number }> = [];
+    for (const tier of FLASH_TIERS_8) {
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: tier.flashEnabled, flashIntensity: tier.flashIntensity };
+      worldGfx.clear();
+      s.drawAsher(worldGfx, shieldedEnemy, 270, 360, 1, 'standard', true);
+      const effFlash = tier.flashEnabled ? tier.flashIntensity : 0;
+      const expectedRimColor = effFlash > 0 ? lerpHex(0x5ea3cc, 0x7dd3fc, effFlash) : 0x5ea3cc;
+      const expectedRimAlpha = 0.92 + 0.08 * effFlash;
+      const rimRect = worldGfx.fillRects.find(
+        (rc) =>
+          rc.color === expectedRimColor &&
+          Math.abs(rc.alpha - expectedRimAlpha) < 1e-4 &&
+          Math.abs(rc.h - 6) < 0.05,
+      );
+      expect(
+        rimRect,
+        `enemy overhead shield bar outer rim @ ${tier.label} renders 0x${expectedRimColor.toString(16)} @ ${expectedRimAlpha.toFixed(2)}`,
+      ).toBeDefined();
+      const hasDarkBacking =
+        worldGfx.triangles.some((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-4) ||
+        worldGfx.fillRects.some((rc) => rc.color === 0x0d1015 && Math.abs(rc.alpha - 0.84) < 1e-4);
+      expect(hasDarkBacking, `enemy overhead shield bar @ ${tier.label} includes 0x0d1015 @ 0.84 dark backing`).toBe(true);
+      if (!tier.flashEnabled) {
+        expect(
+          worldGfx.fillRects.some((rc) => rc.color === 0x5ea3cc && Math.abs(rc.alpha - 0.85) < 1e-4),
+          'legacy 0x5ea3cc @ 0.85 shield bar rim removed',
+        ).toBe(false);
+        expect(rgbLum(unpackHex(rimRect!.color)), 'Flash-OFF shield bar rim L <= 0.55').toBeLessThanOrEqual(0.55);
+      }
+      rimSamples.push({ label: tier.label, color: rimRect!.color, alpha: rimRect!.alpha });
+    }
+    const shieldBkRgb = unpackHex(0x0d1015);
     for (const phase of auraPhases) {
       for (const surf of SURFACES_5) {
         for (const layer of AURA_LAYERS) {
+          let prevF = -1;
+          let prev8 = -1;
           for (let i = 0; i < FLASH_TIERS_8.length; i += 1) {
+            const sm = rimSamples[i]!;
             const bg = resolveAuraBg(surf.hex, phase.tones[i]!, layer.count);
-            const outF = blendFloat(unpackHex(rimRect!.color), rimRect!.alpha, bg.f);
-            const out8 = blend8Bit(unpackHex(rimRect!.color), rimRect!.alpha, bg.b8);
-            expect(contrastRatio(rgbLum(outF), rgbLum(bg.f))).toBeGreaterThanOrEqual(3.1);
-            expect(contrastRatio(rgbLum(out8), rgbLum(bg.b8))).toBeGreaterThanOrEqual(3.1);
+            const effBgF = blendFloat(shieldBkRgb, 0.84, bg.f);
+            const effBg8 = blend8Bit(shieldBkRgb, 0.84, bg.b8);
+            const outF = blendFloat(unpackHex(sm.color), sm.alpha, effBgF);
+            const out8 = blend8Bit(unpackHex(sm.color), sm.alpha, effBg8);
+            expect(contrastRatio(rgbLum(outF), rgbLum(effBgF))).toBeGreaterThanOrEqual(3.05);
+            expect(contrastRatio(rgbLum(out8), rgbLum(effBg8))).toBeGreaterThanOrEqual(3.05);
+            if (prevF >= 0) {
+              expect(rgbLum(outF)).toBeGreaterThanOrEqual(prevF - 1e-12);
+              expect(rgbLum(out8)).toBeGreaterThanOrEqual(prev8 - 1e-12);
+            }
+            prevF = rgbLum(outF);
+            prev8 = rgbLum(out8);
           }
+          expect(prevF).toBeGreaterThan(
+            rgbLum(
+              blendFloat(
+                unpackHex(rimSamples[0]!.color),
+                rimSamples[0]!.alpha,
+                blendFloat(shieldBkRgb, 0.84, resolveAuraBg(surf.hex, phase.tones[0]!, layer.count).f),
+              ),
+            ),
+          );
         }
       }
     }
