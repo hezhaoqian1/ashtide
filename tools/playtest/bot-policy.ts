@@ -46,6 +46,7 @@ export interface BotControllerState {
   lastThrottleHoldFire: boolean;
   holdFireStartTick: number;
   holdFireStartHeatRatio: number;
+  lastObservedTide: number | null;
 }
 
 export interface CardConflictCatalogEntry {
@@ -692,6 +693,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       lastThrottleHoldFire: false,
       holdFireStartTick: -1000,
       holdFireStartHeatRatio: -1,
+      lastObservedTide: null,
     };
   }
 
@@ -1905,7 +1907,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     let hasActiveHeavyHeatFlareBoss = false;
     let hasBossInterruptTelegraph = false;
     let hasUrgentCloseSpecial = false;
-    let hexerThreatCount = 0;
+    let imminentHexerCount = 0;
+    let approachingHexerCount = 0;
     let imminentAsherThreat = 0;
     let approachingAsherThreat = 0;
     let maxAsherSimY = 0;
@@ -1995,17 +1998,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           hasBossInterruptTelegraph = true;
         }
         // [R31-1 / R41-A2 / R46-4 / R47-B3] Account for non-telegraphed heat-on-hit ashers:
-        // #8 scorch-hexer (+9 at stopY=415) only when near stop/cast range (simY>=400, capped to 2 simultaneous casts,
-        // imminent once parked at simY>=412), and #10 flare-skitter (+10 on breach) only at near-wall collision risk
-        // (simY>=600 normal / >=560 surge elite; imminent >=640 normal / >=600 surge elite).
+        // #8 scorch-hexer (+9 at stopY=415) only when near stop/cast range (simY>=400, capped to 2 simultaneous casts
+        // with parked casting hexers at simY>=412 prioritized regardless of snapshot array order), and #10 flare-skitter
+        // (+10 on breach) only at near-wall collision risk (simY>=600 normal / >=560 surge elite; imminent >=640 / >=600).
         if (a.kind === 'scorch-hexer' && a.simY >= 400) {
-          if (hexerThreatCount < 2) {
-            hexerThreatCount += 1;
-            if (a.simY >= 412) {
-              imminentAsherThreat += 9 / maxHeatSafe;
-            } else {
-              approachingAsherThreat += 9 / maxHeatSafe;
-            }
+          if (a.simY >= 412) {
+            imminentHexerCount += 1;
+          } else {
+            approachingHexerCount += 1;
           }
         } else if (a.kind === 'flare-skitter') {
           const isSurgeSkitter = isSurgeEliteAsher(a);
@@ -2024,6 +2024,31 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           hasUrgentCloseSpecial = true;
         }
       }
+    }
+    const cappedImminentHexers = Math.min(2, imminentHexerCount);
+    const cappedApproachingHexers = Math.min(2 - cappedImminentHexers, approachingHexerCount);
+    imminentAsherThreat += (cappedImminentHexers * 9) / maxHeatSafe;
+    approachingAsherThreat += (cappedApproachingHexers * 9) / maxHeatSafe;
+
+    // [R47-B4] Unconditionally reset transient shift/RMB dwell & pending-ack state across tide transitions
+    // and backward tick resets (for ALL loadouts, including cardless) so prior-tide state never bleeds into Tide N+1.
+    const isTideTransition =
+      currentTide !== null &&
+      controller.lastObservedTide !== null &&
+      currentTide !== controller.lastObservedTide;
+    const isBackwardTickReset =
+      controller.lastSeenTick >= 0 && tick < controller.lastSeenTick;
+    if (isTideTransition || isBackwardTickReset) {
+      controller.lastShiftAction = 'none';
+      controller.lastThrottleHoldFire = false;
+      controller.holdFireStartTick = -1000;
+      controller.holdFireStartHeatRatio = -1;
+      controller.pendingTargetTier = null;
+      controller.lastThrottleTick = -1000;
+      controller.lastHoldFire = false;
+    }
+    if (currentTide !== null) {
+      controller.lastObservedTide = currentTide;
     }
 
     const prevHeatRatio = controller.lastHeatRatio;
@@ -2130,9 +2155,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ? QUENCH_COOL_FR_MULT
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
-    // [R31-2 / R33-6 / R39-1 / R41-1] Mirror src/sim/cardsExpansion.ts:2598-2607 #21 chassis-gearshift-surge timers
+    // [R31-2 / R33-6 / R39-1 / R41-1 / R47-B5] Mirror src/sim/cardsExpansion.ts:2598-2607 & 3227-3236 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
-    // WITHOUT gating on snapshot.hasEngageable so auto-fire during Boss entry never underestimates 1.30x stale tax,
+    // gated on snapshot.hasEngageable && !holdFire && !overheated (matching AshtideScene.computeHoldFire() & engine.ts),
     // and ignoring cross-tide automatic tier resets (!isCrossTideGearshift) so Tide N->N+1 never starts a phantom cooldown.
     if (hasGearshiftSurge) {
       const isCrossTideGearshift =
@@ -2518,7 +2543,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       }
       if (!preserveDwellState) {
         if (holdFire) {
-          if (!controller.lastThrottleHoldFire || controller.holdFireStartTick < 0) {
+          if (
+            !controller.lastThrottleHoldFire ||
+            controller.holdFireStartTick < 0 ||
+            tick < controller.holdFireStartTick
+          ) {
             controller.holdFireStartTick = tick;
             controller.holdFireStartHeatRatio = heatRatio;
           }

@@ -16629,6 +16629,98 @@ describe('Playtest Harness Regression Suite', () => {
         ashlanceT9NonImminent.holdFire,
         'ashlance T9 + #22 at 72% heat with approaching #8 hexers must NOT holdFire',
       ).toBe(false);
+
+      // (e) Array-order independence for #8 scorch-hexer cap: 2 approaching (402, 405) preceding 2 parked (415, 415)
+      // MUST prioritize the 2 parked casting hexers and yield identical safeCeiling/holdFire to [415, 415, 402, 405].
+      const approachingFirst = [
+        makeAsher({ id: 4747, kind: 'scorch-hexer', simX: 140, simY: 402 }),
+        makeAsher({ id: 4748, kind: 'scorch-hexer', simX: 220, simY: 405 }),
+        makeAsher({ id: 4749, kind: 'scorch-hexer', simX: 320, simY: 415 }),
+        makeAsher({ id: 4750, kind: 'scorch-hexer', simX: 400, simY: 415 }),
+      ];
+      const parkedFirst = [
+        approachingFirst[2]!,
+        approachingFirst[3]!,
+        approachingFirst[0]!,
+        approachingFirst[1]!,
+      ];
+      const decApproachingFirst = makeThrottle('ashlance', approachingFirst, 72, 100, govCards);
+      const decParkedFirst = makeThrottle('ashlance', parkedFirst, 72, 100, govCards);
+      expect(
+        decApproachingFirst.safeCeiling,
+        '[402,405,415,415] must match [415,415,402,405] safeCeiling (prioritize parked casting hexers)',
+      ).toBeCloseTo(decParkedFirst.safeCeiling, 6);
+      expect(
+        decApproachingFirst.holdFire,
+        '[402,405,415,415] must match [415,415,402,405] holdFire',
+      ).toBe(decParkedFirst.holdFire);
+
+      // Real 60Hz stepSim trial: ashlance + #22 facing [402, 405, 415, 415] (2 approaching ahead of 2 spitting parked hexers)
+      const orderSim = createSimState(20261206, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+        enableUpgrades: false,
+        maxHp: 4000,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+      });
+      orderSim.tide = 9;
+      expect(applyUpgradeCard(orderSim, 'chassis-redline-governor', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      const orderFront = spawnAsherFromSpec(orderSim, makeDataAsherSpec('ash-dragger', 9), TURRET_X, [], 560);
+      orderFront.hp = 5_000_000;
+      orderFront.maxHp = 5_000_000;
+      orderFront.speed = 0;
+      orderFront.vy = 0;
+      orderFront.kbResist = 1;
+      const hexerSpec = makeDataAsherSpec('scorch-hexer', 9);
+      const app1 = spawnAsherFromSpec(orderSim, { ...hexerSpec, maxHp: 5_000_000, speed: 0 }, 120, [], 402);
+      const app2 = spawnAsherFromSpec(orderSim, { ...hexerSpec, maxHp: 5_000_000, speed: 0 }, 180, [], 405);
+      const park1 = spawnAsherFromSpec(orderSim, { ...hexerSpec, maxHp: 5_000_000, speed: 0 }, 360, [], 415);
+      const park2 = spawnAsherFromSpec(orderSim, { ...hexerSpec, maxHp: 5_000_000, speed: 0 }, 420, [], 415);
+      park1.rangedCooldownTicks = 60;
+      park2.rangedCooldownTicks = 60; // simultaneous +18 heat spike
+      const orderCtrl = bot.createControllerState();
+      let orderOverheats = 0;
+      for (let t = 0; t < 600; t += 1) {
+        const snap = [
+          makeAsher({ id: app1.id, kind: 'scorch-hexer', simX: app1.x, simY: app1.y, hp: app1.hp, maxHp: app1.maxHp }),
+          makeAsher({ id: app2.id, kind: 'scorch-hexer', simX: app2.x, simY: app2.y, hp: app2.hp, maxHp: app2.maxHp }),
+          makeAsher({ id: park1.id, kind: 'scorch-hexer', simX: park1.x, simY: park1.y, hp: park1.hp, maxHp: park1.maxHp }),
+          makeAsher({ id: park2.id, kind: 'scorch-hexer', simX: park2.x, simY: park2.y, hp: park2.hp, maxHp: park2.maxHp }),
+          makeAsher({ id: orderFront.id, kind: 'ash-dragger', simX: orderFront.x, simY: orderFront.y, hp: orderFront.hp, maxHp: orderFront.maxHp }),
+        ];
+        const dec = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: orderSim.tick,
+            tide: 9,
+            hitstopMs: 0,
+            hp: orderSim.hp,
+            maxHp: orderSim.maxHp,
+            hasEngageable: true,
+            ashers: snap,
+            turret: {
+              heat: orderSim.turret.heat,
+              maxHeat: orderSim.turret.spec.maxHeat,
+              overheated: orderSim.turret.overheated,
+              throttleTier: orderSim.turret.throttleTier,
+              inRedlineZone: orderSim.turret.inRedlineZone,
+            },
+          },
+          orderCtrl,
+          govCards,
+        );
+        const nextTier = (
+          dec.action === 'up'
+            ? Math.min(3, orderSim.turret.throttleTier + 1)
+            : dec.action === 'down'
+              ? Math.max(0, orderSim.turret.throttleTier - 1)
+              : orderSim.turret.throttleTier
+        ) as 0 | 1 | 2 | 3;
+        const wasOh = orderSim.turret.overheated;
+        stepSim(orderSim, { aimX: orderFront.x, aimY: orderFront.y, holdFire: !dec.holdFire, throttleTier: nextTier });
+        if (!wasOh && orderSim.turret.overheated) orderOverheats += 1;
+      }
+      expect(orderOverheats, 'ashlance + #22 with [402,405,415,415] hexer ordering must stay 0 overheats').toBe(0);
     });
 
     it('[R47-B4] enforces human-plausible throttle shift & RMB holdFire pacing with 0 overheats on ashlance+#22+#02+#55 and ashrain+#22+#02+#21', () => {
@@ -16796,8 +16888,10 @@ describe('Playtest Harness Regression Suite', () => {
       expect(rainProbe.oneTickHoldPulses, 'ashrain+#22+#02+#21 must emit ZERO 1-tick (17ms) RMB micro-flickers').toBe(0);
       expect(rainProbe.shortHoldPulseRatio, 'ashrain+#22+#02+#21 <=2t RMB pulse ratio must stay <= 0.15').toBeLessThanOrEqual(0.15);
 
-      // Emergency bypass unit proof: opposite-direction shift dwell (>=8t) MUST bypass for imminent overheat,
-      // Boss interrupt telegraph, and emergency barricade breach; RMB holdFire dwell (>=4t) MUST bypass on breach!
+      // Emergency bypass & boundary unit proof: opposite-direction shift dwell (>=12t) MUST block at 11t,
+      // allow at 12t, and bypass for imminent overheat / Boss interrupt telegraph; hot same-direction shift (>=6t)
+      // blocks at 5t and allows at 6t; RMB holdFire dwell (>=4t) bypasses on wall breach; tide transitions & backward
+      // tick resets clear all dwell & pending shift state cleanly!
       const normalUpBlockedCtrl = bot.createControllerState();
       normalUpBlockedCtrl.lastObservedTier = 1;
       normalUpBlockedCtrl.lastHeatRatio = 0.85;
@@ -16819,12 +16913,12 @@ describe('Playtest Harness Regression Suite', () => {
         [],
       );
       expect(downDec.action).toBe('down');
-      // 3 ticks later (tick=103 < 100+8), cooled to 75% in Tier 0 with no emergency -> non-emergency T0->T1 blocked by 8t dwell!
-      const blockedUp = bot.decideThrottleAction(
+      // 11 ticks later (tick=111 < 100+12), cooled to 75% in Tier 0 with no emergency -> non-emergency T0->T1 blocked by 12t dwell!
+      const blockedUp11 = bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
-          tick: 103,
+          tick: 111,
           tide: 10,
           hitstopMs: 0,
           hp: 120,
@@ -16836,14 +16930,52 @@ describe('Playtest Harness Regression Suite', () => {
         normalUpBlockedCtrl,
         [],
       );
-      expect(blockedUp.action, 'non-emergency opposite-direction shift within <8t dwell must be held').toBe('none');
+      expect(blockedUp11.action, 'non-emergency opposite-direction shift at 11t (<12t dwell) must be held').toBe('none');
 
-      // Same 3-tick gap, but Boss ranged_barrage interrupt window active -> MUST bypass 8t dwell and upshift!
+      // Exact 12t boundary (tick=112 === 100+12) -> non-emergency T0->T1 allowed!
+      const allowedUp12 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 112,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4750, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 75, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        normalUpBlockedCtrl,
+        [],
+      );
+      expect(allowedUp12.action, 'non-emergency opposite-direction shift at exact 12t dwell boundary must be allowed').toBe('up');
+
+      // Imminent overheat emergency bypass: 3 ticks after 'up' (tick=115 < 112+12), 95% heat in Tier 1 -> MUST immediately downshift!
+      const overheatBypass = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 115,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4750, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 95, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        normalUpBlockedCtrl,
+        [],
+      );
+      expect(overheatBypass.action, 'imminent overheat (95% in T1) must immediately bypass 12t opposite-direction shift dwell').toBe('down');
+
+      // Boss ranged_barrage interrupt window active 4 ticks after 'down' (tick=119 < 115+12) -> MUST bypass 12t dwell and upshift!
       const bossBypass = bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
-          tick: 104,
+          tick: 119,
           tide: 10,
           hitstopMs: 0,
           hp: 120,
@@ -16865,7 +16997,61 @@ describe('Playtest Harness Regression Suite', () => {
         normalUpBlockedCtrl,
         [],
       );
-      expect(bossBypass.action, 'Boss interrupt telegraph must bypass opposite-direction shift dwell').toBe('up');
+      expect(bossBypass.action, 'Boss interrupt telegraph must bypass 12t opposite-direction shift dwell').toBe('up');
+
+      // Hot same-direction shift gap (>=6t when heatRatio >= 0.55): blocks at 5t, allows at 6t
+      const sameDirCtrl = bot.createControllerState();
+      const hotUp0 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4754, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 60, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        sameDirCtrl,
+        [],
+      );
+      expect(hotUp0.action).toBe('up');
+      const hotUpBlocked5 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 305, // 5t < 6t same-direction gap at heatRatio=0.60 >= 0.55
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4754, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 60, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        sameDirCtrl,
+        [],
+      );
+      expect(hotUpBlocked5.action, 'hot (60%) same-direction shift at 5t (<6t gap) must be held').toBe('none');
+      const hotUpAllowed6 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 306, // exact 6t boundary
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4754, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 60, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        sameDirCtrl,
+        [],
+      );
+      expect(hotUpAllowed6.action, 'hot (60%) same-direction shift at exact 6t boundary must be allowed').toBe('up');
 
       // RMB holdFire dwell (>=4t) holds smoothly across 1-tick micro-cooling, then bypasses immediately on wall breach!
       const holdDwellCtrl = bot.createControllerState();
@@ -16920,6 +17106,86 @@ describe('Playtest Harness Regression Suite', () => {
         ['chassis-redline-governor'],
       );
       expect(holdBreachBypass.holdFire, 'emergency wall breach (simY=660) must immediately bypass RMB holdFire dwell').toBe(false);
+
+      // Cross-tide transition (tide 9 -> 10, tick 5000 -> 5001) & backward tick reset (tick 5000 -> 1)
+      // MUST clear both shift dwell / pending ack AND RMB holdFire dwell cleanly for ALL loadouts (even cardless)!
+      const tideResetCtrl = bot.createControllerState();
+      const endOfTide9 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 5000,
+          tide: 9,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4755, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 96, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        tideResetCtrl,
+        [],
+      );
+      expect(endOfTide9.action).toBe('down');
+      expect(endOfTide9.holdFire).toBe(true);
+      // Next tick is Tide 10 (sim.tick advanced by +1 across upgrade transition, heat cooled to 30%, tier reset to 1)
+      const startOfTide10 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 5001,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4756, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        tideResetCtrl,
+        [],
+      );
+      expect(startOfTide10.action, 'cross-tide transition (9->10 at tick+1) must clear shift dwell & pending ack for Fast-Climb').toBe('up');
+      expect(startOfTide10.holdFire, 'cross-tide transition (9->10 at tick+1) must clear prior-tide RMB holdFire dwell').toBe(false);
+
+      // Backward tick reset (tick 5000 -> 1, e.g. new run / controller reuse) must clear shift dwell & RMB hold dwell!
+      const rewindCtrl = bot.createControllerState();
+      const beforeRewind = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 5000,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4757, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 96, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        rewindCtrl,
+        [],
+      );
+      expect(beforeRewind.action).toBe('down');
+      expect(beforeRewind.holdFire).toBe(true);
+      const afterRewind = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 1,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 4758, kind: 'slag-carapace', simX: 270, simY: 360 })],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        rewindCtrl,
+        [],
+      );
+      expect(afterRewind.action, 'backward tick reset (5000->1) must clear shift dwell & pending ack').toBe('up');
+      expect(afterRewind.holdFire, 'backward tick reset (5000->1) must clear stale RMB holdFire dwell').toBe(false);
     });
 
     it('[R47-B5] applies Commit E3/E4 surge elite 1.22x speed in estimateAsherWorldSpeed and decays gearshiftSameTierFireTicks when hasEngageable is false', () => {
