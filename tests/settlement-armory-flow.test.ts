@@ -126,6 +126,16 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public fillTriangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -148,6 +158,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public clear(): this {
       this.clearCalls += 1;
       this.fillRects.length = 0;
+      this.fillTriangles.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -171,8 +182,16 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.fillRects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
       return this;
     }
-    public fillTriangle(): this {
+    public fillTriangle(
+      x0 = 0,
+      y0 = 0,
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+    ): this {
       this.fillTriangleCalls += 1;
+      this.fillTriangles.push({ x0, y0, x1, y1, x2, y2, color: this.fillColor, alpha: this.fillAlpha });
       return this;
     }
     public strokeRect(): this {
@@ -708,6 +727,16 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     clearCalls: number;
     totalFillRectCalls: number;
     fillTriangleCalls: number;
+    fillTriangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }>;
     fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>;
     fillPathCalls: number;
     strokePathCalls: number;
@@ -7575,7 +7604,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.showcaseBadgeLabel.text).toBe('未解锁试射 · 可解锁 (-80 灰烬)');
     expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
     expect(s.showcaseLaunchLabel.style.color).toBe('#052e16');
-    expect(s.showcaseHintLabel.text).toBe('灰烬充足！点左下角立即解锁并装配此炮');
+    expect(s.showcaseHintLabel.text).toBe('灰烬充足！轻点左下角立即解锁并装配');
     const emeraldLaunchFill = s.overlayGfx.fillRects
       .filter(
         (r) =>
@@ -9846,7 +9875,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.handleArmoryClick(nextCx, nextCy, false);
       scene.update(300, 16.67);
       expect(s.showcaseLaunchLabel.text).toBe('还差 60 灰烬');
-      expect(s.showcaseHintLabel.text).toBe('拖动靶道抢先试射 · 攒够灰烬即可解锁出战');
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 下方左右滑逛全部 6 门炮');
 
       const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
       s.handleArmoryClick(launchCx, launchCy, false);
@@ -9880,7 +9909,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       }
       expect(s.showcaseInsufficientHintMs).toBe(0);
       expect(s.showcaseInsufficientHintText).toBe('');
-      expect(s.showcaseHintLabel.text).toBe('拖动靶道抢先试射 · 攒够灰烬即可解锁出战');
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 下方左右滑逛全部 6 门炮');
       expect(s.showcaseHintLabel.style.color).toBe('#cbd5e1');
 
       // --- Part B: 5 Ash (affordableCount === 0) -> alternative guidance copy + lifecycle clears ---
@@ -11586,6 +11615,380 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       s.events.emit('shutdown');
     } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('60. [Wave-26A] Showcase mobile touch swipe discoverability: pure touch/desktop hint matrix (<= 320px single-line), live touch<->desktop cache invalidation, flanking roster chevrons, and 0 steady-state store.getState() / getCatalogSnapshot()', () => {
+    // --- Part A: Pure computeShowcaseActionState touch vs desktop matrix ---
+    const cases = [
+      {
+        label: 'unlocked_equipped_preview',
+        input: {
+          mode: 'preview' as const,
+          unlocked: true,
+          equipped: true,
+          ash: 20,
+          cost: 0,
+          activeMidRunProgress: false,
+          restartArmed: false,
+        },
+        desktopHint: '拖动靶道试射 · 左右切炮可试射全部 6 门炮',
+        touchHint: '拖动靶道试射 · 下方左右滑切 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+      {
+        label: 'unlocked_equipped_celebration',
+        input: {
+          mode: 'unlock' as const,
+          unlocked: true,
+          equipped: true,
+          ash: 20,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+        },
+        desktopHint: '拖动靶道试射 · 左右切炮可试射全部 6 门炮',
+        touchHint: '拖动靶道试射 · 下方左右滑切 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+      {
+        label: 'unlocked_unequipped_preview',
+        input: {
+          mode: 'preview' as const,
+          unlocked: true,
+          equipped: false,
+          ash: 20,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+        },
+        desktopHint: '拖动靶道试射 · 左右切炮可试射全部 6 门炮',
+        touchHint: '拖动靶道试射 · 下方左右滑切 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+      {
+        label: 'readonly_locked_rich',
+        input: {
+          mode: 'preview' as const,
+          unlocked: false,
+          equipped: false,
+          ash: 200,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+          readOnly: true,
+        },
+        desktopHint: '测试卡池模式不可消耗灰烬 · 仅限实弹试射',
+        touchHint: '测试模式只读 · 下方左右滑试射 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+      {
+        label: 'readonly_locked_poor',
+        input: {
+          mode: 'preview' as const,
+          unlocked: false,
+          equipped: false,
+          ash: 10,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+          readOnly: true,
+        },
+        desktopHint: '测试卡池模式不可消耗灰烬 · 仅限实弹试射',
+        touchHint: '测试模式只读 · 下方左右滑试射 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+      {
+        label: 'locked_affordable_unlock',
+        input: {
+          mode: 'preview' as const,
+          unlocked: false,
+          equipped: false,
+          ash: 100,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+        },
+        desktopHint: '灰烬充足！点左下角立即解锁并装配此炮',
+        touchHint: '灰烬充足！轻点左下角立即解锁并装配',
+        hintColor: '#6ee7b7',
+      },
+      {
+        label: 'locked_insufficient',
+        input: {
+          mode: 'preview' as const,
+          unlocked: false,
+          equipped: false,
+          ash: 20,
+          cost: 80,
+          activeMidRunProgress: false,
+          restartArmed: false,
+        },
+        desktopHint: '拖动靶道抢先试射 · 攒够灰烬即可解锁出战',
+        touchHint: '拖动靶道试射 · 下方左右滑逛全部 6 门炮',
+        hintColor: '#cbd5e1',
+      },
+    ];
+
+    for (const tc of cases) {
+      const omitted = computeShowcaseActionState(tc.input);
+      const desktop = computeShowcaseActionState({ ...tc.input, isTouchMode: false });
+      const touch = computeShowcaseActionState({ ...tc.input, isTouchMode: true });
+
+      expect(omitted, `${tc.label}: omitted === desktop`).toEqual(desktop);
+      expect(desktop.hintText, `${tc.label}: desktop hintText`).toBe(tc.desktopHint);
+      expect(touch.hintText, `${tc.label}: touch hintText`).toBe(tc.touchHint);
+      expect(desktop.hintColor, `${tc.label}: desktop hintColor`).toBe(tc.hintColor);
+      expect(touch.hintColor, `${tc.label}: touch hintColor`).toBe(tc.hintColor);
+
+      // Every single non-hint field remains identical across desktop & touch
+      expect({ ...touch, hintText: desktop.hintText }, `${tc.label}: non-hint parity`).toEqual(desktop);
+
+      // Single-line 11px width budget inside SHOWCASE_MODAL_RECT.w = 476px (<= 320px)
+      expect(estimateCjk11PxWidth(desktop.hintText), `${tc.label}: desktop width`).toBeLessThanOrEqual(320);
+      expect(estimateCjk11PxWidth(touch.hintText), `${tc.label}: touch width`).toBeLessThanOrEqual(320);
+    }
+
+    // --- Part B: Live scene touch <-> desktop switching, cache invalidation, chevrons & 0 steady-state alloc ---
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    let fakeNowMs = 10_000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+
+    type Wave26ASceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      armoryMidRunRestartArmed: boolean;
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      showcaseRenderOptsScratch: {
+        isTouchMode: boolean;
+        activeTurretIndex: number;
+        turretCount: number;
+      };
+      cachedShowcaseActionTouchMode: boolean;
+      resetShowcaseActionCache: () => void;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+    };
+
+    const getRosterChevrons = (s: Wave26ASceneAccess) =>
+      s.overlayGfx.fillTriangles
+        .filter((t) => {
+          const minY = Math.min(t.y0, t.y1, t.y2);
+          const maxY = Math.max(t.y0, t.y1, t.y2);
+          return minY >= 740 && maxY <= 765;
+        })
+        .sort((a, b) => Math.min(a.x0, a.x1, a.x2) - Math.min(b.x0, b.x1, b.x2));
+
+    const laneCx = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5;
+    const laneCy = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave26ASceneAccess;
+      s.openArmory(0);
+      s.openTurretShowcase('ashrain', 'preview', false);
+
+      // 1. Desktop mode initial frame -> desktop hint, isTouchMode=false, 0 chevrons
+      scene.update(84, 16);
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 左右切炮可试射全部 6 门炮');
+      expect(s.showcaseRenderOptsScratch.isTouchMode).toBe(false);
+      expect(getRosterChevrons(s)).toHaveLength(0);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+      // Steady-state desktop frames: 0 store.getState() & 0 getCatalogSnapshot()
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      const snapshotSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot');
+      scene.update(100, 16);
+      scene.update(116, 16);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+
+      // 2. Switch desktop -> touch on the EXACT same turret (no metaStoreRevision bump!) via lane touch tap
+      fakeNowMs += 50;
+      s.input.emit('pointerdown', {
+        id: 41,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 41,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(getStateSpy).toHaveBeenCalledTimes(1); // exactly 1 cache miss for isTouchMode flip
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 下方左右滑切 6 门炮');
+      expect(s.showcaseRenderOptsScratch.isTouchMode).toBe(true);
+      expect(s.cachedShowcaseActionTouchMode).toBe(true);
+      const liveChevrons = getRosterChevrons(s);
+      expect(liveChevrons).toHaveLength(2);
+      expect(liveChevrons[0]!.color).toBe(0x94a3b8);
+      expect(liveChevrons[0]!.alpha).toBeCloseTo(0.9, 6);
+      expect(Math.min(liveChevrons[0]!.y0, liveChevrons[0]!.y1, liveChevrons[0]!.y2)).toBe(749);
+      expect(Math.max(liveChevrons[0]!.y0, liveChevrons[0]!.y1, liveChevrons[0]!.y2)).toBe(755);
+      expect(Math.min(liveChevrons[0]!.x0, liveChevrons[0]!.x1, liveChevrons[0]!.x2)).toBe(152);
+      expect(Math.max(liveChevrons[1]!.x0, liveChevrons[1]!.x1, liveChevrons[1]!.x2)).toBe(388);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+      // Steady-state touch frames: 0 store.getState() & 0 getCatalogSnapshot()
+      getStateSpy.mockClear();
+      snapshotSpy.mockClear();
+      scene.update(200, 16);
+      scene.update(216, 16);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+
+      // 3. Switch touch -> desktop on the EXACT same turret (past mouse-exit quiet window, no metaStoreRevision bump!)
+      fakeNowMs += 700;
+      s.input.emit('pointerdown', {
+        id: 0,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: false,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 0,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: false,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.renderOverlays();
+      expect(getStateSpy).toHaveBeenCalledTimes(1); // exactly 1 cache miss for isTouchMode flip back
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 左右切炮可试射全部 6 门炮');
+      expect(s.showcaseRenderOptsScratch.isTouchMode).toBe(false);
+      expect(s.cachedShowcaseActionTouchMode).toBe(false);
+      expect(getRosterChevrons(s)).toHaveLength(0);
+
+      // Steady-state desktop frames again: 0 store.getState() & 0 getCatalogSnapshot()
+      getStateSpy.mockClear();
+      snapshotSpy.mockClear();
+      scene.update(300, 16);
+      scene.update(316, 16);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
+      getStateSpy.mockRestore();
+      snapshotSpy.mockRestore();
+
+      // 4. Touch mode locked_insufficient -> unlock -> cache reset verification
+      fakeNowMs += 50;
+      s.input.emit('pointerdown', {
+        id: 42,
+        x: nextCx,
+        y: nextCy,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 42,
+        x: nextCx,
+        y: nextCy,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      s.renderOverlays();
+      expect(s.showcaseHintLabel.text).toBe('拖动靶道试射 · 下方左右滑逛全部 6 门炮');
+      expect(s.showcaseHintLabel.style.color).toBe('#cbd5e1');
+
+      scene.getMetaStore().resetForTesting({
+        ash: 100,
+        totalAshEarned: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.renderOverlays();
+      expect(s.showcaseHintLabel.text).toBe('灰烬充足！轻点左下角立即解锁并装配');
+      expect(s.showcaseHintLabel.style.color).toBe('#6ee7b7');
+
+      s.resetShowcaseActionCache();
+      expect(s.cachedShowcaseActionTouchMode).toBe(false);
+      s.events.emit('shutdown');
+
+      // 5. Read-only (?cards=all) live touch vs desktop hint parity
+      win.location.search = '?cards=all';
+      win.localStorage = createMemoryStorage();
+      const roScene = new AshtideScene();
+      roScene.create();
+      const rs = roScene as unknown as Wave26ASceneAccess;
+      rs.openArmory(0);
+      rs.openTurretShowcase('ridgebreaker', 'preview', false);
+      rs.renderOverlays();
+      expect(rs.showcaseHintLabel.text).toBe('测试卡池模式不可消耗灰烬 · 仅限实弹试射');
+      expect(getRosterChevrons(rs)).toHaveLength(0);
+
+      fakeNowMs += 50;
+      rs.input.emit('pointerdown', {
+        id: 43,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      rs.input.emit('pointerup', {
+        id: 43,
+        x: laneCx,
+        y: laneCy,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      rs.renderOverlays();
+      expect(rs.showcaseHintLabel.text).toBe('测试模式只读 · 下方左右滑试射 6 门炮');
+      expect(getRosterChevrons(rs)).toHaveLength(2);
+      rs.events.emit('shutdown');
+    } finally {
+      perfSpy.mockRestore();
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
     }
