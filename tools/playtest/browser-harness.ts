@@ -111,7 +111,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
     coldBoreHotThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 54,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 50,
     coldBorePassiveCoolMult:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
     aegisShieldCost:

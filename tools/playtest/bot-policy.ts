@@ -509,7 +509,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
       : 1.12;
-  // [R46-5 / R47-A] Commit 5B #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 54% hot, 0.90x passive cool)
+  // [R46-5 / R47-A / R76-D6] Commit 5I #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 50% hot, 0.90x passive cool)
   const COLD_BORE_COLD_THRESHOLD =
     typeof cardConstants?.coldBoreColdThreshold === 'number' &&
     Number.isFinite(cardConstants.coldBoreColdThreshold)
@@ -519,7 +519,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.coldBoreHotThreshold === 'number' &&
     Number.isFinite(cardConstants.coldBoreHotThreshold)
       ? Math.min(99, Math.max(COLD_BORE_COLD_THRESHOLD + 5, cardConstants.coldBoreHotThreshold))
-      : 54;
+      : 50;
   const COLD_BORE_PASSIVE_COOL_MULT =
     typeof cardConstants?.coldBorePassiveCoolMult === 'number' &&
     Number.isFinite(cardConstants.coldBorePassiveCoolMult)
@@ -601,6 +601,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       'ballistics-capacitor-strike',
       'survival-weld-drone-bay',
     ],
+    'ballistics-sniper-horizon': ['survival-weld-drone-bay'],
     'ballistics-terminal-execution': [
       'ballistics-capacitor-strike',
       'survival-weld-drone-bay',
@@ -622,6 +623,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       'chassis-redline-governor',
       'survival-emergency-purge-shield',
     ],
+    'chassis-gearshift-surge': ['survival-weld-drone-bay'],
     'chassis-overheat-blast': [
       'chassis-cryo-inversion-core',
       'chassis-furnace-overpressure',
@@ -648,7 +650,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     'survival-weld-drone-bay': [
       'ballistics-capacitor-strike',
       'ballistics-cluster-cinderlets',
+      'ballistics-sniper-horizon',
       'ballistics-terminal-execution',
+      'chassis-gearshift-surge',
       'survival-aegis-discharge',
       'survival-emergency-purge-shield',
       'survival-kinetic-bulwark-slam',
@@ -735,12 +739,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     'ballistics-shrapnel-deathburst': ['cinderlob'],
     'ballistics-skewer-rupture': ['ashrain', 'cinderlob', 'mawbore'],
     'ballistics-slag-mine-stake': ['cinderlob'],
-    'ballistics-sniper-horizon': ['cinderlob', 'mawbore'],
+    'ballistics-sniper-horizon': ['cinderlob', 'mawbore', 'tidereel'],
     'ballistics-terminal-execution': ['ashrain', 'cinderlob', 'mawbore'],
     'ballistics-trifurcate-prism': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
     'ballistics-vacuum-slipstream': ['ashrain', 'cinderlob', 'mawbore', 'ridgebreaker'],
     'chassis-alternating-barrels': ['ashrain', 'ridgebreaker'],
     'chassis-charge-capacitor': ['ashlance', 'cinderlob', 'ridgebreaker', 'tidereel'],
+    'chassis-cold-bore-chamber': ['cinderlob'],
     'chassis-furnace-overpressure': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
     'chassis-overheat-blast': ['cinderlob', 'mawbore'],
     'chassis-redline-governor': ['cinderlob', 'mawbore', 'ridgebreaker'],
