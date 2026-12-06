@@ -1621,7 +1621,7 @@ function buildR44Over512EntitiesScenario(seed: number): SimState {
     hitFlashMs: 0,
   });
 
-  // 449 initial movers -> 490 total initial (<512), dynamically crossing 512 mid-run via wave spawns -> 569+
+  // 449 initial movers -> 490 total initial (<512), dynamically crossing 512 mid-run via tide spawns -> 569+
   for (let i = 0; i < 449; i += 1) {
     const spec = i % 5 === 0 ? arSpec : drSpec;
     const x = ROAD_LEFT + 20 + ((i * 37) % 400);
@@ -1852,5 +1852,687 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       accB.toString(16).padStart(8, '0'),
       'alternating SimState B (120 ticks) must match isolated deeb7b7 rolling hash',
     ).toBe('d5a14347');
+  }, 30_000);
+
+  it('[R44-D1 R2 · P0-1] preserves exact partPackRatio side-effect ordering in tryCompressStationaryChainForBoss across primary and dual-boundary variants', () => {
+    const spSpec = makeDataAsherSpec('ember-spitter', 15);
+    const drSpec = makeDataAsherSpec('ash-dragger', 15);
+    const makeEmptyBossSim = (seed: number): SimState =>
+      createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: (tide) => ({
+          tide,
+          name: 'AuditRepro',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...spSpec, maxHp: 500_000 },
+              count: 1,
+              spawnIntervalTicks: 999_999,
+              startDelayTicks: 999_999,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+
+    // 1. Primary 5-entity repro (m1 id=1 blocks u before boss2 id=3 can lower partPackRatio to 0.62)
+    {
+      const state = makeEmptyBossSim(7001);
+      const stopRange325 = DEFENSE_LINE_Y - 325;
+      state.ashers.push(
+        {
+          id: 1,
+          kind: drSpec.id,
+          name: drSpec.name,
+          archetype: drSpec.archetype,
+          x: 255,
+          y: 325,
+          vx: 0,
+          vy: 40,
+          radius: 12,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 40,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 2,
+          kind: 'tidebringer-ashencrown',
+          name: 'Boss1',
+          archetype: 'warden',
+          x: 200,
+          y: 325,
+          vx: 0,
+          vy: 24,
+          radius: 51,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 24,
+          contactDamage: 0,
+          reward: 100,
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 3,
+          kind: 'tidebringer-ashencrown',
+          name: 'Boss2',
+          archetype: 'warden',
+          x: 285,
+          y: 335,
+          vx: 0,
+          vy: 24,
+          radius: 51,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 24,
+          contactDamage: 0,
+          reward: 100,
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 4,
+          kind: 'ember-spitter',
+          name: spSpec.name,
+          archetype: spSpec.archetype,
+          x: 230,
+          y: 325,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spSpec.speed,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange: stopRange325,
+          rangedAttackIntervalTicks: 999_999,
+          rangedCooldownTicks: 999_999,
+        },
+        {
+          id: 5,
+          kind: 'ember-spitter',
+          name: spSpec.name,
+          archetype: spSpec.archetype,
+          x: 250,
+          y: 325,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spSpec.speed,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange: stopRange325,
+          rangedAttackIntervalTicks: 999_999,
+          rangedCooldownTicks: 999_999,
+        },
+      );
+      state.nextEntityId = 6;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const s = state.ashers.find((a) => a.id === 4)!;
+      const u = state.ashers.find((a) => a.id === 5)!;
+      expect(s.x, 'primary P0-1 s.x must match 5c7afe0 baseline').toBe(230.96);
+      expect(u.x, 'primary P0-1 u.x must match 5c7afe0 baseline').toBe(248.32);
+      expect(hashSimState(state), 'primary P0-1 hash must match 5c7afe0 baseline').toBe('39a5de3a');
+    }
+
+    // 2. Dual-boundary variants:
+    //    - Boss3 zeros step in the Boss loop before non-boss loop runs
+    //    - m2 (id=5, later mi) sits in earlier Y-band 9, while m1 (earlyMoverId) sits in later Y-band 10
+    const buildDualBoundary = (earlyMoverId: number): SimState => {
+      const state = makeEmptyBossSim(7005);
+      const yBase = 350;
+      const stopRange = DEFENSE_LINE_Y - yBase;
+      state.ashers.push(
+        {
+          id: earlyMoverId,
+          kind: drSpec.id,
+          name: drSpec.name,
+          archetype: drSpec.archetype,
+          x: 255,
+          y: yBase + 5,
+          vx: 0,
+          vy: 40,
+          radius: 12,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 40,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 2,
+          kind: 'tidebringer-ashencrown',
+          name: 'Boss1',
+          archetype: 'warden',
+          x: 200,
+          y: yBase,
+          vx: 0,
+          vy: 24,
+          radius: 51,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 24,
+          contactDamage: 0,
+          reward: 100,
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 3,
+          kind: 'tidebringer-ashencrown',
+          name: 'Boss2',
+          archetype: 'warden',
+          x: 285,
+          y: yBase + 10,
+          vx: 0,
+          vy: 24,
+          radius: 51,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 24,
+          contactDamage: 0,
+          reward: 100,
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 4,
+          kind: 'tidebringer-ashencrown',
+          name: 'Boss3',
+          archetype: 'warden',
+          x: 286,
+          y: yBase,
+          vx: 0,
+          vy: 24,
+          radius: 51,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 24,
+          contactDamage: 0,
+          reward: 100,
+          isBoss: true,
+          entranceComplete: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 5,
+          kind: drSpec.id,
+          name: drSpec.name,
+          archetype: drSpec.archetype,
+          x: 255,
+          y: yBase - 2,
+          vx: 0,
+          vy: 40,
+          radius: 12,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 40,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        },
+        {
+          id: 6,
+          kind: 'ember-spitter',
+          name: spSpec.name,
+          archetype: spSpec.archetype,
+          x: 230,
+          y: yBase,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spSpec.speed,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange,
+          rangedAttackIntervalTicks: 999_999,
+          rangedCooldownTicks: 999_999,
+        },
+        {
+          id: 7,
+          kind: 'ember-spitter',
+          name: spSpec.name,
+          archetype: spSpec.archetype,
+          x: 250,
+          y: yBase,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spSpec.speed,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange,
+          rangedAttackIntervalTicks: 999_999,
+          rangedCooldownTicks: 999_999,
+        },
+      );
+      state.nextEntityId = 10;
+      return state;
+    };
+
+    const blockedState = buildDualBoundary(1);
+    stepSim(blockedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(blockedState.ashers.find((a) => a.id === 6)!.x).toBe(230.96);
+    expect(blockedState.ashers.find((a) => a.id === 7)!.x).toBe(248.32);
+    expect(
+      hashSimState(blockedState),
+      'dual-boundary blocked (m1 id=1 in later band 10, boss3 zeros step) must match 5c7afe0',
+    ).toBe('fe5507ce');
+
+    const allowedState = buildDualBoundary(8);
+    stepSim(allowedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(allowedState.ashers.find((a) => a.id === 6)!.x).toBe(232.6);
+    expect(allowedState.ashers.find((a) => a.id === 7)!.x).toBe(249.95999999999998);
+    expect(
+      hashSimState(allowedState),
+      'dual-boundary allowed (m1 id=8 > boss2 id=3) must still apply partPackRatio=0.62 matching 5c7afe0',
+    ).toBe('157cf09e');
+  });
+
+  it('[R44-D1 R2 · P1-1] preserves 1e-9 ULP tolerance on stationary Y-envelope early exits', () => {
+    const spSpec = makeDataAsherSpec('ember-spitter', 15);
+    const drSpec = makeDataAsherSpec('ash-dragger', 15);
+    const exactAy = 140;
+    const maxReq = 20 * 0.68;
+    const exactUY = exactAy - maxReq; // 126.4 -> fl(ay - maxReq) === exactUY while exactUY - ay > -maxReq
+
+    const state = createSimState(7011, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: 'P11Repro',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...spSpec, maxHp: 500_000 },
+            count: 1,
+            spawnIntervalTicks: 999_999,
+            startDelayTicks: 999_999,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    state.ashers.push(
+      {
+        id: 1,
+        kind: drSpec.id,
+        name: drSpec.name,
+        archetype: drSpec.archetype,
+        x: 270,
+        y: exactAy,
+        vx: 0,
+        vy: 1e-16,
+        radius: 10,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 1e-16,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: 2,
+        kind: drSpec.id,
+        name: drSpec.name,
+        archetype: drSpec.archetype,
+        x: 262,
+        y: exactAy + 0.1,
+        vx: 0,
+        vy: 1e-16,
+        radius: 10,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 1e-16,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: 3,
+        kind: 'ember-spitter',
+        name: spSpec.name,
+        archetype: spSpec.archetype,
+        x: 270.5,
+        y: exactUY,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: DEFENSE_LINE_Y - exactUY,
+        rangedAttackIntervalTicks: 999_999,
+        rangedCooldownTicks: 999_999,
+      },
+    );
+    state.nextEntityId = 4;
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      state.ashers[0]!.x,
+      'ULP boundary stationary clamp must prevent +3.50px tunneling drift',
+    ).toBe(270.4999995539597);
+    expect(hashSimState(state), 'P1-1 ULP boundary hash must match 5c7afe0 baseline').toBe(
+      '10a8159a',
+    );
+
+    const source = readFileSync(SIM_ENGINE_SRC_PATH, 'utf8');
+    const clampStatSrc = extractMethodBody(source, 'function clampLateralStepAgainstStationary(');
+    const wallEscapeSrc = extractMethodBody(source, 'function isWallMergeEscapeClear(');
+    const sepPairsSrc = extractMethodBody(source, 'function runSepPassMovingPairs(');
+    const brakeSweepSrc = extractMethodBody(source, 'function runPostPassTrafficBrakeSweep(');
+    const precompClustersSrc = extractMethodBody(source, 'function precomputeStationaryClusters(');
+
+    expect(
+      clampStatSrc.includes('ay + maxReq + 1e-9 < statIndexMinY || ay - maxReq - 1e-9 > statIndexMaxY'),
+      'clampLateralStepAgainstStationary must guard Y-envelope early exit with 1e-9 ULP tolerance',
+    ).toBe(true);
+    expect(
+      wallEscapeSrc.includes('uy + sMaxDy + 1e-9 >= statIndexMinY && uy - sMaxDy - 1e-9 <= statIndexMaxY'),
+      'isWallMergeEscapeClear must guard Y-envelope check with 1e-9 ULP tolerance',
+    ).toBe(true);
+    expect(
+      sepPairsSrc.includes('ay + (ar + statMaxR) * 0.68 + 1e-9 >= statYLow') &&
+        sepPairsSrc.includes('by - (br + statMaxR) * 0.68 - 1e-9 <= statYHigh'),
+      'runSepPassMovingPairs must guard aInStatY/bInStatY with 1e-9 ULP tolerance',
+    ).toBe(true);
+    expect(
+      brakeSweepSrc.includes('by + sMaxDy + 1e-9 >= statIndexMinY && by - sMaxDy - 1e-9 <= statIndexMaxY'),
+      'runPostPassTrafficBrakeSweep must guard Y-envelope check with 1e-9 ULP tolerance',
+    ).toBe(true);
+    expect(
+      precompClustersSrc.includes('a.y + maxReach + 1e-9 < statMinY || a.y - maxReach - 1e-9 > statMaxY'),
+      'precomputeStationaryClusters must guard Y-envelope early exit with 1e-9 ULP tolerance',
+    ).toBe(true);
+  });
+
+  it('[R44-D1 R2 · P1-2 & P2-1] lazily caches packed/outer-stop mover slots per mi for sparse spitters + 452 movers and avoids duplicate statSortedByXScratch sort', () => {
+    const buildSparseSpitter452State = (): SimState => {
+      const spSpec = makeDataAsherSpec('ember-spitter', 15);
+      const drSpec = makeDataAsherSpec('ash-dragger', 15);
+      const stopY = 400;
+      const state = createSimState(7003, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: (tide) => ({
+          tide,
+          name: 'AuditRepro',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...spSpec, maxHp: 500_000 },
+              count: 1,
+              spawnIntervalTicks: 999_999,
+              startDelayTicks: 999_999,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      for (let i = 0; i < 2; i += 1) {
+        state.ashers.push({
+          id: state.nextEntityId++,
+          kind: 'ember-spitter',
+          name: spSpec.name,
+          archetype: spSpec.archetype,
+          x: TURRET_X - 18 + i * 36,
+          y: stopY,
+          vx: 0,
+          vy: 0,
+          radius: spSpec.radius,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spSpec.speed,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange: DEFENSE_LINE_Y - stopY,
+          rangedAttackIntervalTicks: 999_999,
+          rangedCooldownTicks: 999_999,
+        });
+      }
+      state.ashers.push({
+        id: state.nextEntityId++,
+        kind: 'tidebringer-ashencrown',
+        name: 'Boss',
+        archetype: 'warden',
+        x: TURRET_X,
+        y: stopY - 80,
+        vx: 0,
+        vy: 24,
+        radius: 51,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 24,
+        contactDamage: 0,
+        reward: 100,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+      for (let i = 0; i < 452; i += 1) {
+        const nearSpitter = i < 2;
+        const x = nearSpitter
+          ? TURRET_X + (i === 0 ? -45 : 45)
+          : ROAD_LEFT + 20 + ((i * 37) % 400);
+        const y = nearSpitter ? stopY - 2 : 20 + ((i * 29) % 720);
+        state.ashers.push({
+          id: state.nextEntityId++,
+          kind: drSpec.id,
+          name: drSpec.name,
+          archetype: drSpec.archetype,
+          x,
+          y,
+          vx: 0,
+          vy: 12,
+          radius: drSpec.radius,
+          hp: 500_000,
+          maxHp: 500_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 12,
+          contactDamage: 0,
+          reward: 1,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      return state;
+    };
+
+    // Structural guards for P1-2 (lazy per-mi cache) & P2-1 (no duplicate statSortedByXScratch sort)
+    const source = readFileSync(SIM_ENGINE_SRC_PATH, 'utf8');
+    expect(
+      source.includes('packedMoverAllReadyGen') || source.includes('outerStopMoverAllReadyGen'),
+      'engine.ts must replace global O(M^2) all-ready precomputation with lazy per-mi slot generations',
+    ).toBe(false);
+    const lazyPackedSrc = extractMethodBody(source, 'function ensurePackedMoverOnlyFor(');
+    const lazyOuterSrc = extractMethodBody(source, 'function ensureOuterStopMoverFor(');
+    const bumpMoverGenSrc = extractMethodBody(source, 'function bumpPackedMoverOnlyGen(');
+    const ensureCapSrc = extractMethodBody(source, 'function ensureGridCapacity(');
+    const precompClustersSrc = extractMethodBody(source, 'function precomputeStationaryClusters(');
+
+    expect(
+      lazyPackedSrc.includes('packedMoverOnlySlotGen[mi]') &&
+        lazyPackedSrc.includes('collectSortedYBands('),
+      'ensurePackedMoverOnlyFor must lazily compute per mi via collectSortedYBands',
+    ).toBe(true);
+    expect(
+      lazyOuterSrc.includes('outerStopMoverSlotGen[mi]') &&
+        lazyOuterSrc.includes('collectSortedYBands('),
+      'ensureOuterStopMoverFor must lazily compute per mi via collectSortedYBands',
+    ).toBe(true);
+    expect(
+      bumpMoverGenSrc.includes('packedMoverOnlySlotGen.fill(0)') &&
+        bumpMoverGenSrc.includes('outerStopMoverSlotGen.fill(0)'),
+      'bumpPackedMoverOnlyGen wrap-around must zero both per-mi slot generation arrays',
+    ).toBe(true);
+    expect(
+      ensureCapSrc.includes('packedMoverOnlySlotGen = new Int32Array(cap)') &&
+        ensureCapSrc.includes('outerStopMoverSlotGen = new Int32Array(cap)'),
+      'ensureGridCapacity must resize both per-mi slot generation arrays',
+    ).toBe(true);
+    expect(
+      precompClustersSrc.includes('statSortedByXScratch[sIdx] = sIdx'),
+      'precomputeStationaryClusters must reuse statSortedByXScratch already sorted in separateMovingAshers',
+    ).toBe(false);
+
+    // Warm up JIT, then measure 100 ticks of sparse 2 spitters + 1 Boss + 452 movers
+    const warm = buildSparseSpitter452State();
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(warm, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    const state = buildSparseSpitter452State();
+    const times: number[] = [];
+    for (let t = 0; t < 120; t += 1) {
+      const t0 = performance.now();
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const dt = performance.now() - t0;
+      if (t >= 20) times.push(dt);
+    }
+    expect(
+      hashSimState(state),
+      'sparse 1 Boss + 2 spitters + 452 movers (120 ticks) must match 5c7afe0 golden hash',
+    ).toBe('98debc3a');
+    times.sort((a, b) => a - b);
+    const avgMs = times.reduce((acc, v) => acc + v, 0) / times.length;
+    const p95Ms = times[Math.floor(times.length * 0.95)]!;
+    expect(avgMs, `sparse 452-mover avg=${avgMs.toFixed(3)}ms exceeded 2.0ms budget`).toBeLessThan(
+      2.0,
+    );
+    expect(p95Ms, `sparse 452-mover p95=${p95Ms.toFixed(3)}ms exceeded 4.0ms budget`).toBeLessThan(
+      4.0,
+    );
   }, 30_000);
 });
