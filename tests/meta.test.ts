@@ -10894,6 +10894,540 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(readErrWrites).toBe(0);
     expect(sReadErrBacking.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
   });
+
+  it('C1a [P0]: recoverFromReadError preserves verified baseline ash, selectedTurretId, and queued mutations when recovering onto corrupted/tampered storage while monotonically merging salvaged progress', () => {
+    const verifiedBaseline = migrateAndSanitizeMetaSave({
+      ash: 420,
+      totalAshEarned: 600,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 300 },
+    });
+
+    // 1a. Partial readError (future.bak throws SecurityError), NO pending mutations ->
+    //     disk becomes partial-salvage corrupt envelope missing ash & selectedTurretId ->
+    //     syncFromStorage() preserves ash:420 & selectedTurretId:'ridgebreaker', merges higher stats, heals disk.
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, verifiedBaseline);
+      let blockFutureRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Future archive read denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(420);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('SecurityError');
+
+      const partialCorruptRaw = JSON.stringify({
+        v: 2,
+        checksum: 'deadbeef',
+        payload: { stats: { runsCompleted: 6, bestTide: 14 } },
+      });
+      backing.setItem(META_SAVE_KEY, partialCorruptRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, partialCorruptRaw);
+
+      blockFutureRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(420);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+      expect(store.getState().stats.runsCompleted).toBe(6);
+      expect(store.getState().stats.bestTide).toBe(14);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(420);
+      expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
+      expect(reloaded.data.stats.runsCompleted).toBe(6);
+      expect(reloaded.data.stats.bestTide).toBe(14);
+    }
+
+    // 1b. Partial readError (.bak throws SecurityError), NO pending mutations ->
+    //     disk becomes tampered envelope with ash:"bad" & selectedTurretId:"ashrain" + salvaged unlock ->
+    //     next mutation (purchaseBonus) recovers cleanly without zeroing ash or dropping the purchase.
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, verifiedBaseline);
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup read denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      const tamperedRaw = JSON.stringify({
+        v: 2,
+        checksum: 'badchecksum',
+        payload: {
+          ash: 'bad',
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'cinderlob'],
+          stats: { runsCompleted: 9 },
+        },
+      });
+      backing.setItem(META_SAVE_KEY, tamperedRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, tamperedRaw);
+
+      blockBackupRead = false;
+      const buyRes = store.purchaseBonus('hull_reinforce'); // cost 20 -> 400
+      expect(buyRes.ok).toBe(true);
+      expect(buyRes.costSpent).toBe(20);
+      expect(buyRes.newAshBalance).toBe(400);
+      expect(store.getState().ash).toBe(400);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(store.getState().unlockedTurretIds).toContain('cinderlob');
+      expect(store.getState().stats.runsCompleted).toBe(9);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(400);
+      expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
+      expect(reloaded.data.bonusLevels.hull_reinforce).toBe(1);
+      expect(reloaded.data.unlockedTurretIds).toContain('cinderlob');
+    }
+
+    // 1c. Partial readError (future.bak throws SecurityError) WITH queued purchaseBonus + purchaseTurret +
+    //     selectTurret + settleRun -> disk becomes tampered envelope with ash:0 & selectedTurretId:"ashrain"
+    //     + higher salvaged bonus/unlock/stats -> syncFromStorage() replays ALL queued mutations on verified baseline!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, verifiedBaseline);
+      let blockFutureRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Future archive read denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+
+      // Queue 4 distinct mutations while readError is active (0 disk writes)
+      const bonusRes = store.purchaseBonus('hull_reinforce'); // -20 -> 400
+      expect(bonusRes.ok).toBe(true);
+      const turretRes = store.purchaseTurret('mawbore'); // -120 -> 280, selects mawbore
+      expect(turretRes.ok).toBe(true);
+      const selectRes = store.selectTurret('ridgebreaker'); // switches back to ridgebreaker
+      expect(selectRes.ok).toBe(true);
+      const runSettlement = store.settleRun({ outcome: 'defeat', finalTide: 5, kills: 100 });
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('SecurityError');
+
+      const expectedAsh = 420 - 20 - 120 + runSettlement.totalAshEarned;
+      expect(store.getState().ash).toBe(expectedAsh);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // Corrupt primary & .bak with tampered envelope containing valid-shaped ash:0 & selectedTurretId:'ashrain'
+      // plus higher monotonic salvaged progress (ashlance unlock, cooling_manifold:1, runsCompleted:8, bestTide:15)
+      const tamperedZeroAshRaw = JSON.stringify({
+        v: 2,
+        checksum: '00000000',
+        payload: {
+          ash: 0,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'ashlance'],
+          bonusLevels: { cooling_manifold: 1 },
+          stats: { runsCompleted: 8, bestTide: 15 },
+        },
+      });
+      backing.setItem(META_SAVE_KEY, tamperedZeroAshRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, tamperedZeroAshRaw);
+
+      blockFutureRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      const st = store.getState();
+      expect(st.ash).toBe(expectedAsh);
+      expect(st.selectedTurretId).toBe('ridgebreaker');
+      expect(st.bonusLevels.hull_reinforce).toBe(1);
+      expect(st.bonusLevels.cooling_manifold).toBe(1);
+      expect(st.unlockedTurretIds).toContain('ridgebreaker');
+      expect(st.unlockedTurretIds).toContain('mawbore');
+      expect(st.unlockedTurretIds).toContain('ashlance');
+      expect(st.stats.runsCompleted).toBe(9); // max(5, 8) + 1 queued settleRun
+      expect(st.stats.bestTide).toBe(15);
+      expect(st.stats.totalKills).toBe(400); // 300 + 100
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(expectedAsh);
+      expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
+      expect(reloaded.data.bonusLevels.hull_reinforce).toBe(1);
+      expect(reloaded.data.bonusLevels.cooling_manifold).toBe(1);
+      expect(reloaded.data.unlockedTurretIds).toContain('mawbore');
+      expect(reloaded.data.unlockedTurretIds).toContain('ashlance');
+    }
+
+    // 1d. Tampered envelope with inflated ash (999999) NEVER overrides a verified baseline's ash (420)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, verifiedBaseline);
+      let blockFutureRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Future archive read denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      const inflatedTamperRaw = JSON.stringify({
+        v: 2,
+        checksum: 'badbeef0',
+        payload: {
+          ash: 999999,
+          selectedTurretId: 'ashrain',
+          stats: { runsCompleted: 7 },
+        },
+      });
+      backing.setItem(META_SAVE_KEY, inflatedTamperRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, inflatedTamperRaw);
+
+      blockFutureRead = false;
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(420);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().stats.runsCompleted).toBe(7);
+      expect(store.getLastSaveResult().ok).toBe(true);
+    }
+
+    // 1e. Partial readError boot onto tampered envelope (repaired_corrupt, salvaged ash:150, ridgebreaker)
+    //     + queued purchaseBonus -> disk later loses ash & selectedTurretId -> still preserved via hasValidAsh/hasValidSelectedTurret!
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({
+          v: 2,
+          checksum: 'bad0',
+          payload: {
+            ash: 150,
+            selectedTurretId: 'ridgebreaker',
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            stats: { runsCompleted: 3 },
+          },
+        }),
+      );
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup read denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getState().ash).toBe(150);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true); // queued: -20 -> 130
+
+      // Replace primary with partial tampered payload lacking ash & selectedTurretId; .bak is garbage
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ v: 2, checksum: 'bad1', payload: { stats: { runsCompleted: 7 } } }),
+      );
+      backing.setItem(META_SAVE_BACKUP_KEY, '{broken');
+
+      blockBackupRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(130);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(store.getState().stats.runsCompleted).toBe(7);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+    }
+  });
+
+  it('C1a [P0/P1]: full readError boot recovers salvaged ash & selectedTurretId from corrupted disk, replays queued offline mutations, and sets repaired_corrupt before heal persists', () => {
+    const salvagedCorruptRaw = JSON.stringify({
+      v: 2,
+      checksum: 'deadbeef',
+      payload: {
+        ash: 100,
+        totalAshEarned: 180,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, bestTide: 8 },
+      },
+    });
+
+    // 2a. Full readError boot in readOnly mode -> recovers salvaged ash:100 & selectedTurretId:'ridgebreaker',
+    //     sets loadStatus:'repaired_corrupt', notifies subscriber, performs 0 writes.
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(META_SAVE_KEY, salvagedCorruptRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, '{unparseable');
+      let blockReads = true;
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockReads) {
+            throw new DOMException('All storage reads denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          writes += 1;
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage, { readOnly: true });
+      expect(store.getLoadStatus()).toBe('fresh');
+      expect(store.getState().ash).toBe(0);
+      const observedStatuses: string[] = [];
+      store.subscribe((_state, catalog) => {
+        observedStatuses.push(catalog.loadStatus);
+      });
+
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getState().ash).toBe(100);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+      expect(store.getState().stats.runsCompleted).toBe(3);
+      expect(observedStatuses).toEqual(['repaired_corrupt']);
+      expect(writes).toBe(0);
+    }
+
+    // 2b. Full readError boot in writable mode + queued offline settleRun & purchaseBonus ->
+    //     under QuotaExceededError on heal write: recovers salvaged 100 + replays offline mutations + keeps repaired_corrupt;
+    //     once quota clears: heals disk cleanly and transitions to 'ok'.
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(META_SAVE_KEY, salvagedCorruptRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, '{unparseable');
+      let blockReads = true;
+      let blockWrites = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockReads) {
+            throw new DOMException('All storage reads denied', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          if (blockWrites) {
+            throw new DOMException('Heal quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('fresh');
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // Offline mutations queued while full readError is active
+      const offlineRun = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash -> 20
+      expect(offlineRun.totalAshEarned).toBeGreaterThanOrEqual(20);
+      const offlineBuy = store.purchaseBonus('hull_reinforce'); // -20 Ash -> 0, hull_reinforce: 1
+      expect(offlineBuy.ok).toBe(true);
+
+      // Reads clear onto corrupted disk while writes still fail with QuotaExceededError
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      const expectedAsh = 100 + offlineRun.totalAshEarned - 20;
+      expect(store.getState().ash).toBe(expectedAsh);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(store.getState().stats.runsCompleted).toBe(4); // 3 salvaged + 1 queued
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+
+      // Quota clears -> next syncFromStorage() flushes healed save and transitions loadStatus to 'ok'
+      blockWrites = false;
+      expect(store.syncFromStorage()).toBe(false); // state unchanged, heal persisted
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(expectedAsh);
+      expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
+      expect(reloaded.data.bonusLevels.hull_reinforce).toBe(1);
+    }
+  });
+
+  it('C1a [P1]: full readError recovery onto completely unparseable corrupt storage transitions loadStatus from fresh to repaired_corrupt (readOnly, quota-blocked heal, and post-heal ok) and notifies subscribers', () => {
+    // 3a. readOnly store: full readError ('fresh') -> completely unparseable primary "{corrupt" & backup "bad" ->
+    //     transitions to 'repaired_corrupt', bumps revision & notifies subscribers even though state is unchanged, 0 writes.
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      backing.setItem(META_SAVE_BACKUP_KEY, 'bad');
+      let blockReads = true;
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockReads) {
+            throw new DOMException('Storage read blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          writes += 1;
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage, { readOnly: true });
+      expect(store.getLoadStatus()).toBe('fresh');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      const observed: Array<{ readonly rev: number; readonly loadStatus: string }> = [];
+      store.subscribe((_st, catalog) => {
+        observed.push({ rev: store.revision, loadStatus: catalog.loadStatus });
+      });
+      const rev0 = store.revision;
+
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(false); // state unchanged (default fresh data)
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getCatalogSnapshot().loadStatus).toBe('repaired_corrupt');
+      expect(store.revision).toBe(rev0 + 1);
+      expect(observed).toEqual([{ rev: rev0 + 1, loadStatus: 'repaired_corrupt' }]);
+      expect(writes).toBe(0);
+
+      // Steady-state O(1) no-op after recovery: 0 bumps, 0 notifications
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.revision).toBe(rev0 + 1);
+      expect(observed.length).toBe(1);
+    }
+
+    // 3b. Writable store: full readError ('fresh') -> unparseable garbage with QuotaExceededError on heal write ->
+    //     loadStatus becomes 'repaired_corrupt' (not 'fresh'), notifies subscribers; then transitions to 'ok' once heal succeeds!
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      backing.setItem(META_SAVE_BACKUP_KEY, 'bad');
+      let blockReads = true;
+      let blockWrites = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockReads) {
+            throw new DOMException('Storage read blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          if (blockWrites) {
+            throw new DOMException('Disk full during heal', 'QuotaExceededError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('fresh');
+      const observed: Array<{ readonly rev: number; readonly loadStatus: string; readonly saveOk: boolean }> = [];
+      store.subscribe((_st, catalog) => {
+        observed.push({
+          rev: store.revision,
+          loadStatus: catalog.loadStatus,
+          saveOk: store.getLastSaveResult().ok,
+        });
+      });
+      const rev0 = store.revision;
+
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getCatalogSnapshot().loadStatus).toBe('repaired_corrupt');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+      expect(store.revision).toBe(rev0 + 1);
+      expect(observed).toEqual([{ rev: rev0 + 1, loadStatus: 'repaired_corrupt', saveOk: false }]);
+
+      // Quota clears -> heal write succeeds -> loadStatus transitions 'repaired_corrupt' -> 'ok' & notifies!
+      blockWrites = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getCatalogSnapshot().loadStatus).toBe('ok');
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(store.revision).toBe(rev0 + 2);
+      expect(observed).toEqual([
+        { rev: rev0 + 1, loadStatus: 'repaired_corrupt', saveOk: false },
+        { rev: rev0 + 2, loadStatus: 'ok', saveOk: true },
+      ]);
+      expect(loadMetaSave(backing, { readOnly: true }).status).toBe('ok');
+
+      // Steady-state no-op afterwards
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.revision).toBe(rev0 + 2);
+      expect(observed.length).toBe(2);
+    }
+
+    // 3c. Writable store when heal write succeeds immediately on unparseable garbage -> heals directly to 'ok'
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      backing.setItem(META_SAVE_BACKUP_KEY, 'bad');
+      let blockReads = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockReads) {
+            throw new DOMException('Storage read blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('fresh');
+      let notifyCount = 0;
+      store.subscribe(() => {
+        notifyCount += 1;
+      });
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(notifyCount).toBe(1);
+      expect(loadMetaSave(backing, { readOnly: true }).status).toBe('ok');
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
