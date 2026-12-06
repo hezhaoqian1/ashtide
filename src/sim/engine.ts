@@ -1860,6 +1860,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
       let selfDmg = round2(rawSelfDmg * incomingMult);
       if (selfDmg > 0) {
         const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
+        const preClampSelfDmg = selfDmg;
         const candidateHp = normalizeHp(hpBefore - selfDmg, state.maxHp);
         const savedByBulkhead = candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events, true);
         if (savedByBulkhead) {
@@ -1874,7 +1875,10 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           0,
           1_000_000_000,
         );
-        state.tideState.hullLossInTide = round2(prevHullLoss + selfDmg);
+        const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+        state.tideState.hullLossInTide = savedByBulkhead
+          ? round2(Math.max(prevHullLoss + preClampSelfDmg, safeMaxHpForLoss * 0.1))
+          : round2(prevHullLoss + selfDmg);
         // Self-burn bypasses Aegis plate, but resets recharge timer if the plate is currently recharging
         if (!cm.aegisReady) {
           const aegisTicks = getAegisRechargeTicks(state);
@@ -3068,7 +3072,8 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
     rawHeat <= 0 ||
     isSimDefeated(state) ||
     state.phase !== 'combat' ||
-    state.turret.overheated
+    state.turret.overheated ||
+    isBulkheadInvulnerableExpansion(state)
   ) {
     return;
   }
@@ -3504,7 +3509,7 @@ function applyDamageToAsher(
       (asher.shredResonanceTicksLeft ?? 0) > 0
         ? clamp(sanitizeFinite(asher.shredResonanceReduction ?? 0, 0, 0, 1), 0, 1)
         : 0;
-    const debuffedShieldDr = shredResDebuff > 0 ? Math.max(0, rawShieldDr - shredResDebuff) : rawShieldDr;
+    const debuffedShieldDr = shredResDebuff > 0 ? clamp(rawShieldDr * (1 - shredResDebuff), 0, 0.95) : rawShieldDr;
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
@@ -7027,12 +7032,15 @@ function fireTurretVolley(
     turret.throttleTier,
     tierSpec.fireRateMult,
   );
+  const missingHpFireRateMult =
+    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
+  const survivalFireRateMult = Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
   const fireRateMult =
     tierFireRateMult *
     tuningFireRateMult *
-    (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-    getCryoHotFireRateMultExpansion(state, heatRatioBeforeShot) *
-    getEmergencyBulkheadFireRateMultExpansion(state);
+    survivalFireRateMult *
+    getCryoHotFireRateMultExpansion(state, heatRatioBeforeShot);
   const heatPerShotMult =
     tierSpec.heatPerShotMult *
     lawHeatPerShotMult *
@@ -8012,6 +8020,7 @@ function resolveProjectileImpact(
     }
     if (
       em.hasShredResonance === true &&
+      !asher.isBoss &&
       asher.shield <= 0 &&
       Math.max(computeEffectiveHardness(asher), sanitizeFinite(asher.hardness, 0, 0, 1)) < clamp(sanitizeFinite(em.shredResonanceMinHardness ?? 0.4, 0.4, 0, 1), 0, 1) - 1e-9
     ) {
@@ -18611,13 +18620,15 @@ function resolveEnemyAttackOnTurret(
   let hullDamaged = false;
   if (remainingDmg > 0) {
     const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
+    const preClampIncomingDmg = remainingDmg;
     const candidateHp = normalizeHp(hpBefore - remainingDmg, state.maxHp);
     if (candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events)) {
       const realizedLoss = Math.max(0, round2(hpBefore - state.hp));
       remainingDmg = realizedLoss;
       state.tideState.breachedInTide += 1;
       const prevHullLoss = sanitizeFinite(state.tideState.hullLossInTide ?? 0, 0, 0, 1_000_000_000);
-      state.tideState.hullLossInTide = round2(prevHullLoss + realizedLoss);
+      const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+      state.tideState.hullLossInTide = round2(Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * 0.1));
       hullDamaged = realizedLoss > 0;
     } else {
       state.hp = candidateHp;
@@ -19307,12 +19318,15 @@ function stepAshersAndBreaches(
         }
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
-        const netHeatOnHit = hasRemainingTideThreats
-          ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
-          : 0;
+        const bulkheadInvuln = isBulkheadInvulnerableExpansion(state);
+        const netHeatOnHit =
+          hasRemainingTideThreats && !bulkheadInvuln
+            ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
+            : 0;
         deferKillVentInAsherStep = false;
         const canApplyHeatFlare =
           netHeatOnHit > 0 &&
+          !bulkheadInvuln &&
           state.hp > 0 &&
           hasRemainingTideThreats &&
           !state.turret.overheated &&

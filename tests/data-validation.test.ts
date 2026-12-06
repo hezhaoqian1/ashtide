@@ -8395,42 +8395,98 @@ describe('Ashtide game data validation', () => {
     expect(live50Res.errors, `[R28-D1] 50-card live bundle must pass with 0 errors: ${live50Res.errors.join(' | ')}`).toEqual([]);
     expect(live50Res.ok).toBe(true);
 
-    // 2. [R28-D2/D3/D4/D5] Non-blocking cross-card & sustain monitors for Batch 3B
+    // 2. [R28-D2/D3/D4/D5 / Commit Q6] Preserve 100% of R28 cross-card & sustain monitors on synthetic pre-Q6 fixtures
+    // AND assert live Q6 Batch 3B clears all 7 resolved warnings (#25 vs #04/#24, #32 x3, #46 minTide=5, #53+#03).
+    const legacy3BMonitorRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) => {
+        if (c.id === 'chassis-slag-bleed-cooler') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined } };
+        }
+        if (c.id === 'chassis-choke-bore-sabot') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'choke_bore_sabot' ? { ...e, heatPerShotMultiplier: 1.16 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'ballistics-shred-resonance') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 3 } };
+        }
+        if (c.id === 'survival-emergency-bulkhead') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'emergency_bulkhead_last_stand' ? { ...e, fireRateBoostMultiplier: 1.45 } : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
+    });
     expect(
-      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-overheat-blast') && w.includes('tidereel')),
-      '[R28-D2] must warn that #25 zero-cooling + #04 breaches 72 AoE DPS on tidereel (80.93)',
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-overheat-blast') && w.includes('tidereel')),
+      '[R28-D2] must warn that pre-Q6 #25 zero-cooling + #04 breaches 72 AoE DPS on tidereel (80.93)',
     ).toBe(true);
     expect(
-      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-furnace-overpressure') && w.includes('ashlance')),
-      '[R28-D2] must warn that #25 zero-cooling + #24 breaches 72 AoE DPS on ashlance (75.50)',
+      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-overheat-blast')),
+      '[Q6 / R28-D2] live #25 conflicts with #04, clearing zero-cooling AoE DPS warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-furnace-overpressure') && w.includes('ashlance')),
+      '[R28-D2] must warn that pre-Q6 #25 zero-cooling + #24 breaches 72 AoE DPS on ashlance (75.40)',
     ).toBe(true);
     expect(
-      live50Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('95.3s')),
-      '[R28-D3] must warn that #32 pushes mawbore 0-tuning T1 overheat to 95.3s (> 38s)',
+      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-furnace-overpressure')),
+      '[Q6 / R28-D2] live #25 conflicts with #24, clearing zero-cooling AoE DPS warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('95.3s')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) pushes mawbore 0-tuning T1 overheat to 95.3s (> 38s)',
     ).toBe(true);
     expect(
-      live50Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('3x')),
-      '[R28-D3] must warn that #32 + 3x cooling-fins gives mawbore infinite T1 sustain',
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('3x')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) + 3x cooling-fins gives mawbore infinite T1 sustain',
     ).toBe(true);
     expect(
-      live50Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('chassis-redline-governor') && w.includes('ashrain')),
-      '[R28-D3] must warn that #32 + #22 gives ashrain > 38s Redline hover (105.7s)',
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('chassis-redline-governor') && w.includes('ashrain')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) + #22 gives ashrain > 38s Redline hover (105.7s)',
     ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot')),
+      '[Q6 / R28-D3] live #32 (1.40x heat) clears all 3 Tier-1 sustain & Redline hover warnings',
+    ).toBe(false);
     expect(
       live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
-      '[R28-D4] must warn that #45 lacks a status-source prerequisite (cold-draft pure debuff on non-burn turrets)',
+      '[R28-D4] static monitor warns on #45 until validate.ts recognizes broader 6-family runtime status-source gate',
     ).toBe(true);
     expect(
-      live50Res.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('T4') && w.includes('T5')),
-      '[R28-D4] must warn that #46 minTide=3 drafts into T4 with 0 shielded/hard (>=0.40) targets (earliest T5)',
+      legacy3BMonitorRes.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('T4') && w.includes('T5')),
+      '[R28-D4] must warn that pre-Q6 #46 minTide=3 drafts into T4 with 0 shielded/hard (>=0.40) targets (earliest T5)',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('ballistics-shred-resonance')),
+      '[Q6 / R28-D4] live #46 minTide=5 clears Tide-4 0-target brick draft warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
+      '[R28-D5] must warn that pre-Q6 #53 (1.45x FR) stacks with #03 missing_hp_overdrive >= 3.0x T1',
     ).toBe(true);
     expect(
       live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
-      '[R28-D5] must warn that #53 1-HP cheat-death stacks with #03 missing_hp_overdrive',
-    ).toBe(true);
+      '[Q6 / R28-D5] live #53 (1.25x FR + 2.50x combined cap) clears #53+#03 fire-rate explosion warning',
+    ).toBe(false);
     expect(
       live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
-      '[R28-D5] must warn that #53 lethal 1-HP clamp interacts with #06 hullLossInTide clean-clear check',
+      '[R28-D5] static monitor notes #53+#06 co-draft (runtime pre-clamp >= 10% maxHp hullLossInTide blocks clean-clear)',
     ).toBe(true);
 
     // 3. [R28-D1] Strict typed bounds rejection on invalid Batch 3B mutations

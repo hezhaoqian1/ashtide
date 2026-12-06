@@ -256,15 +256,15 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'weld_drone_bay':
       return `壁挂 ${formatOneLinerNumber(eff.droneCount)} 架焊修蜂轮流交替（独立壁挂位）· 非过热且 ${formatOneLinerNumber(eff.activeFireSpanSec)} 秒内交战每 ${formatOneLinerNumber(eff.intervalSec)} 秒（0 档 ${formatOneLinerNumber(eff.tier0SpeedMultiplier)}x）赋 ${formatOneLinerNumber(eff.barrierGrant)} 盾（限 ${formatOneLinerNumber(eff.barrierCap)}/潮限 ${formatOneLinerNumber(eff.maxBarrierPerTide)}），满盾修 ${formatOneLinerNumber(eff.hullRepairAmount)} 甲（潮限 ${formatOneLinerNumber(eff.maxHullRepairPerTide)}）· 零暴 · 潮修 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
     case 'slag_bleed_heat_band':
-      return `非过热且带余热停火满 ${formatOneLinerNumber(eff.ceaseFireDelaySec)} 秒，于防线前展开全宽灼带：每秒造成散热速率 ${formatOneLinerPct(eff.dpsPerCoolRate)} 灼伤（封顶 ${formatOneLinerNumber(eff.maxBandDps)}、${formatOneLinerPct(eff.armorShred)} 破甲）并减速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} · 开火与停火初段暂停被动散热`;
+      return `非过热且带余热回膛后停火满 ${formatOneLinerNumber(eff.ceaseFireDelaySec)} 秒，于防线前展开全宽灼带：每秒造成散热速率 ${formatOneLinerPct(eff.dpsPerCoolRate)} 独立灼伤（封顶 ${formatOneLinerNumber(eff.maxBandDps)}、${formatOneLinerPct(eff.armorShred)} 破甲）并缓速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} · 交战开火/回膛与停火初段停散热 · 与熔芯泄爆/窑压蓄爆膛互斥`;
     case 'choke_bore_sabot':
-      return `基础与满热散射缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 满伤射程保底延展 · 基础射速降至 ${formatOneLinerPct(eff.fireRateMultiplier)} · 单发产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 与三棱折裂互斥`;
+      return `基础与满热散射缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 满伤射程保底延展 · 基础射速降至 ${formatOneLinerPct(eff.fireRateMultiplier)} · 单发产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)}`;
     case 'slag_contagion_spread':
-      return `带负面状态灰者死亡向至多 ${formatOneLinerNumber(eff.maxTargets)} 名近邻传染刷新状态并造成 ${formatOneLinerNumber(eff.blightDamage)} 点蚀灰伤（随整备缩放、${formatOneLinerPct(eff.armorShred)} 破甲，${eff.maxChainDepth === eff.maxTriggersPerTick ? `链深与单帧限 ${formatOneLinerNumber(eff.maxChainDepth)}` : `链深限 ${formatOneLinerNumber(eff.maxChainDepth)}、单帧限 ${formatOneLinerNumber(eff.maxTriggersPerTick)}`}）· 主炮直击无异常灰者伤降至 ${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
+      return `需已具备异常来源 · 带负面状态灰者死亡向至多 ${formatOneLinerNumber(eff.maxTargets)} 名近邻传染刷新状态并造成 ${formatOneLinerNumber(eff.blightDamage)} 点蚀灰伤（随整备缩放、${formatOneLinerPct(eff.armorShred)} 破甲，${eff.maxChainDepth === eff.maxTriggersPerTick ? `链深与单帧限 ${formatOneLinerNumber(eff.maxChainDepth)}` : `链深限 ${formatOneLinerNumber(eff.maxChainDepth)}、单帧限 ${formatOneLinerNumber(eff.maxTriggersPerTick)}`}）· 直击无异常灰者伤降至 ${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
     case 'shred_resonance_arc':
-      return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤并削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
+      return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
-      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久、清零热量与过热，并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速 · 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)}`;
+      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久、清零热量与过热，并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死叠速合并封顶 2.5x）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)}`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -1675,36 +1675,39 @@ const SLAG_BLEED_COOLER: ExpansionUpgradeCardDef = {
   tags: ['slag_bleed', 'ceasefire_cooling', 'heat_band'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'passive_threshold',
-    ruleChangeSummary: '非过热且存在余热时，主动停火满 0.25 秒后在防线前展开全宽热浪灼带：每秒造成当前被动散热速率 × 0.85 的灼烧伤害（上限 68 DPS，30% 破甲，不叠伤）并缓速 15%（重甲抗性折抵）；但持续开火与停火后前 0.25 秒内被动散热完全暂停。',
+    ruleChangeSummary: '非过热且存在余热时，射击回膛后主动停火满 0.25 秒在防线前展开全宽热浪灼带：每秒造成当前被动散热速率 × 0.85 的独立灼带伤害（上限 36 DPS，30% 破甲）并附加持续 0.20 秒的 15% 缓速（重甲抗性折抵）；但交战开火、回膛及停火初段 0.25 秒内被动散热暂停（与熔芯泄爆、窑压蓄爆膛互斥）。',
     playstyleShift: '把边打边冷拆成双相节拍——先以高档火力把炮膛热量顶起，再主动松手停火 0.25 秒让炮口导热灼带烤化并拖慢压线灰群。',
-    tradeoffSummary: '持续开火与停火前 0.25 秒零被动散热令连射温升剧烈加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
+    tradeoffSummary: '交战开火、回膛与停火前 0.25 秒零被动散热令连射温升剧烈加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
     effects: [{
       kind: 'slag_bleed_heat_band', ceaseFireDelaySec: 0.25, bandDepthRoadUnits: 190,
-      dpsPerCoolRate: 0.85, maxBandDps: 68, armorShred: 0.3, slowSpeedMultiplier: 0.85,
+      dpsPerCoolRate: 0.85, maxBandDps: 36, armorShred: 0.3, slowSpeedMultiplier: 0.85,
     }],
   },
-  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6, excludedTurrets: [], exclusiveGroup: 'cooling_rule_override' },
+  draftPolicy: {
+    minTide: 1, maxStacks: 1, powerBudget: 6, excludedTurrets: [],
+    exclusiveGroup: 'cooling_rule_override',
+    conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure'],
+  },
 };
 
 const CHOKE_BORE_SABOT: ExpansionUpgradeCardDef = {
   id: 'chassis-choke-bore-sabot', name: '缩膛收束套', category: 'chassis', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '散射与热散缩至15%，弹速增穿+2，射速74%热+16%',
+  oneLiner: '散射与热散缩至15%，弹速增穿+2，射速74%热+40%',
   tags: ['choke_bore', 'spread_converge', 'range_extend'],
   ruleHook: {
     targetRule: 'projectile_trajectory', trigger: 'on_fire',
-    ruleChangeSummary: '将基础散射与满热扩散同步收束至 15%，弹速提至 140%、贯穿 +2，并将裂口霰炮满伤射程延展至 460；但基础射速降至 74%、单发产热 +16%（仅适用于裂口霰炮与骤雨机炮，与三棱折裂互斥）。',
+    ruleChangeSummary: '将基础散射与满热扩散同步收束至 15%，弹速提至 140%、贯穿 +2，并将裂口霰炮满伤射程延展至 460 路距；但基础射速降至 74%、单发产热 +40%（仅适用于裂口霰炮与骤雨机炮）。',
     playstyleShift: '把宽扇近距霰炮或高热散机炮改铸为中远距高穿精密束流炮，赋予裂口中远程点杀能力并让骤雨高热时依旧针尖精准。',
-    tradeoffSummary: '射速大降 26% 且单发产热提高 16%，同时剥离宽扇面积容错，面对多线分散贴脸快冲极度考验瞄准精度。',
+    tradeoffSummary: '射速大降 26% 且单发产热提高 40%，同时剥离宽扇面积容错，面对多线分散贴脸快冲极度考验瞄准精度。',
     effects: [{
       kind: 'choke_bore_sabot', spreadMultiplier: 0.15, projectileSpeedMultiplier: 1.4,
-      pierceBonus: 2, optimalRangeMinRoadUnits: 460, fireRateMultiplier: 0.74, heatPerShotMultiplier: 1.16,
+      pierceBonus: 2, optimalRangeMinRoadUnits: 460, fireRateMultiplier: 0.74, heatPerShotMultiplier: 1.4,
     }],
   },
   draftPolicy: {
     minTide: 1, maxStacks: 1, powerBudget: 6,
     excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel'],
     exclusiveGroup: 'projectile_geometry_override',
-    conflictsWithCardIds: ['ballistics-trifurcate-prism'],
   },
 };
 
@@ -1714,7 +1717,7 @@ const SLAG_CONTAGION: ExpansionUpgradeCardDef = {
   tags: ['status_spread', 'on_kill_chain', 'debuff_synergy'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_kill',
-    ruleChangeSummary: '任意携带负面状态（缓速、贯裂易伤、灼烧、导弧锚、延时灰雷或蚀甲共鸣）的灰者死亡时，向周边最多 3 名存活灰者传染并刷新全部状态，附带 26 点蚀灰伤（随整备增伤缩放、35% 破甲、封顶 2 倍基伤，传染链深与单帧限 2）；主炮直击无异常灰者伤害降至 85%。',
+    ruleChangeSummary: '需已具备异常来源方可抽选。任意携带负面状态（缓速、贯裂易伤、灼烧、导弧锚、延时灰雷或蚀甲共鸣）的灰者死亡时，向周边最多 3 名存活灰者传染并刷新全部状态，附带 26 点蚀灰伤（随整备增伤缩放、35% 破甲、封顶 2 倍基伤，传染链深与单帧限 2）；主炮直击无异常灰者伤害降至 85%。',
     playstyleShift: '异常流构筑的终极扩音器——先点杀首只挂满减速、易伤、灼烧或灰雷的前排，借灰疫连锁将全套负面状态滚雪球铺满公路。',
     tradeoffSummary: '主炮直击无任何负面状态的灰者永久损失 15% 伤害，缺乏前置异常手段时单卡输出显著受挫。',
     effects: [{
@@ -1732,16 +1735,16 @@ const SHRED_RESONANCE: ExpansionUpgradeCardDef = {
   tags: ['armor_shred_arc', 'shield_debuff', 'anti_heavy'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '主炮非跳弹命中带护盾或硬壳灰者（硬度 ≥ 40%）时，每 20% 当前破甲向周边拉出 1 道蚀甲细弧（最多 3 道，冷却 0.15 秒），每道造成折算直伤的 32%（封顶 1.2 倍基伤）并令受弧目标 3.0 秒内护盾减伤削弱 25%；但主炮直击无盾软壳灰者伤害降至 88%。',
+    ruleChangeSummary: '主炮非跳弹命中带护盾或硬壳灰者（硬度 ≥ 40%）时，每 20% 当前破甲向周边拉出 1 道蚀甲细弧（最多 3 道，冷却 0.15 秒），每道造成折算直伤的 32%（封顶 0.65 倍基伤）并令受弧目标 3.0 秒内护盾减伤按乘法削弱 25%；但主炮直击非执潮者无盾软壳灰者伤害降至 88%。',
     playstyleShift: '反转常规清杂顺序——遇重甲混编群不再先点软壳杂兵，而是主攻最硬的带盾重甲，借高破甲共鸣细弧顺手电穿周边并削弱邻盾。',
-    tradeoffSummary: '命中无盾软壳灰者直伤永久降至 88%，在缺乏重甲与带盾目标的纯快冲潮中承受全程钝刀折损。',
+    tradeoffSummary: '命中非执潮者无盾软壳灰者直伤永久降至 88%，在缺乏重甲与带盾目标的纯快冲潮中承受全程钝刀折损。',
     effects: [{
       kind: 'shred_resonance_arc', minTargetHardness: 0.4, shredPerArc: 0.2, maxArcs: 3,
-      arcRadiusRoadUnits: 110, arcDamageRatio: 0.32, maxBaseDamageCapMult: 1.2, cooldownSec: 0.15,
+      arcRadiusRoadUnits: 110, arcDamageRatio: 0.32, maxBaseDamageCapMult: 0.65, cooldownSec: 0.15,
       shieldMitigationReduction: 0.25, debuffDurationSec: 3.0, softTargetDamageMultiplier: 0.88,
     }],
   },
-  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 5, excludedTurrets: [] },
+  draftPolicy: { minTide: 5, maxStacks: 1, powerBudget: 5, excludedTurrets: [] },
 };
 
 const EMERGENCY_BULKHEAD: ExpansionUpgradeCardDef = {
@@ -1750,12 +1753,12 @@ const EMERGENCY_BULKHEAD: ExpansionUpgradeCardDef = {
   tags: ['cheat_death', 'invulnerability', 'heat_reset'],
   ruleHook: {
     targetRule: 'defense_response', trigger: 'on_player_hit',
-    ruleChangeSummary: '最大耐久永久降至 85%。每潮 1 次，承受致命伤害时免死并将耐久锁定为 1，立刻清零热量并解除过热锁死，获得 2.20 秒绝对无敌与 145% 射速反攻窗；但触发后本潮剩余时间被动散热降至 65%。',
+    ruleChangeSummary: '最大耐久永久降至 85%。每潮 1 次，承受致命伤害时免死并将耐久锁定为 1（本潮承伤仍计足至少 10% 上限），立刻清零热量并解除过热锁死，战斗中获得 2.20 秒绝对无敌与 125% 射速反攻窗（与濒死叠速合并上限 2.5 倍）；触发后本潮剩余时间被动散热降至 65%。',
     playstyleShift: '为濒死超频与高风险控血构筑提供每潮一次的绝境底牌——即便误判炸膛遭致命破防，也能瞬间清热开闸在 2.2 秒无敌狂射窗内翻盘清场。',
     tradeoffSummary: '整局最大耐久永久缩水 15%，且闭闸后本潮剩余时间被动散热降至 65%，若无敌窗内未能清场便极易在残血低冷下失守。',
     effects: [{
       kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
-      fireRateBoostMultiplier: 1.45, postTriggerCoolMultiplier: 0.65,
+      fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65,
     }],
   },
   draftPolicy: { minTide: 5, maxStacks: 1, powerBudget: 7, excludedTurrets: [] },
