@@ -250,6 +250,74 @@ export interface SlagMineStakeOptions {
   readonly bounds?: ClipBoundsRect | undefined;
 }
 
+export interface CryoInversionHaloOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly activeRatio: number;
+  readonly timeSec: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface TerminalExecutionSlashOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly angleRad: number;
+  readonly progress: number;
+  readonly refunded: boolean;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export type ClusterCinderletMode = 'armed' | 'detonate';
+
+export interface ClusterCinderletMineOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly fuseRatio: number;
+  readonly mode: ClusterCinderletMode;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface TrenchBaffleSpikePulseOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface WeldDroneUnitOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly targetX: number;
+  readonly targetY: number;
+  readonly radiusPx: number;
+  readonly tier0Boosted: boolean;
+  readonly weldPulse: number;
+  readonly timeSec: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
 /** Industrial wasteland dark-steel card surfaces (docs/CARDS.md §1.1–1.2). */
 export const CARD_SURFACE_COLORS = Object.freeze({
   base: 0x14171d,
@@ -5407,6 +5475,7 @@ function fillClippedOctagon(
   hiY: number,
   color: number,
   alpha: number,
+  styleSet = false,
 ): boolean {
   if (r <= 1e-6) return false;
   const step = TWO_PI / 8;
@@ -5415,7 +5484,7 @@ function fillClippedOctagon(
     POLY_CLIP_BUF_A[i * 2] = cx + Math.cos(a) * r;
     POLY_CLIP_BUF_A[i * 2 + 1] = cy + Math.sin(a) * r;
   }
-  return fillClippedConvexPolyInBufA(g, 8, hasClip, loX, hiX, loY, hiY, color, alpha, false);
+  return fillClippedConvexPolyInBufA(g, 8, hasClip, loX, hiX, loY, hiY, color, alpha, styleSet);
 }
 
 function fillClippedQuad(
@@ -5460,17 +5529,20 @@ function fillClippedCenteredDiamond(
   hiY: number,
   color: number,
   alpha: number,
-): void {
-  if (r <= 1e-6 || !Number.isFinite(alpha) || alpha <= 0) return;
+  styleSet = false,
+): boolean {
+  if (r <= 1e-6 || !Number.isFinite(alpha) || alpha <= 0) return styleSet;
   if (hasClip) {
     if (isDiamondVisibleInRect(cx, cy, r, r, loX, hiX, loY, hiY)) {
-      g.fillStyle(color, alpha);
+      if (!styleSet) g.fillStyle(color, alpha);
       fillClippedDiamondRect(g, cx, cy, r, r, loX, hiX, loY, hiY);
+      return true;
     }
-    return;
+    return styleSet;
   }
-  g.fillStyle(color, alpha);
+  if (!styleSet) g.fillStyle(color, alpha);
   fillDiamond(g, cx, cy, r, r);
+  return true;
 }
 
 /** #24 窑压蓄爆膛: molten slag shock ring + radial furnace pressure wedges scaling cleanly by stacks (1..5) and progress (0..1), clipped to bounds. */
@@ -6083,4 +6155,418 @@ export function drawSlagMineStake(
   const coreR = Math.max(2.6, sr * (0.26 + 0.16 * armed + 0.08 * trig));
   fillClippedOctagon(g, opts.x, opts.y, coreR + 1.0, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, 0.76);
   fillClippedOctagon(g, opts.x, opts.y, coreR, Math.PI / 8, hasClip, loX, hiX, loY, hiY, fuseCoreColor, coreAlpha);
+}
+
+// ---------------------------------------------------------------------------
+// Batch 3A Clipped Battlefield FX (#26 Cryo Inversion Halo, #33 Terminal Execution, #39 Cluster Cinderlets, #52 Trench Baffle, #59 Weld Drone)
+// ---------------------------------------------------------------------------
+
+function resolveAlphaScale(alphaScale: number | undefined): number {
+  return alphaScale === undefined || Number.isNaN(alphaScale) ? 1 : clamp01(alphaScale);
+}
+
+function loadClipScratch(bounds: ClipBoundsRect | undefined): boolean {
+  if (!hasValidBounds(bounds)) {
+    CARD_CLIP_SCRATCH.minX = -Infinity;
+    CARD_CLIP_SCRATCH.maxX = Infinity;
+    CARD_CLIP_SCRATCH.minY = -Infinity;
+    CARD_CLIP_SCRATCH.maxY = Infinity;
+    return false;
+  }
+  CARD_CLIP_SCRATCH.minX = Math.min(bounds.minX, bounds.maxX);
+  CARD_CLIP_SCRATCH.maxX = Math.max(bounds.minX, bounds.maxX);
+  CARD_CLIP_SCRATCH.minY = Math.min(bounds.minY, bounds.maxY);
+  CARD_CLIP_SCRATCH.maxY = Math.max(bounds.minY, bounds.maxY);
+  return true;
+}
+
+function fillClippedHexagon(
+  g: ProceduralGraphicsLike,
+  table: Float64Array,
+  cx: number,
+  cy: number,
+  r: number,
+  hasClip: boolean,
+  loX: number,
+  hiX: number,
+  loY: number,
+  hiY: number,
+  color: number,
+  alpha: number,
+  styleSet = false,
+): boolean {
+  if (r <= 1e-6) return false;
+  for (let i = 0; i < 6; i += 1) {
+    POLY_CLIP_BUF_A[i * 2] = cx + table[i * 2]! * r;
+    POLY_CLIP_BUF_A[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+  }
+  return fillClippedConvexPolyInBufA(g, 6, hasClip, loX, hiX, loY, hiY, color, alpha, styleSet);
+}
+
+/** #26 逆温淬冷芯: hexagonal crystalline frost halo + 6 inward frost ticks around turret/muzzle, clipped to bounds. */
+export function drawCryoInversionHalo(g: ProceduralGraphicsLike, opts: CryoInversionHaloOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.activeRatio)) return;
+  const active = clamp01(opts.activeRatio);
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (active <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - (1 - active) * (1 - active);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 = 0.5 + 0.5 * Math.sin((Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.2 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF stays steady-state
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const outerR = opts.radiusPx * (0.90 + 0.10 * active);
+  const innerR = outerR * 0.68;
+
+  // Monotonic icy cryo-inversion palette (0x5ec6f2 -> 0x9be6ff bright; Flash-OFF rawL < 0.55)
+  const frostBedColor = lerpColorHex(0x1f4b66, 0x3b84ad, effFlash);
+  const haloOffColor = 0x5ec6f2;
+  const haloColor = lerpColorHex(haloOffColor, 0x9be6ff, flashPulse);
+  const tickColor = lerpColorHex(0x66ccf2, 0xc2f2ff, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.104, 0.116, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, outerR, Math.min(outerR * 0.5, lerp(1.8, 2.5, effFlash)), haloOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const outerW = lerp(2.2, 3.2, effFlash) * (0.82 + 0.18 * active);
+  const innerW = lerp(1.5, 2.2, effFlash);
+  const tickW = lerp(1.6, 2.4, effFlash);
+  const tickOut = outerR * 0.95;
+  const tickIn = outerR * (0.56 - 0.10 * active);
+  let tickSegs = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const ux = UNIT_CIRCLE_6[i * 2]!, uy = UNIT_CIRCLE_6[i * 2 + 1]!;
+    tickSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, tickSegs, opts.x + ux * tickOut, opts.y + uy * tickOut, opts.x + ux * tickIn, opts.y + uy * tickIn, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Translucent frost bed (< 0.25 alpha) underneath Pass-0 dark backing
+  fillClippedHexagon(g, UNIT_CIRCLE_6, opts.x, opts.y, outerR * 0.74, hasClip, loX, hiX, loY, hiY, frostBedColor, visFade * lerp(0.14, 0.24, effFlash));
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, outerR + 1.0, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true, false);
+  backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, innerR, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, tickSegs, tickW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Foreground crystalline frost rings + 6 inward frost ticks
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, outerR, outerW, haloColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds, true);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, innerR, innerW, tickColor, visFade * lerp(0.84, 0.96, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, tickSegs, tickW, tickColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+}
+
+/** #33 末穿断头刃: guillotine diagonal cleave bars + sharp diamond execute ring (secondary cyan rim on pierce refund), clipped to bounds. */
+export function drawTerminalExecutionSlash(g: ProceduralGraphicsLike, opts: TerminalExecutionSlashOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.angleRad) || !Number.isFinite(opts.progress)) return;
+  const t = clamp01(opts.progress), fade = 1 - t;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const curR = Math.min(opts.radiusPx, Math.max(Math.min(8, opts.radiusPx), opts.radiusPx * (0.42 + 0.58 * (1 - fade * fade))));
+  const cleaveA = opts.angleRad + Math.PI * 0.25 + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 17) * 0.08 : 0);
+  const tx = Math.cos(cleaveA), ty = Math.sin(cleaveA), nx = -ty, ny = tx;
+
+  // Monotonic execution amber-gold palette (0xf08c54 -> 0xffcf6e bright) + cyan refund rim (Flash-OFF rawL < 0.55)
+  const slashOffColor = 0xf08c54, slashColor = lerpColorHex(slashOffColor, 0xffcf6e, effFlash);
+  const ringColor = lerpColorHex(0xf4a65a, 0xffe494, effFlash);
+  const refundOffColor = 0x62c8e8, refundColor = lerpColorHex(refundOffColor, 0xaef0ff, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.102, 0.115, effFlash) * clamp01(alphaScale / 0.24);
+    const throtDiamW = Math.min(curR * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
+    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, curR, throtDiamW, opts.refunded ? refundOffColor : slashOffColor, throttledAlpha, opts.bounds, true);
+    // Keep inner cleave bar strictly inside diamond inscribed circle (zero single-draw triangle overlap)
+    const maxDiagR = Math.max(0.25, curR - throtDiamW) * Math.SQRT1_2 - 0.5;
+    const throtBarW = Math.min(curR * 0.22, lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade));
+    const halfBarW = throtBarW * 0.5;
+    if (maxDiagR > halfBarW + 1.0) {
+      const barHalf = Math.sqrt(maxDiagR * maxDiagR - halfBarW * halfBarW);
+      drawSegmentQuadFast(g, opts.x - tx * barHalf, opts.y - ty * barHalf, opts.x + tx * barHalf, opts.y + ty * barHalf, throtBarW, slashOffColor, throttledAlpha, opts.bounds);
+    }
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const ringW = lerp(2.2, 3.3, effFlash) * (0.55 + 0.45 * fade);
+  const refW = lerp(1.7, 2.5, effFlash) * (0.55 + 0.45 * fade);
+  const barW = lerp(2.0, 3.0, effFlash) * (0.55 + 0.45 * fade);
+  const coreR = Math.max(2.6, Math.min(7.5, curR * 0.24)) * (0.55 + 0.45 * fade);
+
+  // Guillotine diagonal cleave bars (primary + twin staggered edge blades) batched in BATCH2B_SEG_SCRATCH
+  const sep = Math.max(3.2, curR * 0.16);
+  const mainHalf = curR * 0.96, subHalfA = curR * 0.68, subHalfB = curR * 0.52;
+  let barSegs = 0;
+  barSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, barSegs, opts.x - tx * mainHalf, opts.y - ty * mainHalf, opts.x + tx * mainHalf, opts.y + ty * mainHalf, hasClip, loX, hiX, loY, hiY);
+  barSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, barSegs, opts.x + nx * sep - tx * subHalfA, opts.y + ny * sep - ty * subHalfA, opts.x + nx * sep + tx * subHalfA, opts.y + ny * sep + ty * subHalfA, hasClip, loX, hiX, loY, hiY);
+  barSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, barSegs, opts.x - nx * sep - tx * subHalfB, opts.y - ny * sep - ty * subHalfB, opts.x - nx * sep + tx * subHalfB, opts.y - ny * sep + ty * subHalfB, hasClip, loX, hiX, loY, hiY);
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  let backStyle = drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, curR + 1.0, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds, true, false);
+  if (opts.refunded) {
+    backStyle = drawRingOutlineFromTableFast(g, STAKE_DIAG_UNIT, opts.x, opts.y, curR * 0.80, refW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+  }
+  backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, barSegs, barW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+
+  // Pass 1: Foreground execute ring, optional pierce-refund cyan collar, cleave bars & central diamond
+  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, curR, ringW, ringColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds, true);
+  if (opts.refunded) {
+    drawRingOutlineFromTableFast(g, STAKE_DIAG_UNIT, opts.x, opts.y, curR * 0.80, refW, refundColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, barSegs, barW, slashColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR, hasClip, loX, hiX, loY, hiY, opts.refunded ? refundColor : ringColor, visFade * lerp(0.88, 0.99, effFlash));
+}
+
+/** #39 集束裂渣子雷: compact glowing hex micro-mine + segmented fuse arc (armed) or fiery blast ring + 6 radial shards (detonate), clipped to bounds. */
+export function drawClusterCinderletMine(g: ProceduralGraphicsLike, opts: ClusterCinderletMineOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0) return;
+  const isDetonate = opts.mode === 'detonate';
+  if (isDetonate && !Number.isFinite(opts.progress)) return;
+  const t = isDetonate ? clamp01(opts.progress) : 0, fade = 1 - t;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = isDetonate ? 1 - t * t : 1;
+  const fuse = Number.isFinite(opts.fuseRatio) ? clamp01(opts.fuseRatio) : 0;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const outerR = isDetonate ? Math.min(opts.radiusPx, Math.max(Math.min(6, opts.radiusPx), opts.radiusPx * (0.30 + 0.70 * (1 - fade * fade)))) : opts.radiusPx;
+  const phase = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 23) * 0.24 : 0;
+
+  // Monotonic fiery cinderlet palette (0xf28a3e -> 0xffcb74 bright; Flash-OFF rawL < 0.55)
+  const ringOffColor = isDetonate ? 0xf28a3e : lerpColorHex(0xf28a3e, 0xf69846, fuse);
+  const ringColor = lerpColorHex(ringOffColor, 0xffcb74, effFlash);
+  const shardColor = lerpColorHex(0xefa24a, 0xffe49c, effFlash);
+  const scorchColor = lerpColorHex(0x522212, 0x8e3c1a, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.106, 0.118, effFlash) * clamp01(alphaScale / 0.24);
+    if (isDetonate) {
+      drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 12, Math.min(outerR * 0.5, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)), ringOffColor, throttledAlpha, opts.bounds, true);
+    } else {
+      drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, outerR, Math.min(outerR * 0.5, lerp(1.7, 2.3, effFlash)), ringOffColor, throttledAlpha, opts.bounds, true);
+    }
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+
+  if (!isDetonate) {
+    const mineR = outerR * 0.62;
+    const litSlots = fuse > 0.01 ? clamp(Math.ceil(fuse * 6), 1, 6) : 0;
+    let fuseSegs = 0;
+    if (litSlots > 0) {
+      const slotPitch = TWO_PI / 6, slotSpan = slotPitch * 0.64;
+      for (let i = 0; i < litSlots; i += 1) {
+        const a0 = -Math.PI * 0.5 + i * slotPitch - slotSpan * 0.5, a1 = a0 + slotSpan * 0.5, a2 = a0 + slotSpan;
+        const x1 = opts.x + Math.cos(a1) * outerR, y1 = opts.y + Math.sin(a1) * outerR;
+        fuseSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, fuseSegs, opts.x + Math.cos(a0) * outerR, opts.y + Math.sin(a0) * outerR, x1, y1, hasClip, loX, hiX, loY, hiY);
+        fuseSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, fuseSegs, x1, y1, opts.x + Math.cos(a2) * outerR, opts.y + Math.sin(a2) * outerR, hasClip, loX, hiX, loY, hiY);
+      }
+    }
+    const fuseW = lerp(1.7 + 0.5 * fuse, 2.5 + 0.7 * fuse, effFlash);
+    const rimW = lerp(1.7, 2.5, effFlash);
+    const coreR = Math.min(mineR * 0.78, Math.max(2.2, mineR * (0.30 + 0.22 * fuse)));
+
+    // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before chassis & foreground (WebGL & Canvas2D)
+    let backStyle = false;
+    if (fuseSegs > 0) {
+      backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, fuseSegs, fuseW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+    }
+    backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, mineR, rimW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+    fillClippedCenteredDiamond(g, opts.x, opts.y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+
+    // Pass 1: Dark gunmetal hex chassis + glowing fuse slots, rim & central core diamond
+    fillClippedHexagon(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, mineR, hasClip, loX, hiX, loY, hiY, 0x2a2422, 0.96);
+    if (fuseSegs > 0) {
+      strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, fuseSegs, fuseW, ringColor, lerp(0.86, 0.98, effFlash), opts.bounds);
+    }
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, mineR, rimW, ringColor, lerp(0.88, 0.98, effFlash), opts.bounds);
+    fillClippedCenteredDiamond(g, opts.x, opts.y, coreR, hasClip, loX, hiX, loY, hiY, shardColor, lerp(0.88, 0.99, effFlash));
+    return;
+  }
+
+  const outerW = lerp(2.5, 3.8, effFlash) * (0.52 + 0.48 * fade);
+  const innerR = outerR * 0.64, innerW = lerp(1.6, 2.4, effFlash) * (0.50 + 0.50 * fade);
+  const shardStep = TWO_PI / 6, shardInR = outerR * 0.34, shardW = lerp(1.8, 2.7, effFlash) * (0.55 + 0.45 * fade);
+  let shardSegs = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const a = phase + i * shardStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 19 + 7) * 0.08 : 0);
+    const ca = Math.cos(a), sa = Math.sin(a), shardOutR = outerR * ((i & 1) === 0 ? 0.98 : 0.88);
+    shardSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shardSegs, opts.x + ca * shardInR, opts.y + sa * shardInR, opts.x + ca * shardOutR, opts.y + sa * shardOutR, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Translucent scorch bed (< 0.37 alpha) underneath Pass-0 dark backing
+  fillClippedOctagon(g, opts.x, opts.y, outerR * 0.48 * (1 - 0.20 * t), phase + Math.PI / 8, hasClip, loX, hiX, loY, hiY, scorchColor, visFade * lerp(0.22, 0.36, effFlash));
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  drawArcOutlineFast(g, opts.x, opts.y, outerR + 1.0, phase, phase + TWO_PI, 12, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 6, phase + Math.PI / 6 + TWO_PI, 8, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shardSegs, shardW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+
+  // Pass 1: Foreground outer/inner blast rings + 6 radial cinderlet shards
+  drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 12, outerW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 6, phase + Math.PI / 6 + TWO_PI, 8, innerW, shardColor, visFade * lerp(0.86, 0.96, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shardSegs, shardW, shardColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+}
+
+/** #52 战壕近防闸: upward semicircular anti-melee defense-line baffle pulse + 5 jagged brass-amber spikes, clipped to bounds. */
+export function drawTrenchBaffleSpikePulse(g: ProceduralGraphicsLike, opts: TrenchBaffleSpikePulseOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) return;
+  const t = clamp01(opts.progress), fade = 1 - t;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const leadR = Math.min(opts.radiusPx, Math.max(Math.min(10, opts.radiusPx), opts.radiusPx * (0.24 + 0.76 * (1 - fade * fade))));
+  const innerR = leadR * 0.64;
+
+  // Monotonic brass-amber anti-melee baffle palette (0xd8a84e -> 0xfbe08a bright; Flash-OFF rawL < 0.55)
+  const baffleBedColor = lerpColorHex(0x4c3c1e, 0x7c622e, effFlash);
+  const arcOffColor = 0xd8a84e, arcColor = lerpColorHex(arcOffColor, 0xfbe08a, effFlash);
+  const spikeColor = lerpColorHex(0xe4b85e, 0xfff0b2, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.106, 0.118, effFlash) * clamp01(alphaScale / 0.24);
+    drawArcOutlineFast(g, opts.x, opts.y, leadR, -Math.PI, 0, 12, Math.min(leadR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)), arcOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const leadW = lerp(2.8, 4.2, effFlash) * (0.55 + 0.45 * fade);
+  const innerW = lerp(1.7, 2.5, effFlash) * (0.50 + 0.50 * fade);
+  const baseR = innerR * 0.88, midR = leadR * 0.78, halfA = 0.075;
+  const padInR = Math.max(0.25, baseR - 1.0), padHalfA = halfA + 1.0 / Math.max(8, midR);
+  const spikeAlpha = visFade * lerp(0.88, 0.98, effFlash);
+  const barW = lerp(1.8, 2.6, effFlash) * (0.55 + 0.45 * fade), barBackW = barW + 2.0;
+  const barY = opts.y - barBackW * 0.5, barHalfX = leadR * 0.86;
+
+  // Translucent upward baffle apron (< 0.23 alpha) underneath Pass-0 dark backing
+  const apronIn = leadR * 0.22, apronOut = leadR * 0.70, apronAlpha = visFade * lerp(0.12, 0.22, effFlash), sliceStep = Math.PI / 3;
+  let apronStyleSet = false;
+  for (let s = 0; s < 3; s += 1) {
+    const a0 = -Math.PI + s * sliceStep, a1 = a0 + sliceStep;
+    if (fillClippedQuad(g, opts.x + Math.cos(a0) * apronIn, opts.y + Math.sin(a0) * apronIn, opts.x + Math.cos(a0) * apronOut, opts.y + Math.sin(a0) * apronOut, opts.x + Math.cos(a1) * apronOut, opts.y + Math.sin(a1) * apronOut, opts.x + Math.cos(a1) * apronIn, opts.y + Math.sin(a1) * apronIn, hasClip, loX, hiX, loY, hiY, baffleBedColor, apronAlpha, apronStyleSet)) apronStyleSet = true;
+  }
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  drawArcOutlineFast(g, opts.x, opts.y, leadR + 1.0, -Math.PI, 0, 14, leadW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, -Math.PI * 0.96, -Math.PI * 0.04, 10, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  let spikeBackSt = false;
+  for (let i = 0; i < 5; i += 1) {
+    const a = BULWARK_STRUT_ANGLES[i]!, tipScale = i === 2 ? 0.99 : i === 1 || i === 3 ? 0.96 : 0.92;
+    const rTip = Math.min(leadR + 1.0, leadR * tipScale + 1.0);
+    if (fillClippedQuad(g, opts.x + Math.cos(a) * padInR, opts.y + Math.sin(a) * padInR, opts.x + Math.cos(a - padHalfA) * midR, opts.y + Math.sin(a - padHalfA) * midR, opts.x + Math.cos(a) * rTip, opts.y + Math.sin(a) * rTip, opts.x + Math.cos(a + padHalfA) * midR, opts.y + Math.sin(a + padHalfA) * midR, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, spikeBackSt)) spikeBackSt = true;
+  }
+  drawSegmentQuadFast(g, opts.x - barHalfX, barY, opts.x + barHalfX, barY, barBackW, 0x0d1015, backAlpha, opts.bounds);
+
+  // Pass 1: Foreground arcs, 5 jagged brass-amber anti-melee spikes & defense-line horizontal base bar (all y <= opts.y)
+  drawArcOutlineFast(g, opts.x, opts.y, leadR, -Math.PI, 0, 14, leadW, arcColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, -Math.PI * 0.96, -Math.PI * 0.04, 10, innerW, spikeColor, visFade * lerp(0.86, 0.96, effFlash), opts.bounds);
+  let spikeFgSt = false;
+  for (let i = 0; i < 5; i += 1) {
+    const a = BULWARK_STRUT_ANGLES[i]!, tipScale = i === 2 ? 0.99 : i === 1 || i === 3 ? 0.96 : 0.92;
+    const rTip = leadR * tipScale;
+    if (fillClippedQuad(g, opts.x + Math.cos(a) * baseR, opts.y + Math.sin(a) * baseR, opts.x + Math.cos(a - halfA) * midR, opts.y + Math.sin(a - halfA) * midR, opts.x + Math.cos(a) * rTip, opts.y + Math.sin(a) * rTip, opts.x + Math.cos(a + halfA) * midR, opts.y + Math.sin(a + halfA) * midR, hasClip, loX, hiX, loY, hiY, spikeColor, spikeAlpha, spikeFgSt)) spikeFgSt = true;
+  }
+  drawSegmentQuadFast(g, opts.x - barHalfX, barY, opts.x + barHalfX, barY, barW, arcColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+}
+
+/** #59 焊修机蜂坞: compact octagonal autonomous weld drone + directional emerald-mint weld arc to turret (fillStyleCalls <= 10), clipped to bounds. */
+export function drawWeldDroneUnit(g: ProceduralGraphicsLike, opts: WeldDroneUnitOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.targetX) || !Number.isFinite(opts.targetY) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0) return;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (alphaScale <= 0.001) return;
+
+  const pulse = Number.isFinite(opts.weldPulse) ? clamp01(opts.weldPulse) : 0;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 = 0.5 + 0.5 * Math.sin((Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * (opts.tier0Boosted ? 1.7 : 1.3) * TWO_PI); // Strictly < 2.0 Hz
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const dx = opts.targetX - opts.x, dy = opts.targetY - opts.y, dist = Math.hypot(dx, dy);
+  const ux = dist > 1e-4 ? dx / dist : 0, uy = dist > 1e-4 ? dy / dist : 1, px = -uy, py = ux, r = opts.radiusPx;
+
+  // Monotonic emerald-mint autonomous weld palette (0x5ad4a8 -> 0x9cf5d2 bright; Flash-OFF rawL < 0.55)
+  const rimColor = lerpColorHex(opts.tier0Boosted ? 0x60d6ac : 0x8fa8b8, opts.tier0Boosted ? 0xb4fae0 : 0xc4d8e6, flashPulse);
+  const mintOffColor = 0x5ad4a8, mintColor = lerpColorHex(mintOffColor, 0x9cf5d2, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.102, 0.114, effFlash) * clamp01(alphaScale / 0.24);
+    const styleSet = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r, Math.min(r * 0.5, lerp(1.6, 2.2, effFlash)), mintOffColor, throttledAlpha, opts.bounds, true, false);
+    if (pulse > 0.01 && dist > r + 2.5) {
+      const startR = r + 1.5;
+      const beamSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, 0, opts.x + ux * startR, opts.y + uy * startR, opts.targetX, opts.targetY, hasClip, loX, hiX, loY, hiY);
+      strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, beamSegs, lerp(1.3, 1.9, effFlash) * (0.65 + 0.35 * pulse), mintOffColor, throttledAlpha, opts.bounds, styleSet);
+    }
+    return;
+  }
+
+  const backAlpha = lerp(0.75, 0.76, effFlash);
+  const rimW = lerp(1.7, 2.4, effFlash), strutW = lerp(1.4, 2.0, effFlash), mintW = lerp(1.7 + 0.6 * pulse, 2.5 + 0.8 * pulse, effFlash);
+  const nozzleIn = r * 0.44, nozzleOut = r * 1.16, nozzleTipX = opts.x + ux * nozzleOut, nozzleTipY = opts.y + uy * nozzleOut;
+  const hasWeldArc = pulse > 0.01 && dist > nozzleOut + 2.0;
+  const arcAmp = Math.min(7.5, dist * 0.055) * (0.45 + 0.55 * pulse) * (1 + 0.25 * effFlash * (pulse01 * 2 - 1));
+  const arcM1X = lerp(nozzleTipX, opts.targetX, 0.34) + px * arcAmp, arcM1Y = lerp(nozzleTipY, opts.targetY, 0.34) + py * arcAmp;
+  const arcM2X = lerp(nozzleTipX, opts.targetX, 0.68) - px * arcAmp * 0.75, arcM2Y = lerp(nozzleTipY, opts.targetY, 0.68) - py * arcAmp * 0.75;
+  const coreR = Math.min(r * 0.75, Math.max(2.6, r * (0.30 + (opts.tier0Boosted ? 0.10 : 0) + 0.08 * pulse)));
+  const hasSpark = pulse > 0.01 && (!hasClip || (opts.targetX >= loX && opts.targetX <= hiX && opts.targetY >= loY && opts.targetY <= hiY));
+  const sparkR = Math.max(2.6, r * (0.26 + 0.22 * pulse));
+
+  let rotorSegs = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const cxu = STAKE_DIAG_UNIT[i * 2]!, syu = STAKE_DIAG_UNIT[i * 2 + 1]!;
+    rotorSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, rotorSegs, opts.x + cxu * r * 0.66, opts.y + syu * r * 0.66, opts.x + cxu * r * 1.10, opts.y + syu * r * 1.10, hasClip, loX, hiX, loY, hiY);
+  }
+  let allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, rotorSegs, opts.x + ux * nozzleIn, opts.y + uy * nozzleIn, nozzleTipX, nozzleTipY, hasClip, loX, hiX, loY, hiY);
+  if (opts.tier0Boosted) {
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x + px * r * 0.84 - ux * r * 0.16, opts.y + py * r * 0.84 - uy * r * 0.16, opts.x + px * r * 1.28 + ux * r * 0.26, opts.y + py * r * 1.28 + uy * r * 0.26, hasClip, loX, hiX, loY, hiY);
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x - px * r * 0.84 - ux * r * 0.16, opts.y - py * r * 0.84 - uy * r * 0.16, opts.x - px * r * 1.28 + ux * r * 0.26, opts.y - py * r * 1.28 + uy * r * 0.26, hasClip, loX, hiX, loY, hiY);
+  }
+  if (hasWeldArc) {
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, nozzleTipX, nozzleTipY, arcM1X, arcM1Y, hasClip, loX, hiX, loY, hiY);
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, arcM1X, arcM1Y, arcM2X, arcM2Y, hasClip, loX, hiX, loY, hiY);
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, arcM2X, arcM2Y, opts.targetX, opts.targetY, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before hull & foreground (WebGL & Canvas2D; 1 fillStyle in WebGL)
+  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r, rimW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, false);
+  backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, Math.max(strutW, mintW) + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  if (fillClippedOctagon(g, opts.x, opts.y, coreR + 1.0, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle)) backStyle = true;
+  if (hasSpark) {
+    fillClippedCenteredDiamond(g, opts.targetX, opts.targetY, sparkR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+  }
+
+  // Pass 1: Dark steel hull + batched rim/rotor, emerald-mint weld arc & core/spark passes (total fillStyleCalls <= 6, strictly <= 10)
+  fillClippedOctagon(g, opts.x, opts.y, r, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x262e36, 0.96);
+
+  const rimAlpha = lerp(0.90, 0.98, effFlash);
+  const rimStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r, rimW, rimColor, rimAlpha, opts.bounds, false, false);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, rotorSegs, strutW, rimColor, rimAlpha, opts.bounds, rimStyle);
+
+  const mintSegs = allSegs - rotorSegs, mintOffset = rotorSegs * 4;
+  for (let i = 0; i < mintSegs * 4; i += 1) BATCH2B_SEG_SCRATCH[i] = BATCH2B_SEG_SCRATCH[mintOffset + i]!;
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, mintSegs, mintW, mintColor, lerp(0.86, 0.98, effFlash), opts.bounds);
+
+  const coreAlpha = clamp01(lerp(0.88, 0.99, effFlash));
+  const coreStyle = fillClippedOctagon(g, opts.x, opts.y, coreR, Math.PI / 8, hasClip, loX, hiX, loY, hiY, mintColor, coreAlpha);
+  if (hasSpark) {
+    fillClippedCenteredDiamond(g, opts.targetX, opts.targetY, sparkR, hasClip, loX, hiX, loY, hiY, mintColor, coreAlpha, coreStyle);
+  }
 }

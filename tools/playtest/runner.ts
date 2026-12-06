@@ -23,6 +23,7 @@ import {
   evaluateDifficultyGate,
   roundMetric,
 } from './stats.ts';
+import type { TurretId } from '../../src/data/types.ts';
 import type {
   BotPolicyName,
   CdpHeapTimelineSample,
@@ -530,8 +531,16 @@ function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
   }
 }
 
+export interface CdpHeapCommandClient {
+  send<TResult = Record<string, unknown>>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<TResult>;
+}
+
 async function readCdpHeapMetricsMb(
-  cdp: CdpClient,
+  cdp: CdpHeapCommandClient,
 ): Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }> {
   try {
     const res = await cdp.send<{ readonly metrics?: readonly CdpMetricEntry[] }>(
@@ -563,14 +572,120 @@ async function readCdpHeapMetricsMb(
   }
 }
 
-async function collectPostGcHeapMb(cdp: CdpClient): Promise<number | null> {
+export async function collectPostGcHeapMb(cdp: CdpHeapCommandClient): Promise<number | null> {
   try {
     await cdp.send('HeapProfiler.collectGarbage', undefined, 5_000);
   } catch {
-    // Ignore if HeapProfiler domain is unavailable
+    return null;
   }
   const metrics = await readCdpHeapMetricsMb(cdp);
   return metrics.usedMb;
+}
+
+export interface EndPhaseHeapSnapshotResult {
+  readonly preGcUsedMb: number | null;
+  readonly preGcTotalMb: number | null;
+  readonly postGcEndMb: number | null;
+  readonly postGcEndFrame: number | null;
+}
+
+export interface EndPhaseHeapTracker {
+  readonly hasAttempted: () => boolean;
+  readonly recordAttempt: (snap: EndPhaseHeapSnapshotResult | null) => void;
+  readonly shouldRunPostGetResultFallback: () => boolean;
+  readonly getPreGcUsedMb: () => number | null;
+  readonly getPreGcTotalMb: () => number | null;
+  readonly getPostGcEndMb: () => number | null;
+  readonly getPostGcEndFrame: () => number | null;
+  readonly setFallbackPostGc: (mb: number | null, frame: number) => void;
+}
+
+export function createEndPhaseHeapTracker(): EndPhaseHeapTracker {
+  let attempted = false;
+  let preGcUsedMb: number | null = null;
+  let preGcTotalMb: number | null = null;
+  let postGcEndMb: number | null = null;
+  let postGcEndFrame: number | null = null;
+  return {
+    hasAttempted: () => attempted,
+    recordAttempt: (snap) => {
+      if (snap === null) {
+        return;
+      }
+      attempted = true;
+      if (snap.preGcUsedMb !== null) {
+        preGcUsedMb = snap.preGcUsedMb;
+        preGcTotalMb = snap.preGcTotalMb;
+      }
+      if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+        postGcEndMb = snap.postGcEndMb;
+        postGcEndFrame = snap.postGcEndFrame;
+      }
+    },
+    shouldRunPostGetResultFallback: () => !attempted && postGcEndMb === null,
+    getPreGcUsedMb: () => preGcUsedMb,
+    getPreGcTotalMb: () => preGcTotalMb,
+    getPostGcEndMb: () => postGcEndMb,
+    getPostGcEndFrame: () => postGcEndFrame,
+    setFallbackPostGc: (mb, frame) => {
+      attempted = true;
+      postGcEndMb = mb;
+      if (mb !== null) {
+        postGcEndFrame = frame;
+      }
+    },
+  };
+}
+
+export function buildPerfByTide(
+  combatFrameWorkByTide: Readonly<Record<string, readonly number[]>> | undefined,
+  simActiveCombatFrameWorkByTide: Readonly<Record<string, readonly number[]>> | undefined,
+  peakConcurrentByTide: Readonly<Record<string, number>> | undefined,
+): Record<string, TidePerfSlice> {
+  const perfByTide: Record<string, TidePerfSlice> = {};
+  const tideKeys = Array.from(
+    new Set([
+      ...Object.keys(combatFrameWorkByTide ?? {}),
+      ...Object.keys(simActiveCombatFrameWorkByTide ?? {}),
+      ...Object.keys(peakConcurrentByTide ?? {}),
+    ]),
+  ).sort((a, b) => Number(a) - Number(b));
+  for (let i = 0; i < tideKeys.length; i += 1) {
+    const key = tideKeys[i]!;
+    const samples = combatFrameWorkByTide?.[key] ?? [];
+    const activeSamples = simActiveCombatFrameWorkByTide
+      ? (Object.prototype.hasOwnProperty.call(simActiveCombatFrameWorkByTide, key)
+          ? (simActiveCombatFrameWorkByTide[key] ?? [])
+          : [])
+      : samples;
+    perfByTide[key] = {
+      combatFrames: samples.length,
+      frameWorkMs: computePercentiles(samples),
+      simActiveCombatFrames: activeSamples.length,
+      simActiveFrameWorkMs: computePercentiles(activeSamples),
+      peakConcurrent: peakConcurrentByTide?.[key] ?? 0,
+    };
+  }
+  return perfByTide;
+}
+
+export function resolveLiveSimTurretId(
+  rawSimTurretId: string | null | undefined,
+  mode: PlaytestMode,
+  requestedTurret: TurretId,
+): string {
+  if (typeof rawSimTurretId === 'string' && rawSimTurretId.trim().length > 0) {
+    return rawSimTurretId.trim();
+  }
+  return mode === 'stress' ? 'autocannon' : requestedTurret;
+}
+
+export function resolveLiveStressTargetCount(
+  rawStressTargetCount: number | null | undefined,
+): number | null {
+  return typeof rawStressTargetCount === 'number' && Number.isFinite(rawStressTargetCount)
+    ? rawStressTargetCount
+    : null;
 }
 
 async function readChromeVersion(cdp: CdpClient): Promise<string | null> {
@@ -908,10 +1023,7 @@ async function executeIsolatedChromeRun(
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
     let cdpPostGcStartFrame: number | null = null;
-    let cdpPreGcEndUsedMb: number | null = null;
-    let cdpPreGcEndTotalMb: number | null = null;
-    let cdpPostGcEndMb: number | null = null;
-    let cdpPostGcEndFrame: number | null = null;
+    const endPhaseHeap = createEndPhaseHeapTracker();
     let doneFrame: number | null = null;
     let doneTide: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -1096,15 +1208,8 @@ async function executeIsolatedChromeRun(
               readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
               collectPostGcMb: () => collectPostGcHeapMb(cdp),
             });
-            if (snap.preGcUsedMb !== null) {
-              cdpPreGcEndUsedMb = snap.preGcUsedMb;
-              cdpPreGcEndTotalMb = snap.preGcTotalMb;
-            }
-            if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
-              cdpPostGcEndMb = snap.postGcEndMb;
-              cdpPostGcEndFrame = snap.postGcEndFrame;
-            }
             if (!settled) {
+              endPhaseHeap.recordAttempt(snap);
               await cdp.evaluate('window.__playtestResume()');
             }
           });
@@ -1139,7 +1244,7 @@ async function executeIsolatedChromeRun(
               key: msg.key,
               frame: msg.frame,
               tide: msg.tide,
-              hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+              hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
               isSettled: () => settled,
               drainPendingHeapSamples: () => heapSampleQueue,
               cdpHeapTimeline,
@@ -1170,14 +1275,7 @@ async function executeIsolatedChromeRun(
               },
             });
             if (snap !== null) {
-              if (snap.preGcUsedMb !== null) {
-                cdpPreGcEndUsedMb = snap.preGcUsedMb;
-                cdpPreGcEndTotalMb = snap.preGcTotalMb;
-              }
-              if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
-                cdpPostGcEndMb = snap.postGcEndMb;
-                cdpPostGcEndFrame = snap.postGcEndFrame;
-              }
+              endPhaseHeap.recordAttempt(snap);
             }
           });
           screenshotQueue.catch((err) => {
@@ -1245,7 +1343,7 @@ async function executeIsolatedChromeRun(
     await heapSampleQueue;
 
     const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
-      hasEndPhaseHeapSnapshot: cdpPostGcEndMb !== null,
+      hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
       doneFrame: doneFrame ?? 0,
       doneTide: doneTide ?? 1,
       cdpHeapTimeline,
@@ -1254,23 +1352,18 @@ async function executeIsolatedChromeRun(
       getResult: () => cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()'),
     });
     if (endHeapSnap !== null) {
-      if (endHeapSnap.preGcUsedMb !== null) {
-        cdpPreGcEndUsedMb = endHeapSnap.preGcUsedMb;
-        cdpPreGcEndTotalMb = endHeapSnap.preGcTotalMb;
-      }
-      if (endHeapSnap.postGcEndMb !== null && endHeapSnap.postGcEndFrame !== null) {
-        cdpPostGcEndMb = endHeapSnap.postGcEndMb;
-        cdpPostGcEndFrame = endHeapSnap.postGcEndFrame;
-      }
+      endPhaseHeap.recordAttempt(endHeapSnap);
     }
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
+    const cdpPreGcEndUsedMb = endPhaseHeap.getPreGcUsedMb();
+    const cdpPreGcEndTotalMb = endPhaseHeap.getPreGcTotalMb();
     const cdpHeap =
       cdpPreGcEndUsedMb !== null
         ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
         : await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null && cdpPostGcEndFrame === null) {
+    if (cdpHeap.usedMb !== null && !endPhaseHeap.hasAttempted() && endPhaseHeap.getPostGcEndFrame() === null) {
       const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
       if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
         cdpHeapTimeline.push({
@@ -1280,12 +1373,12 @@ async function executeIsolatedChromeRun(
         });
       }
     }
-    if (cdpPostGcEndMb === null) {
-      cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
-      if (cdpPostGcEndMb !== null) {
-        cdpPostGcEndFrame = rawResult.renderedFrames;
-      }
+    if (endPhaseHeap.shouldRunPostGetResultFallback()) {
+      const fallbackPostGcMb = await collectPostGcHeapMb(cdp);
+      endPhaseHeap.setFallbackPostGc(fallbackPostGcMb, rawResult.renderedFrames);
     }
+    const cdpPostGcEndMb = endPhaseHeap.getPostGcEndMb();
+    const cdpPostGcEndFrame = endPhaseHeap.getPostGcEndFrame();
     const cdpRetainedDeltaMb =
       cdpPostGcStartMb !== null && cdpPostGcEndMb !== null
         ? roundMetric(cdpPostGcEndMb - cdpPostGcStartMb, 2)
@@ -1299,26 +1392,11 @@ async function executeIsolatedChromeRun(
       rawResult.simActiveCombatFrameWorkMs ?? rawResult.combatFrameWorkMs ?? [],
     );
 
-    const perfByTide: Record<string, TidePerfSlice> = {};
-    const tideKeys = Array.from(
-      new Set([
-        ...Object.keys(rawResult.combatFrameWorkByTide ?? {}),
-        ...Object.keys(rawResult.simActiveCombatFrameWorkByTide ?? {}),
-        ...Object.keys(rawResult.peakConcurrentByTide ?? {}),
-      ]),
-    ).sort((a, b) => Number(a) - Number(b));
-    for (let i = 0; i < tideKeys.length; i += 1) {
-      const key = tideKeys[i]!;
-      const samples = rawResult.combatFrameWorkByTide?.[key] ?? [];
-      const activeSamples = rawResult.simActiveCombatFrameWorkByTide?.[key] ?? samples;
-      perfByTide[key] = {
-        combatFrames: samples.length,
-        frameWorkMs: computePercentiles(samples),
-        simActiveCombatFrames: activeSamples.length,
-        simActiveFrameWorkMs: computePercentiles(activeSamples),
-        peakConcurrent: rawResult.peakConcurrentByTide[key] ?? 0,
-      };
-    }
+    const perfByTide = buildPerfByTide(
+      rawResult.combatFrameWorkByTide,
+      rawResult.simActiveCombatFrameWorkByTide,
+      rawResult.peakConcurrentByTide,
+    );
 
     const wallDurationMs = roundMetric(rawResult.wallDurationMs, 2);
     const combatWallDurationMs = roundMetric(rawResult.combatWallDurationMs ?? rawResult.wallDurationMs, 2);
@@ -1368,12 +1446,14 @@ async function executeIsolatedChromeRun(
     const overheatedFrameRatio =
       combatFrames > 0 ? roundMetric(overheatedFrames / combatFrames, 4) : 0;
 
-    const simTurretId = options.mode === 'stress' ? 'autocannon' : options.turret;
+    const simTurretId = resolveLiveSimTurretId(rawResult.simTurretId, options.mode, options.turret);
+    const stressTargetCount = resolveLiveStressTargetCount(rawResult.stressTargetCount);
 
     const gameplay = {
       outcome: rawResult.outcome,
       turretId: options.turret,
       simTurretId,
+      stressTargetCount,
       policy: options.policy,
       requestedSeed: options.seed,
       seed: rawResult.reportedSeed,

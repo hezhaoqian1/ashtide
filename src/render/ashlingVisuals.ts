@@ -3107,17 +3107,44 @@ export class AshlingShieldShatterPool {
       }
 
       // 2. Four flying carapace/barricade plate fragments, batched by color pass
-      //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
+      //    (4 fillStyle switches per burst instead of 16, preserving exact painter's order:
+      //     Pass-0 0x0d1015 dark contour covering +1.9px outer bevel -> Pass-1 dark plate -> Pass-2 mid plate -> Pass-3 bright bevel)
       if (shardFade <= 0.02) {
         continue;
       }
       const steelAlpha = 0.92 * shardFade;
       const edgeAlpha = edgePeakAlpha * shardFade;
+      const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
 
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+      }
+
+      // Pass 0 (bright-only): all 4 dark 0x0d1015 contour backing quads covering both plate & +1.9px outer bevel strip
+      g.fillStyle(0x0d1015, shardBackAlpha);
+      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+        const shard = slot.shards[s]!;
+        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+        const tx = -sin;
+        const ty = cos;
+        const bhl = shard.halfLen + 1.2;
+        const bInner = -(shard.halfThick + 1.0);
+        const bOuter = shard.halfThick + 3.1;
+        fillQuadFast(
+          g,
+          shard.x - tx * bhl + cos * bInner,
+          shard.y - ty * bhl + sin * bInner,
+          shard.x + tx * bhl + cos * bInner,
+          shard.y + ty * bhl + sin * bInner,
+          shard.x + tx * bhl + cos * bOuter,
+          shard.y + ty * bhl + sin * bOuter,
+          shard.x - tx * bhl + cos * bOuter,
+          shard.y - ty * bhl + sin * bOuter,
+          clipBounds,
+        );
       }
 
       // Pass 1: all 4 dark outer backing plates
@@ -5420,7 +5447,7 @@ export function drawAshlingEliteAffixSigil(
       return;
     }
     const maxSpanX = r * 1.75 + 7.5;
-    const minTopY = cy - r - 5.0;
+    const minTopY = cy - r - 7.5;
     const maxBotY = cy - r * 0.52 + 2.5;
     if (
       cx + maxSpanX <= clipBounds.minX ||
@@ -5439,8 +5466,10 @@ export function drawAshlingEliteAffixSigil(
     effFlash > 0
       ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * ASHLING_ELITE_AFFIX_PULSE_HZ)
       : 0;
+  const steadyHex = affix.sigilSteadyAccentHex ?? affix.steadyAccentHex;
+  const flashHex = affix.sigilAccentHex ?? affix.accentHex;
   const sigilColor =
-    effFlash > 0 ? lerpColorHex(affix.steadyAccentHex, affix.accentHex, effFlash) : affix.steadyAccentHex;
+    effFlash > 0 ? lerpColorHex(steadyHex, flashHex, effFlash) : steadyHex;
   const sigilAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
 
   // Shared 0-overlap bilateral outer-shoulder corridor
@@ -5741,20 +5770,38 @@ export function drawAshlingEliteAffixSigil(
     return;
   }
 
-  // 'scorch-wake': Twin swept ember-fang exhaust fins per outer flank
-  const backPad = 1.2;
+  // 'scorch-wake': Bold, hull-tucked twin swept vermilion flame-crest fins per outer flank
+  // Clears ELITE_BRACKET (1.1328r + 1.9), AEGIS_CLAMP (-0.44r - 1.73), and HP_BAR (-r - 7.5)
+  // across r = 10..24 with >= 2.4px perpendicular altitude on both fangs, >= 1.0px beveled backing,
+  // and outer |dx| <= r * 1.56 (including dark backing) for r >= 18 (#12 kiln-ram).
+  const backPad = 1.08;
+  const fgIn = r * 1.1328 + 3.25;
+  const fgOut = Math.max(fgIn + 2.65, r * 1.56 - 2.05);
+  const scorchSpan = fgOut - fgIn;
+  const sTopY = cy - r - 5.1;
+  const sBotY = cy - r * 0.44 - 3.35;
+  const sMidY = (sTopY + sBotY) * 0.5;
+  const sHalfH = (sBotY - sTopY) * 0.5;
+  const p0y = sBotY;
+  const p1y = sMidY + 0.15;
+  const p2y = sMidY + sHalfH * 0.24;
+  const s0y = sMidY - 0.15;
+  const s1y = sTopY;
+  const s2y = sTopY + sHalfH * 0.34;
+  const s1OffX = fgIn + scorchSpan * 0.04;
+  const s2OffX = fgOut - scorchSpan * 0.04;
   // Pass 1: Outward edge-normal beveled-miter dark contour backing (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
-    // Primary flame-fang
+    // Primary lower flame-crest
     if (
       fillExpandedAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.4),
-        botY - 1.0,
-        cx + side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        cx + side * (outX - 0.8),
-        topY + 1.2,
+        cx + side * fgIn,
+        p0y,
+        cx + side * fgIn,
+        p1y,
+        cx + side * fgOut,
+        p2y,
         backPad,
         ASHLING_ELITE_BACKING_HEX,
         ASHLING_ELITE_BACKING_ALPHA,
@@ -5764,16 +5811,16 @@ export function drawAshlingEliteAffixSigil(
     ) {
       pass1Styled = true;
     }
-    // Secondary spark fin
+    // Secondary upper flame-crest
     if (
       fillExpandedAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.2),
-        midY - 0.2,
-        cx + side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        cx + side * (inX + spanX * 0.22),
-        topY + 0.8,
+        cx + side * fgIn,
+        s0y,
+        cx + side * s1OffX,
+        s1y,
+        cx + side * s2OffX,
+        s2y,
         backPad,
         ASHLING_ELITE_BACKING_HEX,
         ASHLING_ELITE_BACKING_ALPHA,
@@ -5784,17 +5831,17 @@ export function drawAshlingEliteAffixSigil(
       pass1Styled = true;
     }
   }
-  // Pass 2: Glowing molten amber-orange ember-fang exhaust fins (1 batched fillStyle call)
+  // Pass 2: Blazing vermilion flame-crest fins (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
     if (
       fillAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.4),
-        botY - 1.0,
-        cx + side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        cx + side * (outX - 0.8),
-        topY + 1.2,
+        cx + side * fgIn,
+        p0y,
+        cx + side * fgIn,
+        p1y,
+        cx + side * fgOut,
+        p2y,
         sigilColor,
         sigilAlpha,
         clipBounds,
@@ -5806,12 +5853,12 @@ export function drawAshlingEliteAffixSigil(
     if (
       fillAffixTriNoStroke(
         g,
-        cx + side * (inX + 1.2),
-        midY - 0.2,
-        cx + side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        cx + side * (inX + spanX * 0.22),
-        topY + 0.8,
+        cx + side * fgIn,
+        s0y,
+        cx + side * s1OffX,
+        s1y,
+        cx + side * s2OffX,
+        s2y,
         sigilColor,
         sigilAlpha,
         clipBounds,

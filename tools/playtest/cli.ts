@@ -436,6 +436,17 @@ export function validateRunReport(
       `[${label}] Selected turret mismatch: requested "${g.turretId}", confirmed "${String(g.selectedTurretConfirmed)}"`,
     );
   }
+  const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
+  if (g.simTurretId !== expectedSimTurretId) {
+    errors.push(
+      `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
+    );
+  }
+  if (report.mode === 'stress' && g.stressTargetCount !== undefined && g.stressTargetCount !== 200) {
+    errors.push(
+      `[${label}] Stress target count mismatch: expected 200 for mode="stress", reported ${String(g.stressTargetCount)}`,
+    );
+  }
   if (g.seed === null || g.seed !== g.requestedSeed) {
     errors.push(
       `[${label}] Seed mismatch: requested ${g.requestedSeed}, reported ${String(g.seed)}`,
@@ -451,9 +462,19 @@ export function validateRunReport(
       `[${label}] Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`,
     );
   }
-  if (g.consoleErrorCount > 0 || report.consoleErrors.length > 0) {
-    const count = Math.max(g.consoleErrorCount, report.consoleErrors.length);
-    errors.push(`[${label}] Captured ${count} runtime/console error(s)`);
+  if (
+    typeof g.consoleErrorCount !== 'number' ||
+    !Number.isFinite(g.consoleErrorCount) ||
+    g.consoleErrorCount !== 0 ||
+    report.consoleErrors.length > 0
+  ) {
+    const countLabel =
+      typeof g.consoleErrorCount === 'number' &&
+      Number.isFinite(g.consoleErrorCount) &&
+      g.consoleErrorCount >= 0
+        ? String(Math.max(g.consoleErrorCount, report.consoleErrors.length))
+        : String(g.consoleErrorCount);
+    errors.push(`[${label}] Captured ${countLabel} runtime/console error(s)`);
   }
   for (let i = 0; i < report.screenshots.length; i += 1) {
     const shot = report.screenshots[i]!;

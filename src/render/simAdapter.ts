@@ -798,20 +798,27 @@ function createProjectileSnapshotSlot(): MutableRenderProjectileSnapshot {
   };
 }
 
-// [R63-D5] Direct-mapped power-of-two ring cache keyed by numeric ID (replaces index-keyed
-// ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS to eliminate 100% cache miss
-// when FIFO front-pop shifts active entity arrays left).
-const ID_STR_CACHE_SIZE = 1024;
-const ID_STR_CACHE_MASK = ID_STR_CACHE_SIZE - 1;
-const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SIZE).fill(-1);
-const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SIZE).fill('');
+// [R63-D5][R66-D1] Fixed-size 4-way set-associative numeric ID string cache (1024 sets x 4 ways = 4096 slots;
+// replaces index-keyed ENEMY_SLOT_LAST_NUMERIC_IDS / PROJECTILE_SLOT_LAST_NUMERIC_IDS and eliminates
+// Stress-200 mod-1024 thrashing between live enemy IDs and projectile IDs).
+const ID_STR_CACHE_SETS = 1024;
+const ID_STR_CACHE_SET_MASK = ID_STR_CACHE_SETS - 1;
+const ID_STR_CACHE_WAYS = 4;
+const ID_STR_CACHE_KEYS = new Int32Array(ID_STR_CACHE_SETS * ID_STR_CACHE_WAYS).fill(-1);
+const ID_STR_CACHE_VALS: string[] = new Array<string>(ID_STR_CACHE_SETS * ID_STR_CACHE_WAYS).fill('');
+const ID_STR_CACHE_NEXT_WAY = new Uint8Array(ID_STR_CACHE_SETS);
 
 function resolveCachedNumericIdString(id: number): string {
   if ((id | 0) === id && id >= 0) {
-    const slotIdx = id & ID_STR_CACHE_MASK;
-    if (ID_STR_CACHE_KEYS[slotIdx] === id) {
-      return ID_STR_CACHE_VALS[slotIdx]!;
-    }
+    const setIdx = id & ID_STR_CACHE_SET_MASK;
+    const base = setIdx << 2;
+    if (ID_STR_CACHE_KEYS[base] === id) return ID_STR_CACHE_VALS[base]!;
+    if (ID_STR_CACHE_KEYS[base + 1] === id) return ID_STR_CACHE_VALS[base + 1]!;
+    if (ID_STR_CACHE_KEYS[base + 2] === id) return ID_STR_CACHE_VALS[base + 2]!;
+    if (ID_STR_CACHE_KEYS[base + 3] === id) return ID_STR_CACHE_VALS[base + 3]!;
+    const way = ID_STR_CACHE_NEXT_WAY[setIdx]!;
+    ID_STR_CACHE_NEXT_WAY[setIdx] = (way + 1) & 3;
+    const slotIdx = base + way;
     const str = String(id);
     ID_STR_CACHE_KEYS[slotIdx] = id;
     ID_STR_CACHE_VALS[slotIdx] = str;
@@ -1361,6 +1368,9 @@ export function adaptSimEventsToRenderEvents(
             value: ev.value,
             ...(ev.backfireShieldDamage !== undefined
               ? { backfireShieldDamage: ev.backfireShieldDamage }
+              : {}),
+            ...(ev.counterplayBreak !== undefined
+              ? { counterplayBreak: ev.counterplayBreak }
               : {}),
           });
           break;

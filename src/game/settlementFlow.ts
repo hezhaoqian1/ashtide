@@ -100,6 +100,8 @@ export interface RunSettlementViewState {
   readonly roll: RunSettlementRollDisplay;
   /** True only when T20 climax victory flag is enabled on a valid non-stress victory settlement. */
   readonly isClimaxVictory: boolean;
+  /** True when persistent meta save failed on a non-stress run. */
+  readonly saveFailed: boolean;
   readonly titleText: string;
   /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
   readonly climaxSubtitleText: string | null;
@@ -133,6 +135,8 @@ export interface BuildRunSettlementViewInput {
   readonly isTouchMode?: boolean;
   /** When true on a valid non-stress victory settlement, enables T20 Climax Victory presentation. */
   readonly isClimaxVictory?: boolean;
+  /** When true on a non-stress run, surfaces a storage/private-mode save-failure warning in secondaryHintText. */
+  readonly saveFailed?: boolean;
 }
 
 export type RunSettlementViewInput = BuildRunSettlementViewInput;
@@ -163,6 +167,10 @@ export interface ArmoryGuidanceInput {
   readonly activeMidRunProgress: boolean;
   readonly saveFailed: boolean;
   readonly devCardsReadOnly: boolean;
+  /** Optional next cheapest locked/non-maxed Armory item for goal-pulling copy when affordableTotal === 0. */
+  readonly nextCheapestUnlock?: { readonly name: string; readonly missingAsh: number } | null;
+  /** Whether at least one turret remains locked (defaults to true when omitted). */
+  readonly hasLockedTurret?: boolean;
 }
 
 export interface ArmoryGuidanceView {
@@ -636,6 +644,7 @@ export function buildRunSettlementViewState(
   }
 
   const isTouchMode = input.isTouchMode === true;
+  const saveFailed = input.saveFailed === true && !input.isStressMode;
   const isClimaxVictory =
     input.isClimaxVictory === true &&
     !input.isStressMode &&
@@ -656,6 +665,7 @@ export function buildRunSettlementViewState(
     settlement: input.settlement,
     roll,
     isClimaxVictory,
+    saveFailed,
     titleText: isClimaxVictory
       ? CLIMAX_VICTORY_TITLE_TEXT
       : input.outcome === 'victory'
@@ -664,13 +674,17 @@ export function buildRunSettlementViewState(
     climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
-    secondaryHintText: isTouchMode
-      ? input.isStressMode
-        ? '轻点屏幕任意处重新开局'
-        : '轻点上方「前往军械库」或「再来一局」'
-      : input.isStressMode
-        ? '点击画布或按 R 立即重开'
-        : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    secondaryHintText: saveFailed
+      ? isTouchMode
+        ? '⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续'
+        : '⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续'
+      : isTouchMode
+        ? input.isStressMode
+          ? '轻点屏幕任意处重新开局'
+          : '轻点上方「前往军械库」或「再来一局」'
+        : input.isStressMode
+          ? '点击画布或按 R 立即重开'
+          : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
     ashBreakdownText,
     newBestBadgeText,
     hasAffordableUnlock,
@@ -708,7 +722,7 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
   const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
 
   if (input.saveFailed || input.midRunChanged || affordableTotal === 0) {
-    const defaultNotice = input.saveFailed
+    let defaultNotice = input.saveFailed
       ? '存档写入失败（可能处于无痕模式或空间不足）'
       : input.isTouchMode
         ? input.midRunChanged
@@ -721,6 +735,38 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
             : input.activeMidRunProgress
               ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
               : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+
+    if (
+      affordableTotal === 0 &&
+      !input.saveFailed &&
+      !input.midRunChanged &&
+      !input.devCardsReadOnly &&
+      input.nextCheapestUnlock !== null &&
+      input.nextCheapestUnlock !== undefined &&
+      typeof input.nextCheapestUnlock.name === 'string'
+    ) {
+      const trimmedName = input.nextCheapestUnlock.name.trim();
+      const missingAsh = sanitizeFloorNonNegInt(input.nextCheapestUnlock.missingAsh);
+      if (trimmedName.length > 0 && missingAsh >= 1) {
+        const baseMilestoneNotice = `距「${trimmedName}」还差 ${missingAsh} 灰烬`;
+        const hasLockedTurret = input.hasLockedTurret !== false;
+        const previewSuffix = hasLockedTurret
+          ? input.isTouchMode
+            ? '轻点未解锁炮型试射'
+            : '点击未解锁炮型试射'
+          : input.isTouchMode
+            ? '轻点「试射当前炮」试射'
+            : '点「试射当前炮」试射';
+        const fullCandidate = `${baseMilestoneNotice} · ${previewSuffix}`;
+        if (estimateCjk12PxWidth(fullCandidate) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX) {
+          defaultNotice = fullCandidate;
+        } else if (
+          estimateCjk12PxWidth(baseMilestoneNotice) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX
+        ) {
+          defaultNotice = baseMilestoneNotice;
+        }
+      }
+    }
 
     return {
       hasActionableGuidance: false,

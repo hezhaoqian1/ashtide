@@ -1565,7 +1565,7 @@ describe('R65 Canvas Elite Contrast, Cinder-Brood Fission Pods, Crit/Particle Ba
 
     // Confirm ID_STR_CACHE & EVENT_FLAT_LOOKUP_MAX_ID remain intact in simAdapter.ts
     const simAdapterSrc = readFileSync(resolve(process.cwd(), 'src/render/simAdapter.ts'), 'utf8');
-    expect(simAdapterSrc).toContain('ID_STR_CACHE_SIZE = 1024');
+    expect(simAdapterSrc).toContain('ID_STR_CACHE_SETS = 1024');
     expect(simAdapterSrc).toContain('EVENT_FLAT_LOOKUP_MAX_ID = 65536');
   });
 });
