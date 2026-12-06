@@ -2944,9 +2944,20 @@ export class AshlingShieldShatterPool {
     const safeY = Number.isFinite(y) ? y : 0;
     const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
 
-    let chosenIdx = 0;
-    let oldestElapsed = -1;
-    let oldestSeq = Number.POSITIVE_INFINITY;
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
+
+    // [R71-F4] Bright-preserving zero-GC slot eviction: prefer inactive slot; when full and
+    // incoming !isBright, evict oldest !bright slot so an active bright burst keeps its full 300ms fade.
+    let chosenIdx = -1;
+    let oldestAnyIdx = 0;
+    let oldestAnyElapsed = -1;
+    let oldestAnySeq = Number.POSITIVE_INFINITY;
+    let oldestDimIdx = -1;
+    let oldestDimElapsed = -1;
+    let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -2954,18 +2965,26 @@ export class AshlingShieldShatterPool {
         break;
       }
       if (
-        slot.elapsedMs > oldestElapsed ||
-        (slot.elapsedMs === oldestElapsed && slot.spawnSeq < oldestSeq)
+        slot.elapsedMs > oldestAnyElapsed ||
+        (slot.elapsedMs === oldestAnyElapsed && slot.spawnSeq < oldestAnySeq)
       ) {
-        oldestElapsed = slot.elapsedMs;
-        oldestSeq = slot.spawnSeq;
-        chosenIdx = i;
+        oldestAnyElapsed = slot.elapsedMs;
+        oldestAnySeq = slot.spawnSeq;
+        oldestAnyIdx = i;
+      }
+      if (
+        !isBright &&
+        !slot.bright &&
+        (slot.elapsedMs > oldestDimElapsed ||
+          (slot.elapsedMs === oldestDimElapsed && slot.spawnSeq < oldestDimSeq))
+      ) {
+        oldestDimElapsed = slot.elapsedMs;
+        oldestDimSeq = slot.spawnSeq;
+        oldestDimIdx = i;
       }
     }
-
-    const isBright = this.brightCooldownMs <= 0;
-    if (isBright) {
-      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    if (chosenIdx === -1) {
+      chosenIdx = !isBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
     }
 
     const slot = this.slots[chosenIdx]!;
@@ -3010,6 +3029,7 @@ export class AshlingShieldShatterPool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= SHIELD_SHATTER_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -3293,12 +3313,30 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
-      slot.bright = true;
+      slot.bright = false;
       slot.variant = 'aegis';
       slot.elapsedMs = 0;
+      slot.spawnSeq = 0;
     }
     this.activeCount = 0;
     this.brightCooldownMs = 0;
+  }
+
+  /**
+   * [R71-F4] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises this pool's bright refractory cooldown (clamped to `[0, 340]ms`,
+   * ignoring non-finite or `<= 0` inputs, zero heap allocations).
+   */
+  public notifyExternalBrightBurst(
+    cooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
+  ): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
   }
 
   public getActiveCount(): number {
@@ -3321,6 +3359,10 @@ export class AshlingShieldShatterPool {
   }
 
   public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
+  }
+
+  public getBrightCooldownRemainingMs(): number {
     return this.brightCooldownMs;
   }
 
@@ -3394,24 +3436,13 @@ export function drawAshWarderBulwarkField(
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
-  // 1. 24-seg soft teal ground disc (strictly capped <= 0.14)
-  const discColor =
-    effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
-  const discAlpha = clamp(
-    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
-    0,
-    ASH_WARDER_AURA_MAX_FILL_ALPHA,
-  );
-  g.fillStyle(discColor, discAlpha);
-  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
-
-  // 1b. [R49-X2] Pass-1 batched dark contour backing (0x0d1015 @ 0.59, +2px ring/hex & +1.4px diamonds)
-  //     drawn strictly BEFORE colored pass-2 so dark backing never cuts across teal geometry,
-  //     lifting CR >= 3.24:1 over #464b56, 2xWarder ON & #bc8025 across all 6 flash levels.
-  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.59, clipBounds);
-  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.59, clipBounds);
+  // 1a. [R49-X2 / R71-F3] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer containment
+  //     ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so perimeter
+  //     backing sits cleanly beneath the disc edge (preserving post-disc ring order) while lifting outer-halo
+  //     CR >= 4.24:1 over #bc8025 and teal-vs-halo CR >= 4.18:1 across all 5 surfaces & 8 flash tiers.
+  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.78, clipBounds);
   const dBackRad = dRad + 1.4;
-  g.fillStyle(0x0d1015, 0.59);
+  g.fillStyle(0x0d1015, 0.78);
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
@@ -3428,6 +3459,22 @@ export function drawAshWarderBulwarkField(
       clipBounds,
     );
   }
+
+  // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14)
+  const discColor =
+    effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+  const discAlpha = clamp(
+    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
+    0,
+    ASH_WARDER_AURA_MAX_FILL_ALPHA,
+  );
+  g.fillStyle(discColor, discAlpha);
+  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+
+  // 1c. [R71-F3] Pass-1 post-disc dark contour backing (0x0d1015 @ 0.78, +2px) for the inscribed 6-sided
+  //     hex lattice — drawn strictly on top of the soft teal disc and before colored pass-2 so the disc
+  //     never washes out inner-hex dark-halo CR (>= 4.18:1 float & 8-bit over #bc8025 + disc, 0 extra draw calls).
+  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.78, clipBounds);
 
   // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.24:1 float & 8-bit over #bc8025, 32 tris)
   const ringColor =
@@ -3831,9 +3878,20 @@ export class AshlingAuraCollapsePool {
     }
     const safeR = clamp(auraRadius, 24, 320);
 
-    let chosenIdx = 0;
-    let oldestElapsed = -1;
-    let oldestSeq = Number.POSITIVE_INFINITY;
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
+
+    // [R71-F4] Bright-preserving zero-GC slot eviction: prefer inactive slot; when full and
+    // incoming !isBright, evict oldest !bright slot so an active bright burst keeps its full 280ms fade.
+    let chosenIdx = -1;
+    let oldestAnyIdx = 0;
+    let oldestAnyElapsed = -1;
+    let oldestAnySeq = Number.POSITIVE_INFINITY;
+    let oldestDimIdx = -1;
+    let oldestDimElapsed = -1;
+    let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -3841,18 +3899,26 @@ export class AshlingAuraCollapsePool {
         break;
       }
       if (
-        slot.elapsedMs > oldestElapsed ||
-        (slot.elapsedMs === oldestElapsed && slot.spawnSeq < oldestSeq)
+        slot.elapsedMs > oldestAnyElapsed ||
+        (slot.elapsedMs === oldestAnyElapsed && slot.spawnSeq < oldestAnySeq)
       ) {
-        oldestElapsed = slot.elapsedMs;
-        oldestSeq = slot.spawnSeq;
-        chosenIdx = i;
+        oldestAnyElapsed = slot.elapsedMs;
+        oldestAnySeq = slot.spawnSeq;
+        oldestAnyIdx = i;
+      }
+      if (
+        !isBright &&
+        !slot.bright &&
+        (slot.elapsedMs > oldestDimElapsed ||
+          (slot.elapsedMs === oldestDimElapsed && slot.spawnSeq < oldestDimSeq))
+      ) {
+        oldestDimElapsed = slot.elapsedMs;
+        oldestDimSeq = slot.spawnSeq;
+        oldestDimIdx = i;
       }
     }
-
-    const isBright = this.brightCooldownMs <= 0;
-    if (isBright) {
-      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    if (chosenIdx === -1) {
+      chosenIdx = !isBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
     }
 
     const slot = this.slots[chosenIdx]!;
@@ -3887,6 +3953,7 @@ export class AshlingAuraCollapsePool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= AURA_COLLAPSE_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -4055,11 +4122,29 @@ export class AshlingAuraCollapsePool {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
-      slot.bright = true;
+      slot.bright = false;
       slot.elapsedMs = 0;
+      slot.spawnSeq = 0;
     }
     this.activeCount = 0;
     this.brightCooldownMs = 0;
+  }
+
+  /**
+   * [R71-F4] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises this pool's bright refractory cooldown (clamped to `[0, 340]ms`,
+   * ignoring non-finite or `<= 0` inputs, zero heap allocations).
+   */
+  public notifyExternalBrightBurst(
+    cooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
+  ): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
   }
 
   public getActiveCount(): number {
@@ -4082,6 +4167,10 @@ export class AshlingAuraCollapsePool {
   }
 
   public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
+  }
+
+  public getBrightCooldownRemainingMs(): number {
     return this.brightCooldownMs;
   }
 

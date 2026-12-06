@@ -8805,7 +8805,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         gfx.clear();
         drawAshWarderBulwarkField(gfx, 270, 360, auraR, fOn, fInt, 185, clipBounds);
         expect(gfx.strokePathCount).toBe(0);
-        // 24 soft disc + 56 pass-1 dark contour backing (0x0d1015 @ 0.59) + 56 colored (32 outer ring + 12 hex lattice + 12 diamonds) = 136 tris
+        // 24 soft disc + 56 pass-1 dark contour backing (0x0d1015 @ 0.78) + 56 colored (32 outer ring + 12 hex lattice + 12 diamonds) = 136 tris
         expect(gfx.triangles.length).toBe(136);
         expect(gfx.triangles.filter((t) => t.color !== 0x0d1015).length).toBe(80);
 
@@ -8816,7 +8816,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         }
         discAlphas.push(softDiscTris[0]!.alpha);
 
-        const nonDiscTris = gfx.triangles.filter((t) => t.alpha >= 0.6);
+        const nonDiscTris = gfx.triangles.filter((t) => t.color !== 0x0d1015 && t.alpha >= 0.6);
         expect(nonDiscTris.length).toBe(56);
         for (const nt of nonDiscTris) {
           expect(
@@ -9810,7 +9810,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(gfx.strokePathCount).toBe(0);
         expect(gfx.triangles.length).toBe(136);
         expect(gfx.triangles.filter((t) => t.color !== 0x0d1015).length).toBe(80);
-        const nonDiscTris = gfx.triangles.filter((t) => t.alpha >= 0.6);
+        const nonDiscTris = gfx.triangles.filter((t) => t.color !== 0x0d1015 && t.alpha >= 0.6);
         expect(nonDiscTris.length).toBe(56);
         for (const nt of nonDiscTris) {
           expect(
@@ -27140,22 +27140,29 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           const effFlash = fOn ? fInt : 0;
           s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
 
-          // 1. #9 drawAshWarderBulwarkField: pass-1 0x0d1015 @ 0.59 backing strictly before colored teal ring/hex/diamonds
+          // 1. #9 drawAshWarderBulwarkField: pass-1 0x0d1015 @ 0.78 backing strictly before colored teal ring/hex/diamonds
           const fieldGfx = new RecordingWebGLGraphics();
           drawAshWarderBulwarkField(fieldGfx, 270, 360, 101.25, fOn, fInt, 185, clipBounds);
           expect(fieldGfx.strokePathCount).toBe(0);
           const fieldBackTris = fieldGfx.triangles.filter(
-            (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.59) < 1e-4,
+            (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.78) < 1e-4,
           );
           expect(fieldBackTris.length, `#9 field dark backing @f=${effFlash}`).toBeGreaterThanOrEqual(44);
           const firstFieldBackIdx = fieldGfx.triangles.findIndex((t) => t.color === 0x0d1015);
+          let lastFieldBackIdx = -1;
+          for (let bi = fieldGfx.triangles.length - 1; bi >= 0; bi -= 1) {
+            if (fieldGfx.triangles[bi]!.color === 0x0d1015) {
+              lastFieldBackIdx = bi;
+              break;
+            }
+          }
           const firstFieldTealIdx = fieldGfx.triangles.findIndex(
             (t) => t.color !== 0x0d1015 && t.alpha >= 0.7,
           );
-          expect(firstFieldBackIdx).toBeGreaterThanOrEqual(24);
-          expect(firstFieldBackIdx).toBeLessThan(firstFieldTealIdx);
+          expect(firstFieldBackIdx).toBeGreaterThanOrEqual(0);
+          expect(lastFieldBackIdx).toBeLessThan(firstFieldTealIdx);
           const tealRingTri = fieldGfx.triangles[firstFieldTealIdx]!;
-          assertBackedCr305(`#9 field ring @f=${effFlash}`, 0x0d1015, 0.59, tealRingTri.color, tealRingTri.alpha);
+          assertBackedCr305(`#9 field ring @f=${effFlash}`, 0x0d1015, 0.78, tealRingTri.color, tealRingTri.alpha);
 
           // 2. #7 / #11 / #12 prow bevel backing extension (+1.6px beyond bevel outer edge -> ZERO bevel overhang)
           const g7 = new RecordingWebGLGraphics();
@@ -49006,6 +49013,528 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         if (restored !== null) {
           expect(hashSimState(restored), `T${tide} JSON save/load final hash`).toBe(finalH);
         }
+      }
+    });
+  });
+
+  describe('60. Commit 35M-R71Juice — Close @tide-juice R71-F3/F4 Bulwark Backing & Bright-Preserving FX Pools', () => {
+    it('60.1 [R71-F3 · P1] drawAshWarderBulwarkField raises Pass-1 dark backing to 0x0d1015@0.78 (0 extra draw calls, 0 strokePath) achieving CR >= 4.0:1 over #bc8025 and >= 3.05:1 across all 5 surfaces x 8 Flash tiers (float & 8-bit) with strict Flash monotonicity', () => {
+      type Rgb60 = readonly [number, number, number];
+      const hexToRgb60 = (hex: number): Rgb60 => [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+      const srgbLin60 = (c: number): number => {
+        const x = c / 255;
+        return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+      };
+      const relLum60 = (rgb: Rgb60): number =>
+        0.2126 * srgbLin60(rgb[0]) + 0.7152 * srgbLin60(rgb[1]) + 0.0722 * srgbLin60(rgb[2]);
+      const crRgb60 = (a: Rgb60, b: Rgb60): number => {
+        const la = relLum60(a);
+        const lb = relLum60(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+      const blendFloat60 = (fgHex: number, alpha: number, bg: Rgb60): Rgb60 => {
+        const fg = hexToRgb60(fgHex);
+        const a = Math.max(0, Math.min(1, alpha));
+        return [
+          fg[0] * a + bg[0] * (1 - a),
+          fg[1] * a + bg[1] * (1 - a),
+          fg[2] * a + bg[2] * (1 - a),
+        ];
+      };
+      const blend8Bit60 = (fgHex: number, alpha: number, bg: Rgb60): Rgb60 => {
+        const f = blendFloat60(fgHex, alpha, bg);
+        return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+      };
+
+      const clipBounds = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const SURFACES_5: ReadonlyArray<readonly [string, number]> = [
+        ['#bc8025', 0xbc8025],
+        ['#464b56', 0x464b56],
+        ['#25282f', 0x25282f],
+        ['#333845', 0x333845],
+        ['#5e391b', 0x5e391b],
+      ];
+      const FLASH_TIERS_8: ReadonlyArray<readonly [string, boolean, number]> = [
+        ['OFF(0%)', false, 0],
+        ['5%', true, 0.05],
+        ['15%', true, 0.15],
+        ['25%', true, 0.25],
+        ['40%', true, 0.4],
+        ['50%', true, 0.5],
+        ['75%', true, 0.75],
+        ['100%', true, 1.0],
+      ];
+
+      // Check across peak & trough pulse timestamps
+      const pulseTimes = [0, 185, 556] as const;
+      const gfx = new RecordingWebGLGraphics();
+
+      for (const visualTimeMs of pulseTimes) {
+        const outerLumFloatBySurf = SURFACES_5.map(() => [] as number[]);
+        const outerLum8BySurf = SURFACES_5.map(() => [] as number[]);
+        const hexLumFloatBySurf = SURFACES_5.map(() => [] as number[]);
+        const hexLum8BySurf = SURFACES_5.map(() => [] as number[]);
+        const diaLumFloatBySurf = SURFACES_5.map(() => [] as number[]);
+        const diaLum8BySurf = SURFACES_5.map(() => [] as number[]);
+
+        for (const [tierLabel, fOn, fInt] of FLASH_TIERS_8) {
+          gfx.clear();
+          drawAshWarderBulwarkField(gfx, 270, 360, 101.25, fOn, fInt, visualTimeMs, clipBounds);
+
+          // 0 strokePath & 0 extra draw calls (24 disc + 56 Pass-1 dark backing + 32 ring + 12 hex + 12 diamonds = 136 tris, 7 fillStyle calls)
+          expect(gfx.strokePathCount, `t=${visualTimeMs} ${tierLabel}: 0 strokePath`).toBe(0);
+          expect(gfx.triangles.length, `t=${visualTimeMs} ${tierLabel}: 136 tris (0 extra)`).toBe(136);
+          expect(gfx.fillStyleCallCount, `t=${visualTimeMs} ${tierLabel}: 7 batched fillStyle calls`).toBe(7);
+
+          const preDiscBackTris = gfx.triangles.slice(0, 44);
+          const discTris = gfx.triangles.slice(44, 68);
+          const postDiscHexBackTris = gfx.triangles.slice(68, 80);
+          const backTris = [...preDiscBackTris, ...postDiscHexBackTris];
+          const discTri = discTris[0]!;
+          const outerRingTri = gfx.triangles[80]!;
+          const innerHexTri = gfx.triangles[112]!;
+          const vertexDiamondTri = gfx.triangles[124]!;
+
+          // All 56 Pass-1 backing tris (44 pre-disc perimeter + 12 post-disc hex) must be 0x0d1015 @ 0.78 strictly before Pass-2 teal geometry (indices 80..135)
+          expect(discTris.length).toBe(24);
+          expect(backTris.length).toBe(56);
+          for (const bt of backTris) {
+            expect(bt.color, `t=${visualTimeMs} ${tierLabel}: backing color`).toBe(0x0d1015);
+            expect(bt.alpha, `t=${visualTimeMs} ${tierLabel}: backing alpha must be 0.78`).toBeCloseTo(0.78, 6);
+          }
+
+          const backAlpha = backTris[0]!.alpha;
+          expect(outerRingTri.color).not.toBe(0x0d1015);
+          expect(innerHexTri.color).not.toBe(0x0d1015);
+          expect(vertexDiamondTri.color).not.toBe(0x0d1015);
+
+          for (let sIdx = 0; sIdx < SURFACES_5.length; sIdx += 1) {
+            const [sName, sHex] = SURFACES_5[sIdx]!;
+            const baseRgb = hexToRgb60(sHex);
+            const discBgF = blendFloat60(discTri.color, discTri.alpha, baseRgb);
+            const discBg8 = blend8Bit60(discTri.color, discTri.alpha, baseRgb);
+
+            // Outer ring sits at the disc perimeter (outer half over bare surface; inner half under soft disc);
+            // inner hex backing sits ON TOP of the soft disc (zero disc washout).
+            const outerBackF = blendFloat60(0x0d1015, backAlpha, baseRgb);
+            const outerBack8 = blend8Bit60(0x0d1015, backAlpha, baseRgb);
+            const outerInnerBackF = blendFloat60(discTri.color, discTri.alpha, outerBackF);
+            const outerInnerBack8 = blend8Bit60(discTri.color, discTri.alpha, outerBack8);
+            const hexBackF = blendFloat60(0x0d1015, backAlpha, discBgF);
+            const hexBack8 = blend8Bit60(0x0d1015, backAlpha, discBg8);
+
+            const outerFgF = blendFloat60(outerRingTri.color, outerRingTri.alpha, outerBackF);
+            const outerFg8 = blend8Bit60(outerRingTri.color, outerRingTri.alpha, outerBack8);
+            const outerFgInF = blendFloat60(outerRingTri.color, outerRingTri.alpha, outerInnerBackF);
+            const outerFgIn8 = blend8Bit60(outerRingTri.color, outerRingTri.alpha, outerInnerBack8);
+            const hexFgF = blendFloat60(innerHexTri.color, innerHexTri.alpha, hexBackF);
+            const hexFg8 = blend8Bit60(innerHexTri.color, innerHexTri.alpha, hexBack8);
+            const diaFgF = blendFloat60(vertexDiamondTri.color, vertexDiamondTri.alpha, outerBackF);
+            const diaFg8 = blend8Bit60(vertexDiamondTri.color, vertexDiamondTri.alpha, outerBack8);
+
+            // All 5 surfaces x 8 Flash tiers: teal vs Pass-1 dark halo strictly >= 4.0:1 (>= 3.05:1)
+            expect(
+              crRgb60(outerFgF, outerBackF),
+              `outer ring float CR vs dark halo over ${sName} @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(outerFg8, outerBack8),
+              `outer ring 8-bit CR vs dark halo over ${sName} @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(outerFgInF, outerInnerBackF),
+              `outer ring (inner edge) float CR vs dark halo over ${sName}+disc @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(outerFgIn8, outerInnerBack8),
+              `outer ring (inner edge) 8-bit CR vs dark halo over ${sName}+disc @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(hexFgF, hexBackF),
+              `inner hex float CR vs dark halo over ${sName}+disc @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(hexFg8, hexBack8),
+              `inner hex 8-bit CR vs dark halo over ${sName}+disc @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(diaFgF, outerBackF),
+              `vertex diamond float CR vs dark halo over ${sName} @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              crRgb60(diaFg8, outerBack8),
+              `vertex diamond 8-bit CR vs dark halo over ${sName} @ ${tierLabel} t=${visualTimeMs}`,
+            ).toBeGreaterThanOrEqual(4.0);
+
+            // R71-F3 primary check: over bright yellow stripe #bc8025, Pass-1 dark contour backing vs surface
+            // (and inner hex backing vs #bc8025 + soft teal disc) MUST achieve CR >= 4.0:1 (was 2.985-2.995 / 2.968 FAIL at 0.59!)
+            if (sHex === 0xbc8025) {
+              expect(
+                crRgb60(outerBackF, baseRgb),
+                `outer ring Pass-1 dark halo float CR over #bc8025 @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(4.0);
+              expect(
+                crRgb60(outerBack8, baseRgb),
+                `outer ring Pass-1 dark halo 8-bit CR over #bc8025 @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(4.0);
+              expect(
+                crRgb60(outerInnerBackF, discBgF),
+                `outer ring (inner edge under disc) float CR over #bc8025+disc @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(3.05);
+              expect(
+                crRgb60(outerInnerBack8, discBg8),
+                `outer ring (inner edge under disc) 8-bit CR over #bc8025+disc @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(3.05);
+              expect(
+                crRgb60(hexBackF, discBgF),
+                `inner hex Pass-1 dark halo float CR over #bc8025+disc @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(4.0);
+              expect(
+                crRgb60(hexBack8, discBg8),
+                `inner hex Pass-1 dark halo 8-bit CR over #bc8025+disc @ ${tierLabel} t=${visualTimeMs}`,
+              ).toBeGreaterThanOrEqual(4.0);
+            }
+
+            outerLumFloatBySurf[sIdx]!.push(relLum60(outerFgF));
+            outerLum8BySurf[sIdx]!.push(relLum60(outerFg8));
+            hexLumFloatBySurf[sIdx]!.push(relLum60(hexFgF));
+            hexLum8BySurf[sIdx]!.push(relLum60(hexFg8));
+            diaLumFloatBySurf[sIdx]!.push(relLum60(diaFgF));
+            diaLum8BySurf[sIdx]!.push(relLum60(diaFg8));
+          }
+        }
+
+        // Strict Flash monotonicity across all 8 tiers (0% <= 5% <= ... <= 100%, and 0% < 100%)
+        for (let sIdx = 0; sIdx < SURFACES_5.length; sIdx += 1) {
+          const sName = SURFACES_5[sIdx]![0];
+          for (const [layerName, series] of [
+            ['outerFloat', outerLumFloatBySurf[sIdx]!],
+            ['outer8Bit', outerLum8BySurf[sIdx]!],
+            ['hexFloat', hexLumFloatBySurf[sIdx]!],
+            ['hex8Bit', hexLum8BySurf[sIdx]!],
+            ['diaFloat', diaLumFloatBySurf[sIdx]!],
+            ['dia8Bit', diaLum8BySurf[sIdx]!],
+          ] as const) {
+            expect(
+              series[0]!,
+              `${layerName} over ${sName} t=${visualTimeMs}: 0% < 100%`,
+            ).toBeLessThan(series[series.length - 1]!);
+            for (let k = 1; k < series.length; k += 1) {
+              expect(
+                series[k]!,
+                `${layerName} over ${sName} t=${visualTimeMs}: tier ${k} >= tier ${k - 1}`,
+              ).toBeGreaterThanOrEqual(series[k - 1]! - 1e-9);
+            }
+          }
+        }
+      }
+
+      // Flash-OFF strict time-invariance
+      gfx.clear();
+      drawAshWarderBulwarkField(gfx, 270, 360, 101.25, false, 0, 0, clipBounds);
+      const offSnap0 = gfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(4)}`);
+      gfx.clear();
+      drawAshWarderBulwarkField(gfx, 270, 360, 101.25, false, 0, 185, clipBounds);
+      const offSnap185 = gfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(4)}`);
+      expect(offSnap185).toEqual(offSnap0);
+    });
+
+    it('60.2 [R71-F4 · P1] AshlingShieldShatterPool & AshlingAuraCollapsePool preserve active bright Slot 0 under !bright saturation and enforce external 340ms bright-gate hook notifyExternalBrightBurst()', () => {
+      const clipBounds = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const gfx = new RecordingWebGLGraphics();
+
+      // --- Part A: AshlingShieldShatterPool (cap 8, life 300ms, cooldown 340ms) ---
+      {
+        const pool = new AshlingShieldShatterPool();
+
+        // 1. Staggered saturation: Slot 0 is bright at (140, 320), Slots 1..7 are !bright at x >= 240
+        pool.triggerShieldShatter(140, 320, 20, 'aegis');
+        expect(pool.getActiveCount()).toBe(1);
+        expect(pool.getBrightActiveCount()).toBe(1);
+        expect(pool.hasActiveBrightCooldown()).toBe(true);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS);
+
+        for (let i = 1; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
+          pool.update(10);
+          pool.triggerShieldShatter(240 + i * 25, 340, 18, i % 2 === 0 ? 'brood' : 'aegis');
+        }
+        expect(pool.getActiveCount()).toBe(MAX_SHIELD_SHATTER_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(1);
+
+        // Fire 5 more !bright bursts while Slot 0 is oldest overall (elapsedMs 80..120 < 300ms, cooldown > 0):
+        // MUST evict oldest !bright slots and preserve bright Slot 0 untouched!
+        for (let extra = 0; extra < 5; extra += 1) {
+          pool.update(10);
+          pool.triggerShieldShatter(360 + extra * 15, 360, 18, 'brood');
+          expect(pool.getActiveCount(), `shatter extra=${extra}: cap intact`).toBe(MAX_SHIELD_SHATTER_BURSTS);
+          expect(
+            pool.getBrightActiveCount(),
+            `shatter extra=${extra}: bright Slot 0 MUST NOT be evicted by incoming !bright burst`,
+          ).toBe(1);
+
+          // Render & verify bright Pass-0/Pass-1 0x0d1015-backed geometry at Slot 0 (x around 140 < 220) is intact
+          gfx.clear();
+          pool.draw(gfx, true, 1, clipBounds);
+          const brightBackTris = gfx.triangles.filter((t) => t.color === 0x0d1015);
+          expect(brightBackTris.length, `shatter extra=${extra}: bright Slot 0 dark-backed tris rendered`).toBeGreaterThan(0);
+          const meanBrightX =
+            brightBackTris.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / brightBackTris.length;
+          expect(
+            Math.abs(meanBrightX - 140),
+            `shatter extra=${extra}: bright burst centroid must stay at Slot 0 x=140 (got ${meanBrightX.toFixed(1)})`,
+          ).toBeLessThan(20);
+        }
+
+        // Natural expiration of Slot 0 after full SHIELD_SHATTER_LIFE_MS (already at 120ms, advance 180ms -> 300ms)
+        pool.update(SHIELD_SHATTER_LIFE_MS - 120);
+        expect(pool.getBrightActiveCount(), 'shatter Slot 0 expires naturally at full 300ms fade').toBe(0);
+
+        // 2. Same-tick (elapsedMs === 0, spawnSeq tie-break) saturation preserves bright Slot 0
+        pool.reset();
+        pool.triggerShieldShatter(140, 320, 20, 'aegis');
+        for (let k = 0; k < MAX_SHIELD_SHATTER_BURSTS + 3; k += 1) {
+          pool.triggerShieldShatter(280 + k * 10, 360, 18, 'brood');
+        }
+        expect(pool.getActiveCount()).toBe(MAX_SHIELD_SHATTER_BURSTS);
+        expect(pool.getBrightActiveCount(), 'shatter same-tick saturation preserves bright Slot 0').toBe(1);
+        gfx.clear();
+        pool.draw(gfx, true, 1, clipBounds);
+        const sameTickBackTris = gfx.triangles.filter((t) => t.color === 0x0d1015);
+        expect(sameTickBackTris.length).toBeGreaterThan(0);
+        const sameTickMeanX =
+          sameTickBackTris.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / sameTickBackTris.length;
+        expect(Math.abs(sameTickMeanX - 140)).toBeLessThan(20);
+
+        // 3. External bright-gate hook: notifyExternalBrightBurst(cooldownMs?)
+        pool.reset();
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(0);
+
+        // Invalid / non-finite / <= 0 inputs are ignored cleanly
+        pool.notifyExternalBrightBurst(Number.NaN);
+        pool.notifyExternalBrightBurst(Number.POSITIVE_INFINITY);
+        pool.notifyExternalBrightBurst(Number.NEGATIVE_INFINITY);
+        pool.notifyExternalBrightBurst(0);
+        pool.notifyExternalBrightBurst(-120);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+
+        // Oversized values clamp strictly to 340ms; smaller values never lower active cooldown
+        pool.notifyExternalBrightBurst(9999);
+        expect(pool.hasActiveBrightCooldown()).toBe(true);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS);
+        pool.notifyExternalBrightBurst(120);
+        pool.notifyExternalBrightBurst(Number.NaN);
+        pool.notifyExternalBrightBurst(-50);
+        expect(pool.getBrightCooldownMs(), 'monotonic raise: smaller/invalid calls must not lower cooldown').toBe(
+          ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
+        );
+
+        // Next trigger while externally gated MUST be throttled (!bright, 0 dark-backed bright tris)
+        pool.triggerShieldShatter(270, 360, 20, 'aegis');
+        expect(pool.getActiveCount()).toBe(1);
+        expect(pool.getBrightActiveCount(), 'externally gated shatter must spawn !bright').toBe(0);
+        gfx.clear();
+        pool.draw(gfx, true, 1, clipBounds);
+        expect(gfx.triangles.filter((t) => t.color === 0x0d1015).length).toBe(0);
+
+        // Remains suppressed through 339ms, then allows bright onset at exact 340ms
+        pool.update(200);
+        expect(pool.getBrightCooldownMs()).toBe(140);
+        pool.triggerShieldShatter(290, 360, 20, 'aegis');
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(139);
+        expect(pool.getBrightCooldownMs()).toBe(1);
+        pool.triggerShieldShatter(310, 360, 20, 'aegis');
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(1);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        pool.triggerShieldShatter(330, 360, 20, 'aegis');
+        expect(pool.getBrightActiveCount(), 'shatter unlocks bright onset after 340ms drain').toBe(1);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS);
+
+        // Default arg arms full 340ms, and reset() clears external gate + slots cleanly
+        pool.reset();
+        pool.notifyExternalBrightBurst();
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS);
+        pool.triggerShieldShatter(270, 360, 20, 'aegis');
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.reset();
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(0);
+        expect(pool.getActiveCount()).toBe(0);
+        pool.triggerShieldShatter(270, 360, 20, 'aegis');
+        expect(pool.getBrightActiveCount(), 'after reset(), shatter opens bright immediately').toBe(1);
+
+        // Incoming bright === true on full !bright pool cleanly evicts oldest slot
+        pool.reset();
+        pool.notifyExternalBrightBurst(50);
+        for (let k = 0; k < MAX_SHIELD_SHATTER_BURSTS; k += 1) {
+          pool.triggerShieldShatter(180 + k * 25, 360, 18, 'aegis');
+        }
+        expect(pool.getActiveCount()).toBe(MAX_SHIELD_SHATTER_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(50);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        pool.triggerShieldShatter(270, 360, 20, 'aegis');
+        expect(pool.getActiveCount()).toBe(MAX_SHIELD_SHATTER_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(1);
+      }
+
+      // --- Part B: AshlingAuraCollapsePool (cap 6, life 280ms, cooldown 340ms) ---
+      {
+        const pool = new AshlingAuraCollapsePool();
+
+        // 1. Staggered saturation: Slot 0 is bright at (140, 320), Slots 1..5 are !bright at x >= 260
+        pool.triggerAuraCollapse(140, 320, 101.25);
+        expect(pool.getActiveCount()).toBe(1);
+        expect(pool.getBrightActiveCount()).toBe(1);
+        expect(pool.hasActiveBrightCooldown()).toBe(true);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+
+        for (let i = 1; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
+          pool.update(10);
+          pool.triggerAuraCollapse(260 + i * 25, 340, 96);
+        }
+        expect(pool.getActiveCount()).toBe(MAX_AURA_COLLAPSE_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(1);
+
+        // Fire 5 more !bright collapses while Slot 0 is oldest overall (elapsedMs 60..100 < 280ms, cooldown > 0):
+        // MUST evict oldest !bright slots and preserve bright Slot 0 untouched!
+        for (let extra = 0; extra < 5; extra += 1) {
+          pool.update(10);
+          pool.triggerAuraCollapse(360 + extra * 15, 360, 96);
+          expect(pool.getActiveCount(), `collapse extra=${extra}: cap intact`).toBe(MAX_AURA_COLLAPSE_BURSTS);
+          expect(
+            pool.getBrightActiveCount(),
+            `collapse extra=${extra}: bright Slot 0 MUST NOT be evicted by incoming !bright collapse`,
+          ).toBe(1);
+
+          // Render & verify bright Pass-1 0x0d1015-backed geometry centered at Slot 0 (x=140) is intact
+          gfx.clear();
+          pool.draw(gfx, true, 1, clipBounds);
+          const brightBackTris = gfx.triangles.filter((t) => t.color === 0x0d1015);
+          expect(brightBackTris.length, `collapse extra=${extra}: bright Slot 0 dark-backed tris rendered`).toBeGreaterThan(0);
+          const meanBrightX =
+            brightBackTris.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / brightBackTris.length;
+          expect(
+            Math.abs(meanBrightX - 140),
+            `collapse extra=${extra}: bright collapse centroid must stay at Slot 0 x=140 (got ${meanBrightX.toFixed(1)})`,
+          ).toBeLessThan(20);
+        }
+
+        // Natural expiration of Slot 0 after full AURA_COLLAPSE_LIFE_MS (already at 100ms, advance 180ms -> 280ms)
+        pool.update(AURA_COLLAPSE_LIFE_MS - 100);
+        expect(pool.getBrightActiveCount(), 'collapse Slot 0 expires naturally at full 280ms fade').toBe(0);
+
+        // 2. Same-tick (elapsedMs === 0, spawnSeq tie-break) saturation preserves bright Slot 0
+        pool.reset();
+        pool.triggerAuraCollapse(140, 320, 101.25);
+        for (let k = 0; k < MAX_AURA_COLLAPSE_BURSTS + 3; k += 1) {
+          pool.triggerAuraCollapse(300 + k * 10, 360, 96);
+        }
+        expect(pool.getActiveCount()).toBe(MAX_AURA_COLLAPSE_BURSTS);
+        expect(pool.getBrightActiveCount(), 'collapse same-tick saturation preserves bright Slot 0').toBe(1);
+        gfx.clear();
+        pool.draw(gfx, true, 1, clipBounds);
+        const sameTickBackTris = gfx.triangles.filter((t) => t.color === 0x0d1015);
+        expect(sameTickBackTris.length).toBeGreaterThan(0);
+        const sameTickMeanX =
+          sameTickBackTris.reduce((acc, t) => acc + (t.x0 + t.x1 + t.x2) / 3, 0) / sameTickBackTris.length;
+        expect(Math.abs(sameTickMeanX - 140)).toBeLessThan(20);
+
+        // 3. External bright-gate hook: notifyExternalBrightBurst(cooldownMs?)
+        pool.reset();
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(0);
+
+        // Invalid / non-finite / <= 0 inputs ignored
+        pool.notifyExternalBrightBurst(Number.NaN);
+        pool.notifyExternalBrightBurst(Number.POSITIVE_INFINITY);
+        pool.notifyExternalBrightBurst(Number.NEGATIVE_INFINITY);
+        pool.notifyExternalBrightBurst(0);
+        pool.notifyExternalBrightBurst(-80);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+
+        // Oversized values clamp strictly to 340ms; smaller values never lower cooldown
+        pool.notifyExternalBrightBurst(9999);
+        expect(pool.hasActiveBrightCooldown()).toBe(true);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+        pool.notifyExternalBrightBurst(100);
+        pool.notifyExternalBrightBurst(Number.NaN);
+        pool.notifyExternalBrightBurst(-20);
+        expect(pool.getBrightCooldownMs(), 'monotonic raise: smaller/invalid calls must not lower cooldown').toBe(
+          ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
+        );
+
+        // Next trigger while externally gated MUST be throttled (!bright, 0 dark-backed bright tris)
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getActiveCount()).toBe(1);
+        expect(pool.getBrightActiveCount(), 'externally gated collapse must spawn !bright').toBe(0);
+        gfx.clear();
+        pool.draw(gfx, true, 1, clipBounds);
+        expect(gfx.triangles.filter((t) => t.color === 0x0d1015).length).toBe(0);
+
+        // Remains suppressed through 339ms, then allows bright onset at exact 340ms
+        pool.update(200);
+        expect(pool.getBrightCooldownMs()).toBe(140);
+        pool.triggerAuraCollapse(290, 360, 101.25);
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(139);
+        expect(pool.getBrightCooldownMs()).toBe(1);
+        pool.triggerAuraCollapse(310, 360, 101.25);
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(1);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        pool.triggerAuraCollapse(330, 360, 101.25);
+        expect(pool.getBrightActiveCount(), 'collapse unlocks bright onset after 340ms drain').toBe(1);
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+
+        // Default arg arms full 340ms, and reset() clears external gate + slots cleanly
+        pool.reset();
+        pool.notifyExternalBrightBurst();
+        expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.reset();
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        expect(pool.getBrightCooldownMs()).toBe(0);
+        expect(pool.getBrightCooldownRemainingMs()).toBe(0);
+        expect(pool.getActiveCount()).toBe(0);
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getBrightActiveCount(), 'after reset(), collapse opens bright immediately').toBe(1);
+
+        // Incoming bright === true on full !bright pool cleanly evicts oldest slot
+        pool.reset();
+        pool.notifyExternalBrightBurst(50);
+        for (let k = 0; k < MAX_AURA_COLLAPSE_BURSTS; k += 1) {
+          pool.triggerAuraCollapse(180 + k * 30, 360, 96);
+        }
+        expect(pool.getActiveCount()).toBe(MAX_AURA_COLLAPSE_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(0);
+        pool.update(50);
+        expect(pool.hasActiveBrightCooldown()).toBe(false);
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getActiveCount()).toBe(MAX_AURA_COLLAPSE_BURSTS);
+        expect(pool.getBrightActiveCount()).toBe(1);
       }
     });
   });
