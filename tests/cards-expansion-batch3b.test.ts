@@ -3,14 +3,15 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
-  ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH3B_EXPANSION_CARDS,
+  ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3A_EXPANSION_CARDS, BATCH3B_CARD_BY_ID, BATCH3B_EXPANSION_CARDS,
   BATCH3B_VISUAL_META_BY_ID, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import { getChargeReleaseCooldownProcNorm } from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
-  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyFieldTuning, applyUpgradeCard, beginTide,
+  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyFieldTuning, applyUpgradeCard, beginTide, canDraftCard,
   countEligibleUpgrades, createSimState, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
@@ -90,8 +91,12 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     }
 
     expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.exclusiveGroup).toBe('cooling_rule_override');
-    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.conflictsWithCardIds).toEqual(['chassis-overheat-blast', 'chassis-furnace-overpressure']);
+    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.conflictsWithCardIds).toEqual([
+      'chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core',
+      'chassis-redline-governor', 'chassis-cold-bore-chamber',
+    ]);
     expect(BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!.draftPolicy.exclusiveGroup).toBe('projectile_geometry_override');
+    expect(BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!.draftPolicy.conflictsWithCardIds).toEqual(['chassis-charge-capacitor']);
     expect(BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!.draftPolicy.conflictsWithCardIds ?? []).not.toContain('ballistics-trifurcate-prism');
     for (const tid of ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel'] as const) expect(applyUpgradeCard(makeRealTurret(351, tid, 5), 'chassis-choke-bore-sabot')).toBe(false);
     for (const tid of ['mawbore', 'ashrain'] as const) expect(applyUpgradeCard(makeRealTurret(352, tid, 5), 'chassis-choke-bore-sabot')).toBe(true);
@@ -583,7 +588,10 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
 
   it('[Q6-P2 + R76-D4/D5] fixes #32/#25 conflicts & cap, #25+#45 linger/contagion, #45 non-stacking burn, #53 intermission invuln & scorch-wake heat/refund', () => {
     expect(BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!.draftPolicy.conflictsWithCardIds ?? []).not.toContain('ballistics-trifurcate-prism');
-    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.conflictsWithCardIds).toEqual(['chassis-overheat-blast', 'chassis-furnace-overpressure']);
+    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.conflictsWithCardIds).toEqual([
+      'chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core',
+      'chassis-redline-governor', 'chassis-cold-bore-chamber',
+    ]);
     const eff25 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.ruleHook.effects[0]!;
     expect(eff25.kind === 'slag_bleed_heat_band' && eff25.maxBandDps).toBe(36);
 
@@ -653,5 +661,193 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(swSim.turret.heat).toBe(0);
     expect(swHit.appliedHeat ?? 0).toBe(0);
     expect(swSim.cardMods.killHeatRefundBudget).toBeGreaterThanOrEqual(budgetBefore);
+  });
+
+  it('[Q7] enforces 2.50x #53+#03 survival fire-rate cap parity at throttle upshift, #15 staggerCap, and #08 procNorm + #25<->#26 mutual conflict', () => {
+    const setup53And03 = (seed: number, extraSpec: Partial<typeof DEFAULT_TURRET_SPEC> = {}) => {
+      const s = makeSim(seed, { fireRate: 2.0, heatPerShot: 20, maxHeat: 200, coolRate: 0, ...extraSpec }, 5, 100);
+      expect(applyUpgradeCard(s, 'survival-redline-adrenaline')).toBe(true);
+      expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
+      s.hp = 1; // missingTenPct = (85 - 1) / 85 * 10 = 9.88235 -> raw missingHpMult = 2.2847 -> * 1.25 = 2.8559 (> 2.50 cap!)
+      s.expansionMods!.bulkheadInvulnTicksLeft = 100;
+      return s;
+    };
+
+    // 1. Throttle upshift prevEffectiveFireRate parity (0 -> 3 tier upshift heatUpgradeDelta)
+    const upCap = setup53And03(705301);
+    const upRef = makeSim(705301, { fireRate: 2.0, heatPerShot: 20, maxHeat: 200, coolRate: 0 }, 5, 100);
+    expect(applyUpgradeCard(upRef, 'survival-redline-adrenaline')).toBe(true);
+    upRef.maxHp = upCap.maxHp; upRef.hp = upCap.hp;
+    // Set upRef missingHpFireRatePer10Pct so uncapped missingHpMult === exact 2.50
+    const missingTen = ((upRef.maxHp - upRef.hp) / upRef.maxHp) * 10;
+    upRef.cardMods.missingHpFireRatePer10Pct = (2.5 - 1) / missingTen;
+    // Keep same missingHpHeatPer10Pct on both!
+    upRef.cardMods.missingHpHeatPer10Pct = upCap.cardMods.missingHpHeatPer10Pct;
+    for (const st of [upCap, upRef]) {
+      st.turret.heat = 0; st.turret.throttleTier = 0; st.turret.fireCooldownTier = 0;
+      st.turret.fireCooldown = 0.25; // remFrac < 1 at 2.50x (0.25 * 2 * 0.72 * 2.5 = 0.90) vs uncapped 2.856x (1.00 clamped!)
+    }
+    stepSim(upCap, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 3 });
+    stepSim(upRef, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 3 });
+    expect(upCap.turret.heat).toBeCloseTo(upRef.turret.heat, 4);
+
+    // 2. #15 triggerHitCounterSalvo staggerCap parity
+    const stCap = setup53And03(705302, { fireRate: 2.0, heatPerShot: 0 });
+    expect(applyUpgradeCard(stCap, 'survival-reactive-counterbarrage')).toBe(true);
+    // Disable bulkhead invuln ONLY for letting hit land, then wait — hit won't land during invuln!
+    // Use #15 hit during active bulkhead invuln? Wait: bulkhead invuln blocks damage, so verify with bulkheadFireRateMult via active invuln = false?
+    // Wait: during bulkheadInvulnTicksLeft > 0, check if #15 still fires or is skipped by invuln; let's verify!
+    // Actually check staggerCap via exact direct computation when bulkheadInvulnTicksLeft > 0:
+    // If invuln skips triggerHitCounterSalvo, we can test with a 1-hp hit that TRIGGERS bulkhead on that very tick (bulkheadInvulnTicksLeft becomes 132 BEFORE triggerHitCounterSalvo runs!).
+    stCap.expansionMods!.bulkheadInvulnTicksLeft = 0;
+    stCap.expansionMods!.bulkheadUsedThisTide = false;
+    stCap.hp = 5;
+    stCap.turret.fireCooldown = 0;
+    stCap.ashers = [
+      makeAsher({ id: 70531, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      makeAsher({ id: 70532, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
+    ];
+    stepSim(stCap, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    expect(stCap.hp).toBe(1);
+    expect(stCap.expansionMods!.bulkheadInvulnTicksLeft).toBeGreaterThan(0);
+    // Expected staggerCap = 1 / (2.0 * 2.5) + fireStaggerSec (minus 0 because stagger runs after cooldown tick)
+    const expectedInterval = 1 / (2.0 * 2.5);
+    const expectedStagger = stCap.cardMods.counterSalvoFireStaggerSec;
+    expect(stCap.turret.fireCooldown).toBeCloseTo(Math.min(expectedInterval + expectedStagger, expectedStagger), 4);
+    // Wait: if curCd = 0, min(max(0, interval+stagger), 0+stagger) === stagger! To distinguish staggerCap from curCd + stagger, start with curCd = 0.25 > 0!
+    const stCap2 = setup53And03(705303, { fireRate: 2.0, heatPerShot: 0 });
+    expect(applyUpgradeCard(stCap2, 'survival-reactive-counterbarrage')).toBe(true);
+    stCap2.expansionMods!.bulkheadInvulnTicksLeft = 0;
+    stCap2.expansionMods!.bulkheadUsedThisTide = false;
+    stCap2.hp = 5;
+    stCap2.turret.fireCooldown = 0.25; // after 1 tick (-1/60 = 0.2333): curCd + stagger (0.2333 + 0.35 = 0.5833) > staggerCap (0.20 + 0.35 = 0.55) vs uncapped (0.175 + 0.35 = 0.525)!
+    stCap2.ashers = [
+      makeAsher({ id: 70533, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      makeAsher({ id: 70534, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
+    ];
+    stepSim(stCap2, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    expect(stCap2.turret.fireCooldown).toBeCloseTo(1 / (2.0 * 2.5) + stCap2.cardMods.counterSalvoFireStaggerSec, 4);
+
+    // 3. #08 getChargeReleaseCooldownProcNorm parity
+    const p08Cap = setup53And03(705304, { fireRate: 5.0 });
+    expect(applyUpgradeCard(p08Cap, 'chassis-charge-capacitor')).toBe(true);
+    const p08Ref = makeSim(705304, { fireRate: 5.0 }, 5, 100);
+    expect(applyUpgradeCard(p08Ref, 'survival-redline-adrenaline')).toBe(true);
+    expect(applyUpgradeCard(p08Ref, 'chassis-charge-capacitor')).toBe(true);
+    p08Ref.maxHp = p08Cap.maxHp; p08Ref.hp = p08Cap.hp;
+    p08Ref.cardMods.missingHpFireRatePer10Pct = (2.5 - 1) / (((p08Ref.maxHp - p08Ref.hp) / p08Ref.maxHp) * 10);
+    expect(getChargeReleaseCooldownProcNorm(p08Cap, 12)).toBeCloseTo(getChargeReleaseCooldownProcNorm(p08Ref, 12), 6);
+
+    // 4. #25 <-> #26 bidirectional conflict in 50-card pool & copy/docs parity
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const mk50 = (seed: number) => initSim(createSimState(seed, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      enableUpgrades: false, upgradeCards: FULL_POOL_50, tideProvider: emptyTideProvider,
+    }), 5);
+    const s25First = mk50(702501);
+    expect(applyUpgradeCard(s25First, 'chassis-slag-bleed-cooler', FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s25First, 'chassis-cryo-inversion-core', FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s25First, 40, FULL_POOL_50).some((c) => c.id === 'chassis-cryo-inversion-core')).toBe(false);
+
+    const s26First = mk50(702502);
+    expect(applyUpgradeCard(s26First, 'chassis-cryo-inversion-core', FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s26First, 'chassis-slag-bleed-cooler', FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s26First, 40, FULL_POOL_50).some((c) => c.id === 'chassis-slag-bleed-cooler')).toBe(false);
+
+    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.draftPolicy.conflictsWithCardIds).toContain('chassis-cryo-inversion-core');
+    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.ruleHook.ruleChangeSummary).toContain('逆温淬冷芯');
+    expect(BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(getCardVisualMeta('chassis-slag-bleed-cooler')!.detailSummary).toContain('逆温淬冷芯');
+    expect(getCardVisualMeta('chassis-slag-bleed-cooler')!.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!.ruleHook.ruleChangeSummary).toContain('沥渣导热管');
+    expect(BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(getCardVisualMeta('chassis-cryo-inversion-core')!.detailSummary).toContain('沥渣导热管');
+    expect(getCardVisualMeta('chassis-cryo-inversion-core')!.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'))).toContain('chassis-cryo-inversion-core');
+    expect(doc.slice(doc.indexOf('#### #26 `chassis-cryo-inversion-core`'), doc.indexOf('#### #27'))).toContain('沥渣导热管');
+  });
+
+  it('[Q7 R2] enforces bidirectional #32 <-> #08 and #25 <-> #22/#07 conflicts across rollUpgradeChoices, canDraftCard, and applyUpgradeCard + copy/docs sync', () => {
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const mk50 = (seed: number, tid: keyof typeof TURRET_BY_ID, tide = 5) => initSim(createSimState(seed, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID[tid]),
+      enableUpgrades: false, upgradeCards: FULL_POOL_50, tideProvider: emptyTideProvider,
+    }), tide);
+
+    const card32 = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!;
+    const card08 = CARD_BY_ID['chassis-charge-capacitor']!;
+    const card25 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!;
+    const card22 = EXPANSION_CARD_BY_ID['chassis-redline-governor']!;
+    const card07 = CARD_BY_ID['chassis-cold-bore-chamber']!;
+
+    // 1. #32 <-> #08 on eligible turrets (mawbore & ashrain)
+    for (const [idx, tid] of (['mawbore', 'ashrain'] as const).entries()) {
+      // Pre-condition: both draftable cleanly
+      expect(canDraftCard(card32, FULL_POOL_50, tid, 5, new Map())).toBe(true);
+      expect(canDraftCard(card08, FULL_POOL_50, tid, 5, new Map())).toBe(true);
+      // Owning #32 blocks #08
+      expect(canDraftCard(card08, FULL_POOL_50, tid, 5, new Map([[card32.id, 1]]))).toBe(false);
+      const s32First = mk50(723200 + idx * 2, tid, 5);
+      expect(applyUpgradeCard(s32First, card32.id, FULL_POOL_50)).toBe(true);
+      expect(applyUpgradeCard(s32First, card08.id, FULL_POOL_50)).toBe(false);
+      expect(rollUpgradeChoices(s32First, 50, FULL_POOL_50).some((c) => c.id === card08.id)).toBe(false);
+      // Owning #08 blocks #32
+      expect(canDraftCard(card32, FULL_POOL_50, tid, 5, new Map([[card08.id, 1]]))).toBe(false);
+      const s08First = mk50(723201 + idx * 2, tid, 5);
+      expect(applyUpgradeCard(s08First, card08.id, FULL_POOL_50)).toBe(true);
+      expect(applyUpgradeCard(s08First, card32.id, FULL_POOL_50)).toBe(false);
+      expect(rollUpgradeChoices(s08First, 50, FULL_POOL_50).some((c) => c.id === card32.id)).toBe(false);
+    }
+
+    // 2. #25 <-> #22 on eligible turret (ashlance at tide 5)
+    expect(canDraftCard(card25, FULL_POOL_50, 'ashlance', 5, new Map())).toBe(true);
+    expect(canDraftCard(card22, FULL_POOL_50, 'ashlance', 5, new Map())).toBe(true);
+    expect(canDraftCard(card22, FULL_POOL_50, 'ashlance', 5, new Map([[card25.id, 1]]))).toBe(false);
+    expect(canDraftCard(card25, FULL_POOL_50, 'ashlance', 5, new Map([[card22.id, 1]]))).toBe(false);
+    const s25Vs22 = mk50(722501, 'ashlance', 5);
+    expect(applyUpgradeCard(s25Vs22, card25.id, FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s25Vs22, card22.id, FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s25Vs22, 50, FULL_POOL_50).some((c) => c.id === card22.id)).toBe(false);
+    const s22Vs25 = mk50(722502, 'ashlance', 5);
+    expect(applyUpgradeCard(s22Vs25, card22.id, FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s22Vs25, card25.id, FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s22Vs25, 50, FULL_POOL_50).some((c) => c.id === card25.id)).toBe(false);
+
+    // 3. #25 <-> #07 on ridgebreaker at tide 5
+    expect(canDraftCard(card25, FULL_POOL_50, 'ridgebreaker', 5, new Map())).toBe(true);
+    expect(canDraftCard(card07, FULL_POOL_50, 'ridgebreaker', 5, new Map())).toBe(true);
+    expect(canDraftCard(card07, FULL_POOL_50, 'ridgebreaker', 5, new Map([[card25.id, 1]]))).toBe(false);
+    expect(canDraftCard(card25, FULL_POOL_50, 'ridgebreaker', 5, new Map([[card07.id, 1]]))).toBe(false);
+    const s25Vs07 = mk50(722503, 'ridgebreaker', 5);
+    expect(applyUpgradeCard(s25Vs07, card25.id, FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s25Vs07, card07.id, FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s25Vs07, 50, FULL_POOL_50).some((c) => c.id === card07.id)).toBe(false);
+    const s07Vs25 = mk50(722504, 'ridgebreaker', 5);
+    expect(applyUpgradeCard(s07Vs25, card07.id, FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s07Vs25, card25.id, FULL_POOL_50)).toBe(false);
+    expect(rollUpgradeChoices(s07Vs25, 50, FULL_POOL_50).some((c) => c.id === card25.id)).toBe(false);
+
+    // 4. Copy caps & docs/CARDS.md sync for #32 and #25
+    const meta32 = getCardVisualMeta(card32.id)!;
+    const meta25 = getCardVisualMeta(card25.id)!;
+    expect(card32.ruleHook.ruleChangeSummary).toContain('蓄压重发');
+    expect(card32.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta32.detailSummary).toContain('460');
+    expect(meta32.detailSummary).toContain('与蓄压重发互斥');
+    expect(meta32.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card25.ruleHook.ruleChangeSummary).toContain('红线稳压阀');
+    expect(card25.ruleHook.ruleChangeSummary).toContain('冷膛首弹');
+    expect(card25.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta25.detailSummary).toContain('红线稳压阀');
+    expect(meta25.detailSummary).toContain('冷膛首弹');
+    expect(meta25.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc32 = doc.slice(doc.indexOf('#### #32 `chassis-choke-bore-sabot`'), doc.indexOf('#### #33'));
+    expect(doc32).toContain('chassis-charge-capacitor');
+    expect(doc32).toContain('蓄压重发');
+    const doc25 = doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'));
+    expect(doc25).toContain('chassis-redline-governor');
+    expect(doc25).toContain('chassis-cold-bore-chamber');
   });
 });

@@ -361,6 +361,7 @@ import {
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
+  computeSurvivalFireRateMultExpansion,
   createSimState,
   createStressSimState,
   getActiveTidebringerRuleOverride,
@@ -628,7 +629,7 @@ const EXPANSION_OWNER_SHRED_RESONANCE = 1 << 14;
 const EXPANSION_OWNER_EMERGENCY_BULKHEAD = 1 << 15;
 const MAX_TERMINAL_EXECUTION_FX = 12, TERMINAL_EXECUTION_FX_LIFE_MS = 260;
 const MAX_CINDERLET_DETONATE_FX = 16, CINDERLET_DETONATE_FX_LIFE_MS = 280, CINDERLET_ARMED_RADIUS_PX = 13;
-const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAULT_RADIUS_PX = 120 * ROAD_TO_WORLD_SCALE;
+const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAULT_RADIUS_PX = 160 * ROAD_TO_WORLD_SCALE;
 const CRYO_INVERSION_HALO_RADIUS_PX = 42, CRYO_INVERSION_HALO_SMOOTH_MS = 180;
 const WELD_DRONE_PULSE_MS = 420, WELD_DRONE_DEFAULT_LEFT_X = 96, WELD_DRONE_DEFAULT_RIGHT_X = 444, WELD_DRONE_DEFAULT_Y = 826, WELD_DRONE_DEFAULT_RADIUS_PX = 12;
 const BATCH3A_BRIGHT_COOLDOWN_MS = 340, BATCH3A_THROTTLED_ALPHA_SCALE = 0.24;
@@ -15710,9 +15711,29 @@ export class AshtideScene extends Phaser.Scene {
       if (liveProj.delivery === 'delayed_mortar' || liveProj.isDeployableShot === true) return;
       const isSameTickRicochet =
         liveProj.delivery !== 'returning_blade' && liveProj.lifeTicks === 1 && liveProj.bouncedCount === 1 &&
-        liveProj.x === liveProj.prevX && liveProj.y === liveProj.prevY && ev.isCrit && !this.hitProjMatchScratch.canBePierceBlocked;
+        liveProj.x === liveProj.prevX && liveProj.y === liveProj.prevY &&
+        (!critRequired || ev.isCrit) && !this.hitProjMatchScratch.canBePierceBlocked;
       if (isSameTickRicochet) {
-        isTerminal = true;
+        const rayIdx = this.hitProjMatchScratch.matchedTurretRayIdx;
+        const matchedRay = rayIdx >= 0 ? (this.sameTickFireRays[rayIdx] ?? null) : null;
+        let expectedInitPierce: number;
+        if (matchedRay !== null) {
+          expectedInitPierce = matchedRay.piercePerProj;
+        } else {
+          const shotIdx = Math.max(0, Math.trunc(this.sim.turret.shotsFired) - (this.sim.turret.shotsFired > 0 ? 1 : 0));
+          const govBonus = em.hasRedlineGovernor === true && isRedlineHit && (this.sim.turret.spec.delivery !== 'rapid_stream' || (shotIdx & 1) === 0)
+            ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
+          expectedInitPierce = Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+        }
+        if (ev.piercedCount >= expectedInitPierce && (ev.piercedCount - expectedInitPierce) % refundStep === 0) {
+          isTerminal = true;
+          const refundsOnProj = Math.max(0, Math.trunc(liveProj.terminalRefundsUsed ?? 0));
+          refunded =
+            killedByThisHit &&
+            !blockedShieldHit &&
+            refundsOnProj > 0 &&
+            ev.piercedCount < expectedInitPierce + refundsOnProj * refundStep;
+        }
       } else {
         if (liveProj.isRicochetShot === true || liveProj.bouncedCount > 0 || (critRequired && !ev.isCrit)) return;
         const refundsOnProj = Math.max(0, Math.trunc(liveProj.terminalRefundsUsed ?? 0));
@@ -15777,12 +15798,14 @@ export class AshtideScene extends Phaser.Scene {
     g: Phaser.GameObjects.Graphics, x: number, y: number, radiusPx: number, side: -1 | 0 | 1,
     targetX: number, targetY: number, tier0Boosted: boolean, flashVisible: boolean, worldFlashIntensity: number,
   ): void {
+    const reducedMotion = this.isReducedMotionActive();
+    const steadyFlash = flashVisible && !reducedMotion;
     const pulseMs = side < 0 || (side === 0 && x <= targetX) ? this.weldDroneLeftPulseMs : this.weldDroneRightPulseMs;
     const o = this.weldDroneOptScratch;
     o.x = x; o.y = y; o.targetX = targetX; o.targetY = targetY;
     o.radiusPx = Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : WELD_DRONE_DEFAULT_RADIUS_PX;
-    o.tier0Boosted = tier0Boosted; o.weldPulse = clamp(pulseMs / WELD_DRONE_PULSE_MS, 0, 1);
-    o.timeSec = this.visualTimeMs * 0.001; o.flashEnabled = flashVisible; o.flashIntensity = worldFlashIntensity;
+    o.tier0Boosted = tier0Boosted; o.weldPulse = reducedMotion ? 0 : clamp(pulseMs / WELD_DRONE_PULSE_MS, 0, 1);
+    o.timeSec = reducedMotion ? 0 : this.visualTimeMs * 0.001; o.flashEnabled = steadyFlash; o.flashIntensity = steadyFlash ? worldFlashIntensity : 0;
     o.bounds = WORLD_PROJECTILE_CLIP_BOUNDS; o.alphaScale = 1;
     drawWeldDroneUnit(g, o as WeldDroneUnitOptions);
   }
@@ -18112,7 +18135,7 @@ export class AshtideScene extends Phaser.Scene {
                 const laterEv = events[j];
                 if (laterEv === undefined) continue;
                 if (laterEv.type === 'kill' && laterEv.targetId === ev.targetId) { killedByThisHit = true; break; }
-                if (laterEv.type === 'hit' && laterEv.targetId === ev.targetId) break;
+                if (laterEv.type === 'hit' && laterEv.targetId === ev.targetId && hitSecondaryFlags[j] !== 1) break;
               }
             }
             this.maybeTriggerTerminalExecutionFx(ev, entityRadius, killedByThisHit, targetBlockedPierceShield, secondaryFlag, hasOverheatBlastThisTick, hasTurretHitThisTick, isRedlineHit);
@@ -20145,7 +20168,7 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
-      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (e.active && !e.bright && e.remainingMs > 0) total += 1; }
     }
     if (
       this.aegisDischargeFlashMs > 0 &&
@@ -20831,6 +20854,7 @@ export class AshtideScene extends Phaser.Scene {
         // If a surviving tick-1 projectile bounced in-place, deduct its matched budget from
         // sameTickFireRays so trailing collinear Corpse Shrapnel cannot re-trigger Step 3.
         if (bestBounceRayIdx >= 0) {
+          out.matchedTurretRayIdx = bestBounceRayIdx;
           const matchedBounceRay = this.sameTickFireRays[bestBounceRayIdx]!;
           if (out.canBePierceBlocked) {
             const consumedBudget = Math.max(1, matchedBounceRay.piercePerProj - piercedCount + 1);
@@ -26104,7 +26128,7 @@ export class AshtideScene extends Phaser.Scene {
       if (cryoActiveRatio > 0.001) {
         const c = this.cryoInversionOptScratch;
         c.x = turret.x; c.y = turret.y; c.radiusPx = CRYO_INVERSION_HALO_RADIUS_PX; c.activeRatio = cryoActiveRatio;
-        c.timeSec = this.visualTimeMs * 0.001; c.flashEnabled = flashVisible; c.flashIntensity = worldFlashIntensity;
+        c.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001; c.flashEnabled = b3bSteadyFlash; c.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0;
         c.bounds = WORLD_PROJECTILE_CLIP_BOUNDS; c.alphaScale = 1;
         drawCryoInversionHalo(g, c as CryoInversionHaloOptions);
       }
@@ -37346,9 +37370,6 @@ export class AshtideScene extends Phaser.Scene {
       safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
     const tuningFireRateMult =
       1 + (Number.isFinite(cm.tuningFireRateBonus) ? clamp(cm.tuningFireRateBonus, 0, 100) : 0);
-    const missingFrBonus = Number.isFinite(cm.missingHpFireRatePer10Pct)
-      ? clamp(cm.missingHpFireRatePer10Pct, 0, 100)
-      : 0;
     const missingHeatBonus = Number.isFinite(cm.missingHpHeatPer10Pct)
       ? clamp(cm.missingHpHeatPer10Pct, 0, 100)
       : 0;
@@ -37366,11 +37387,12 @@ export class AshtideScene extends Phaser.Scene {
     const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
       ? clamp(rawCryoFireRateMult, 0.01, 10)
       : 1;
+    const survivalFireRateMult = computeSurvivalFireRateMultExpansion(this.sim, missingTenPct);
     const effectiveFireRate = clamp(
       baseFireRate *
         tierFireRateMult *
         tuningFireRateMult *
-        (1 + missingTenPct * missingFrBonus) *
+        survivalFireRateMult *
         cryoFireRateMult,
       0.01,
       1_000,
@@ -37594,10 +37616,6 @@ export class AshtideScene extends Phaser.Scene {
         (cm && Number.isFinite(cm.tuningFireRateBonus)
           ? clamp(cm.tuningFireRateBonus, 0, 100)
           : 0);
-      const missingFrBonus =
-        cm && Number.isFinite(cm.missingHpFireRatePer10Pct)
-          ? clamp(cm.missingHpFireRatePer10Pct, 0, 100)
-          : 0;
       const tierFireRateMult = computeExpansionThrottleFireRateMult(
         this.sim,
         turret.throttleTier,
@@ -37607,11 +37625,12 @@ export class AshtideScene extends Phaser.Scene {
       const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
         ? clamp(rawCryoFireRateMult, 0.01, 10)
         : 1;
+      const survivalFireRateMult = computeSurvivalFireRateMultExpansion(this.sim, missingTenPct);
       effectiveFireRate = clamp(
         baseFireRate *
           tierFireRateMult *
           tuningFireRateMult *
-          (1 + missingTenPct * missingFrBonus) *
+          survivalFireRateMult *
           cryoFireRateMult,
         0.01,
         1_000,

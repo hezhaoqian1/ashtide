@@ -182,9 +182,9 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(50 - cCryo.turret.heat).toBeCloseTo((50 - cBase.turret.heat) * 0.9, 2);
   });
 
-  it('#33 ballistics-terminal-execution: -1 pierce (min 1), 0% non-terminal crit, 1.35x guaranteed crit terminal, +2 refund (cap 2), tidereel & non-ricochet', () => {
+  it('#33 ballistics-terminal-execution: -1 pierce (min 1), 50% non-terminal crit, 1.35x guaranteed crit terminal, +2 refund (cap 2), tidereel & non-ricochet', () => {
     const s = makeRealTurret(3301, 'ridgebreaker', 3);
-    s.turret.spec = { ...s.turret.spec, critChance: 1.0, critMultiplier: 2.0, knockback: 0 };
+    s.turret.spec = { ...s.turret.spec, critChance: 0, critMultiplier: 2.0, knockback: 0 };
     expect(applyUpgradeCard(s, 'ballistics-terminal-execution')).toBe(true);
     for (let i = 1; i <= 10; i += 1) s.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 200, maxHp: 200 }));
     const hits = fireOnce(s, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
@@ -198,7 +198,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     // Non-kill terminal does NOT refund; spec.pierce=0 clamps to 1 hit & refunds on kill
     const noKill = makeRealTurret(3302, 'ridgebreaker', 3);
-    noKill.turret.spec = { ...noKill.turret.spec, critChance: 1.0, critMultiplier: 2.0, knockback: 0 };
+    noKill.turret.spec = { ...noKill.turret.spec, critChance: 0, critMultiplier: 2.0, knockback: 0 };
     applyUpgradeCard(noKill, 'ballistics-terminal-execution');
     for (let i = 1; i <= 7; i += 1) noKill.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 1000, maxHp: 1000 }));
     const nkHits = fireOnce(noKill, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
@@ -215,7 +215,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     // tidereel returning_blade outbound terminal kill refunds +2 pierce; #05 ricochet child is never terminal
     const reel = makeRealTurret(3304, 'tidereel', 3);
-    reel.turret.spec = { ...reel.turret.spec, critChance: 1.0, critMultiplier: 2.0, knockback: 0 };
+    reel.turret.spec = { ...reel.turret.spec, critChance: 0, critMultiplier: 2.0, knockback: 0 };
     applyUpgradeCard(reel, 'ballistics-terminal-execution');
     for (let i = 1; i <= 5; i += 1) reel.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 50, maxHp: 50 }));
     const rHits = fireOnce(reel, TURRET_X, 300, 60).filter((e): e is HitEvent => e.type === 'hit');
@@ -223,7 +223,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(rHits[0]!.isCrit).toBe(false); expect(rHits[1]!.isCrit).toBe(false); expect(rHits[2]!.isCrit).toBe(true);
     expect(rHits[3]!.isCrit).toBe(false); expect(rHits[4]!.isCrit).toBe(true);
 
-    const rico = makeSim(3305, { damage: 100, pierce: 0, critChance: 1.0, critMultiplier: 2.0 }, 3);
+    const rico = makeSim(3305, { damage: 100, pierce: 0, critChance: 0, critMultiplier: 2.0 }, 3);
     applyUpgradeCard(rico, 'ballistics-ricochet-edge');
     applyUpgradeCard(rico, 'ballistics-terminal-execution');
     rico.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 }), makeAsher({ id: 2, x: TURRET_X + 60, y: 600, hp: 5000, maxHp: 5000 }));
@@ -232,7 +232,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(rcHits.find((h) => h.targetId === 2)?.isCrit).toBe(false);
 
     // [R1 P2-1] tidereel return pass + #05 ricochet: terminal kill must refund pierce BEFORE bounce reservation
-    const rr = makeSim(3306, { ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel).turretSpec, id: 'custom-blade', damage: 100, pierce: 1, critChance: 1.0, critMultiplier: 2.0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 }, 3);
+    const rr = makeSim(3306, { ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel).turretSpec, id: 'custom-blade', damage: 100, pierce: 1, critChance: 0, critMultiplier: 2.0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 }, 3);
     expect(applyUpgradeCard(rr, 'ballistics-ricochet-edge')).toBe(true); expect(applyUpgradeCard(rr, 'ballistics-terminal-execution')).toBe(true);
     rr.turret.fireCooldown = 0;
     for (let t = 0; t < 120; t += 1) {
@@ -549,9 +549,9 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(scHits[0]!.isCrit).toBe(true);
     expect(scHits[0]!.damage).toBeLessThanOrEqual(scBaseDmg * 2.0 * 5.5 + 0.05);
 
-    // 2. #33 + #15 counter-salvo cannot crit
+    // 2. #33 + #15 counter-salvo halves crit chance (Q7: retains 50% instead of 0%; 0% when base crit=0)
     const cs = makeRealTurret(53302, 'ridgebreaker', 5);
-    cs.turret.spec = { ...cs.turret.spec, critChance: 1.0, critMultiplier: 2.0 };
+    cs.turret.spec = { ...cs.turret.spec, critChance: 0, critMultiplier: 2.0 };
     expect(applyUpgradeCard(cs, 'ballistics-terminal-execution')).toBe(true);
     expect(applyUpgradeCard(cs, 'survival-reactive-counterbarrage')).toBe(true);
     const attacker = makeAsher({ id: 20, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 30 });
@@ -647,5 +647,94 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(syn8).not.toContain('#50'); expect(syn8).not.toContain('#49');
     const syn9 = doc.split(/\r?\n/).find((l) => l.includes('绝境冷膛窑压炮')) ?? '';
     expect(syn9).toContain('+35% 破甲');
+  });
+
+  it('[Q7] #33 ballistics-terminal-execution retains 50% non-terminal crit across fireTurretVolley (+#21), #12 far crit, and #15 counter-salvo while keeping 100% terminal crit', () => {
+    // 1. Primary volley: critChance=1.0 -> ~50% non-terminal crit (NOT 0%), terminal is 100% crit & never double-crits
+    let nonTermCrits = 0; let nonTermTotal = 0; let termCrits = 0; let termTotal = 0;
+    const s = makeRealTurret(703301, 'ridgebreaker', 3);
+    s.turret.spec = { ...s.turret.spec, damage: 100, critChance: 1.0, critMultiplier: 2.0, knockback: 0, coolRate: 0, maxHeat: 100_000, pierce: 2 };
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution')).toBe(true);
+    for (let shot = 0; shot < 120; shot += 1) {
+      s.ashers = [
+        makeAsher({ id: shot * 2 + 1, x: TURRET_X, y: 660, hp: 5000, maxHp: 5000 }),
+        makeAsher({ id: shot * 2 + 2, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
+      ];
+      s.projectiles.length = 0; s.turret.heat = 0;
+      const hits = fireOnce(s, TURRET_X, 300, 25).filter((e): e is HitEvent => e.type === 'hit');
+      expect(hits.length).toBe(2);
+      nonTermTotal += 1; if (hits[0]!.isCrit) nonTermCrits += 1;
+      termTotal += 1; if (hits[1]!.isCrit) termCrits += 1;
+      expect(hits[1]!.damage, 'terminal hit must never double-crit when projectile already crit').toBeCloseTo(270, 1);
+    }
+    expect(nonTermCrits / nonTermTotal).toBeGreaterThan(0.35);
+    expect(nonTermCrits / nonTermTotal).toBeLessThan(0.65);
+    expect(termCrits).toBe(termTotal);
+
+    // 2. #21 gearshift surge (+14% crit) retains 50% (7%) on non-terminal hits with base critChance=0
+    let surgeCrits = 0;
+    const s21 = makeRealTurret(703302, 'ridgebreaker', 3);
+    s21.turret.spec = { ...s21.turret.spec, damage: 100, critChance: 0, critMultiplier: 2.0, knockback: 0, coolRate: 0, maxHeat: 100_000, pierce: 2 };
+    expect(applyUpgradeCard(s21, 'ballistics-terminal-execution')).toBe(true);
+    expect(applyUpgradeCard(s21, 'chassis-gearshift-surge')).toBe(true);
+    for (let shot = 0; shot < 300; shot += 1) {
+      s21.ashers = [makeAsher({ id: 1000 + shot, x: TURRET_X, y: 640, hp: 5000, maxHp: 5000 })];
+      s21.projectiles.length = 0; s21.turret.heat = 0; s21.turret.fireCooldown = 0;
+      s21.expansionMods!.gearshiftCooldownTicks = 0; s21.expansionMods!.gearshiftSurgeWindowTicks = 0; s21.expansionMods!.gearshiftSurgeActive = false;
+      s21.turret.throttleTier = 1;
+      stepSim(s21, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 2 });
+      const hits = fireOnce(s21, TURRET_X, 300, 25, 2).filter((e): e is HitEvent => e.type === 'hit');
+      if (hits[0]?.isCrit) surgeCrits += 1;
+    }
+    expect(surgeCrits).toBeGreaterThan(8);
+    expect(surgeCrits).toBeLessThan(45);
+
+    // 3. #12 long-range far crit bonus retains 50% on non-terminal far hits
+    let farCrits = 0;
+    const s12 = makeRealTurret(703303, 'ridgebreaker', 3);
+    s12.turret.spec = { ...s12.turret.spec, damage: 100, critChance: 0, critMultiplier: 2.0, knockback: 0, coolRate: 0, maxHeat: 100_000, pierce: 2 };
+    expect(applyUpgradeCard(s12, 'ballistics-terminal-execution')).toBe(true);
+    expect(applyUpgradeCard(s12, 'ballistics-sniper-horizon')).toBe(true);
+    for (let shot = 0; shot < 300; shot += 1) {
+      s12.ashers = [makeAsher({ id: 2000 + shot, x: TURRET_X, y: 200, hp: 5000, maxHp: 5000 })];
+      s12.projectiles.length = 0; s12.turret.heat = 0;
+      const hits = fireOnce(s12, TURRET_X, 200, 45).filter((e): e is HitEvent => e.type === 'hit');
+      if (hits[0]?.isCrit) farCrits += 1;
+    }
+    expect(farCrits).toBeGreaterThan(10);
+    expect(farCrits).toBeLessThan(65);
+
+    // 4. #15 counter-salvo retains 50% crit chance (NOT 0%)
+    let csCrits = 0; let csTotal = 0;
+    const s15 = makeRealTurret(703304, 'ridgebreaker', 5);
+    s15.turret.spec = { ...s15.turret.spec, critChance: 1.0, critMultiplier: 2.0 };
+    expect(applyUpgradeCard(s15, 'ballistics-terminal-execution')).toBe(true);
+    expect(applyUpgradeCard(s15, 'survival-reactive-counterbarrage')).toBe(true);
+    for (let trial = 0; trial < 120; trial += 1) {
+      s15.hp = s15.maxHp; s15.cardMods.counterSalvoCooldownTicks = 0;
+      const atk = makeAsher({ id: 3000 + trial * 2, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 10 });
+      const tgt = makeAsher({ id: 3001 + trial * 2, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 });
+      s15.ashers = [atk, tgt];
+      const hits = stepSim(s15, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 }).filter((e): e is HitEvent => e.type === 'hit' && e.targetId === tgt.id);
+      for (const h of hits) { csTotal += 1; if (h.isCrit) csCrits += 1; }
+    }
+    expect(csTotal).toBeGreaterThanOrEqual(120);
+    expect(csCrits / csTotal).toBeGreaterThan(0.35);
+    expect(csCrits / csTotal).toBeLessThan(0.65);
+
+    // 5. Copy & docs parity
+    const c33 = BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!;
+    const m33 = BATCH3A_VISUAL_META_BY_ID['ballistics-terminal-execution']!;
+    expect(c33.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(c33.oneLiner).toContain('减半');
+    expect(m33.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(m33.cardSummary)).toBe(false);
+    expect(m33.cardSummary).toContain('减半');
+    expect(c33.ruleHook.ruleChangeSummary).toContain('50%');
+    expect(c33.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(m33.detailSummary).toContain('50%');
+    expect(m33.detailSummary.length).toBeLessThanOrEqual(160);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('50%');
   });
 });

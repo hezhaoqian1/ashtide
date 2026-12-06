@@ -115,7 +115,7 @@
 - **硬代价**：连续开火超过 2.20 秒即背负 +30% 滞档产热重税（持续至 2.60 秒脉涌冷却结束且冷却期切档无法清除），且未开火或降档 0.30 秒内单发即切回原档将剥离增伤与暴击，不停火贪枪热槽会比基线更快炸膛。
 
 #### #22 `chassis-redline-governor` — 红线稳压阀 ★ Batch 1
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 3` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-cold-bore-chamber']` ｜ `批次: Batch 1`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 3` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure']` ｜ `批次: Batch 1`
 - **它改变什么（26字）**：70%红线内降热12%且射穿+1，触及90%立刻强锁
 - **核心规则与精确数值**：热量处于红线区 `[70%, 90%)` 时，单发产热降至 88%（红线内被动散热锁定基础 `coolRate`，整备 `tuning-cooling-fins` 散热加成仅在红线外生效，确保全适用炮型即便叠满 5× 散热扩容，1 档红线净温升仍严格为正，与 `#21` 叠加产热钳制 `>= 0.65`）、弹体贯穿 +1（骤雨机炮 `rapid_stream` 隔发触发）且附加 +4% 破甲；但热量触及 ≥ 90%（含执潮者热涌与热蚀/爆燃灰者灌热）立刻强制触发过热锁死（此时触发 `#04 熔芯泄爆` 爆伤降至 72% 以防 90% 提前炸膛循环破限），且热量低于 70% 时所有武器直击伤害降至 70%（排除单发温升过高难以悬停的 `cinderlob`、`mawbore` 与 `ridgebreaker`）。
 - **打法转向**：把热量管理升格为极致钢丝术——开潮先挂 3 档急拉进 70% 红线，随即在 1 档与 0 档间精密控热「悬停」在 70%–89% 黄金狭缝倾泻高穿重火，严守 90% 死线。
@@ -136,16 +136,16 @@
 - **硬代价**：3 档失去红线增伤并额外增加 +3° 扩散，每次兑现爆发前须硬扛过热哑火真空（2/3–4/5 层锁死 -20%/25%/30%），且与熔芯泄爆/紧急泄压罩/红线稳压阀互斥。
 
 #### #25 `chassis-slag-bleed-cooler` — 沥渣导热管
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure']` ｜ `批次: Batch 3B（暂存）`
-- **它改变什么（24字）**：停火0.25秒散热在防线前铺灼烧减速带，开火停散热
-- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.25 秒在防线前 190 路距全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 0.85` 的独立灼带伤害（上限 36 DPS，30% 破甲）并附加持续 0.20 秒（12 ticks）的 15% 缓速（重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.25 秒内被动散热完全暂停（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛` 互斥）。
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-redline-governor', 'chassis-cold-bore-chamber']` ｜ `批次: Batch 3B（暂存）`
+- **它改变什么（25字）**：停火0.25秒散热在防线前铺灼烧减速带，开火停散热
+- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.25 秒在防线前 190 路距全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 0.85` 的独立灼带伤害（上限 36 DPS，30% 破甲）并附加持续 0.20 秒（12 ticks）的 15% 缓速（重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.25 秒内被动散热完全暂停（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
 - **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.25 秒让炮口热浪把贴线灰群烤化并拖慢。
 - **硬代价**：交战开火、回膛与停火初段 0.25 秒零被动散热令连射温升剧烈加速，零余热挂机无法白嫖灼带，且 190 路距外远吐无法触及。
 
 #### #26 `chassis-cryo-inversion-core` — 逆温淬冷芯
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure']` ｜ `批次: Batch 3A（暂存）`
 - **它改变什么（27字）**：红线逆移至10%–30%冷区，超35%降速但缩锁15%
-- **核心规则与精确数值**：将红线区从 `[70%, 90%]` 永久翻转迁移至低温带 `[10%, 30%]`（同样享 +45% 增伤；低于 10% 或高于 30% 均失去增益）；触发过热锁死时锁死总时长缩短 15%；但热量超过 35% 后，每额外升高 10% 热量令当前射速递减 9%（最低降至 46%），且被动散热速率降至 90%（与 `#07 冷膛首弹`、`#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#22 红线稳压阀` 互斥）。
+- **核心规则与精确数值**：将红线区从 `[70%, 90%]` 永久翻转迁移至低温带 `[10%, 30%]`（同样享 +45% 增伤；低于 10% 或高于 30% 均失去增益）；触发过热锁死时锁死总时长缩短 15%；但热量超过 35% 后，每额外升高 10% 热量令当前射速递减 9%（最低降至 46%），且被动散热速率降至 90%（与 `#07 冷膛首弹`、`#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#22 红线稳压阀`、`#25 沥渣导热管` 双向互斥）。
 - **打法转向**：把控温重心从高热悬崖彻底倒转为「冰线微操」——先轻点推入 10%–30% 低温区间，再在 0 档与 1 档间点射悬停维持高伤。
 - **硬代价**：热量超过 35% 即逐步丢失至多 54% 射速且被动散热下降 10%，连续高档倾泻或吃执潮者热涌会迅速陷入粘滞泥潭。
 
@@ -170,9 +170,9 @@
 - **硬代价**：首位命中降低 6% 伤害，遭遇落单贴脸疾足等无贯穿掩护目标时输出略低于基线。
 
 #### #29 `ballistics-guardrail-bankshot` — 护栏折轨 ★ Batch 1
-- **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 1`
+- **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'tidereel', 'ashrain', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 1`
 - **它改变什么（27字）**：撞击护栏镜面反弹，补1层贯穿且伤至101%，直射72%
-- **核心规则与精确数值**：直线弹体触碰公路左右钢护栏（`x = 50` 或 `x = 490`）时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单（不二次命中同一目标）并重置贯穿递增计数、补充 +1 层贯穿、保持原射程 `1.00x`（近距衰减按折返后实际飞行路径距离计算，杜绝 `mawbore` 折轨贴近炮台绕过衰减），折返段伤害提至 101%、附加破甲 `+0%`（纯几何折轨 + `+1` 贯穿收益，`#05` 跳弹不继承折返 101% 增伤，按未折返基伤结算）；但未经护栏反弹的常规直射伤害永久降至 72%（不适用于燃雷迫炮、折潮投刃与骤雨机炮）。
+- **核心规则与精确数值**：直线弹体触碰公路左右钢护栏（`x = 50` 或 `x = 490`）时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单（不二次命中同一目标）并重置贯穿递增计数、补充 +1 层贯穿、保持原射程 `1.00x`（近距衰减按折返后实际飞行路径距离计算），折返段伤害提至 101%、附加破甲 `+0%`（纯几何折轨 + `+1` 贯穿收益，`#05` 跳弹不继承折返 101% 增伤，按未折返基伤结算）；但未经护栏反弹的常规直射伤害永久降至 72%（不适用于燃雷迫炮、折潮投刃、骤雨机炮与裂口霰炮）。
 - **打法转向**：开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 101% 满伤与 +1 贯穿反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。
 - **硬代价**：中路直射永久折损 28% 输出，且斜射路径显著拉长，遭遇中线高速疾足直扑防线时很难靠护栏折射救场。
 
@@ -186,23 +186,23 @@
 #### #31 `ballistics-casing-bypass` — 破壳穿芯弹 ★ Batch 2A
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['tide-armor-salvage-bounty']` ｜ `批次: Batch 2A（已实装）`
 - **它改变什么（26字）**：高档/贯穿透盾48%+25%破甲常怪90%，低档满伤
-- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+25% 破甲**，命中带护盾灰者（含熔甲重灰、炉盾前卫、灰巢重母与执潮者护盾期）时 **48%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 52% 正常结算护盾；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **90%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
+- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+25% 破甲**，命中常规带护盾灰者（含熔甲重灰、灰巢重母与执潮者护盾期，`shieldBlocksPierce !== true`）时 **48%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 52% 正常结算护盾；命中**阻穿塔盾目标**（`shieldBlocksPierce === true`，如 `#7 炉盾前卫`、`E2 炉盾堡垒`）时透盾比例减半至 **24%** 且透盾直伤额外受当前护盾减伤 `(1 - effectiveShieldDr)` 折减（其余 76% 正常结算护盾，与 `#46` 削盾减伤协同生效）；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **90%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
 - **打法转向**：在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀 T5+ 熔甲重灰、炉盾前卫与执潮者护盾期」间主动换档切态。
 - **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 90%，且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
 
 #### #32 `chassis-choke-bore-sabot` — 缩膛收束套
-- **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `conflictsWithCardIds: ['chassis-charge-capacitor']` ｜ `批次: Batch 3B（暂存）`
 - **它改变什么（26字）**：散射与热散缩至15%，弹速增穿+2，射速74%热+40%
-- **核心规则与精确数值**：将炮台基础散射与满热扩散同步收束至原值的 15%（裂口霰炮 19° 宽扇缩成 2.85° 窄束、骤雨机炮近乎零热散），弹速 ×1.40、贯穿 +2，并将裂口霰炮满伤最佳射程从 220 px 延伸至 460 路距（`345 px` 世界距离）；但基础射速降至 74% 且单发产热提至 140%（+40%）（仅适用于裂口霰炮 `mawbore` 与骤雨机炮 `ashrain`）。
+- **核心规则与精确数值**：将炮台基础散射与满热扩散同步收束至原值的 15%（裂口霰炮 19° 宽扇缩成 2.85° 窄束、骤雨机炮近乎零热散），弹速 ×1.40、贯穿 +2，并将裂口霰炮满伤最佳射程从 220 px 延伸至 460 路距（`345 px` 世界距离）；但基础射速降至 74% 且单发产热提至 140%（+40%）（仅适用于裂口霰炮 `mawbore` 与骤雨机炮 `ashrain`，与 `#08 蓄压重发` 双向互斥）。
 - **打法转向**：把近距宽扇霰炮或高热散机炮改铸为中远距高穿精密束流炮，赋予裂口中远程点杀能力、让骤雨高热时依然针尖精准。
-- **硬代价**：射速大降 26% 叠加单发产热 +40%，同时剥离宽扇与散射带来的近防面积容错，面对满屏贴脸裂灰幼体极度吃力。
+- **硬代价**：射速大降 26% 叠加单发产热 +40%，同时剥离宽扇与散射带来的近防面积容错，面对满屏贴脸裂灰幼体极度吃力，且与 `#08 蓄压重发` 双向互斥。
 
 #### #33 `ballistics-terminal-execution` — 末穿断头刃
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay']` ｜ `批次: Batch 3A（暂存）`
-- **它改变什么（25字）**：初始少1穿且非末穿零暴，末穿135%必暴击杀返2穿
-- **核心规则与精确数值**：主炮初始贯穿 `-1`（最低保底命中 1 名），非末段贯穿命中与 `#15 受创反倾` 反击齐射暴击率归零；弹体最后 1 层贯穿命中（`pierceLeft === 0`，非跳弹）伤害提至 **135%** 且必定暴击（纳入全局 `4.0x..5.5x` 防核爆条件增伤软上限）；若该末段命中击杀目标且未被塔盾阻穿（`!shieldBlockedPierce`），弹体立即返还 **+2 贯穿**继续推进（每发弹体至多返还 2 次；排除 `cinderlob`、`ashrain`、`mawbore`，与 `#44 蓄荷五击雷`、`#59 焊修机蜂坞` 互斥）。
+- **它改变什么（27字）**：初始少1穿且非末穿暴率减半，末穿135%必暴击杀返2穿
+- **核心规则与精确数值**：主炮初始贯穿 `-1`（最低保底命中 1 名），非末段贯穿命中与 `#15 受创反倾` 反击齐射暴击率减半（保留 **50%**，含 `#12 远界惯性`、`#21 换档脉涌` 暴击增益）；弹体最后 1 层贯穿命中（`pierceLeft === 0`，非跳弹）伤害提至 **135%** 且必定暴击（纳入全局 `4.0x..5.5x` 防核爆条件增伤软上限）；若该末段命中击杀目标且未被塔盾阻穿（`!shieldBlockedPierce`），弹体立即返还 **+2 贯穿**继续推进（每发弹体至多返还 2 次；排除 `cinderlob`、`ashrain`、`mawbore`，与 `#44 蓄荷五击雷`、`#59 焊修机蜂坞` 互斥）。
 - **打法转向**：精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。
-- **硬代价**：初始少 1 层贯穿且所有非末段命中完全无法暴击，若末段命中未能击杀目标或被塔盾阻穿便立即耗尽弹体失去返穿滚雪球。
+- **硬代价**：初始少 1 层贯穿且所有非末段命中暴击率减半，若末段命中未能击杀目标或被塔盾阻穿便立即耗尽弹体失去返穿滚雪球。
 
 #### #34 `tide-rail-corridor-protocol` — 铁轨双渠令
 - **基础属性**：`category: tide` ｜ `archetype: pierce` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: corridor_geometry` ｜ `批次: Batch 4`
@@ -358,7 +358,7 @@
 #### #53 `survival-emergency-bulkhead` — 绝境铁闸
 - **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3B（暂存）`
 - **它改变什么（24字）**：每潮1次免死锁1血清热无敌2.2秒提速，上限85%
-- **核心规则与精确数值**：整局最大耐久永久降至 85%。每潮具备 1 次「绝境闭闸」：炮体 HP 即将跌至 ≤ 0 时免疫该次致命伤害并将 HP 锁定在 1（无论来自敌方破防还是 `#16` 过热自灼，本潮累计耐久损失 `hullLossInTide` 均按钳制前原伤与 `10% 最大耐久` 较大值计账，防止借锁 1 血白嫖 `#06 血潮急涌` 微损赏金），立刻清零热量与过热锁死；交战阶段进入 2.20 秒绝对无敌（免疫伤害与灼尾灌热，潮间触发无敌帧为 0）且射速提至 125%（与 `#03 濒死狂振` 合并射速上限封顶 `2.50x`）；闭闸后本潮剩余时间被动散热速率降至 65%。
+- **核心规则与精确数值**：整局最大耐久永久降至 85%。每潮具备 1 次「绝境闭闸」：炮体 HP 即将跌至 ≤ 0 时免疫该次致命伤害并将 HP 锁定在 1（无论来自敌方破防还是 `#16` 过热自灼，本潮累计耐久损失 `hullLossInTide` 均按钳制前原伤与 `10% 最大耐久` 较大值计账，防止借锁 1 血白嫖 `#06 催潮赌注` 微损赏金），立刻清零热量与过热锁死；交战阶段进入 2.20 秒绝对无敌（免疫伤害与灼尾灌热，潮间触发无敌帧为 0）且射速提至 125%（与 `#03 濒死狂振` 合并射速上限封顶 `2.50x`）；闭闸后本潮剩余时间被动散热速率降至 65%。
 - **打法转向**：为卖血超频流（如《濒死狂振》）提供每潮一次的底牌护航，敢把血线压进极危线搏极限 DPS，触发铁闸后在 2.2 秒无敌窗内一轮清屏。
 - **硬代价**：永久少 15% 最大血量，且触发闭闸后若未能趁 2.2 秒结束本潮，1 点残血配 65% 低散热极易在无敌结束瞬间暴毙。
 
