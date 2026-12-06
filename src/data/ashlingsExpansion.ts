@@ -1095,6 +1095,15 @@ const FISSURE_HUSK_SURGE_VARIANT: AshlingEliteVariantDef = {
   cue: '提速22%且35%抗击退 · 上半路先拦防贴脸爆3幼体',
 };
 
+const SLAG_CARAPACE_SURGE_VARIANT: AshlingEliteVariantDef = {
+  id: 'slag-carapace-surge',
+  baseAshlingId: 'slag-carapace',
+  affixId: 'surge',
+  name: '疾袭·熔甲重灰',
+  debutTide: 12,
+  cue: '提速22%重甲厚盾抢线强压 · 持续破甲集火勿放近',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
@@ -1104,6 +1113,7 @@ const FISSURE_HUSK_SURGE_VARIANT: AshlingEliteVariantDef = {
  * - Commit E5: #12 kiln-ram (`kiln-ram-scorch-wake`, scorch-wake T13+)
  * - Commit E6: #8 scorch-hexer (`scorch-hexer-bastion`, bastion T12+)
  * - Commit E7: #6 fissure-husk (`fissure-husk-surge`, surge T11+)
+ * - Commit E8: #3 slag-carapace (`slag-carapace-surge`, surge T12+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
@@ -1113,6 +1123,7 @@ export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   KILN_RAM_SCORCH_WAKE_VARIANT,
   SCORCH_HEXER_BASTION,
   FISSURE_HUSK_SURGE_VARIANT,
+  SLAG_CARAPACE_SURGE_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1125,6 +1136,7 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [KILN_RAM_SCORCH_WAKE_VARIANT.id]: KILN_RAM_SCORCH_WAKE_VARIANT,
   [SCORCH_HEXER_BASTION.id]: SCORCH_HEXER_BASTION,
   [FISSURE_HUSK_SURGE_VARIANT.id]: FISSURE_HUSK_SURGE_VARIANT,
+  [SLAG_CARAPACE_SURGE_VARIANT.id]: SLAG_CARAPACE_SURGE_VARIANT,
 };
 
 /**
@@ -1153,6 +1165,7 @@ export function resolveExpansionEliteVariant(
  * - Commit E5: #12 kiln-ram (`scorch-wake`) on T13/T16/T18/T19
  * - Commit E6: #8 scorch-hexer (`bastion`) on T12/T13/T17/T19
  * - Commit E7: #6 fissure-husk (`surge`) on T11/T13/T17/T18
+ * - Commit E8: #3 slag-carapace (`surge`) on T12/T14/T16/T19
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1206,6 +1219,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 4.2,
       intervalSec: 1.5,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.4,
+      intervalSec: 3.5,
       replaceBaseCount: 1,
     },
   ],
@@ -1268,6 +1289,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.8,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.8,
+      intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
   ],
   16: [
     {
@@ -1292,6 +1321,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 3.8,
       intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.6,
+      intervalSec: 3.4,
       replaceBaseCount: 1,
     },
   ],
@@ -1394,6 +1431,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 5.1,
       intervalSec: 1.9,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.4,
+      intervalSec: 2.4,
       replaceBaseCount: 1,
     },
   ],
