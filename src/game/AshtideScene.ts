@@ -8199,7 +8199,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
-      this.soundEngine.playShieldBlockClang();
+      this.soundEngine.playWarderBarrierCollapse();
     }
   }
 
@@ -16131,9 +16131,7 @@ export class AshtideScene extends Phaser.Scene {
             sparkBurstsThisTick += 1;
           }
           if (isPierceBlockedHit) {
-            if (!shieldShatteredThisHit) {
-              this.soundEngine.playShieldBlockClang();
-            }
+            this.soundEngine.playShieldBlockClang();
             this.handledHitAudioEventsScratch.push(ev);
           }
           if (ev.isCrit && !killedAsher?.isBoss) {

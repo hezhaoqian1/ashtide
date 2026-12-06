@@ -42302,14 +42302,20 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
 
-    it('51.2 [AUDIT-C2-02 · P1 Class 2] shield-shatter SFX (playShieldBlockClang) fires on #8 scorch-hexer-bastion, #7 slag-aegis, #11 cinder-brood & bastion fallback with per-tick dedup and 0 misfires on non-bastion #3/#9 or already-broken targets', () => {
+    it('51.2 [AUDIT-C2-02 · P1 Class 2] shield-shatter SFX (playWarderBarrierCollapse) fires on #8 scorch-hexer-bastion, #7 slag-aegis, #11 cinder-brood & bastion fallback with per-tick dedup, 0 misfires on non-bastion #3/#9 or already-broken targets, and 0 playShieldBlockClang leakage', () => {
       const scene = new AshtideScene();
       scene.create();
       const s = scene as unknown as SceneProbe;
       try {
+        let shatterSfxCount = 0;
         let clangCount = 0;
         const soundStub = s.soundEngine as unknown as {
+          playWarderBarrierCollapse: () => boolean;
           playShieldBlockClang: () => boolean;
+        };
+        soundStub.playWarderBarrierCollapse = () => {
+          shatterSfxCount += 1;
+          return true;
         };
         soundStub.playShieldBlockClang = () => {
           clangCount += 1;
@@ -42354,8 +42360,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           ...(eliteAffix ? { eliteAffix } : {}),
         });
 
-        // 1. Hit-break on #8 scorch-hexer-bastion -> 1 shard VFX + 1 playShieldBlockClang SFX
+        // 1. Hit-break on #8 scorch-hexer-bastion -> 1 shard VFX + 1 playWarderBarrierCollapse SFX, 0 playShieldBlockClang
         s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
         clangCount = 0;
         const hexBastion = makeUnit(51201, 'scorch-hexer', 36, 'bastion');
         s.sim.ashers = [hexBastion];
@@ -42378,10 +42385,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           },
         ]);
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
-        expect(clangCount, '#8 scorch-hexer-bastion hit shield-break plays 1 clang SFX').toBe(1);
+        expect(shatterSfxCount, '#8 scorch-hexer-bastion hit shield-break plays 1 shatter SFX').toBe(1);
+        expect(clangCount, '#8 scorch-hexer-bastion shield-break must not misfire pierce-block clang').toBe(0);
 
-        // 2. Kill-break on #11 cinder-brood (one-shot while shielded) -> 1 shard VFX + 1 playShieldBlockClang SFX
+        // 2. Kill-break on #11 cinder-brood (one-shot while shielded) -> 1 shard VFX + 1 playWarderBarrierCollapse SFX
         s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
         clangCount = 0;
         const brood = makeUnit(51202, 'cinder-brood', 60);
         s.sim.ashers = [brood];
@@ -42405,10 +42414,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           },
         ]);
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
-        expect(clangCount, '#11 cinder-brood kill shield-break plays 1 clang SFX').toBe(1);
+        expect(shatterSfxCount, '#11 cinder-brood kill shield-break plays 1 shatter SFX').toBe(1);
+        expect(clangCount, '#11 cinder-brood kill shield-break emits 0 pierce-block clang').toBe(0);
 
-        // 3. Fallback detectAshlingShieldShatters() on #7 slag-aegis -> 1 shard VFX + 1 playShieldBlockClang SFX
+        // 3. Fallback detectAshlingShieldShatters() on #7 slag-aegis -> 1 shard VFX + 1 playWarderBarrierCollapse SFX
         s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
         clangCount = 0;
         const aegis = makeUnit(51203, 'slag-aegis', 155);
         s.sim.ashers = [aegis];
@@ -42416,10 +42427,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         aegis.shield = 0;
         s.detectAshlingShieldShatters();
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
-        expect(clangCount, '#7 slag-aegis fallback shield-break plays 1 clang SFX').toBe(1);
+        expect(shatterSfxCount, '#7 slag-aegis fallback shield-break plays 1 shatter SFX').toBe(1);
+        expect(clangCount, '#7 slag-aegis fallback shield-break emits 0 pierce-block clang').toBe(0);
 
         // 4. Same-tick dual shield shatter (e.g. AoE breaks 2 bastion targets) -> 2 VFX bursts, deduped to 1 crisp SFX!
         s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
         clangCount = 0;
         const ramBastionA = makeUnit(51204, 'kiln-ram', 50, 'bastion');
         const hexBastionB = makeUnit(51205, 'scorch-hexer', 36, 'bastion');
@@ -42429,7 +42442,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         hexBastionB.shield = 0;
         s.detectAshlingShieldShatters();
         expect(s.ashlingShatterPool.getActiveCount()).toBe(2);
-        expect(clangCount, 'same-tick dual shield shatter deduplicates to 1 crisp SFX').toBe(1);
+        expect(shatterSfxCount, 'same-tick dual shield shatter deduplicates to 1 crisp SFX').toBe(1);
+        expect(clangCount, 'same-tick dual shield shatter emits 0 pierce-block clang').toBe(0);
 
         // 5. Negative controls: un-affixed #3 slag-carapace, un-affixed #9 ash-warder, and already-broken bastion -> ZERO VFX & ZERO SFX!
         for (const neg of [
@@ -42438,13 +42452,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           makeUnit(51208, 'scorch-hexer', 0, 'bastion'),
         ]) {
           s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
           clangCount = 0;
           s.sim.ashers = [neg];
           s.capturePreStepAsherSnapshots();
           neg.shield = 0;
           s.detectAshlingShieldShatters();
           expect(s.ashlingShatterPool.getActiveCount(), `${neg.kind}(shield=${neg.shield}) emits 0 shatter VFX`).toBe(0);
-          expect(clangCount, `${neg.kind} negative control emits 0 shatter SFX`).toBe(0);
+          expect(shatterSfxCount, `${neg.kind} negative control emits 0 shatter SFX`).toBe(0);
+          expect(clangCount, `${neg.kind} negative control emits 0 pierce-block clang`).toBe(0);
         }
       } finally {
         s.events.emit('shutdown');
