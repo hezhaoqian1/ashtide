@@ -121,7 +121,7 @@ export function readPackageVersion(projectRoot: string): string {
   return version;
 }
 
-function buildIsolatedGitEnv(
+export function buildIsolatedGitEnv(
   envOverride?: Readonly<Record<string, string | undefined>>,
 ): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = {};
@@ -155,7 +155,7 @@ function buildIsolatedGitEnv(
   return merged;
 }
 
-function runIsolatedGit(
+export function runIsolatedGit(
   projectRoot: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,

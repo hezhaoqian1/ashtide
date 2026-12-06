@@ -36,6 +36,7 @@ import {
   CONFIG_ROOT,
   createAshtideViteConfig,
   createBuildMetaTags,
+  createBuildRuntimeScriptTag,
   DEFAULT_BASE_PATH,
   DEFAULT_SERVER_PORT,
   resolveBasePath,
@@ -234,8 +235,11 @@ describe('vite.config.ts build hardening & determinism', () => {
     const tags1 = invokeMetaPluginTags(cfg1.plugins);
     const tags2 = invokeMetaPluginTags(cfg2.plugins);
     expect(tags1).toEqual(tags2);
-    expect(tags1).toEqual(createBuildMetaTags(fixedIdentity));
     expect(tags1).toEqual([
+      ...createBuildMetaTags(fixedIdentity),
+      createBuildRuntimeScriptTag(fixedIdentity),
+    ]);
+    expect(tags1.slice(0, 3)).toEqual([
       {
         tag: 'meta',
         attrs: { name: 'ashtide-version', content: 'v0.1.0+00d4db5' },
@@ -252,6 +256,21 @@ describe('vite.config.ts build hardening & determinism', () => {
         injectTo: 'head',
       },
     ]);
+    expect(tags1[3]?.tag).toBe('script');
+    expect(typeof tags1[3]?.children).toBe('string');
+    expect(tags1[3]?.children).toContain('window,"__ASHTIDE_BUILD__"');
+    expect(tags1[3]?.children).toContain('"version":"v0.1.0+00d4db5"');
+
+    // Runtime script JSON serialization must escape </script> breakout characters
+    const maliciousScriptTag = createBuildRuntimeScriptTag({
+      ...fixedIdentity,
+      versionTag: 'v1.0.0</script><script>alert(1)</script>&\u2028\u2029',
+    });
+    expect(String(maliciousScriptTag.children)).not.toContain('</script>');
+    expect(String(maliciousScriptTag.children)).toContain('\\u003c/script\\u003e');
+    expect(String(maliciousScriptTag.children)).toContain('\\u0026');
+    expect(String(maliciousScriptTag.children)).toContain('\\u2028');
+    expect(String(maliciousScriptTag.children)).toContain('\\u2029');
 
     // Exported createBuildMetaTags must HTML-escape special attribute chars on custom identities
     const escapedTags = createBuildMetaTags({

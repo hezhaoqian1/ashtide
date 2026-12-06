@@ -18,7 +18,7 @@ import { resolveBuildIdentity, type BuildIdentity } from './version.ts';
 const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
 const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
 const EXTERNAL_OR_FRAGMENT_REF_REGEX = /^(?:data:|https?:|mailto:|javascript:|blob:|\/\/|#)/i;
-const WINDOWS_DEVICE_PREFIX_REGEX = /^\\\\[?.]\\/;
+const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
 const PROTECTED_REPO_DIRS = new Set([
   '.git',
   'node_modules',
@@ -112,7 +112,7 @@ export interface ParsedReproCliArgs {
   readonly outDir?: string;
 }
 
-function compareCodePoint(a: string, b: string): number {
+export function compareCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
@@ -544,8 +544,20 @@ function auditInlineStyleBody(body: string, resolvedDist: string, errors: string
 export function auditBuiltHtml(distDir: string): readonly string[] {
   const resolvedDist = resolve(distDir);
   const indexPath = join(resolvedDist, 'index.html');
-  if (!existsSync(indexPath) || !statSync(indexPath).isFile()) {
+  let indexLstat: ReturnType<typeof lstatSync>;
+  try {
+    indexLstat = lstatSync(indexPath);
+  } catch {
     return [`Missing built HTML entrypoint: ${indexPath}`];
+  }
+  if (indexLstat.isSymbolicLink()) {
+    return [`Forbidden symlink HTML entrypoint: ${indexPath}`];
+  }
+  if (!indexLstat.isFile()) {
+    return [`Built HTML entrypoint is not a regular file: ${indexPath}`];
+  }
+  if (!isPathInsideDir(realpathSync(resolvedDist), realpathSync(indexPath))) {
+    return [`Built HTML entrypoint escapes dist directory: ${indexPath}`];
   }
 
   const rawHtml = readFileSync(indexPath, 'utf8');
@@ -723,7 +735,7 @@ function assertNotProtectedRepoPath(rootDir: string, candidateDir: string): void
   }
 }
 
-function resolveOutDirSafe(projectRoot: string, outDirOption?: string): string {
+export function resolveOutDirSafe(projectRoot: string, outDirOption?: string): string {
   const resolvedRoot = resolve(projectRoot);
   const rawOutDir = outDirOption !== undefined ? outDirOption.trim() : 'dist';
   if (rawOutDir.length === 0) {

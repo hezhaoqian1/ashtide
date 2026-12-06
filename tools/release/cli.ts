@@ -1,0 +1,574 @@
+/// <reference path="./node-env.d.ts" />
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { validateGitRef } from './changelog.ts';
+import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
+import { compareCodePoint, verifyReproducibleBuild, type ReproVerificationReport } from './repro.ts';
+import { normalizeReleaseTag } from './version.ts';
+import {
+  DEFAULT_VERIFY_PORT,
+  DEFAULT_VERIFY_SUBPATH,
+  normalizeVerifySubpath,
+  verifyReleaseArtifact,
+  type ReleaseVerificationReport,
+} from './verify.ts';
+
+const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
+
+export interface ParsedReleaseCliArgs {
+  readonly help: boolean;
+  readonly json: boolean;
+  readonly skipChecks: boolean;
+  readonly noRepro: boolean;
+  readonly smoke: boolean;
+  readonly port: number;
+  readonly subpath: string;
+  readonly releaseDir?: string;
+  readonly distDir?: string;
+  readonly tag?: string;
+  readonly fromRef?: string;
+  readonly toRef?: string;
+  readonly maxCommits?: number;
+  readonly chromePath?: string;
+}
+
+export interface GateStepReport {
+  readonly name: string;
+  readonly ok: boolean;
+  readonly skipped: boolean;
+  readonly durationMs: number;
+  readonly detail: string;
+}
+
+export interface ReleasePipelineReport {
+  readonly ok: boolean;
+  readonly projectRoot: string;
+  readonly gates: readonly GateStepReport[];
+  readonly reproReport: ReproVerificationReport | null;
+  readonly packageResult: ReleasePackageResult | null;
+  readonly smokeReport: ReleaseVerificationReport | null;
+  readonly errors: readonly string[];
+}
+
+export function discoverReleaseGateTestFiles(projectRoot: string): readonly string[] {
+  const resolvedRoot = resolve(projectRoot);
+  const testsDir = join(resolvedRoot, 'tests');
+  const candidates: string[] = [];
+
+  for (const coreTest of ['determinism.test.ts', 'architecture.test.ts']) {
+    if (existsSync(join(testsDir, coreTest))) {
+      candidates.push(`tests/${coreTest}`);
+    }
+  }
+
+  if (existsSync(testsDir)) {
+    const releaseTests = readdirSync(testsDir)
+      .filter((name) => /^release-.*\.test\.ts$/.test(name))
+      .sort(compareCodePoint);
+    for (let i = 0; i < releaseTests.length; i += 1) {
+      candidates.push(`tests/${releaseTests[i]!}`);
+    }
+  }
+
+  return candidates;
+}
+
+function runNodeGate(
+  projectRoot: string,
+  name: string,
+  scriptRelativePath: string,
+  args: readonly string[],
+  timeoutMs: number,
+): GateStepReport {
+  const scriptPath = join(resolve(projectRoot), scriptRelativePath);
+  if (!existsSync(scriptPath)) {
+    return {
+      name,
+      ok: false,
+      skipped: false,
+      durationMs: 0,
+      detail: `Tool entrypoint not found: ${scriptPath}`,
+    };
+  }
+
+  const startedAt = performance.now();
+  const res = spawnSync(process.execPath, [scriptPath, ...args], {
+    cwd: resolve(projectRoot),
+    env: process.env,
+    encoding: 'utf8',
+    stdio: 'pipe',
+    windowsHide: true,
+    timeout: timeoutMs,
+    maxBuffer: MAX_SPAWN_BUFFER_BYTES,
+  });
+  const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+  const exitCode = res.error !== undefined ? 1 : (res.status ?? 1);
+  const stderr = typeof res.stderr === 'string' ? res.stderr.trim() : '';
+  const stdout = typeof res.stdout === 'string' ? res.stdout.trim() : '';
+  const detail =
+    exitCode === 0
+      ? 'passed'
+      : res.error?.message ?? (stderr.length > 0 ? stderr : stdout || `exit code ${exitCode}`);
+
+  return {
+    name,
+    ok: exitCode === 0,
+    skipped: false,
+    durationMs,
+    detail,
+  };
+}
+
+export async function runReleasePipeline(
+  projectRoot: string,
+  args: ParsedReleaseCliArgs,
+): Promise<ReleasePipelineReport> {
+  const resolvedRoot = resolve(projectRoot);
+  const gates: GateStepReport[] = [];
+  const errors: string[] = [];
+
+  if (args.skipChecks) {
+    gates.push({ name: 'typecheck', ok: true, skipped: true, durationMs: 0, detail: 'skipped' });
+    gates.push({ name: 'tests', ok: true, skipped: true, durationMs: 0, detail: 'skipped' });
+  } else {
+    const tc = runNodeGate(
+      resolvedRoot,
+      'typecheck',
+      join('node_modules', 'typescript', 'bin', 'tsc'),
+      ['--noEmit'],
+      120_000,
+    );
+    gates.push(tc);
+    if (!tc.ok) {
+      errors.push(`Typecheck failed: ${tc.detail}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport: null,
+        packageResult: null,
+        smokeReport: null,
+        errors,
+      };
+    }
+
+    const testFiles = discoverReleaseGateTestFiles(resolvedRoot);
+    if (testFiles.length === 0) {
+      const emptyGate: GateStepReport = {
+        name: 'tests',
+        ok: false,
+        skipped: false,
+        durationMs: 0,
+        detail: 'No core/release test files found in tests/',
+      };
+      gates.push(emptyGate);
+      errors.push(`Core/release tests failed: ${emptyGate.detail}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport: null,
+        packageResult: null,
+        smokeReport: null,
+        errors,
+      };
+    }
+    const vitestGate = runNodeGate(
+      resolvedRoot,
+      'tests',
+      join('node_modules', 'vitest', 'vitest.mjs'),
+      ['run', '--maxWorkers=2', ...testFiles],
+      180_000,
+    );
+    gates.push(vitestGate);
+    if (!vitestGate.ok) {
+      errors.push(`Core/release tests failed: ${vitestGate.detail}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport: null,
+        packageResult: null,
+        smokeReport: null,
+        errors,
+      };
+    }
+  }
+
+  const buildEnv: Record<string, string | undefined> | undefined =
+    args.tag !== undefined ? { ASHTIDE_RELEASE_TAG: args.tag } : undefined;
+
+  const buildStarted = performance.now();
+  const reproReport = verifyReproducibleBuild(resolvedRoot, {
+    runs: args.noRepro ? 1 : 2,
+    ...(args.distDir !== undefined ? { outDir: args.distDir } : {}),
+    ...(buildEnv !== undefined ? { env: buildEnv } : {}),
+  });
+  const buildDuration = Math.max(0, Math.round(performance.now() - buildStarted));
+  gates.push({
+    name: args.noRepro ? 'build' : 'reproducible-build',
+    ok: reproReport.ok,
+    skipped: false,
+    durationMs: buildDuration,
+    detail: reproReport.ok
+      ? `${reproReport.runs}x clean build verified`
+      : reproReport.errors.join('; '),
+  });
+
+  if (!reproReport.ok) {
+    for (let i = 0; i < reproReport.errors.length; i += 1) {
+      errors.push(reproReport.errors[i]!);
+    }
+    return {
+      ok: false,
+      projectRoot: resolvedRoot,
+      gates,
+      reproReport,
+      packageResult: null,
+      smokeReport: null,
+      errors,
+    };
+  }
+
+  const pkgStarted = performance.now();
+  let packageResult: ReleasePackageResult;
+  try {
+    packageResult = assembleReleasePackage(resolvedRoot, {
+      distDir: reproReport.outDir,
+      ...(args.releaseDir !== undefined ? { releaseDir: args.releaseDir } : {}),
+      identity: reproReport.identity,
+      ...(args.fromRef !== undefined ? { fromRef: args.fromRef } : {}),
+      ...(args.toRef !== undefined ? { toRef: args.toRef } : {}),
+      ...(args.maxCommits !== undefined ? { maxCommits: args.maxCommits } : {}),
+    });
+  } catch (err) {
+    const pkgDuration = Math.max(0, Math.round(performance.now() - pkgStarted));
+    const message = err instanceof Error ? err.message : String(err);
+    gates.push({
+      name: 'package',
+      ok: false,
+      skipped: false,
+      durationMs: pkgDuration,
+      detail: message,
+    });
+    errors.push(`Package assembly failed: ${message}`);
+    return {
+      ok: false,
+      projectRoot: resolvedRoot,
+      gates,
+      reproReport,
+      packageResult: null,
+      smokeReport: null,
+      errors,
+    };
+  }
+  const pkgDuration = Math.max(0, Math.round(performance.now() - pkgStarted));
+  gates.push({
+    name: 'package',
+    ok: true,
+    skipped: false,
+    durationMs: pkgDuration,
+    detail: `${packageResult.zipFileName} (${packageResult.zipBytes} B, ${packageResult.packageFileCount} files)`,
+  });
+
+  let smokeReport: ReleaseVerificationReport | null = null;
+  if (args.smoke) {
+    const smokeStarted = performance.now();
+    try {
+      smokeReport = await verifyReleaseArtifact({
+        zipPath: packageResult.zipPath,
+        port: args.port,
+        subpath: args.subpath,
+        skipBrowser: false,
+        ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+      });
+    } catch (err) {
+      const smokeDuration = Math.max(0, Math.round(performance.now() - smokeStarted));
+      const message = err instanceof Error ? err.message : String(err);
+      gates.push({
+        name: 'browser-smoke',
+        ok: false,
+        skipped: false,
+        durationMs: smokeDuration,
+        detail: message,
+      });
+      errors.push(`Browser smoke failed: ${message}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport,
+        packageResult,
+        smokeReport: null,
+        errors,
+      };
+    }
+    const smokeDuration = Math.max(0, Math.round(performance.now() - smokeStarted));
+    gates.push({
+      name: 'browser-smoke',
+      ok: smokeReport.ok,
+      skipped: false,
+      durationMs: smokeDuration,
+      detail: smokeReport.ok
+        ? `root + ${args.subpath} verified in Chrome`
+        : smokeReport.errors.join('; '),
+    });
+    if (!smokeReport.ok) {
+      for (let i = 0; i < smokeReport.errors.length; i += 1) {
+        errors.push(smokeReport.errors[i]!);
+      }
+    }
+  } else {
+    gates.push({
+      name: 'browser-smoke',
+      ok: true,
+      skipped: true,
+      durationMs: 0,
+      detail: 'run with --smoke or "npm run release:verify"',
+    });
+  }
+
+  return {
+    ok: errors.length === 0,
+    projectRoot: resolvedRoot,
+    gates,
+    reproReport,
+    packageResult,
+    smokeReport,
+    errors,
+  };
+}
+
+export function formatReleasePipelineUsage(): string {
+  return [
+    'Ashtide One-Command Reproducible Release Packager',
+    '',
+    'Usage:',
+    '  node tools/release/cli.ts [options]',
+    '',
+    'Options:',
+    '  --out-dir=<path>      Release output directory (default: release)',
+    '  --dist-dir=<path>     Vite dist output directory (default: dist)',
+    '  --tag=<tag>           Explicit release version tag override (sets ASHTIDE_RELEASE_TAG)',
+    '  --from=<ref>          Git start ref for release notes (exclusive)',
+    '  --to=<ref>            Git end ref for release notes (default: HEAD)',
+    '  --max-commits=<N>     Max commits in release notes (1..500, default: 60)',
+    '  --no-repro            Run single clean build instead of 2x reproducibility diff',
+    '  --skip-checks         Skip typecheck & unit test gates (for fast local packaging)',
+    '  --smoke               Also unzip and smoke-verify in real Headless Chrome',
+    `  --port=<N>            Port for --smoke Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
+    `  --subpath=<path>      Subpath for --smoke Chrome verification (default: ${DEFAULT_VERIFY_SUBPATH})`,
+    '  --chrome-path=<path>  Explicit Chrome/Edge executable path for --smoke',
+    '  --json                Emit full structured JSON report to stdout',
+    '  --help, -h            Show this message',
+  ].join('\n');
+}
+
+export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliArgs {
+  let help = false;
+  let json = false;
+  let skipChecks = false;
+  let noRepro = false;
+  let smoke = false;
+  let port = DEFAULT_VERIFY_PORT;
+  let subpath = DEFAULT_VERIFY_SUBPATH;
+  let releaseDir: string | undefined;
+  let distDir: string | undefined;
+  let tag: string | undefined;
+  let fromRef: string | undefined;
+  let toRef: string | undefined;
+  let maxCommits: number | undefined;
+  let chromePath: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--skip-checks') {
+      skipChecks = true;
+      continue;
+    }
+    if (arg === '--no-repro') {
+      noRepro = true;
+      continue;
+    }
+    if (arg === '--smoke') {
+      smoke = true;
+      continue;
+    }
+
+    const eqIdx = arg.indexOf('=');
+    const flag = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
+    const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
+
+    const consumeValue = (): string => {
+      const trimmed = rawValue?.trim() ?? '';
+      if (trimmed.length === 0) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (eqIdx < 0) {
+        if (trimmed.startsWith('--') || trimmed === '-h') {
+          throw new Error(`Missing value for flag ${flag} (got next flag "${trimmed}")`);
+        }
+        i += 1;
+      }
+      return trimmed;
+    };
+
+    switch (flag) {
+      case '--out-dir':
+        releaseDir = consumeValue();
+        break;
+      case '--dist-dir':
+        distDir = consumeValue();
+        break;
+      case '--tag': {
+        const val = consumeValue();
+        const normalized = normalizeReleaseTag(val);
+        if (normalized === null) {
+          throw new Error(`Invalid --tag="${val}"`);
+        }
+        tag = normalized;
+        break;
+      }
+      case '--from':
+        fromRef = validateGitRef(consumeValue(), 'from');
+        break;
+      case '--to':
+        toRef = validateGitRef(consumeValue(), 'to');
+        break;
+      case '--max-commits': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(`Invalid --max-commits="${val}": expected positive integer`);
+        }
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 500) {
+          throw new Error(`Invalid --max-commits="${val}": expected integer in [1, 500]`);
+        }
+        maxCommits = parsed;
+        break;
+      }
+      case '--port': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        port = parsed;
+        break;
+      }
+      case '--subpath':
+        subpath = normalizeVerifySubpath(consumeValue());
+        break;
+      case '--chrome-path':
+        chromePath = consumeValue();
+        break;
+      default:
+        throw new Error(`Unknown CLI argument: ${arg}`);
+    }
+  }
+
+  return {
+    help,
+    json,
+    skipChecks,
+    noRepro,
+    smoke,
+    port,
+    subpath,
+    ...(releaseDir !== undefined ? { releaseDir } : {}),
+    ...(distDir !== undefined ? { distDir } : {}),
+    ...(tag !== undefined ? { tag } : {}),
+    ...(fromRef !== undefined ? { fromRef } : {}),
+    ...(toRef !== undefined ? { toRef } : {}),
+    ...(maxCommits !== undefined ? { maxCommits } : {}),
+    ...(chromePath !== undefined ? { chromePath } : {}),
+  };
+}
+
+export function formatReleasePipelineReport(report: ReleasePipelineReport): string {
+  const lines: string[] = [];
+  lines.push(`[Ashtide Release] ${report.ok ? 'PASS' : 'FAIL'}`);
+  for (let i = 0; i < report.gates.length; i += 1) {
+    const gate = report.gates[i]!;
+    const tag = gate.skipped ? 'SKIP' : gate.ok ? 'PASS' : 'FAIL';
+    lines.push(`  [${tag}] ${gate.name} (${gate.durationMs}ms) - ${gate.detail}`);
+  }
+  if (report.packageResult !== null) {
+    const pkg = report.packageResult;
+    lines.push(`  version:     ${pkg.identity.versionTag}`);
+    lines.push(`  unpackedDir: ${pkg.stageDir}`);
+    lines.push(
+      `  zipArchive:  ${pkg.zipPath} (${pkg.zipBytes} B / ${(pkg.zipBytes / 1024).toFixed(2)} KiB)`,
+    );
+    lines.push(`  zipSha256:   ${pkg.zipSha256}`);
+  }
+  if (report.errors.length > 0) {
+    lines.push(`  errors (${report.errors.length}):`);
+    for (let i = 0; i < report.errors.length; i += 1) {
+      lines.push(`    ! ${report.errors[i]!}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export async function runReleaseCli(
+  argv: readonly string[],
+  projectRoot = process.cwd(),
+): Promise<number> {
+  const args = parseReleaseCliArgs(argv);
+  if (args.help) {
+    console.log(formatReleasePipelineUsage());
+    return 0;
+  }
+
+  const report = await runReleasePipeline(projectRoot, args);
+  if (args.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    const formatted = formatReleasePipelineReport(report);
+    if (report.ok) {
+      console.log(formatted);
+    } else {
+      console.error(formatted);
+    }
+  }
+
+  return report.ok ? 0 : 1;
+}
+
+function isExecutedDirectly(metaUrl: string): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  const modulePath = resolve(fileURLToPath(metaUrl));
+  const invokedPath = resolve(entryArg);
+  if (process.platform === 'win32') {
+    return modulePath.toLowerCase() === invokedPath.toLowerCase();
+  }
+  return modulePath === invokedPath;
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  runReleaseCli(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+      process.exitCode = 1;
+    });
+}

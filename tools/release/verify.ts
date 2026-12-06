@@ -1,0 +1,1460 @@
+/// <reference path="./node-env.d.ts" />
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { createServer, type HttpServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  BUILD_INFO_FILENAME,
+  CHECKSUMS_FILENAME,
+  verifyDirectoryChecksums,
+  type BuildInfoDocument,
+} from './package.ts';
+import {
+  auditBuiltHtml,
+  compareCodePoint,
+  computeInventoryManifestSha256,
+  type ArtifactEntry,
+} from './repro.ts';
+import { extractZipSafe } from './zip.ts';
+
+export const DEFAULT_VERIFY_PORT = 16819;
+export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
+
+const DEVTOOLS_PORT_REGEX =
+  /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+const SAFE_SUBPATH_REGEX = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/$/;
+
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.sha256': 'text/plain; charset=utf-8',
+};
+
+export interface BrowserRouteCheckResult {
+  readonly label: 'root' | 'subpath';
+  readonly url: string;
+  readonly expectedAssetPrefix: string;
+  readonly ok: boolean;
+  readonly canvasReady: boolean;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly jsLoadedFromExpectedPrefix: boolean;
+  readonly loadedUrlCount: number;
+  readonly metaTags: Readonly<Record<string, string>>;
+  readonly runtimeBuild: Readonly<Record<string, unknown>> | null;
+  readonly runtimeBuildFrozen: boolean;
+  readonly consoleErrors: readonly string[];
+  readonly pageErrors: readonly string[];
+  readonly failedRequests: readonly string[];
+  readonly errors: readonly string[];
+}
+
+export interface VerifyReleaseArtifactOptions {
+  readonly zipPath?: string;
+  readonly dirPath?: string;
+  readonly port?: number;
+  readonly subpath?: string;
+  readonly skipBrowser?: boolean;
+  readonly chromePath?: string;
+  readonly browserTimeoutMs?: number;
+}
+
+export interface ReleaseVerificationReport {
+  readonly ok: boolean;
+  readonly sourceKind: 'zip' | 'dir';
+  readonly sourcePath: string;
+  readonly zipSha256Verified: boolean | null;
+  readonly checksumsOk: boolean;
+  readonly verifiedFileCount: number;
+  readonly htmlAuditErrors: readonly string[];
+  readonly buildInfo: BuildInfoDocument | null;
+  readonly browserSkipped: boolean;
+  readonly browserRoutes: readonly BrowserRouteCheckResult[];
+  readonly errors: readonly string[];
+}
+
+export interface ParsedVerifyCliArgs {
+  readonly help: boolean;
+  readonly json: boolean;
+  readonly skipBrowser: boolean;
+  readonly zipPath?: string;
+  readonly dirPath?: string;
+  readonly port: number;
+  readonly subpath: string;
+  readonly chromePath?: string;
+}
+
+export function normalizeVerifySubpath(rawSubpath: string): string {
+  let trimmed = rawSubpath.trim();
+  if (!trimmed.startsWith('/')) {
+    trimmed = `/${trimmed}`;
+  }
+  if (!trimmed.endsWith('/')) {
+    trimmed = `${trimmed}/`;
+  }
+  const segments = trimmed.split('/').filter((seg) => seg.length > 0);
+  if (
+    !SAFE_SUBPATH_REGEX.test(trimmed) ||
+    segments.length === 0 ||
+    segments.some((seg) => seg === '.' || seg === '..')
+  ) {
+    throw new Error(
+      `Invalid verify subpath "${rawSubpath}": expected safe path like "/ashtide-playtest/"`,
+    );
+  }
+  return trimmed;
+}
+
+function isInsideStrict(parentDir: string, candidatePath: string): boolean {
+  const rel = relative(parentDir, candidatePath);
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\') &&
+    !isAbsolute(rel)
+  );
+}
+
+export interface StaticReleaseServerHandle {
+  readonly port: number;
+  readonly close: () => Promise<void>;
+}
+
+export function resolveStaticRequestFile(
+  rootDir: string,
+  requestUrl: string,
+  subpath: string,
+):
+  | { readonly status: 200; readonly filePath: string }
+  | { readonly status: 301; readonly location: string }
+  | { readonly status: 400 | 403 | 404 } {
+  const queryIdx = requestUrl.indexOf('?');
+  const rawPathname = (queryIdx >= 0 ? requestUrl.slice(0, queryIdx) : requestUrl).split('#', 1)[0] ?? '/';
+  const rawQuery = queryIdx >= 0 ? requestUrl.slice(queryIdx).split('#', 1)[0] ?? '' : '';
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawPathname);
+  } catch {
+    return { status: 400 };
+  }
+
+  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+    return { status: 403 };
+  }
+
+  const subpathNoSlash = subpath.slice(0, -1);
+  if (decodedPath === subpathNoSlash) {
+    return { status: 301, location: `${subpath}${rawQuery}` };
+  }
+
+  let relativeFile: string;
+  if (decodedPath === '/' || decodedPath === '/index.html') {
+    relativeFile = 'index.html';
+  } else if (decodedPath === subpath) {
+    relativeFile = 'index.html';
+  } else if (decodedPath.startsWith(subpath)) {
+    const rest = decodedPath.slice(subpath.length);
+    relativeFile = rest.length === 0 ? 'index.html' : rest;
+  } else if (decodedPath.startsWith('/')) {
+    relativeFile = decodedPath.slice(1);
+  } else {
+    return { status: 403 };
+  }
+
+  if (
+    relativeFile.length === 0 ||
+    relativeFile.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    return { status: 403 };
+  }
+
+  const realRoot = realpathSync(resolve(rootDir));
+  const candidatePath = resolve(realRoot, relativeFile);
+  if (!isInsideStrict(realRoot, candidatePath)) {
+    return { status: 403 };
+  }
+
+  let lstat: ReturnType<typeof lstatSync>;
+  try {
+    lstat = lstatSync(candidatePath);
+  } catch {
+    return { status: 404 };
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    return { status: 403 };
+  }
+
+  const realCandidate = realpathSync(candidatePath);
+  if (!isInsideStrict(realRoot, realCandidate)) {
+    return { status: 403 };
+  }
+
+  return { status: 200, filePath: realCandidate };
+}
+
+export async function startStaticReleaseServer(
+  rootDir: string,
+  port: number,
+  subpath = DEFAULT_VERIFY_SUBPATH,
+): Promise<StaticReleaseServerHandle> {
+  const normalizedSubpath = normalizeVerifySubpath(subpath);
+  const resolvedRoot = resolve(rootDir);
+
+  const server: HttpServer = createServer((req, res) => {
+    try {
+      const method = (req.method ?? 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405, {
+          'content-type': 'text/plain; charset=utf-8',
+          connection: 'close',
+        });
+        res.end('Method Not Allowed');
+        return;
+      }
+
+      const resolved = resolveStaticRequestFile(resolvedRoot, req.url ?? '/', normalizedSubpath);
+      if (resolved.status === 301) {
+        res.writeHead(301, {
+          location: resolved.location,
+          'cache-control': 'no-store',
+          connection: 'close',
+        });
+        res.end();
+        return;
+      }
+      if (resolved.status !== 200) {
+        res.writeHead(resolved.status, {
+          'content-type': 'text/plain; charset=utf-8',
+          connection: 'close',
+        });
+        res.end(`HTTP ${resolved.status}`);
+        return;
+      }
+
+      const body = readFileSync(resolved.filePath);
+      const ext = extname(resolved.filePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+      res.writeHead(200, {
+        'content-type': contentType,
+        'content-length': body.byteLength,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        connection: 'close',
+      });
+      if (method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(body);
+      }
+    } catch {
+      try {
+        res.writeHead(500, {
+          'content-type': 'text/plain; charset=utf-8',
+          connection: 'close',
+        });
+        res.end('Internal Server Error');
+      } catch {
+        // Response already committed or socket closed
+      }
+    }
+  });
+
+  const boundPort = await new Promise<number>((resolveStart, rejectStart) => {
+    server.once('error', (err) => rejectStart(err));
+    server.listen(port, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr === null || typeof addr === 'string') {
+        rejectStart(new Error('Failed to resolve bound HTTP server port'));
+        return;
+      }
+      resolveStart(addr.port);
+    });
+  });
+
+  return {
+    port: boundPort,
+    close: (): Promise<void> =>
+      new Promise<void>((resolveClose) => {
+        server.closeAllConnections?.();
+        server.close(() => resolveClose());
+      }),
+  };
+}
+
+function isRegularFilePath(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveChromeExecutable(explicitPath?: string): string {
+  if (explicitPath !== undefined && explicitPath.trim().length > 0) {
+    const resolved = resolve(explicitPath.trim());
+    if (!isRegularFilePath(resolved)) {
+      throw new Error(`Explicit Chrome executable not found or not a file: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  const envPath = process.env['CHROME_PATH'];
+  if (typeof envPath === 'string' && envPath.trim().length > 0) {
+    const resolvedEnv = resolve(envPath.trim());
+    if (!isRegularFilePath(resolvedEnv)) {
+      throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
+    }
+    return resolvedEnv;
+  }
+
+  const localAppData = process.env['LOCALAPPDATA'] ?? '';
+  const candidates: string[] = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  if (localAppData.length > 0) {
+    candidates.push(join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  }
+  candidates.push(
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  );
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    if (isRegularFilePath(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    `Could not locate Chrome/Edge executable. Set CHROME_PATH or pass --chrome-path.`,
+  );
+}
+
+function killProcessTree(pid: number | undefined): void {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Process already exited
+  }
+}
+
+interface CdpMessage {
+  readonly id?: number;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly message?: string; readonly code?: number };
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+}
+
+class MinimalCdpClient {
+  private ws: WebSocket | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    {
+      readonly resolve: (value: Record<string, unknown>) => void;
+      readonly reject: (err: Error) => void;
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private readonly listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+
+  public async connect(wsUrl: string, timeoutMs = 10_000): Promise<void> {
+    await new Promise<void>((resolveConnect, rejectConnect) => {
+      const ws = new WebSocket(wsUrl);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          rejectConnect(new Error(`Timed out connecting to CDP WebSocket ${wsUrl}`));
+        }
+      }, timeoutMs);
+
+      ws.addEventListener('open', () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        this.ws = ws;
+        resolveConnect();
+      });
+
+      ws.addEventListener('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          rejectConnect(new Error(`CDP WebSocket error connecting to ${wsUrl}`));
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        this.ws = null;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          rejectConnect(new Error(`CDP WebSocket closed before opening (${wsUrl})`));
+          return;
+        }
+        for (const [id, entry] of this.pending) {
+          clearTimeout(entry.timer);
+          this.pending.delete(id);
+          entry.reject(new Error('CDP WebSocket closed'));
+        }
+      });
+
+      ws.addEventListener('message', (ev: MessageEvent) => {
+        const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
+        let parsed: CdpMessage;
+        try {
+          parsed = JSON.parse(raw) as CdpMessage;
+        } catch {
+          return;
+        }
+        if (typeof parsed.id === 'number') {
+          const entry = this.pending.get(parsed.id);
+          if (entry === undefined) {
+            return;
+          }
+          this.pending.delete(parsed.id);
+          clearTimeout(entry.timer);
+          if (parsed.error !== undefined) {
+            entry.reject(new Error(parsed.error.message ?? 'Unknown CDP error'));
+          } else {
+            entry.resolve(parsed.result ?? {});
+          }
+          return;
+        }
+        if (typeof parsed.method === 'string') {
+          const set = this.listeners.get(parsed.method);
+          if (set !== undefined) {
+            const params = parsed.params ?? {};
+            for (const fn of set) {
+              fn(params);
+            }
+          }
+        }
+      });
+    });
+  }
+
+  public on(method: string, fn: (params: Record<string, unknown>) => void): void {
+    let set = this.listeners.get(method);
+    if (set === undefined) {
+      set = new Set();
+      this.listeners.set(method, set);
+    }
+    set.add(fn);
+  }
+
+  public send(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs = 15_000,
+  ): Promise<Record<string, unknown>> {
+    const ws = this.ws;
+    if (ws === null || ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open for "${method}"`));
+    }
+    const id = this.nextId;
+    this.nextId += 1;
+
+    return new Promise((resolveCmd, rejectCmd) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectCmd(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      this.pending.set(id, { resolve: resolveCmd, reject: rejectCmd, timer });
+      const payload = params === undefined ? { id, method } : { id, method, params };
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        rejectCmd(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  public async evaluate<T>(expression: string, timeoutMs = 15_000): Promise<T> {
+    const res = await this.send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: false },
+      timeoutMs,
+    );
+    if (res['exceptionDetails'] !== undefined) {
+      throw new Error(`Runtime.evaluate exception: ${JSON.stringify(res['exceptionDetails'])}`);
+    }
+    const resultObj = res['result'] as { readonly value?: unknown } | undefined;
+    return resultObj?.value as T;
+  }
+
+  public close(): void {
+    const ws = this.ws;
+    this.ws = null;
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(new Error('CDP client closed'));
+    }
+    if (ws !== null) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function waitForDevToolsWsUrl(debugPort: number, timeoutMs: number): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  const listUrl = `http://127.0.0.1:${debugPort}/json/list`;
+  let lastErr = 'no page target';
+
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(listUrl, { signal: AbortSignal.timeout(2_000) });
+      if (res.ok) {
+        const targets = (await res.json()) as unknown;
+        if (Array.isArray(targets)) {
+          for (let i = 0; i < targets.length; i += 1) {
+            const candidate = targets[i] as {
+              readonly type?: unknown;
+              readonly webSocketDebuggerUrl?: unknown;
+            };
+            if (
+              candidate?.type === 'page' &&
+              typeof candidate.webSocketDebuggerUrl === 'string' &&
+              candidate.webSocketDebuggerUrl.length > 0
+            ) {
+              return candidate.webSocketDebuggerUrl;
+            }
+          }
+        }
+      } else {
+        lastErr = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise<void>((r) => setTimeout(r, 100));
+  }
+
+  throw new Error(`Timed out waiting for Chrome DevTools page target on port ${debugPort}: ${lastErr}`);
+}
+
+async function runSingleBrowserRouteCheck(params: {
+  readonly label: 'root' | 'subpath';
+  readonly url: string;
+  readonly expectedAssetPrefix: string;
+  readonly expectedRoutePrefix?: string;
+  readonly chromeExecutable: string;
+  readonly buildInfo: BuildInfoDocument | null;
+  readonly timeoutMs: number;
+}): Promise<BrowserRouteCheckResult> {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-verify-chrome-'));
+  const chrome = spawn(
+    params.chromeExecutable,
+    [
+      '--headless=new',
+      '--disable-gpu-sandbox',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      '--window-size=1280,720',
+      'about:blank',
+    ],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    },
+  );
+
+  const decoder = new TextDecoder('utf-8');
+  let stderrText = '';
+  const debugPortPromise = new Promise<number>((resolvePort, rejectPort) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        rejectPort(new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrText}`));
+      }
+    }, params.timeoutMs);
+
+    chrome.stderr?.on('data', (chunk) => {
+      if (settled) {
+        return;
+      }
+      stderrText += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      const match = DEVTOOLS_PORT_REGEX.exec(stderrText);
+      if (match !== null && match[1] !== undefined) {
+        settled = true;
+        clearTimeout(timer);
+        resolvePort(Number(match[1]));
+      }
+    });
+
+    chrome.once('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        rejectPort(new Error(`Chrome exited early (code ${String(code)}): ${stderrText}`));
+      }
+    });
+
+    chrome.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        rejectPort(err);
+      }
+    });
+  });
+
+  const cdp = new MinimalCdpClient();
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const failedRequests: string[] = [];
+  const loadedUrls: { readonly url: string; readonly status: number }[] = [];
+  const routeErrors: string[] = [];
+
+  try {
+    const debugPort = await debugPortPromise;
+    const wsUrl = await waitForDevToolsWsUrl(debugPort, params.timeoutMs);
+    await cdp.connect(wsUrl, params.timeoutMs);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+
+    cdp.on('Runtime.consoleAPICalled', (ev) => {
+      if (ev['type'] === 'error') {
+        consoleErrors.push(JSON.stringify(ev['args'] ?? []));
+      }
+    });
+    cdp.on('Runtime.exceptionThrown', (ev) => {
+      pageErrors.push(JSON.stringify(ev['exceptionDetails'] ?? ev));
+    });
+    cdp.on('Network.responseReceived', (ev) => {
+      const response = ev['response'] as { readonly url?: unknown; readonly status?: unknown } | undefined;
+      const respUrl = typeof response?.url === 'string' ? response.url : '';
+      const status = typeof response?.status === 'number' ? response.status : 0;
+      loadedUrls.push({ url: respUrl, status });
+      if (status >= 400) {
+        failedRequests.push(`HTTP ${status} ${respUrl}`);
+      }
+    });
+    cdp.on('Network.loadingFailed', (ev) => {
+      const errText = typeof ev['errorText'] === 'string' ? ev['errorText'] : 'unknown';
+      failedRequests.push(`loadingFailed: ${errText}`);
+    });
+
+    await cdp.send('Page.navigate', { url: params.url });
+
+    interface DomProbeResult {
+      readonly canvasReady: boolean;
+      readonly canvasWidth: number;
+      readonly canvasHeight: number;
+      readonly metaTags: Record<string, string>;
+      readonly runtimeBuild: Record<string, unknown> | null;
+      readonly runtimeBuildFrozen: boolean;
+      readonly runtimeBuildLocked: boolean;
+    }
+
+    let probe: DomProbeResult = {
+      canvasReady: false,
+      canvasWidth: 0,
+      canvasHeight: 0,
+      metaTags: {},
+      runtimeBuild: null,
+      runtimeBuildFrozen: false,
+      runtimeBuildLocked: false,
+    };
+
+    const deadline = Date.now() + params.timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        probe = await cdp.evaluate<DomProbeResult>(`(() => {
+          const canvas = document.querySelector('#app canvas');
+          const metaTags = {};
+          for (const el of document.querySelectorAll('meta[name^="ashtide-"]')) {
+            const name = el.getAttribute('name');
+            if (name) metaTags[name] = el.getAttribute('content') ?? '';
+          }
+          const rb = window.__ASHTIDE_BUILD__ ?? null;
+          const desc = Object.getOwnPropertyDescriptor(window, '__ASHTIDE_BUILD__');
+          return {
+            canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
+            canvasWidth: canvas ? canvas.width : 0,
+            canvasHeight: canvas ? canvas.height : 0,
+            metaTags,
+            runtimeBuild: rb && typeof rb === 'object' ? { ...rb } : null,
+            runtimeBuildFrozen: Boolean(rb && Object.isFrozen(rb)),
+            runtimeBuildLocked: Boolean(desc && desc.writable === false && desc.configurable === false),
+          };
+        })()`);
+        if (probe.canvasReady) {
+          break;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
+          throw err;
+        }
+      }
+      await new Promise<void>((r) => setTimeout(r, 100));
+    }
+
+    // Settle briefly to catch deferred exceptions or late failed requests
+    await new Promise<void>((r) => setTimeout(r, 400));
+
+    const jsLoadedFromExpectedPrefix = loadedUrls.some(
+      (u) => u.status === 200 && u.url.startsWith(params.expectedAssetPrefix) && u.url.endsWith('.js'),
+    );
+
+    if (params.label === 'subpath' && params.expectedRoutePrefix !== undefined) {
+      const routeOrigin = new URL(params.url).origin;
+      for (let i = 0; i < loadedUrls.length; i += 1) {
+        const reqUrl = loadedUrls[i]!.url;
+        if (reqUrl.startsWith(routeOrigin) && !reqUrl.startsWith(params.expectedRoutePrefix)) {
+          routeErrors.push(
+            `${params.label}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${reqUrl}`,
+          );
+        }
+      }
+    }
+
+    if (!probe.canvasReady) {
+      routeErrors.push(`${params.label}: #app canvas did not mount with positive dimensions`);
+    }
+    if (!jsLoadedFromExpectedPrefix) {
+      routeErrors.push(
+        `${params.label}: no JS bundle returned HTTP 200 under expected prefix "${params.expectedAssetPrefix}"`,
+      );
+    }
+    if (consoleErrors.length > 0) {
+      routeErrors.push(`${params.label}: ${consoleErrors.length} console error(s)`);
+    }
+    if (pageErrors.length > 0) {
+      routeErrors.push(`${params.label}: ${pageErrors.length} uncaught page exception(s)`);
+    }
+    if (failedRequests.length > 0) {
+      routeErrors.push(`${params.label}: failed requests: ${failedRequests.join(', ')}`);
+    }
+
+    if (params.buildInfo !== null) {
+      if (probe.metaTags['ashtide-version'] !== params.buildInfo.versionTag) {
+        routeErrors.push(
+          `${params.label}: meta[name="ashtide-version"] mismatch (expected "${params.buildInfo.versionTag}", got "${probe.metaTags['ashtide-version'] ?? ''}")`,
+        );
+      }
+      if (probe.metaTags['ashtide-commit'] !== params.buildInfo.git.shortSha) {
+        routeErrors.push(
+          `${params.label}: meta[name="ashtide-commit"] mismatch (expected "${params.buildInfo.git.shortSha}", got "${probe.metaTags['ashtide-commit'] ?? ''}")`,
+        );
+      }
+      if (probe.metaTags['ashtide-build-epoch'] !== params.buildInfo.buildDateIso) {
+        routeErrors.push(
+          `${params.label}: meta[name="ashtide-build-epoch"] mismatch (expected "${params.buildInfo.buildDateIso}", got "${probe.metaTags['ashtide-build-epoch'] ?? ''}")`,
+        );
+      }
+      if (probe.runtimeBuild === null || !probe.runtimeBuildFrozen || !probe.runtimeBuildLocked) {
+        routeErrors.push(
+          `${params.label}: window.__ASHTIDE_BUILD__ missing, unfrozen, or mutable`,
+        );
+      } else {
+        if (probe.runtimeBuild['version'] !== params.buildInfo.versionTag) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.version mismatch`);
+        }
+        if (probe.runtimeBuild['packageVersion'] !== params.buildInfo.packageVersion) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.packageVersion mismatch`);
+        }
+        if (probe.runtimeBuild['commit'] !== params.buildInfo.git.commitSha) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.commit mismatch`);
+        }
+        if (probe.runtimeBuild['shortCommit'] !== params.buildInfo.git.shortSha) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.shortCommit mismatch`);
+        }
+        if (probe.runtimeBuild['branch'] !== params.buildInfo.git.branch) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.branch mismatch`);
+        }
+        if (probe.runtimeBuild['dirty'] !== params.buildInfo.git.dirty) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.dirty mismatch`);
+        }
+        if (probe.runtimeBuild['buildEpoch'] !== params.buildInfo.buildDateIso) {
+          routeErrors.push(`${params.label}: window.__ASHTIDE_BUILD__.buildEpoch mismatch`);
+        }
+      }
+    }
+
+    return {
+      label: params.label,
+      url: params.url,
+      expectedAssetPrefix: params.expectedAssetPrefix,
+      ok: routeErrors.length === 0,
+      canvasReady: probe.canvasReady,
+      canvasWidth: probe.canvasWidth,
+      canvasHeight: probe.canvasHeight,
+      jsLoadedFromExpectedPrefix,
+      loadedUrlCount: loadedUrls.length,
+      metaTags: probe.metaTags,
+      runtimeBuild: probe.runtimeBuild,
+      runtimeBuildFrozen: probe.runtimeBuildFrozen,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      errors: routeErrors,
+    };
+  } finally {
+    cdp.close();
+    killProcessTree(chrome.pid);
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    } catch {
+      // Best-effort temp profile cleanup on Windows AV/Crashpad transient locks
+    }
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validateBuildInfoAgainstDir(
+  packageDir: string,
+  errors: string[],
+): BuildInfoDocument | null {
+  const realPkgDir = realpathSync(resolve(packageDir));
+  const buildInfoPath = join(realPkgDir, BUILD_INFO_FILENAME);
+  let buildInfoStat: ReturnType<typeof lstatSync>;
+  try {
+    buildInfoStat = lstatSync(buildInfoPath);
+  } catch {
+    errors.push(`Missing ${BUILD_INFO_FILENAME} in package directory`);
+    return null;
+  }
+  if (
+    buildInfoStat.isSymbolicLink() ||
+    !buildInfoStat.isFile() ||
+    !isInsideStrict(realPkgDir, realpathSync(buildInfoPath))
+  ) {
+    errors.push(`Unsafe or non-regular ${BUILD_INFO_FILENAME} in package directory`);
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(buildInfoPath, 'utf8'));
+  } catch (err) {
+    errors.push(
+      `Invalid JSON in ${BUILD_INFO_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+
+  if (!isPlainRecord(parsed)) {
+    errors.push(`${BUILD_INFO_FILENAME} root must be an object`);
+    return null;
+  }
+
+  let structuralValid = true;
+  if (parsed['schemaVersion'] !== 1) {
+    errors.push(
+      `Unsupported ${BUILD_INFO_FILENAME} schemaVersion: ${String(parsed['schemaVersion'])}`,
+    );
+    structuralValid = false;
+  }
+  if (typeof parsed['versionTag'] !== 'string' || parsed['versionTag'].trim().length === 0) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid versionTag`);
+    structuralValid = false;
+  }
+  if (
+    typeof parsed['packageVersion'] !== 'string' ||
+    parsed['packageVersion'].trim().length === 0
+  ) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid packageVersion`);
+    structuralValid = false;
+  }
+  if (typeof parsed['buildDateIso'] !== 'string' || parsed['buildDateIso'].trim().length === 0) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid buildDateIso`);
+    structuralValid = false;
+  }
+  if (
+    typeof parsed['distManifestSha256'] !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(parsed['distManifestSha256'])
+  ) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid distManifestSha256`);
+    structuralValid = false;
+  }
+  if (
+    typeof parsed['distTotalBytes'] !== 'number' ||
+    !Number.isSafeInteger(parsed['distTotalBytes']) ||
+    parsed['distTotalBytes'] < 0
+  ) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid distTotalBytes`);
+    structuralValid = false;
+  }
+
+  const gitRaw = parsed['git'];
+  if (!isPlainRecord(gitRaw)) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid git metadata object`);
+    structuralValid = false;
+  } else {
+    if (typeof gitRaw['commitSha'] !== 'string' || gitRaw['commitSha'].trim().length === 0) {
+      errors.push(`${BUILD_INFO_FILENAME} missing valid git.commitSha`);
+      structuralValid = false;
+    }
+    if (typeof gitRaw['shortSha'] !== 'string' || gitRaw['shortSha'].trim().length === 0) {
+      errors.push(`${BUILD_INFO_FILENAME} missing valid git.shortSha`);
+      structuralValid = false;
+    }
+    if (typeof gitRaw['branch'] !== 'string' || gitRaw['branch'].trim().length === 0) {
+      errors.push(`${BUILD_INFO_FILENAME} missing valid git.branch`);
+      structuralValid = false;
+    }
+    if (typeof gitRaw['dirty'] !== 'boolean') {
+      errors.push(`${BUILD_INFO_FILENAME} missing valid git.dirty boolean`);
+      structuralValid = false;
+    }
+  }
+
+  const rawFiles = parsed['files'];
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    errors.push(`${BUILD_INFO_FILENAME} missing non-empty files array`);
+    return null;
+  }
+
+  const verifiedInventory: ArtifactEntry[] = [];
+  const seenPaths = new Set<string>();
+  let computedTotalBytes = 0;
+
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const fileRaw: unknown = rawFiles[i];
+    if (!isPlainRecord(fileRaw)) {
+      errors.push(`${BUILD_INFO_FILENAME} files[${i}] must be an object`);
+      structuralValid = false;
+      continue;
+    }
+    const filePath = fileRaw['path'];
+    const fileBytes = fileRaw['bytes'];
+    const fileSha = fileRaw['sha256'];
+    if (typeof filePath !== 'string' || filePath.length === 0) {
+      errors.push(`${BUILD_INFO_FILENAME} files[${i}] missing valid path string`);
+      structuralValid = false;
+      continue;
+    }
+    if (
+      filePath.includes('\\') ||
+      filePath.includes('\0') ||
+      filePath.startsWith('/') ||
+      filePath.split('/').some((seg) => seg.length === 0 || seg === '.' || seg === '..')
+    ) {
+      errors.push(`${BUILD_INFO_FILENAME} contains unsafe file path: "${filePath}"`);
+      structuralValid = false;
+      continue;
+    }
+    const foldKey = filePath.toLowerCase();
+    if (seenPaths.has(foldKey)) {
+      errors.push(`${BUILD_INFO_FILENAME} contains duplicate file path: "${filePath}"`);
+      structuralValid = false;
+      continue;
+    }
+    seenPaths.add(foldKey);
+
+    if (typeof fileBytes !== 'number' || !Number.isSafeInteger(fileBytes) || fileBytes < 0) {
+      errors.push(`${BUILD_INFO_FILENAME} files[${i}] (${filePath}) has invalid bytes value`);
+      structuralValid = false;
+      continue;
+    }
+    if (typeof fileSha !== 'string' || !/^[0-9a-f]{64}$/.test(fileSha)) {
+      errors.push(`${BUILD_INFO_FILENAME} files[${i}] (${filePath}) has invalid sha256 value`);
+      structuralValid = false;
+      continue;
+    }
+
+    const targetPath = resolve(realPkgDir, filePath);
+    if (!isInsideStrict(realPkgDir, targetPath)) {
+      errors.push(`${BUILD_INFO_FILENAME} file path escapes package dir: ${filePath}`);
+      continue;
+    }
+    let targetStat: ReturnType<typeof lstatSync>;
+    try {
+      targetStat = lstatSync(targetPath);
+    } catch {
+      errors.push(`${BUILD_INFO_FILENAME} references missing file: ${filePath}`);
+      continue;
+    }
+    if (
+      targetStat.isSymbolicLink() ||
+      !targetStat.isFile() ||
+      !isInsideStrict(realPkgDir, realpathSync(targetPath))
+    ) {
+      errors.push(`${BUILD_INFO_FILENAME} references symlink or non-regular file: ${filePath}`);
+      continue;
+    }
+
+    const bytes = readFileSync(targetPath);
+    const actualSha = createHash('sha256').update(bytes).digest('hex');
+    if (bytes.byteLength !== fileBytes) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} byte size mismatch on ${filePath}: expected ${fileBytes}, got ${bytes.byteLength}`,
+      );
+    }
+    if (actualSha !== fileSha) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} SHA-256 mismatch on ${filePath}: expected ${fileSha}, got ${actualSha}`,
+      );
+    }
+
+    computedTotalBytes += bytes.byteLength;
+    verifiedInventory.push({
+      relativePath: filePath,
+      bytes: bytes.byteLength,
+      gzipBytes: 0,
+      sha256: actualSha,
+    });
+  }
+
+  if (structuralValid) {
+    if (computedTotalBytes !== parsed['distTotalBytes']) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} distTotalBytes mismatch: expected ${String(parsed['distTotalBytes'])}, got ${computedTotalBytes}`,
+      );
+    }
+    const actualManifestSha = computeInventoryManifestSha256(verifiedInventory);
+    if (actualManifestSha !== parsed['distManifestSha256']) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} distManifestSha256 mismatch: expected ${String(parsed['distManifestSha256'])}, got ${actualManifestSha}`,
+      );
+    }
+  }
+
+  return structuralValid ? (parsed as unknown as BuildInfoDocument) : null;
+}
+
+export async function verifyReleaseArtifact(
+  options: VerifyReleaseArtifactOptions,
+): Promise<ReleaseVerificationReport> {
+  if (options.zipPath === undefined && options.dirPath === undefined) {
+    throw new Error('Either zipPath or dirPath must be provided to verifyReleaseArtifact');
+  }
+  if (options.zipPath !== undefined && options.dirPath !== undefined) {
+    throw new Error('Cannot specify both zipPath and dirPath');
+  }
+
+  const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
+  const port = options.port ?? DEFAULT_VERIFY_PORT;
+  const skipBrowser = options.skipBrowser ?? false;
+  const timeoutMs = options.browserTimeoutMs ?? 20_000;
+
+  const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
+  const sourcePath = resolve(options.zipPath ?? options.dirPath!);
+  const errors: string[] = [];
+  let zipSha256Verified: boolean | null = null;
+  let tempExtractDir: string | null = null;
+
+  try {
+    let targetDir: string;
+    if (sourceKind === 'zip') {
+      if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+        throw new Error(`Release ZIP archive not found: ${sourcePath}`);
+      }
+      const zipData = readFileSync(sourcePath);
+
+      const sidecarPath = `${sourcePath}.sha256`;
+      let sidecarStat: ReturnType<typeof lstatSync> | null = null;
+      try {
+        sidecarStat = lstatSync(sidecarPath);
+      } catch {
+        sidecarStat = null;
+      }
+      if (sidecarStat !== null) {
+        if (sidecarStat.isSymbolicLink() || !sidecarStat.isFile()) {
+          zipSha256Verified = false;
+          errors.push(`Refusing symlink or non-regular ZIP sidecar checksum: ${sidecarPath}`);
+        } else {
+          const sidecarText = readFileSync(sidecarPath, 'utf8').trim();
+          const match = /^([0-9a-f]{64})  (.+)$/.exec(sidecarText);
+          if (match === null || match[1] === undefined || match[2] === undefined) {
+            zipSha256Verified = false;
+            errors.push(`Invalid ZIP sidecar checksum format: ${sidecarPath}`);
+          } else {
+            const listedFileName = match[2].trim();
+            const expectedFileName = basename(sourcePath);
+            const actualZipSha = createHash('sha256').update(zipData).digest('hex');
+            if (listedFileName !== expectedFileName) {
+              zipSha256Verified = false;
+              errors.push(
+                `ZIP sidecar filename mismatch in ${basename(sidecarPath)}: expected "${expectedFileName}", got "${listedFileName}"`,
+              );
+            } else if (actualZipSha !== match[1].toLowerCase()) {
+              zipSha256Verified = false;
+              errors.push(
+                `ZIP SHA-256 mismatch against ${basename(sidecarPath)}: expected ${match[1]}, got ${actualZipSha}`,
+              );
+            } else {
+              zipSha256Verified = true;
+            }
+          }
+        }
+      }
+
+      tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-extract-'));
+      extractZipSafe(zipData, tempExtractDir);
+      targetDir = tempExtractDir;
+    } else {
+      if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {
+        throw new Error(`Release package directory not found: ${sourcePath}`);
+      }
+      targetDir = sourcePath;
+    }
+
+    const checksumResult = verifyDirectoryChecksums(targetDir, CHECKSUMS_FILENAME);
+    if (!checksumResult.ok) {
+      for (let i = 0; i < checksumResult.errors.length; i += 1) {
+        errors.push(`Checksum: ${checksumResult.errors[i]!}`);
+      }
+    }
+
+    const buildInfo = validateBuildInfoAgainstDir(targetDir, errors);
+    const htmlAuditErrors = auditBuiltHtml(targetDir);
+    for (let i = 0; i < htmlAuditErrors.length; i += 1) {
+      errors.push(`HTML audit: ${htmlAuditErrors[i]!}`);
+    }
+
+    const browserRoutes: BrowserRouteCheckResult[] = [];
+    if (!skipBrowser) {
+      const chromeExecutable = resolveChromeExecutable(options.chromePath);
+      const server = await startStaticReleaseServer(targetDir, port, subpath);
+      try {
+        const rootUrl = `http://127.0.0.1:${server.port}/?seed=20261207`;
+        const subpathUrl = `http://127.0.0.1:${server.port}${subpath}?seed=20261207`;
+
+        const rootRoute = await runSingleBrowserRouteCheck({
+          label: 'root',
+          url: rootUrl,
+          expectedAssetPrefix: `http://127.0.0.1:${server.port}/assets/`,
+          chromeExecutable,
+          buildInfo,
+          timeoutMs,
+        });
+        browserRoutes.push(rootRoute);
+        for (let i = 0; i < rootRoute.errors.length; i += 1) {
+          errors.push(`Browser (${rootRoute.label}): ${rootRoute.errors[i]!}`);
+        }
+
+        const subRoute = await runSingleBrowserRouteCheck({
+          label: 'subpath',
+          url: subpathUrl,
+          expectedAssetPrefix: `http://127.0.0.1:${server.port}${subpath}assets/`,
+          expectedRoutePrefix: `http://127.0.0.1:${server.port}${subpath}`,
+          chromeExecutable,
+          buildInfo,
+          timeoutMs,
+        });
+        browserRoutes.push(subRoute);
+        for (let i = 0; i < subRoute.errors.length; i += 1) {
+          errors.push(`Browser (${subRoute.label}): ${subRoute.errors[i]!}`);
+        }
+      } finally {
+        await server.close();
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      sourceKind,
+      sourcePath,
+      zipSha256Verified,
+      checksumsOk: checksumResult.ok,
+      verifiedFileCount: checksumResult.verifiedCount,
+      htmlAuditErrors,
+      buildInfo,
+      browserSkipped: skipBrowser,
+      browserRoutes,
+      errors,
+    };
+  } finally {
+    if (tempExtractDir !== null) {
+      rmSync(tempExtractDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }
+}
+
+export function findLatestReleaseZip(releaseDir: string): string | null {
+  const resolved = resolve(releaseDir);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    return null;
+  }
+  const zips = readdirSync(resolved)
+    .filter((name) => name.endsWith('-playable.zip'))
+    .map((name) => {
+      const fullPath = join(resolved, name);
+      const st = lstatSync(fullPath);
+      return { name, fullPath, isFile: !st.isSymbolicLink() && st.isFile(), mtimeMs: st.mtimeMs };
+    })
+    .filter((entry) => entry.isFile)
+    .sort((a, b) => (b.mtimeMs !== a.mtimeMs ? b.mtimeMs - a.mtimeMs : compareCodePoint(b.name, a.name)));
+
+  return zips[0]?.fullPath ?? null;
+}
+
+export function formatVerifyReport(report: ReleaseVerificationReport): string {
+  const lines: string[] = [];
+  lines.push(`[Ashtide Release Verify] ${report.ok ? 'PASS' : 'FAIL'} (${report.sourceKind})`);
+  lines.push(`  source:    ${report.sourcePath}`);
+  if (report.buildInfo !== null) {
+    lines.push(
+      `  version:   ${report.buildInfo.versionTag} (commit=${report.buildInfo.git.shortSha}, epoch=${report.buildInfo.buildDateIso})`,
+    );
+  }
+  if (report.zipSha256Verified !== null) {
+    lines.push(`  zipSha256: ${report.zipSha256Verified ? 'MATCH' : 'MISMATCH'}`);
+  }
+  lines.push(
+    `  checksums: ${report.checksumsOk ? 'PASS' : 'FAIL'} (${report.verifiedFileCount} files verified)`,
+  );
+  lines.push(`  htmlAudit: ${report.htmlAuditErrors.length === 0 ? 'PASS' : 'FAIL'}`);
+  if (report.browserSkipped) {
+    lines.push('  browser:   SKIPPED');
+  } else {
+    for (let i = 0; i < report.browserRoutes.length; i += 1) {
+      const route = report.browserRoutes[i]!;
+      lines.push(
+        `  browser[${route.label}]: ${route.ok ? 'PASS' : 'FAIL'} url=${route.url} canvas=${route.canvasWidth}x${route.canvasHeight} jsPrefixOk=${String(route.jsLoadedFromExpectedPrefix)} frozenBuild=${String(route.runtimeBuildFrozen)} errs=${route.consoleErrors.length}/${route.pageErrors.length}/${route.failedRequests.length}`,
+      );
+    }
+  }
+  if (report.errors.length > 0) {
+    lines.push(`  errors (${report.errors.length}):`);
+    for (let i = 0; i < report.errors.length; i += 1) {
+      lines.push(`    ! ${report.errors[i]!}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function formatVerifyCliUsage(): string {
+  return [
+    'Ashtide Playable Release Archive Verifier',
+    '',
+    'Usage:',
+    '  node tools/release/verify.ts [options]',
+    '',
+    'Options:',
+    '  --zip=<path>          Path to playable .zip archive (default: auto-detect in release/)',
+    '  --dir=<path>          Path to unpacked playable package directory',
+    `  --port=<N>            Local HTTP server port for Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
+    `  --subpath=<path>      Subpath route to verify (default: ${DEFAULT_VERIFY_SUBPATH})`,
+    '  --chrome-path=<path>  Explicit Chrome/Edge executable path',
+    '  --skip-browser        Only verify ZIP extraction, CHECKSUMS.sha256, build-info.json & HTML audit',
+    '  --json                Emit structured JSON report to stdout',
+    '  --help, -h            Show this message',
+  ].join('\n');
+}
+
+export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs {
+  let help = false;
+  let json = false;
+  let skipBrowser = false;
+  let zipPath: string | undefined;
+  let dirPath: string | undefined;
+  let port = DEFAULT_VERIFY_PORT;
+  let subpath = DEFAULT_VERIFY_SUBPATH;
+  let chromePath: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--skip-browser') {
+      skipBrowser = true;
+      continue;
+    }
+
+    const eqIdx = arg.indexOf('=');
+    const flag = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
+    const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
+
+    const consumeValue = (): string => {
+      const trimmed = rawValue?.trim() ?? '';
+      if (trimmed.length === 0) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (eqIdx < 0) {
+        if (trimmed.startsWith('--') || trimmed === '-h') {
+          throw new Error(`Missing value for flag ${flag} (got next flag "${trimmed}")`);
+        }
+        i += 1;
+      }
+      return trimmed;
+    };
+
+    switch (flag) {
+      case '--zip':
+        zipPath = consumeValue();
+        break;
+      case '--dir':
+        dirPath = consumeValue();
+        break;
+      case '--port': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        port = parsed;
+        break;
+      }
+      case '--subpath':
+        subpath = normalizeVerifySubpath(consumeValue());
+        break;
+      case '--chrome-path':
+        chromePath = consumeValue();
+        break;
+      default:
+        throw new Error(`Unknown CLI argument: ${arg}`);
+    }
+  }
+
+  if (zipPath !== undefined && dirPath !== undefined) {
+    throw new Error('Cannot combine --zip and --dir');
+  }
+
+  return {
+    help,
+    json,
+    skipBrowser,
+    port,
+    subpath,
+    ...(zipPath !== undefined ? { zipPath } : {}),
+    ...(dirPath !== undefined ? { dirPath } : {}),
+    ...(chromePath !== undefined ? { chromePath } : {}),
+  };
+}
+
+export async function runVerifyCli(
+  argv: readonly string[],
+  projectRoot = process.cwd(),
+): Promise<number> {
+  const args = parseVerifyCliArgs(argv);
+  if (args.help) {
+    console.log(formatVerifyCliUsage());
+    return 0;
+  }
+
+  let resolvedZipPath = args.zipPath;
+  if (resolvedZipPath === undefined && args.dirPath === undefined) {
+    const discovered = findLatestReleaseZip(join(resolve(projectRoot), 'release'));
+    if (discovered === null) {
+      throw new Error(
+        `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`,
+      );
+    }
+    resolvedZipPath = discovered;
+  }
+
+  const report = await verifyReleaseArtifact({
+    ...(resolvedZipPath !== undefined ? { zipPath: resolve(projectRoot, resolvedZipPath) } : {}),
+    ...(args.dirPath !== undefined ? { dirPath: resolve(projectRoot, args.dirPath) } : {}),
+    port: args.port,
+    subpath: args.subpath,
+    skipBrowser: args.skipBrowser,
+    ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+  });
+
+  if (args.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    const formatted = formatVerifyReport(report);
+    if (report.ok) {
+      console.log(formatted);
+    } else {
+      console.error(formatted);
+    }
+  }
+
+  return report.ok ? 0 : 1;
+}
+
+function isExecutedDirectly(metaUrl: string): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  const modulePath = resolve(fileURLToPath(metaUrl));
+  const invokedPath = resolve(entryArg);
+  if (process.platform === 'win32') {
+    return modulePath.toLowerCase() === invokedPath.toLowerCase();
+  }
+  return modulePath === invokedPath;
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  runVerifyCli(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+      process.exitCode = 1;
+    });
+}

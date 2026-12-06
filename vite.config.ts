@@ -62,6 +62,16 @@ function escapeHtmlAttrValue(raw: string): string {
     .replace(/>/g, '&gt;');
 }
 
+export interface AshtideRuntimeBuildInfo {
+  readonly version: string;
+  readonly packageVersion: string;
+  readonly commit: string;
+  readonly shortCommit: string;
+  readonly branch: string;
+  readonly dirty: boolean;
+  readonly buildEpoch: string;
+}
+
 export function createBuildMetaTags(identity: BuildIdentity): HtmlTagDescriptor[] {
   return [
     {
@@ -82,11 +92,41 @@ export function createBuildMetaTags(identity: BuildIdentity): HtmlTagDescriptor[
   ];
 }
 
+function serializeSafeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function createRuntimeBuildInfo(identity: BuildIdentity): AshtideRuntimeBuildInfo {
+  return {
+    version: identity.versionTag,
+    packageVersion: identity.packageVersion,
+    commit: identity.git.commitSha,
+    shortCommit: identity.git.shortSha,
+    branch: identity.git.branch,
+    dirty: identity.git.dirty,
+    buildEpoch: identity.buildDateIso,
+  };
+}
+
+export function createBuildRuntimeScriptTag(identity: BuildIdentity): HtmlTagDescriptor {
+  const payload = serializeSafeInlineJson(createRuntimeBuildInfo(identity));
+  return {
+    tag: 'script',
+    children: `Object.defineProperty(window,"__ASHTIDE_BUILD__",{value:Object.freeze(${payload}),writable:false,configurable:false,enumerable:true});`,
+    injectTo: 'head',
+  };
+}
+
 export function createBuildMetaPlugin(identity: BuildIdentity): Plugin {
   return {
     name: 'ashtide-build-meta',
     transformIndexHtml(): HtmlTagDescriptor[] {
-      return createBuildMetaTags(identity);
+      return [...createBuildMetaTags(identity), createBuildRuntimeScriptTag(identity)];
     },
   };
 }

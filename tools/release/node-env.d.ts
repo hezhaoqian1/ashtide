@@ -17,12 +17,39 @@ declare namespace NodeJS {
     exitCode?: number;
     cwd(): string;
     exit(code?: number): never;
+    kill(pid: number, signal?: string | number): boolean;
   }
 }
 
 declare var process: NodeJS.Process;
 
 declare module 'node:child_process' {
+  export interface SpawnOptions {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    stdio?:
+      | 'ignore'
+      | 'pipe'
+      | 'inherit'
+      | readonly ('ignore' | 'pipe' | 'inherit')[];
+    windowsHide?: boolean;
+  }
+
+  export interface ChildReadable {
+    on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
+  }
+
+  export interface ChildProcess {
+    readonly pid?: number;
+    readonly exitCode: number | null;
+    readonly signalCode: string | null;
+    readonly stdout: ChildReadable | null;
+    readonly stderr: ChildReadable | null;
+    once(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
+    once(event: 'error', listener: (err: Error) => void): this;
+    kill(signal?: string): boolean;
+  }
+
   export interface SpawnSyncOptions {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
@@ -40,6 +67,12 @@ declare module 'node:child_process' {
     readonly stderr?: string | Uint8Array | null;
     readonly error?: Error;
   }
+
+  export function spawn(
+    command: string,
+    args?: readonly string[],
+    options?: SpawnOptions,
+  ): ChildProcess;
 
   export function spawnSync(
     command: string,
@@ -64,8 +97,10 @@ declare module 'node:fs' {
     isFile(): boolean;
     isSymbolicLink(): boolean;
     readonly size: number;
+    readonly mtimeMs: number;
   }
 
+  export function copyFileSync(src: string, dest: string): void;
   export function existsSync(path: string): boolean;
   export function lstatSync(path: string): Stats;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
@@ -87,12 +122,39 @@ declare module 'node:fs' {
   ): void;
 }
 
+declare module 'node:http' {
+  export interface IncomingMessage {
+    readonly method?: string;
+    readonly url?: string;
+    readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  }
+
+  export interface ServerResponse {
+    writeHead(statusCode: number, headers?: Readonly<Record<string, string | number>>): this;
+    end(chunk?: string | Uint8Array): this;
+  }
+
+  export interface HttpServer {
+    listen(port: number, hostname?: string, listeningListener?: () => void): this;
+    close(callback?: (err?: Error) => void): this;
+    closeAllConnections?(): void;
+    address(): { readonly port: number; readonly address: string } | string | null;
+    once(event: 'error', listener: (err: Error) => void): this;
+  }
+
+  export function createServer(
+    requestListener: (req: IncomingMessage, res: ServerResponse) => void,
+  ): HttpServer;
+}
+
 declare module 'node:os' {
   export function tmpdir(): string;
 }
 
 declare module 'node:path' {
+  export function basename(path: string, suffix?: string): string;
   export function dirname(path: string): string;
+  export function extname(path: string): string;
   export function isAbsolute(path: string): boolean;
   export function join(...paths: string[]): string;
   export function normalize(path: string): string;
@@ -114,7 +176,10 @@ declare module 'node:url' {
 declare module 'node:zlib' {
   export interface ZlibOptions {
     level?: number;
+    maxOutputLength?: number;
   }
 
+  export function deflateRawSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
   export function gzipSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
+  export function inflateRawSync(buf: Uint8Array, options?: ZlibOptions): Uint8Array;
 }

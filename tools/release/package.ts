@@ -1,0 +1,671 @@
+/// <reference path="./node-env.d.ts" />
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import {
+  readGitCommits,
+  renderReleaseNotesMarkdown,
+  type GitCommitRangeResult,
+} from './changelog.ts';
+import {
+  auditBuiltHtml,
+  collectDirectoryInventory,
+  compareCodePoint,
+  computeInventoryManifestSha256,
+  resolveOutDirSafe,
+  type ArtifactEntry,
+} from './repro.ts';
+import {
+  resolveBuildIdentity,
+  type BuildIdentity,
+} from './version.ts';
+import { createDeterministicZip, readZipEntries } from './zip.ts';
+
+export const BUILD_INFO_SCHEMA_VERSION = 1;
+export const CHECKSUMS_FILENAME = 'CHECKSUMS.sha256';
+export const BUILD_INFO_FILENAME = 'build-info.json';
+export const RELEASE_NOTES_FILENAME = 'RELEASE_NOTES.md';
+export const KNOWN_ISSUES_FILENAME = 'KNOWN_ISSUES.md';
+export const PLAYABLE_README_FILENAME = 'README.txt';
+
+const CHECKSUM_LINE_REGEX = /^([0-9a-f]{64})  (.+)$/;
+const SAFE_ARTIFACT_SLUG_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const WINDOWS_RESERVED_SLUG_REGEX = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\s*(?:\.|$))/i;
+const RESERVED_PACKAGE_METADATA_FILES = new Set<string>([
+  BUILD_INFO_FILENAME.toLowerCase(),
+  CHECKSUMS_FILENAME.toLowerCase(),
+  RELEASE_NOTES_FILENAME.toLowerCase(),
+  KNOWN_ISSUES_FILENAME.toLowerCase(),
+  PLAYABLE_README_FILENAME.toLowerCase(),
+]);
+
+export interface BuildInfoToolchain {
+  readonly node: string;
+  readonly vite: string;
+}
+
+export interface BuildInfoFileEntry {
+  readonly path: string;
+  readonly bytes: number;
+  readonly gzipBytes: number;
+  readonly sha256: string;
+}
+
+export interface BuildInfoDocument {
+  readonly schemaVersion: 1;
+  readonly name: string;
+  readonly packageVersion: string;
+  readonly versionTag: string;
+  readonly artifactSlug: string;
+  readonly buildEpochSec: number;
+  readonly buildDateIso: string;
+  readonly sourceDateEpochUsed: boolean;
+  readonly releaseTagUsed: boolean;
+  readonly git: BuildIdentity['git'];
+  readonly toolchain: BuildInfoToolchain;
+  readonly distManifestSha256: string;
+  readonly distTotalBytes: number;
+  readonly distTotalGzipBytes: number;
+  readonly files: readonly BuildInfoFileEntry[];
+}
+
+export interface ChecksumEntry {
+  readonly relativePath: string;
+  readonly sha256: string;
+}
+
+export interface ChecksumVerificationResult {
+  readonly ok: boolean;
+  readonly expectedCount: number;
+  readonly verifiedCount: number;
+  readonly missing: readonly string[];
+  readonly extra: readonly string[];
+  readonly mismatches: readonly {
+    readonly relativePath: string;
+    readonly expectedSha256: string;
+    readonly actualSha256: string;
+  }[];
+  readonly errors: readonly string[];
+}
+
+export interface AssembleReleasePackageOptions {
+  readonly distDir?: string;
+  readonly releaseDir?: string;
+  readonly identity?: BuildIdentity;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly releaseTagOverride?: string;
+  readonly fromRef?: string;
+  readonly toRef?: string;
+  readonly maxCommits?: number;
+  readonly includeMerges?: boolean;
+  readonly compressionLevel?: number;
+}
+
+export interface ReleasePackageResult {
+  readonly identity: BuildIdentity;
+  readonly buildInfo: BuildInfoDocument;
+  readonly commitRange: GitCommitRangeResult;
+  readonly releaseDir: string;
+  readonly stageDir: string;
+  readonly zipPath: string;
+  readonly zipFileName: string;
+  readonly zipSha256Path: string;
+  readonly zipBytes: number;
+  readonly zipSha256: string;
+  readonly packageFileCount: number;
+  readonly checksumEntries: readonly ChecksumEntry[];
+}
+
+function sha256Hex(data: Uint8Array | string): string {
+  const hash = createHash('sha256');
+  if (typeof data === 'string') {
+    hash.update(data, 'utf8');
+  } else {
+    hash.update(data);
+  }
+  return hash.digest('hex');
+}
+
+function normalizeLf(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+export function readInstalledViteVersion(projectRoot: string): string {
+  const vitePkgPath = join(resolve(projectRoot), 'node_modules', 'vite', 'package.json');
+  try {
+    const raw = readFileSync(vitePkgPath, 'utf8');
+    const parsed = JSON.parse(raw) as { readonly version?: unknown };
+    if (typeof parsed.version === 'string' && parsed.version.trim().length > 0) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall through to unknown
+  }
+  return 'unknown';
+}
+
+export function createBuildInfoDocument(params: {
+  readonly projectRoot: string;
+  readonly identity: BuildIdentity;
+  readonly distInventory: readonly ArtifactEntry[];
+  readonly toolchain?: BuildInfoToolchain;
+}): BuildInfoDocument {
+  const sorted = [...params.distInventory].sort((a, b) =>
+    compareCodePoint(a.relativePath, b.relativePath),
+  );
+  let totalBytes = 0;
+  let totalGzipBytes = 0;
+  const files: BuildInfoFileEntry[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const entry = sorted[i]!;
+    totalBytes += entry.bytes;
+    totalGzipBytes += entry.gzipBytes;
+    files.push({
+      path: entry.relativePath,
+      bytes: entry.bytes,
+      gzipBytes: entry.gzipBytes,
+      sha256: entry.sha256,
+    });
+  }
+
+  const toolchain = params.toolchain ?? {
+    node: process.version,
+    vite: readInstalledViteVersion(params.projectRoot),
+  };
+
+  return {
+    schemaVersion: BUILD_INFO_SCHEMA_VERSION,
+    name: 'ashtide',
+    packageVersion: params.identity.packageVersion,
+    versionTag: params.identity.versionTag,
+    artifactSlug: params.identity.artifactSlug,
+    buildEpochSec: params.identity.buildEpochSec,
+    buildDateIso: params.identity.buildDateIso,
+    sourceDateEpochUsed: params.identity.sourceDateEpochUsed,
+    releaseTagUsed: params.identity.releaseTagUsed,
+    git: params.identity.git,
+    toolchain,
+    distManifestSha256: computeInventoryManifestSha256(sorted),
+    distTotalBytes: totalBytes,
+    distTotalGzipBytes: totalGzipBytes,
+    files,
+  };
+}
+
+export function formatChecksumsFile(entries: readonly ChecksumEntry[]): string {
+  const sorted = [...entries].sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
+  const lines = sorted.map((entry) => `${entry.sha256.toLowerCase()}  ${entry.relativePath}`);
+  return `${lines.join('\n')}\n`;
+}
+
+export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
+  const lines = normalizeLf(content).split('\n');
+  const entries: ChecksumEntry[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.trim().length === 0) {
+      continue;
+    }
+    const match = CHECKSUM_LINE_REGEX.exec(line);
+    if (match === null || match[1] === undefined || match[2] === undefined) {
+      throw new Error(`Invalid CHECKSUMS.sha256 line ${i + 1}: ${JSON.stringify(line)}`);
+    }
+    const sha256 = match[1].toLowerCase();
+    const relativePath = match[2];
+    if (
+      relativePath.includes('\\') ||
+      relativePath.startsWith('/') ||
+      relativePath.includes('\0') ||
+      relativePath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+    ) {
+      throw new Error(`Unsafe path in CHECKSUMS.sha256 line ${i + 1}: "${relativePath}"`);
+    }
+    if (seen.has(relativePath)) {
+      throw new Error(`Duplicate path in CHECKSUMS.sha256: "${relativePath}"`);
+    }
+    seen.add(relativePath);
+    entries.push({ relativePath, sha256 });
+  }
+
+  return entries;
+}
+
+export function verifyDirectoryChecksums(
+  packageDir: string,
+  checksumsFileName = CHECKSUMS_FILENAME,
+): ChecksumVerificationResult {
+  const resolvedDir = resolve(packageDir);
+  const checksumPath = join(resolvedDir, checksumsFileName);
+  const errors: string[] = [];
+
+  if (!existsSync(checksumPath) || !statSync(checksumPath).isFile()) {
+    return {
+      ok: false,
+      expectedCount: 0,
+      verifiedCount: 0,
+      missing: [],
+      extra: [],
+      mismatches: [],
+      errors: [`Missing checksum manifest: ${checksumPath}`],
+    };
+  }
+
+  let expectedEntries: readonly ChecksumEntry[];
+  try {
+    expectedEntries = parseChecksumsFile(readFileSync(checksumPath, 'utf8'));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      expectedCount: 0,
+      verifiedCount: 0,
+      missing: [],
+      extra: [],
+      mismatches: [],
+      errors: [message],
+    };
+  }
+
+  const actualInventory = collectDirectoryInventory(resolvedDir).filter(
+    (entry) => entry.relativePath !== checksumsFileName,
+  );
+  const actualMap = new Map<string, ArtifactEntry>();
+  for (let i = 0; i < actualInventory.length; i += 1) {
+    const entry = actualInventory[i]!;
+    actualMap.set(entry.relativePath, entry);
+  }
+
+  const expectedMap = new Map<string, string>();
+  for (let i = 0; i < expectedEntries.length; i += 1) {
+    const entry = expectedEntries[i]!;
+    expectedMap.set(entry.relativePath, entry.sha256);
+  }
+
+  const missing: string[] = [];
+  const extra: string[] = [];
+  const mismatches: {
+    readonly relativePath: string;
+    readonly expectedSha256: string;
+    readonly actualSha256: string;
+  }[] = [];
+  let verifiedCount = 0;
+
+  const expectedPaths = [...expectedMap.keys()].sort(compareCodePoint);
+  for (let i = 0; i < expectedPaths.length; i += 1) {
+    const relPath = expectedPaths[i]!;
+    const expectedHash = expectedMap.get(relPath)!;
+    const actual = actualMap.get(relPath);
+    if (actual === undefined) {
+      missing.push(relPath);
+      errors.push(`Missing file listed in ${checksumsFileName}: ${relPath}`);
+      continue;
+    }
+    if (actual.sha256 !== expectedHash) {
+      mismatches.push({
+        relativePath: relPath,
+        expectedSha256: expectedHash,
+        actualSha256: actual.sha256,
+      });
+      errors.push(
+        `SHA-256 mismatch for ${relPath}: expected ${expectedHash}, got ${actual.sha256}`,
+      );
+      continue;
+    }
+    verifiedCount += 1;
+  }
+
+  const actualPaths = [...actualMap.keys()].sort(compareCodePoint);
+  for (let i = 0; i < actualPaths.length; i += 1) {
+    const relPath = actualPaths[i]!;
+    if (!expectedMap.has(relPath)) {
+      extra.push(relPath);
+      errors.push(`Unexpected unlisted file not present in ${checksumsFileName}: ${relPath}`);
+    }
+  }
+
+  if (expectedEntries.length === 0) {
+    errors.push(`${checksumsFileName} contains zero file entries`);
+  }
+
+  const ok =
+    errors.length === 0 &&
+    missing.length === 0 &&
+    extra.length === 0 &&
+    mismatches.length === 0 &&
+    expectedEntries.length > 0 &&
+    verifiedCount === expectedEntries.length;
+
+  return {
+    ok,
+    expectedCount: expectedEntries.length,
+    verifiedCount,
+    missing,
+    extra,
+    mismatches,
+    errors,
+  };
+}
+
+export function renderPlayableReadme(
+  identity: BuildIdentity,
+  zipFileName: string,
+): string {
+  return [
+    '============================================================',
+    `  灰潮 · ASHTIDE  可交付试玩包 (${identity.versionTag})`,
+    '============================================================',
+    '',
+    `版本标识 (Version):   ${identity.versionTag}`,
+    `提交指纹 (Commit):    ${identity.git.shortSha} (${identity.git.commitSha})`,
+    `构建时间 (UTC):       ${identity.buildDateIso}`,
+    `归档文件 (Archive):   ${zipFileName}`,
+    '',
+    '------------------------------------------------------------',
+    '一、快速本地试玩（请使用本地静态 HTTP 服务，勿直接双击 file://）',
+    '------------------------------------------------------------',
+    '由于浏览器安全策略禁止 file:// 协议直接加载 ES Module，请在解压后的目录中',
+    '任选以下一条命令启动本地静态服务：',
+    '',
+    '  方式 1 (Node.js):',
+    '    npx serve . -l 16819',
+    '',
+    '  方式 2 (Python 3):',
+    '    python -m http.server 16819 --bind 127.0.0.1',
+    '',
+    '  方式 3 (任意静态托管 / itch.io / GitHub Pages):',
+    '    本试玩包全部资源均采用相对路径 (./assets/...)，可直接上传 .zip 至 itch.io',
+    '    HTML5 项目，或部署在任意网站子路径（例如 /ashtide-playtest/）下运行。',
+    '',
+    '启动后使用现代浏览器（Chrome / Edge / Safari / Firefox）打开：',
+    '    http://127.0.0.1:16819/',
+    '',
+    '------------------------------------------------------------',
+    '二、基础操作说明',
+    '------------------------------------------------------------',
+    '  - 鼠标 / 触屏瞄准并按住开火（桌面支持左键开火、滚轮/按键调节节流与散热）',
+    '  - 空格键 (Space)：手动散热 / 释放充能',
+    '  - 升级选卡：点击或按键选择强化卡',
+    '  - 快捷键：M 静音、K 开关震屏、F 开关闪光、R 重开',
+    '',
+    '------------------------------------------------------------',
+    '三、包内文件清单与校验',
+    '------------------------------------------------------------',
+    '  - index.html          游戏入口（含 ashtide-* meta 与 window.__ASHTIDE_BUILD__）',
+    '  - assets/             编译后的静态前端资源',
+    '  - build-info.json     机器可读版本、Git 指纹与资源哈希清单',
+    '  - CHECKSUMS.sha256    全包文件 SHA-256 完整性校验清单',
+    '  - RELEASE_NOTES.md    本次交付版本的中文变更说明',
+    '  - KNOWN_ISSUES.md     当前已知问题、影响范围与规避建议',
+    '',
+    '反馈问题时，请在浏览器控制台输入 window.__ASHTIDE_BUILD__ 并附带版本号与截图。',
+    '',
+  ].join('\n');
+}
+
+function isInsideStrict(parentDir: string, candidatePath: string): boolean {
+  const rel = relative(parentDir, candidatePath);
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\') &&
+    !isAbsolute(rel)
+  );
+}
+
+function assertWritableRegularFilePath(filePath: string): void {
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || st.isDirectory()) {
+      throw new Error(`Refusing to overwrite symlink or directory: ${filePath}`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Refusing to overwrite')) {
+      throw err;
+    }
+  }
+}
+
+export function resolveKnownIssuesContent(projectRoot: string, identity: BuildIdentity): string {
+  const resolvedRoot = resolve(projectRoot);
+  const docsKnownIssuesPath = join(resolvedRoot, 'docs', KNOWN_ISSUES_FILENAME);
+  if (existsSync(docsKnownIssuesPath)) {
+    const stat = lstatSync(docsKnownIssuesPath);
+    if (
+      !stat.isSymbolicLink() &&
+      stat.isFile() &&
+      isInsideStrict(realpathSync(resolvedRoot), realpathSync(docsKnownIssuesPath))
+    ) {
+      const content = normalizeLf(readFileSync(docsKnownIssuesPath, 'utf8'));
+      return content.endsWith('\n') ? content : `${content}\n`;
+    }
+  }
+
+  return [
+    `# 灰潮（Ashtide）已知问题清单（${identity.versionTag}）`,
+    '',
+    `> 生成基准提交：\`${identity.git.shortSha}\`（构建时间 \`${identity.buildDateIso}\`）`,
+    '',
+    '## 1. 运行环境注意事项',
+    '',
+    '- **禁止直接通过 `file://` 双击打开 `index.html`**：ES Module 在 `file://` 下会被浏览器 CORS 策略拦截；请通过本地静态 HTTP 服务（如 `npx serve . -l 16819` 或 `python -m http.server 16819`）或静态托管平台打开。',
+    '- **浏览器音频首次手势解锁**：受现代浏览器自动播放策略限制，程序化 Web Audio 音效在玩家首次点击或按键后自动解锁生效。',
+    '',
+    '## 2. 上游基线已知回归项（与本发布构建无关）',
+    '',
+    '- `tests/regression/fixed-bugs.test.ts:1432`：上游 `main@00d4db5` 合入执潮者接战线调整后，旧断言常量 `BOSS_ENGAGE_Y (148)` 尚未同步为动态 `getBossEngageY (152)`（归属：`dev-boss` / `dev-qa`）。',
+    '- `tests/balance-sim.test.ts`：上游基线存在 12 项平衡模拟断言漂移及 90s 超时项（归属：`dev-balance` / `dev-sys`）。',
+    '',
+    '更多完整问题追踪与更新请查阅仓库 `docs/KNOWN_ISSUES.md`。',
+    '',
+  ].join('\n');
+}
+
+export function assembleReleasePackage(
+  projectRoot: string,
+  options: AssembleReleasePackageOptions = {},
+): ReleasePackageResult {
+  const resolvedRoot = resolve(projectRoot);
+  const resolvedDistDir = resolveOutDirSafe(resolvedRoot, options.distDir ?? 'dist');
+  const resolvedReleaseDir = resolveOutDirSafe(resolvedRoot, options.releaseDir ?? 'release');
+
+  if (!existsSync(resolvedDistDir) || !statSync(resolvedDistDir).isDirectory()) {
+    throw new Error(`Built dist directory not found: ${resolvedDistDir}`);
+  }
+
+  const htmlAuditErrors = auditBuiltHtml(resolvedDistDir);
+  if (htmlAuditErrors.length > 0) {
+    throw new Error(
+      `Refusing to package dist with HTML portability/audit errors:\n  - ${htmlAuditErrors.join('\n  - ')}`,
+    );
+  }
+
+  const distInventory = collectDirectoryInventory(resolvedDistDir);
+  if (distInventory.length === 0) {
+    throw new Error(`Built dist directory contains zero files: ${resolvedDistDir}`);
+  }
+  for (let i = 0; i < distInventory.length; i += 1) {
+    const entry = distInventory[i]!;
+    if (RESERVED_PACKAGE_METADATA_FILES.has(entry.relativePath.toLowerCase())) {
+      throw new Error(
+        `Built dist artifact "${entry.relativePath}" collides with reserved release metadata file`,
+      );
+    }
+  }
+
+  const identity =
+    options.identity ??
+    resolveBuildIdentity(resolvedRoot, {
+      ...(options.env !== undefined ? { env: options.env } : {}),
+      ...(options.releaseTagOverride !== undefined
+        ? { releaseTagOverride: options.releaseTagOverride }
+        : {}),
+    });
+
+  const slug = identity.artifactSlug;
+  if (
+    !SAFE_ARTIFACT_SLUG_REGEX.test(slug) ||
+    slug.includes('..') ||
+    slug.endsWith('.') ||
+    WINDOWS_RESERVED_SLUG_REGEX.test(slug)
+  ) {
+    throw new Error(`Unsafe artifactSlug "${slug}" in release build identity`);
+  }
+
+  const stageDir = resolveOutDirSafe(resolvedRoot, join(resolvedReleaseDir, slug));
+  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (
+    !isInsideStrict(resolvedReleaseDir, stageDir) ||
+    normKey(dirname(stageDir)) !== normKey(resolvedReleaseDir)
+  ) {
+    throw new Error(
+      `Release stage directory "${stageDir}" escapes releaseDir "${resolvedReleaseDir}"`,
+    );
+  }
+  if (
+    normKey(stageDir) === normKey(resolvedDistDir) ||
+    isInsideStrict(stageDir, resolvedDistDir) ||
+    isInsideStrict(resolvedDistDir, stageDir)
+  ) {
+    throw new Error(
+      `Release stage directory "${stageDir}" must not overlap dist directory "${resolvedDistDir}"`,
+    );
+  }
+  const zipFileName = `${slug}-playable.zip`;
+  const zipPath = resolve(resolvedReleaseDir, zipFileName);
+  const zipSha256Path = resolve(resolvedReleaseDir, `${zipFileName}.sha256`);
+  if (
+    normKey(dirname(zipPath)) !== normKey(resolvedReleaseDir) ||
+    normKey(dirname(zipSha256Path)) !== normKey(resolvedReleaseDir)
+  ) {
+    throw new Error(`Release archive path escapes releaseDir "${resolvedReleaseDir}"`);
+  }
+  assertWritableRegularFilePath(zipPath);
+  assertWritableRegularFilePath(zipSha256Path);
+
+  const buildInfo = createBuildInfoDocument({
+    projectRoot: resolvedRoot,
+    identity,
+    distInventory,
+  });
+
+  const commitRange = readGitCommits(resolvedRoot, {
+    ...(options.fromRef !== undefined ? { fromRef: options.fromRef } : {}),
+    ...(options.toRef !== undefined ? { toRef: options.toRef } : {}),
+    ...(options.maxCommits !== undefined ? { maxCommits: options.maxCommits } : {}),
+    ...(options.includeMerges !== undefined ? { includeMerges: options.includeMerges } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
+  });
+
+  const releaseNotesMd = renderReleaseNotesMarkdown({
+    identity,
+    commitRange,
+    artifactZipName: zipFileName,
+    totalDistBytes: buildInfo.distTotalBytes,
+    totalDistGzipBytes: buildInfo.distTotalGzipBytes,
+    distManifestSha256: buildInfo.distManifestSha256,
+  });
+  const knownIssuesMd = resolveKnownIssuesContent(resolvedRoot, identity);
+  const readmeTxt = renderPlayableReadme(identity, zipFileName);
+  const buildInfoJson = `${JSON.stringify(buildInfo, null, 2)}\n`;
+
+  // Clean stage dir and copy verified dist artifacts
+  mkdirSync(resolvedReleaseDir, { recursive: true });
+  rmSync(stageDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  mkdirSync(stageDir, { recursive: true });
+
+  for (let i = 0; i < distInventory.length; i += 1) {
+    const entry = distInventory[i]!;
+    const srcPath = join(resolvedDistDir, entry.relativePath);
+    const dstPath = join(stageDir, entry.relativePath);
+    mkdirSync(dirname(dstPath), { recursive: true });
+    copyFileSync(srcPath, dstPath);
+  }
+
+  writeFileSync(join(stageDir, BUILD_INFO_FILENAME), buildInfoJson, 'utf8');
+  writeFileSync(join(stageDir, RELEASE_NOTES_FILENAME), releaseNotesMd, 'utf8');
+  writeFileSync(join(stageDir, KNOWN_ISSUES_FILENAME), knownIssuesMd, 'utf8');
+  writeFileSync(join(stageDir, PLAYABLE_README_FILENAME), readmeTxt, 'utf8');
+
+  // Generate CHECKSUMS.sha256 over all package files (excluding CHECKSUMS.sha256 itself)
+  const stagedWithoutChecksums = collectDirectoryInventory(stageDir);
+  const checksumEntries: ChecksumEntry[] = stagedWithoutChecksums.map((entry) => ({
+    relativePath: entry.relativePath,
+    sha256: entry.sha256,
+  }));
+  const checksumsText = formatChecksumsFile(checksumEntries);
+  writeFileSync(join(stageDir, CHECKSUMS_FILENAME), checksumsText, 'utf8');
+
+  // Verify staged directory checksums immediately
+  const stageCheck = verifyDirectoryChecksums(stageDir);
+  if (!stageCheck.ok) {
+    throw new Error(`Staged package checksum self-check failed: ${stageCheck.errors.join('; ')}`);
+  }
+
+  // Create deterministic ZIP with index.html at archive root (itch.io & local unzip ready)
+  const fullStageInventory = collectDirectoryInventory(stageDir);
+  const zipInputs = fullStageInventory.map((entry) => ({
+    path: entry.relativePath,
+    data: readFileSync(join(stageDir, entry.relativePath)),
+  }));
+  const zipBytesData = createDeterministicZip(zipInputs, {
+    mtimeEpochSec: identity.buildEpochSec,
+    ...(options.compressionLevel !== undefined
+      ? { compressionLevel: options.compressionLevel }
+      : {}),
+  });
+
+  writeFileSync(zipPath, zipBytesData);
+  const zipSha256 = sha256Hex(zipBytesData);
+  writeFileSync(zipSha256Path, `${zipSha256}  ${zipFileName}\n`, 'utf8');
+
+  // Round-trip ZIP integrity self-check against staged directory
+  const parsedZip = readZipEntries(readFileSync(zipPath));
+  if (parsedZip.length !== fullStageInventory.length) {
+    throw new Error(
+      `ZIP round-trip entry count mismatch: expected ${fullStageInventory.length}, got ${parsedZip.length}`,
+    );
+  }
+  for (let i = 0; i < fullStageInventory.length; i += 1) {
+    const expected = fullStageInventory[i]!;
+    const actual = parsedZip[i]!;
+    if (actual.path !== expected.relativePath) {
+      throw new Error(
+        `ZIP round-trip path order mismatch at index ${i}: expected "${expected.relativePath}", got "${actual.path}"`,
+      );
+    }
+    const actualHash = sha256Hex(actual.data);
+    if (actualHash !== expected.sha256) {
+      throw new Error(
+        `ZIP round-trip SHA-256 mismatch on "${expected.relativePath}": expected ${expected.sha256}, got ${actualHash}`,
+      );
+    }
+  }
+
+  return {
+    identity,
+    buildInfo,
+    commitRange,
+    releaseDir: resolvedReleaseDir,
+    stageDir,
+    zipPath,
+    zipFileName,
+    zipSha256Path,
+    zipBytes: zipBytesData.byteLength,
+    zipSha256,
+    packageFileCount: fullStageInventory.length,
+    checksumEntries,
+  };
+}
