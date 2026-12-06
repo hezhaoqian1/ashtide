@@ -309,22 +309,24 @@ function describeInvalidReportSections(
 
 function normalizeComparableStringList(list: readonly string[] | null | undefined): string {
   if (!Array.isArray(list)) {
-    return '<missing>';
+    const kind = list === null ? 'null' : typeof list;
+    return JSON.stringify(['non-array', kind]);
   }
-  const normalized: string[] = [];
+  const tagged: Array<readonly [string, string?]> = [];
   for (let i = 0; i < list.length; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(list, i)) {
-      normalized.push('<sparse-hole>');
+      tagged.push(['hole']);
       continue;
     }
     const raw: unknown = list[i];
     if (typeof raw !== 'string') {
-      normalized.push(`<non-string:${raw === null ? 'null' : typeof raw}>`);
+      const kind = raw === null ? 'null' : Array.isArray(raw) ? 'array' : typeof raw;
+      tagged.push(['other', kind]);
       continue;
     }
-    normalized.push(raw);
+    tagged.push(['str', raw]);
   }
-  return JSON.stringify(normalized);
+  return JSON.stringify(['array', tagged]);
 }
 
 function isValidNonNegativeInt(value: unknown): value is number {
@@ -479,7 +481,7 @@ export function validateFrameWorkStats(
 
   const validCount = isValidNonNegativeInt(stats.count);
   if (!validCount) {
-    issues.push(`${label}.count=${String(stats.count)} (must be finite non-negative integer)`);
+    issues.push(`${label}.count=${formatSafeValue(stats.count)} (must be finite non-negative integer)`);
   } else if (options?.requirePositiveCount === true && stats.count <= 0) {
     issues.push(`${label}.count=${stats.count} (must be > 0)`);
   } else if (options?.expectedCount !== undefined && stats.count !== options.expectedCount) {
@@ -490,7 +492,7 @@ export function validateFrameWorkStats(
   const allFinite = statValues.every((v) => typeof v === 'number' && Number.isFinite(v));
   if (!allFinite) {
     issues.push(
-      `${label} stats must all be finite (min=${String(stats.min)}, avg=${String(stats.avg)}, p50=${String(stats.p50)}, p95=${String(stats.p95)}, p99=${String(stats.p99)}, max=${String(stats.max)})`,
+      `${label} stats must all be finite (min=${formatSafeValue(stats.min)}, avg=${formatSafeValue(stats.avg)}, p50=${formatSafeValue(stats.p50)}, p95=${formatSafeValue(stats.p95)}, p99=${formatSafeValue(stats.p99)}, max=${formatSafeValue(stats.max)})`,
     );
     return issues;
   }
@@ -567,12 +569,12 @@ export function validateSimActiveCombatFrameWorkMs(
 
   if (!validCombatFrames) {
     issues.push(
-      `${label}: gameplay.combatFrames=${String(combatFrames)} (must be finite non-negative integer)`,
+      `${label}: gameplay.combatFrames=${formatSafeValue(combatFrames)} (must be finite non-negative integer)`,
     );
   }
   if (!validHitstopFrozen) {
     issues.push(
-      `${label}: performance.hitstopFrozenFrames=${String(hitstopFrozen)} (must be finite non-negative integer)`,
+      `${label}: performance.hitstopFrozenFrames=${formatSafeValue(hitstopFrozen)} (must be finite non-negative integer)`,
     );
   }
   if (validCombatFrames && validHitstopFrozen && hitstopFrozen > combatFrames) {
@@ -582,7 +584,7 @@ export function validateSimActiveCombatFrameWorkMs(
   }
   if (!validHitstopFrozenRatio) {
     issues.push(
-      `${label}: performance.hitstopFrozenFrameRatio=${String(hitstopFrozenRatio)} (must be finite number in [0, 1])`,
+      `${label}: performance.hitstopFrozenFrameRatio=${formatSafeValue(hitstopFrozenRatio)} (must be finite number in [0, 1])`,
     );
   }
   if (validCombatFrames && validHitstopFrozenRatio) {
@@ -717,7 +719,7 @@ export function validateThrottleAndRedlineConsistency(
   const validCombatFrames = isValidNonNegativeInt(g.combatFrames);
   if (!validCombatFrames) {
     issues.push(
-      `${label}: gameplay.combatFrames=${String(g.combatFrames)} (must be finite non-negative integer)`,
+      `${label}: gameplay.combatFrames=${formatSafeValue(g.combatFrames)} (must be finite non-negative integer)`,
     );
   }
 
@@ -733,7 +735,7 @@ export function validateThrottleAndRedlineConsistency(
       g.throttleTierFrames[3];
     if (!Number.isFinite(tierSum)) {
       issues.push(
-        `${label}: throttleTierFrames sum=${String(tierSum)} (must be finite non-negative integer)`,
+        `${label}: throttleTierFrames sum=${formatSafeValue(tierSum)} (must be finite non-negative integer)`,
       );
     } else if (validCombatFrames) {
       if (g.combatFrames > 0) {
@@ -759,12 +761,12 @@ export function validateThrottleAndRedlineConsistency(
 
   if (!validRedlineFrames) {
     issues.push(
-      `${label}: redlineFrames=${String(g.redlineFrames)} (must be finite non-negative integer)`,
+      `${label}: redlineFrames=${formatSafeValue(g.redlineFrames)} (must be finite non-negative integer)`,
     );
   }
   if (!validRedlineRatio) {
     issues.push(
-      `${label}: redlineFrameRatio=${String(g.redlineFrameRatio)} (must be finite number in [0, 1])`,
+      `${label}: redlineFrameRatio=${formatSafeValue(g.redlineFrameRatio)} (must be finite number in [0, 1])`,
     );
   }
 
@@ -792,7 +794,7 @@ export function validateThrottleAndRedlineConsistency(
   const validOverheatCount = isValidNonNegativeInt(g.overheatCount);
   if (!validOverheatCount) {
     issues.push(
-      `${label}: overheatCount=${String(g.overheatCount)} (must be finite non-negative integer)`,
+      `${label}: overheatCount=${formatSafeValue(g.overheatCount)} (must be finite non-negative integer)`,
     );
   }
 
@@ -805,12 +807,12 @@ export function validateThrottleAndRedlineConsistency(
 
   if (!validOverheatedFrames) {
     issues.push(
-      `${label}: overheatedFrames=${String(g.overheatedFrames)} (must be finite non-negative integer)`,
+      `${label}: overheatedFrames=${formatSafeValue(g.overheatedFrames)} (must be finite non-negative integer)`,
     );
   }
   if (!validOverheatedRatio) {
     issues.push(
-      `${label}: overheatedFrameRatio=${String(g.overheatedFrameRatio)} (must be finite number in [0, 1])`,
+      `${label}: overheatedFrameRatio=${formatSafeValue(g.overheatedFrameRatio)} (must be finite number in [0, 1])`,
     );
   }
 
@@ -1124,62 +1126,60 @@ export function validateCoreSingleRunProvenance(
   );
 
   const rawPerfByTide: unknown = p.perfByTide;
-  if (rawPerfByTide !== undefined && rawPerfByTide !== null) {
-    if (!isPlainObject(rawPerfByTide)) {
-      issues.push(
-        `${label}: performance.perfByTide must be a plain object (got ${formatSafeValue(rawPerfByTide)})`,
-      );
-    } else {
-      const tideKeys = Object.keys(rawPerfByTide);
-      let sumCombatFrames = 0;
-      let allSliceCountsValid = true;
-      for (let ti = 0; ti < tideKeys.length; ti += 1) {
-        const tideKey = tideKeys[ti]!;
-        const slice: unknown = rawPerfByTide[tideKey];
-        if (!isPlainObject(slice)) {
-          issues.push(
-            `${label}: performance.perfByTide[${tideKey}] must be a plain object (got ${formatSafeValue(slice)})`,
-          );
-          allSliceCountsValid = false;
-          continue;
-        }
-        const sliceCombatFrames = slice['combatFrames'];
-        const validSliceCombatFrames = isValidNonNegativeInt(sliceCombatFrames);
-        if (!validSliceCombatFrames) {
-          issues.push(
-            `${label}: performance.perfByTide[${tideKey}].combatFrames=${formatSafeValue(sliceCombatFrames)} (must be finite non-negative integer)`,
-          );
-          allSliceCountsValid = false;
-        } else {
-          sumCombatFrames += sliceCombatFrames;
-        }
+  if (!isPlainObject(rawPerfByTide)) {
+    issues.push(
+      `${label}: performance.perfByTide must be a plain object (got ${formatSafeValue(rawPerfByTide)})`,
+    );
+  } else {
+    const tideKeys = Object.keys(rawPerfByTide);
+    let sumCombatFrames = 0;
+    let allSliceCountsValid = true;
+    for (let ti = 0; ti < tideKeys.length; ti += 1) {
+      const tideKey = tideKeys[ti]!;
+      const slice: unknown = rawPerfByTide[tideKey];
+      if (!isPlainObject(slice)) {
         issues.push(
-          ...validateFrameWorkStats(
-            slice['frameWorkMs'] as PercentileStats | null | undefined,
-            `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
-            {
-              requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
-              ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
-            },
-          ),
+          `${label}: performance.perfByTide[${tideKey}] must be a plain object (got ${formatSafeValue(slice)})`,
         );
+        allSliceCountsValid = false;
+        continue;
       }
-      if (
-        options?.enforcePerfByTideSum !== false &&
-        tideKeys.length > 0 &&
-        allSliceCountsValid &&
-        isValidNonNegativeInt(g.combatFrames)
-      ) {
-        if (!Number.isFinite(sumCombatFrames) || Math.abs(sumCombatFrames - g.combatFrames) > 2) {
-          issues.push(
-            `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${g.combatFrames} (|diff| > 2)`,
-          );
-        }
+      const sliceCombatFrames = slice['combatFrames'];
+      const validSliceCombatFrames = isValidNonNegativeInt(sliceCombatFrames);
+      if (!validSliceCombatFrames) {
+        issues.push(
+          `${label}: performance.perfByTide[${tideKey}].combatFrames=${formatSafeValue(sliceCombatFrames)} (must be finite non-negative integer)`,
+        );
+        allSliceCountsValid = false;
+      } else {
+        sumCombatFrames += sliceCombatFrames;
+      }
+      issues.push(
+        ...validateFrameWorkStats(
+          slice['frameWorkMs'] as PercentileStats | null | undefined,
+          `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
+          {
+            requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
+            ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
+          },
+        ),
+      );
+    }
+    if (
+      options?.enforcePerfByTideSum !== false &&
+      tideKeys.length > 0 &&
+      allSliceCountsValid &&
+      isValidNonNegativeInt(g.combatFrames)
+    ) {
+      if (!Number.isFinite(sumCombatFrames) || Math.abs(sumCombatFrames - g.combatFrames) > 2) {
+        issues.push(
+          `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${g.combatFrames} (|diff| > 2)`,
+        );
       }
     }
   }
 
-  // [R52-4d] CDP retained heap delta consistency
+  // [R52-4d / R52-B R2 NB-1] CDP retained heap delta consistency
   const postGcStart: unknown = p.cdpPostGcStartMb;
   const postGcEnd: unknown = p.cdpPostGcEndMb;
   const retainedDelta: unknown = p.cdpRetainedDeltaMb;
@@ -1213,6 +1213,10 @@ export function validateCoreSingleRunProvenance(
         );
       }
     }
+  } else if (hasFiniteDelta) {
+    issues.push(
+      `${label}: performance.cdpRetainedDeltaMb=${retainedDelta} must be null when cdpPostGcStartMb=${formatSafeValue(postGcStart)} or cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing`,
+    );
   }
 
   return issues;
@@ -1246,10 +1250,10 @@ export function validateOutcomeHpBounds(
       : null;
 
   if (maxHpNum === null) {
-    issues.push(`${label}: gameplay.maxHp=${String(g.maxHp)} (must be finite number > 0)`);
+    issues.push(`${label}: gameplay.maxHp=${formatSafeValue(g.maxHp)} (must be finite number > 0)`);
   }
   if (finalHpNum === null) {
-    issues.push(`${label}: gameplay.finalHp=${String(g.finalHp)} (must be finite number >= 0)`);
+    issues.push(`${label}: gameplay.finalHp=${formatSafeValue(g.finalHp)} (must be finite number >= 0)`);
   } else if (maxHpNum !== null && finalHpNum > maxHpNum + 1e-6) {
     issues.push(`${label}: gameplay.finalHp=${finalHpNum} exceeds gameplay.maxHp=${maxHpNum}`);
   }
@@ -1492,6 +1496,11 @@ export function evaluateComparableMultiRunSpread(
     const r = rawReport as unknown as PlaytestRunReport;
     issues.push(...validateRunProvenance(r, `run[${i}]`));
 
+    const badAppliedUpgradesReason = formatInvalidEntityIdListReason(r.gameplay.appliedUpgrades);
+    if (badAppliedUpgradesReason !== null) {
+      issues.push(`run[${i}]: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
+    }
+
     const cfw = r.performance.combatFrameWorkMs;
     if (isValidNonNegativeInt(r.gameplay.combatFrames) && r.gameplay.combatFrames === 0) {
       issues.push(
@@ -1509,7 +1518,7 @@ export function evaluateComparableMultiRunSpread(
       r.performance.measuredFrames !== r.gameplay.measuredFrames
     ) {
       issues.push(
-        `run[${i}]: measuredFrames invalid or desynced gameplay=${String(r.gameplay.measuredFrames)} performance=${String(r.performance.measuredFrames)} (must be positive equal integers)`,
+        `run[${i}]: measuredFrames invalid or desynced gameplay=${formatSafeValue(r.gameplay.measuredFrames)} performance=${formatSafeValue(r.performance.measuredFrames)} (must be positive equal integers)`,
       );
     }
 
@@ -1522,14 +1531,14 @@ export function evaluateComparableMultiRunSpread(
       cfw.count !== r.performance.measuredFrames
     ) {
       issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must equal measuredFrames=${String(r.performance.measuredFrames)} in stress mode)`,
+        `run[${i}]: performance.combatFrameWorkMs.count=${formatSafeValue(cfw.count)} (must equal measuredFrames=${formatSafeValue(r.performance.measuredFrames)} in stress mode)`,
       );
     }
 
     if (r.mode === 'stress') {
       if (!isValidNonNegativeInt(r.gameplay.finalTick) || r.gameplay.finalTick <= 0) {
         issues.push(
-          `run[${i}]: gameplay.finalTick=${String(r.gameplay.finalTick)} (must be finite positive integer in stress mode)`,
+          `run[${i}]: gameplay.finalTick=${formatSafeValue(r.gameplay.finalTick)} (must be finite positive integer in stress mode)`,
         );
       } else if (
         r.noHitstop === true &&
@@ -1577,7 +1586,7 @@ export function evaluateComparableMultiRunSpread(
       }
       if (!isValidNonNegativeInt(r.gameplay.kills) || r.gameplay.kills <= 0) {
         issues.push(
-          `run[${i}]: gameplay.kills=${String(r.gameplay.kills)} (must be finite positive integer in stress mode)`,
+          `run[${i}]: gameplay.kills=${formatSafeValue(r.gameplay.kills)} (must be finite positive integer in stress mode)`,
         );
       }
       const targetCount = r.gameplay.stressTargetCount;
@@ -1593,7 +1602,7 @@ export function evaluateComparableMultiRunSpread(
           let badPeakEntry: string | null = null;
           for (const [tideKey, val] of Object.entries(peaksObj)) {
             if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-              badPeakEntry = `${tideKey}=${String(val)}`;
+              badPeakEntry = `${tideKey}=${formatSafeValue(val)}`;
               break;
             }
             if (val > maxPeak) {
@@ -2220,20 +2229,31 @@ function compareStringList(
   a: readonly string[] | null | undefined,
   b: readonly string[] | null | undefined,
 ): readonly DeterminismMismatch[] {
-  const left = Array.isArray(a) ? a : [];
-  const right = Array.isArray(b) ? b : [];
-  if (
-    (a !== undefined && a !== null && !Array.isArray(a)) ||
-    (b !== undefined && b !== null && !Array.isArray(b))
-  ) {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr || !bIsArr) {
+    if (a === undefined && b === undefined) {
+      return [];
+    }
     return [{ field, run1: a ?? null, run2: b ?? null }];
   }
-  if (left.length !== right.length) {
-    return [{ field, run1: left, run2: right }];
+  if (a.length !== b.length) {
+    return [{ field, run1: a, run2: b }];
   }
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) {
-      return [{ field, run1: left, run2: right }];
+  for (let i = 0; i < a.length; i += 1) {
+    const aHasOwn = Object.prototype.hasOwnProperty.call(a, i);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(b, i);
+    if (!aHasOwn || !bHasOwn) {
+      return [
+        {
+          field: `${field}[${i}]`,
+          run1: aHasOwn ? a[i] : '<sparse-hole>',
+          run2: bHasOwn ? b[i] : '<sparse-hole>',
+        },
+      ];
+    }
+    if (a[i] !== b[i]) {
+      return [{ field, run1: a, run2: b }];
     }
   }
   return [];
@@ -2580,10 +2600,14 @@ export function evaluatePolicyPairGate(
     ...validateRunProvenanceInternal(tacticalReport, 'tacticalReport', true, false),
   ];
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
-    provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
+    provenanceIssues.push(
+      `mode=(${formatSafeValue(dumbReport.mode)}, ${formatSafeValue(tacticalReport.mode)})`,
+    );
   }
   if (d.policy !== 'dumb' || dumbReport.policy !== 'dumb' || dumbReport.environment.policy !== 'dumb') {
-    provenanceIssues.push(`dumbReport.policy=${d.policy}/${dumbReport.policy}/${dumbReport.environment.policy}`);
+    provenanceIssues.push(
+      `dumbReport.policy=${formatSafeValue(d.policy)}/${formatSafeValue(dumbReport.policy)}/${formatSafeValue(dumbReport.environment.policy)}`,
+    );
   }
   if (
     t.policy !== 'tactical' ||
@@ -2591,7 +2615,7 @@ export function evaluatePolicyPairGate(
     tacticalReport.environment.policy !== 'tactical'
   ) {
     provenanceIssues.push(
-      `tacticalReport.policy=${t.policy}/${tacticalReport.policy}/${tacticalReport.environment.policy}`,
+      `tacticalReport.policy=${formatSafeValue(t.policy)}/${formatSafeValue(tacticalReport.policy)}/${formatSafeValue(tacticalReport.environment.policy)}`,
     );
   }
   const tHasValidTierFrames = hasValidThrottleTierFrames(t.throttleTierFrames);
@@ -2614,33 +2638,43 @@ export function evaluatePolicyPairGate(
     tier0Denom > 0 && tHasFiniteTierSum ? t.throttleTierFrames[0] / tier0Denom : 0;
 
   if (!isValidNonNegativeInt(d.combatFrames) || d.combatFrames <= 0) {
-    provenanceIssues.push(`dumb.combatFrames=${String(d.combatFrames)} (must be integer > 0)`);
+    provenanceIssues.push(`dumb.combatFrames=${formatSafeValue(d.combatFrames)} (must be integer > 0)`);
   }
   if (!isValidNonNegativeInt(t.combatFrames) || t.combatFrames <= 0) {
-    provenanceIssues.push(`tactical.combatFrames=${String(t.combatFrames)} (must be integer > 0)`);
+    provenanceIssues.push(`tactical.combatFrames=${formatSafeValue(t.combatFrames)} (must be integer > 0)`);
   }
   if (!isValidNonNegativeInt(d.finalTide) || d.finalTide < 1 || !isValidNonNegativeInt(t.finalTide) || t.finalTide < 1) {
-    provenanceIssues.push(`finalTide=(${String(d.finalTide)}, ${String(t.finalTide)}) (must be integers >= 1)`);
+    provenanceIssues.push(
+      `finalTide=(${formatSafeValue(d.finalTide)}, ${formatSafeValue(t.finalTide)}) (must be integers >= 1)`,
+    );
   }
   if (!isValidNonNegativeInt(d.kills) || !isValidNonNegativeInt(t.kills)) {
-    provenanceIssues.push(`kills=(${String(d.kills)}, ${String(t.kills)}) (must be non-negative ints)`);
+    provenanceIssues.push(
+      `kills=(${formatSafeValue(d.kills)}, ${formatSafeValue(t.kills)}) (must be non-negative ints)`,
+    );
   }
   if (d.outcome === 'victory' && !hasValidVictoryHp(d)) {
-    provenanceIssues.push(`dumbReport.victoryHp=(${String(d.finalHp)}/${String(d.maxHp)})`);
+    provenanceIssues.push(
+      `dumbReport.victoryHp=(${formatSafeValue(d.finalHp)}/${formatSafeValue(d.maxHp)})`,
+    );
   }
   if (t.outcome === 'victory' && !hasValidVictoryHp(t)) {
-    provenanceIssues.push(`tacticalReport.victoryHp=(${String(t.finalHp)}/${String(t.maxHp)})`);
+    provenanceIssues.push(
+      `tacticalReport.victoryHp=(${formatSafeValue(t.finalHp)}/${formatSafeValue(t.maxHp)})`,
+    );
   }
   if (d.turretId !== t.turretId) {
-    provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
+    provenanceIssues.push(`turret=(${formatSafeValue(d.turretId)}, ${formatSafeValue(t.turretId)})`);
   }
   if (d.seed !== t.seed || d.requestedSeed !== t.requestedSeed) {
     provenanceIssues.push(
-      `seed=(${String(d.seed)}/${d.requestedSeed}, ${String(t.seed)}/${t.requestedSeed})`,
+      `seed=(${formatSafeValue(d.seed)}/${formatSafeValue(d.requestedSeed)}, ${formatSafeValue(t.seed)}/${formatSafeValue(t.requestedSeed)})`,
     );
   }
   if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
-    provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
+    provenanceIssues.push(
+      `noHitstop=(${formatSafeValue(dumbReport.noHitstop)}, ${formatSafeValue(tacticalReport.noHitstop)})`,
+    );
   }
   const dumbReportedStart = d.startTide ?? null;
   const tactReportedStart = t.startTide ?? null;
@@ -2652,15 +2686,17 @@ export function evaluatePolicyPairGate(
     (dumbReport.environment.startTide ?? null) !== (tacticalReport.environment.startTide ?? null)
   ) {
     provenanceIssues.push(
-      `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
+      `startTide=(${formatSafeValue(dumbReportedStart)}/${formatSafeValue(dumbRequestedStart)}, ${formatSafeValue(tactReportedStart)}/${formatSafeValue(tactRequestedStart)})`,
     );
   }
   if ((d.simTurretId ?? null) !== (t.simTurretId ?? null)) {
-    provenanceIssues.push(`simTurretId=(${String(d.simTurretId ?? null)}, ${String(t.simTurretId ?? null)})`);
+    provenanceIssues.push(
+      `simTurretId=(${formatSafeValue(d.simTurretId ?? null)}, ${formatSafeValue(t.simTurretId ?? null)})`,
+    );
   }
   if (dumbReport.ticksPerFrame !== tacticalReport.ticksPerFrame) {
     provenanceIssues.push(
-      `ticksPerFrame=(${dumbReport.ticksPerFrame}, ${tacticalReport.ticksPerFrame})`,
+      `ticksPerFrame=(${formatSafeValue(dumbReport.ticksPerFrame)}, ${formatSafeValue(tacticalReport.ticksPerFrame)})`,
     );
   }
   if (
@@ -2669,12 +2705,12 @@ export function evaluatePolicyPairGate(
     (d.unlockedCardCount ?? null) !== (t.unlockedCardCount ?? null)
   ) {
     provenanceIssues.push(
-      `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
+      `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${formatSafeValue(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${formatSafeValue(t.unlockedCardCount ?? null)})`,
     );
   }
   if (dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash) {
     provenanceIssues.push(
-      `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
+      `gameTreeHash=(${formatSafeValue(dumbReport.environment.gameTreeHash)}, ${formatSafeValue(tacticalReport.environment.gameTreeHash)})`,
     );
   }
   if (
@@ -2682,12 +2718,12 @@ export function evaluatePolicyPairGate(
     tacticalReport.environment.gameDirty !== false
   ) {
     provenanceIssues.push(
-      `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
+      `gameDirty=(${formatSafeValue(dumbReport.environment.gameDirty)}, ${formatSafeValue(tacticalReport.environment.gameDirty)})`,
     );
   }
   if (dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash) {
     provenanceIssues.push(
-      `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
+      `qaHarnessTreeHash=(${formatSafeValue(dumbReport.environment.qaHarnessTreeHash)}, ${formatSafeValue(tacticalReport.environment.qaHarnessTreeHash)})`,
     );
   }
   if (
@@ -2695,7 +2731,7 @@ export function evaluatePolicyPairGate(
     tacticalReport.environment.qaHarnessDirty !== false
   ) {
     provenanceIssues.push(
-      `qaHarnessDirty=(${String(dumbReport.environment.qaHarnessDirty)}, ${String(tacticalReport.environment.qaHarnessDirty)})`,
+      `qaHarnessDirty=(${formatSafeValue(dumbReport.environment.qaHarnessDirty)}, ${formatSafeValue(tacticalReport.environment.qaHarnessDirty)})`,
     );
   }
   const botRuntime = createBotPolicyRuntime();
@@ -2706,11 +2742,13 @@ export function evaluatePolicyPairGate(
     tacticalReport.environment.policyVersion !== expectedTactVersion
   ) {
     provenanceIssues.push(
-      `policyVersion=(${dumbReport.environment.policyVersion}, ${tacticalReport.environment.policyVersion})`,
+      `policyVersion=(${formatSafeValue(dumbReport.environment.policyVersion)}, ${formatSafeValue(tacticalReport.environment.policyVersion)})`,
     );
   }
   if (d.warmupFrames !== t.warmupFrames) {
-    provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
+    provenanceIssues.push(
+      `warmupFrames=(${formatSafeValue(d.warmupFrames)}, ${formatSafeValue(t.warmupFrames)})`,
+    );
   }
   if (
     hasValidViewportBacking(dumbReport.environment.viewport) &&
@@ -2725,20 +2763,22 @@ export function evaluatePolicyPairGate(
     const dv = dumbReport.environment.viewport;
     const tv = tacticalReport.environment.viewport;
     provenanceIssues.push(
-      `viewport=(${String(dv?.width)}x${String(dv?.height)}@${String(dv?.dpr)}x[${String(dv?.backingWidth)}x${String(dv?.backingHeight)}@t${String(dv?.textResolution)}], ${String(tv?.width)}x${String(tv?.height)}@${String(tv?.dpr)}x[${String(tv?.backingWidth)}x${String(tv?.backingHeight)}@t${String(tv?.textResolution)}])`,
+      `viewport=(${formatSafeValue(dv?.width)}x${formatSafeValue(dv?.height)}@${formatSafeValue(dv?.dpr)}x[${formatSafeValue(dv?.backingWidth)}x${formatSafeValue(dv?.backingHeight)}@t${formatSafeValue(dv?.textResolution)}], ${formatSafeValue(tv?.width)}x${formatSafeValue(tv?.height)}@${formatSafeValue(tv?.dpr)}x[${formatSafeValue(tv?.backingWidth)}x${formatSafeValue(tv?.backingHeight)}@t${formatSafeValue(tv?.textResolution)}])`,
     );
   }
   if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
-    provenanceIssues.push(`pace=(${dumbReport.environment.pace}, ${tacticalReport.environment.pace})`);
+    provenanceIssues.push(
+      `pace=(${formatSafeValue(dumbReport.environment.pace)}, ${formatSafeValue(tacticalReport.environment.pace)})`,
+    );
   }
   if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
     provenanceIssues.push(
-      `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
+      `rendererType=(${formatSafeValue(dumbReport.environment.rendererType)}, ${formatSafeValue(tacticalReport.environment.rendererType)})`,
     );
   }
   if (dumbReport.environment.crossOriginIsolated !== tacticalReport.environment.crossOriginIsolated) {
     provenanceIssues.push(
-      `crossOriginIsolated=(${String(dumbReport.environment.crossOriginIsolated)}, ${String(tacticalReport.environment.crossOriginIsolated)})`,
+      `crossOriginIsolated=(${formatSafeValue(dumbReport.environment.crossOriginIsolated)}, ${formatSafeValue(tacticalReport.environment.crossOriginIsolated)})`,
     );
   }
   if (
@@ -2767,22 +2807,22 @@ export function evaluatePolicyPairGate(
   }
   if (dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion) {
     provenanceIssues.push(
-      `chromeVersion=(${String(dumbReport.environment.chromeVersion)}, ${String(tacticalReport.environment.chromeVersion)})`,
+      `chromeVersion=(${formatSafeValue(dumbReport.environment.chromeVersion)}, ${formatSafeValue(tacticalReport.environment.chromeVersion)})`,
     );
   }
   if ((dumbReport.environment.webglVendor ?? null) !== (tacticalReport.environment.webglVendor ?? null)) {
     provenanceIssues.push(
-      `webglVendor=(${String(dumbReport.environment.webglVendor ?? null)}, ${String(tacticalReport.environment.webglVendor ?? null)})`,
+      `webglVendor=(${formatSafeValue(dumbReport.environment.webglVendor ?? null)}, ${formatSafeValue(tacticalReport.environment.webglVendor ?? null)})`,
     );
   }
   if (dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer) {
     provenanceIssues.push(
-      `webglRenderer=(${String(dumbReport.environment.webglRenderer)}, ${String(tacticalReport.environment.webglRenderer)})`,
+      `webglRenderer=(${formatSafeValue(dumbReport.environment.webglRenderer)}, ${formatSafeValue(tacticalReport.environment.webglRenderer)})`,
     );
   }
   if (dumbReport.environment.platform !== tacticalReport.environment.platform) {
     provenanceIssues.push(
-      `platform=(${dumbReport.environment.platform}, ${tacticalReport.environment.platform})`,
+      `platform=(${formatSafeValue(dumbReport.environment.platform)}, ${formatSafeValue(tacticalReport.environment.platform)})`,
     );
   }
   const dumbFlagsNorm = normalizeComparableChromeFlags(dumbReport.environment.chromeFlags);
@@ -2792,7 +2832,7 @@ export function evaluatePolicyPairGate(
   }
   if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {
     provenanceIssues.push(
-      `screenshotsEnabled=(${String(dumbReport.environment.screenshotsEnabled)}, ${String(tacticalReport.environment.screenshotsEnabled)})`,
+      `screenshotsEnabled=(${formatSafeValue(dumbReport.environment.screenshotsEnabled)}, ${formatSafeValue(tacticalReport.environment.screenshotsEnabled)})`,
     );
   }
   if (provenanceIssues.length > 0) {
@@ -2807,12 +2847,27 @@ export function evaluatePolicyPairGate(
 
   const dumbWon = d.outcome === 'victory';
   const tacticalWon = t.outcome === 'victory';
+  const validPairKills =
+    typeof t.kills === 'number' &&
+    Number.isFinite(t.kills) &&
+    typeof d.kills === 'number' &&
+    Number.isFinite(d.kills);
+  const validPairOverheats =
+    typeof t.overheatCount === 'number' &&
+    Number.isFinite(t.overheatCount) &&
+    typeof d.overheatCount === 'number' &&
+    Number.isFinite(d.overheatCount);
+  const validPairFinalTide =
+    typeof t.finalTide === 'number' &&
+    Number.isFinite(t.finalTide) &&
+    typeof d.finalTide === 'number' &&
+    Number.isFinite(d.finalTide);
   const tiedJumpStartTide =
     dumbReportedStart !== null &&
     dumbReportedStart === tactReportedStart &&
     d.finalTide === dumbReportedStart &&
     t.finalTide === tactReportedStart;
-  const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
+  const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && validPairKills && t.kills > d.kills;
   const validDoubleVictoryHp = hasValidVictoryHp(d) && hasValidVictoryHp(t);
   const tHpRatio = hasValidVictoryHp(t) ? t.finalHp! / t.maxHp! : 0;
   const dHpRatio = hasValidVictoryHp(d) ? d.finalHp! / d.maxHp! : 0;
@@ -2820,30 +2875,37 @@ export function evaluatePolicyPairGate(
     validDoubleVictoryHp &&
     (tHpRatio > dHpRatio + 1e-9 ||
       (Math.abs(tHpRatio - dHpRatio) <= 1e-9 &&
+        validPairOverheats &&
         (t.overheatCount < d.overheatCount ||
-          (t.overheatCount === d.overheatCount && t.kills > d.kills))));
+          (t.overheatCount === d.overheatCount && validPairKills && t.kills > d.kills))));
   if (
     (dumbWon && !tacticalWon) ||
     (dumbWon && tacticalWon && !tacticalBeatDumbOnDoubleVictory) ||
     (!dumbWon &&
       !tacticalWon &&
+      validPairFinalTide &&
       (t.finalTide < d.finalTide || (t.finalTide === d.finalTide && !tacticalBeatDumbOnTiedLoss)))
   ) {
-    const tHpLabel = `${String(t.finalHp ?? 'n/a')}/${String(t.maxHp ?? 'n/a')} (${(tHpRatio * 100).toFixed(1)}%)`;
-    const dHpLabel = `${String(d.finalHp ?? 'n/a')}/${String(d.maxHp ?? 'n/a')} (${(dHpRatio * 100).toFixed(1)}%)`;
+    const tHpLabel = `${formatSafeValue(t.finalHp ?? 'n/a')}/${formatSafeValue(t.maxHp ?? 'n/a')} (${(tHpRatio * 100).toFixed(1)}%)`;
+    const dHpLabel = `${formatSafeValue(d.finalHp ?? 'n/a')}/${formatSafeValue(d.maxHp ?? 'n/a')} (${(dHpRatio * 100).toFixed(1)}%)`;
     alarms.push({
       code: 'tactical_underperformed_dumb',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} hp=${tHpLabel} oh=${t.overheatCount} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} hp=${dHpLabel} oh=${d.overheatCount} kills=${d.kills}) — check bot policy / drafting regressions!`,
+      message: `[BOT GATE ALARM] ${formatSafeValue(t.turretId)} (seed=${formatSafeValue(t.seed ?? t.requestedSeed)}) tactical (${formatSafeValue(t.outcome)} T${formatSafeValue(t.finalTide)} hp=${tHpLabel} oh=${formatSafeValue(t.overheatCount)} kills=${formatSafeValue(t.kills)}) did not outperform dumb (${formatSafeValue(d.outcome)} T${formatSafeValue(d.finalTide)} hp=${dHpLabel} oh=${formatSafeValue(d.overheatCount)} kills=${formatSafeValue(d.kills)}) — check bot policy / drafting regressions!`,
     });
   }
 
+  const validTRedlineRatio =
+    typeof t.redlineFrameRatio === 'number' && Number.isFinite(t.redlineFrameRatio);
   const effectiveRedlineRatio =
+    validTRedlineRatio &&
     isValidNonNegativeInt(t.redlineFrames) &&
     tValidCombatFrames > 0 &&
     t.redlineFrames <= tValidCombatFrames
       ? Math.min(t.redlineFrameRatio, t.redlineFrames / tValidCombatFrames)
-      : t.redlineFrameRatio;
+      : validTRedlineRatio
+        ? t.redlineFrameRatio
+        : Number.NaN;
 
   if (
     combatFrames > 0 &&
@@ -2859,7 +2921,7 @@ export function evaluatePolicyPairGate(
     alarms.push({
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
+      message: `[BOT GATE ALARM] ${formatSafeValue(t.turretId)} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
     });
   }
 
@@ -2871,12 +2933,12 @@ export function evaluatePolicyPairGate(
     tacticalOverheatedFramesTriggered
   ) {
     const overheatFramesNote = tacticalOverheatedFramesTriggered
-      ? ` (${String(t.overheatedFrames)} overheated frames)`
+      ? ` (${formatSafeValue(t.overheatedFrames)} overheated frames)`
       : '';
     alarms.push({
       code: 'bot_tactical_overheated',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${String(t.overheatCount)} overheat(s)${overheatFramesNote} — check throttle ceiling / downshift holdFire logic!`,
+      message: `[BOT GATE ALARM] ${formatSafeValue(t.turretId)} (seed=${formatSafeValue(t.seed ?? t.requestedSeed)}) tactical suffered ${formatSafeValue(t.overheatCount)} overheat(s)${overheatFramesNote} — check throttle ceiling / downshift holdFire logic!`,
     });
   }
 

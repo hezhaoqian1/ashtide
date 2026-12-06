@@ -8172,6 +8172,300 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(stressSummary).toContain('qa=cafebabe9999(dirty)');
       expect(stressSummary).toContain('stressTargets=200');
     });
+
+    it('[R52-B R2 / BLK-1] rejects performance.perfByTide: null and undefined across all single-run & multi-run validators while allowing empty {}', () => {
+      const validEmpty = makeSampleRunReport({
+        performance: { perfByTide: {} },
+      });
+      expect(validateCoreSingleRunProvenance(validEmpty, 'EmptyOk')).toEqual([]);
+      expect(validateRunProvenance(validEmpty, 'EmptyOk')).toEqual([]);
+      expect(validateRunReport('EmptyOk', validEmpty).ok).toBe(true);
+      expect(evaluateComparableMultiRunSpread([validEmpty, validEmpty]).comparable).toBe(true);
+
+      for (const [label, badPbt] of [
+        ['null', null],
+        ['undefined', undefined],
+      ] as const) {
+        const rep = makeSampleRunReport({
+          performance: {
+            perfByTide: badPbt as unknown as PlaytestRunReport['performance']['perfByTide'],
+          },
+        });
+        expect(
+          validateCoreSingleRunProvenance(rep, `Pbt-${label}`).some((e) => e.includes('perfByTide')),
+          `validateCoreSingleRunProvenance must reject perfByTide=${label}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(rep, `Pbt-${label}`).some((e) => e.includes('perfByTide')),
+          `validateRunProvenance must reject perfByTide=${label}`,
+        ).toBe(true);
+        const rr = validateRunReport(`Pbt-${label}`, rep);
+        expect(rr.ok, `validateRunReport must reject perfByTide=${label}`).toBe(false);
+        expect(rr.errors.some((e) => e.includes('perfByTide'))).toBe(true);
+        const sp = evaluateComparableMultiRunSpread([rep, rep]);
+        expect(sp.comparable, `evaluateComparableMultiRunSpread must reject perfByTide=${label}`).toBe(
+          false,
+        );
+        expect(sp.issues.some((e) => e.includes('perfByTide'))).toBe(true);
+      }
+    });
+
+    it('[R52-B R2 / BLK-2] rejects malformed/null/sparse/sentinel-colliding/prototype-poisoned gameplay.appliedUpgrades in evaluateComparableMultiRunSpread & compareDeterminism', () => {
+      const makeWithApplied = (applied: unknown): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          gameplay: {
+            appliedUpgrades: applied as readonly string[],
+          },
+        });
+
+      // 1. Both runs malformed ('not-an-array' vs null, null vs null, sparse vs ['<sparse-hole>'])
+      const strVsNull = evaluateComparableMultiRunSpread([
+        makeWithApplied('not-an-array'),
+        makeWithApplied(null),
+      ]);
+      expect(strVsNull.comparable).toBe(false);
+      expect(strVsNull.issues.some((e) => e.includes('gameplay.appliedUpgrades'))).toBe(true);
+      expect(
+        strVsNull.issues.some((e) => e.includes('gameplay.appliedUpgrades mismatch')),
+        'non-array string vs null must not collide as identical <missing>',
+      ).toBe(true);
+
+      const dualNull = evaluateComparableMultiRunSpread([
+        makeWithApplied(null),
+        makeWithApplied(null),
+      ]);
+      expect(dualNull.comparable).toBe(false);
+      expect(dualNull.issues.some((e) => e.includes('gameplay.appliedUpgrades'))).toBe(true);
+
+      const sparseArr = new Array<string>(1);
+      const sparseVsLiteralSentinel = evaluateComparableMultiRunSpread([
+        makeWithApplied(sparseArr),
+        makeWithApplied(['<sparse-hole>']),
+      ]);
+      expect(sparseVsLiteralSentinel.comparable).toBe(false);
+      expect(
+        sparseVsLiteralSentinel.issues.some((e) => e.includes('gameplay.appliedUpgrades mismatch')),
+        'sparse hole must not collide with literal "<sparse-hole>" string',
+      ).toBe(true);
+
+      // 2. Prototype-poisoned sparse appliedUpgrades in compareDeterminism & evaluateComparableMultiRunSpread
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, '0', {
+          value: 'poisoned',
+          configurable: true,
+          writable: true,
+        });
+        const densePoisoned = makeWithApplied(['poisoned']);
+        const sparsePoisoned = makeWithApplied(new Array<string>(1));
+
+        const detDiff = compareDeterminism(densePoisoned, sparsePoisoned);
+        expect(detDiff.length, 'compareDeterminism must reject dense vs poisoned sparse').toBeGreaterThan(0);
+
+        const detDualSparse = compareDeterminism(sparsePoisoned, sparsePoisoned);
+        expect(detDualSparse.length, 'compareDeterminism must fail-closed on dual sparse arrays').toBeGreaterThan(0);
+
+        const spreadPoisoned = evaluateComparableMultiRunSpread([densePoisoned, sparsePoisoned]);
+        expect(spreadPoisoned.comparable).toBe(false);
+        expect(spreadPoisoned.issues.some((e) => e.includes('appliedUpgrades'))).toBe(true);
+      } finally {
+        delete objProto['0'];
+      }
+    });
+
+    it('[R52-B R2 / BLK-3] never throws TypeError on Object.create(null) scalar fields across all 7 validator & gate entrypoints', () => {
+      const nullProto = (): unknown => Object.create(null);
+      const baseDumb = makeSampleRunReport({ policy: 'dumb', gameplay: { outcome: 'defeat', finalHp: 0 } });
+      const baseNormal = makeSampleRunReport();
+      const toxicReport: PlaytestRunReport = {
+        ...baseNormal,
+        mode: nullProto() as PlaytestRunReport['mode'],
+        policy: nullProto() as PlaytestRunReport['policy'],
+        noHitstop: nullProto() as boolean,
+        ticksPerFrame: nullProto() as number,
+        environment: {
+          ...baseNormal.environment,
+          policy: nullProto() as PlaytestRunReport['policy'],
+          policyVersion: nullProto() as string,
+          gameTreeHash: nullProto() as string,
+          gameDirty: nullProto() as boolean,
+          qaHarnessTreeHash: nullProto() as string,
+          qaHarnessDirty: nullProto() as boolean,
+          pace: nullProto() as PlaytestRunReport['environment']['pace'],
+          rendererType: nullProto() as PlaytestRunReport['environment']['rendererType'],
+          webglVendor: nullProto() as string,
+          webglRenderer: nullProto() as string,
+          chromeVersion: nullProto() as string,
+          platform: nullProto() as string,
+          crossOriginIsolated: nullProto() as boolean,
+          screenshotsEnabled: nullProto() as boolean,
+          timerResolutionMs: nullProto() as number,
+          viewport: {
+            width: nullProto() as number,
+            height: nullProto() as number,
+            dpr: nullProto() as number,
+            backingWidth: nullProto() as number,
+            backingHeight: nullProto() as number,
+            textResolution: nullProto() as number,
+          },
+        },
+        gameplay: {
+          ...baseNormal.gameplay,
+          outcome: nullProto() as PlaytestRunReport['gameplay']['outcome'],
+          turretId: nullProto() as PlaytestRunReport['gameplay']['turretId'],
+          simTurretId: nullProto() as string,
+          policy: nullProto() as PlaytestRunReport['policy'],
+          requestedSeed: nullProto() as number,
+          seed: nullProto() as number,
+          finalTide: nullProto() as number,
+          finalTick: nullProto() as number,
+          measuredFrames: nullProto() as number,
+          warmupFrames: nullProto() as number,
+          kills: nullProto() as number,
+          finalHp: nullProto() as number,
+          maxHp: nullProto() as number,
+          combatFrames: nullProto() as number,
+          redlineFrames: nullProto() as number,
+          redlineFrameRatio: nullProto() as number,
+          overheatCount: nullProto() as number,
+          overheatedFrames: nullProto() as number,
+          overheatedFrameRatio: nullProto() as number,
+          peakConcurrentByTide: { '1': nullProto() as number },
+        },
+        performance: {
+          ...baseNormal.performance,
+          measuredFrames: nullProto() as number,
+          warmupFrames: nullProto() as number,
+          hitstopFrozenFrames: nullProto() as number,
+          hitstopFrozenFrameRatio: nullProto() as number,
+          combatFrameWorkMs: {
+            count: nullProto() as number,
+            min: nullProto() as number,
+            avg: nullProto() as number,
+            p50: nullProto() as number,
+            p95: nullProto() as number,
+            p99: nullProto() as number,
+            max: nullProto() as number,
+          },
+          simActiveCombatFrameWorkMs: {
+            count: nullProto() as number,
+            min: nullProto() as number,
+            avg: nullProto() as number,
+            p50: nullProto() as number,
+            p95: nullProto() as number,
+            p99: nullProto() as number,
+            max: nullProto() as number,
+          },
+        },
+      };
+      const baseStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+        },
+      });
+      const toxicStress: PlaytestRunReport = {
+        ...baseStress,
+        gameplay: {
+          ...baseStress.gameplay,
+          finalTick: nullProto() as number,
+          kills: nullProto() as number,
+          combatFrames: nullProto() as number,
+          maxHp: nullProto() as number,
+          peakConcurrentByTide: { '1': nullProto() as number },
+        },
+        performance: {
+          ...baseStress.performance,
+          measuredFrames: nullProto() as number,
+          combatFrameWorkMs: {
+            count: 1000,
+            min: nullProto() as number,
+            avg: 2,
+            p50: 2,
+            p95: 3,
+            p99: 4,
+            max: 5,
+          },
+        },
+      };
+
+      for (const [tag, rep] of [
+        ['toxicNormal', toxicReport],
+        ['toxicStress', toxicStress],
+      ] as const) {
+        expect(() => validateOutcomeHpBounds(rep, tag), `validateOutcomeHpBounds(${tag})`).not.toThrow();
+        expect(validateOutcomeHpBounds(rep, tag).length).toBeGreaterThan(0);
+
+        expect(
+          () => validateSimActiveCombatFrameWorkMs(rep, tag),
+          `validateSimActiveCombatFrameWorkMs(${tag})`,
+        ).not.toThrow();
+        expect(validateSimActiveCombatFrameWorkMs(rep, tag).length).toBeGreaterThan(0);
+
+        expect(
+          () => validateThrottleAndRedlineConsistency(rep, tag),
+          `validateThrottleAndRedlineConsistency(${tag})`,
+        ).not.toThrow();
+        expect(validateThrottleAndRedlineConsistency(rep, tag).length).toBeGreaterThan(0);
+
+        expect(() => validateRunProvenance(rep, tag), `validateRunProvenance(${tag})`).not.toThrow();
+        expect(validateRunProvenance(rep, tag).length).toBeGreaterThan(0);
+
+        expect(() => validateRunReport(tag, rep), `validateRunReport(${tag})`).not.toThrow();
+        expect(validateRunReport(tag, rep).ok).toBe(false);
+
+        expect(
+          () => evaluatePolicyPairGate(baseDumb, rep),
+          `evaluatePolicyPairGate(baseDumb, ${tag})`,
+        ).not.toThrow();
+        expect(evaluatePolicyPairGate(baseDumb, rep).passed).toBe(false);
+
+        expect(
+          () => evaluatePolicyPairGate(rep, rep),
+          `evaluatePolicyPairGate(${tag}, ${tag})`,
+        ).not.toThrow();
+        expect(evaluatePolicyPairGate(rep, rep).passed).toBe(false);
+
+        expect(
+          () => evaluateComparableMultiRunSpread([rep, rep]),
+          `evaluateComparableMultiRunSpread(${tag})`,
+        ).not.toThrow();
+        expect(evaluateComparableMultiRunSpread([rep, rep]).comparable).toBe(false);
+      }
+    });
+
+    it('[R52-B R2 / NB-1] rejects phantom non-null cdpRetainedDeltaMb when cdpPostGcStartMb or cdpPostGcEndMb is null while allowing all-null GC fields', () => {
+      const allNullGc = makeSampleRunReport({
+        performance: {
+          cdpPostGcStartMb: null,
+          cdpPostGcEndMb: null,
+          cdpRetainedDeltaMb: null,
+        },
+      });
+      expect(validateRunProvenance(allNullGc, 'AllNullGc')).toEqual([]);
+      expect(validateRunReport('AllNullGc', allNullGc).ok).toBe(true);
+
+      const phantomCases: readonly [string, Partial<PlaytestRunReport['performance']>][] = [
+        ['both-null-with-delta', { cdpPostGcStartMb: null, cdpPostGcEndMb: null, cdpRetainedDeltaMb: 1.5 }],
+        ['start-null-with-delta', { cdpPostGcStartMb: null, cdpPostGcEndMb: 15, cdpRetainedDeltaMb: 1.0 }],
+        ['end-null-with-delta', { cdpPostGcStartMb: 14, cdpPostGcEndMb: null, cdpRetainedDeltaMb: 1.0 }],
+      ];
+      for (const [name, perfOverride] of phantomCases) {
+        const rep = makeSampleRunReport({ performance: perfOverride });
+        expect(
+          validateRunProvenance(rep, name).some((e) => e.includes('cdpRetainedDeltaMb')),
+          `validateRunProvenance must reject ${name}`,
+        ).toBe(true);
+        expect(
+          validateRunReport(name, rep).ok,
+          `validateRunReport must reject ${name}`,
+        ).toBe(false);
+      }
+    });
   });
 });
 
