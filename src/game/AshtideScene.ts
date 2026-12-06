@@ -6129,11 +6129,14 @@ export class AshtideScene extends Phaser.Scene {
     return this.stressTargetCount > 0 || this.isDevJumpMode() || this.devCardsMode !== null;
   }
 
+  private getReadOnlySelectedTurretId(): TurretId | null {
+    return this.isMetaPersistenceDisabled() && this.devTurretOverride === null
+      ? this.devCardsSelectedTurretId
+      : null;
+  }
+
   private getSelectedArmoryTurretId(): TurretId {
-    if (this.devCardsMode !== null && this.devCardsSelectedTurretId !== null) {
-      return this.devCardsSelectedTurretId;
-    }
-    return this.getMetaStore().getState().selectedTurretId;
+    return this.getReadOnlySelectedTurretId() ?? this.getMetaStore().getState().selectedTurretId;
   }
 
   public getMetaStore(): MetaProgressionStore {
@@ -6243,7 +6246,8 @@ export class AshtideScene extends Phaser.Scene {
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
       if (
-        this.devCardsMode === null ||
+        !this.isMetaPersistenceDisabled() ||
+        this.devTurretOverride !== null ||
         (this.devCardsSelectedTurretId !== null &&
           !nextState.unlockedTurretIds.includes(this.devCardsSelectedTurretId))
       ) {
@@ -6631,7 +6635,10 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+        shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+        this.getAshlingDebutPlateBottomY() > 0 ||
+        this.isBossWarningBannerActive() ||
+        this.sim.phase === 'boss_intro';
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
         this.flushOnboardingPersistPatch();
       }
@@ -12317,8 +12324,7 @@ export class AshtideScene extends Phaser.Scene {
             ]
           : null;
       const effectiveTurretOverride =
-        this.devTurretOverride ??
-        (this.devCardsMode !== null ? this.devCardsSelectedTurretId : null);
+        this.devTurretOverride ?? this.getReadOnlySelectedTurretId();
       launchedTurretId = effectiveTurretOverride ?? metaOptions.turretId;
       const simOptions: CreateSimOptions = {
         ...metaOptions,
@@ -19507,6 +19513,7 @@ export class AshtideScene extends Phaser.Scene {
       const showOnboarding =
         this.onboardingHintMs > 0 &&
         !this.touchTracker.isTouchModeActive() &&
+        !this.armoryOpen &&
         this.sim.phase !== 'upgrade' &&
         this.sim.phase !== 'victory' &&
         this.sim.phase !== 'defeat';
@@ -24576,7 +24583,9 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingFlow &&
           !this.onboardingFlow.isDisabled() &&
           typeof this.hudGfx?.fillTriangle === 'function' &&
-          (shouldDeferOnboardingBanner(this.bannerTimerMs) || debutBottom > 0)
+          (shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+            debutBottom > 0 ||
+            bossWarnVisible)
         ) {
           const viewIn = this.onboardingViewInputScratch;
           viewIn.phase = this.sim.phase;
@@ -30582,10 +30591,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode; clear of turret bunker & upgrade overlay)
+    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode & Armory; clear of turret bunker & upgrade overlay)
     if (
       this.onboardingHintMs > 0 &&
       !this.touchTracker.isTouchModeActive() &&
+      !this.armoryOpen &&
       this.sim.phase !== 'upgrade' &&
       this.sim.phase !== 'victory' &&
       this.sim.phase !== 'defeat'
@@ -30599,7 +30609,17 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0x0d1015, 0.86 * hintFade);
       g.fillRect(hintPillX, 762, hintPillW, 20);
       drawRectTrimFast(g, hintPillX, 762, hintPillW, 20, 1, 0x758090, 0.96 * hintFade);
-    } else if (this.touchTracker.isTouchModeActive()) {
+      if (this.onboardingHintLabel) {
+        this.onboardingHintLabel.setAlpha(hintFade);
+        this.onboardingHintLabel.setVisible(true);
+      }
+    } else if (
+      this.touchTracker.isTouchModeActive() ||
+      this.armoryOpen ||
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat'
+    ) {
       this.onboardingHintLabel?.setVisible(false);
     }
 
@@ -31314,6 +31334,11 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingRoadHintLabel?.setVisible(false);
   }
 
+  private isBossWarningBannerActive(): boolean {
+    const warning = this.bossPresentation.getState().warning;
+    return warning.warningActive && warning.bannerAlpha > 0.02;
+  }
+
   private isBossOnboardingBannerActive(): boolean {
     if (
       !this.bossBarBoundsApplied ||
@@ -31321,12 +31346,19 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive()
     ) {
       return false;
     }
     const phase = this.sim?.phase;
-    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+    if (
+      phase === undefined ||
+      phase === 'boss_intro' ||
+      phase === 'upgrade' ||
+      phase === 'victory' ||
+      phase === 'defeat'
+    ) {
       return false;
     }
     const viewIn = this.onboardingViewInputScratch;
@@ -31344,6 +31376,7 @@ export class AshtideScene extends Phaser.Scene {
   private renderOnboardingHud(g: Phaser.GameObjects.Graphics, hudFastPath: boolean): void {
     if (
       this.armoryOpen ||
+      this.sim.phase === 'boss_intro' ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat' ||
       this.isMetaPersistenceDisabled() ||
@@ -31371,7 +31404,9 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
     const deferBanner =
-      shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive();
     const showRoadHint =
       hudFastPath &&
       view.active &&
@@ -31507,8 +31542,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const bossState = this.bossPresentation.getState();
-    const bossWarnTakingTop =
-      bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+    const bossWarnTakingTop = this.isBossWarningBannerActive();
     const bossBarActive = bossState.bar.visible && bossState.bar.alpha > 0.01;
     const debutView = this.ashlingDebutBanner.getViewState();
     const debutTakingTop =
@@ -33204,12 +33238,19 @@ export class AshtideScene extends Phaser.Scene {
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive()
     ) {
       return 0;
     }
     const phase = this.sim?.phase;
-    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+    if (
+      phase === undefined ||
+      phase === 'boss_intro' ||
+      phase === 'upgrade' ||
+      phase === 'victory' ||
+      phase === 'defeat'
+    ) {
       return 0;
     }
     const viewIn = this.onboardingViewInputScratch;
@@ -36764,7 +36805,7 @@ export class AshtideScene extends Phaser.Scene {
     restartArmed: boolean,
   ): ShowcaseActionState {
     const readOnly = this.isMetaPersistenceDisabled();
-    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    const devTurretId = this.getReadOnlySelectedTurretId();
     if (
       this.cachedShowcaseActionState !== null &&
       this.cachedShowcaseActionTurretId === turretId &&
@@ -36958,7 +36999,9 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         if (this.isMetaPersistenceDisabled()) {
-          this.devCardsSelectedTurretId = turretId;
+          if (this.devTurretOverride === null) {
+            this.devCardsSelectedTurretId = turretId;
+          }
           this.cachedLoadoutSignatureRevision = -1;
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
           this.recordPendingRunStartLoadoutChange({
@@ -37139,6 +37182,7 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutBossKind = null;
     this.sweepCalloutLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
+    this.onboardingHintLabel?.setVisible(false);
     this.showcaseInsufficientHintText = '';
     this.showcaseInsufficientHintMs = 0;
     this.turretShowcase.close();
@@ -37417,7 +37461,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (entry.unlocked) {
       if (this.isMetaPersistenceDisabled()) {
-        this.devCardsSelectedTurretId = entry.id;
+        if (this.devTurretOverride === null) {
+          this.devCardsSelectedTurretId = entry.id;
+        }
         this.cachedLoadoutSignatureRevision = -1;
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.recordPendingRunStartLoadoutChange({
@@ -37958,7 +38004,7 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     const devCardsReadOnly = this.isMetaPersistenceDisabled();
-    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    const devTurretId = this.getReadOnlySelectedTurretId();
     if (
       this.cachedShowcaseRosterMetaRevision !== this.metaStoreRevision ||
       this.cachedShowcaseRosterReadOnly !== devCardsReadOnly ||
