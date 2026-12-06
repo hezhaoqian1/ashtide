@@ -332,6 +332,7 @@ import {
   EXPANSION_IMPLEMENTED_CARDS,
   FIXED_DT_MS,
   IMPLEMENTED_UPGRADE_CARDS,
+  IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   REDLINE_MAX_RATIO,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -5057,6 +5058,10 @@ export class AshtideScene extends Phaser.Scene {
   private bossCacheAsherLen = -1;
   private bossCacheLivingBossCount = -1;
   private bossHudNeedsPostStepResync = false;
+  private zeroBossVerifiedTick = -1;
+  private zeroBossVerifiedAsherLen = -1;
+  private preStepEnteringBossRef: Asher | null = null;
+  private preStepEnteringBossCount = 0;
   private renderWorldHasActiveBossScan = false;
   private readonly activeBossScratch: Asher[] = [];
   private readonly summonedEscortScratch: Asher[] = [];
@@ -7310,6 +7315,8 @@ export class AshtideScene extends Phaser.Scene {
               holdFire: false,
               selectedCardIndex: chosenIdx,
             });
+            this.preStepEnteringBossRef = null;
+            this.preStepEnteringBossCount = 0;
             this.ensureAsherByIdIndex();
             this.renderInterp.snap(this.sim);
             this.consumeSimEvents(events);
@@ -7356,6 +7363,8 @@ export class AshtideScene extends Phaser.Scene {
                 this.prePierceBlockShieldCount = 0;
                 this.preStepNonBossCount = 0;
                 this.midTickDisplacedCount = 0;
+                this.preStepEnteringBossRef = null;
+                this.preStepEnteringBossCount = 0;
                 this.ashlingShatterPool.reset();
                 this.ashlingAuraCollapsePool.reset();
                 this.pruneInactiveSplitBurstMeta();
@@ -7562,17 +7571,48 @@ export class AshtideScene extends Phaser.Scene {
           this.hadRedlineProjectileInFlight = hadRedlineLive;
           this.capturePreStepAsherSnapshots();
           const events = stepSim(this.sim, simInput);
+          this.detectBossEntranceCompletions();
           this.detectAsherEnrageTransitions();
           this.syncRedlineProjectiles(inRedlineBeforeTick, true, law3HotBeforeTick);
           if (isStressMode) {
+            const preReplenishLen = this.sim.ashers.length;
             replenishStressAshers(this.sim, this.stressTargetCount);
+            if (this.bossCacheLivingBossCount === 0 && !this.bossHudNeedsPostStepResync) {
+              const postAshers = this.sim.ashers;
+              for (let si = preReplenishLen; si < postAshers.length; si += 1) {
+                const added = postAshers[si];
+                if (added && added.isBoss && added.hp > 0) {
+                  this.bossHudNeedsPostStepResync = true;
+                  break;
+                }
+              }
+            }
           }
           let hadKillEvent = false;
+          let hadBossSpawnEvent = false;
           for (let i = 0; i < events.length; i += 1) {
-            if (events[i]?.type === 'kill') {
+            const evType = events[i]?.type;
+            if (evType === 'kill') {
               hadKillEvent = true;
-              break;
+            } else if (evType === 'boss_spawn') {
+              hadBossSpawnEvent = true;
             }
+          }
+          if (hadBossSpawnEvent) {
+            this.bossHudNeedsPostStepResync = true;
+          }
+          if (
+            this.bossCacheLivingBossCount === 0 &&
+            !this.bossHudNeedsPostStepResync &&
+            this.bossCacheAshersRef === this.sim.ashers &&
+            this.bossInputScratch.tide === this.sim.tide &&
+            !this.bossPresentation.getState().bar.visible
+          ) {
+            this.zeroBossVerifiedTick = this.sim.tick;
+            this.zeroBossVerifiedAsherLen = this.sim.ashers.length;
+          } else {
+            this.zeroBossVerifiedTick = -1;
+            this.zeroBossVerifiedAsherLen = -1;
           }
           const killVentMaxPerSec = this.sim.cardMods.killHeatRefundMaxPerSec;
           const killVentRefunded =
@@ -8308,6 +8348,37 @@ export class AshtideScene extends Phaser.Scene {
     return a.kind === 'tidebringer-ashencrown' || tbDef?.deathTier === 'climax';
   }
 
+  private detectBossEntranceCompletions(): void {
+    // [Commit #81B / R41-F6] Sync BossPresentation on Frame 0 when T5/T10/T15/T20 entranceComplete flips false -> true (zero extra scan on 0/1-Boss ticks)
+    const preCount = this.preStepEnteringBossCount;
+    if (preCount === 0) {
+      return;
+    }
+    const singleRef = this.preStepEnteringBossRef;
+    this.preStepEnteringBossRef = null;
+    this.preStepEnteringBossCount = 0;
+    if (this.bossHudNeedsPostStepResync) {
+      return;
+    }
+    if (preCount === 1 && singleRef !== null) {
+      if (singleRef.hp > 0 && !isBossEntering(singleRef)) {
+        this.bossHudNeedsPostStepResync = true;
+      }
+      return;
+    }
+    const ashers = this.sim.ashers;
+    let postEntering = 0;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (a && a.isBoss && a.hp > 0 && isBossEntering(a)) {
+        postEntering += 1;
+      }
+    }
+    if (postEntering < preCount) {
+      this.bossHudNeedsPostStepResync = true;
+    }
+  }
+
   private capturePreStepAsherSnapshots(): void {
     if (this.preStepAsherById.size > 0) {
       this.preStepAsherById.clear();
@@ -8317,9 +8388,13 @@ export class AshtideScene extends Phaser.Scene {
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
+    this.preStepEnteringBossRef = null;
+    this.preStepEnteringBossCount = 0;
     const ashers = this.sim.ashers;
-    // [R38-7] Reuse same-tick Boss cache instead of unconditionally running a 200-asher Loop 1 on non-Boss / 1-Boss ticks
-    this.syncBossCacheForCurrentTick();
+    // [R38-7 + R41-F5] Reuse same-tick Boss cache (and skip redundant stale 0-Boss scan on multi-tick frames) instead of running a 200-asher Loop 1
+    if (!this.canSkipStaleZeroBossCacheScan()) {
+      this.syncBossCacheForCurrentTick();
+    }
     let hasClimaxBoss = false;
     if (this.bossCacheLivingBossCount === 1) {
       const singleBoss = this.bossInputScratch.activeBoss;
@@ -8348,6 +8423,15 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPrePierceBlockShieldId(a.id, a.x, a.y);
       }
       if (a.isBoss) {
+        if (this.bossCacheLivingBossCount === 0) {
+          this.zeroBossVerifiedTick = -1;
+          this.zeroBossVerifiedAsherLen = -1;
+          this.bossCacheLivingBossCount = -1;
+        }
+        if (isBossEntering(a)) {
+          this.preStepEnteringBossRef = this.preStepEnteringBossCount === 0 ? a : null;
+          this.preStepEnteringBossCount += 1;
+        }
         const tbKey = a.tidebringerId ?? a.kind;
         const tbDef = Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, tbKey)
           ? TIDEBRINGER_BY_ID[tbKey as TidebringerId]
@@ -13203,6 +13287,10 @@ export class AshtideScene extends Phaser.Scene {
     this.bossCacheAsherLen = -1;
     this.bossCacheLivingBossCount = -1;
     this.bossHudNeedsPostStepResync = false;
+    this.zeroBossVerifiedTick = -1;
+    this.zeroBossVerifiedAsherLen = -1;
+    this.preStepEnteringBossRef = null;
+    this.preStepEnteringBossCount = 0;
     this.renderWorldHasActiveBossScan = false;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
@@ -16010,6 +16098,15 @@ export class AshtideScene extends Phaser.Scene {
     let tickHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
     let tickCounterplayBreakKind: 0 | 1 | 2 = 0;
     let enteredOverheatThisTick = false;
+    // [Commit #81B / R41-F5] Pre-flag boss_spawn before resolveActiveRuleOverrideCached so same-tick Boss spawns never take the 0-Boss fast path
+    if (!this.bossHudNeedsPostStepResync) {
+      for (let bi = 0; bi < events.length; bi += 1) {
+        if (events[bi]?.type === 'boss_spawn') {
+          this.bossHudNeedsPostStepResync = true;
+          break;
+        }
+      }
+    }
     const activeRuleOverride = this.resolveActiveRuleOverrideCached();
     const activeRuleOverrideKind = activeRuleOverride?.kind;
     let sparkBurstsThisTick = 0;
@@ -18573,8 +18670,7 @@ export class AshtideScene extends Phaser.Scene {
               const isIronspineP1Shatter =
                 !shieldBackfired &&
                 !isBarrageInterrupt &&
-                (bossDef?.id === 'tidebringer-ironspine' ||
-                  ev.kind === 'tidebringer-ironspine') &&
+                (bossDef?.id ?? ev.kind) === 'tidebringer-ironspine' &&
                 resolvedFormIndex === 1 &&
                 preStep?.telegraphKind !== 'lunge_surge' &&
                 preStep?.telegraphKind !== 'ranged_barrage';
@@ -19446,7 +19542,10 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private detectBossShieldTetherSnaps(events: readonly SimEvent[], flashVisible: boolean): void {
-    // [R38-6] Gate on Boss cache so 0-boss kills do 0 scans and single-Boss kills inspect the cached Boss in O(1)
+    // [R38-6 + R41-F5] Gate on Boss cache so 0-boss kills do 0 scans and single-Boss kills inspect the cached Boss in O(1)
+    if (this.canSkipStaleZeroBossCacheScan()) {
+      return;
+    }
     this.syncBossCacheForCurrentTick();
     if (this.bossCacheLivingBossCount === 0) {
       return;
@@ -20638,12 +20737,19 @@ export class AshtideScene extends Phaser.Scene {
     const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
     const phaseDef = tbDef?.phases[phaseIdx];
     const staggerSec = phaseDef?.chargeInterrupt?.staggerSec ?? 0;
+    const isIronspineP1ShatterStagger =
+      tbDef?.id === 'tidebringer-ironspine' &&
+      phaseIdx === 0 &&
+      phaseDef?.chargeInterrupt === undefined &&
+      phaseDef?.shieldTether === undefined;
     const baseTotalTicks =
       staggerSec > 0
         ? Math.max(1, Math.round(staggerSec * TICK_RATE))
         : phaseDef?.shieldTether !== undefined
           ? TETHER_BREAK_STAGGER_TICKS
-          : DEFAULT_INTERRUPT_STAGGER_TICKS;
+          : isIronspineP1ShatterStagger
+            ? IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS
+            : DEFAULT_INTERRUPT_STAGGER_TICKS;
     const totalTicks = Math.max(ticks, baseTotalTicks);
     return clamp(ticks / totalTicks, 0, 1);
   }
@@ -21841,6 +21947,8 @@ export class AshtideScene extends Phaser.Scene {
       this.bossCacheLivingBossCount = hpTrailLivingBossCount;
       this.bossInputScratch.activeBoss = hpTrailFirstBoss;
       this.bossCacheAsherIndex = hpTrailLivingBossCount === 1 ? hpTrailFirstBossIdx : -1;
+      this.zeroBossVerifiedTick = -1;
+      this.zeroBossVerifiedAsherLen = -1;
       const liveAsherCount = this.sim.ashers.length;
       if (this.idStringCache.size > 0) {
         this.idCachePruneFrames += 1;
@@ -24497,6 +24605,8 @@ export class AshtideScene extends Phaser.Scene {
       this.bossCacheSimTick = this.sim.tick;
       this.bossCacheAsherLen = activeCount;
       this.bossCacheLivingBossCount = activeBossCount;
+      this.zeroBossVerifiedTick = -1;
+      this.zeroBossVerifiedAsherLen = -1;
       this.syncDamageNumberBossSilhouette(renderAlpha, firstLivingBoss);
 
       // Pass 2 (Non-Boss Ashers; collect tethered escorts into reusable scratch arrays so halos draw AFTER all fodder,
@@ -27508,6 +27618,8 @@ export class AshtideScene extends Phaser.Scene {
       this.bossCacheSimTick = -1;
       this.bossCacheAsherLen = -1;
       this.bossCacheLivingBossCount = -1;
+      this.zeroBossVerifiedTick = -1;
+      this.zeroBossVerifiedAsherLen = -1;
       this.bossInputScratch.activeBoss = null;
       return;
     }
@@ -27533,6 +27645,8 @@ export class AshtideScene extends Phaser.Scene {
     this.bossCacheLivingBossCount = livingBossCount;
     this.bossInputScratch.activeBoss = firstBoss;
     this.bossCacheAsherIndex = livingBossCount === 1 ? firstIdx : -1;
+    this.zeroBossVerifiedTick = -1;
+    this.zeroBossVerifiedAsherLen = -1;
   }
 
   private syncBossCacheForCurrentTick(): void {
@@ -27567,6 +27681,8 @@ export class AshtideScene extends Phaser.Scene {
         this.bossCacheSimTick = -1;
         this.bossCacheAsherLen = -1;
         this.bossCacheLivingBossCount = -1;
+        this.zeroBossVerifiedTick = -1;
+        this.zeroBossVerifiedAsherLen = -1;
       }
       this.bossInputScratch.tide = this.sim.tide;
       this.bossInputScratch.tideTick = this.sim.tideState.tideTick;
@@ -27633,12 +27749,34 @@ export class AshtideScene extends Phaser.Scene {
     return def?.phases[boss.formIndex - 1]?.ruleOverride ?? null;
   }
 
+  private canSkipStaleZeroBossCacheScan(): boolean {
+    // [Commit #81B R2 / R41-F5] On post-step 0-Boss ticks verified by update() before renderWorld(),
+    // skip redundant 200-entity full scan ONLY when sim.tick & sim.ashers.length strictly match the
+    // update()-verified 0-Boss step (so no-event ashers.push(boss) or direct external stepSim/consumeSimEvents
+    // calls always fall back safely to full scan).
+    const sim = this.sim;
+    if (
+      !sim ||
+      this.bossCacheLivingBossCount !== 0 ||
+      this.bossHudNeedsPostStepResync ||
+      this.bossCacheAshersRef !== sim.ashers ||
+      this.bossInputScratch.tide !== sim.tide ||
+      this.bossCacheSimTick < 0 ||
+      sim.tick <= this.bossCacheSimTick ||
+      sim.tick !== this.zeroBossVerifiedTick ||
+      sim.ashers.length !== this.zeroBossVerifiedAsherLen
+    ) {
+      return false;
+    }
+    return !this.bossPresentation.getState().bar.visible;
+  }
+
   private resolveActiveRuleOverrideCached(): TidebringerRuleOverride | null {
     if (this.renderWorldHasActiveBossScan) {
       return getActiveTidebringerRuleOverrideFromAshers(this.activeBossScratch);
     }
     const ashers = this.sim.ashers;
-    if (ashers.length === 0) {
+    if (ashers.length === 0 || this.canSkipStaleZeroBossCacheScan()) {
       return null;
     }
     this.syncBossCacheForCurrentTick();
@@ -27784,11 +27922,62 @@ export class AshtideScene extends Phaser.Scene {
       const auraTickColor = flashVisible ? 0xa5f3fc : 0x5cc2e2;
       const auraTickAlpha = flashVisible ? 0.78 + 0.17 * auraFlashIntensity : 0.9;
       const tick = 8;
+      const tickBack = tick + 1.1;
+      const tickBackW = 2.2 + BOSS_RING_BACKING_EXTRA_W;
+      const lx = cx - auraRadius;
+      const rx = cx + auraRadius;
+      const ty = cy - auraRadius;
+      const by = cy + auraRadius;
       if (typeof g.fillTriangle === 'function') {
+        // [Commit #81B / R41-F3(b)] Pass-1 dark 0x0d1015@0.85 tick backings (+2.2px width, ±1.1px axial) via fillThickLineFast (zero strokePath, preserves 4 foreground rect ticks)
+        fillThickLineFast(
+          g,
+          lx,
+          cy - tickBack,
+          lx,
+          cy + tickBack,
+          tickBackW,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_RING_BACKING_ALPHA,
+          auraClip,
+        );
+        fillThickLineFast(
+          g,
+          rx,
+          cy - tickBack,
+          rx,
+          cy + tickBack,
+          tickBackW,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_RING_BACKING_ALPHA,
+          auraClip,
+        );
+        fillThickLineFast(
+          g,
+          cx - tickBack,
+          ty,
+          cx + tickBack,
+          ty,
+          tickBackW,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_RING_BACKING_ALPHA,
+          auraClip,
+        );
+        fillThickLineFast(
+          g,
+          cx - tickBack,
+          by,
+          cx + tickBack,
+          by,
+          tickBackW,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_RING_BACKING_ALPHA,
+          auraClip,
+        );
         g.fillStyle(auraTickColor, auraTickAlpha);
         fillClippedRectFast(
           g,
-          cx - auraRadius - 1.1,
+          lx - 1.1,
           cy - tick,
           2.2,
           tick * 2,
@@ -27796,7 +27985,7 @@ export class AshtideScene extends Phaser.Scene {
         );
         fillClippedRectFast(
           g,
-          cx + auraRadius - 1.1,
+          rx - 1.1,
           cy - tick,
           2.2,
           tick * 2,
@@ -27805,7 +27994,7 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(
           g,
           cx - tick,
-          cy - auraRadius - 1.1,
+          ty - 1.1,
           tick * 2,
           2.2,
           auraClip,
@@ -27813,7 +28002,7 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(
           g,
           cx - tick,
-          cy + auraRadius - 1.1,
+          by - 1.1,
           tick * 2,
           2.2,
           auraClip,
@@ -27823,50 +28012,42 @@ export class AshtideScene extends Phaser.Scene {
         const clipMaxX = auraClip.maxX;
         const clipMinY = auraClip.minY;
         const clipMaxY = auraClip.maxY;
+        // Pass-1: Canvas2D 0x0d1015@0.85 dark tick backings strictly clipped via CLIP_SEG_SCRATCH
+        let hasBackTick = false;
+        for (let tIdx = 0; tIdx < 4; tIdx += 1) {
+          const sx0 = tIdx === 0 ? lx : tIdx === 1 ? rx : cx - tickBack;
+          const sy0 = tIdx === 0 || tIdx === 1 ? cy - tickBack : tIdx === 2 ? ty : by;
+          const sx1 = tIdx === 0 ? lx : tIdx === 1 ? rx : cx + tickBack;
+          const sy1 = tIdx === 0 || tIdx === 1 ? cy + tickBack : tIdx === 2 ? ty : by;
+          if (clipSegmentLiangBarsky(sx0, sy0, sx1, sy1, clipMinX, clipMaxX, clipMinY, clipMaxY)) {
+            if (!hasBackTick) {
+              g.lineStyle(tickBackW, BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA);
+              g.beginPath();
+              hasBackTick = true;
+            }
+            g.moveTo(CLIP_SEG_SCRATCH[0]!, CLIP_SEG_SCRATCH[1]!);
+            g.lineTo(CLIP_SEG_SCRATCH[2]!, CLIP_SEG_SCRATCH[3]!);
+          }
+        }
+        if (hasBackTick) {
+          g.strokePath();
+        }
+        // Pass-2: Canvas2D foreground luminous cardinal ticks strictly clipped via CLIP_SEG_SCRATCH
         let hasTick = false;
-        const lx = cx - auraRadius;
-        const rx = cx + auraRadius;
-        const ty = cy - auraRadius;
-        const by = cy + auraRadius;
-        const vy0 = clamp(cy - tick, clipMinY, clipMaxY);
-        const vy1 = clamp(cy + tick, clipMinY, clipMaxY);
-        const hx0 = clamp(cx - tick, clipMinX, clipMaxX);
-        const hx1 = clamp(cx + tick, clipMinX, clipMaxX);
-        if (lx >= clipMinX && lx <= clipMaxX && vy1 > vy0) {
-          if (!hasTick) {
-            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-            g.beginPath();
-            hasTick = true;
+        for (let tIdx = 0; tIdx < 4; tIdx += 1) {
+          const sx0 = tIdx === 0 ? lx : tIdx === 1 ? rx : cx - tick;
+          const sy0 = tIdx === 0 || tIdx === 1 ? cy - tick : tIdx === 2 ? ty : by;
+          const sx1 = tIdx === 0 ? lx : tIdx === 1 ? rx : cx + tick;
+          const sy1 = tIdx === 0 || tIdx === 1 ? cy + tick : tIdx === 2 ? ty : by;
+          if (clipSegmentLiangBarsky(sx0, sy0, sx1, sy1, clipMinX, clipMaxX, clipMinY, clipMaxY)) {
+            if (!hasTick) {
+              g.lineStyle(2.2, auraTickColor, auraTickAlpha);
+              g.beginPath();
+              hasTick = true;
+            }
+            g.moveTo(CLIP_SEG_SCRATCH[0]!, CLIP_SEG_SCRATCH[1]!);
+            g.lineTo(CLIP_SEG_SCRATCH[2]!, CLIP_SEG_SCRATCH[3]!);
           }
-          g.moveTo(lx, vy0);
-          g.lineTo(lx, vy1);
-        }
-        if (rx >= clipMinX && rx <= clipMaxX && vy1 > vy0) {
-          if (!hasTick) {
-            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-            g.beginPath();
-            hasTick = true;
-          }
-          g.moveTo(rx, vy0);
-          g.lineTo(rx, vy1);
-        }
-        if (ty >= clipMinY && ty <= clipMaxY && hx1 > hx0) {
-          if (!hasTick) {
-            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-            g.beginPath();
-            hasTick = true;
-          }
-          g.moveTo(hx0, ty);
-          g.lineTo(hx1, ty);
-        }
-        if (by >= clipMinY && by <= clipMaxY && hx1 > hx0) {
-          if (!hasTick) {
-            g.lineStyle(2.2, auraTickColor, auraTickAlpha);
-            g.beginPath();
-            hasTick = true;
-          }
-          g.moveTo(hx0, by);
-          g.lineTo(hx1, by);
         }
         if (hasTick) {
           g.strokePath();
@@ -27923,8 +28104,8 @@ export class AshtideScene extends Phaser.Scene {
           const startX = cx + side * r * 0.84;
           const startY = cy + r * 0.08;
 
-          // Dark backing rail + high-contrast segmented energy tether beam (strictly clipped inside highway & Boss HUD bounds)
-          fillThickLineFast(g, startX, startY, ex, ey, 6.4, 0x0b1622, 0.62, groundClip);
+          // Dark backing rail ([Commit #81B / R41-F3(a)] keep 0x0b1622 identity, lift alpha 0.62 -> 0.90 for WCAG >= 3.67:1 over #FFFDF7 & >= 4.11:1 over #bc8025)
+          fillThickLineFast(g, startX, startY, ex, ey, 6.4, 0x0b1622, 0.9, groundClip);
           fillThickLineFast(g, startX, startY, ex, ey, 3.2, beamColor, beamAlpha, groundClip);
 
           // 3 traveling energy tether nodes along beam (static when steady)
@@ -31544,15 +31725,18 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x7dd3fc
               : 0x5cc2e2
             : 0x94a3b8;
+          // [Commit #81B / R41-F3(c)] Widen 0x0b0e14@0.90 trough (+5.4px radial, ±1.1px angular) to enclose both outer (1.6px) & inner (1.2px) rims with >= 1.1px dark margin
+          const troughBackW = troughW + 5.4;
+          const troughAnglePad = 1.1 / Math.max(1, arcR);
           drawPolyArcFast(
             g,
             cx,
             cy,
             arcR,
-            arcStart,
-            arcEnd,
+            arcStart - troughAnglePad,
+            arcEnd + troughAnglePad,
             arcSegs,
-            troughW,
+            troughBackW,
             0x0b0e14,
             0.9,
             bossHudClip,
@@ -31617,6 +31801,18 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0xfef08a
                   : 0xe5c87b;
               const tipAlpha = flashVisible ? 0.88 + 0.1 * teleFlashIntensity : 0.84;
+              // [Commit #81B / R41-F3(c)] Pass-1 0x0d1015@0.88 dark backing (+2.2px width, ±1.1px radial) under protruding >=75% near-break tip
+              fillThickLineFast(
+                g,
+                cx + cosT * (tipInnerR - 1.1),
+                cy + sinT * (tipInnerR - 1.1),
+                cx + cosT * (tipOuterR + 1.1),
+                cy + sinT * (tipOuterR + 1.1),
+                3.0 + BOSS_RING_BACKING_EXTRA_W,
+                BOSS_RING_BACKING_COLOR,
+                0.88,
+                bossHudClip,
+              );
               fillThickLineFast(
                 g,
                 cx + cosT * tipInnerR,
@@ -37299,6 +37495,8 @@ export class AshtideScene extends Phaser.Scene {
     if (activeBossOverride === undefined) {
       if (this.renderWorldHasActiveBossScan) {
         boss = this.activeBossScratch.length > 0 ? this.activeBossScratch[0]! : null;
+      } else if (this.canSkipStaleZeroBossCacheScan()) {
+        boss = null;
       } else {
         this.syncBossCacheForCurrentTick();
         boss = this.bossInputScratch.activeBoss;
