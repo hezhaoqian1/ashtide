@@ -5359,6 +5359,7 @@ export class AshtideScene extends Phaser.Scene {
     equippedTurretIndex: number;
     unlockedTurretMask: number;
     affordableTurretMask: number;
+    isTouchMode: boolean;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
@@ -5370,6 +5371,7 @@ export class AshtideScene extends Phaser.Scene {
     equippedTurretIndex: 0,
     unlockedTurretMask: 0,
     affordableTurretMask: 0,
+    isTouchMode: false,
   };
   private readonly showcaseHitAudioScratch = {
     isCrit: false,
@@ -5387,6 +5389,7 @@ export class AshtideScene extends Phaser.Scene {
   private cachedShowcaseActionRestartArmed = false;
   private cachedShowcaseActionReadOnly = false;
   private cachedShowcaseActionDevTurretId: TurretId | null = null;
+  private cachedShowcaseActionTouchMode = false;
   private cachedShowcaseRosterMetaRevision = -1;
   private cachedShowcaseRosterReadOnly = false;
   private cachedShowcaseRosterDevTurretId: TurretId | null = null;
@@ -17691,6 +17694,11 @@ export class AshtideScene extends Phaser.Scene {
               if (ev.counterplayBreak === true) {
                 // [Commit #79A] Cease-fire vent-deflect counterplay success: cool-cyan relief rings,
                 // 8 upward coolant sparks, positive callout, bright playHeatVent(true), & suppress punitive scorch blast/SFX.
+                // Reticle counterplay-break Kind 2 (Crystalline Cyan) strictly requires authoritative counterplayBreak === true
+                // while preserving Kind 1 (charge_interrupt Imperial Gold) priority on the same tick.
+                if (tickCounterplayBreakKind !== 1) {
+                  tickCounterplayBreakKind = 2;
+                }
                 const reliefCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
                 const ventCoreCyan = flashVisible ? 0xbae6fd : 0x8ec5df;
                 this.considerCustomShake(1.4, -Math.PI / 2, 80);
@@ -39453,6 +39461,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedShowcaseActionRestartArmed = false;
     this.cachedShowcaseActionReadOnly = false;
     this.cachedShowcaseActionDevTurretId = null;
+    this.cachedShowcaseActionTouchMode = false;
     this.cachedShowcaseRosterMetaRevision = -1;
     this.cachedShowcaseRosterReadOnly = false;
     this.cachedShowcaseRosterDevTurretId = null;
@@ -39467,6 +39476,7 @@ export class AshtideScene extends Phaser.Scene {
   ): ShowcaseActionState {
     const readOnly = this.isMetaPersistenceDisabled();
     const devTurretId = this.getReadOnlySelectedTurretId();
+    const isTouchMode = this.touchTracker.isTouchModeActive();
     if (
       this.cachedShowcaseActionState !== null &&
       this.cachedShowcaseActionTurretId === turretId &&
@@ -39475,7 +39485,8 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedShowcaseActionActiveMidRun === activeMidRunProgress &&
       this.cachedShowcaseActionRestartArmed === restartArmed &&
       this.cachedShowcaseActionReadOnly === readOnly &&
-      this.cachedShowcaseActionDevTurretId === devTurretId
+      this.cachedShowcaseActionDevTurretId === devTurretId &&
+      this.cachedShowcaseActionTouchMode === isTouchMode
     ) {
       return this.cachedShowcaseActionState;
     }
@@ -39493,6 +39504,7 @@ export class AshtideScene extends Phaser.Scene {
       activeMidRunProgress,
       restartArmed,
       readOnly,
+      isTouchMode,
     });
     this.cachedShowcaseActionState = actionState;
     this.cachedShowcaseActionTurretId = turretId;
@@ -39502,6 +39514,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedShowcaseActionRestartArmed = restartArmed;
     this.cachedShowcaseActionReadOnly = readOnly;
     this.cachedShowcaseActionDevTurretId = devTurretId;
+    this.cachedShowcaseActionTouchMode = isTouchMode;
     return actionState;
   }
 
@@ -40798,16 +40811,18 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedShowcaseRosterTurretId = def.id;
     }
 
+    const isTouchMode = this.touchTracker.isTouchModeActive();
     this.showcaseRenderOptsScratch.flashEnabled = this.accessibility.flashEnabled;
     this.showcaseRenderOptsScratch.flashIntensity = this.accessibility.flashIntensity;
     this.showcaseRenderOptsScratch.visualTimeMs = state.elapsedMs;
     this.showcaseRenderOptsScratch.launchButtonTone = actionState.launchTone;
     this.showcaseRenderOptsScratch.showTurretSwitchers = true;
+    this.showcaseRenderOptsScratch.isTouchMode = isTouchMode;
     drawTurretShowcaseModal(g, state, this.showcaseRenderOptsScratch);
 
     // Touch tactile press feedback on Showcase buttons (0 earcut, 0 alloc, WCAG >= 3.0:1 UI & >= 4.5:1 text)
     if (
-      this.touchTracker.isTouchModeActive() &&
+      isTouchMode &&
       this.armoryInputLockMs <= 0 &&
       (this.touchArmoryPressedTargetId === 'showcase_launch' ||
         this.touchArmoryPressedTargetId === 'showcase_close' ||

@@ -1647,6 +1647,159 @@ describe('Layout geometry non-overlap and containment', () => {
       expect((leftEdge + rightEdge) * 0.5).toBe(270);
     }
   });
+
+  it('Wave-26A: renders 2 flanking zero-earcut carousel chevrons around SHOWCASE_ROSTER_STRIP_RECT strictly in touch mode (count > 1) with exact y=749..755 bounds, WCAG >= 5.6:1, zero strobe, and 0 chevrons on desktop', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'preview');
+    const previewState = ctrl.getRenderState();
+    const unlockState: TurretShowcaseRenderState = { ...previewState, mode: 'unlock' };
+
+    const getStripBandTris = (tris: readonly RecordedTri[]): RecordedTri[] =>
+      tris
+        .filter((t) => {
+          const minY = Math.min(t.y0, t.y1, t.y2);
+          const maxY = Math.max(t.y0, t.y1, t.y2);
+          return minY >= 740 && maxY <= 765;
+        })
+        .sort((a, b) => Math.min(a.x0, a.x1, a.x2) - Math.min(b.x0, b.x1, b.x2));
+
+    const triVerticesSorted = (t: RecordedTri): Array<[number, number]> =>
+      (
+        [
+          [t.x0, t.y0],
+          [t.x1, t.y1],
+          [t.x2, t.y2],
+        ] as Array<[number, number]>
+      ).sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+
+    const baseOpts = {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+      activeTurretIndex: 1,
+      turretCount: 6,
+      equippedTurretIndex: 0,
+      unlockedTurretMask: (1 << 0) | (1 << 1),
+      affordableTurretMask: 1 << 2,
+    };
+
+    // 1. Desktop (omitted & explicit isTouchMode: false) draws 0 chevrons around strip
+    const recOmitted = createStrictRecorder();
+    drawTurretShowcaseModal(recOmitted.g, previewState, baseOpts);
+    expect(recOmitted.getForbiddenTotal()).toBe(0);
+    expect(getStripBandTris(recOmitted.tris)).toHaveLength(0);
+
+    const recDesktop = createStrictRecorder();
+    drawTurretShowcaseModal(recDesktop.g, previewState, { ...baseOpts, isTouchMode: false });
+    expect(recDesktop.getForbiddenTotal()).toBe(0);
+    expect(getStripBandTris(recDesktop.tris)).toHaveLength(0);
+    expect(recDesktop.tris.length).toBe(recOmitted.tris.length);
+
+    // 2. Touch mode (isTouchMode: true, count=6) draws exact 2 fillTriangle chevrons (preview & unlock modes)
+    for (const st of [previewState, unlockState]) {
+      const recTouch = createStrictRecorder();
+      drawTurretShowcaseModal(recTouch.g, st, { ...baseOpts, isTouchMode: true });
+      expect(recTouch.getForbiddenTotal()).toBe(0);
+      expect(recTouch.getNonFiniteArgs()).toBe(0);
+      expect(recTouch.getInvalidStyleArgs()).toBe(0);
+      expect(recTouch.tris.length).toBe(recDesktop.tris.length + 2);
+
+      const chevrons = getStripBandTris(recTouch.tris);
+      expect(chevrons).toHaveLength(2);
+
+      const [left, right] = chevrons;
+      // startX = 166, totalW = 208, endX = 374, cy = 752, y = 749..755
+      expect(triVerticesSorted(left!)).toEqual([
+        [152, 752],
+        [157, 749],
+        [157, 755],
+      ]);
+      expect(triVerticesSorted(right!)).toEqual([
+        [383, 749],
+        [383, 755],
+        [388, 752],
+      ]);
+
+      for (const ch of chevrons) {
+        const minX = Math.min(ch.x0, ch.x1, ch.x2);
+        const maxX = Math.max(ch.x0, ch.x1, ch.x2);
+        const minY = Math.min(ch.y0, ch.y1, ch.y2);
+        const maxY = Math.max(ch.y0, ch.y1, ch.y2);
+        expect(minY).toBe(SHOWCASE_ROSTER_STRIP_RECT.y);
+        expect(maxY).toBe(SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h);
+        expect(minY - (SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h)).toBe(5);
+        expect(759 - maxY).toBe(4);
+        expect(minX).toBeGreaterThan(SHOWCASE_MODAL_RECT.x);
+        expect(maxX).toBeLessThan(SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w);
+        expect(ch.color).toBe(0x94a3b8);
+        expect(ch.alpha).toBeCloseTo(0.9, 6);
+        expect(blendedContrast(ch.color, ch.alpha, ARMORY_SHOWCASE_COLORS.modalChassis)).toBeGreaterThanOrEqual(5.6);
+        expect(blendedContrast(ch.color, ch.alpha, 0x101722)).toBeGreaterThanOrEqual(5.6);
+      }
+      // Clear outer pip edges by 9px on both sides
+      expect(Math.max(left!.x0, left!.x1, left!.x2)).toBe(SHOWCASE_ROSTER_STRIP_RECT.x - 9);
+      expect(Math.min(right!.x0, right!.x1, right!.x2)).toBe(
+        SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w + 9,
+      );
+    }
+
+    // 3. Smaller count > 1 (count=3) tracks centered startX=220..320 cleanly
+    const rec3 = createStrictRecorder();
+    drawTurretShowcaseModal(rec3.g, previewState, {
+      ...baseOpts,
+      activeTurretIndex: 0,
+      turretCount: 3,
+      isTouchMode: true,
+    });
+    const chev3 = getStripBandTris(rec3.tris);
+    expect(chev3).toHaveLength(2);
+    expect(triVerticesSorted(chev3[0]!)).toEqual([
+      [206, 752],
+      [211, 749],
+      [211, 755],
+    ]);
+    expect(triVerticesSorted(chev3[1]!)).toEqual([
+      [329, 749],
+      [329, 755],
+      [334, 752],
+    ]);
+
+    // 4. Single-turret / clamped count === 1 emits 0 chevrons even in touch mode
+    for (const singleCount of [1, 0, -3, Number.NaN]) {
+      const recSingle = createStrictRecorder();
+      drawTurretShowcaseModal(recSingle.g, previewState, {
+        ...baseOpts,
+        activeTurretIndex: 0,
+        turretCount: singleCount,
+        isTouchMode: true,
+      });
+      expect(recSingle.getNonFiniteArgs()).toBe(0);
+      expect(getStripBandTris(recSingle.tris), `turretCount=${singleCount}`).toHaveLength(0);
+    }
+
+    // 5. Missing/out-of-range activeTurretIndex emits 0 chevrons even in touch mode
+    for (const badActive of [undefined, -1, 6, Number.NaN]) {
+      const recNoActive = createStrictRecorder();
+      drawTurretShowcaseModal(recNoActive.g, previewState, {
+        ...baseOpts,
+        activeTurretIndex: badActive,
+        isTouchMode: true,
+      });
+      expect(getStripBandTris(recNoActive.tris), `activeTurretIndex=${badActive}`).toHaveLength(0);
+    }
+
+    // 6. Zero-strobe steadiness across flash intensities and timestamps
+    const recF0 = createStrictRecorder();
+    const recF50 = createStrictRecorder();
+    const recF100 = createStrictRecorder();
+    drawTurretShowcaseModal(recF0.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+    drawTurretShowcaseModal(recF50.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 310 });
+    drawTurretShowcaseModal(recF100.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: true, flashIntensity: 1, visualTimeMs: 912 });
+    const stripTriSignature = (tris: readonly RecordedTri[]) =>
+      getStripBandTris(tris).map(({ x0, y0, x1, y1, x2, y2, color, alpha }) => ({ x0, y0, x1, y1, x2, y2, color, alpha }));
+    expect(stripTriSignature(recF50.tris)).toEqual(stripTriSignature(recF0.tris));
+    expect(stripTriSignature(recF100.tris)).toEqual(stripTriSignature(recF0.tris));
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -1113,6 +1113,7 @@ export class ProceduralSoundEngine {
     let tetherLockCount = 0;
     let tetherLockOverflow = false;
     let hasExplicitCounterplayTetherBreak = false;
+    let hasCounterplayHeatFlareVent = false;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -1213,6 +1214,15 @@ export class ProceduralSoundEngine {
           break;
         }
         case 'boss_ability':
+          if (
+            event.abilityKind === 'heat_flare' &&
+            event.phase !== 'telegraph' &&
+            'counterplayBreak' in event &&
+            event.counterplayBreak === true
+          ) {
+            hasCounterplayHeatFlareVent = true;
+            break;
+          }
           if (
             event.abilityKind === 'shield_tether' &&
             event.phase !== 'telegraph' &&
@@ -1408,6 +1418,9 @@ export class ProceduralSoundEngine {
     }
     if (shouldPlayBossTetherBreak) {
       this.playBossTetherBreak();
+    }
+    if (hasCounterplayHeatFlareVent) {
+      this.playHeatVent(true);
     }
     if (hasQuenchCone) {
       this.playQuenchCone(maxQuenchVentedHeat);
