@@ -15695,6 +15695,118 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(writes).toBe(0);
     }
   });
+
+  it('Wave-26C R13-A-3 [P2]: salvageCorruptedMetaSavePair restores truncated rawSelectedTurretId for staleness check so primary keeps its selection without masking genuinely stale monotonic axes', () => {
+    const backupRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_r13a3',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 280,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+
+    // 1. Primary matches all other monotonic axes and ONLY lost 'ridgebreaker' due to corrupted unlockedTurretIds: null (ash === backup.ash)
+    const primaryEqualAshRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r13a3_eq',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 280,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+    const eqSalvaged = salvageCorruptedMetaSavePair(primaryEqualAshRaw, backupRaw);
+    expect(eqSalvaged.data.selectedTurretId).toBe('ridgebreaker');
+    expect(eqSalvaged.data.unlockedTurretIds).toContain('ridgebreaker');
+    expect(eqSalvaged.data.ash).toBe(200);
+
+    const eqLoaded = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: primaryEqualAshRaw,
+        [META_SAVE_BACKUP_KEY]: backupRaw,
+      }),
+    );
+    expect(eqLoaded.status).toBe('repaired_corrupt');
+    expect(eqLoaded.data.selectedTurretId).toBe('ridgebreaker');
+    expect(eqLoaded.data.ash).toBe(200);
+
+    // 2. Same scenario with primary.ash < backup.ash (150 <= 200) -> still preserves primary selection and ash
+    const primaryLowerAshRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r13a3_low',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 280,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+    const lowSalvaged = salvageCorruptedMetaSavePair(primaryLowerAshRaw, backupRaw);
+    expect(lowSalvaged.data.selectedTurretId).toBe('ridgebreaker');
+    expect(lowSalvaged.data.ash).toBe(150);
+
+    // 3. Negative guard: primary genuinely lags .bak on runsCompleted (2 < 5) -> heals from .bak
+    const primaryStaleRunsRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r13a3_stale_runs',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 280,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 2, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+    const staleRuns = salvageCorruptedMetaSavePair(primaryStaleRunsRaw, backupRaw);
+    expect(staleRuns.data.selectedTurretId).toBe('ashrain');
+    expect(staleRuns.data.ash).toBe(200);
+
+    // 4. Negative guard: primary genuinely lags .bak on totalAshEarned (200 < 280) -> heals from .bak
+    const primaryStaleTotalRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_r13a3_stale_total',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 200,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: null,
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+    const staleTotal = salvageCorruptedMetaSavePair(primaryStaleTotalRaw, backupRaw);
+    expect(staleTotal.data.selectedTurretId).toBe('ashrain');
+    expect(staleTotal.data.ash).toBe(200);
+
+    // 5. Negative guard: .bak has an extra unlocked turret 'mawbore' beyond primary's rawSelectedTurretId ('ridgebreaker') -> heals from .bak
+    const backupExtraTurretRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_r13a3_mawbore',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 280,
+        selectedTurretId: 'mawbore',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 180 },
+      },
+    });
+    const staleTurret = salvageCorruptedMetaSavePair(primaryEqualAshRaw, backupExtraTurretRaw);
+    expect(staleTurret.data.selectedTurretId).toBe('mawbore');
+    expect(staleTurret.data.unlockedTurretIds).toContain('mawbore');
+    expect(staleTurret.data.ash).toBe(200);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
