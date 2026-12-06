@@ -25,10 +25,13 @@ import {
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getCryoHotFireRateMultExpansion,
+  getEmergencyBulkheadFireRateMultExpansion,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
   getTrenchBaffleIncomingMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
+  hasActiveNegativeStatusExpansion,
+  isBulkheadInvulnerableExpansion,
   isShieldBreakSuppressedExpansion,
   onAsherKilledExpansion,
   onBarrierAbsorbedExpansion,
@@ -41,12 +44,15 @@ import {
   pruneDeadPainShackles,
   releaseAsherEmberCharges,
   shouldTriggerOverheatExpansion,
+  stepAsherScorchBurnsExpansion,
   stepDeployablesExpansion,
   stepExpansionTickTimers,
   stepTurretPostFireExpansion,
   stepVacuumSlipstreamPullExpansion,
   triggerTrenchBaffleSpikesExpansion,
   tryRefundTerminalPierceExpansion,
+  tryTriggerEmergencyBulkheadExpansion,
+  updateSlagBleedCeaseStateExpansion,
   type ExpansionDamageCallbacks,
   type ExpansionDamageSource,
 } from './cardsExpansion.ts';
@@ -453,12 +459,18 @@ function isSameTickOffspringId(id: number): boolean {
 interface DamageAppliedOutcome {
   appliedDamage: number;
   clampedOrBlocked: boolean;
+  effectiveArmorShred?: number;
+  shieldBeforeHit?: number;
+  hardnessAtHit?: number;
 }
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
 const projHitOutcomeScratch = { rawDamage: 0, isCrit: false };
 const projHitAppliedScratch: DamageAppliedOutcome = {
   appliedDamage: 0,
   clampedOrBlocked: false,
+  effectiveArmorShred: 0,
+  shieldBeforeHit: 0,
+  hardnessAtHit: 0,
 };
 const projTickModsScratch = {
   snareDirectDamageMult: 1,
@@ -1747,13 +1759,20 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
     entered: true,
   });
 
-  if (cm.hasManualVentBarrier && state.hp > 0) {
+  if (cm.hasManualVentBarrier && state.hp > 0 && !isBulkheadInvulnerableExpansion(state)) {
     const rawSelfDmg = sanitizeFinite(cm.ventBarrierOverheatSelfDamage, 0, 0, 1_000_000);
     if (rawSelfDmg > 0) {
       const incomingMult = sanitizeFinite(cm.incomingDamageMultiplier, 1, 0, 100);
-      const selfDmg = round2(rawSelfDmg * incomingMult);
+      let selfDmg = round2(rawSelfDmg * incomingMult);
       if (selfDmg > 0) {
-        state.hp = normalizeHp(state.hp - selfDmg, state.maxHp);
+        const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
+        const candidateHp = normalizeHp(hpBefore - selfDmg, state.maxHp);
+        const savedByBulkhead = candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events, true);
+        if (savedByBulkhead) {
+          selfDmg = Math.max(0, round2(hpBefore - state.hp));
+        } else {
+          state.hp = candidateHp;
+        }
         state.tideState.breachedInTide += 1;
         const prevHullLoss = sanitizeFinite(
           state.tideState.hullLossInTide ?? 0,
@@ -1779,6 +1798,9 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           sourceY: turret.y,
           isSelfBurn: true,
         });
+        if (savedByBulkhead) {
+          return;
+        }
         if (state.hp <= 0) {
           triggerDefeat(state, events);
           return;
@@ -3173,6 +3195,9 @@ function applyDamageToAsher(
     if (outOutcome !== undefined) {
       outOutcome.appliedDamage = 0;
       outOutcome.clampedOrBlocked = true;
+      outOutcome.effectiveArmorShred = 0;
+      outOutcome.shieldBeforeHit = asher.shield;
+      outOutcome.hardnessAtHit = 0;
     }
     return;
   }
@@ -3241,8 +3266,13 @@ function applyDamageToAsher(
       0,
       0.95,
     );
+    const shredResDebuff =
+      (asher.shredResonanceTicksLeft ?? 0) > 0
+        ? clamp(sanitizeFinite(asher.shredResonanceReduction ?? 0, 0, 0, 1), 0, 1)
+        : 0;
+    const debuffedShieldDr = shredResDebuff > 0 ? Math.max(0, rawShieldDr - shredResDebuff) : rawShieldDr;
     const effectiveShieldDr =
-      rawShieldDr > 0 ? clamp(rawShieldDr * (1 - armorShred), 0, 0.95) : 0;
+      debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
       const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.62, 0.62, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
@@ -3306,6 +3336,9 @@ function applyDamageToAsher(
   if (outOutcome !== undefined) {
     outOutcome.appliedDamage = totalDamage;
     outOutcome.clampedOrBlocked = pendingTransition !== null;
+    outOutcome.effectiveArmorShred = armorShred;
+    outOutcome.shieldBeforeHit = prevShield;
+    outOutcome.hardnessAtHit = Math.max(hardnessAtHit, sanitizeFinite(asher.hardness, 0, 0, 1));
   }
   const armorMitigated = Math.max(0, rawDamage - (shieldDamage + hpDamage));
 
@@ -5980,7 +6013,8 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
             prevTierFireRateMult *
             tuningFireRateMult *
             (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-            getCryoHotFireRateMultExpansion(state);
+            getCryoHotFireRateMultExpansion(state) *
+            getEmergencyBulkheadFireRateMultExpansion(state);
           const prevEffectiveFireRate = sanitizeFinite(
             baseFireRate * prevFireRateMult,
             baseFireRate,
@@ -6579,7 +6613,8 @@ function fireTurretVolley(
     tierFireRateMult *
     tuningFireRateMult *
     (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-    getCryoHotFireRateMultExpansion(state, heatRatioBeforeShot);
+    getCryoHotFireRateMultExpansion(state, heatRatioBeforeShot) *
+    getEmergencyBulkheadFireRateMultExpansion(state);
   const heatPerShotMult =
     tierSpec.heatPerShotMult *
     lawHeatPerShotMult *
@@ -6684,6 +6719,8 @@ function stepTurret(
     state.phase === 'intermission' ? INTERMISSION_COOL_MULTIPLIER : 1;
   const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
   const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  let effectivePassiveCoolRate = 0;
+  updateSlagBleedCeaseStateExpansion(state, firedThisTick, wantsFire, overheatedBeforeThrottle);
 
   if (turret.overheated) {
     if (!firedThisTick && overheatedBeforeThrottle) {
@@ -6736,10 +6773,8 @@ function stepTurret(
         ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
         : 1;
     const expCoolMult = computeExpansionPassiveCoolMult(state);
-    turret.heat = Math.max(
-      0,
-      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult * FIXED_DT,
-    );
+    effectivePassiveCoolRate = coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult;
+    turret.heat = Math.max(0, currentHeat - effectivePassiveCoolRate * FIXED_DT);
   }
 
   syncTurretThrottleDerived(turret, state);
@@ -6868,6 +6903,8 @@ function stepTurret(
         overheatedBeforeThrottle,
         events,
         DEFAULT_EXPANSION_CALLBACKS,
+        effectivePassiveCoolRate,
+        currentHeat,
       );
     } finally {
       releaseActiveAuraEmitters(acquiredPostFireAuras);
@@ -6878,7 +6915,14 @@ function stepTurret(
 function computeEffectiveSnareMult(
   asher: Pick<
     Asher,
-    'snareTicksLeft' | 'snareSpeedMult' | 'quenchSlowTicksLeft' | 'quenchSlowSpeedMult' | 'kbResist'
+    | 'snareTicksLeft'
+    | 'snareSpeedMult'
+    | 'quenchSlowTicksLeft'
+    | 'quenchSlowSpeedMult'
+    | 'slagBleedSlowTicksLeft'
+    | 'slagBleedSlowSpeedMult'
+    | 'kbResist'
+    | 'hardness'
   >,
 ): number {
   const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
@@ -6906,6 +6950,15 @@ function computeEffectiveSnareMult(
       1,
     );
     mult = Math.min(mult, 1 - (1 - rawQuenchMult) * (1 - 0.5 * kbResist));
+  }
+  const slagTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.slagBleedSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (slagTicks > 0) {
+    const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
+    const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
+    mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
   }
   return mult;
 }
@@ -7516,6 +7569,18 @@ function resolveProjectileImpact(
     );
   }
   dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
+  if (em !== undefined && !isRicochetShot) {
+    if (em.hasSlagContagion === true && !hasActiveNegativeStatusExpansion(state, asher)) {
+      dmg *= sanitizeFinite(em.slagContagionCleanTargetMult ?? 0.85, 0.85, 0.05, 10);
+    }
+    if (
+      em.hasShredResonance === true &&
+      asher.shield <= 0 &&
+      Math.max(computeEffectiveHardness(asher), sanitizeFinite(asher.hardness, 0, 0, 1)) < clamp(sanitizeFinite(em.shredResonanceMinHardness ?? 0.4, 0.4, 0, 1), 0, 1) - 1e-9
+    ) {
+      dmg *= sanitizeFinite(em.shredResonanceSoftTargetMult ?? 0.88, 0.88, 0.05, 10);
+    }
+  }
 
   if (projTickModsScratch.snareActive) {
     asher.snareTicksLeft = Math.max(
@@ -7612,6 +7677,9 @@ function applyProjectileHitDamage(
   app.volleyId = volleyId;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
+  projHitAppliedScratch.effectiveArmorShred = 0;
+  projHitAppliedScratch.shieldBeforeHit = 0;
+  projHitAppliedScratch.hardnessAtHit = 0;
   applyDamageToAsher(state, asher, app, events, projHitAppliedScratch);
 }
 
@@ -8074,6 +8142,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     projHitOutcomeScratch.isCrit = false;
     projHitAppliedScratch.appliedDamage = 0;
     projHitAppliedScratch.clampedOrBlocked = false;
+    projHitAppliedScratch.effectiveArmorShred = 0;
+    projHitAppliedScratch.shieldBeforeHit = 0;
+    projHitAppliedScratch.hardnessAtHit = 0;
     releaseActiveAuraEmitters(acquiredAuras);
   }
 }
@@ -8286,6 +8357,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           preHitX,
           preHitY,
           projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
+          projHitAppliedScratch,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -8577,6 +8649,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 preHitX,
                 preHitY,
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
+                projHitAppliedScratch,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -8825,6 +8898,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               preHitX,
               preHitY,
               projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
+              projHitAppliedScratch,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -9038,6 +9112,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 preHitX,
                 preHitY,
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
+                projHitAppliedScratch,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -9377,6 +9452,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             preHitX,
             preHitY,
             projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
+            projHitAppliedScratch,
           );
         }
         if (asher.hp <= 0) {
@@ -16793,7 +16869,9 @@ function separateMovingAshers(
     const mr = m.radius;
     const mvy = m.vy;
     const snareMult =
-      (m.snareTicksLeft ?? 0) > 0 || (m.quenchSlowTicksLeft ?? 0) > 0
+      (m.snareTicksLeft ?? 0) > 0 ||
+      (m.quenchSlowTicksLeft ?? 0) > 0 ||
+      (m.slagBleedSlowTicksLeft ?? 0) > 0
         ? computeEffectiveSnareMult(m)
         : 1;
     const baseStep = (mvy > m.speed ? mvy : m.speed) * snareMult * FIXED_DT;
@@ -17398,7 +17476,7 @@ function applyTurretHeatFlare(
   heatAdd: number,
   events: SimEvent[],
 ): void {
-  if (state.hp <= 0 || state.phase === 'defeat') {
+  if (state.hp <= 0 || state.phase === 'defeat' || isBulkheadInvulnerableExpansion(state)) {
     return;
   }
   let safeHeatAdd = sanitizeFinite(heatAdd, 0, 0, 1_000_000);
@@ -17439,7 +17517,7 @@ function applyRangedBarrageDamage(
   events: SimEvent[],
   projectileCount = 1,
 ): void {
-  if (state.hp <= 0 || state.phase === 'defeat') {
+  if (state.hp <= 0 || state.phase === 'defeat' || isBulkheadInvulnerableExpansion(state)) {
     return;
   }
   const safeBase = sanitizeFinite(rawDamage, 0, 0, 1_000_000);
@@ -17937,7 +18015,8 @@ function triggerHitCounterSalvo(
         tierFireRateMultNow *
         tuningFireRateMult *
         (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-        getCryoHotFireRateMultExpansion(state),
+        getCryoHotFireRateMultExpansion(state) *
+        getEmergencyBulkheadFireRateMultExpansion(state),
       baseFireRate,
       0.01,
       1_000,
@@ -17998,6 +18077,12 @@ function resolveEnemyAttackOnTurret(
   out.emittedHitEvent = null;
   if (state.hp <= 0 || state.phase === 'defeat') {
     out.blockedByAegis = false;
+    out.hullDamaged = false;
+    out.unspentHeatRefund = 0;
+    return out;
+  }
+  if (isBulkheadInvulnerableExpansion(state)) {
+    out.blockedByAegis = true;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;
     return out;
@@ -18066,16 +18151,27 @@ function resolveEnemyAttackOnTurret(
 
   let hullDamaged = false;
   if (remainingDmg > 0) {
-    state.hp = normalizeHp(state.hp - remainingDmg, state.maxHp);
-    state.tideState.breachedInTide += 1;
-    const prevHullLoss = sanitizeFinite(
-      state.tideState.hullLossInTide ?? 0,
-      0,
-      0,
-      1_000_000_000,
-    );
-    state.tideState.hullLossInTide = round2(prevHullLoss + remainingDmg);
-    hullDamaged = true;
+    const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
+    const candidateHp = normalizeHp(hpBefore - remainingDmg, state.maxHp);
+    if (candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events)) {
+      const realizedLoss = Math.max(0, round2(hpBefore - state.hp));
+      remainingDmg = realizedLoss;
+      state.tideState.breachedInTide += 1;
+      const prevHullLoss = sanitizeFinite(state.tideState.hullLossInTide ?? 0, 0, 0, 1_000_000_000);
+      state.tideState.hullLossInTide = round2(prevHullLoss + realizedLoss);
+      hullDamaged = realizedLoss > 0;
+    } else {
+      state.hp = candidateHp;
+      state.tideState.breachedInTide += 1;
+      const prevHullLoss = sanitizeFinite(
+        state.tideState.hullLossInTide ?? 0,
+        0,
+        0,
+        1_000_000_000,
+      );
+      state.tideState.hullLossInTide = round2(prevHullLoss + remainingDmg);
+      hullDamaged = true;
+    }
   } else if (safeRawDamage === 0 && isMeleeBreach) {
     state.tideState.breachedInTide += 1;
   }
@@ -19204,6 +19300,10 @@ export function stepSim(
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
     stepBurnZones(state, events);
+    if (state.expansionMods?.hasSlagContagion === true && state.phase === 'combat' && state.ashers.length > 0) {
+      const acquiredScorchAuras = collectActiveAuraEmitters(state);
+      try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
+    }
     if (pendingScorchWakeDeathHeat > 0) {
       flushScorchWakeNearDeathHeat(state, events);
     }
