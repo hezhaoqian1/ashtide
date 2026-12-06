@@ -387,6 +387,8 @@ export interface Projectile {
   vacuumLaneSpawned?: boolean;
   gearshiftBonusCrit?: number;
   hasDetonatedSlagMine?: boolean;
+  /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
+  terminalRefundsUsed?: number;
   /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
   consumed?: boolean;
 }
@@ -445,6 +447,11 @@ export interface PainShackleLink {
 export interface VacuumSlipstreamLane {
   readonly id: number; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number;
   readonly halfWidthPx: number; remainingTicks: number; readonly maxTicks: number; readonly createdAtTick: number;
+}
+
+export interface CinderletMine {
+  readonly id: number; x: number; y: number; fuseTicksLeft: number; readonly maxFuseTicks: number;
+  readonly blastRadiusPx: number; readonly damage: number; readonly armorShred: number; readonly createdAtTick: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -788,6 +795,25 @@ export interface ExpansionCardModifiers {
   slagMineEmpoweredDamage?: number; slagMineEmpoweredBlastRoadUnits?: number; slagMineEmpoweredArmorShred?: number;
   slagMineEmpoweredKnockbackRoadUnits?: number; slagMineBurnRadiusRoadUnits?: number;
   slagMineBurnDurationTicks?: number; slagMineBurnDps?: number; slagMineDirectDamageMult?: number;
+  // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
+  hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
+  cryoOverheatLockReductionRatio?: number;
+  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
+  terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
+  hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
+  cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
+  cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
+  cinderletDamageCap?: number; cinderletArmorShred?: number; cinderletMaxCritMultCap?: number;
+  cinderletMaxGlobal?: number;
+  hasTrenchBaffle?: boolean; trenchMeleeDamageMult?: number; trenchRangedDamageMult?: number;
+  trenchSpikeRadiusRoadUnits?: number; trenchSpikeDamage?: number; trenchSpikeArmorShred?: number;
+  trenchSpikeCooldownResetTicks?: number; trenchSpikeCooldownTicks?: number;
+  hasWeldDroneBay?: boolean; weldDroneCount?: number; weldIntervalTicks?: number;
+  weldTier0SpeedMult?: number; weldActiveFireSpanTicks?: number; weldBarrierGrant?: number;
+  weldBarrierCap?: number; weldMaxBarrierPerTide?: number; weldHullRepairAmount?: number;
+  weldMaxHullRepairPerTide?: number; weldCritChanceOverride?: number;
+  weldTimerTicks?: number; weldLastFireTick?: number;
+  weldBarrierGrantedInTide?: number; weldHullRepairedInTide?: number; weldPulseSeq?: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -1122,6 +1148,17 @@ export interface SlagMineDetonateEvent {
   readonly empowered: boolean; readonly hitCount: number; readonly eventSpan?: number;
 }
 
+export interface CinderletDetonateEvent {
+  readonly type: 'cinderlet_detonate'; readonly tick: number; readonly mineId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number; readonly damage: number;
+  readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface TrenchSpikeEvent {
+  readonly type: 'trench_spike'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1153,7 +1190,9 @@ export type SimEvent =
   | FurnaceBlastEvent
   | ResonanceCraterEvent
   | CapacitorStrikeEvent
-  | SlagMineDetonateEvent;
+  | SlagMineDetonateEvent
+  | CinderletDetonateEvent
+  | TrenchSpikeEvent;
 
 export interface SimState {
   seed: number;
@@ -1178,6 +1217,7 @@ export interface SimState {
   deployables: DeployableEntity[];
   painShackles?: PainShackleLink[];
   vacuumLanes?: VacuumSlipstreamLane[];
+  cinderlets?: CinderletMine[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;
