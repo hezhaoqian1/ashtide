@@ -3363,7 +3363,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.62, 0.62, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
@@ -17788,6 +17788,7 @@ function applyCounterSalvoImpact(
   fillEffectiveCritStats(state);
   const totalCritChance =
     state.expansionMods?.hasCapacitorStrike === true ||
+    state.expansionMods?.hasTerminalExecution === true ||
     (state.expansionMods?.hasWeldDroneBay === true &&
       (state.expansionMods.weldCritChanceOverride ?? 0) <= 0)
       ? 0
@@ -18331,7 +18332,7 @@ function resolveEnemyAttackOnTurret(
 
   if ((remainingDmg > 0 || barrierAbsorbed > 0) && state.hp > 0 && isMeleeAttack && state.expansionMods?.hasTrenchBaffle === true) {
     const acquiredTrenchAuras = state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
-    try { triggerTrenchBaffleSpikesExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredTrenchAuras); }
+    try { triggerTrenchBaffleSpikesExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS, attacker.x); } finally { releaseActiveAuraEmitters(acquiredTrenchAuras); }
   }
 
   let unspentHeatRefund = 0;

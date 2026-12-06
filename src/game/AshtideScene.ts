@@ -15673,6 +15673,15 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.expansionMods?.hasRedlineGovernor === true
         ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
         : 0;
+    const terminalInitialPierceDelta =
+      this.sim.expansionMods?.hasTerminalExecution === true
+        ? Math.trunc(this.sim.expansionMods.terminalInitialPierceDelta ?? -1)
+        : 0;
+    let totalMainFires = 0;
+    for (let i = 0; i < events.length; i += 1) {
+      if (events[i]?.type === 'fire') totalMainFires += 1;
+    }
+    let fireOrdinal = 0;
     for (let i = 0; i < events.length; i += 1) {
       const ev0 = events[i];
       if (ev0?.type === 'kill') {
@@ -15890,12 +15899,20 @@ export class AshtideScene extends Phaser.Scene {
             hasRedlineFireThisTick = true;
           }
         }
+        const shotIdx = Math.max(0, Math.trunc(turretForFire.shotsFired) - totalMainFires) + fireOrdinal;
+        fireOrdinal += 1;
         const fireDelivery = ev0.delivery ?? turretForFire.spec.delivery ?? 'rapid_stream';
-        const extraRedlinePierce = fireInRedline ? redlineGovBonusPierce : 0;
+        const extraRedlinePierce =
+          fireInRedline && (fireDelivery !== 'rapid_stream' || (shotIdx & 1) === 0)
+            ? redlineGovBonusPierce
+            : 0;
         const firePierce =
           fireDelivery === 'delayed_mortar'
             ? 0
-            : Math.max(0, Math.trunc(turretForFire.spec.pierce)) + extraRedlinePierce;
+            : Math.max(
+                0,
+                Math.trunc(turretForFire.spec.pierce) + terminalInitialPierceDelta + extraRedlinePierce,
+              );
         const rayIdx = this.sameTickFireRayCount;
         let ray = this.sameTickFireRays[rayIdx];
         const rdx = Math.cos(ev0.angle);
@@ -16493,7 +16510,9 @@ export class AshtideScene extends Phaser.Scene {
         ev0?.type === 'trench_spike'
       ) {
         const displacesTargets =
-          ev0.type === 'resonance_crater' || (ev0.type === 'slag_mine_detonate' && ev0.empowered === true);
+          ev0.type === 'furnace_blast' ||
+          ev0.type === 'resonance_crater' ||
+          (ev0.type === 'slag_mine_detonate' && ev0.empowered === true);
         this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, ev0.radiusPx + 30);
         if (typeof ev0.eventSpan === 'number' && Number.isFinite(ev0.eventSpan)) {
           const startIdx = Math.max(0, i - Math.max(0, Math.trunc(ev0.eventSpan)));
@@ -19557,44 +19576,9 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       } else if (matchedProj.lifeTicks === 1 && matchedProj.isDeployableShot !== true) {
-        if (isShieldBlockTarget) {
-          const extraRedlinePierce =
-            matchedRedline && this.sim.expansionMods?.hasRedlineGovernor === true
-              ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
-              : 0;
-          if (
-            matchedProj.delivery === 'returning_blade' &&
-            matchedProj.bladePhase !== 'return' &&
-            matchedProj.pierceLeft < 0
-          ) {
-            const maxBladePierce =
-              matchedProj.bladeMaxPierce ?? Math.max(0, Math.trunc(this.sim.turret.spec.pierce));
-            if (maxBladePierce > piercedCount) {
-              out.canBePierceBlocked = true;
-            }
-          } else if (
-            matchedProj.delivery !== 'delayed_mortar' &&
-            matchedProj.delivery !== 'returning_blade' &&
-            matchedProj.pierceLeft === 0 &&
-            matchedProj.bouncedCount === 1 &&
-            matchedProj.x === matchedProj.prevX &&
-            matchedProj.y === matchedProj.prevY &&
-            Math.max(0, Math.trunc(this.sim.turret.spec.pierce)) + extraRedlinePierce > piercedCount
-          ) {
-            out.canBePierceBlocked = true;
-          }
-        }
-        this.setLiveTickProjMinNext(
-          matchedProj.id,
-          out.canBePierceBlocked
-            ? 1_000_000
-            : Math.max(this.getLiveTickProjMinNext(matchedProj.id), piercedCount + 1),
-        );
-        // If a surviving tick-1 projectile bounced in-place, deduct its matched budget from
-        // sameTickFireRays so trailing collinear Corpse Shrapnel cannot re-trigger Step 3.
+        let bestBounceRayIdx = -1;
         if (matchedProj.bouncedCount === 1 && this.sameTickFireRayCount > 0) {
           const rc = this.sameTickFireRayCount;
-          let bestBounceRayIdx = -1;
           let bestBouncePerpSq = 18 * 18;
           for (let r = 0; r < rc; r += 1) {
             const ray = this.sameTickFireRays[r];
@@ -19617,22 +19601,69 @@ export class AshtideScene extends Phaser.Scene {
               bestBounceRayIdx = r;
             }
           }
-          if (bestBounceRayIdx >= 0) {
-            const matchedBounceRay = this.sameTickFireRays[bestBounceRayIdx]!;
-            if (out.canBePierceBlocked) {
-              const consumedBudget = Math.max(1, matchedBounceRay.piercePerProj - piercedCount + 1);
-              matchedBounceRay.hitsRemaining = Math.max(
-                0,
-                matchedBounceRay.hitsRemaining - consumedBudget,
+        }
+        if (isShieldBlockTarget) {
+          const projDelivery = matchedProj.delivery ?? this.sim.turret.spec.delivery ?? 'rapid_stream';
+          const lastShotIdx = Math.max(0, Math.trunc(this.sim.turret.shotsFired) - 1);
+          const extraRedlinePierce =
+            matchedRedline &&
+            this.sim.expansionMods?.hasRedlineGovernor === true &&
+            (projDelivery !== 'rapid_stream' || (lastShotIdx & 1) === 0)
+              ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
+              : 0;
+          const terminalDelta =
+            this.sim.expansionMods?.hasTerminalExecution === true
+              ? Math.trunc(this.sim.expansionMods.terminalInitialPierceDelta ?? -1)
+              : 0;
+          const effectiveInitialPierce =
+            bestBounceRayIdx >= 0
+              ? this.sameTickFireRays[bestBounceRayIdx]!.piercePerProj
+              : Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + terminalDelta + extraRedlinePierce);
+          if (
+            matchedProj.delivery === 'returning_blade' &&
+            matchedProj.bladePhase !== 'return' &&
+            matchedProj.pierceLeft < 0
+          ) {
+            const maxBladePierce =
+              matchedProj.bladeMaxPierce ?? effectiveInitialPierce;
+            if (maxBladePierce > piercedCount) {
+              out.canBePierceBlocked = true;
+            }
+          } else if (
+            matchedProj.delivery !== 'delayed_mortar' &&
+            matchedProj.delivery !== 'returning_blade' &&
+            matchedProj.pierceLeft === 0 &&
+            matchedProj.bouncedCount === 1 &&
+            matchedProj.x === matchedProj.prevX &&
+            matchedProj.y === matchedProj.prevY &&
+            effectiveInitialPierce > piercedCount
+          ) {
+            out.canBePierceBlocked = true;
+          }
+        }
+        this.setLiveTickProjMinNext(
+          matchedProj.id,
+          out.canBePierceBlocked
+            ? 1_000_000
+            : Math.max(this.getLiveTickProjMinNext(matchedProj.id), piercedCount + 1),
+        );
+        // If a surviving tick-1 projectile bounced in-place, deduct its matched budget from
+        // sameTickFireRays so trailing collinear Corpse Shrapnel cannot re-trigger Step 3.
+        if (bestBounceRayIdx >= 0) {
+          const matchedBounceRay = this.sameTickFireRays[bestBounceRayIdx]!;
+          if (out.canBePierceBlocked) {
+            const consumedBudget = Math.max(1, matchedBounceRay.piercePerProj - piercedCount + 1);
+            matchedBounceRay.hitsRemaining = Math.max(
+              0,
+              matchedBounceRay.hitsRemaining - consumedBudget,
+            );
+          } else {
+            matchedBounceRay.hitsRemaining = Math.max(0, matchedBounceRay.hitsRemaining - 1);
+            if (matchedBounceRay.canBePierceBlocked && matchedBounceRay.projCount === 1) {
+              matchedBounceRay.minNextPiercedCount = Math.max(
+                matchedBounceRay.minNextPiercedCount,
+                piercedCount + 1,
               );
-            } else {
-              matchedBounceRay.hitsRemaining = Math.max(0, matchedBounceRay.hitsRemaining - 1);
-              if (matchedBounceRay.canBePierceBlocked && matchedBounceRay.projCount === 1) {
-                matchedBounceRay.minNextPiercedCount = Math.max(
-                  matchedBounceRay.minNextPiercedCount,
-                  piercedCount + 1,
-                );
-              }
             }
           }
         }
@@ -23638,7 +23669,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'combat' &&
       resEm !== undefined &&
       resEm.hasResonanceCrater === true &&
-      (resEm.resonanceAnchorExpireTick ?? -1) > this.sim.tick &&
+      (resEm.resonanceAnchorExpireTick ?? -1) >= this.sim.tick &&
       Number.isFinite(resEm.resonanceAnchorX) &&
       Number.isFinite(resEm.resonanceAnchorY)
     ) {
@@ -23651,10 +23682,10 @@ export class AshtideScene extends Phaser.Scene {
       this.resonanceOptScratch.mode = 'anchor';
       this.resonanceOptScratch.stacks = clamp(
         rawStacks,
-        1,
+        0,
         RESONANCE_REQUIRED_STACKS,
       );
-      this.resonanceOptScratch.alphaScale = rawStacks >= 1 ? 1 : 0.24;
+      this.resonanceOptScratch.alphaScale = 1;
       this.resonanceOptScratch.progress = lifeRatio < 0.25 ? clamp(1 - lifeRatio / 0.25, 0, 0.92) : 0;
       this.resonanceOptScratch.flashEnabled = flashVisible;
       this.resonanceOptScratch.flashIntensity = worldFlashIntensity;

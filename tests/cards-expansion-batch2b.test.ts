@@ -131,11 +131,11 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     rb.ashers.push(primary, near);
     const furnaceEvs = fireShots(rb, 1, TURRET_X, 420, 40);
     const blasts = furnaceEvs.filter((e): e is FurnaceBlastEvent => e.type === 'furnace_blast');
-    expect(blasts.length).toBe(1); expect(blasts[0]!.stacks).toBe(5); expect(blasts[0]!.damage).toBe(300);
+    expect(blasts.length).toBe(1); expect(blasts[0]!.stacks).toBe(5); expect(blasts[0]!.damage).toBe(280);
     expect(blasts[0]!.eventSpan).toBe(2);
     expect(blasts[0]!.radiusPx).toBeCloseTo(155 * ROAD_TO_WORLD_SCALE, 3);
-    expect(1000 - primary.hp).toBeCloseTo(135 + 300, 1);
-    expect(500 - near.hp).toBeCloseTo(300 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 45)), 1);
+    expect(1000 - primary.hp).toBeCloseTo(135 + 280, 1);
+    expect(500 - near.hp).toBeCloseTo(280 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 45)), 1);
 
     const alFull = makeRealTurret(2410, 'ashlance'); applyUpgradeCard(alFull, 'chassis-furnace-overpressure');
     for (let t = 0; t < 200 && !alFull.turret.overheated; t += 1) stepSim(alFull, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 3 });
@@ -492,10 +492,10 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!; const m24 = getCardVisualMeta('chassis-furnace-overpressure')!;
     const e24 = c24.ruleHook.effects[0]!;
     expect(e24.kind).toBe('furnace_overpressure_chamber');
-    if (e24.kind === 'furnace_overpressure_chamber') expect([e24.directDamageBonusPerStack, e24.blastDamagePerStack, e24.blastDamageCap]).toEqual([0.07, 60, 300]);
+    if (e24.kind === 'furnace_overpressure_chamber') expect([e24.directDamageBonusPerStack, e24.blastDamagePerStack, e24.blastDamageCap]).toEqual([0.07, 56, 280]);
     expect(c24.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'mawbore', 'ashrain', 'tidereel']);
     expect(c24.ruleHook.ruleChangeSummary).toContain('与熔芯泄爆/紧急泄压罩/红线稳压阀互斥');
-    expect(c24.ruleHook.ruleChangeSummary).toContain('+7%'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 300');
+    expect(c24.ruleHook.ruleChangeSummary).toContain('+7%'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 280');
     expect(m24.detailSummary).toContain('与熔芯泄爆/紧急泄压罩/红线稳压阀互斥');
     expect(m24.synergyPartnerIds).toContain('chassis-cold-bore-chamber'); expect(m24.synergyPartnerIds).not.toContain('survival-reactive-counterbarrage');
 
@@ -510,7 +510,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     al.expansionMods!.furnaceStacks = 5; al.expansionMods!.furnaceOverpressureArmed = true;
     const target = makeAsher({ id: 1, x: TURRET_X, y: 460, radius: 22, hp: 5000, maxHp: 5000 }); al.ashers.push(target);
     const alBlast = fireShots(al, 1, TURRET_X, 460, 40).find((e): e is FurnaceBlastEvent => e.type === 'furnace_blast')!;
-    expect(alBlast.damage).toBe(300); expect(5000 - target.hp).toBeCloseTo(37.5 * 1.35 + 300, 1);
+    expect(alBlast.damage).toBe(280); expect(5000 - target.hp).toBeCloseTo(37.5 * 1.35 + 280, 1);
   });
 
   it('[B2B-5] #38 widens anchor to 80u & lowers requiredStacks to 3 (cap 110, excludes mawbore/ashrain/cinderlob) so moving ash-dragger triggers crater', () => {
@@ -682,7 +682,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const e24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!.ruleHook.effects[0]!;
       expect(e24.kind).toBe('furnace_overpressure_chamber');
       if (e24.kind === 'furnace_overpressure_chamber') {
-        expect([e24.heatPerStack, e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred, e24.tier3SpreadAddDeg]).toEqual([10, 155, 60, 300, 0.55, 3]);
+        expect([e24.heatPerStack, e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred, e24.tier3SpreadAddDeg]).toEqual([10, 155, 56, 280, 0.55, 3]);
       }
       for (const [idx, tid] of (['ridgebreaker', 'ashlance'] as const).entries()) {
         const ts = makeRealTurret(9301 + idx, tid); ts.turret.spec = { ...ts.turret.spec, critChance: 0 };
@@ -799,7 +799,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       expect(c24.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'mawbore', 'ashrain', 'tidereel']);
       expect(applyUpgradeCard(makeRealTurret(9502, 'tidereel'), 'chassis-furnace-overpressure')).toBe(false);
       const e24 = c24.ruleHook.effects[0]!; expect(e24.kind).toBe('furnace_overpressure_chamber');
-      if (e24.kind === 'furnace_overpressure_chamber') expect([e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred]).toEqual([155, 60, 300, 0.55]);
+      if (e24.kind === 'furnace_overpressure_chamber') expect([e24.blastRadiusRoadUnits, e24.blastDamagePerStack, e24.blastDamageCap, e24.blastArmorShred]).toEqual([155, 56, 280, 0.55]);
 
       const rb = makeRealTurret(9503, 'ridgebreaker'); expect(applyUpgradeCard(rb, 'chassis-furnace-overpressure')).toBe(true);
       for (const [tier, expected] of [[3, false], [2, true], [1, true]] as const) {
@@ -830,7 +830,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const c30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
       expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('16%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
       const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
-      expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 300'); expect(c24.ruleHook.ruleChangeSummary).toContain('55% 破甲');
+      expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 280'); expect(c24.ruleHook.ruleChangeSummary).toContain('55% 破甲');
       expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.ruleHook.ruleChangeSummary).toContain('骤雨');
       const c44 = EXPANSION_CARD_BY_ID['ballistics-capacitor-strike']!; const m44 = getCardVisualMeta('ballistics-capacitor-strike')!;
       expect(c44.ruleHook.ruleChangeSummary).toContain('0.85 秒冷却内不计层'); expect(c44.ruleHook.ruleChangeSummary).not.toContain('预存');

@@ -5909,9 +5909,10 @@ export function drawResonanceCraterFx(
   if (fade <= 0.001 || alphaScale <= 0.001) return;
   const visFade = 1 - t * t;
   const isBright = alphaScale >= 0.99;
-  const safeStacks = Number.isFinite(opts.stacks) ? clamp(Math.floor(opts.stacks), 1, 3) : 1;
-  const stackRatio = (safeStacks - 1) * 0.5;
   const isDetonate = opts.mode === 'detonate';
+  const isCooldownAnchor = !isDetonate && Number.isFinite(opts.stacks) && Math.floor(opts.stacks) <= 0;
+  const safeStacks = isCooldownAnchor ? 0 : (Number.isFinite(opts.stacks) ? clamp(Math.floor(opts.stacks), 1, 3) : 1);
+  const stackRatio = safeStacks >= 1 ? (safeStacks - 1) * 0.5 : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
@@ -5951,6 +5952,16 @@ export function drawResonanceCraterFx(
       opts.bounds,
       true,
     );
+    return;
+  }
+
+  if (isCooldownAnchor) {
+    // [Q5] Active 0-stack cooldown anchor (enforces -18% off-anchor tax): dark-backed cool/dim slate-amber outer contour,
+    // 0 inner charge arcs, WCAG >= 3.0:1 over #22262e asphalt, Flash-OFF lum < 0.55, gentle Flash-ON delta (strobe-safe).
+    const coolRingColor = lerpColorHex(0xb8a28c, 0xcab6a0, effFlash);
+    const coolOuterW = lerp(1.7, 2.3, effFlash) * (0.76 + 0.24 * fade);
+    drawRingOutlineFast(g, opts.x, opts.y, outerR + 1, 12, coolOuterW + 2, 0x0d1015, visFade * 0.76, opts.bounds, true);
+    drawRingOutlineFast(g, opts.x, opts.y, outerR, 12, coolOuterW, coolRingColor, visFade * lerp(0.78, 0.88, effFlash), opts.bounds, true);
     return;
   }
 
@@ -6937,6 +6948,16 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
   const bedColor = lerpColorHex(0x423e12, 0x766e1e, effFlash);
   const ringOffColor = 0xc8bc3c, ringColor = lerpColorHex(ringOffColor, 0xfff48c, effFlash);
   const tendrilColor = lerpColorHex(0xb8c644, 0xeaff98, effFlash);
+
+  const explicitEmptyTargets =
+    (opts.targets !== undefined && opts.targets.length === 0) ||
+    (opts.targets === undefined &&
+      opts.targetCount !== undefined &&
+      Number.isFinite(opts.targetCount) &&
+      Math.floor(opts.targetCount) <= 0);
+  if (explicitEmptyTargets) {
+    return;
+  }
 
   if (alphaScale < 0.99) {
     const throttledAlpha = visFade * lerp(0.096, 0.108, effFlash) * clamp01(alphaScale / 0.24);

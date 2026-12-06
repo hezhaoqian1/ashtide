@@ -640,10 +640,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const hit1 = evs1.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 311)!;
     expect(hit1).toBeDefined();
     expect(hit1.bypassedShield).toBe(true);
-    expect(hit1.hpDamage).toBeCloseTo(62, 2);
-    expect(hit1.shieldDamage).toBeCloseTo(38 * (1 - 0.6 * 0.75), 2); // 20.9
-    expect(shielded.hp).toBeCloseTo(18, 2);
-    expect(shielded.shield).toBeCloseTo(179.1, 2);
+    expect(hit1.hpDamage).toBeCloseTo(48, 2);
+    expect(hit1.shieldDamage).toBeCloseTo(52 * (1 - 0.6 * 0.75), 2); // 28.6
+    expect(shielded.hp).toBeCloseTo(32, 2);
+    expect(shielded.shield).toBeCloseTo(171.4, 2);
 
     // 3. Subsequent Tier-2 shot kills the normal shielded asher DIRECTLY through its remaining >130 shield!
     sim.turret.fireCooldown = 0;
@@ -753,7 +753,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     )!;
     expect(honestHit).toBeDefined();
     expect(honestHit.bypassedShield).toBe(true);
-    expect(honestHit.hpDamage).toBeCloseTo(62, 2);
+    expect(honestHit.hpDamage).toBeCloseTo(48, 2);
 
     // 5. Active condition via pierce (Tier 1, piercedCount >= 1): 1st hit vs shielded gets no bypass (exempt from 0.94x), 2nd pierced hit gets full 42% shield bypass & bypassedShield=true!
     const pierceSim = createSimState(3104, {
@@ -775,8 +775,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(frontHit.hpDamage).toBeCloseTo(0, 4);
     expect(frontHit.shieldDamage).toBeCloseTo(100, 2);
     expect(backHit.bypassedShield).toBe(true);
-    expect(backHit.hpDamage).toBeCloseTo(62, 2);
-    expect(backHit.shieldDamage).toBeCloseTo(38, 2);
+    expect(backHit.hpDamage).toBeCloseTo(48, 2);
+    expect(backHit.shieldDamage).toBeCloseTo(52, 2);
 
     // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO 0.94x penalty, gains +25% armor shred, and bypassedShield stays undefined!
     const armoredOnly = makeTestAsher({
@@ -1955,9 +1955,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
-    expect(eff31.shieldBypassRatio).toBe(0.62);
+    expect(eff31.shieldBypassRatio).toBe(0.48);
     expect(eff31.unshieldedDamageMultiplier).toBe(0.9);
-    expect(meta31.detailSummary).toContain('62%');
+    expect(meta31.detailSummary).toContain('48%');
     expect(meta31.detailSummary).toContain('打无盾常怪降至 90%');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);

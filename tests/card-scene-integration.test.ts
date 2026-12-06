@@ -4296,9 +4296,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expect(clangSpy, `${kind}: exact 1 true clang`).toHaveBeenCalledTimes(1);
         const deflectRings = acc.impactRings.filter((r) => r.active && r.color === 0x7dd3fc);
         expect(deflectRings.length === 1 && Math.abs(deflectRings[0]!.y - aegisHits[1]!.y) < 1.5, `${kind}: single cyan deflect ring on ballistic hit`).toBe(true);
-        if (kind === 'resonance_crater' || kind === 'slag_mine_detonate') {
-          expect(bystander.y < 445 && hasDisplaced(acc, bystander.id) && hasDisplaced(acc, rayAegis.id), `${kind}: mid-tick displacement tracked`).toBe(true);
-        }
+        expect(bystander.y < 445 && hasDisplaced(acc, bystander.id) && hasDisplaced(acc, rayAegis.id), `${kind}: mid-tick displacement tracked`).toBe(true);
       }
 
       // 3. Zero impact on baseline 20-card hashSimState
@@ -4555,6 +4553,115 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         s.renderHud();
         expect(s.hudGfx.rects.filter(inPipPocket), `Suppressed during phase=${phase}`).toHaveLength(0);
       }
+    });
+
+    it('[Q5] gates #22 odd rapid_stream pierce VFX (sameTickFireRays + tick-1 #05 ricochet) & #33 terminalInitialPierceDelta, tracks #24 furnace_blast displacement, and renders #38 final-tick >= 0-stack dark-backed anchor', () => {
+      type Q5Scene = {
+        sim: SimState;
+        pointerDownLeft: boolean;
+        sameTickFireRays: Array<{ piercePerProj: number; canBePierceBlocked: boolean; inRedline: boolean }>;
+        sameTickFireRayCount: number;
+        midTickDisplacedIds: Int32Array;
+        midTickDisplacedCount: number;
+        impactRings: Array<{ active: boolean; color: number }>;
+        resonanceOptScratch: { stacks: number; alphaScale: number };
+        worldGfx: { resetStats: () => void; triangles: Array<{ color: number; alpha: number }> };
+        soundEngine: { playShieldBlockClang: () => void };
+        consumeSimEvents: (events: readonly SimEvent[]) => void;
+        syncRedlineProjectiles: (r: boolean, b?: boolean, l?: boolean) => void;
+        renderWorld: (alpha: number) => void;
+      };
+      // 1. #22 rapid_stream multi-fire sameTickFireRays parity: shotIdx 0 (even) -> base+1; shotIdx 1 (odd) -> base
+      const rain = mountScene('?cards=expansion&turret=ashrain');
+      const rAcc = rain as unknown as Q5Scene;
+      rAcc.sim.tide = 6; rAcc.sim.phase = 'combat'; rAcc.sim.tick = 100;
+      expect(applyUpgradeCard(rAcc.sim, 'chassis-redline-governor')).toBe(true);
+      rAcc.sim.turret.spec = { ...rAcc.sim.turret.spec, pierce: 0 };
+      rAcc.sim.turret.shotsFired = 2;
+      rAcc.sim.turret.heat = rAcc.sim.turret.spec.maxHeat * 0.8;
+      rAcc.sim.turret.inRedlineZone = true;
+      rAcc.consumeSimEvents([
+        { type: 'fire', tick: 100, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.8, inRedline: true, delivery: 'rapid_stream' },
+        { type: 'fire', tick: 100, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.81, inRedline: true, delivery: 'rapid_stream' },
+      ]);
+      expect(rAcc.sameTickFireRays[0]!.piercePerProj).toBe(1);
+      expect(rAcc.sameTickFireRays[0]!.canBePierceBlocked).toBe(true);
+      expect(rAcc.sameTickFireRays[1]!.piercePerProj).toBe(0);
+      expect(rAcc.sameTickFireRays[1]!.canBePierceBlocked).toBe(false);
+
+      // 2. #22 Step 1 tick-1 #05 inline-ricochet on odd rapid_stream redline shot -> 0 false clang/cyan deflect ring
+      const rico = mountScene('?cards=expansion&turret=ashrain');
+      const rcAcc = rico as unknown as Q5Scene;
+      rcAcc.sim.tide = 6; rcAcc.sim.phase = 'combat'; rcAcc.sim.tick = 101;
+      expect(applyUpgradeCard(rcAcc.sim, 'chassis-redline-governor')).toBe(true);
+      rcAcc.sim.turret.spec = { ...rcAcc.sim.turret.spec, pierce: 0 };
+      const aegis = makeTestAsher({ id: 9501, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 800, radius: 20, hp: 300, maxHp: 300, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true, hardness: 0.95 });
+      rcAcc.sim.ashers = [aegis];
+      rcAcc.sim.turret.shotsFired = 2; // single odd shot (pre-shot idx = 1)
+      rcAcc.sim.projectiles = [{
+        id: 9510, weaponId: 'ashrain', x: 270, y: 800, prevX: 270, prevY: 800, vx: 600, vy: -200, radius: 4,
+        damage: 18, baseDamage: 18, isCrit: false, inRedline: true, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 1, hitIds: [aegis.id], lifeTicks: 1, delivery: 'rapid_stream',
+      }];
+      const clangSpy = vi.spyOn(rcAcc.soundEngine, 'playShieldBlockClang');
+      rcAcc.consumeSimEvents([
+        { type: 'fire', tick: 101, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.8, inRedline: true, delivery: 'rapid_stream' },
+        { type: 'hit', tick: 101, targetId: aegis.id, x: 270, y: 800, damage: 10, shieldDamage: 10, hpDamage: 0, armorMitigated: 0, hardness: 0.95, flashMs: 60, angle: -Math.PI / 2, isCrit: false, piercedCount: 0 },
+      ]);
+      expect(clangSpy).toHaveBeenCalledTimes(0);
+      expect(rcAcc.impactRings.some((r) => r.active && r.color === 0x7dd3fc)).toBe(false);
+      // Fallback without sameTickFireRays still enforces odd rapid_stream parity
+      rcAcc.consumeSimEvents([
+        { type: 'hit', tick: 101, targetId: aegis.id, x: 270, y: 800, damage: 10, shieldDamage: 10, hpDamage: 0, armorMitigated: 0, hardness: 0.95, flashMs: 60, angle: -Math.PI / 2, isCrit: false, piercedCount: 0 },
+      ]);
+      expect(clangSpy).toHaveBeenCalledTimes(0);
+
+      // 3. #33 terminalInitialPierceDelta (-1) clamped on sameTickFireRays
+      const term = mountScene('?cards=expansion&turret=ridgebreaker');
+      const tAcc = term as unknown as Q5Scene;
+      tAcc.sim.tide = 6; tAcc.sim.phase = 'combat'; tAcc.sim.tick = 102;
+      const tEm = getOrCreateExpansionMods(tAcc.sim);
+      tEm.hasTerminalExecution = true; tEm.terminalInitialPierceDelta = -1;
+      const baseSpecPierce = Math.trunc(tAcc.sim.turret.spec.pierce);
+      tAcc.sim.turret.shotsFired = 1;
+      tAcc.consumeSimEvents([
+        { type: 'fire', tick: 102, weaponId: 'ridgebreaker', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.2, inRedline: false, delivery: 'pierce_slug' },
+      ]);
+      expect(tAcc.sameTickFireRays[0]!.piercePerProj).toBe(Math.max(0, baseSpecPierce - 1));
+
+      // 4. #24 furnace_blast sets displacesTargets so midTickDisplacedIds tracks pushed ashers
+      const fScene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const fAcc = fScene as unknown as Q5Scene;
+      fAcc.sim.tide = 6; fAcc.sim.phase = 'combat'; fAcc.sim.tick = 103;
+      fAcc.consumeSimEvents([
+        { type: 'hit', tick: 103, targetId: 9601, x: 295, y: 450, damage: 120, shieldDamage: 0, hpDamage: 120, armorMitigated: 0, hardness: 0, flashMs: 60, angle: 0, isCrit: false, piercedCount: 0 },
+        { type: 'furnace_blast', tick: 103, x: 270, y: 450, radiusPx: 116, stacks: 5, damage: 280, hitCount: 1, eventSpan: 1 },
+      ]);
+      let foundFurnaceDisp = false;
+      for (let k = 0; k < fAcc.midTickDisplacedCount; k += 1) if (fAcc.midTickDisplacedIds[k] === 9601) foundFurnaceDisp = true;
+      expect(foundFurnaceDisp).toBe(true);
+
+      // 5. #38 final-tick inclusive (>=) render & 0-stack cooldown anchor uses stacks=0, alphaScale=1
+      const r38 = mountScene('?cards=expansion&turret=ridgebreaker');
+      const a38 = r38 as unknown as Q5Scene;
+      a38.sim.phase = 'combat'; a38.sim.tick = 200; a38.sim.ashers = []; a38.sim.deployables = []; a38.sim.vacuumLanes = [];
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      const baseTris = a38.worldGfx.triangles.length;
+      const em38 = getOrCreateExpansionMods(a38.sim);
+      em38.hasResonanceCrater = true;
+      em38.resonanceAnchorX = 270; em38.resonanceAnchorY = 420;
+      em38.resonanceAnchorStacks = 0;
+      em38.resonanceAnchorExpireTick = 200; // exact final tick === sim.tick
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      expect(a38.worldGfx.triangles.length).toBeGreaterThan(baseTris);
+      expect(a38.worldGfx.triangles.some((t) => t.color === 0x0d1015)).toBe(true);
+      expect(a38.worldGfx.triangles.some((t) => t.color === 0xb8a28c || t.color === 0xcab6a0)).toBe(true);
+      em38.resonanceAnchorExpireTick = 199; // expired (tick - 1) -> not rendered
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      expect(a38.worldGfx.triangles.length).toBe(baseTris);
     });
   });
 });

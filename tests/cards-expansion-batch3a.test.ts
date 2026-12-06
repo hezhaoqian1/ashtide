@@ -7,6 +7,7 @@ import {
   EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta, type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import { applyExpansionConditionalDamageSoftCap } from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, ARMOR_MITIGATION_SCALE, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y, EXPANSION_IMPLEMENTED_CARDS, EXPANSION_MAX_BURN_ZONES, MAX_DEPLOYABLES,
@@ -116,7 +117,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
       const s = makeRealTurret(310, 'ridgebreaker', 5);
       expect(applyUpgradeCard(s, 'chassis-cryo-inversion-core')).toBe(true); expect(applyUpgradeCard(s, cid)).toBe(false);
     }
-    for (const cid of ['survival-emergency-purge-shield', 'survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'ballistics-capacitor-strike', 'ballistics-cluster-cinderlets', 'ballistics-terminal-execution', 'tide-split-harvest']) {
+    for (const cid of ['survival-emergency-purge-shield', 'survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'ballistics-capacitor-strike', 'ballistics-cluster-cinderlets', 'ballistics-terminal-execution', 'tide-split-harvest', 'ballistics-sniper-horizon', 'chassis-gearshift-surge']) {
       const s = makeRealTurret(320, 'ridgebreaker', 5);
       expect(applyUpgradeCard(s, 'survival-weld-drone-bay')).toBe(true); expect(applyUpgradeCard(s, cid)).toBe(false);
     }
@@ -352,7 +353,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(hp0 - s.hp).toBeCloseTo(62, 2);
     const spikes = ev1.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
     expect(spikes.length).toBe(1);
-    expect(spikes[0]!.radiusPx).toBeCloseTo(120 * ROAD_TO_WORLD_SCALE, 3);
+    expect(spikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
     expect(spikes[0]!.damage).toBeCloseTo(36 * tuningMult, 2);
     expect(spikes[0]!.hitCount).toBe(1);
     expect(300 - inRange.hp).toBeCloseTo(36 * tuningMult * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.58))), 1);
@@ -425,7 +426,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     // Zero crit even with #21 gearshift surge (+14%) & #12 sniper (+14% far crit)
     const cSim = makeSim(5902, { damage: 20, critChance: 0.9, heatPerShot: 0 }, 1);
-    applyUpgradeCard(cSim, 'chassis-gearshift-surge'); applyUpgradeCard(cSim, 'ballistics-sniper-horizon'); applyUpgradeCard(cSim, 'survival-weld-drone-bay');
+    applyUpgradeCard(cSim, 'chassis-gearshift-surge'); applyUpgradeCard(cSim, 'ballistics-sniper-horizon');
+    applyExpansionCardEffect(cSim, BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!.ruleHook.effects[0]!);
     cSim.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 150, hp: 5000, maxHp: 5000 }));
     stepSim(cSim, { aimX: TURRET_X, aimY: 150, holdFire: false, throttleTier: 2 });
     const cHits = fireOnce(cSim, TURRET_X, 150, 55, 2).filter((e): e is HitEvent => e.type === 'hit');
@@ -524,5 +526,126 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
       expect(Number.isFinite(stress.hp) && Number.isFinite(stress.turret.heat) && Number.isFinite(stress.cardMods.ventBarrierHp)).toBe(true);
     }
     expect(stress.kills).toBeGreaterThan(5);
+  });
+
+  it('[Q5] enforces #33 soft-cap/#15 no-crit/shield-block guard, #52 empty-pop no-CD & flank anchor, #39 overlap decay & mawbore falloff, #59 conflicts, and docs sync', () => {
+    // 1. #33 soft-cap guardrail (hasTerminalExecution enables 4.0x..5.5x anti-nuke soft-cap, solo & live)
+    const sc = makeRealTurret(53301, 'ashlance', 5);
+    const scBaseDmg = sc.turret.spec.damage;
+    expect(applyUpgradeCard(sc, 'ballistics-terminal-execution')).toBe(true);
+    const bossT = makeAsher({ id: 16, x: TURRET_X, y: 180, hp: 99999, maxHp: 99999, isBoss: true, entranceComplete: true });
+    const capped7x = applyExpansionConditionalDamageSoftCap(sc, bossT, scBaseDmg * 7.0, false, 1);
+    expect(capped7x).toBeGreaterThan(scBaseDmg * 4.0);
+    expect(capped7x).toBeLessThan(scBaseDmg * 5.5);
+    expect(applyUpgradeCard(sc, 'chassis-cold-bore-chamber')).toBe(true);
+    expect(applyUpgradeCard(sc, 'chassis-alternating-barrels')).toBe(true);
+    expect(applyUpgradeCard(sc, 'ballistics-sniper-horizon')).toBe(true);
+    sc.turret.heat = 0; sc.turret.shotsFired = 0;
+    sc.turret.spec = { ...sc.turret.spec, critMultiplier: 2.0, knockback: 0, pierce: 7 };
+    for (let i = 0; i < 6; i += 1) sc.ashers.push(makeAsher({ id: 10 + i, x: TURRET_X, y: 740 - i * 24, hp: 5000, maxHp: 5000 }));
+    sc.ashers.push(bossT);
+    const scHits = fireOnce(sc, TURRET_X, 140, 45).filter((e): e is HitEvent => e.type === 'hit' && e.targetId === bossT.id);
+    expect(scHits.length).toBe(1);
+    expect(scHits[0]!.isCrit).toBe(true);
+    expect(scHits[0]!.damage).toBeLessThanOrEqual(scBaseDmg * 2.0 * 5.5 + 0.05);
+
+    // 2. #33 + #15 counter-salvo cannot crit
+    const cs = makeRealTurret(53302, 'ridgebreaker', 5);
+    cs.turret.spec = { ...cs.turret.spec, critChance: 1.0, critMultiplier: 2.0 };
+    expect(applyUpgradeCard(cs, 'ballistics-terminal-execution')).toBe(true);
+    expect(applyUpgradeCard(cs, 'survival-reactive-counterbarrage')).toBe(true);
+    const attacker = makeAsher({ id: 20, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 30 });
+    const standby = makeAsher({ id: 21, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 });
+    cs.ashers.push(attacker, standby);
+    const csEvs = stepSim(cs, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    const csHits = csEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === standby.id);
+    expect(csHits.length).toBeGreaterThan(0);
+    expect(csHits.every((h) => !h.isCrit)).toBe(true);
+
+    // 3. #33 + #31 linear kill on intact slag-aegis (shieldBlocksPierce=true) does NOT refund pierce
+    const sb = makeRealTurret(53303, 'ridgebreaker', 5);
+    sb.turret.spec = { ...sb.turret.spec, damage: 100, pierce: 1, critChance: 0, knockback: 0 };
+    expect(applyUpgradeCard(sb, 'ballistics-terminal-execution')).toBe(true);
+    expect(applyUpgradeCard(sb, 'ballistics-casing-bypass')).toBe(true);
+    const shielder = makeAsher({ id: 30, kind: 'slag-aegis', archetype: 'armored', x: TURRET_X, y: 560, hp: 20, maxHp: 100, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true });
+    const rearGuard = makeAsher({ id: 31, x: TURRET_X, y: 480, hp: 500, maxHp: 500 });
+    sb.ashers.push(shielder, rearGuard);
+    fireOnce(sb, TURRET_X, 300, 35, 2);
+    expect(shielder.hp).toBe(0);
+    expect(rearGuard.hp).toBe(500);
+
+    // 4. #52 empty-pop consumes 0 CD & emits 0 events; left/right flank breaches anchor semicircle at clamped attacker.x (160u = 120px)
+    const tEmpty = makeSim(55201, { damage: 10 }, 3);
+    expect(applyUpgradeCard(tEmpty, 'survival-trench-baffle')).toBe(true);
+    tEmpty.ashers.push(makeAsher({ id: 40, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }));
+    const teEvs = stepSim(tEmpty, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(teEvs.filter((e) => e.type === 'trench_spike')).toHaveLength(0);
+    expect(tEmpty.expansionMods!.trenchSpikeCooldownTicks).toBe(0);
+
+    const tFlank = makeSim(55202, { damage: 10 }, 3);
+    expect(applyUpgradeCard(tFlank, 'survival-trench-baffle')).toBe(true);
+    const flankBuddy = makeAsher({ id: 42, x: ROAD_LEFT + 12, y: DEFENSE_LINE_Y - 80, hp: 200, maxHp: 200 });
+    tFlank.ashers.push(makeAsher({ id: 41, x: ROAD_LEFT + 10, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }), flankBuddy);
+    const tfEvs = stepSim(tFlank, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    const tfSpikes = tfEvs.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
+    expect(tfSpikes).toHaveLength(1);
+    expect(tfSpikes[0]!.x).toBeCloseTo(ROAD_LEFT + 30, 2);
+    expect(tfSpikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
+    expect(flankBuddy.hp).toBeCloseTo(164, 1);
+
+    // 3b. Right flank breach at x = ROAD_RIGHT - 10 anchors at ROAD_RIGHT - 30
+    const tFlankR = makeSim(55203, { damage: 10 }, 3);
+    expect(applyUpgradeCard(tFlankR, 'survival-trench-baffle')).toBe(true);
+    const flankBuddyR = makeAsher({ id: 44, x: ROAD_RIGHT - 12, y: DEFENSE_LINE_Y - 80, hp: 200, maxHp: 200 });
+    tFlankR.ashers.push(makeAsher({ id: 43, x: ROAD_RIGHT - 10, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }), flankBuddyR);
+    const tfREvs = stepSim(tFlankR, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    const tfRSpikes = tfREvs.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
+    expect(tfRSpikes).toHaveLength(1);
+    expect(tfRSpikes[0]!.x).toBeCloseTo(ROAD_RIGHT - 30, 2);
+    expect(flankBuddyR.hp).toBeCloseTo(164, 1);
+
+    // 5. #39 same-tick overlap decay (1.0 / 0.5 / 0.25 / 0x) & mawbore distance falloff & valid synergyPartnerIds
+    const ov = makeSim(53901, { damage: 20 }, 3);
+    expect(applyUpgradeCard(ov, 'ballistics-cluster-cinderlets')).toBe(true);
+    const ovBoss = makeAsher({ id: 50, x: TURRET_X, y: 420, hp: 500, maxHp: 500, isBoss: true, entranceComplete: true });
+    ov.ashers.push(ovBoss);
+    ov.cinderlets = [1, 2, 3, 4].map((id) => ({ id, x: TURRET_X, y: 420, fuseTicksLeft: 1, maxFuseTicks: 33, blastRadiusPx: 30, damage: 20, armorShred: 0, createdAtTick: ov.tick - 1 }));
+    stepSim(ov, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
+    expect(500 - ovBoss.hp).toBeCloseTo(35, 2);
+
+    const mawNear = makeRealTurret(53902, 'mawbore', 3);
+    const mawFar = makeRealTurret(53902, 'mawbore', 3);
+    for (const ms of [mawNear, mawFar]) {
+      ms.turret.spec = { ...ms.turret.spec, critChance: 1.0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+      expect(applyUpgradeCard(ms, 'ballistics-cluster-cinderlets')).toBe(true);
+    }
+    mawNear.ashers.push(makeAsher({ id: 51, x: TURRET_X, y: 700, hp: 5000, maxHp: 5000 }));
+    mawFar.ashers.push(makeAsher({ id: 52, x: TURRET_X, y: 180, hp: 5000, maxHp: 5000 }));
+    const nearDets = fireOnce(mawNear, TURRET_X, 700, 95).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
+    const farDets = fireOnce(mawFar, TURRET_X, 180, 110).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
+    expect(nearDets.length).toBe(3);
+    expect(farDets.length).toBe(3);
+    expect(farDets[0]!.damage).toBeLessThan(nearDets[0]!.damage * 0.55);
+    expect(BATCH3A_VISUAL_META_BY_ID['ballistics-cluster-cinderlets']!.synergyPartnerIds).not.toContain('tide-split-harvest');
+    expect(BATCH3A_CARD_BY_ID['ballistics-cluster-cinderlets']!.ruleHook.ruleChangeSummary).toContain('100%/50%/25%');
+
+    // 6. #59 conflicts with #12 & #21 and clarifies 轮流交替
+    const c59 = BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!;
+    expect(c59.draftPolicy.conflictsWithCardIds).toContain('ballistics-sniper-horizon');
+    expect(c59.draftPolicy.conflictsWithCardIds).toContain('chassis-gearshift-surge');
+    expect(c59.ruleHook.ruleChangeSummary).toContain('轮流交替');
+    expect(getCardVisualMeta('survival-weld-drone-bay')!.detailSummary).toContain('轮流交替');
+
+    // 7. docs/CARDS.md sync spot-checks (#26/#33/#38/#39/#52/#59 + synergy rows #5/#8/#9/#10)
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('135%');
+    expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).not.toContain('210%');
+    expect(doc.slice(doc.indexOf('#### #39 `ballistics-cluster-cinderlets`'), doc.indexOf('#### #40'))).toContain('1.28x');
+    expect(doc.slice(doc.indexOf('#### #52 `survival-trench-baffle`'), doc.indexOf('#### #53'))).toContain('160');
+    expect(doc.slice(doc.indexOf('#### #59 `survival-weld-drone-bay`'), doc.indexOf('#### #60'))).toContain('轮流交替');
+    const syn8 = doc.split(/\r?\n/).find((l) => l.includes('零暴铸盾工程阵')) ?? '';
+    expect(syn8).not.toContain('#50'); expect(syn8).not.toContain('#49');
+    const syn9 = doc.split(/\r?\n/).find((l) => l.includes('绝境冷膛窑压炮')) ?? '';
+    expect(syn9).toContain('+35% 破甲');
   });
 });
