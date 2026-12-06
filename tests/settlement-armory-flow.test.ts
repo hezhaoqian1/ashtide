@@ -11443,4 +11443,151 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.removeEventListener = prevRemove;
     }
   });
+
+  it('59. [Wave-25C R11 BUG-R11-02] Active Showcase touch swipe: hybrid non-touch mouse a11y pill click is safely blocked by hasPendingTouchTap() without leak, while second-finger touch (wasTouch or pointerType=touch) cancels swipe via useTouchHit && confirms pill cleanly', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    type Wave25CSceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      touchShowcaseSwipePointerId: number | null;
+      touchA11yPillDownPointerId: number | null;
+      activePointerIds: Set<number>;
+      accessibility: { shakeEnabled: boolean; shakeIntensity: number };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+    };
+
+    const makePointer = (
+      id: number,
+      x: number,
+      y: number,
+      opts: { wasTouch: boolean; isDown: boolean; pointerType?: string },
+    ) => ({
+      id,
+      x,
+      y,
+      button: 0,
+      wasTouch: opts.wasTouch,
+      pointerType: opts.pointerType,
+      isDown: opts.isDown,
+      wasCanceled: false,
+      leftButtonDown: () => opts.isDown,
+      rightButtonDown: () => false,
+    });
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave25CSceneAccess;
+      s.startNewRun(99859);
+      s.openArmory(0);
+      s.openTurretShowcase('ashrain', 'preview', false);
+
+      const bandCenterY = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h * 0.5;
+      const shakePillCenterX = 460;
+      const shakePillCenterY = 933;
+      const shakeBefore = s.accessibility.shakeIntensity;
+
+      // 1. Hybrid non-touch mouse click on a11y pill while Showcase touch swipe is active:
+      //    blocked early by hasPendingTouchTap() (Wave-9 hybrid guard) -> no dual-pointer state, no pill trigger, no leak.
+      s.input.emit('pointerdown', makePointer(50, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(50);
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      s.input.emit(
+        'pointerdown',
+        makePointer(0, shakePillCenterX, shakePillCenterY, { wasTouch: false, isDown: true }),
+      );
+      expect(s.touchShowcaseSwipePointerId).toBe(50);
+      expect(s.touchA11yPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(false);
+      expect(s.accessibility.shakeIntensity).toBe(shakeBefore);
+
+      s.input.emit(
+        'pointerup',
+        makePointer(0, shakePillCenterX, shakePillCenterY, { wasTouch: false, isDown: false }),
+      );
+      expect(s.accessibility.shakeIntensity).toBe(shakeBefore);
+      expect(s.touchShowcaseSwipePointerId).toBe(50);
+
+      // Original touch swipe still completes cleanly with zero pointer leak
+      s.input.emit('pointermove', makePointer(50, 200, bandCenterY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(50, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      expect(s.touchA11yPillDownPointerId).toBeNull();
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // 2. Second touch finger (wasTouch: true) pressing a11y pill cancels active swipe (via useTouchHit &&) without switching turret
+      const turretAfterFirstSwipe = scene.getTurretShowcaseState().turretDef?.id;
+      s.input.emit('pointerdown', makePointer(51, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(51);
+      s.input.emit(
+        'pointerdown',
+        makePointer(52, shakePillCenterX, shakePillCenterY, { wasTouch: true, isDown: true }),
+      );
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      expect(s.touchA11yPillDownPointerId).toBe(52);
+      s.input.emit('pointermove', makePointer(51, 200, bandCenterY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(51, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(turretAfterFirstSwipe);
+      s.input.emit(
+        'pointerup',
+        makePointer(52, shakePillCenterX, shakePillCenterY, { wasTouch: true, isDown: false }),
+      );
+      expect(s.accessibility.shakeIntensity).not.toBe(shakeBefore);
+      expect(s.touchA11yPillDownPointerId).toBeNull();
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // 3. Touch PointerEvent with pointer.wasTouch=false + pointerType='touch' also cancels active swipe cleanly
+      const shakeAfterSecond = s.accessibility.shakeIntensity;
+      s.input.emit('pointerdown', makePointer(53, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(53);
+      s.input.emit(
+        'pointerdown',
+        makePointer(54, shakePillCenterX, shakePillCenterY, {
+          wasTouch: false,
+          pointerType: 'touch',
+          isDown: true,
+        }),
+      );
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      expect(s.touchA11yPillDownPointerId).toBe(54);
+      s.input.emit('pointerup', makePointer(53, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(turretAfterFirstSwipe);
+      s.input.emit(
+        'pointerup',
+        makePointer(54, shakePillCenterX, shakePillCenterY, {
+          wasTouch: false,
+          pointerType: 'touch',
+          isDown: false,
+        }),
+      );
+      expect(s.accessibility.shakeIntensity).not.toBe(shakeAfterSecond);
+      expect(s.touchA11yPillDownPointerId).toBeNull();
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      s.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });

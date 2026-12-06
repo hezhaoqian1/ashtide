@@ -11110,7 +11110,7 @@ export class AshtideScene extends Phaser.Scene {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
           if (
-            wasTouch &&
+            useTouchHit &&
             this.touchShowcaseSwipePointerId !== null &&
             this.touchShowcaseSwipePointerId !== pointerId
           ) {
