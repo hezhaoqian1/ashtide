@@ -73,6 +73,7 @@ const NON_BOSS_MIN_BAR_HALF_W_PX = 22;
 export const MAX_ENTITY_BAR_CLEARANCE_PX = 64;
 export const MAX_NON_BOSS_FLIPPED_BARS = 16;
 const NON_BOSS_FLIPPED_BAR_DIRTY_EPS = 1e-3;
+const NON_BOSS_FLIPPED_BAR_MOVE_RESET_PX = 4;
 const NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX = 0.5;
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
 const BOSS_SILHOUETTE_BOTTOM_RATIO = 0.85;
@@ -668,7 +669,11 @@ export class DamageNumberPool {
   private nonBossFlippedBarBackoffFrames: Uint8Array;
   private readonly nonBossFlippedBarRects = new Float64Array(MAX_NON_BOSS_FLIPPED_BARS * 4);
   private readonly nonBossFlippedBarStaging = new Float64Array(MAX_NON_BOSS_FLIPPED_BARS * 4);
+  private readonly nonBossFlippedBarBackoffAnchor = new Float64Array(
+    MAX_NON_BOSS_FLIPPED_BARS * 4,
+  );
   private nonBossFlippedBarCount = 0;
+  private nonBossFlippedBarBackoffAnchorCount = 0;
   private nonBossFlippedBarMaxY = Number.NEGATIVE_INFINITY;
   private relocAttemptsUsed = 0;
   private relocFailedUsed = 0;
@@ -1177,6 +1182,9 @@ export class DamageNumberPool {
                 ) {
                   continue;
                 }
+                if (this.overlapsNonBossFlippedBar(candX, candY, halfW, halfH)) {
+                  continue;
+                }
                 if (
                   !this.overlapsOtherRevealed(
                     activeLen,
@@ -1269,6 +1277,7 @@ export class DamageNumberPool {
                       this.bossSilhouetteActive &&
                       this.overlapsBossSilhouetteStrict(projX, projY, halfW, halfH)
                     ) &&
+                    !this.overlapsNonBossFlippedBar(projX, projY, halfW, halfH) &&
                     !this.overlapsOtherRevealed(
                       activeLen,
                       k,
@@ -1318,6 +1327,7 @@ export class DamageNumberPool {
                       this.bossSilhouetteActive &&
                       this.overlapsBossSilhouetteStrict(projX, fallbackY, halfW, halfH)
                     ) &&
+                    !this.overlapsNonBossFlippedBar(projX, fallbackY, halfW, halfH) &&
                     !this.overlapsOtherRevealed(
                       activeLen,
                       k,
@@ -1372,6 +1382,9 @@ export class DamageNumberPool {
                           this.bossSilhouetteActive &&
                           this.overlapsBossSilhouetteStrict(sx, sy, halfW, halfH)
                         ) {
+                          continue;
+                        }
+                        if (this.overlapsNonBossFlippedBar(sx, sy, halfW, halfH)) {
                           continue;
                         }
                         if (
@@ -1492,6 +1505,7 @@ export class DamageNumberPool {
       this.corridorBackoffFrames.fill(0);
       this.bossSilhouetteBackoffFrames.fill(0);
       this.nonBossFlippedBarBackoffFrames.fill(0);
+      this.syncNonBossFlippedBarBackoffAnchor();
       if (this.bossSilhouetteActive) {
         this.hasBossSilhouetteBackoffAnchor = true;
         this.bossSilhouetteBackoffAnchorX = this.bossSilhouetteX;
@@ -1854,31 +1868,115 @@ export class DamageNumberPool {
       return;
     }
 
+    const prevCount = this.nonBossFlippedBarCount;
+    const prevMaxY = this.nonBossFlippedBarMaxY;
     const copyLen = validCount * 4;
+    if (validCount === 0) {
+      this.nonBossFlippedBarCount = 0;
+      this.nonBossFlippedBarMaxY = Number.NEGATIVE_INFINITY;
+      this.nonBossFlippedBarBackoffAnchorCount = 0;
+      this.nonBossFlippedBarBackoffFrames.fill(0);
+      return;
+    }
+
+    const anchor = this.nonBossFlippedBarBackoffAnchor;
+    let shouldResetBackoff = validCount !== this.nonBossFlippedBarBackoffAnchorCount;
+    if (!shouldResetBackoff) {
+      for (let i = 0; i < copyLen; i += 1) {
+        const delta = staging[i]! - anchor[i]!;
+        if ((delta < 0 ? -delta : delta) > NON_BOSS_FLIPPED_BAR_MOVE_RESET_PX) {
+          shouldResetBackoff = true;
+          break;
+        }
+      }
+    }
+    if (shouldResetBackoff) {
+      this.nonBossFlippedBarBackoffFrames.fill(0);
+      for (let i = 0; i < copyLen; i += 1) {
+        anchor[i] = staging[i]!;
+      }
+      this.nonBossFlippedBarBackoffAnchorCount = validCount;
+    }
+
+    let dirty = false;
+    if (prevCount > 0) {
+      const backoff = this.nonBossFlippedBarBackoffFrames;
+      for (let i = 0; i < this.slots.length; i += 1) {
+        const slot = this.slots[i];
+        if (!slot || !slot.active || slot.revealDelayMs > 0) {
+          continue;
+        }
+        if (backoff[i]! > 0) {
+          continue;
+        }
+        const halfH = slot.boxHeight * 0.5;
+        if (slot.y - halfH > nextMaxY) {
+          continue;
+        }
+        const halfW = slot.boxWidth * 0.5;
+        if (!this.overlapsBarRects(staging, validCount, nextMaxY, slot.x, slot.y, halfW, halfH)) {
+          continue;
+        }
+        if (
+          (slot.rendered || slot.ageMs > 0) &&
+          !this.overlapsBarRects(stored, prevCount, prevMaxY, slot.x, slot.y, halfW, halfH)
+        ) {
+          const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+          const beforeX = slot.x;
+          const beforeY = slot.y;
+          this.holdSlotOutsideNonBossFlippedBars(
+            slot,
+            i,
+            beforeX,
+            beforeY,
+            rect,
+            stored,
+            prevCount,
+            staging,
+            validCount,
+            nextMaxY,
+          );
+          if (slot.x !== beforeX || slot.y !== beforeY) {
+            if (this.hasFrameSyncOrigin[i] === 0) {
+              this.frameSyncOriginX[i] = beforeX;
+              this.frameSyncOriginY[i] = beforeY;
+              this.hasFrameSyncOrigin[i] = 1;
+            }
+            const syncDx = slot.x - this.frameSyncOriginX[i]!;
+            const syncDy = slot.y - this.frameSyncOriginY[i]!;
+            this.largeFrameSyncOrigin[i] =
+              syncDx * syncDx + syncDy * syncDy >= LARGE_FRAME_SYNC_ORIGIN_PX_SQ ? 1 : 0;
+            slot.sepOffsetX += slot.x - beforeX;
+            slot.sepOffsetY += slot.y - beforeY;
+            this.relocBackoffFrames[i] = 0;
+            dirty = true;
+            continue;
+          }
+        }
+        dirty = true;
+      }
+    }
+
     for (let i = 0; i < copyLen; i += 1) {
       stored[i] = staging[i]!;
     }
     this.nonBossFlippedBarCount = validCount;
-    this.nonBossFlippedBarMaxY = validCount > 0 ? nextMaxY : Number.NEGATIVE_INFINITY;
-    this.nonBossFlippedBarBackoffFrames.fill(0);
+    this.nonBossFlippedBarMaxY = nextMaxY;
 
-    if (validCount === 0) {
-      return;
-    }
-
-    let dirty = false;
-    for (let i = 0; i < this.slots.length; i += 1) {
-      const slot = this.slots[i];
-      if (!slot || !slot.active || slot.revealDelayMs > 0) {
-        continue;
-      }
-      const halfH = slot.boxHeight * 0.5;
-      if (slot.y - halfH > this.nonBossFlippedBarMaxY) {
-        continue;
-      }
-      if (this.overlapsNonBossFlippedBar(slot.x, slot.y, slot.boxWidth * 0.5, halfH)) {
-        dirty = true;
-        break;
+    if (prevCount === 0) {
+      for (let i = 0; i < this.slots.length; i += 1) {
+        const slot = this.slots[i];
+        if (!slot || !slot.active || slot.revealDelayMs > 0) {
+          continue;
+        }
+        const halfH = slot.boxHeight * 0.5;
+        if (slot.y - halfH > nextMaxY) {
+          continue;
+        }
+        if (this.overlapsNonBossFlippedBar(slot.x, slot.y, slot.boxWidth * 0.5, halfH)) {
+          dirty = true;
+          break;
+        }
       }
     }
     if (dirty) {
@@ -1887,12 +1985,29 @@ export class DamageNumberPool {
     }
   }
 
-  private overlapsNonBossFlippedBar(x: number, y: number, halfW: number, halfH: number): boolean {
+  private syncNonBossFlippedBarBackoffAnchor(): void {
     const count = this.nonBossFlippedBarCount;
-    if (count === 0 || y - halfH > this.nonBossFlippedBarMaxY) {
+    this.nonBossFlippedBarBackoffAnchorCount = count;
+    const len = count * 4;
+    const stored = this.nonBossFlippedBarRects;
+    const anchor = this.nonBossFlippedBarBackoffAnchor;
+    for (let i = 0; i < len; i += 1) {
+      anchor[i] = stored[i]!;
+    }
+  }
+
+  private overlapsBarRects(
+    rects: Float64Array,
+    count: number,
+    maxY: number,
+    x: number,
+    y: number,
+    halfW: number,
+    halfH: number,
+  ): boolean {
+    if (count === 0 || y - halfH > maxY) {
       return false;
     }
-    const rects = this.nonBossFlippedBarRects;
     const left = x - halfW;
     const right = x + halfW;
     const top = y - halfH;
@@ -1909,6 +2024,142 @@ export class DamageNumberPool {
       }
     }
     return false;
+  }
+
+  private overlapsNonBossFlippedBar(x: number, y: number, halfW: number, halfH: number): boolean {
+    return this.overlapsBarRects(
+      this.nonBossFlippedBarRects,
+      this.nonBossFlippedBarCount,
+      this.nonBossFlippedBarMaxY,
+      x,
+      y,
+      halfW,
+      halfH,
+    );
+  }
+
+  private overlapsOtherRevealedSlot(
+    selfSlotIdx: number,
+    cx: number,
+    cy: number,
+    selfBoxW: number,
+    selfBoxH: number,
+  ): boolean {
+    const minX = this.config.minSpacingX;
+    const minY = this.config.minSpacingY;
+    const slots = this.slots;
+    for (let i = 0; i < slots.length; i += 1) {
+      if (i === selfSlotIdx) {
+        continue;
+      }
+      const other = slots[i];
+      if (!other || !other.active || other.revealDelayMs > 0) {
+        continue;
+      }
+      const rawReqX = (selfBoxW + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
+      const reqX = minX > rawReqX ? minX : rawReqX;
+      const dx = other.x - cx;
+      if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
+        continue;
+      }
+      const rawReqY = (selfBoxH + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+      const reqY = minY > rawReqY ? minY : rawReqY;
+      const dy = other.y - cy;
+      if ((dy < 0 ? -dy : dy) < reqY - 1e-4) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private alignDriftAwayFromFlippedBarBox(
+    slot: DamageNumberSlot,
+    bMinX: number,
+    bMaxX: number,
+    bMinY: number,
+    bMaxY: number,
+  ): void {
+    if (slot.driftVx === 0) {
+      return;
+    }
+    const halfW = slot.boxWidth * 0.5;
+    const onLeft = slot.x <= bMinX - halfW + 1e-4;
+    const onRight = slot.x >= bMaxX + halfW - 1e-4;
+    if (!((onLeft && slot.driftVx > 0) || (onRight && slot.driftVx < 0))) {
+      return;
+    }
+    const halfH = slot.boxHeight * 0.5;
+    if (slot.y + halfH <= bMinY + 1e-4 || slot.y - halfH >= bMaxY - 1e-4) {
+      return;
+    }
+    const progress = slot.lifetimeMs > 0 ? clamp01(slot.ageMs / slot.lifetimeMs) : 0;
+    const easedRise = 1 - Math.pow(1 - progress, 4);
+    const factor = (slot.lifetimeMs / 1000) * 0.45 * easedRise;
+    const prevDrift = slot.driftVx * factor;
+    slot.driftVx = -slot.driftVx;
+    slot.sepOffsetX += prevDrift - slot.driftVx * factor;
+  }
+
+  private isFlippedBarHoldCandidateValid(
+    slot: DamageNumberSlot,
+    slotIdx: number,
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    origX: number,
+    origY: number,
+    rect: SafeRect | null,
+    curRects: Float64Array,
+    curCount: number,
+    curMaxY: number,
+  ): boolean {
+    if (
+      rect !== null &&
+      (candX < rect.minX || candX > rect.maxX || candY < rect.minY || candY > rect.maxY)
+    ) {
+      return false;
+    }
+    const moveDx = candX - origX;
+    const moveDy = candY - origY;
+    if (moveDx * moveDx + moveDy * moveDy > MAX_STD_FRAME_DISP_SQ) {
+      return false;
+    }
+    if (this.overlapsBarRects(curRects, curCount, curMaxY, candX, candY, halfW, halfH)) {
+      return false;
+    }
+    if (this.corridorActive && this.overlapsCorridor(candX, candY, halfW, halfH)) {
+      return false;
+    }
+    if (
+      this.isBossSilhouetteSubject(slot) &&
+      this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+    ) {
+      return false;
+    }
+    if (slot.hasEntityAnchor && slot.entityRadius > 0) {
+      const isBoss = slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+      if (
+        this.overlapsEntityBody(
+          candX,
+          candY,
+          halfW,
+          halfH,
+          slot.lastTargetX,
+          slot.lastTargetY,
+          slot.entityRadius,
+          isBoss ? 0 : slot.entityTopClearancePx,
+          isBoss ? 0 : slot.entityBottomClearancePx,
+          isBoss ? 0 : slot.entityBarHalfWidthPx,
+        )
+      ) {
+        return false;
+      }
+    }
+    if (this.overlapsOtherRevealedSlot(slotIdx, candX, candY, slot.boxWidth, slot.boxHeight)) {
+      return false;
+    }
+    return true;
   }
 
   private findOverlappingNonBossFlippedBarIndex(
@@ -1946,98 +2197,196 @@ export class DamageNumberPool {
     prevX: number,
     prevY: number,
     rect: SafeRect | null,
-  ): void {
-    if (this.nonBossFlippedBarCount === 0) {
-      return;
+    prevRects: Float64Array = this.nonBossFlippedBarRects,
+    prevCount: number = this.nonBossFlippedBarCount,
+    curRects: Float64Array = this.nonBossFlippedBarRects,
+    curCount: number = this.nonBossFlippedBarCount,
+    curMaxY: number = this.nonBossFlippedBarMaxY,
+  ): boolean {
+    if (curCount === 0) {
+      return false;
     }
     const halfH = slot.boxHeight * 0.5;
-    if (slot.y - halfH > this.nonBossFlippedBarMaxY) {
-      return;
+    if (slot.y - halfH > curMaxY) {
+      return false;
     }
     const halfW = slot.boxWidth * 0.5;
-    const barIdx = this.findOverlappingNonBossFlippedBarIndex(slot.x, slot.y, halfW, halfH);
-    if (barIdx < 0) {
-      return;
+    const left = slot.x - halfW;
+    const right = slot.x + halfW;
+    const top = slot.y - halfH;
+    const bottom = slot.y + halfH;
+
+    let uMinX = Number.POSITIVE_INFINITY;
+    let uMaxX = Number.NEGATIVE_INFINITY;
+    let uMinY = Number.POSITIVE_INFINITY;
+    let uMaxY = Number.NEGATIVE_INFINITY;
+    let overlapCount = 0;
+
+    const advancingBars = prevRects !== curRects;
+    let refMinX = Number.POSITIVE_INFINITY;
+    let refMaxX = Number.NEGATIVE_INFINITY;
+    let refMinY = Number.POSITIVE_INFINITY;
+    let refMaxY = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < curCount; i += 1) {
+      const base = i * 4;
+      const bMinX = curRects[base]!;
+      const bMaxX = curRects[base + 1]!;
+      const bMinY = curRects[base + 2]!;
+      const bMaxY = curRects[base + 3]!;
+      if (right > bMinX && left < bMaxX && bottom > bMinY && top < bMaxY) {
+        if (bMinX < uMinX) uMinX = bMinX;
+        if (bMaxX > uMaxX) uMaxX = bMaxX;
+        if (bMinY < uMinY) uMinY = bMinY;
+        if (bMaxY > uMaxY) uMaxY = bMaxY;
+        overlapCount += 1;
+
+        if (advancingBars) {
+          let bestPrevIdx = -1;
+          let bestPrevDelta = BOSS_SILHOUETTE_TELEPORT_THRESHOLD_PX + 1e-4;
+          for (let j = 0; j < prevCount; j += 1) {
+            const pBase = j * 4;
+            const d0 = bMinX - prevRects[pBase]!;
+            const d1 = bMaxX - prevRects[pBase + 1]!;
+            const d2 = bMinY - prevRects[pBase + 2]!;
+            const d3 = bMaxY - prevRects[pBase + 3]!;
+            const a0 = d0 < 0 ? -d0 : d0;
+            const a1 = d1 < 0 ? -d1 : d1;
+            const a2 = d2 < 0 ? -d2 : d2;
+            const a3 = d3 < 0 ? -d3 : d3;
+            let maxD = a0 > a1 ? a0 : a1;
+            if (a2 > maxD) maxD = a2;
+            if (a3 > maxD) maxD = a3;
+            if (maxD <= bestPrevDelta) {
+              bestPrevDelta = maxD;
+              bestPrevIdx = j;
+            }
+          }
+          if (bestPrevIdx < 0) {
+            return false;
+          }
+          const pBase = bestPrevIdx * 4;
+          const pMinX = prevRects[pBase]!;
+          const pMaxX = prevRects[pBase + 1]!;
+          const pMinY = prevRects[pBase + 2]!;
+          const pMaxY = prevRects[pBase + 3]!;
+          if (pMinX < refMinX) refMinX = pMinX;
+          if (pMaxX > refMaxX) refMaxX = pMaxX;
+          if (pMinY < refMinY) refMinY = pMinY;
+          if (pMaxY > refMaxY) refMaxY = pMaxY;
+        }
+      }
     }
-    const base = barIdx * 4;
-    const bMinX = this.nonBossFlippedBarRects[base]!;
-    const bMaxX = this.nonBossFlippedBarRects[base + 1]!;
-    const bMinY = this.nonBossFlippedBarRects[base + 2]!;
-    const bMaxY = this.nonBossFlippedBarRects[base + 3]!;
-    const wasBelow = prevY - halfH >= bMaxY - 1e-4;
-    const wasAbove = prevY + halfH <= bMinY + 1e-4;
-    const wasLeft = prevX + halfW <= bMinX + 1e-4;
-    const wasRight = prevX - halfW >= bMaxX - 1e-4;
-    if (!wasBelow && !wasAbove && !wasLeft && !wasRight) {
-      return;
+    if (overlapCount === 0) {
+      return false;
+    }
+    if (!advancingBars) {
+      refMinX = uMinX;
+      refMaxX = uMaxX;
+      refMinY = uMinY;
+      refMaxY = uMaxY;
     }
 
-    let candX = slot.x;
-    let candY = slot.y;
-    if (wasBelow) {
-      const minClearY = bMaxY + halfH + NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
-      const prefClearY = bMaxY + halfH + NON_BOSS_BAR_CLEAR_GAP_Y;
-      candY = prevY >= prefClearY ? prefClearY : prevY > minClearY ? prevY : minClearY;
-    } else if (wasLeft) {
-      const maxClearX = bMinX - halfW - NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
-      const prefClearX = bMinX - halfW - NON_BOSS_BAR_CLEAR_GAP_Y;
-      candX = prevX <= prefClearX ? prefClearX : prevX < maxClearX ? prevX : maxClearX;
-    } else if (wasRight) {
-      const minClearX = bMaxX + halfW + NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
-      const prefClearX = bMaxX + halfW + NON_BOSS_BAR_CLEAR_GAP_Y;
-      candX = prevX >= prefClearX ? prefClearX : prevX > minClearX ? prevX : minClearX;
-    } else {
-      const maxClearY = bMinY - halfH - NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
-      const prefClearY = bMinY - halfH - NON_BOSS_BAR_CLEAR_GAP_Y;
-      candY = prevY <= prefClearY ? prefClearY : prevY < maxClearY ? prevY : maxClearY;
-    }
-
-    if (
-      rect !== null &&
-      (candX < rect.minX || candX > rect.maxX || candY < rect.minY || candY > rect.maxY)
-    ) {
-      return;
-    }
     const origX = this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginX[slotIdx]! : prevX;
     const origY = this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginY[slotIdx]! : prevY;
-    const moveDx = candX - origX;
-    const moveDy = candY - origY;
-    if (moveDx * moveDx + moveDy * moveDy > MAX_STD_FRAME_DISP_SQ) {
-      return;
-    }
-    if (this.overlapsNonBossFlippedBar(candX, candY, halfW, halfH)) {
-      return;
-    }
-    if (this.corridorActive && this.overlapsCorridor(candX, candY, halfW, halfH)) {
-      return;
-    }
-    if (
-      this.isBossSilhouetteSubject(slot) &&
-      this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
-    ) {
-      return;
-    }
-    if (slot.hasEntityAnchor && slot.entityRadius > 0) {
-      const isBoss = slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+
+    const mBelow = prevY - halfH - refMaxY;
+    const mLeft = refMinX - (prevX + halfW);
+    const mRight = prevX - halfW - refMaxX;
+    const mAbove = refMinY - (prevY + halfH);
+
+    let triedMask = 0;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let bestAxis = -1;
+      let bestMargin = -1e-4;
+      if ((triedMask & 1) === 0 && mBelow >= bestMargin) {
+        bestMargin = mBelow;
+        bestAxis = 0;
+      }
+      if ((triedMask & 2) === 0 && (bestAxis < 0 ? mLeft >= bestMargin : mLeft > bestMargin)) {
+        bestMargin = mLeft;
+        bestAxis = 1;
+      }
+      if ((triedMask & 4) === 0 && (bestAxis < 0 ? mRight >= bestMargin : mRight > bestMargin)) {
+        bestMargin = mRight;
+        bestAxis = 2;
+      }
+      if ((triedMask & 8) === 0 && (bestAxis < 0 ? mAbove >= bestMargin : mAbove > bestMargin)) {
+        bestMargin = mAbove;
+        bestAxis = 3;
+      }
+      if (bestAxis < 0) {
+        break;
+      }
+      triedMask |= 1 << bestAxis;
+
+      let candX = slot.x;
+      let candY = slot.y;
+      if (bestAxis === 0) {
+        const minClearY = uMaxY + halfH + NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
+        const prefClearY = uMaxY + halfH + NON_BOSS_BAR_CLEAR_GAP_Y;
+        candY = prevY >= prefClearY ? prefClearY : prevY > minClearY ? prevY : minClearY;
+      } else if (bestAxis === 1) {
+        const maxClearX = uMinX - halfW - NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
+        const prefClearX = uMinX - halfW - NON_BOSS_BAR_CLEAR_GAP_Y;
+        candX = prevX <= prefClearX ? prefClearX : prevX < maxClearX ? prevX : maxClearX;
+      } else if (bestAxis === 2) {
+        const minClearX = uMaxX + halfW + NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
+        const prefClearX = uMaxX + halfW + NON_BOSS_BAR_CLEAR_GAP_Y;
+        candX = prevX >= prefClearX ? prefClearX : prevX > minClearX ? prevX : minClearX;
+      } else {
+        const maxClearY = uMinY - halfH - NON_BOSS_FLIPPED_BAR_HOLD_PAD_PX;
+        const prefClearY = uMinY - halfH - NON_BOSS_BAR_CLEAR_GAP_Y;
+        candY = prevY <= prefClearY ? prefClearY : prevY < maxClearY ? prevY : maxClearY;
+      }
+
       if (
-        this.overlapsEntityBody(
+        this.isFlippedBarHoldCandidateValid(
+          slot,
+          slotIdx,
           candX,
           candY,
           halfW,
           halfH,
-          slot.lastTargetX,
-          slot.lastTargetY,
-          slot.entityRadius,
-          isBoss ? 0 : slot.entityTopClearancePx,
-          isBoss ? 0 : slot.entityBottomClearancePx,
-          isBoss ? 0 : slot.entityBarHalfWidthPx,
+          origX,
+          origY,
+          rect,
+          curRects,
+          curCount,
+          curMaxY,
         )
       ) {
-        return;
+        slot.x = candX;
+        slot.y = candY;
+        this.alignDriftAwayFromFlippedBarBox(slot, uMinX, uMaxX, uMinY, uMaxY);
+        return true;
       }
     }
-    slot.x = candX;
-    slot.y = candY;
+
+    if (
+      !advancingBars &&
+      (prevX !== slot.x || prevY !== slot.y) &&
+      this.isFlippedBarHoldCandidateValid(
+        slot,
+        slotIdx,
+        prevX,
+        prevY,
+        halfW,
+        halfH,
+        origX,
+        origY,
+        rect,
+        curRects,
+        curCount,
+        curMaxY,
+      )
+    ) {
+      slot.x = prevX;
+      slot.y = prevY;
+      this.alignDriftAwayFromFlippedBarBox(slot, uMinX, uMaxX, uMinY, uMaxY);
+      return true;
+    }
+    return false;
   }
 
   private tryPickNonBossFlippedBarDodgePocket(
@@ -2594,6 +2943,7 @@ export class DamageNumberPool {
       this.corridorBackoffFrames = new Uint8Array(nextCapacity);
       this.bossSilhouetteBackoffFrames = new Uint8Array(nextCapacity);
       this.nonBossFlippedBarBackoffFrames = new Uint8Array(nextCapacity);
+      this.syncNonBossFlippedBarBackoffAnchor();
       if (this.bossSilhouetteActive) {
         this.hasBossSilhouetteBackoffAnchor = true;
         this.bossSilhouetteBackoffAnchorX = this.bossSilhouetteX;
@@ -5614,6 +5964,26 @@ export class DamageNumberPool {
         }
       }
 
+      if (!isPending && this.nonBossFlippedBarCount > 0 && (shouldFollow || heldMoved)) {
+        if (slot.y - slot.boxHeight * 0.5 <= this.nonBossFlippedBarMaxY) {
+          if (!hasRectComputed) {
+            rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+            hasRectComputed = true;
+          }
+          const beforeHoldX = slot.x;
+          const beforeHoldY = slot.y;
+          this.holdSlotOutsideNonBossFlippedBars(slot, slotIdx, prevX, prevY, rect);
+          if (slot.x !== beforeHoldX) {
+            slot.sepOffsetX += slot.x - beforeHoldX;
+            heldMoved = true;
+          }
+          if (slot.y !== beforeHoldY) {
+            slot.sepOffsetY += slot.y - beforeHoldY;
+            heldMoved = true;
+          }
+        }
+      }
+
       if (!isPending && (shouldFollow || heldMoved)) {
         if (this.hasFrameSyncOrigin[slotIdx] === 0) {
           this.frameSyncOriginX[slotIdx] = prevX;
@@ -8365,6 +8735,7 @@ export class DamageNumberPool {
     respectBossCrown = false,
     respectBossSilhouette = false,
     respectOwnBody = false,
+    respectFlippedBars = true,
   ): boolean {
     const activeIndices = this.activeIndicesScratch;
     const m = this.slots[activeIndices[slotOrderIdx]!]!;
@@ -8392,6 +8763,7 @@ export class DamageNumberPool {
       m.entityRadius > 0 &&
       m.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX;
     const avoidBossSil = respectBossSilhouette && this.isBossSilhouetteSubject(m);
+    const avoidFlippedBars = respectFlippedBars && this.nonBossFlippedBarCount > 0;
     const canFitFlank =
       respectCorridor &&
       this.corridorActive &&
@@ -8495,6 +8867,9 @@ export class DamageNumberPool {
       if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
         continue;
       }
+      if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
+        continue;
+      }
       const cdx = tx - origX;
       const cdy = ty - origY;
       if (cdx * cdx + cdy * cdy <= 1e-4) {
@@ -8576,6 +8951,9 @@ export class DamageNumberPool {
             if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
               continue;
             }
+            if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
+              continue;
+            }
             const cdx = tx - origX;
             if (cdx * cdx + cdySq <= 1e-4) {
               continue;
@@ -8621,6 +8999,9 @@ export class DamageNumberPool {
           continue;
         }
         if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+          continue;
+        }
+        if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
           continue;
         }
         const cdx = tx - origX;
@@ -8676,6 +9057,9 @@ export class DamageNumberPool {
               continue;
             }
             if (avoidBossSil && this.overlapsBossSilhouetteStrict(oppX, ty, halfW, halfH)) {
+              continue;
+            }
+            if (avoidFlippedBars && this.overlapsNonBossFlippedBar(oppX, ty, halfW, halfH)) {
               continue;
             }
             const fdy = ty - frameOrigY;
@@ -8734,6 +9118,7 @@ export class DamageNumberPool {
     respectBossCrown = false,
     respectBossSilhouette = false,
     respectOwnBody = false,
+    respectFlippedBars = true,
   ): void {
     const activeIndices = this.activeIndicesScratch;
     const failedMask = this.failedRelocMask;
@@ -8839,6 +9224,7 @@ export class DamageNumberPool {
               respectBossCrown,
               respectBossSilhouette,
               respectOwnBody,
+              respectFlippedBars,
             );
             if (moved) {
               movedSlotIdx = firstSlotIdx;
@@ -8879,6 +9265,7 @@ export class DamageNumberPool {
               respectBossCrown,
               respectBossSilhouette,
               respectOwnBody,
+              respectFlippedBars,
             );
             if (moved) {
               movedSlotIdx = secondSlotIdx;
@@ -9265,6 +9652,8 @@ export class DamageNumberPool {
       }
       const respectOwnBodyNow = anyNonBossAnchor && activeLen <= 32;
       const respectAnyEntity = respectBoss || respectOwnBodyNow;
+      const hasFlippedBars = this.nonBossFlippedBarCount > 0;
+      const hasConstrainedReloc = respectAnyEntity || hasFlippedBars;
       this.runPairwiseSeparation(
         activeLen,
         minX,
@@ -9283,9 +9672,9 @@ export class DamageNumberPool {
         minX,
         minY,
         false,
-        !respectAnyEntity,
-        respectAnyEntity ? 20 : 32,
-        respectAnyEntity ? 8 : 14,
+        !hasConstrainedReloc,
+        hasConstrainedReloc ? 20 : 32,
+        hasConstrainedReloc ? 8 : 14,
         anyBossAnchor,
         anyBossSilhouetteSubject,
         respectOwnBodyNow,
@@ -9348,7 +9737,7 @@ export class DamageNumberPool {
           }
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
             this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
-            this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false);
+            this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
             if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
               this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false, false, false);
             }
@@ -9358,6 +9747,12 @@ export class DamageNumberPool {
             ) {
               this.stampBossSilhouetteBackoff(activeLen);
             }
+          }
+        } else if (hasFlippedBars) {
+          this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
+          this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
+          if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+            this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false, false, false);
           }
         } else {
           this.runPairwiseSeparation(activeLen, minX, minY, 48, false, false, false, false, false);
@@ -9429,7 +9824,7 @@ export class DamageNumberPool {
           this.relocFailedUsed = 0;
           this.clearRelocatedForOverlappingLargeSync(activeLen, minX, minY, false);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
-          this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false);
+          this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
             this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false, false, false);
           }
@@ -9558,6 +9953,7 @@ export class DamageNumberPool {
     // After relaxed separation/relocation completes, stamp corridorBackoff=12 on slots currently
     // intersecting the corridor so frame N+1 does not immediately re-evict them into saturated flanks ([R31-D1c]).
     if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+      const relaxAfterCorridor = respectBoss || this.nonBossFlippedBarCount > 0;
       this.runPairwiseSeparation(
         activeLen,
         minX,
@@ -9573,15 +9969,15 @@ export class DamageNumberPool {
         minX,
         minY,
         false,
-        !respectBoss,
-        respectBoss ? 24 : 32,
-        respectBoss ? 9 : 14,
+        !relaxAfterCorridor,
+        relaxAfterCorridor ? 24 : 32,
+        relaxAfterCorridor ? 9 : 14,
         anyBossAnchor,
         anyBossSilhouetteSubject,
       );
-      if (respectBoss && this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+      if (relaxAfterCorridor && this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
         this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false);
-        this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false);
+        this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
           this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false, false);
         }
@@ -9723,7 +10119,7 @@ export class DamageNumberPool {
           this.relocFailedUsed = 0;
           this.clearRelocatedForOverlappingLargeSync(activeLen, minX, minY, false);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
-          this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false);
+          this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
             this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false, false, false);
           }
@@ -10397,6 +10793,7 @@ export class DamageNumberPool {
     this.bossSilhouetteBackoffFrames.fill(0);
     this.nonBossFlippedBarBackoffFrames.fill(0);
     this.nonBossFlippedBarCount = 0;
+    this.nonBossFlippedBarBackoffAnchorCount = 0;
     this.nonBossFlippedBarMaxY = Number.NEGATIVE_INFINITY;
     this.hasFrameSyncOrigin.fill(0);
     this.largeFrameSyncOrigin.fill(0);
