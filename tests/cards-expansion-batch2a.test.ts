@@ -640,10 +640,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const hit1 = evs1.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 311)!;
     expect(hit1).toBeDefined();
     expect(hit1.bypassedShield).toBe(true);
-    expect(hit1.hpDamage).toBeCloseTo(42, 2);
-    expect(hit1.shieldDamage).toBeCloseTo(58 * (1 - 0.6 * 0.75), 2); // 31.9
-    expect(shielded.hp).toBeCloseTo(38, 2);
-    expect(shielded.shield).toBeCloseTo(168.1, 2);
+    expect(hit1.hpDamage).toBeCloseTo(62, 2);
+    expect(hit1.shieldDamage).toBeCloseTo(38 * (1 - 0.6 * 0.75), 2); // 20.9
+    expect(shielded.hp).toBeCloseTo(18, 2);
+    expect(shielded.shield).toBeCloseTo(179.1, 2);
 
     // 3. Subsequent Tier-2 shot kills the normal shielded asher DIRECTLY through its remaining >130 shield!
     sim.turret.fireCooldown = 0;
@@ -753,7 +753,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     )!;
     expect(honestHit).toBeDefined();
     expect(honestHit.bypassedShield).toBe(true);
-    expect(honestHit.hpDamage).toBeCloseTo(42, 2);
+    expect(honestHit.hpDamage).toBeCloseTo(62, 2);
 
     // 5. Active condition via pierce (Tier 1, piercedCount >= 1): 1st hit vs shielded gets no bypass (exempt from 0.94x), 2nd pierced hit gets full 42% shield bypass & bypassedShield=true!
     const pierceSim = createSimState(3104, {
@@ -775,8 +775,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(frontHit.hpDamage).toBeCloseTo(0, 4);
     expect(frontHit.shieldDamage).toBeCloseTo(100, 2);
     expect(backHit.bypassedShield).toBe(true);
-    expect(backHit.hpDamage).toBeCloseTo(42, 2);
-    expect(backHit.shieldDamage).toBeCloseTo(58, 2);
+    expect(backHit.hpDamage).toBeCloseTo(62, 2);
+    expect(backHit.shieldDamage).toBeCloseTo(38, 2);
 
     // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO 0.94x penalty, gains +25% armor shred, and bypassedShield stays undefined!
     const armoredOnly = makeTestAsher({
@@ -814,7 +814,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const evs3 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
     const unshHit = evs3.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 312)!;
     expect(unshHit.bypassedShield).toBeUndefined();
-    expect(unshHit.damage).toBeCloseTo(100 * 0.94, 2);
+    expect(unshHit.damage).toBeCloseTo(100 * 0.95, 2);
 
     // BurnZone DoT on unshielded target is NOT reduced by 0.94x!
     const hpBeforeBurn = unshielded.hp;
@@ -1090,8 +1090,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const multiBlasts = multiEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(multiBlasts.length).toBe(2); // capped at max 2/tick!
     expect(multiSim.burnZones.length).toBe(1); // 3rd zone untouched!
-    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (130 = min(130, max(65, 100*2))), NEVER 2 blasts!
-    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 130, 1);
+    // m1 takes 1 pre-detonation burn tick from zone 0 (1.0) + direct (100) + AT MOST 1 fuel-air blast (150 = min(150, max(95, 100*2))), NEVER 2 blasts!
+    expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 150, 1);
 
     // 5. Hard Tradeoff 2 + Mortar Trigger: cinderlob blastRadius × 0.90 (incl. getEffectiveTurretBlastRadius) & mortar overlaps armed BurnZone (consumes zone and suppresses replacement zone)!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -1221,9 +1221,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     bossSim.painShackles = [
       { id: 9001, aId: minion.id, bId: bossTarget.id, remainingTicks: 300, maxTicks: 300 },
     ];
-    // Hit minion with guaranteed crit -> pre-crit raw direct undoes ONLY #43's own 0.98 tax = 100 * 0.88 * 0.80 -> Boss receives strictly 35%!
+    // Hit minion with guaranteed crit -> pre-crit raw direct undoes ONLY #43's own 0.98 tax = 100 * 0.92 * 0.80 -> Boss receives strictly 35%!
     stepAndCollect(bossSim, 25, (t) => ({ aimX: minion.x, aimY: minion.y, holdFire: t === 0 }));
-    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.88 * 0.8 * 0.35, 2);
+    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.92 * 0.8 * 0.35, 2);
     // Boss MUST NOT receive #42 arc anchor or #36 ember charges from shackle transfer!
     expect(bossTarget.arcAnchorTicksLeft ?? 0).toBe(0);
     expect(bossTarget.emberChargeCount ?? 0).toBe(0);
@@ -1842,9 +1842,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(2.35);
-    expect(eff.flatBonusDamage).toBe(38);
-    expect(eff.minDamageCap).toBe(130);
+    expect(eff.remainingBurnDamageRatio).toBe(2.75);
+    expect(eff.flatBonusDamage).toBe(48);
+    expect(eff.minDamageCap).toBe(150);
 
     // Copy + docs check
     const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
@@ -1883,7 +1883,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const mortarEvs = stepAndCollect(mortarSim, 45, (t) => ({ aimX: TURRET_X, aimY: 460, holdFire: t === 0 }));
     const faEvs = mortarEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(faEvs.length).toBe(1);
-    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(130, Math.max(65, cinderOpts.turretSpec.damage * 2)), 2);
+    expect(faEvs[0]!.damage).toBeCloseTo(Math.min(150, Math.max(95, cinderOpts.turretSpec.damage * 2)), 2);
     // Old zone consumed AND NO replacement burn zone spawned on the fuel-air mortar shot!
     expect(mortarSim.burnZones.length).toBe(0);
 
@@ -1912,7 +1912,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const highEvs = stepAndCollect(highCapSim, 25, (t) => ({ aimX: TURRET_X, aimY: 520, holdFire: t === 0 }));
     const highFa = highEvs.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
     expect(highFa).toBeDefined();
-    expect(highFa.damage).toBeCloseTo(130, 2);
+    expect(highFa.damage).toBeCloseTo(150, 2);
 
     // 2. Tiny ashrain (#36+#37) caps fuel-air damage at 65 (7e5e8190 F5 floor raised 45 -> 65)!
     const rainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
@@ -1951,10 +1951,10 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
-    expect(eff31.shieldBypassRatio).toBe(0.42);
-    expect(eff31.unshieldedDamageMultiplier).toBe(0.94);
-    expect(meta31.detailSummary).toContain('42%');
-    expect(meta31.detailSummary).toContain('全档位与贯穿命中无盾常规灰者直伤 94%');
+    expect(eff31.shieldBypassRatio).toBe(0.62);
+    expect(eff31.unshieldedDamageMultiplier).toBe(0.95);
+    expect(meta31.detailSummary).toContain('62%');
+    expect(meta31.detailSummary).toContain('全档位与贯穿命中无盾常规灰者直伤 95%');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
 
@@ -2031,7 +2031,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     sim.turret.fireCooldown = 0;
     const crEvs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
     const crHit = crEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95154)!;
-    expect(crHit.damage).toBeCloseTo(94, 2);
+    expect(crHit.damage).toBeCloseTo(95, 2);
   });
 
   it('[bbbbfd95 · Fix 6] #43 pain-shackle: excludes ridgebreaker+cinderlob+mawbore, enforces max 1 active link per enemy (no hub), enforces 9-tick (0.15s) per-link transfer cooldown, and hashes cooldownTicksLeft', () => {
