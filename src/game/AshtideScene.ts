@@ -10385,6 +10385,12 @@ export class AshtideScene extends Phaser.Scene {
 
     const releaseOrphanedPointerId = (staleId: number, nowMs: number): void => {
       if (this.touchUpgradeDownPointerId === staleId) {
+        if (
+          this.touchUpgradeLongPressTriggered &&
+          this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+        ) {
+          this.touchUpgradeDetailIndex = -1;
+        }
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
         this.touchUpgradePressedCardIdx = -1;
@@ -10762,6 +10768,12 @@ export class AshtideScene extends Phaser.Scene {
           this.hoveredUpgradeIndex = -1;
           if (wasTouch && this.touchUpgradeDownPointerId === pointerId) {
             if (!isDown) {
+              if (
+                this.touchUpgradeLongPressTriggered &&
+                this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+              ) {
+                this.touchUpgradeDetailIndex = -1;
+              }
               this.touchUpgradeDownPointerId = null;
               this.touchUpgradeDownCardIdx = null;
               this.touchUpgradePressedCardIdx = -1;
@@ -10770,6 +10782,12 @@ export class AshtideScene extends Phaser.Scene {
             } else if (
               !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly)
             ) {
+              if (
+                this.touchUpgradeLongPressTriggered &&
+                this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+              ) {
+                this.touchUpgradeDetailIndex = -1;
+              }
               this.touchUpgradeDownCardIdx = null;
               this.touchUpgradePressedCardIdx = -1;
               this.touchUpgradeDownMs = 0;
@@ -10782,6 +10800,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId !== null &&
           this.touchUpgradeDownPointerId === pointerId
         ) {
+          const moveCardIdx = this.hitTestUpgradeCard(lx, ly);
           const validPress =
             isDown &&
             !this.armoryOpen &&
@@ -10789,8 +10808,17 @@ export class AshtideScene extends Phaser.Scene {
             this.upgradeInputLockMs <= 0 &&
             this.touchUpgradeDownCardIdx !== null &&
             isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly) &&
-            this.hitTestUpgradeCard(lx, ly) === this.touchUpgradeDownCardIdx;
+            moveCardIdx === this.touchUpgradeDownCardIdx;
           this.touchUpgradePressedCardIdx = validPress ? this.touchUpgradeDownCardIdx! : -1;
+          if (
+            !validPress &&
+            this.touchUpgradeLongPressTriggered &&
+            this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx &&
+            moveCardIdx !== -1 &&
+            moveCardIdx !== this.touchUpgradeDownCardIdx
+          ) {
+            this.touchUpgradeDetailIndex = -1;
+          }
         }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
@@ -10998,6 +11026,12 @@ export class AshtideScene extends Phaser.Scene {
         this.touchArmoryPressedTargetId = null;
       }
       if (this.touchUpgradeDownPointerId === pointerId) {
+        if (
+          this.touchUpgradeLongPressTriggered &&
+          this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+        ) {
+          this.touchUpgradeDetailIndex = -1;
+        }
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
         this.touchUpgradePressedCardIdx = -1;
@@ -11583,18 +11617,19 @@ export class AshtideScene extends Phaser.Scene {
         const downX = this.touchUpgradeDownX;
         const downY = this.touchUpgradeDownY;
         const heldMs = nowMs - this.touchUpgradeDownMs;
+        const wasLongPressTriggered = this.touchUpgradeLongPressTriggered;
         const supportsDetail =
           downCardIdx !== null && this.canShowUpgradeChoiceDetail(downCardIdx);
         const wasLongPress =
-          supportsDetail &&
-          (this.touchUpgradeLongPressTriggered || heldMs >= TOUCH_UPGRADE_LONG_PRESS_MS);
+          supportsDetail && (wasLongPressTriggered || heldMs >= TOUCH_UPGRADE_LONG_PRESS_MS);
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
         this.touchUpgradePressedCardIdx = -1;
         this.touchUpgradeDownMs = 0;
         this.touchUpgradeLongPressTriggered = false;
         if (wasLongPress) {
-          if (
+          const releaseCardIdx = this.hitTestUpgradeCard(lx, ly);
+          const canConfirmRelease =
             allowModalConfirm &&
             !wasCanceled &&
             !wasSuppressed &&
@@ -11602,10 +11637,14 @@ export class AshtideScene extends Phaser.Scene {
             this.sim?.phase === 'upgrade' &&
             this.upgradeInputLockMs <= 0 &&
             downCardIdx !== null &&
-            isTouchTapWithinThreshold(downX, downY, lx, ly) &&
-            this.hitTestUpgradeCard(lx, ly) === downCardIdx
-          ) {
+            isTouchTapWithinThreshold(downX, downY, lx, ly);
+          if (canConfirmRelease && releaseCardIdx === downCardIdx) {
             this.touchUpgradeDetailIndex = downCardIdx;
+          } else if (
+            this.touchUpgradeDetailIndex === downCardIdx &&
+            !(wasLongPressTriggered && canConfirmRelease && releaseCardIdx === -1)
+          ) {
+            this.touchUpgradeDetailIndex = -1;
           }
         } else if (
           allowModalConfirm &&
@@ -11890,6 +11929,12 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingWindowCancelDedupeCount += 1;
       this.lastPhaserCancelMs = nowMs;
       if (this.touchUpgradeDownPointerId === pointerId) {
+        if (
+          this.touchUpgradeLongPressTriggered &&
+          this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+        ) {
+          this.touchUpgradeDetailIndex = -1;
+        }
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
         this.touchUpgradePressedCardIdx = -1;
@@ -12015,6 +12060,12 @@ export class AshtideScene extends Phaser.Scene {
             this.removeTouchIdentifierMapping(mappedId, identifier);
             this.activePointerIds.delete(mappedId);
             if (this.touchUpgradeDownPointerId === mappedId) {
+              if (
+                this.touchUpgradeLongPressTriggered &&
+                this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+              ) {
+                this.touchUpgradeDetailIndex = -1;
+              }
               this.touchUpgradeDownPointerId = null;
               this.touchUpgradeDownCardIdx = null;
               this.touchUpgradePressedCardIdx = -1;
@@ -12058,6 +12109,10 @@ export class AshtideScene extends Phaser.Scene {
           ) {
             this.pendingWindowCancelDedupeCount -= 1;
             unmatchedFiniteCount -= 1;
+          }
+          if (unmatchedFiniteCount > 0) {
+            clearPointerButtons();
+            return;
           }
           if (this.touchTracker.isAimPointerActive()) {
             const pt = this.touchTracker.getLastAimPoint();
@@ -12185,6 +12240,12 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
         }
         if (matchedUpgrade) {
+          if (
+            this.touchUpgradeLongPressTriggered &&
+            this.touchUpgradeDetailIndex === this.touchUpgradeDownCardIdx
+          ) {
+            this.touchUpgradeDetailIndex = -1;
+          }
           this.touchUpgradeDownPointerId = null;
           this.touchUpgradeDownCardIdx = null;
           this.touchUpgradePressedCardIdx = -1;
@@ -40071,6 +40132,9 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
+    const resumePrompt = this.touchTracker.isTouchModeActive()
+      ? '轻点返回战斗'
+      : '[Esc] / [H] 返回战斗';
     const selectedTurretId = this.getSelectedArmoryTurretId();
     if (entry.id === selectedTurretId) {
       const previewPrompt = this.touchTracker.isTouchModeActive()
@@ -40101,7 +40165,7 @@ export class AshtideScene extends Phaser.Scene {
         this.resetPausedBackdropCache();
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
-            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
         return;
       }
@@ -40118,7 +40182,7 @@ export class AshtideScene extends Phaser.Scene {
         this.resetPausedBackdropCache();
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
-            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
       }
       this.appendSaveFailureNoticeIfNeeded();
@@ -40188,7 +40252,7 @@ export class AshtideScene extends Phaser.Scene {
           });
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
-              ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+              ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
               : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
         }
       }

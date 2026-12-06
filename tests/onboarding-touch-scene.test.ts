@@ -5995,7 +5995,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.touchUpgradeDetailIndex).toBe(-1);
       expect(s.upgradeDetailTitle.visible).toBe(false);
 
-      // 2. 4-choice compact layout: Card 0 [204..348], 12px gap (348..360), Card 1 [360..504].
+      // 2. 4-choice compact layout: Card 0 [201..345], 10px gap (345..355), Card 1 [355..499].
       // Start near bottom of Card 0 (y=344) and slide 10px into the gap (y=354).
       s.sim.upgradeChoices = makeRuleChoices(4);
       s.enterUpgradePhase();
@@ -6022,16 +6022,16 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.touchUpgradeDetailIndex).toBe(-1);
       expect(s.upgradeDetailTitle.visible).toBe(false);
 
-      // 3. Intentional long-press ON Card 0 (>= 320ms before sliding 15px off) keeps Card 0 detail open without picking
+      // 3. Intentional long-press ON Card 0 (>= 320ms before sliding 15px off into inter-card gap) keeps Card 0 detail open without picking
       fakeNow = 3000;
-      s.input.emit('pointerdown', makePointer(33, 270, 344, true, true));
+      s.input.emit('pointerdown', makePointer(33, 270, 339, true, true));
       fakeNow = 3380; // 380ms >= 320ms while still on Card 0
       s.renderOverlays();
       expect(s.touchUpgradeDetailIndex).toBe(0);
       expect(s.upgradeDetailTitle.visible).toBe(true);
 
-      s.input.emit('pointermove', makePointer(33, 270, 359, true, true));
-      s.input.emit('pointerup', makePointer(33, 270, 359, true, false));
+      s.input.emit('pointermove', makePointer(33, 270, 354, true, true));
+      s.input.emit('pointerup', makePointer(33, 270, 354, true, false));
       s.renderOverlays();
       expect(s.pendingCardIndex).toBeNull();
       expect(s.touchUpgradeDetailIndex).toBe(0);
@@ -10707,6 +10707,469 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       } finally {
         setItemSpyB.mockRestore();
         ts.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      if (prevRaw !== null) {
+        win.localStorage.setItem(META_SAVE_KEY, prevRaw);
+      } else {
+        win.localStorage.removeItem(META_SAVE_KEY);
+      }
+    }
+  });
+
+  it('61. [Wave-25B R10-B BUG-R10B-02] Multi-touch window touchcancel with matchedAny && unmatchedFiniteCount > 0 falls back to clearPointerButtons() so unmapped aim/cool touches never leak stuck held while exact deduped cancels preserve surviving finger', () => {
+    class MockTouchEvent {}
+    (globalThis as Record<string, unknown>).TouchEvent = MockTouchEvent;
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      advanceMs(scene, 1600, 50);
+
+      // 1. Unmapped Aim (no Touch.identifier recorded) + mapped Cool Pad (identifier=302):
+      //    window touchcancel reports BOTH mapped 302 AND unmapped 901 with 0 dedupe credits -> MUST NOT leave Aim stuck held!
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          302,
+        ),
+      );
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.touchIdentifierToPointerId.get(302)).toBe(2);
+
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 302 }, { identifier: 901 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.computeHoldFire()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      // 2. Mapped Aim (identifier=303) + unmapped Cool Pad (no Touch.identifier):
+      //    window touchcancel reports BOTH mapped 303 AND unmapped 902 -> MUST NOT leave Cool Pad stuck held!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 303));
+      s.input.emit(
+        'pointerdown',
+        makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, true),
+      );
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 303 }, { identifier: 902 }],
+      });
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+
+      // 3. Partial dedupe (1 Phaser dedupe credit, but 2 unmatched + 1 matched in same touchcancel):
+      //    After consuming 1 dedupe credit, unmatchedFiniteCount === 1 still remains -> MUST clearPointerButtons()!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          304,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 305));
+      // Phaser cancels Finger #3 (305) first -> pendingWindowCancelDedupeCount = 1
+      s.input.emit('pointerup', makePointer(3, 210, 420, true, false, undefined, true, 305));
+      // Window touchcancel reports 304 (matched), 305 (deduped), AND 999 (still unmatched!)
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 304 }, { identifier: 305 }, { identifier: 999 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+
+      // 4. Control: exact dedupe (1 Phaser dedupe credit + 1 matched + 1 deduped -> unmatchedFiniteCount === 0)
+      //    STILL preserves surviving mapped Aim finger!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 310));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          311,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 312));
+      s.input.emit(
+        'pointerup',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          false,
+          undefined,
+          true,
+          311,
+        ),
+      );
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 311 }, { identifier: 312 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.has(3)).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.events.emit('shutdown');
+    } finally {
+      delete (globalThis as Record<string, unknown>).TouchEvent;
+    }
+  });
+
+  it('62. [Wave-25B R10-B BUG-R10B-01] Upgrade card long-press detail panel clears on >28px drag-off, lift on another card, pointerupoutside, pointercancel, window touchcancel, and window pointercancel while keeping normal valid long-press open', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = UPGRADE_CARDS.slice(0, 3).map((card) => ({
+      id: card.id,
+      name: card.name,
+      category: '规则卡',
+      summary: card.ruleHook.ruleChangeSummary,
+      kind: 'rule_card' as const,
+    }));
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.renderOverlays();
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      // 3-choice layout: Card 0 [216..380], gap (380..398), Card 1 [398..562], Card 2 [562..726]
+
+      // 1. Drag-off > 28px after long-press already triggered (>= 320ms) clears detail immediately and stays cleared on release
+      s.pendingCardIndex = null;
+      s.input.emit('pointerdown', makePointer(51, 270, 290, true, true));
+      fakeNow = 1380;
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(true);
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      s.input.emit('pointermove', makePointer(51, 270, 340, true, true)); // 50px > 28px
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // Drifting back onto Card 0 and lifting must neither pick nor reopen detail
+      s.input.emit('pointermove', makePointer(51, 270, 290, true, true));
+      s.input.emit('pointerup', makePointer(51, 270, 290, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2a. Slide <= 28px onto ANOTHER card (Card 0 bottom y=376 -> Card 1 top y=400, 24px) and lift clears detail
+      fakeNow = 2000;
+      s.input.emit('pointerdown', makePointer(52, 270, 376, true, true));
+      fakeNow = 2380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      s.input.emit('pointermove', makePointer(52, 270, 400, true, true));
+      s.input.emit('pointerup', makePointer(52, 270, 400, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2b. Direct lift on another card without intervening pointermove also clears detail
+      fakeNow = 2600;
+      s.input.emit('pointerdown', makePointer(53, 270, 376, true, true));
+      fakeNow = 2980;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerup', makePointer(53, 270, 400, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 3. pointerupoutside (allowModalConfirm === false) clears detail even at same coords
+      fakeNow = 3200;
+      s.input.emit('pointerdown', makePointer(54, 270, 290, true, true));
+      fakeNow = 3580;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerupoutside', makePointer(54, 270, 290, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 4. Phaser pointercancel clears detail
+      fakeNow = 4000;
+      s.input.emit('pointerdown', makePointer(55, 270, 480, true, true));
+      fakeNow = 4380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      s.input.emit('pointercancel', makePointer(55, 270, 480, true, false, undefined, true));
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 5. window touchcancel (exact matched Touch.identifier) clears detail
+      fakeNow = 5000;
+      s.input.emit('pointerdown', makePointer(56, 270, 480, true, true, undefined, false, 501));
+      fakeNow = 5380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 501 }] });
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 6. window pointercancel (exact matched pointerId, TouchEvent absent) clears detail
+      fakeNow = 6000;
+      s.input.emit('pointerdown', makePointer(57, 270, 660, true, true, 57));
+      fakeNow = 6380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(2);
+      emitWindowEvent('pointercancel', { pointerId: 57, pointerType: 'touch' });
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 7. Control: normal valid long-press (>= 320ms held & released within <= 28px on same card) STILL stays open,
+      //    and a later cancelled short press (< 320ms) on another card does NOT falsely close it
+      fakeNow = 7000;
+      s.input.emit('pointerdown', makePointer(58, 270, 290, true, true));
+      fakeNow = 7380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerup', makePointer(58, 270, 298, true, false)); // 8px <= 28px, same Card 0
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      fakeNow = 7600;
+      s.input.emit('pointerdown', makePointer(59, 270, 480, true, true));
+      fakeNow = 7700; // 100ms < 320ms
+      s.input.emit('pointercancel', makePointer(59, 270, 480, true, false, undefined, true));
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('63. [Wave-25B R10-B BUG-R10B-03] Mid-run Armory turret equip uses touch-native 轻点返回战斗 in touch mode (normal, read-only ?cards=all, already_unlocked sync race, and saveFailed <= 448px) while preserving [Esc] / [H] 返回战斗 on desktop', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevRaw = win.localStorage.getItem(META_SAVE_KEY);
+
+    interface R10B03Access extends SceneTestAccess {
+      openArmory(inputLockMs?: number): void;
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+    }
+
+    const estimateNoticeWidthPx = (text: string): number => {
+      let width = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        width += text.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return width;
+    };
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: Normal mid-run equip in Touch Mode + saveFailed width check ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '';
+      const touchScene = new AshtideScene();
+      touchScene.create();
+      const ts = touchScene as unknown as R10B03Access;
+      try {
+        advanceMs(touchScene, 1600, 50);
+        // Activate touch mode via combat touch tap
+        ts.input.emit('pointerdown', makePointer(61, 270, 460, true, true));
+        ts.input.emit('pointerup', makePointer(61, 270, 460, true, false));
+        expect(ts.touchTracker.isTouchModeActive()).toBe(true);
+
+        ts.openArmory(0);
+        ts.handleArmoryTurretAction(1, true);
+        expect(ts.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(ts.armoryNotice).not.toContain('[Esc]');
+        expect(ts.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(ts.armoryNotice)).toBeLessThanOrEqual(448);
+        ts.renderOverlays();
+        expect(ts.armoryNoticeLabel.text).toBe(
+          '已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗',
+        );
+
+        // Save failure in Touch Mode still fits <= 448px and contains zero desktop keybinds
+        ts.handleArmoryTurretAction(0, true); // switch back to ashrain while storage healthy
+        const failSpy = vi.spyOn(win.localStorage, 'setItem').mockImplementation(() => {
+          throw new Error('QuotaExceededError');
+        });
+        try {
+          ts.handleArmoryTurretAction(1, true);
+          expect(ts.armoryNotice).toContain('已装配 断脊');
+          expect(ts.armoryNotice).toContain('⚠ 未能写入存档');
+          expect(ts.armoryNotice).not.toContain('[Esc]');
+          expect(ts.armoryNotice).not.toContain('[H]');
+          expect(estimateNoticeWidthPx(ts.armoryNotice)).toBeLessThanOrEqual(448);
+        } finally {
+          failSpy.mockRestore();
+        }
+      } finally {
+        ts.events.emit('shutdown');
+      }
+
+      // --- Part B: Read-only ?cards=all mid-run equip in Touch Mode (line 38473) ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '?cards=all';
+      const readOnlyScene = new AshtideScene();
+      readOnlyScene.create();
+      const rs = readOnlyScene as unknown as R10B03Access;
+      try {
+        advanceMs(readOnlyScene, 200, 50);
+        rs.input.emit('pointerdown', makePointer(62, 270, 460, true, true));
+        rs.input.emit('pointerup', makePointer(62, 270, 460, true, false));
+        expect(rs.touchTracker.isTouchModeActive()).toBe(true);
+
+        rs.openArmory(0);
+        rs.handleArmoryTurretAction(1, true);
+        expect(rs.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(rs.armoryNotice).not.toContain('[Esc]');
+        expect(rs.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(rs.armoryNotice)).toBeLessThanOrEqual(448);
+      } finally {
+        rs.events.emit('shutdown');
+      }
+
+      // --- Part C: Cross-tab already_unlocked race mid-run equip in Touch Mode (line 38560) ---
+      seedStorage(['ashrain'], 'ashrain', 300);
+      win.location.search = '';
+      const raceScene = new AshtideScene();
+      raceScene.create();
+      const rcs = raceScene as unknown as R10B03Access;
+      try {
+        advanceMs(raceScene, 1600, 50);
+        rcs.input.emit('pointerdown', makePointer(63, 270, 460, true, true));
+        rcs.input.emit('pointerup', makePointer(63, 270, 460, true, false));
+        expect(rcs.touchTracker.isTouchModeActive()).toBe(true);
+
+        rcs.openArmory(0);
+        const store = raceScene.getMetaStore();
+        const origGetSnapshot = store.getCatalogSnapshot.bind(store);
+        const snapSpy = vi.spyOn(store, 'getCatalogSnapshot').mockImplementationOnce(() => {
+          const snap = origGetSnapshot();
+          // Simulate external tab unlocking ridgebreaker AFTER snapshot read, BEFORE purchaseTurret runs
+          seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+          return snap;
+        });
+        try {
+          rcs.handleArmoryTurretAction(1, true);
+        } finally {
+          snapSpy.mockRestore();
+        }
+        expect(rcs.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(rcs.armoryNotice).not.toContain('[Esc]');
+        expect(rcs.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(rcs.armoryNotice)).toBeLessThanOrEqual(448);
+      } finally {
+        rcs.events.emit('shutdown');
+      }
+
+      // --- Part D: Desktop mode parity STILL shows [Esc] / [H] 返回战斗 (normal + read-only ?cards=all) ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '';
+      const desktopScene = new AshtideScene();
+      desktopScene.create();
+      const ds = desktopScene as unknown as R10B03Access;
+      try {
+        advanceMs(desktopScene, 1600, 50);
+        expect(ds.touchTracker.isTouchModeActive()).toBe(false);
+        ds.openArmory(0);
+        ds.handleArmoryTurretAction(1, true);
+        expect(ds.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗');
+      } finally {
+        ds.events.emit('shutdown');
+      }
+
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '?cards=all';
+      const desktopReadOnlyScene = new AshtideScene();
+      desktopReadOnlyScene.create();
+      const drs = desktopReadOnlyScene as unknown as R10B03Access;
+      try {
+        advanceMs(desktopReadOnlyScene, 200, 50);
+        expect(drs.touchTracker.isTouchModeActive()).toBe(false);
+        drs.openArmory(0);
+        drs.handleArmoryTurretAction(1, true);
+        expect(drs.armoryNotice).toBe(
+          '已装配 断脊 · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗',
+        );
+      } finally {
+        drs.events.emit('shutdown');
       }
     } finally {
       win.location.search = prevSearch;
