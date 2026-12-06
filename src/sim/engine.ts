@@ -4316,7 +4316,7 @@ function findBestLateralXGrid(
   kbIntervalEndScratch[mergedCount] = curR;
   mergedCount += 1;
 
-  // Saturated row/window fast-reject: single merged forbidden span strictly covers [searchMinX, searchMaxX].
+  // Saturated row/span fast-reject: single merged forbidden span strictly covers [searchMinX, searchMaxX].
   // Monotonicity: settled only grows during knockback, so when an unbounded scan covers [minX, maxX],
   // any future asher with r >= radius is also blocked at candY.
   if (
