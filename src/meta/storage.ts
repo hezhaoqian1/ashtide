@@ -1075,6 +1075,33 @@ export function canRetryMirrorOverFutureBackup(
   );
 }
 
+/**
+ * Pure precedence check verifying whether a future-schema `.bak` payload (`rawBackup`)
+ * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`)
+ * or strictly superseded by a higher-precedence future archive.
+ *
+ * Returns `false` when `rawFutureArchive === null`, when either side is not a recognized
+ * future save, or when `rawFutureArchive` has equal-or-lower precedence (so equal-precedence
+ * divergent saves remain protected against silent data loss).
+ */
+export function isFutureBackupAlreadyArchivedOrSuperseded(
+  rawBackup: string,
+  rawFutureArchive: string | null,
+): boolean {
+  if (rawFutureArchive === null) {
+    return false;
+  }
+  if (rawFutureArchive === rawBackup) {
+    return true;
+  }
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
+  if (!backupFuture.isFuture || !archivedFuture.isFuture) {
+    return false;
+  }
+  return compareFuturePrecedence(backupFuture, archivedFuture) < 0;
+}
+
 export interface FutureArchiveAttemptResult {
   readonly ok: boolean;
   readonly archived: boolean;
