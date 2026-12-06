@@ -1107,6 +1107,15 @@ const SLAG_CARAPACE_SURGE_VARIANT: AshlingEliteVariantDef = {
   cue: '提速22%重甲厚盾抢线强压 · 持续破甲集火勿放近',
 };
 
+const CINDER_DART_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
+  id: 'cinder-dart-scorch-wake',
+  baseAshlingId: 'cinder-dart',
+  affixId: 'scorch-wake',
+  name: '灼尾·掠灰疾足',
+  debutTide: 11,
+  cue: '提速12%疾冲·高位抢杀止热（过线杀+8/触线+12热）',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
@@ -1117,6 +1126,7 @@ const SLAG_CARAPACE_SURGE_VARIANT: AshlingEliteVariantDef = {
  * - Commit E6: #8 scorch-hexer (`scorch-hexer-bastion`, bastion T12+)
  * - Commit E7: #6 fissure-husk (`fissure-husk-surge`, surge T11+)
  * - Commit E8: #3 slag-carapace (`slag-carapace-surge`, surge T12+)
+ * - Commit E9: #5 cinder-dart (`cinder-dart-scorch-wake`, scorch-wake T11+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
@@ -1127,6 +1137,7 @@ export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   SCORCH_HEXER_BASTION,
   FISSURE_HUSK_SURGE_VARIANT,
   SLAG_CARAPACE_SURGE_VARIANT,
+  CINDER_DART_SCORCH_WAKE_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1140,6 +1151,7 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [SCORCH_HEXER_BASTION.id]: SCORCH_HEXER_BASTION,
   [FISSURE_HUSK_SURGE_VARIANT.id]: FISSURE_HUSK_SURGE_VARIANT,
   [SLAG_CARAPACE_SURGE_VARIANT.id]: SLAG_CARAPACE_SURGE_VARIANT,
+  [CINDER_DART_SCORCH_WAKE_VARIANT.id]: CINDER_DART_SCORCH_WAKE_VARIANT,
 };
 
 /**
@@ -1169,6 +1181,7 @@ export function resolveExpansionEliteVariant(
  * - Commit E6: #8 scorch-hexer (`bastion`) on T12/T13/T17/T19
  * - Commit E7: #6 fissure-husk (`surge`) on T11/T13/T17/T18
  * - Commit E8: #3 slag-carapace (`surge`) on T12/T14/T16/T19
+ * - Commit E9: #5 cinder-dart (`scorch-wake`) on T11/T12/T14/T17 (complementary to E5 on T13/T16/T18/T19)
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1196,6 +1209,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 2.7,
       intervalSec: 1.05,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'cinder-dart',
+      affixId: 'scorch-wake',
+      count: 1,
+      startDelaySec: 1.82,
+      intervalSec: 0.42,
       replaceBaseCount: 1,
     },
   ],
@@ -1231,6 +1252,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 0.17,
       intervalSec: 3.5,
       replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'cinder-dart',
+      affixId: 'scorch-wake',
+      count: 2,
+      startDelaySec: 1.95,
+      intervalSec: 3.4,
+      replaceBaseCount: 2,
     },
   ],
   13: [
@@ -1300,6 +1329,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.2,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'cinder-dart',
+      affixId: 'scorch-wake',
+      count: 2,
+      startDelaySec: 2.05,
+      intervalSec: 1.65,
+      replaceBaseCount: 2,
+    },
   ],
   16: [
     {
@@ -1367,6 +1404,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 1.9,
       intervalSec: 0.9,
       replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'cinder-dart',
+      affixId: 'scorch-wake',
+      count: 2,
+      startDelaySec: 2.5,
+      intervalSec: 1.0,
+      replaceBaseCount: 2,
     },
   ],
   18: [
