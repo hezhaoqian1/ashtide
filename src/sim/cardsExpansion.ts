@@ -630,12 +630,17 @@ export function getGlobalKnockbackMultExpansion(state: SimState): number {
 
 export function getOverheatCoolRateMultExpansion(state: SimState): number {
   const em = state.expansionMods;
-  if (
-    em !== undefined &&
-    em.hasFurnaceOverpressure === true &&
-    (em.furnaceStacks ?? 0) >= 3
-  ) {
-    return 4 / 3;
+  if (em !== undefined && em.hasFurnaceOverpressure === true) {
+    const stacks = Math.trunc(em.furnaceStacks ?? 0);
+    if (stacks >= 5) {
+      return 10 / 7;
+    }
+    if (stacks >= 3) {
+      return 4 / 3;
+    }
+    if (stacks >= 2) {
+      return 1.25;
+    }
   }
   return 1;
 }
@@ -1229,10 +1234,10 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.maxWallBounces, 1, 1, 5)),
       );
       em.guardrailUnbankedDamageMult = round4(
-        sanitizeFinite(effect.unbankedDamageMultiplier, 0.8, 0.05, 10),
+        sanitizeFinite(effect.unbankedDamageMultiplier, 0.76, 0.05, 10),
       );
       em.guardrailBankedDamageMult = round4(
-        sanitizeFinite(effect.bankedDamageMultiplier, 1.02, 0.05, 10),
+        sanitizeFinite(effect.bankedDamageMultiplier, 1.01, 0.05, 10),
       );
       em.guardrailBankedPierceBonus = Math.max(
         0,
@@ -1242,7 +1247,7 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.05, 0, 1), 0, 1),
       );
       em.guardrailBankedRangeMult = round4(
-        sanitizeFinite(effect.bankedRangeMultiplier, 1.12, 0.5, 10),
+        sanitizeFinite(effect.bankedRangeMultiplier, 1.08, 0.5, 10),
       );
       break;
     }
@@ -1335,7 +1340,7 @@ export function applyExpansionCardEffect(
     case 'arc_conductor_web': {
       em.hasArcConductor = true;
       em.arcDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.92, 0.05, 10),
       );
       em.arcAnchorDurationTicks = Math.max(
         1,
@@ -1583,13 +1588,13 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.42, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.62, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.94, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.95, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
       break;
@@ -1608,13 +1613,13 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
       );
       em.fuelAirRemainingBurnRatio = round4(
-        sanitizeFinite(effect.remainingBurnDamageRatio, 2.35, 0, 100),
+        sanitizeFinite(effect.remainingBurnDamageRatio, 2.75, 0, 100),
       );
       em.fuelAirFlatBonusDamage = round2(
-        sanitizeFinite(effect.flatBonusDamage, 38, 0, 1_000_000),
+        sanitizeFinite(effect.flatBonusDamage, 48, 0, 1_000_000),
       );
       em.fuelAirMinDamageCap = round2(
-        sanitizeFinite(effect.minDamageCap, 130, 1, 1_000_000),
+        sanitizeFinite(effect.minDamageCap, 150, 1, 1_000_000),
       );
       em.fuelAirMaxBaseDamageCapMult = round4(
         sanitizeFinite(effect.maxBaseDamageCapMult, 2.0, 0.1, 100),
@@ -2806,7 +2811,7 @@ export function computeExpansionShotMods(
     out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   if (em.hasArcConductor === true) {
-    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
     out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
@@ -3409,7 +3414,7 @@ export function stepTurretPostFireExpansion(
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.80x / banked 1.02x).
+ * and #29 Guardrail Bankshot (unbanked 0.76x / banked 1.01x).
  */
 export function computePierceAndBankshotMult(
   state: SimState,
@@ -3459,8 +3464,8 @@ export function computePierceAndBankshotMult(
   ) {
     mult *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.02, 1.02, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.76, 0.76, 0.05, 10);
   }
 
   return mult;
@@ -3603,7 +3608,7 @@ export function commitGuardrailBounce(
   proj.prevY = proj.y;
   proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
   proj.hasWallBounced = true;
-  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.80 + 1.02 double-hit;
+  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.76 + 1.01 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
@@ -3617,7 +3622,7 @@ export function commitGuardrailBounce(
     if (proj.falloffMaxRange === undefined) {
       proj.falloffMaxRange = proj.maxRange;
     }
-    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.12, 1.12, 0.5, 10);
+    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.08, 1.08, 0.5, 10);
     proj.maxRange = proj.maxRange * rangeMult;
   }
 
@@ -4177,9 +4182,9 @@ function detonateFuelAirBurnZone(
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 2.35, 2.35, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 38, 38, 0, 1_000_000);
-  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 130, 130, 1, 1_000_000);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 2.75, 2.75, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 48, 48, 0, 1_000_000);
+  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 150, 150, 1, 1_000_000);
   const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
   const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
@@ -5088,7 +5093,7 @@ export function onMainHitAsherExpansion(
         const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
-        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
+        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
         const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         const specDmg = getUninflatedTurretBaseDamage(state);
         const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
@@ -6217,8 +6222,8 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.02, 1.02, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.8, 0.8, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.76, 0.76, 0.05, 10);
   }
   return dmg;
 }
@@ -6723,7 +6728,7 @@ function canProjectileReachResonanceAnchor(
         rvx *= scale;
         rvy *= scale;
       }
-      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult ?? 1.12, 1.12, 0.5, 10);
+      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult ?? 1.08, 1.08, 0.5, 10);
       const tPostMax = hasMaxRange
         ? Math.max(0, p.maxRange! * rangeMult - (traveled + speed * tWall)) / speed
         : Number.POSITIVE_INFINITY;
@@ -7051,7 +7056,7 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
     refX = clamp(state.turret.x + ((anchorY - state.turret.y) / Math.sin(state.turret.aimAngle)) * Math.cos(state.turret.aimAngle), minX, maxX);
   }
   const pickLateralX = (): number => {
-    const dist = nextRange(state, 65, 95); let side = nextRange(state, -1, 1) < 0 ? -1 : 1;
+    const dist = nextRange(state, 78, 108); let side = nextRange(state, -1, 1) < 0 ? -1 : 1;
     if (refX + side * dist < minX || refX + side * dist > maxX) { const alt = refX - side * dist; if (alt >= minX && alt <= maxX) side = -side; }
     return clamp(refX + side * dist, minX, maxX);
   };

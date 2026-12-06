@@ -3107,7 +3107,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       rawShieldDr > 0 ? clamp(rawShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.42, 0.42, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.62, 0.62, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
@@ -6484,7 +6484,7 @@ function resolveProjectileImpact(
   }
 
   // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, low-hardness, non-Boss ashers
-  // suffer 0.94x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
+  // suffer 0.95x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
   // heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
   if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
@@ -6496,7 +6496,7 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.95, 0.95, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
