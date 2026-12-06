@@ -55137,4 +55137,710 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('66. Commit 35Q-KBAntiVault — Close AUD4-C4-01/C4-02/C3-02 Knockback Anti-Vault, 25px Tick Cap & Batch Stride', () => {
+    const makeBlastSim = (
+      seed: number,
+      blastRadius: number,
+      blastKb: number,
+      turretSpecOverride?: Partial<typeof DEFAULT_TURRET_SPEC>,
+    ): SimState => {
+      const useRealCard = blastRadius === 300 && blastKb === 250;
+      const customCard = {
+        ...UPGRADE_CARDS[3]!,
+        id: `kb35q-blast-${blastRadius}-${blastKb}`,
+        ruleHook: {
+          ...UPGRADE_CARDS[3]!.ruleHook,
+          effects: [
+            {
+              kind: 'overheat_blast' as const,
+              damage: 5,
+              radius: blastRadius,
+              knockback: blastKb,
+              armorShred: 0,
+              extraLockSec: 0.5,
+            },
+          ],
+        },
+      };
+      const st = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 1_000_000,
+        upgradeCards: useRealCard ? UPGRADE_CARDS : [customCard, ...UPGRADE_CARDS],
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 1,
+          critChance: 0,
+          spreadRad: 0,
+          maxHeat: 100,
+          heatPerShot: 100,
+          ...turretSpecOverride,
+        },
+        tideProvider: makeSoloTide([], 13),
+      });
+      expect(applyUpgradeCard(st, useRealCard ? 'chassis-overheat-blast' : customCard.id)).toBe(true);
+      st.phase = 'combat';
+      st.tide = 13;
+      st.tideState.pendingSpawns = [];
+      st.ashers = [];
+      return st;
+    };
+
+    const assertInRoadBounds = (a: Asher, label: string): void => {
+      expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${label}: finite pos`).toBe(true);
+      expect(a.x, `${label}: left bound`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x, `${label}: right bound`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+      expect(a.y, `${label}: top bound`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius - 1e-6);
+      expect(a.y, `${label}: wall bound`).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius + 1e-6);
+    };
+
+    it('66.1 [AUD4-C4-01 · P0] prevents wall-clamped vaulting through solid 3x slag-carapace walls (ash-warder & E9 #5 cinder-dart-scorch-wake) and Tidebringer Boss (r=44, kbR=1.0)', () => {
+      const carapaceWallSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const warderSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-warder', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const e9DartSpec: AsherSpec = {
+        ...applyEliteAffixToSpec(
+          makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+          'scorch-wake',
+          11,
+        ),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const bossSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(15)),
+        id: 'tidebringer-ironspine',
+        tidebringerId: 'tidebringer-ironspine',
+        isBoss: true,
+        radius: 44,
+        kbResist: 1.0,
+        maxHp: 500_000,
+        speed: 0,
+      };
+
+      // Repro A: ash-warder (r=20) at (206, 800.6) behind 3x slag-carapace (r=20, kbR=1.0) at y=775, x=172/206/240
+      {
+        const st = makeBlastSim(66101, 300, 250);
+        for (const bx of [172, 206, 240]) {
+          const tank = spawnAsherFromSpec(st, carapaceWallSpec, bx, [], 775);
+          tank.vy = 0;
+        }
+        const warder = spawnAsherFromSpec(st, warderSpec, 206, [], 800.6);
+        warder.vy = 0;
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(
+          warder.y,
+          `Repro A warder(206,800.6) -> (${warder.x.toFixed(2)},${warder.y.toFixed(2)}) vaulted above 3x slag-carapace wall y=775 (dy=${(warder.y - 800.6).toFixed(2)}px)`,
+        ).toBeGreaterThanOrEqual(775 - 1e-6);
+        expect(Math.abs(warder.x - 206), 'Repro A |dx| < 25px').toBeLessThan(25);
+        assertInRoadBounds(warder, 'Repro A warder');
+      }
+
+      // Repro B: E9 #5 cinder-dart-scorch-wake (r=11) at (206, 810.5) behind 3x slag-carapace at y=791, x=172/206/240
+      {
+        const st = makeBlastSim(66102, 300, 250);
+        for (const bx of [172, 206, 240]) {
+          const tank = spawnAsherFromSpec(st, carapaceWallSpec, bx, [], 791);
+          tank.vy = 0;
+        }
+        const dart = spawnAsherFromSpec(st, e9DartSpec, 206, [], 810.5);
+        dart.vy = 0;
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(
+          dart.y,
+          `Repro B E9 dart(206,810.5) -> (${dart.x.toFixed(2)},${dart.y.toFixed(2)}) vaulted above 3x slag-carapace wall y=791 (dy=${(dart.y - 810.5).toFixed(2)}px)`,
+        ).toBeGreaterThanOrEqual(791 - 1e-6);
+        expect(Math.abs(dart.x - 206), 'Repro B |dx| < 25px').toBeLessThan(25);
+        assertInRoadBounds(dart, 'Repro B E9 dart');
+      }
+
+      // Repro B2: E9 #5 cinder-dart-scorch-wake (r=11) at seam midpoint (189, 810.5) behind overlapping tanks (172/206/240, y=791, edge gap=-6px)
+      {
+        const st = makeBlastSim(66103, 300, 250);
+        for (const bx of [172, 206, 240]) {
+          const tank = spawnAsherFromSpec(st, carapaceWallSpec, bx, [], 791);
+          tank.vy = 0;
+        }
+        const dart = spawnAsherFromSpec(st, e9DartSpec, 189, [], 810.5);
+        dart.vy = 0;
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(
+          dart.y,
+          `Repro B2 E9 dart(189,810.5) -> (${dart.x.toFixed(2)},${dart.y.toFixed(2)}) squeezed through overlapping zero-gap tank seam y=791`,
+        ).toBeGreaterThanOrEqual(791 - 1e-6);
+        expect(Math.abs(dart.x - 189), 'Repro B2 |dx| < 25px').toBeLessThan(25);
+        assertInRoadBounds(dart, 'Repro B2 E9 dart');
+      }
+
+      // Repro C: E9 #5 cinder-dart-scorch-wake (r=11) at (270, 810.0) behind Tidebringer Boss (r=44, kbR=1.0) at (270, 775) + flankers (222/318, 795)
+      {
+        const st = makeBlastSim(66104, 300, 250);
+        const boss = spawnAsherFromSpec(st, bossSpec, 270, [], 775);
+        boss.vy = 0;
+        boss.entranceComplete = true;
+        for (const fx of [222, 318]) {
+          const flank = spawnAsherFromSpec(st, carapaceWallSpec, fx, [], 795);
+          flank.vy = 0;
+        }
+        const dart = spawnAsherFromSpec(st, e9DartSpec, 270, [], 810.0);
+        dart.vy = 0;
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(
+          dart.y,
+          `Repro C E9 dart(270,810.0) -> (${dart.x.toFixed(2)},${dart.y.toFixed(2)}) vaulted straight through Tidebringer Boss y=775 (dy=${(dart.y - 810.0).toFixed(2)}px)`,
+        ).toBeGreaterThanOrEqual(775 - 1e-6);
+        expect(Math.abs(dart.x - 270), 'Repro C |dx| < 25px').toBeLessThan(25);
+        assertInRoadBounds(dart, 'Repro C E9 dart');
+      }
+
+      // Repro C2: Even when core-stacked 5px below Boss center (270, 805 -> 270, 810, 0.09*sumR), NEVER side-flip above a Boss
+      {
+        const st = makeBlastSim(66105, 300, 250);
+        const boss = spawnAsherFromSpec(st, bossSpec, 270, [], 805);
+        boss.vy = 0;
+        boss.entranceComplete = true;
+        for (const fx of [222, 318]) {
+          const flank = spawnAsherFromSpec(st, carapaceWallSpec, fx, [], 800);
+          flank.vy = 0;
+        }
+        const dart = spawnAsherFromSpec(st, e9DartSpec, 270, [], 810.0);
+        dart.vy = 0;
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(
+          dart.y,
+          `Repro C2 E9 dart(270,810.0) -> (${dart.x.toFixed(2)},${dart.y.toFixed(2)}) side-flipped above Boss y=805`,
+        ).toBeGreaterThanOrEqual(805 - 1e-6);
+        assertInRoadBounds(dart, 'Repro C2 E9 dart');
+      }
+    });
+
+    it('66.2 [AUD4-C4-01 · P0] 250-trial deterministic wall-clamped fuzz harness yields 0 vaults, 0 OOB, and 0 >=25px teleports', () => {
+      let rng = 0x35c401;
+      const nextRand = (): number => {
+        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+        return rng / 4294967296;
+      };
+
+      const carapaceWallSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const bossSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(15)),
+        id: 'tidebringer-ironspine',
+        tidebringerId: 'tidebringer-ironspine',
+        isBoss: true,
+        radius: 44,
+        kbResist: 1.0,
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const targetSpecs: readonly AsherSpec[] = [
+        { ...makeDataAsherSpec('ash-warder', getTideHpScale(13)), maxHp: 500_000, speed: 0 },
+        { ...makeDataAsherSpec('cinder-dart', getTideHpScale(13)), maxHp: 500_000, speed: 0 },
+        {
+          ...applyEliteAffixToSpec(
+            makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+            'scorch-wake',
+            11,
+          ),
+          maxHp: 500_000,
+          speed: 0,
+        },
+        { ...makeDataAsherSpec('ash-dragger', getTideHpScale(13)), maxHp: 500_000, speed: 0 },
+        { ...makeDataAsherSpec('ember-spitter', getTideHpScale(13)), maxHp: 500_000, speed: 0 },
+        { ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)), maxHp: 500_000, speed: 0 },
+      ];
+
+      let vaultCount = 0;
+      let oobCount = 0;
+      let maxDx = 0;
+      const sampleVaults: string[] = [];
+
+      for (let trial = 0; trial < 250; trial += 1) {
+        const useBossWall = trial % 3 === 0;
+        const spec = targetSpecs[trial % targetSpecs.length]!;
+        const kb = trial % 2 === 0 ? 250 : Math.round(90 + nextRand() * 210);
+        const st = makeBlastSim(66200 + trial, 300, kb);
+        const wallCapY = DEFENSE_LINE_Y - spec.radius;
+        const origY = wallCapY + 0.15 + nextRand() * Math.max(0.5, spec.radius - 0.8);
+
+        let wallY: number;
+        let origX: number;
+        if (useBossWall) {
+          const bossX = 160 + nextRand() * 220;
+          const sumR = spec.radius + bossSpec.radius;
+          // Test all rear offsets including tight core-stack (0.04..0.90 * sumR) against Boss,
+          // keeping wallY <= wallCapY so mandatory defense-line clamping (y <= 820 - r) is not
+          // conflated with vaulting over the Boss.
+          const sdyRatio = 0.04 + nextRand() * 0.86;
+          wallY = Math.min(wallCapY, origY - sumR * sdyRatio);
+          origX = bossX + (nextRand() * 2 - 1) * 32;
+          const boss = spawnAsherFromSpec(st, bossSpec, bossX, [], wallY);
+          boss.vy = 0;
+          boss.entranceComplete = true;
+          for (const side of [-1, 1] as const) {
+            const fx = Math.max(
+              ROAD_LEFT + 20,
+              Math.min(ROAD_RIGHT - 20, bossX + side * (46 + nextRand() * 8)),
+            );
+            const flank = spawnAsherFromSpec(st, carapaceWallSpec, fx, [], Math.min(800, wallY + 12));
+            flank.vy = 0;
+          }
+        } else {
+          const centerX = 170 + nextRand() * 200;
+          const spacing = 30 + nextRand() * 9.5; // strictly < 2*20=40px => zero physical gap
+          const sumR = spec.radius + carapaceWallSpec.radius;
+          const sdyRatio = 0.27 + nextRand() * 0.65; // rear blocker (> 0.25*sumR)
+          wallY = Math.min(wallCapY, origY - sumR * sdyRatio);
+          // Place anywhere across the inner span of a 5-tank zero-gap wall (including exact tank centers and seams)
+          origX = centerX + (nextRand() * 2 - 1) * spacing;
+          for (let k = -2; k <= 2; k += 1) {
+            const tx = Math.max(ROAD_LEFT + 20, Math.min(ROAD_RIGHT - 20, centerX + k * spacing));
+            const tank = spawnAsherFromSpec(st, carapaceWallSpec, tx, [], wallY);
+            tank.vy = 0;
+          }
+        }
+
+        const clampedOrigX = Math.max(
+          ROAD_LEFT + spec.radius,
+          Math.min(ROAD_RIGHT - spec.radius, origX),
+        );
+        const unit = spawnAsherFromSpec(st, spec, clampedOrigX, [], origY);
+        unit.vy = 0;
+
+        stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+
+        const dx = Math.abs(unit.x - clampedOrigX);
+        if (dx > maxDx) {
+          maxDx = dx;
+        }
+        if (
+          !Number.isFinite(unit.x) ||
+          !Number.isFinite(unit.y) ||
+          unit.x < ROAD_LEFT + unit.radius - 1e-6 ||
+          unit.x > ROAD_RIGHT - unit.radius + 1e-6 ||
+          unit.y < TOP_ENGAGE_Y + unit.radius - 1e-6 ||
+          unit.y > DEFENSE_LINE_Y - unit.radius + 1e-6
+        ) {
+          oobCount += 1;
+        }
+        if (unit.y < wallY - 1e-6) {
+          vaultCount += 1;
+          if (sampleVaults.length < 5) {
+            sampleVaults.push(
+              `t=${trial}(${useBossWall ? 'boss' : 'tank'},${unit.kind},kb=${kb}): (${clampedOrigX.toFixed(1)},${origY.toFixed(1)})->(${unit.x.toFixed(1)},${unit.y.toFixed(1)}) wallY=${wallY.toFixed(1)}`,
+            );
+          }
+        }
+      }
+
+      expect(vaultCount, `250-trial fuzz vaults=${vaultCount}: ${sampleVaults.join('; ')}`).toBe(0);
+      expect(oobCount, '250-trial fuzz OOB count').toBe(0);
+      expect(maxDx, `250-trial fuzz maxDx=${maxDx.toFixed(2)}px < 25px`).toBeLessThan(25);
+    });
+
+    it('66.3 [AUD4-C4-02 · P1] bounds combined same-tick overheat_blast + ridgebreaker projectile KB strictly <= 25px (no 36.0px teleport), supports sparse large IDs, and isolates alternating dual SimStates', () => {
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']!);
+      const carapaceSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const warderSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-warder', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+
+      const buildSameTickStackSim = (seed: number, customTargetId?: number): { st: SimState; target: Asher } => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          turretSpec: {
+            ...ridgeOpts.turretSpec,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, 'chassis-overheat-blast')).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.turret.heat = 95;
+        for (const [bx, by] of [
+          [270, 800],
+          [232, 800],
+          [270, 760],
+          [280, 758],
+        ] as const) {
+          spawnAsherFromSpec(st, carapaceSpec, bx, [], by).vy = 0;
+        }
+        const target = spawnAsherFromSpec(st, warderSpec, 270, [], 801);
+        target.vy = 0;
+        if (customTargetId !== undefined) {
+          target.id = customTargetId;
+        }
+        return { st, target };
+      };
+
+      // 1. Default ridgebreaker (speed=1350, kb=50) + #04 overheat_blast on genuinely core-stacked (1px) target
+      {
+        const { st, target } = buildSameTickStackSim(66301);
+        const evs = stepSim(st, { aimX: 292, aimY: 800, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        const targetHits = evs.filter((e) => e.type === 'hit' && e.targetId === target.id);
+        expect(targetHits.length, 'both overheat_blast and ridgebreaker shot must hit target on same tick').toBeGreaterThanOrEqual(2);
+        const totalDx = Math.abs(target.x - 270);
+        expect(
+          totalDx,
+          `same-tick overheat_blast + ridgebreaker shot shifted |dx|=${totalDx.toFixed(2)}px (must stay <= 25px, no 36.0px teleport!)`,
+        ).toBeLessThanOrEqual(25);
+        expect(totalDx, 'strictly < 25px anti-teleport cap').toBeLessThan(25);
+        assertInRoadBounds(target, 'same-tick stacked warder');
+      }
+
+      // 2. Sparse / large asher.id (> 65536 overflow path) stays equally bounded
+      {
+        const { st, target } = buildSameTickStackSim(66302, 120_007);
+        const evs = stepSim(st, { aimX: 292, aimY: 800, holdFire: true });
+        expect(evs.filter((e) => e.type === 'hit' && e.targetId === 120_007).length).toBeGreaterThanOrEqual(2);
+        const totalDx = Math.abs(target.x - 270);
+        expect(
+          totalDx,
+          `large sparse id=120007 same-tick |dx|=${totalDx.toFixed(2)}px must stay <= 25px`,
+        ).toBeLessThanOrEqual(25);
+        assertInRoadBounds(target, 'sparse-id warder');
+      }
+
+      // 3. Alternating dual SimStates with identical asher.id must be isolated and bit-identical to solo runs
+      {
+        const soloA = buildSameTickStackSim(66303);
+        const soloB = buildSameTickStackSim(66304);
+        soloB.target.x = 270.4;
+        for (let t = 0; t < 4; t += 1) {
+          stepSim(soloA.st, { aimX: 292, aimY: 800, holdFire: t === 0 });
+        }
+        for (let t = 0; t < 4; t += 1) {
+          stepSim(soloB.st, { aimX: ROAD_LEFT, aimY: 120, holdFire: t === 0 });
+        }
+        const altA = buildSameTickStackSim(66303);
+        const altB = buildSameTickStackSim(66304);
+        altB.target.x = 270.4;
+        for (let t = 0; t < 4; t += 1) {
+          stepSim(altA.st, { aimX: 292, aimY: 800, holdFire: t === 0 });
+          stepSim(altB.st, { aimX: ROAD_LEFT, aimY: 120, holdFire: t === 0 });
+        }
+        expect(hashSimState(altA.st), 'dual-state A matches solo A').toBe(hashSimState(soloA.st));
+        expect(hashSimState(altB.st), 'dual-state B matches solo B').toBe(hashSimState(soloB.st));
+      }
+    });
+
+    it('66.4 [AUD4-C3-02 · P2] 240-unit large-batch (>=100) overheat_blast coarse stride preserves determinism, 0 vaults past tank wall, 0 OOB, <=25px lateral shift, and column monotonicity', () => {
+      const mixedKinds = ['cinder-dart', 'ash-dragger', 'ember-spitter', 'kiln-ram'] as const;
+      const build240 = (
+        seed: number,
+        radius: number,
+        kb: number,
+        yMin: number,
+        yMax: number,
+        withTankWallY?: number,
+      ): SimState => {
+        const st = makeBlastSim(seed, radius, kb);
+        const count = withTankWallY !== undefined ? 228 : 240;
+        const cols = 16;
+        const rows = Math.ceil(count / cols);
+        const startX = ROAD_LEFT + 14;
+        const stepX = (ROAD_RIGHT - ROAD_LEFT - 28) / (cols - 1);
+        const stepY = (yMax - yMin) / (rows - 1);
+        for (let i = 0; i < count; i += 1) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const kind = withTankWallY !== undefined ? 'cinder-dart' : mixedKinds[i % mixedKinds.length]!;
+          const spec: AsherSpec = {
+            ...makeDataAsherSpec(kind, getTideHpScale(13)),
+            maxHp: 500_000,
+            speed: 0,
+          };
+          spawnAsherFromSpec(st, spec, startX + col * stepX, [], yMin + row * stepY).vy = 0;
+        }
+        if (withTankWallY !== undefined) {
+          const tankSpec: AsherSpec = {
+            ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+            maxHp: 500_000,
+            speed: 0,
+            kbResist: 1.0,
+          };
+          const tStepX = (ROAD_RIGHT - ROAD_LEFT - 40) / 11;
+          for (let c = 0; c < 12; c += 1) {
+            spawnAsherFromSpec(st, tankSpec, ROAD_LEFT + 20 + c * tStepX, [], withTankWallY).vy = 0;
+          }
+        }
+        return st;
+      };
+
+      for (const cfg of [
+        { label: '#04 r=300 kb=250 y=320..805', radius: 300, kb: 250, yMin: 320, yMax: 805 },
+        { label: '#04 r=300 kb=250 y=580..808 + tankwall@560', radius: 300, kb: 250, yMin: 580, yMax: 808, wallY: 560 },
+        { label: 'full r=500 kb=180 y=460..805', radius: 500, kb: 180, yMin: 460, yMax: 805 },
+      ] as const) {
+        const stA = build240(66401, cfg.radius, cfg.kb, cfg.yMin, cfg.yMax, cfg.wallY);
+        const stB = build240(66401, cfg.radius, cfg.kb, cfg.yMin, cfg.yMax, cfg.wallY);
+        const preX = new Map<number, number>(stA.ashers.map((a) => [a.id, a.x]));
+        const evsA = stepSim(stA, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        stepSim(stB, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+
+        const blast = evsA.find((e) => e.type === 'overheat_blast');
+        const hitCount = blast?.type === 'overheat_blast' ? blast.hitCount : 0;
+        expect(hitCount, `${cfg.label}: hitCount >= 100`).toBeGreaterThanOrEqual(100);
+        expect(hashSimState(stA), `${cfg.label}: twin-run deterministic hash`).toBe(hashSimState(stB));
+
+        let maxDx = 0;
+        let vaults = 0;
+        for (const a of stA.ashers) {
+          const dx = Math.abs(a.x - preX.get(a.id)!);
+          if (dx > maxDx) maxDx = dx;
+          assertInRoadBounds(a, `${cfg.label} id=${a.id}`);
+          if (cfg.wallY !== undefined && a.kind === 'cinder-dart' && a.y < cfg.wallY - 1e-6) {
+            vaults += 1;
+          }
+        }
+        expect(maxDx, `${cfg.label}: maxDx < 25px`).toBeLessThan(25);
+        expect(vaults, `${cfg.label}: 0 vaults over tankwall`).toBe(0);
+      }
+
+      // Monotonicity check inside a >=100 batch: uniform cinder-dart columns preserve front-to-back y ordering
+      const monoSt = makeBlastSim(66499, 500, 180);
+      const dartSpec: AsherSpec = {
+        ...makeDataAsherSpec('cinder-dart', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const cols = 12;
+      const rows = 10; // 120 units >= 100 batch threshold
+      const columnUnits: Asher[][] = Array.from({ length: cols }, () => []);
+      for (let r = 0; r < rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const u = spawnAsherFromSpec(monoSt, dartSpec, ROAD_LEFT + 22 + c * 36, [], 560 + r * 26);
+          u.vy = 0;
+          columnUnits[c]!.push(u);
+        }
+      }
+      const evsM = stepSim(monoSt, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      const blastM = evsM.find((e) => e.type === 'overheat_blast');
+      expect(blastM?.type === 'overheat_blast' ? blastM.hitCount : 0).toBe(120);
+      for (let c = 0; c < cols; c += 1) {
+        const col = columnUnits[c]!;
+        for (let r = 1; r < col.length; r += 1) {
+          expect(
+            col[r]!.y,
+            `col=${c} row=${r} y=${col[r]!.y.toFixed(2)} must stay >= row=${r - 1} y=${col[r - 1]!.y.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(col[r - 1]!.y - 1e-6);
+        }
+      }
+    });
+
+    it('66.5 [35Q-REJ-01 · P1] blocks wall-clamped Tier (b) seam-vaulting through touching/narrow unmoved rear rows (dist=40/44..50 slag-carapace & dist=24 ash-dragger) plus 100-trial random placement', () => {
+      const carapaceWallSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const draggerWallSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-dragger', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const warderSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-warder', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const kilnPushSpec: AsherSpec = {
+        ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 0,
+      };
+      const kilnRealSpec: AsherSpec = {
+        ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const huskSpec: AsherSpec = {
+        ...makeDataAsherSpec('fissure-husk', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const draggerSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-dragger', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+      };
+      const e9DartSpec: AsherSpec = {
+        ...applyEliteAffixToSpec(
+          makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+          'scorch-wake',
+          11,
+        ),
+        maxHp: 500_000,
+        speed: 0,
+      };
+
+      const failures: string[] = [];
+      const runRowCase = (
+        label: string,
+        wallSpec: AsherSpec,
+        dist: number,
+        rowY: number,
+        unitSpec: AsherSpec,
+        unitX: number,
+        unitY: number,
+        seed: number,
+      ): { readonly x: number; readonly y: number } => {
+        const st = makeBlastSim(seed, 300, 250);
+        for (const k of [-1.5, -0.5, 0.5, 1.5] as const) {
+          spawnAsherFromSpec(st, wallSpec, 270 + k * dist, [], rowY).vy = 0;
+        }
+        const unit = spawnAsherFromSpec(st, unitSpec, unitX, [], unitY);
+        unit.vy = 0;
+        const evs = stepSim(st, { aimX: 60, aimY: 100, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast'), `${label}: blast fired`).toBe(true);
+        assertInRoadBounds(unit, label);
+        expect(Math.abs(unit.x - unitX), `${label}: |dx| < 25px`).toBeLessThan(25);
+        return { x: unit.x, y: unit.y };
+      };
+
+      // 1. Touching dist=40 (0.0px clear gap) unmoved slag-carapace row across all 5 species
+      const dist40Cases: ReadonlyArray<readonly [string, AsherSpec, number, number]> = [
+        ['dist=40 warder(r=20)', warderSpec, 775, 801],
+        ['dist=40 kiln-ram(r=18,kbR=0)', kilnPushSpec, 777, 803],
+        ['dist=40 kiln-ram(r=18,real)', kilnRealSpec, 777, 803],
+        ['dist=40 fissure-husk(r=15)', huskSpec, 783, 806],
+        ['dist=40 ash-dragger(r=12)', draggerSpec, 788, 809],
+        ['dist=40 E9#5(r=11)', e9DartSpec, 790, 810],
+        // Also tight preSdy (6px <= 0.25*40=10px) verifying unmoved flankers never bypass minDist=0.65*sumR
+        ['dist=40 warder tight preSdy=6', warderSpec, 795, 801],
+      ];
+      for (let i = 0; i < dist40Cases.length; i += 1) {
+        const [label, sp, rowY, unitY] = dist40Cases[i]!;
+        const pos = runRowCase(label, carapaceWallSpec, 40, rowY, sp, 270, unitY, 66500 + i);
+        if (pos.y < rowY - 1e-6) {
+          failures.push(`${label}: (270,${unitY})->(${pos.x.toFixed(1)},${pos.y.toFixed(1)}) < rowY=${rowY} (dy=${(pos.y - unitY).toFixed(1)}px)`);
+        }
+      }
+
+      // 2. Narrow dist=44..50 (4..10px clear gap) unmoved slag-carapace row for units with 2*0.65*sumR > dist
+      for (const dist of [42, 44, 46, 48, 50] as const) {
+        const pos = runRowCase(`dist=${dist} warder(r=20)`, carapaceWallSpec, dist, 775, warderSpec, 270, 801, 66520 + dist);
+        if (pos.y < 775 - 1e-6) {
+          failures.push(`dist=${dist} warder: (270,801)->(${pos.x.toFixed(1)},${pos.y.toFixed(1)}) < 775`);
+        }
+      }
+      for (const [label, sp, rowY, unitY] of [
+        ['dist=44 kiln-ram(r=18,kbR=0)', kilnPushSpec, 777, 803],
+        ['dist=44 fissure-husk(r=15)', huskSpec, 783, 806],
+      ] as const) {
+        const pos = runRowCase(label, carapaceWallSpec, 44, rowY, sp, 270, unitY, 66540);
+        if (pos.y < rowY - 1e-6) {
+          failures.push(`${label}: (270,${unitY})->(${pos.x.toFixed(1)},${pos.y.toFixed(1)}) < rowY=${rowY}`);
+        }
+      }
+      // For smaller dragger(r=12, minDist=20.8) & E9#5(r=11, minDist=20.15) at dist=44 (halfDist=22 > minDist),
+      // verify off-seam wall-clamped positions match !wallClamped blocking parity (0 wall-clamp-only vaults).
+      for (const [label, sp, offset] of [
+        ['dist=44 dragger(r=12)', draggerSpec, 20.8],
+        ['dist=44 E9#5(r=11)', e9DartSpec, 20.15],
+      ] as const) {
+        for (const ux of [260, 265, 275, 280] as const) {
+          const wallCapY = DEFENSE_LINE_Y - sp.radius;
+          const unclampedY = wallCapY - 1;
+          const clampedY = wallCapY + 1;
+          const unclampedPos = runRowCase(`${label} !clamp x=${ux}`, carapaceWallSpec, 44, unclampedY - offset, sp, ux, unclampedY, 66550 + ux);
+          const clampedPos = runRowCase(`${label} clamp x=${ux}`, carapaceWallSpec, 44, clampedY - offset, sp, ux, clampedY, 66550 + ux);
+          if (unclampedPos.y >= unclampedY - offset - 1e-6 && clampedPos.y < clampedY - offset - 1e-6) {
+            failures.push(`${label} x=${ux}: wall-clamp-only vault -> y=${clampedPos.y.toFixed(1)} < ${(clampedY - offset).toFixed(1)}`);
+          }
+        }
+      }
+
+      // 3. Touching dist=24 (0.0px clear gap) unmoved ash-dragger row (x=234,258,282,306, y=795) vs E9 #5 (r=11)
+      {
+        const pos = runRowCase('dist=24 dragger-wall E9#5', draggerWallSpec, 24, 795, e9DartSpec, 270, 810, 66580);
+        if (pos.y < 795 - 1e-6) {
+          failures.push(`dist=24 dragger-wall E9#5: (270,810)->(${pos.x.toFixed(1)},${pos.y.toFixed(1)}) < rowY=795 (dy=${(pos.y - 810).toFixed(1)}px)`);
+        }
+      }
+
+      // 4. 100-trial deterministic random placement behind dist=44 unmoved slag-carapace row (warder/kiln-ram/husk)
+      //    + 100-trial all-5-species behind touching dist=40 row + 0 wall-clamp excess vaults for dragger/E9 at dist=44
+      let rng = 0x35c402;
+      const nextRand = (): number => {
+        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+        return rng / 4294967296;
+      };
+      const dist44BlockedSpecs = [warderSpec, kilnPushSpec, huskSpec] as const;
+      const allFiveSpecs = [warderSpec, kilnPushSpec, huskSpec, draggerSpec, e9DartSpec] as const;
+      let fuzz44Vaults = 0;
+      let fuzz40Vaults = 0;
+      for (let t = 0; t < 100; t += 1) {
+        const sp44 = dist44BlockedSpecs[t % dist44BlockedSpecs.length]!;
+        const cap44 = DEFENSE_LINE_Y - sp44.radius;
+        const y44 = cap44 + 0.1 + nextRand() * Math.max(0.5, sp44.radius - 0.6);
+        const sumR44 = sp44.radius + 20;
+        const rowY44 = Math.min(cap44, y44 - sumR44 * (0.26 + nextRand() * 0.65));
+        const x44 = 270 + (nextRand() * 2 - 1) * 44; // spans center & adjacent seams of 4-tank row
+        const p44 = runRowCase(`fuzz44#${t}`, carapaceWallSpec, 44, rowY44, sp44, x44, y44, 66600 + t);
+        if (p44.y < rowY44 - 1e-6) {
+          fuzz44Vaults += 1;
+          if (failures.length < 12) {
+            failures.push(`fuzz44#${t}(r=${sp44.radius}): (${x44.toFixed(1)},${y44.toFixed(1)})->(${p44.x.toFixed(1)},${p44.y.toFixed(1)}) < ${rowY44.toFixed(1)}`);
+          }
+        }
+
+        const sp40 = allFiveSpecs[t % allFiveSpecs.length]!;
+        const cap40 = DEFENSE_LINE_Y - sp40.radius;
+        const y40 = cap40 + 0.1 + nextRand() * Math.max(0.5, sp40.radius - 0.6);
+        const sumR40 = sp40.radius + 20;
+        const rowY40 = Math.min(cap40, y40 - sumR40 * (0.26 + nextRand() * 0.65));
+        const x40 = 270 + (nextRand() * 2 - 1) * 40;
+        const p40 = runRowCase(`fuzz40#${t}`, carapaceWallSpec, 40, rowY40, sp40, x40, y40, 66700 + t);
+        if (p40.y < rowY40 - 1e-6) {
+          fuzz40Vaults += 1;
+          if (failures.length < 12) {
+            failures.push(`fuzz40#${t}(r=${sp40.radius}): (${x40.toFixed(1)},${y40.toFixed(1)})->(${p40.x.toFixed(1)},${p40.y.toFixed(1)}) < ${rowY40.toFixed(1)}`);
+          }
+        }
+      }
+
+      expect(
+        failures.length + fuzz44Vaults + fuzz40Vaults,
+        `35Q-REJ-01 seam vaults (fuzz44=${fuzz44Vaults}/100, fuzz40=${fuzz40Vaults}/100): ${failures.join(' | ')}`,
+      ).toBe(0);
+    });
+  });
 });
