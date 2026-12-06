@@ -278,8 +278,11 @@ function populateFlatEventLookup(
 }
 
 function resolveEventContextScratch(
-  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
-): SimEventAdapterContext | undefined {
+  source:
+    | Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'>
+    | Partial<SimEventAdapterContext>
+    | undefined,
+): Partial<SimEventAdapterContext> | undefined {
   if (!source) {
     return undefined;
   }
@@ -457,6 +460,17 @@ function fillAdapterContextSlot(slot: AdapterContextSlot, state: SimState): void
       slot.overflowAnchors.set(id, anchorSlot);
       overflowAnchorCursor += 1;
     }
+  }
+}
+
+function clearAdapterContextSlot(slot: AdapterContextSlot): void {
+  slot.populated = false;
+  slot.gen = 0;
+  slot.genTable.fill(0);
+  if (slot.overflowUsed) {
+    slot.overflowKinds.clear();
+    slot.overflowAnchors.clear();
+    slot.overflowUsed = false;
   }
 }
 
@@ -1099,7 +1113,9 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
 
 export function adaptSimEventsToRenderEvents(
   events: readonly SimEvent[],
-  stateOrContext?: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext,
+  stateOrContext?:
+    | Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'>
+    | Partial<SimEventAdapterContext>,
 ): RenderSimEvent[] {
   if (events.length === 0) {
     return [];
@@ -1401,7 +1417,9 @@ export function adaptSimEventsToRenderEvents(
   }
 }
 
-export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
+export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> & {
+  reset(): void;
+} {
   // Per-instance generation-stamped flat typed-array triple buffer (zero per-frame Map.clear/set/forEach churn)
   let prevSlot = createAdapterContextSlot();
   let currSlot = createAdapterContextSlot();
@@ -1482,7 +1500,19 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     enemyKinds: undefined,
     enemyAnchors: undefined,
   };
+  const killOnlyCtx: Partial<SimEventAdapterContext> = {
+    enemyAnchors: anchorLookupView,
+  };
+  const resetContextSlots = (): void => {
+    clearAdapterContextSlot(prevSlot);
+    clearAdapterContextSlot(currSlot);
+    clearAdapterContextSlot(spareSlot);
+    lastContextTick = undefined;
+  };
   const pushSnapshotSlot = (simState: SimState): void => {
+    if (lastContextTick !== undefined && simState.tick < lastContextTick) {
+      resetContextSlots();
+    }
     if (currSlot.populated && simState.tick === lastContextTick) {
       fillAdapterContextSlot(currSlot, simState);
       return;
@@ -1496,6 +1526,9 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
   };
 
   return {
+    reset(): void {
+      resetContextSlots();
+    },
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
       pushSnapshotSlot(simState);
       return adaptSimStateToRenderSnapshot(simState);
@@ -1525,6 +1558,9 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
       }
       const hasFresh = simSnapshot !== undefined;
       if (hasFresh) {
+        if (lastContextTick !== undefined && simSnapshot.tick < lastContextTick) {
+          resetContextSlots();
+        }
         fillAdapterContextSlot(spareSlot, simSnapshot);
       }
       try {
@@ -1537,7 +1573,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
         }
 
         const baseSlot = hasFresh ? spareSlot : currSlot.populated ? currSlot : undefined;
-        let ctx: SimEventAdapterContext | undefined;
+        let ctx: Partial<SimEventAdapterContext> | undefined;
         if (baseSlot !== undefined) {
           mergedCtx.turretX = baseSlot.turretX;
           mergedCtx.turretY = baseSlot.turretY;
@@ -1548,6 +1584,8 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedCtx.enemyKinds = needsKinds ? kindLookupView : undefined;
           mergedCtx.enemyAnchors = needsAnchors ? anchorLookupView : undefined;
           ctx = mergedCtx;
+        } else if (killFallback.active) {
+          ctx = killOnlyCtx;
         }
         const out = adaptSimEventsToRenderEvents(simEvents, ctx);
         if (hasFresh) {
