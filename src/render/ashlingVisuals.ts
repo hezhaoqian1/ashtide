@@ -1440,6 +1440,7 @@ export function fillThickLineFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  skipFillStyle = false,
 ): void {
   if (
     !Number.isFinite(x0) ||
@@ -1474,7 +1475,9 @@ export function fillThickLineFast(
     const cy = y1 - ny;
     const ex = x0 - nx;
     const ey = y0 - ny;
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     fillQuadFast(g, ax, ay, bx, by, cx, cy, ex, ey, clipBounds);
     return;
   }
@@ -1498,7 +1501,7 @@ export function fillThickLineFast(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      skipFillStyle,
     );
     return;
   }
@@ -2594,11 +2597,11 @@ export function drawSlagAegisShieldNonFlashCue(
 /**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
  * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
- * - Triple-prong tuning-fork thermal conduits (6 tris)
+ * - Triple-prong tuning-fork thermal conduits (Pass-0 0x0d1015 @ 0.84 dark contour backing + Pass-1 colored prongs => 6 backing + 6 colored tris)
  * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
- * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 tris => 33 tris charging <= 34)
+ * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 backing + 12 colored tris => 33 colored <= 34, 51 total charging)
  * - Forward glowing twin thermal eyes (0 tris)
- * Total: 21 tris idle / 33 tris charging, zero strokePath, WCAG >= 3.0:1, monotonic 0/25/50/100%, clipped via clipBounds.
+ * Total: 27 tris idle (21 colored + 6 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0/25/50/100%, clipped via clipBounds.
  */
 export function drawScorchHexerDetailOverlay(
   g: AshlingVisualGraphicsLike,
@@ -2690,9 +2693,51 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
 
-  // 3. Triple-prong tuning-fork thermal conduits (3 x fillThickLineFast => 6 tris)
+  // 3. Triple-prong tuning-fork thermal conduits:
+  //    Pass-0 batched 0x0d1015 @ 0.84 dark contour backing (+2.2px width, +1.0px coaxial tip pad => WCAG >= 3.05:1 over #464b56 & #bc8025)
+  //    followed by Pass-1 colored prongs (6 backing + 6 colored tris, batched fillStyle, 0 strokePath)
   const sideProngW = 1.7 + 0.5 * charge;
+  const centerProngW = 1.9 + 0.6 * charge;
   const sideProngAlpha = 0.88 + 0.1 * effFlash;
+  const centerProngAlpha = 0.92 + 0.06 * effFlash;
+  g.fillStyle(0x0d1015, 0.84);
+  fillThickLineFast(
+    g,
+    cx - r * 0.48 + 0.07,
+    cy + r * 0.36 - 0.8,
+    cx - r * 0.54 - 0.09,
+    cy + r * 1.04 + 1.0,
+    sideProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  fillThickLineFast(
+    g,
+    cx + r * 0.48 - 0.07,
+    cy + r * 0.36 - 0.8,
+    cx + r * 0.54 + 0.09,
+    cy + r * 1.04 + 1.0,
+    sideProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  fillThickLineFast(
+    g,
+    cx,
+    cy + r * 0.42 - 0.8,
+    cx,
+    cy + r * 1.16 + 1.0,
+    centerProngW + 2.2,
+    0x0d1015,
+    0.84,
+    clipBounds,
+    true,
+  );
+  g.fillStyle(outerColor, sideProngAlpha);
   fillThickLineFast(
     g,
     cx - r * 0.48,
@@ -2703,6 +2748,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -2714,6 +2760,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
+    true,
   );
   fillThickLineFast(
     g,
@@ -2721,9 +2768,9 @@ export function drawScorchHexerDetailOverlay(
     cy + r * 0.42,
     cx,
     cy + r * 1.16,
-    1.9 + 0.6 * charge,
+    centerProngW,
     coreColor,
-    0.92 + 0.06 * effFlash,
+    centerProngAlpha,
     clipBounds,
   );
 

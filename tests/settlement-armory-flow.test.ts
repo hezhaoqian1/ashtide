@@ -651,7 +651,25 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     setTextCalls: number;
     style: { color: string };
   };
-  overlayHint: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
+  overlayHint: {
+    text: string;
+    y: number;
+    height: number;
+    fontSizePx: number;
+    cjkLineHeightRatio: number;
+    visible: boolean;
+    setTextCalls: number;
+    context: {
+      measureText: (s: string) => { width: number };
+    };
+    style: {
+      color: string;
+      wordWrap?: {
+        readonly width?: number;
+        readonly callback?: (text: string, textObj: unknown) => string;
+      };
+    };
+  };
   armoryLaunchLabel: { text: string; visible: boolean; x: number; style: { color: string } };
   showcaseBadgeLabel: { text: string; visible: boolean; x: number; y: number; style: { color: string } };
   showcaseTitleLabel: { text: string; visible: boolean; x: number; y: number };
@@ -10058,9 +10076,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       saveFailed: true,
     });
     expect(desktopWarn.saveFailed).toBe(true);
-    expect(desktopWarn.secondaryHintText).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续');
-    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText)).toBeLessThanOrEqual(420);
-    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText) * (14 / 13)).toBeLessThanOrEqual(420);
+    expect(desktopWarn.secondaryHintText).toBe('⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续');
+    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText)).toBeLessThanOrEqual(388);
+    expect(estimateCjk13PxWidth(desktopWarn.secondaryHintText) * 1.1).toBeLessThanOrEqual(428);
 
     const touchWarn = buildRunSettlementViewState({
       ...baseViewInput,
@@ -10068,10 +10086,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       saveFailed: true,
     });
     expect(touchWarn.saveFailed).toBe(true);
-    expect(touchWarn.secondaryHintText).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续');
+    expect(touchWarn.secondaryHintText).toBe('⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续');
     expect(touchWarn.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]/);
-    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText)).toBeLessThanOrEqual(420);
-    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText) * (14 / 13)).toBeLessThanOrEqual(420);
+    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText)).toBeLessThanOrEqual(388);
+    expect(estimateCjk13PxWidth(touchWarn.secondaryHintText) * 1.1).toBeLessThanOrEqual(428);
 
     const stressSuppressed = buildRunSettlementViewState({
       ...baseViewInput,
@@ -10135,9 +10153,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       const desktopLiveView = scene.getRunSettlementViewState()!;
       expect(desktopLiveView.saveFailed).toBe(true);
       expect(desktopLiveView.secondaryHintText).toBe(
-        '⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续',
+        '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续',
       );
-      expect(s.overlayHint.text).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续');
+      expect(s.overlayHint.text).toBe('⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续');
       expect(s.overlayHint.style.color).toBe('#fca5a5');
       expect(contrastRatioHex(cssHexToInt('#fca5a5'), 1, 0x161922)).toBeGreaterThanOrEqual(4.5);
 
@@ -10171,9 +10189,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       });
       scene.update(3000, 16.67);
       expect(scene.getRunSettlementViewState()!.secondaryHintText).toBe(
-        '⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续',
+        '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续',
       );
-      expect(s.overlayHint.text).toBe('⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续');
+      expect(s.overlayHint.text).toBe('⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续');
       expect(s.overlayHint.style.color).toBe('#fca5a5');
 
       // Storage quota recovers -> visibilitychange triggers retryBackupMirror() -> Settlement cache invalidates and restores normal #fbbf24 hint!
@@ -10348,6 +10366,237 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('53. [R7B-04] Settlement secondaryHintText stays strictly single-line at 13px bold (<= 428px) across all variants and clears TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT under saveFailed', () => {
+    // 1. Live AshtideScene overlayHint under 13px bold CJK advance (1.22x) NEVER wraps to 2 lines or overlaps TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT (y=614..675)
+    const META_BAK_KEY = 'ashtide.meta.save.bak';
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const backing = createMemoryStorage();
+    win.location.search = '';
+    win.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (k === META_BAK_KEY) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Apply realistic 13px bold CJK glyph advance (1.22x over base metrics; old desktop copy measured ~434px > 428px and wrapped to 2 lines)
+      const baseMeasure = s.overlayHint.context.measureText;
+      s.overlayHint.context.measureText = (str: string) => ({
+        width: baseMeasure(str).width * 1.22,
+      });
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 5, kills: 45, score: 1200 },
+      ]);
+      advanceMs(scene, 950, 50);
+
+      const quickRestartBottomY =
+        TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT.y + TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT.h;
+      expect(quickRestartBottomY).toBe(675);
+
+      const assertHintSingleLineAndClearsQuickRestart = (label: string) => {
+        const wrapCb = s.overlayHint.style.wordWrap?.callback;
+        expect(wrapCb, `${label}: wordWrap callback missing`).toBeDefined();
+        const wrapped = wrapCb!(s.overlayHint.text, s.overlayHint);
+        const lineCount = wrapped.split('\n').length;
+        expect(lineCount, `${label}: "${s.overlayHint.text}" wrapped to ${lineCount} lines:\n${wrapped}`).toBe(1);
+        const hintTopY = s.overlayHint.y - s.overlayHint.height * 0.5;
+        expect(
+          hintTopY,
+          `${label}: overlayHint top (${hintTopY}) collided with TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT bottom (${quickRestartBottomY})`,
+        ).toBeGreaterThan(quickRestartBottomY);
+      };
+
+      // Desktop saveFailed
+      expect(scene.getRunSettlementViewState()!.saveFailed).toBe(true);
+      assertHintSingleLineAndClearsQuickRestart('desktop saveFailed');
+
+      // Touch saveFailed
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 270,
+        y: 300,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 1,
+        x: 270,
+        y: 300,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+      scene.update(2000, 16.67);
+      assertHintSingleLineAndClearsQuickRestart('touch saveFailed');
+
+      s.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+
+    // 2. Tightened saveFailed copy (touch & desktop) preserves critical semantic substrings and cuts width comfortably below 388px regular / 428px bold
+    const baseSettlement: RunAshSettlement = {
+      outcome: 'defeat',
+      finalTide: 5,
+      kills: 45,
+      tideAsh: 20,
+      killAsh: 1,
+      victoryBonusAsh: 0,
+      salvageLevel: 0,
+      salvageMultiplier: 1,
+      totalAshEarned: 21,
+      previousAsh: 0,
+      newAshBalance: 21,
+      isNewBestTide: true,
+      prevBestTide: 0,
+      newBestTide: 5,
+    };
+    const milestonesNoneAffordable: MetaUnlockMilestones = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: null,
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强 Lv.1',
+        cost: 25,
+        missingAsh: 4,
+        progressRatio: 21 / 25,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 20,
+    };
+    const milestonesAffordable: MetaUnlockMilestones = {
+      affordableCount: 2,
+      newlyAffordableCount: 2,
+      affordableTurretNames: ['断脊'],
+      nextLockedTurret: null,
+      nextCheapestUnlock: {
+        kind: 'turret',
+        id: 'ridgebreaker',
+        name: '断脊',
+        cost: 80,
+        missingAsh: 0,
+        progressRatio: 1,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 20,
+    };
+
+    const touchSaveFailed = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 5,
+      kills: 45,
+      scrap: 240,
+      score: 1200,
+      runDurationMs: 52_000,
+      settlement: baseSettlement,
+      milestones: milestonesNoneAffordable,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: true,
+      saveFailed: true,
+    });
+    expect(touchSaveFailed.secondaryHintText).toBe('⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续');
+    expect(touchSaveFailed.secondaryHintText).toContain('存档写入失败');
+    expect(touchSaveFailed.secondaryHintText).toContain('当前会话');
+    expect(touchSaveFailed.secondaryHintText).toContain('轻点上方');
+    expect(touchSaveFailed.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]/);
+    expect(estimateCjk13PxWidth(touchSaveFailed.secondaryHintText)).toBeCloseTo(298.8, 1);
+    expect(estimateCjk13PxWidth(touchSaveFailed.secondaryHintText) * 1.1).toBeLessThanOrEqual(428);
+
+    const desktopSaveFailed = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 5,
+      kills: 45,
+      scrap: 240,
+      score: 1200,
+      runDurationMs: 52_000,
+      settlement: baseSettlement,
+      milestones: milestonesNoneAffordable,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: false,
+      saveFailed: true,
+    });
+    expect(desktopSaveFailed.secondaryHintText).toBe('⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续');
+    expect(desktopSaveFailed.secondaryHintText).toContain('存档写入失败');
+    expect(desktopSaveFailed.secondaryHintText).toContain('当前会话');
+    expect(desktopSaveFailed.secondaryHintText).toContain('[Enter/R]');
+    expect(estimateCjk13PxWidth(desktopSaveFailed.secondaryHintText)).toBeCloseTo(320.8, 1);
+    expect(estimateCjk13PxWidth(desktopSaveFailed.secondaryHintText) * 1.1).toBeLessThanOrEqual(428);
+
+    // 3. Exhaustive single-line 13px bold (1.10x advance <= 428px, regular <= 388px) guard across ALL secondaryHintText variants
+    for (const isTouchMode of [false, true]) {
+      for (const saveFailed of [false, true]) {
+        for (const isStressMode of [false, true]) {
+          for (const milestones of [milestonesNoneAffordable, milestonesAffordable]) {
+            const view = buildRunSettlementViewState({
+              active: true,
+              isStressMode,
+              outcome: 'defeat',
+              tideReached: 5,
+              kills: 45,
+              scrap: 240,
+              score: 1200,
+              runDurationMs: 52_000,
+              settlement: isStressMode ? null : baseSettlement,
+              milestones: isStressMode ? null : milestones,
+              elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+              isTouchMode,
+              saveFailed,
+            });
+            const regularW = estimateCjk13PxWidth(view.secondaryHintText);
+            const boldW = regularW * 1.1;
+            expect(view.secondaryHintText.length).toBeGreaterThan(0);
+            expect(view.secondaryHintText).not.toContain('\n');
+            expect(
+              regularW,
+              `regular 13px width exceeded 388px for touch=${isTouchMode} saveFailed=${saveFailed} stress=${isStressMode} affordable=${milestones.affordableCount}: "${view.secondaryHintText}"`,
+            ).toBeLessThanOrEqual(388);
+            expect(
+              boldW,
+              `bold 13px (1.10x) width exceeded 428px for touch=${isTouchMode} saveFailed=${saveFailed} stress=${isStressMode} affordable=${milestones.affordableCount}: "${view.secondaryHintText}"`,
+            ).toBeLessThanOrEqual(428);
+          }
+        }
+      }
     }
   });
 });

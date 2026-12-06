@@ -2055,7 +2055,7 @@ export function fillThickLineFast(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      skipFillStyle,
     );
     return;
   }
@@ -5438,6 +5438,7 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisVariants = new Uint8Array(64);
   private preShieldedAegisCount = 0;
+  private shieldShatterSfxPlayedThisTick = false;
   private prePierceBlockShieldIds = new Int32Array(64);
   private prePierceBlockShieldXs = new Float32Array(64);
   private prePierceBlockShieldYs = new Float32Array(64);
@@ -6729,6 +6730,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.preStepAsherById.releaseReferences();
                 this.preStepAsherCount = 0;
                 this.preShieldedAegisCount = 0;
+                this.shieldShatterSfxPlayedThisTick = false;
                 this.prePierceBlockShieldCount = 0;
                 this.preStepNonBossCount = 0;
                 this.midTickDisplacedCount = 0;
@@ -7251,6 +7253,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.shieldShatterSfxPlayedThisTick = false;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -7435,6 +7438,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.shieldShatterSfxPlayedThisTick = false;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -7582,6 +7586,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherById.clear();
     }
     this.preShieldedAegisCount = 0;
+    this.shieldShatterSfxPlayedThisTick = false;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -8186,6 +8191,19 @@ export class AshtideScene extends Phaser.Scene {
     this.liveTickProjMinNextCount = count + 1;
   }
 
+  private triggerAshlingShieldShatter(
+    x: number,
+    y: number,
+    radius: number,
+    variant: AshlingShieldShatterVariant,
+  ): void {
+    this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
+    if (!this.shieldShatterSfxPlayedThisTick) {
+      this.shieldShatterSfxPlayedThisTick = true;
+      this.soundEngine.playWarderBarrierCollapse();
+    }
+  }
+
   private detectAshlingShieldShatters(): void {
     if (
       this.preShieldedAegisCount === 0 ||
@@ -8206,7 +8224,7 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       if (this.consumePreShieldedAegisId(a.id)) {
-        this.ashlingShatterPool.triggerShieldShatter(
+        this.triggerAshlingShieldShatter(
           a.x,
           a.y,
           a.radius,
@@ -11867,6 +11885,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingDebutFallbackKind = '';
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
+      this.shieldShatterSfxPlayedThisTick = false;
       this.prePierceBlockShieldCount = 0;
       this.preStepNonBossCount = 0;
       this.midTickDisplacedCount = 0;
@@ -12529,6 +12548,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.shieldShatterSfxPlayedThisTick = false;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -15887,7 +15907,7 @@ export class AshtideScene extends Phaser.Scene {
               killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
               shieldShatteredThisHit = true;
-              this.ashlingShatterPool.triggerShieldShatter(
+              this.triggerAshlingShieldShatter(
                 entityX,
                 entityY,
                 entityRadius,
@@ -16126,7 +16146,7 @@ export class AshtideScene extends Phaser.Scene {
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
           if (this.consumePreShieldedAegisId(ev.targetId)) {
-            this.ashlingShatterPool.triggerShieldShatter(
+            this.triggerAshlingShieldShatter(
               ev.x,
               ev.y,
               ev.radius,
@@ -17267,6 +17287,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pendingDebutFallbackKind = '';
           this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
+          this.shieldShatterSfxPlayedThisTick = false;
           this.prePierceBlockShieldCount = 0;
           this.preStepNonBossCount = 0;
           this.midTickDisplacedCount = 0;
@@ -26610,18 +26631,20 @@ export class AshtideScene extends Phaser.Scene {
                 ? CINDER_BROOD_SHIELD_BACK_HEX
                 : 0x0c1f2e;
             const shFillColor = isSwarmWarderSh
-              ? 0x2dd4bf
+              ? 0x158075
               : isSwarmBroodSh
-                ? swarmBroodViolet
-                : swarmCyanColor;
+                ? 0x9c48c4
+                : 0x1d78a8;
             g.fillStyle(0x0d1015, 0.84);
             fillClippedRectFast(g, shX - 2.5, shY - 2, shW + 5, shH + 3, overlayClip);
             g.fillStyle(shBorderColor, shBorderAlpha);
-            g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
+            fillClippedRectFast(g, shX - 1.5, shY - 1, shW + 3, shH + 2, overlayClip);
             g.fillStyle(shTroughColor, 1);
-            g.fillRect(shX, shY, shW, shH);
-            g.fillStyle(shFillColor, 1);
-            g.fillRect(shX, shY, shW * shRatio, shH);
+            fillClippedRectFast(g, shX, shY, shW, shH, overlayClip);
+            if (shRatio > 0) {
+              g.fillStyle(shFillColor, 1);
+              fillClippedRectFast(g, shX, shY, shW * shRatio, shH, overlayClip);
+            }
           }
         }
       }
@@ -26743,21 +26766,24 @@ export class AshtideScene extends Phaser.Scene {
         : wakeBulwarkSrc === 0 && this.activeLaw2TempoSurge
           ? cy - r - 13.5
           : cy - r - 12;
-      // [4378ca0c #3 / R2] Close wake disappearance band ONLY when actual unoccluded room exists above outer hull top
-      // (hullTopY includes stroke + dark contour pad) AND never clamp down across a visible Bulwark crown or Law-2 emblem.
+      const wakeSpan = r * 0.68;
+      // [4378ca0c #3 / R2 + faf42b18 C2-05] Close wake disappearance band ONLY when actual unoccluded room exists above outer hull top
+      // (hullTopY includes stroke + dark contour pad) AND never clamp down across a visible Bulwark crown or Law-2 emblem,
+      // while keeping Pass-1 4.6px dark backing (vertical bottom extent = 2.5 + 2.3 * dx / len) strictly <= hullTopY (0px intrusion).
       if (!wakeHasOverheadBar && !wakeHasTopEmblem) {
         const hullTopY = cy - (r + hullStrokeWidth + hullDarkPad) * 0.88;
         if (hullTopY >= wakeClip.minY + 2.5) {
           const minVisibleWakeY = wakeClip.minY + 3.5;
-          const hullClearY = hullTopY - 4.0;
+          const wakeBackExtentY = 2.5 + 2.3 * (wakeSpan / Math.hypot(wakeSpan, 8));
+          const hullClearY = hullTopY - (wakeBackExtentY + 0.12);
           if (wakeBaseY < minVisibleWakeY && hullClearY > wakeBaseY) {
             wakeBaseY = Math.max(wakeBaseY, Math.min(minVisibleWakeY, hullClearY));
           }
         }
       }
-      const wakeSpan = r * 0.68;
       const wakeBackAlpha = Math.min(0.88, Math.max(0.8, wakeAlpha * 0.92));
-      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
+      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (batched fillStyle: 4 -> 1; WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
+      g.fillStyle(0x0d1015, wakeBackAlpha);
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
@@ -26772,6 +26798,7 @@ export class AshtideScene extends Phaser.Scene {
           0x0d1015,
           wakeBackAlpha,
           wakeClip,
+          true,
         );
         fillThickLineFast(
           g,
@@ -26783,9 +26810,11 @@ export class AshtideScene extends Phaser.Scene {
           0x0d1015,
           wakeBackAlpha,
           wakeClip,
+          true,
         );
       }
-      // Pass 2: colored amber/gold speed-wake chevrons
+      // Pass 2: colored amber/gold speed-wake chevrons (batched fillStyle: 4 -> 1)
+      g.fillStyle(wakeColor, wakeAlpha);
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
@@ -26800,6 +26829,7 @@ export class AshtideScene extends Phaser.Scene {
           wakeColor,
           wakeAlpha,
           wakeClip,
+          true,
         );
         fillThickLineFast(
           g,
@@ -26811,6 +26841,7 @@ export class AshtideScene extends Phaser.Scene {
           wakeColor,
           wakeAlpha,
           wakeClip,
+          true,
         );
       }
     }
@@ -28989,14 +29020,20 @@ export class AshtideScene extends Phaser.Scene {
           ? asherFlashIntensity > 0
             ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
             : 0x38a89d
-          : !flashVisible
-            ? 0x5ea3cc
-            : 0x7dd3fc;
+          : isWarden
+            ? !flashVisible
+              ? 0x5ea3cc
+              : 0x7dd3fc
+            : asherFlashIntensity > 0
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
+              : 0x5ea3cc;
         const shieldRimAlpha = isAshWarder
           ? 0.88 + 0.08 * asherFlashIntensity
-          : !flashVisible
-            ? 0.92
-            : 0.96;
+          : isWarden
+            ? !flashVisible
+              ? 0.92
+              : 0.96
+            : 0.92 + 0.04 * asherFlashIntensity;
         const shieldClip = overlayClip;
         if (isWarden) {
           drawPrecomputedArcFast(
@@ -29019,7 +29056,7 @@ export class AshtideScene extends Phaser.Scene {
             arcTable,
             4.6,
             0x0d1015,
-            !flashVisible ? 0.78 : 0.82,
+            0.78 + 0.04 * asherFlashIntensity,
             shieldClip,
           );
         }
@@ -32475,7 +32512,7 @@ export class AshtideScene extends Phaser.Scene {
       const drawSparkColor = effFlash > 0 ? lerpColor(0xd9a838, 0xfde047, effFlash) : 0xd9a838;
       const ventStart = Math.max(4, pulse.radius * 0.45);
       const ventEnd = Math.max(ventStart + 4, pulse.sparkDist);
-      // Pass 1 (bright-only): 0x0d1015 dark contour backing strictly BEFORE colored ring & 4 furnace vents
+      // Pass 1 (bright-only): 0x0d1015 dark contour backing strictly BEFORE colored ring & 4 furnace vents (batched fillStyle: 5 -> 2)
       if (pulseBright) {
         const pulseBackAlpha = clamp(drawPulseAlpha * 1.15, 0, 0.86);
         drawPrecomputedRingFast(
@@ -32490,6 +32527,7 @@ export class AshtideScene extends Phaser.Scene {
           pulseClip,
           true,
         );
+        fx.fillStyle(0x0d1015, pulseBackAlpha);
         for (let v = 0; v < 4; v += 1) {
           const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
           const uy = ENRAGE_VENT_DIRS_4[v * 2 + 1]!;
@@ -32503,6 +32541,7 @@ export class AshtideScene extends Phaser.Scene {
             0x0d1015,
             pulseBackAlpha,
             pulseClip,
+            true,
           );
         }
       }
@@ -32519,6 +32558,7 @@ export class AshtideScene extends Phaser.Scene {
         pulseBright,
       );
       if (pulseBright) {
+        fx.fillStyle(drawSparkColor, drawPulseAlpha);
         for (let v = 0; v < 4; v += 1) {
           const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
           const uy = ENRAGE_VENT_DIRS_4[v * 2 + 1]!;
@@ -32532,6 +32572,7 @@ export class AshtideScene extends Phaser.Scene {
             drawSparkColor,
             drawPulseAlpha,
             pulseClip,
+            true,
           );
         }
         if (effFlash > 0 && pulse.coreAlpha > 0.01) {

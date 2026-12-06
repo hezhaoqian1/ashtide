@@ -87,8 +87,12 @@ function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean
 }
 
 /**
- * Zero-GC pure SSOT predicate: true when a live `tidebringer-ashencrown` Boss is actively
- * charging `ranged_barrage` with core armor exposed (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`).
+ * [Commit #77A / R37-2] Zero-GC pure SSOT predicate: true ONLY when a live, shielded
+ * `tidebringer-ashencrown` Boss (`Number.isFinite(shield) && shield > 0`) is actively
+ * charging `ranged_barrage` with its core shield defense exposed
+ * (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`). Matches
+ * `AshtideScene.ts:isBossBarrageCoreExposed` — because Bosses have `armor: 0`, core
+ * exposure (`BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06`) amplifies damage strictly while `shield > 0`.
  */
 export function isTidebringerBarrageCoreExposed(
   asher: Pick<Asher, 'isBoss' | 'tidebringerId' | 'telegraphKind' | 'hardness' | 'hp' | 'shield'>,
@@ -97,6 +101,8 @@ export function isTidebringerBarrageCoreExposed(
     asher.isBoss &&
     Number.isFinite(asher.hp) &&
     asher.hp > 0 &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
     isBarrageCoreExposureBoss(asher) &&
     asher.telegraphKind === 'ranged_barrage' &&
     Number.isFinite(asher.hardness) &&
