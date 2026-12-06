@@ -926,6 +926,7 @@ export interface AshlingEliteAffixDef {
   readonly cue: string;
   readonly minTide: number;
   readonly hpMultiplier: number;
+  readonly hpFloorAtBaseScale?: number;
   readonly speedMultiplier?: number;
   readonly kbResistFloor?: number;
   readonly hardnessBonus?: number;
@@ -992,7 +993,9 @@ const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   cue: '提速12%·近线杀+8热/触线+12热(护板挡触线)',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
   hpMultiplier: 1.22,
+  hpFloorAtBaseScale: 32,
   speedMultiplier: 1.12,
+  kbResistFloor: 0.25,
   breachHeatBonus: 12,
   nearDeathHeatBonus: 8,
   nearDeathMinY: 560,
