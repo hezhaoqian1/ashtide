@@ -17,6 +17,7 @@ import {
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  isValidTimerResolutionMs,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
@@ -457,6 +458,16 @@ export function validateRunReport(
   for (let i = 0; i < consistencyIssues.length; i += 1) {
     errors.push(`[${label}] ${consistencyIssues[i]!}`);
   }
+  if (
+    !isValidTimerResolutionMs(
+      report.environment?.crossOriginIsolated,
+      report.environment?.timerResolutionMs,
+    )
+  ) {
+    errors.push(
+      `[${label}] Invalid environment.timerResolutionMs=${String(report.environment?.timerResolutionMs)} for crossOriginIsolated=${String(report.environment?.crossOriginIsolated)}`,
+    );
+  }
   if (g.seed === null || g.seed !== g.requestedSeed) {
     errors.push(
       `[${label}] Seed mismatch: requested ${g.requestedSeed}, reported ${String(g.seed)}`,
@@ -517,6 +528,25 @@ function printConsoleErrors(label: string, report: PlaytestRunReport): void {
   }
 }
 
+function computeDisplayRatio(
+  rawCount: number,
+  combatFrames: number,
+  storedRatio: number,
+): number {
+  if (
+    typeof combatFrames === 'number' &&
+    Number.isFinite(combatFrames) &&
+    combatFrames > 0 &&
+    typeof rawCount === 'number' &&
+    Number.isFinite(rawCount) &&
+    rawCount >= 0 &&
+    rawCount <= combatFrames
+  ) {
+    return rawCount / combatFrames;
+  }
+  return storedRatio;
+}
+
 export function formatRunSummary(label: string, report: PlaytestRunReport): string {
   const g = report.gameplay;
   const p = report.performance;
@@ -553,15 +583,26 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
   const coverageLine = `  coverage: seenKinds=${seenKindsStr || 'none'}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
   const gameHashStr = `${env.gameTreeHash ?? 'n/a'}${env.gameDirty === true ? '(dirty)' : ''}`;
+  const redlineRatio = computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio);
+  const overheatedRatio = computeDisplayRatio(
+    g.overheatedFrames,
+    g.combatFrames,
+    g.overheatedFrameRatio,
+  );
+  const hitstopFrozenRatio = computeDisplayRatio(
+    p.hitstopFrozenFrames,
+    g.combatFrames,
+    p.hitstopFrozenFrameRatio,
+  );
 
   return [
     `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')} vp=${env.viewport.width}x${env.viewport.height}@${env.viewport.dpr}x pace=${env.pace} tpf=${report.ticksPerFrame} noHitstop=${String(report.noHitstop)} game=${gameHashStr}`,
-    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
+    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(redlineRatio * 100).toFixed(1)}% overheated=${(overheatedRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
     `  hpByTide: ${hpCurve || 'none'}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks || 'none'}`,
     coverageLine,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
+    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(hitstopFrozenRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
     `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
   ].join('\n');
 }
@@ -570,7 +611,12 @@ export function formatPolicyPairSummary(
   tacticalReport: PlaytestRunReport,
   pairEval: PolicyPairGateEvaluation,
 ): string {
-  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(tacticalReport.gameplay.redlineFrameRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
+  const redlineRatio = computeDisplayRatio(
+    tacticalReport.gameplay.redlineFrames,
+    tacticalReport.gameplay.combatFrames,
+    tacticalReport.gameplay.redlineFrameRatio,
+  );
+  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(redlineRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
 }
 
 export function formatMultiRunSpreadSummary(

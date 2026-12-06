@@ -139,8 +139,9 @@ export function computeVirtualNowMs(stepIndex: number, ticksPerFrame: number): n
 export function measureTimerResolutionMs(now: () => number): number {
   let minDelta = Infinity;
   let positiveSteps = 0;
-  const start = now();
-  let prev = start;
+  let budgetStart = now();
+  let prev = budgetStart;
+  let resetBudgetOnce = false;
   for (let i = 0; i < 200000; i += 1) {
     const cur = now();
     const diff = cur - prev;
@@ -149,10 +150,14 @@ export function measureTimerResolutionMs(now: () => number): number {
       if (diff < minDelta) {
         minDelta = diff;
       }
+      if (!resetBudgetOnce && positiveSteps === 1 && diff >= 5) {
+        resetBudgetOnce = true;
+        budgetStart = cur;
+      }
       prev = cur;
     }
-    const elapsed = cur - start;
-    if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps >= 5) || elapsed >= 25) {
+    const elapsed = cur - budgetStart;
+    if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps >= 5) || elapsed >= 80) {
       break;
     }
   }

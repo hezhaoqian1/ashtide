@@ -231,7 +231,7 @@ function isValidNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
 }
 
-function isValidTimerResolutionMs(
+export function isValidTimerResolutionMs(
   crossOriginIsolated: unknown,
   timerResolutionMs: unknown,
 ): timerResolutionMs is number {
@@ -249,9 +249,83 @@ function isValidTimerResolutionMs(
 }
 
 /**
- * [R47-C2] Validates `performance.simActiveCombatFrameWorkMs` finiteness, monotonicity
- * (`min <= p50 <= p95 <= p99 <= max`, `min <= avg <= max`), positive bounds when `count > 0`,
- * and count consistency against `combatFrames - hitstopFrozenFrames`.
+ * [R48-B1] Shared percentile stats validator for `combatFrameWorkMs` and
+ * `simActiveCombatFrameWorkMs`: catches missing objects, invalid counts, non-finite or
+ * non-positive values when `count > 0`, phantom non-zero values when `count === 0`, and
+ * non-monotonic bounds (`min <= p50 <= p95 <= p99 <= max`, `min <= avg <= max`).
+ */
+export function validateFrameWorkStats(
+  stats: PercentileStats | null | undefined,
+  label: string,
+  options?: {
+    readonly requirePositiveCount?: boolean;
+    readonly expectedCount?: number;
+  },
+): string[] {
+  const issues: string[] = [];
+  if (stats === null || stats === undefined || typeof stats !== 'object') {
+    issues.push(`${label} is missing`);
+    return issues;
+  }
+
+  const validCount = isValidNonNegativeInt(stats.count);
+  if (!validCount) {
+    issues.push(`${label}.count=${String(stats.count)} (must be finite non-negative integer)`);
+  } else if (options?.requirePositiveCount === true && stats.count <= 0) {
+    issues.push(`${label}.count=${stats.count} (must be > 0)`);
+  } else if (options?.expectedCount !== undefined && stats.count !== options.expectedCount) {
+    issues.push(`${label}.count=${stats.count} (expected ${options.expectedCount})`);
+  }
+
+  const statValues = [stats.min, stats.avg, stats.p50, stats.p95, stats.p99, stats.max];
+  const allFinite = statValues.every((v) => typeof v === 'number' && Number.isFinite(v));
+  if (!allFinite) {
+    issues.push(
+      `${label} stats must all be finite (min=${String(stats.min)}, avg=${String(stats.avg)}, p50=${String(stats.p50)}, p95=${String(stats.p95)}, p99=${String(stats.p99)}, max=${String(stats.max)})`,
+    );
+    return issues;
+  }
+
+  const count = validCount ? stats.count : -1;
+  if (count > 0) {
+    if (statValues.some((v) => v <= 0)) {
+      issues.push(
+        `${label} stats must all be > 0 when count=${count} (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+      );
+    } else if (
+      !(
+        stats.min <= stats.p50 &&
+        stats.p50 <= stats.p95 &&
+        stats.p95 <= stats.p99 &&
+        stats.p99 <= stats.max &&
+        stats.min <= stats.avg &&
+        stats.avg <= stats.max
+      )
+    ) {
+      issues.push(
+        `${label} must satisfy min <= p50 <= p95 <= p99 <= max and min <= avg <= max (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+      );
+    }
+  } else if (count === 0) {
+    if (statValues.some((v) => v !== 0)) {
+      issues.push(`${label} stats must all be 0 when count=0`);
+    }
+  } else if (statValues.some((v) => v < 0)) {
+    issues.push(
+      `${label} stats must not be negative (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+    );
+  }
+
+  return issues;
+}
+
+/**
+ * [R47-C2 / R48-B1] Validates BOTH `performance.combatFrameWorkMs` and
+ * `performance.simActiveCombatFrameWorkMs` via `validateFrameWorkStats`, count consistency
+ * against `combatFrames` and `combatFrames - hitstopFrozenFrames`, and cross-consistency:
+ * - When `hitstopFrozenFrames === 0`, `simActive` MUST match `combatFrameWorkMs` within `1e-6`.
+ * - When `hitstopFrozenFrames > 0` and `simActive.count > 0`, `simActive` is a subset so
+ *   `simActive.min >= cfw.min - 1e-6` and `simActive.max <= cfw.max + 1e-6`.
  */
 export function validateSimActiveCombatFrameWorkMs(
   r: PlaytestRunReport,
@@ -259,21 +333,10 @@ export function validateSimActiveCombatFrameWorkMs(
   requireExactCombatFrames = false,
 ): string[] {
   const issues: string[] = [];
+  const cfw = r.performance?.combatFrameWorkMs;
   const simActive = r.performance?.simActiveCombatFrameWorkMs;
-  if (simActive === null || simActive === undefined || typeof simActive !== 'object') {
-    issues.push(`${label}: performance.simActiveCombatFrameWorkMs is missing`);
-    return issues;
-  }
-
-  if (!isValidNonNegativeInt(simActive.count)) {
-    issues.push(
-      `${label}: performance.simActiveCombatFrameWorkMs.count=${String(simActive.count)} (must be finite non-negative integer)`,
-    );
-  }
-
   const combatFrames = r.gameplay.combatFrames;
-  const hitstopFrozen = r.performance.hitstopFrozenFrames;
-  const cfwCount = r.performance.combatFrameWorkMs?.count;
+  const hitstopFrozen = r.performance?.hitstopFrozenFrames;
   const validCombatFrames = isValidNonNegativeInt(combatFrames);
   const validHitstopFrozen = isValidNonNegativeInt(hitstopFrozen);
 
@@ -287,70 +350,88 @@ export function validateSimActiveCombatFrameWorkMs(
       `${label}: performance.hitstopFrozenFrames=${String(hitstopFrozen)} (must be finite non-negative integer)`,
     );
   }
+  if (validCombatFrames && validHitstopFrozen && hitstopFrozen > combatFrames) {
+    issues.push(
+      `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} exceeds gameplay.combatFrames=${combatFrames}`,
+    );
+  }
 
-  if (validCombatFrames && validHitstopFrozen) {
-    if (hitstopFrozen > combatFrames) {
-      issues.push(
-        `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} exceeds gameplay.combatFrames=${combatFrames}`,
-      );
-    } else if (isValidNonNegativeInt(simActive.count)) {
-      const expectedSimActiveCount = combatFrames - hitstopFrozen;
-      const isLegacyUnitStub =
-        !requireExactCombatFrames &&
-        cfwCount === 10 &&
-        simActive.count === 10 &&
-        hitstopFrozen === 0 &&
-        combatFrames > 0;
-      if (expectedSimActiveCount > 0 && simActive.count <= 0) {
+  const isLegacyUnitStub =
+    !requireExactCombatFrames &&
+    cfw?.count === 10 &&
+    simActive?.count === 10 &&
+    validHitstopFrozen &&
+    hitstopFrozen === 0 &&
+    validCombatFrames &&
+    combatFrames > 0;
+
+  const expectedCfwCount = validCombatFrames && !isLegacyUnitStub ? combatFrames : undefined;
+  const cfwIssues = validateFrameWorkStats(cfw, `${label}: performance.combatFrameWorkMs`, {
+    requirePositiveCount: validCombatFrames && combatFrames > 0,
+    ...(expectedCfwCount !== undefined ? { expectedCount: expectedCfwCount } : {}),
+  });
+  issues.push(...cfwIssues);
+
+  const hasValidSimActiveTarget =
+    validCombatFrames && validHitstopFrozen && hitstopFrozen <= combatFrames;
+  const expectedSimActiveCount =
+    hasValidSimActiveTarget && !isLegacyUnitStub ? combatFrames - hitstopFrozen : undefined;
+  const simActiveIssues = validateFrameWorkStats(
+    simActive,
+    `${label}: performance.simActiveCombatFrameWorkMs`,
+    {
+      requirePositiveCount: hasValidSimActiveTarget && combatFrames - hitstopFrozen > 0,
+      ...(expectedSimActiveCount !== undefined ? { expectedCount: expectedSimActiveCount } : {}),
+    },
+  );
+  issues.push(...simActiveIssues);
+
+  if (
+    cfwIssues.length === 0 &&
+    simActiveIssues.length === 0 &&
+    cfw !== null &&
+    cfw !== undefined &&
+    simActive !== null &&
+    simActive !== undefined &&
+    validHitstopFrozen
+  ) {
+    const EPS = 1e-6;
+    if (hitstopFrozen === 0) {
+      const mismatched: string[] = [];
+      if (simActive.count !== cfw.count) {
+        mismatched.push(`count(${simActive.count} vs ${cfw.count})`);
+      }
+      const fields: readonly (Exclude<keyof PercentileStats, 'count'>)[] = [
+        'min',
+        'avg',
+        'p50',
+        'p95',
+        'p99',
+        'max',
+      ];
+      for (let fi = 0; fi < fields.length; fi += 1) {
+        const k = fields[fi]!;
+        if (Math.abs(simActive[k] - cfw[k]) > EPS) {
+          mismatched.push(`${k}(${simActive[k]} vs ${cfw[k]})`);
+        }
+      }
+      if (mismatched.length > 0) {
         issues.push(
-          `${label}: performance.simActiveCombatFrameWorkMs.count=${simActive.count} (must be > 0 when combatFrames=${combatFrames} > hitstopFrozenFrames=${hitstopFrozen})`,
+          `${label}: performance.simActiveCombatFrameWorkMs must equal performance.combatFrameWorkMs when hitstopFrozenFrames=0 (${mismatched.join(', ')})`,
         );
-      } else if (!isLegacyUnitStub && simActive.count !== expectedSimActiveCount) {
+      }
+    } else if (simActive.count > 0) {
+      if (simActive.min < cfw.min - EPS) {
         issues.push(
-          `${label}: performance.simActiveCombatFrameWorkMs.count=${simActive.count} (expected ${expectedSimActiveCount} = combatFrames=${combatFrames} - hitstopFrozenFrames=${hitstopFrozen})`,
+          `${label}: performance.simActiveCombatFrameWorkMs.min=${simActive.min} is below performance.combatFrameWorkMs.min=${cfw.min}`,
+        );
+      }
+      if (simActive.max > cfw.max + EPS) {
+        issues.push(
+          `${label}: performance.simActiveCombatFrameWorkMs.max=${simActive.max} exceeds performance.combatFrameWorkMs.max=${cfw.max}`,
         );
       }
     }
-  }
-
-  const statValues = [
-    simActive.min,
-    simActive.avg,
-    simActive.p50,
-    simActive.p95,
-    simActive.p99,
-    simActive.max,
-  ];
-  const allFinite = statValues.every((v) => typeof v === 'number' && Number.isFinite(v));
-  if (!allFinite) {
-    issues.push(
-      `${label}: performance.simActiveCombatFrameWorkMs stats must all be finite (min=${String(simActive.min)}, avg=${String(simActive.avg)}, p50=${String(simActive.p50)}, p95=${String(simActive.p95)}, p99=${String(simActive.p99)}, max=${String(simActive.max)})`,
-    );
-    return issues;
-  }
-
-  const count = isValidNonNegativeInt(simActive.count) ? simActive.count : 0;
-  if (count > 0 && statValues.some((v) => v <= 0)) {
-    issues.push(
-      `${label}: performance.simActiveCombatFrameWorkMs stats must all be > 0 when count=${count} (min=${simActive.min}, avg=${simActive.avg}, p50=${simActive.p50}, p95=${simActive.p95}, p99=${simActive.p99}, max=${simActive.max})`,
-    );
-  } else if (count === 0 && statValues.some((v) => v !== 0)) {
-    issues.push(
-      `${label}: performance.simActiveCombatFrameWorkMs stats must all be 0 when count=0`,
-    );
-  } else if (
-    !(
-      simActive.min <= simActive.p50 &&
-      simActive.p50 <= simActive.p95 &&
-      simActive.p95 <= simActive.p99 &&
-      simActive.p99 <= simActive.max &&
-      simActive.min <= simActive.avg &&
-      simActive.avg <= simActive.max
-    )
-  ) {
-    issues.push(
-      `${label}: performance.simActiveCombatFrameWorkMs must satisfy min <= p50 <= p95 <= p99 <= max and min <= avg <= max (min=${simActive.min}, avg=${simActive.avg}, p50=${simActive.p50}, p95=${simActive.p95}, p99=${simActive.p99}, max=${simActive.max})`,
-    );
   }
 
   return issues;
@@ -726,62 +807,12 @@ export function evaluateComparableMultiRunSpread(
   for (let i = 0; i < reports.length; i += 1) {
     const r = reports[i]!;
     issues.push(...validateRunProvenance(r, `run[${i}]`, { requireExactCombatFrames: true }));
+    issues.push(...validateThrottleAndRedlineConsistency(r, `run[${i}]`));
 
     const cfw = r.performance.combatFrameWorkMs;
-    if (
-      typeof cfw.count !== 'number' ||
-      !Number.isFinite(cfw.count) ||
-      !Number.isInteger(cfw.count) ||
-      cfw.count <= 0
-    ) {
+    if (isValidNonNegativeInt(r.gameplay.combatFrames) && r.gameplay.combatFrames === 0) {
       issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must be finite integer > 0)`,
-      );
-    } else if (
-      typeof r.gameplay.combatFrames !== 'number' ||
-      !Number.isInteger(r.gameplay.combatFrames) ||
-      cfw.count !== r.gameplay.combatFrames
-    ) {
-      issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must equal gameplay.combatFrames=${String(r.gameplay.combatFrames)})`,
-      );
-    }
-
-    const hasFinitePositiveStats =
-      typeof cfw.min === 'number' &&
-      Number.isFinite(cfw.min) &&
-      cfw.min > 0 &&
-      typeof cfw.avg === 'number' &&
-      Number.isFinite(cfw.avg) &&
-      cfw.avg > 0 &&
-      typeof cfw.p50 === 'number' &&
-      Number.isFinite(cfw.p50) &&
-      cfw.p50 > 0 &&
-      typeof cfw.p95 === 'number' &&
-      Number.isFinite(cfw.p95) &&
-      cfw.p95 > 0 &&
-      typeof cfw.p99 === 'number' &&
-      Number.isFinite(cfw.p99) &&
-      cfw.p99 > 0 &&
-      typeof cfw.max === 'number' &&
-      Number.isFinite(cfw.max) &&
-      cfw.max > 0;
-    if (!hasFinitePositiveStats) {
-      issues.push(
-        `run[${i}]: performance.combatFrameWorkMs stats must all be finite > 0 (min=${String(cfw.min)}, avg=${String(cfw.avg)}, p50=${String(cfw.p50)}, p95=${String(cfw.p95)}, p99=${String(cfw.p99)}, max=${String(cfw.max)})`,
-      );
-    } else if (
-      !(
-        cfw.min <= cfw.p50 &&
-        cfw.p50 <= cfw.p95 &&
-        cfw.p95 <= cfw.p99 &&
-        cfw.p99 <= cfw.max &&
-        cfw.min <= cfw.avg &&
-        cfw.avg <= cfw.max
-      )
-    ) {
-      issues.push(
-        `run[${i}]: performance.combatFrameWorkMs must be monotonic min <= p50 <= p95 <= p99 <= max with min <= avg <= max (min=${cfw.min}, avg=${cfw.avg}, p50=${cfw.p50}, p95=${cfw.p95}, p99=${cfw.p99}, max=${cfw.max})`,
+        `run[${i}]: performance.combatFrameWorkMs.count=0 (must be finite integer > 0)`,
       );
     }
 
@@ -801,6 +832,8 @@ export function evaluateComparableMultiRunSpread(
 
     if (
       r.mode === 'stress' &&
+      cfw !== null &&
+      cfw !== undefined &&
       Number.isInteger(cfw.count) &&
       Number.isInteger(r.performance.measuredFrames) &&
       cfw.count !== r.performance.measuredFrames
@@ -815,6 +848,21 @@ export function evaluateComparableMultiRunSpread(
         issues.push(
           `run[${i}]: gameplay.finalTick=${String(r.gameplay.finalTick)} (must be finite positive integer in stress mode)`,
         );
+      } else if (
+        r.noHitstop === true &&
+        isValidNonNegativeInt(r.performance.warmupFrames) &&
+        isValidNonNegativeInt(r.performance.measuredFrames) &&
+        typeof r.ticksPerFrame === 'number' &&
+        Number.isInteger(r.ticksPerFrame) &&
+        r.ticksPerFrame >= 1
+      ) {
+        const minExpectedTick =
+          (r.performance.warmupFrames + r.performance.measuredFrames) * r.ticksPerFrame;
+        if (r.gameplay.finalTick < minExpectedTick) {
+          issues.push(
+            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = (warmupFrames=${r.performance.warmupFrames} + measuredFrames=${r.performance.measuredFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress noHitstop mode)`,
+          );
+        }
       }
       if (!isValidNonNegativeInt(r.gameplay.kills) || r.gameplay.kills <= 0) {
         issues.push(
@@ -949,8 +997,8 @@ export function evaluateComparableMultiRunSpread(
       checkField('performance.measuredFrames', base.performance.measuredFrames, cur.performance.measuredFrames);
       checkField(
         'performance.combatFrameWorkMs.count',
-        base.performance.combatFrameWorkMs.count,
-        cur.performance.combatFrameWorkMs.count,
+        base.performance?.combatFrameWorkMs?.count,
+        cur.performance?.combatFrameWorkMs?.count,
       );
       if (base.noHitstop === false && cur.noHitstop === false) {
         checkField(
@@ -973,7 +1021,7 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
-  const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
+  const samples = reports.map((report) => report.performance?.combatFrameWorkMs?.p50 ?? Number.NaN);
   const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
   return {
     comparable: issues.length === 0,
