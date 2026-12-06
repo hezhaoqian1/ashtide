@@ -213,6 +213,7 @@ export interface TurretState {
   spec: TurretSpec;
   fireCooldown: number;
   fireCooldownTier?: ThrottleTier;
+  ceaseFireTicks?: number;
   heat: number;
   overheated: boolean;
   overheatExtraLockTicks: number;

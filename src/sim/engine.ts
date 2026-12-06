@@ -1741,6 +1741,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   const cm = state.cardMods;
   turret.heat = maxHeat;
   turret.overheated = true;
+  turret.ceaseFireTicks = undefined;
   turret.overheatCycleInitialLockSec = baseCoolSec + extraLockTicks / TICK_RATE;
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
@@ -1844,6 +1845,9 @@ function applyKillHeatVent(
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
     const vented = Math.min(currentHeat, cappedRefund);
     turret.heat = Math.max(0, currentHeat - vented);
+    if (turret.heat <= 0) {
+      turret.ceaseFireTicks = undefined;
+    }
     if (maxPerSec > 0 && vented > 0) {
       budget = Math.max(0, budget - vented);
       state.cardMods.killHeatRefundBudget = budget;
@@ -1976,6 +1980,7 @@ function applyKillHeatVent(
     turret.overheatCycleLockCutUsedSec = 0;
     turret.fireCooldown = 0;
     turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
+    turret.ceaseFireTicks = undefined;
     events.push({
       type: 'overheat',
       tick: state.tick,
@@ -6666,6 +6671,7 @@ function fireTurretVolley(
   turret.recoil = 1;
   turret.fireCooldown += 1 / effectiveFireRate;
   turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
+  turret.ceaseFireTicks = undefined;
   onMainTurretPostFireExpansion(state, input, actualHeatAdded, baseHeatPerShot, events);
 
   const heatRatio = maxHeat > 0 ? clamp(turret.heat / maxHeat, 0, 1) : 0;
@@ -6936,6 +6942,24 @@ function stepTurret(
     } finally {
       releaseActiveAuraEmitters(acquiredPostFireAuras);
     }
+  }
+
+  if (
+    Number.isFinite(turret.fireCooldown) &&
+    turret.fireCooldown > FIRE_COOLDOWN_EPS &&
+    !wantsFire &&
+    !firedThisTick &&
+    turret.shotsFired > 0 &&
+    turret.heat > 0 &&
+    !turret.overheated
+  ) {
+    const prevCease =
+      turret.ceaseFireTicks !== undefined && Number.isFinite(turret.ceaseFireTicks)
+        ? Math.max(0, Math.trunc(turret.ceaseFireTicks))
+        : 0;
+    turret.ceaseFireTicks = prevCease + 1;
+  } else {
+    turret.ceaseFireTicks = undefined;
   }
 }
 
@@ -8696,10 +8720,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
 
-              if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
+              const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+              if (shieldBlockedPierce) {
                 proj.pierceLeft = 0;
               }
-              if (isBladeOutTerminal && asher.hp <= 0) {
+              if (!shieldBlockedPierce && isBladeOutTerminal && asher.hp <= 0) {
                 tryRefundTerminalPierceExpansion(state, proj);
               }
 
@@ -8935,10 +8960,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             }
             syncProjectileGridAdditions(ashers, events, state.tick);
             projExpPendingCandidateRevalidate = false;
-            if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
+            const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+            if (shieldBlockedPierce) {
               proj.pierceLeft = 0;
             }
-            if (isHoverTerminal && asher.hp <= 0) {
+            if (!shieldBlockedPierce && isHoverTerminal && asher.hp <= 0) {
               tryRefundTerminalPierceExpansion(state, proj);
             }
             if (proj.pierceLeft > 0) {
@@ -9495,10 +9521,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
         }
 
-        if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
+        const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+        if (shieldBlockedPierce) {
           proj.pierceLeft = 0;
         }
-        if (isLinearTerminal && asher.hp <= 0) {
+        if (!shieldBlockedPierce && isLinearTerminal && asher.hp <= 0) {
           tryRefundTerminalPierceExpansion(state, proj);
         }
 
@@ -19307,6 +19334,7 @@ export function stepSim(
     state.turret.overheatCycleLockCutUsedSec = 0;
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
+    state.turret.ceaseFireTicks = undefined;
     state.turret.recoil = 0;
     syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
