@@ -585,7 +585,7 @@ class RecordingPhaserGraphics {
   }
 }
 
-function createMockPhaserScene(): {
+function createMockPhaserScene(clock?: { now: number }): {
   readonly scene: Phaser.Scene;
   readonly baseGfx: RecordingPhaserGraphics;
   readonly critGfx: RecordingPhaserGraphics;
@@ -595,6 +595,7 @@ function createMockPhaserScene(): {
   let gfxIdx = 0;
 
   const scene = {
+    ...(clock ? { time: clock } : {}),
     add: {
       graphics: () => {
         const g = gfxIdx === 0 ? baseGfx : critGfx;
@@ -1304,16 +1305,37 @@ describe('R68 Canvas2D Contrast/Geometry & PhaserDamageNumberRenderer Cross-Chan
     renderer.notifyExternalBrightBurst(0);
     expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
 
-    // At t = 100ms (< 340ms): pending crit slash, crit item, and normal baseline are ALL suppressed
+    // Same-frame render (dt=16.67ms): pending external burst merges AFTER dt decay, suppressing same-frame accents and retaining full 340ms
+    renderer.render(
+      [makeCritDmgItem(100), makeNormalDmgItem(1001)],
+      [makePendingSlash(1002)],
+      1,
+      16.67,
+    );
+    expect(renderer.openedBrightBurstThisFrame).toBe(false);
+    expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    expect(baseGfx.triangles.length, 'same-frame crit slash suppressed during external lock').toBe(
+      0,
+    );
+    expect(baseGfx.rects.length, 'same-frame normal baseline suppressed during external lock').toBe(
+      0,
+    );
+
+    // At t = +100ms (< 340ms): pending crit slash, crit item, and normal baseline are ALL suppressed
     renderer.render([makeCritDmgItem(101), makeNormalDmgItem(102)], [makePendingSlash(103)], 1, 100);
     expect(renderer.openedBrightBurstThisFrame).toBe(false);
     expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(240, 4);
     expect(baseGfx.triangles.length, 'staggered crit slash suppressed during external lock').toBe(0);
     expect(baseGfx.rects.length, 'staggered normal baseline suppressed during external lock').toBe(0);
 
-    // Raising cooldown mid-window works monotonically
+    // Raising cooldown mid-window works monotonically (merged post-decay on that frame, then decays on subsequent frames)
     renderer.notifyExternalBrightBurst(300);
     expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(300, 4);
+    renderer.render([makeCritDmgItem(1030), makeNormalDmgItem(1031)], [], 1, 16.67);
+    expect(renderer.openedBrightBurstThisFrame).toBe(false);
+    expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(300, 4);
+    expect(baseGfx.triangles.length).toBe(0);
+    expect(baseGfx.rects.length).toBe(0);
 
     // At +299ms (1ms remaining): still locked
     renderer.render([makeCritDmgItem(104), makeNormalDmgItem(105)], [], 1, 299);
@@ -1334,8 +1356,14 @@ describe('R68 Canvas2D Contrast/Geometry & PhaserDamageNumberRenderer Cross-Chan
     expect(renderer.openedBrightBurstThisFrame).toBe(true);
     expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
 
-    // Next frame (dt=16.67ms): continuing active crit #106 does NOT re-open a fresh burst, new crit #108 suppressed
+    // Next frame (dt=16.67ms): continuing active crit #106 does NOT re-open a fresh burst, new crit #108 suppressed,
+    // and queued external burst merges AFTER dt decay (retaining full 340ms)
     renderer.render([makeCritDmgItem(106, 16.67), makeCritDmgItem(108, 0)], [], 1, 16.67);
+    expect(renderer.openedBrightBurstThisFrame).toBe(false);
+    expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+    // Following frame (dt=16.67ms) with no new external burst decays normally to 340 - 16.67
+    renderer.render([makeCritDmgItem(106, 33.34), makeCritDmgItem(109, 0)], [], 1, 16.67);
     expect(renderer.openedBrightBurstThisFrame).toBe(false);
     expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(
       DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS - 16.67,
@@ -1358,5 +1386,195 @@ describe('R68 Canvas2D Contrast/Geometry & PhaserDamageNumberRenderer Cross-Chan
     renderer.notifyExternalBrightBurst(340);
     expect(renderer.globalBrightCooldownRemainingMs).toBe(0);
     expect(renderer.openedBrightBurstThisFrame).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. [R70-F1 · P1] Deferred Same-Frame External Gate Merge & Upper Clamp
+  // -------------------------------------------------------------------------
+  it('5. [R70-F1 · P1] defers external bright burst merge until AFTER same-frame frameDt decay (16.67ms / 50ms hitch / 400ms resume), clamps huge finite cooldownMs to 340ms, handles clear/destroy between notify & render, and supports 1-arg render without allocation', () => {
+    // 5A. Same-frame notifyExternalBrightBurst(340) BEFORE render(..., dt) across 16.67ms, 50ms hitch, and 400ms resume
+    for (const sameFrameDt of [16.67, 50, 400] as const) {
+      const { scene, baseGfx } = createMockPhaserScene();
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      // Same-frame render MUST suppress all bright accents AND retain full 340ms after that frame
+      renderer.render(
+        [makeCritDmgItem(501), makeNormalDmgItem(502)],
+        [makePendingSlash(503)],
+        1,
+        sameFrameDt,
+      );
+      expect(
+        renderer.openedBrightBurstThisFrame,
+        `dt=${sameFrameDt}ms same-frame bright burst suppressed`,
+      ).toBe(false);
+      expect(
+        renderer.globalBrightCooldownRemainingMs,
+        `dt=${sameFrameDt}ms retains full 340ms post-frame`,
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(baseGfx.triangles.length, `dt=${sameFrameDt}ms crit slashes suppressed`).toBe(0);
+      expect(baseGfx.rects.length, `dt=${sameFrameDt}ms normal baselines suppressed`).toBe(0);
+
+      // Next +339ms still locked (<= 2.94 Hz refractory window intact)
+      renderer.render([makeCritDmgItem(504), makeNormalDmgItem(505)], [makePendingSlash(506)], 1, 339);
+      expect(renderer.openedBrightBurstThisFrame).toBe(false);
+      expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(1, 4);
+      expect(baseGfx.triangles.length).toBe(0);
+      expect(baseGfx.rects.length).toBe(0);
+
+      // Next +1ms reaches exactly 340ms elapsed after Frame N -> bright accents unlock cleanly
+      renderer.render([makeCritDmgItem(507), makeNormalDmgItem(508)], [], 1, 1);
+      expect(renderer.openedBrightBurstThisFrame).toBe(true);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(baseGfx.triangles.length).toBeGreaterThan(0);
+      expect(baseGfx.rects.length).toBeGreaterThan(0);
+
+      renderer.destroy();
+    }
+
+    // 5A-ii. 60 FPS stepping after a 50ms hitch verifies actual bright cadence stays strictly <= 2.94 Hz (< 3 Hz)
+    {
+      const { scene, baseGfx } = createMockPhaserScene();
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.render([makeCritDmgItem(600)], [], 1, 50);
+      expect(renderer.openedBrightBurstThisFrame).toBe(false);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      let elapsedAfterBurstMs = 0;
+      let reopenedAtMs = -1;
+      for (let f = 1; f <= 25; f += 1) {
+        elapsedAfterBurstMs += 16.67;
+        renderer.render([makeNormalDmgItem(600 + f)], [], 1, 16.67);
+        if (renderer.openedBrightBurstThisFrame) {
+          reopenedAtMs = elapsedAfterBurstMs;
+          break;
+        }
+      }
+      expect(reopenedAtMs).toBeGreaterThanOrEqual(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(1000 / reopenedAtMs).toBeLessThanOrEqual(1000 / DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(baseGfx.rects.length).toBeGreaterThan(0);
+      renderer.destroy();
+    }
+
+    // 5B. scene.time.now 400ms jump + 1-arg render([items]) default EMPTY_SLASHES path
+    {
+      const clock = { now: 1000 };
+      const { scene, baseGfx } = createMockPhaserScene(clock);
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      renderer.render([]);
+      clock.now = 1400; // 400ms frame jump via scene.time.now
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.render([makeCritDmgItem(701), makeNormalDmgItem(702)]);
+      expect(renderer.openedBrightBurstThisFrame).toBe(false);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(baseGfx.triangles.length).toBe(0);
+      expect(baseGfx.rects.length).toBe(0);
+
+      clock.now = 1739; // +339ms
+      renderer.render([makeCritDmgItem(703), makeNormalDmgItem(704)]);
+      expect(renderer.openedBrightBurstThisFrame).toBe(false);
+      expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(1, 4);
+
+      clock.now = 1740; // +1ms => 340ms total
+      renderer.render([makeCritDmgItem(705), makeNormalDmgItem(706)]);
+      expect(renderer.openedBrightBurstThisFrame).toBe(true);
+      expect(baseGfx.triangles.length).toBeGreaterThan(0);
+      expect(baseGfx.rects.length).toBeGreaterThan(0);
+      renderer.destroy();
+    }
+
+    // 5C. Multiple calls before render(): max wins in both orders; larger active decayed cooldown preserved
+    {
+      const { scene } = createMockPhaserScene();
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      // (340) then (100) => 340
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.notifyExternalBrightBurst(100);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.render([], [], 1, 50);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      // Decay to 240ms, then notify smaller (100) before a 50ms frame => active decayed 190ms wins over pending 100ms
+      renderer.render([], [], 1, 100);
+      expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(240, 4);
+      renderer.notifyExternalBrightBurst(100);
+      expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(240, 4);
+      renderer.render([], [], 1, 50);
+      expect(renderer.globalBrightCooldownRemainingMs).toBeCloseTo(190, 4);
+
+      // Reset & test reverse order: (100) then (340) => 340
+      renderer.clear();
+      renderer.notifyExternalBrightBurst(100);
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.render([], [], 1, 50);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.destroy();
+    }
+
+    // 5D. Upper clamp (1e9 -> 340ms, no permanent lockout) & invalid input sanitization (Infinity/NaN/-50/0 -> 0)
+    {
+      const { scene, baseGfx } = createMockPhaserScene();
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      // Invalid values on fresh state yield 0
+      renderer.notifyExternalBrightBurst(Number.POSITIVE_INFINITY);
+      renderer.notifyExternalBrightBurst(Number.NEGATIVE_INFINITY);
+      renderer.notifyExternalBrightBurst(Number.NaN);
+      renderer.notifyExternalBrightBurst(-50);
+      renderer.notifyExternalBrightBurst(0);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(0);
+
+      // Huge finite cooldownMs (1e9) clamps strictly to DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS (340ms)
+      renderer.notifyExternalBrightBurst(1e9);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      // Subsequent invalid values preserve existing 340ms pending cooldown
+      renderer.notifyExternalBrightBurst(Number.POSITIVE_INFINITY);
+      renderer.notifyExternalBrightBurst(Number.NaN);
+      renderer.notifyExternalBrightBurst(-50);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      // Same-frame render suppresses and retains exactly 340ms (NOT 1e9)
+      renderer.render([makeNormalDmgItem(801)], [], 1, 16.67);
+      expect(renderer.openedBrightBurstThisFrame).toBe(false);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      // After 340ms of subsequent frames, bright accents resume normally (no permanent lockout!)
+      renderer.render([makeNormalDmgItem(802)], [], 1, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(renderer.openedBrightBurstThisFrame).toBe(true);
+      expect(baseGfx.rects.length).toBeGreaterThan(0);
+      renderer.destroy();
+    }
+
+    // 5E. clear() and destroy() between notifyExternalBrightBurst(340) and render() reset pendingExternalBrightCdMs
+    {
+      const { scene, baseGfx } = createMockPhaserScene();
+      const renderer = new PhaserDamageNumberRenderer(scene, 16, 2);
+
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.clear();
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(0);
+
+      // Next render immediately opens a bright burst (pending external gate was cleared)
+      renderer.render([makeNormalDmgItem(901)], [], 1, 16.67);
+      expect(renderer.openedBrightBurstThisFrame).toBe(true);
+      expect(baseGfx.rects.length).toBeGreaterThan(0);
+
+      // destroy() with queued pending cooldown resets getter to 0 and makes subsequent notify a no-op
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      renderer.destroy();
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(0);
+      renderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(renderer.globalBrightCooldownRemainingMs).toBe(0);
+    }
   });
 });

@@ -11,6 +11,7 @@ const NUMBER_FONT_FAMILY =
 
 const TIER_RENDER_ORDER: readonly DamageNumberTier[] = ['armored', 'normal', 'crit'];
 const TIER_OVERFLOW_ORDER: readonly DamageNumberTier[] = ['crit', 'normal', 'armored'];
+const EMPTY_SLASHES: readonly PendingImpactSlash[] = Object.freeze([]);
 
 function parseHexColor(hex: string): number {
   const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
@@ -331,6 +332,7 @@ export class PhaserDamageNumberRenderer {
   private slashDecisionCursor = 0;
   private renderFrameGen = 0;
   private globalBrightCdMs = 0;
+  private pendingExternalBrightCdMs = 0;
   private globalBrightBurstOpenedThisFrame = false;
   private critSlashBrightCdMs = 0;
   private normalBaselineBrightCdMs = 0;
@@ -1234,7 +1236,7 @@ export class PhaserDamageNumberRenderer {
 
   render(
     items: readonly DamageNumberItem[],
-    pendingSlashes: readonly PendingImpactSlash[] = [],
+    pendingSlashes: readonly PendingImpactSlash[] = EMPTY_SLASHES,
     flashIntensity = 1,
     dtMs?: number,
   ): void {
@@ -1321,6 +1323,10 @@ export class PhaserDamageNumberRenderer {
         this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - frameDt);
       }
     }
+    if (this.pendingExternalBrightCdMs > this.globalBrightCdMs) {
+      this.globalBrightCdMs = this.pendingExternalBrightCdMs;
+    }
+    this.pendingExternalBrightCdMs = 0;
 
     const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
     this.baseGfx.clear();
@@ -1543,14 +1549,17 @@ export class PhaserDamageNumberRenderer {
     if (this.destroyed) {
       return;
     }
-    const safeCooldown = Number.isFinite(cooldownMs) && cooldownMs > 0 ? cooldownMs : 0;
-    if (safeCooldown > this.globalBrightCdMs) {
-      this.globalBrightCdMs = safeCooldown;
+    const safeCooldown =
+      Number.isFinite(cooldownMs) && cooldownMs > 0
+        ? Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, cooldownMs)
+        : 0;
+    if (safeCooldown > this.pendingExternalBrightCdMs) {
+      this.pendingExternalBrightCdMs = safeCooldown;
     }
   }
 
   get globalBrightCooldownRemainingMs(): number {
-    return this.globalBrightCdMs;
+    return Math.max(this.globalBrightCdMs, this.pendingExternalBrightCdMs);
   }
 
   get openedBrightBurstThisFrame(): boolean {
@@ -1564,6 +1573,7 @@ export class PhaserDamageNumberRenderer {
     this.baseGfx.clear();
     this.critGfx.clear();
     this.globalBrightCdMs = 0;
+    this.pendingExternalBrightCdMs = 0;
     this.globalBrightBurstOpenedThisFrame = false;
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
@@ -1624,6 +1634,7 @@ export class PhaserDamageNumberRenderer {
     }
     this.destroyed = true;
     this.globalBrightCdMs = 0;
+    this.pendingExternalBrightCdMs = 0;
     this.globalBrightBurstOpenedThisFrame = false;
     this.critSlashBrightCdMs = 0;
     this.normalBaselineBrightCdMs = 0;
