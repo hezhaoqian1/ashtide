@@ -148,11 +148,19 @@ export function evaluateMultiRunSpread(
 function hasValidChromeFlags(
   flags: readonly string[] | null | undefined,
 ): flags is readonly string[] {
-  return (
-    Array.isArray(flags) &&
-    flags.length > 0 &&
-    flags.every((flag) => typeof flag === 'string' && flag.trim().length > 0)
-  );
+  if (!Array.isArray(flags) || flags.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < flags.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(flags, i)) {
+      return false;
+    }
+    const flag: unknown = flags[i];
+    if (typeof flag !== 'string' || flag.trim().length === 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function hasValidViewportBacking(
@@ -195,9 +203,13 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
   }
   const normalized: string[] = [];
   for (let i = 0; i < flags.length; i += 1) {
-    const raw = flags[i];
+    if (!Object.prototype.hasOwnProperty.call(flags, i)) {
+      normalized.push('<sparse-hole>');
+      continue;
+    }
+    const raw: unknown = flags[i];
     if (typeof raw !== 'string') {
-      normalized.push(`<non-string:${typeof raw}>`);
+      normalized.push(`<non-string:${raw === null ? 'null' : typeof raw}>`);
       continue;
     }
     if (raw.startsWith('--user-data-dir=')) {
@@ -206,7 +218,12 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
     }
     if (raw === '--user-data-dir') {
       normalized.push('--user-data-dir=<ephemeral>');
-      if (i + 1 < flags.length && typeof flags[i + 1] === 'string' && !flags[i + 1]!.startsWith('--')) {
+      if (
+        i + 1 < flags.length &&
+        Object.prototype.hasOwnProperty.call(flags, i + 1) &&
+        typeof flags[i + 1] === 'string' &&
+        !flags[i + 1]!.startsWith('--')
+      ) {
         i += 1;
       }
       continue;
@@ -217,7 +234,12 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
     }
     if (raw === '--remote-debugging-port') {
       normalized.push('--remote-debugging-port=<ephemeral>');
-      if (i + 1 < flags.length && typeof flags[i + 1] === 'string' && !flags[i + 1]!.startsWith('--')) {
+      if (
+        i + 1 < flags.length &&
+        Object.prototype.hasOwnProperty.call(flags, i + 1) &&
+        typeof flags[i + 1] === 'string' &&
+        !flags[i + 1]!.startsWith('--')
+      ) {
         i += 1;
       }
       continue;
@@ -229,6 +251,70 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
 
 function isValidNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+}
+
+function hasValidThrottleTierFrames(
+  frames: unknown,
+): frames is readonly [number, number, number, number] {
+  if (!Array.isArray(frames) || frames.length !== 4) {
+    return false;
+  }
+  for (let i = 0; i < 4; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(frames, i)) {
+      return false;
+    }
+    if (!isValidNonNegativeInt(frames[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function formatSafeValue(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+  if (value === undefined) {
+    return 'undefined';
+  }
+  if (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (typeof value === 'symbol') {
+    return value.toString();
+  }
+  if (Array.isArray(value)) {
+    const maxPreview = Math.min(value.length, 8);
+    const parts: string[] = [];
+    for (let i = 0; i < maxPreview; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) {
+        parts.push('<hole>');
+      } else {
+        const entry: unknown = value[i];
+        parts.push(
+          entry === null
+            ? 'null'
+            : entry === undefined
+              ? 'undefined'
+              : typeof entry === 'symbol'
+                ? entry.toString()
+                : typeof entry === 'object'
+                  ? '[object]'
+                  : String(entry),
+        );
+      }
+    }
+    if (value.length > maxPreview) {
+      parts.push(`...(${value.length})`);
+    }
+    return `[${parts.join(',')}]`;
+  }
+  return `[${typeof value}]`;
 }
 
 /**
@@ -349,6 +435,10 @@ export function validateFrameWorkStats(
     ) {
       issues.push(
         `${label} must satisfy min <= p50 <= p95 <= p99 <= max and min <= avg <= max (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+      );
+    } else if (count === 1 && !(stats.max - stats.min <= 1e-6)) {
+      issues.push(
+        `${label} stats must all be equal within 1e-6 when count=1 (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
       );
     }
   } else if (count === 0) {
@@ -545,30 +635,32 @@ export function validateThrottleAndRedlineConsistency(
     );
   }
 
-  if (
-    !Array.isArray(g.throttleTierFrames) ||
-    g.throttleTierFrames.length !== 4 ||
-    !g.throttleTierFrames.every((v) => isValidNonNegativeInt(v))
-  ) {
+  if (!hasValidThrottleTierFrames(g.throttleTierFrames)) {
     issues.push(
-      `${label}: throttleTierFrames=${String(g.throttleTierFrames)} (must be 4 non-negative ints)`,
+      `${label}: throttleTierFrames=${formatSafeValue(g.throttleTierFrames)} (must be 4 non-negative ints)`,
     );
-  } else if (validCombatFrames) {
+  } else {
     const tierSum =
       g.throttleTierFrames[0] +
       g.throttleTierFrames[1] +
       g.throttleTierFrames[2] +
       g.throttleTierFrames[3];
-    if (g.combatFrames > 0) {
-      if (Math.abs(tierSum - g.combatFrames) > 1) {
+    if (!Number.isFinite(tierSum)) {
+      issues.push(
+        `${label}: throttleTierFrames sum=${String(tierSum)} (must be finite non-negative integer)`,
+      );
+    } else if (validCombatFrames) {
+      if (g.combatFrames > 0) {
+        if (Math.abs(tierSum - g.combatFrames) > 1) {
+          issues.push(
+            `${label}: throttleTierFrames sum=${tierSum} mismatches combatFrames=${g.combatFrames} (|diff| > 1)`,
+          );
+        }
+      } else if (tierSum !== 0) {
         issues.push(
-          `${label}: throttleTierFrames sum=${tierSum} mismatches combatFrames=${g.combatFrames} (|diff| > 1)`,
+          `${label}: throttleTierFrames sum=${tierSum} must be 0 when combatFrames=0`,
         );
       }
-    } else if (tierSum !== 0) {
-      issues.push(
-        `${label}: throttleTierFrames sum=${tierSum} must be 0 when combatFrames=0`,
-      );
     }
   }
 
@@ -705,9 +797,10 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
 }
 
 /**
- * [R50-4] Shared single-run mode, `noHitstop`, outcome, terminal `combatFrames > 0`,
- * `stressTargetCount`, and `screenshotsEnabled === false` leak invariants enforced by
- * BOTH `validateRunReport` and `validateRunProvenance`.
+ * [R50-4 / R51-8] Shared single-run mode, `noHitstop`, `ticksPerFrame`, `policy` triple-sync,
+ * `warmupFrames` sync, outcome, terminal `combatFrames > 0`, `stressTargetCount`, and
+ * `screenshotsEnabled === false` leak invariants enforced by BOTH `validateRunReport` and
+ * `validateRunProvenance`.
  */
 export function validateCoreSingleRunProvenance(
   r: PlaytestRunReport,
@@ -721,12 +814,32 @@ export function validateCoreSingleRunProvenance(
   const g = r.gameplay;
   const validMode = r.mode === 'normal' || r.mode === 'stress';
   if (!validMode) {
-    issues.push(`${label}: mode=${String(r.mode)} (must be normal or stress)`);
+    issues.push(`${label}: mode=${formatSafeValue(r.mode)} (must be normal or stress)`);
   }
   if (typeof r.noHitstop !== 'boolean') {
-    issues.push(`${label}: noHitstop=${String(r.noHitstop)} (must be boolean)`);
+    issues.push(`${label}: noHitstop=${formatSafeValue(r.noHitstop)} (must be boolean)`);
   } else if (r.mode === 'normal' && r.noHitstop === true) {
     issues.push(`${label}: mode=normal cannot have noHitstop=true`);
+  }
+  if (
+    typeof r.ticksPerFrame !== 'number' ||
+    !Number.isInteger(r.ticksPerFrame) ||
+    r.ticksPerFrame < 1 ||
+    r.ticksPerFrame > 3
+  ) {
+    issues.push(
+      `${label}: ticksPerFrame=${formatSafeValue(r.ticksPerFrame)} (must be integer in [1, 3])`,
+    );
+  }
+  const envPolicy = r.environment?.policy;
+  if (
+    (r.policy !== 'tactical' && r.policy !== 'dumb') ||
+    g.policy !== r.policy ||
+    envPolicy !== r.policy
+  ) {
+    issues.push(
+      `${label}: policy desync report=${formatSafeValue(r.policy)} gameplay=${formatSafeValue(g.policy)} environment=${formatSafeValue(envPolicy)}`,
+    );
   }
 
   if (r.mode === 'stress') {
@@ -782,11 +895,11 @@ export function validateCoreSingleRunProvenance(
   const envScreenshotsEnabled = r.environment?.screenshotsEnabled;
   const screenshotPauseMs = r.performance?.screenshotPauseMs;
   if (!Array.isArray(r.screenshots)) {
-    issues.push(`${label}: screenshots must be an array (got ${String(r.screenshots)})`);
+    issues.push(`${label}: screenshots must be an array (got ${formatSafeValue(r.screenshots)})`);
   }
   if (typeof envScreenshotsEnabled !== 'boolean') {
     issues.push(
-      `${label}: environment.screenshotsEnabled=${String(envScreenshotsEnabled)} (must be boolean)`,
+      `${label}: environment.screenshotsEnabled=${formatSafeValue(envScreenshotsEnabled)} (must be boolean)`,
     );
   } else if (
     envScreenshotsEnabled === false &&
@@ -797,7 +910,18 @@ export function validateCoreSingleRunProvenance(
       screenshotPauseMs !== 0)
   ) {
     issues.push(
-      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : String(r.screenshots)}, screenshotPauseMs=${String(screenshotPauseMs)}`,
+      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : formatSafeValue(r.screenshots)}, screenshotPauseMs=${formatSafeValue(screenshotPauseMs)}`,
+    );
+  }
+
+  const perfWarmupFrames = r.performance?.warmupFrames;
+  if (
+    !isValidNonNegativeInt(g.warmupFrames) ||
+    !isValidNonNegativeInt(perfWarmupFrames) ||
+    perfWarmupFrames !== g.warmupFrames
+  ) {
+    issues.push(
+      `${label}: warmupFrames invalid or desynced gameplay=${formatSafeValue(g.warmupFrames)} performance=${formatSafeValue(perfWarmupFrames)}`,
     );
   }
 
@@ -866,18 +990,10 @@ function validateRunProvenanceInternal(
   const issues: string[] = [];
   const validMode = r.mode === 'normal' || r.mode === 'stress';
   issues.push(...validateCoreSingleRunProvenance(r, label));
-  if (
-    typeof r.ticksPerFrame !== 'number' ||
-    !Number.isInteger(r.ticksPerFrame) ||
-    r.ticksPerFrame < 1 ||
-    r.ticksPerFrame > 3
-  ) {
-    issues.push(`${label}: ticksPerFrame=${String(r.ticksPerFrame)} (must be integer in [1, 3])`);
-  }
 
   if (!Array.isArray(r.consoleErrors) || r.consoleErrors.length > 0) {
     issues.push(
-      `${label}: consoleErrors.length=${Array.isArray(r.consoleErrors) ? r.consoleErrors.length : String(r.consoleErrors)} (must be 0)`,
+      `${label}: consoleErrors.length=${Array.isArray(r.consoleErrors) ? r.consoleErrors.length : formatSafeValue(r.consoleErrors)} (must be 0)`,
     );
   }
   if (
@@ -905,16 +1021,6 @@ function validateRunProvenanceInternal(
   if (r.gameplay.metaLoadStatus !== 'ok') {
     issues.push(
       `${label}: gameplay.metaLoadStatus=${String(r.gameplay.metaLoadStatus)} (must be ok)`,
-    );
-  }
-
-  if (
-    (r.policy !== 'tactical' && r.policy !== 'dumb') ||
-    r.gameplay.policy !== r.policy ||
-    r.environment.policy !== r.policy
-  ) {
-    issues.push(
-      `${label}: policy desync report=${String(r.policy)} gameplay=${String(r.gameplay.policy)} environment=${String(r.environment.policy)}`,
     );
   }
 
@@ -1019,16 +1125,6 @@ function validateRunProvenanceInternal(
   ) {
     issues.push(
       `${label}: environment.timerResolutionMs=${String(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${String(r.environment.crossOriginIsolated)}`,
-    );
-  }
-
-  if (
-    !isValidNonNegativeInt(r.gameplay.warmupFrames) ||
-    !isValidNonNegativeInt(r.performance.warmupFrames) ||
-    r.performance.warmupFrames !== r.gameplay.warmupFrames
-  ) {
-    issues.push(
-      `${label}: warmupFrames invalid or desynced gameplay=${String(r.gameplay.warmupFrames)} performance=${String(r.performance.warmupFrames)}`,
     );
   }
 
@@ -1147,6 +1243,27 @@ export function evaluateComparableMultiRunSpread(
             `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = (warmupFrames=${r.performance.warmupFrames} + measuredFrames=${r.performance.measuredFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress noHitstop mode)`,
           );
         }
+      } else if (
+        r.noHitstop === false &&
+        isValidNonNegativeInt(r.performance.warmupFrames) &&
+        isValidNonNegativeInt(r.performance.measuredFrames) &&
+        isValidNonNegativeInt(r.performance.hitstopFrozenFrames) &&
+        typeof r.ticksPerFrame === 'number' &&
+        Number.isInteger(r.ticksPerFrame) &&
+        r.ticksPerFrame >= 1
+      ) {
+        const minExpectedTick =
+          Math.max(
+            0,
+            r.performance.warmupFrames +
+              r.performance.measuredFrames -
+              r.performance.hitstopFrozenFrames,
+          ) * r.ticksPerFrame;
+        if (r.gameplay.finalTick < minExpectedTick) {
+          issues.push(
+            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, warmupFrames=${r.performance.warmupFrames} + measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
+          );
+        }
       }
       if (!isValidNonNegativeInt(r.gameplay.kills) || r.gameplay.kills <= 0) {
         issues.push(
@@ -1194,12 +1311,22 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
-  if (
-    reports.length >= 2 &&
-    reports.every((r) =>
-      isValidTimerResolutionMs(r.environment.crossOriginIsolated, r.environment.timerResolutionMs),
-    )
-  ) {
+  let allValidTimers = reports.length >= 2;
+  for (let i = 0; i < reports.length && allValidTimers; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(reports, i)) {
+      allValidTimers = false;
+      break;
+    }
+    const r = reports[i];
+    if (
+      r === undefined ||
+      r === null ||
+      !isValidTimerResolutionMs(r.environment.crossOriginIsolated, r.environment.timerResolutionMs)
+    ) {
+      allValidTimers = false;
+    }
+  }
+  if (allValidTimers) {
     let minTimer = Infinity;
     let maxTimer = -Infinity;
     for (let i = 0; i < reports.length; i += 1) {
@@ -1955,25 +2082,24 @@ export function evaluatePolicyPairGate(
       `tacticalReport.policy=${t.policy}/${tacticalReport.policy}/${tacticalReport.environment.policy}`,
     );
   }
-  const tHasValidTierFrames =
-    Array.isArray(t.throttleTierFrames) &&
-    t.throttleTierFrames.length === 4 &&
-    t.throttleTierFrames.every((v) => isValidNonNegativeInt(v));
-  const tTierSum = tHasValidTierFrames
+  const tHasValidTierFrames = hasValidThrottleTierFrames(t.throttleTierFrames);
+  const rawTTierSum = tHasValidTierFrames
     ? t.throttleTierFrames[0] +
       t.throttleTierFrames[1] +
       t.throttleTierFrames[2] +
       t.throttleTierFrames[3]
     : 0;
+  const tHasFiniteTierSum = tHasValidTierFrames && Number.isFinite(rawTTierSum);
+  const tTierSum = tHasFiniteTierSum ? rawTTierSum : 0;
   const tValidCombatFrames = isValidNonNegativeInt(t.combatFrames) ? t.combatFrames : 0;
   const tier0Denom =
-    tHasValidTierFrames && tTierSum > 0 && tValidCombatFrames > 0
+    tHasFiniteTierSum && tTierSum > 0 && tValidCombatFrames > 0
       ? Math.abs(tTierSum - tValidCombatFrames) <= 1
         ? tTierSum
         : Math.min(tValidCombatFrames, tTierSum)
       : tValidCombatFrames;
   const tacticalTier0Ratio =
-    tier0Denom > 0 && tHasValidTierFrames ? t.throttleTierFrames[0] / tier0Denom : 0;
+    tier0Denom > 0 && tHasFiniteTierSum ? t.throttleTierFrames[0] / tier0Denom : 0;
 
   if (!isValidNonNegativeInt(d.combatFrames) || d.combatFrames <= 0) {
     provenanceIssues.push(`dumb.combatFrames=${String(d.combatFrames)} (must be integer > 0)`);
