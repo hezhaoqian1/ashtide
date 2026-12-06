@@ -31,8 +31,12 @@ import {
 } from '../src/game/touchControls.ts';
 import {
   META_SAVE_BACKUP_KEY,
+  META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
+  STARTER_CARD_IDS,
+  computeMetaChecksum,
   createDefaultMetaSaveData,
+  createMetaSaveEnvelope,
   migrateAndSanitizeMetaSave,
   saveMetaSave,
   type StorageLike,
@@ -10102,5 +10106,384 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.onboardingHintLabel.visible).toBe(true);
 
     s.events.emit('shutdown');
+  });
+
+  it('57. [Wave-24B BUG-R8B-01] Overheat cooldown ring, lock cross, unlock snap ring & overheatReticleLabel hide immediately on openArmory(), stay suppressed across armoryOpen update()/renderWorld() (while preserving calm base reticle ring), and restore cleanly on closeArmoryResumeRun()', () => {
+    interface R8B01Access extends SceneTestAccess {
+      fxGfx: StubGfxView;
+      lastReticleX: number;
+      lastReticleY: number;
+      lastReticleColor: number;
+      overheatUnlockReticleMs: number;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as R8B01Access;
+
+    const classifyReticleFx = () => {
+      const rx = s.lastReticleX;
+      const ry = s.lastReticleY;
+      const outerRing: StubGfxView['fillTriangles'] = [];
+      const lockCross: StubGfxView['fillTriangles'] = [];
+      const baseRing: StubGfxView['fillTriangles'] = [];
+      for (const t of s.fxGfx.fillTriangles) {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        const d = Math.hypot(cx - rx, cy - ry);
+        if (d >= 13.5 && d <= 22.0) {
+          outerRing.push(t);
+        } else if (d < 7.0) {
+          lockCross.push(t);
+        } else if (d >= 8.2 && d <= 11.8 && t.color === s.lastReticleColor) {
+          baseRing.push(t);
+        }
+      }
+      return { outerRing, lockCross, baseRing };
+    };
+
+    try {
+      // 1. Overheated combat renders red r=18 cooldown ring, inner lock cross & visible overheatReticleLabel
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.bannerTimerMs = 0;
+      s.aimX = 270;
+      s.aimY = 360;
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(s.overheatReticleLabel.text).toContain('过热');
+      const combatFx = classifyReticleFx();
+      expect(combatFx.outerRing.length).toBeGreaterThan(0);
+      expect(combatFx.lockCross.length).toBeGreaterThan(0);
+      expect(combatFx.baseRing.length).toBeGreaterThan(0);
+      expect(combatFx.baseRing[0]!.alpha).toBeCloseTo(0.94, 5);
+
+      // 2. openArmory() immediately hides overheatReticleLabel BEFORE any renderWorld() frame
+      s.openArmory(0);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+
+      // 3. First paused Armory frame via scene.update() executes renderWorld(1) while sim.phase === 'combat':
+      //    MUST keep overheatReticleLabel hidden & draw ZERO outer overheat ring / inner lock cross,
+      //    while preserving calm base reticle ring (alpha === 0.88) per core-reticle-thermal-arc contract.
+      nowClockMs += 16.67;
+      s.fxGfx.clear();
+      scene.update(nowClockMs, 16.67);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      const armoryFx = classifyReticleFx();
+      expect(armoryFx.outerRing).toHaveLength(0);
+      expect(armoryFx.lockCross).toHaveLength(0);
+      expect(armoryFx.baseRing.length).toBeGreaterThan(0);
+      expect(armoryFx.baseRing[0]!.alpha).toBeCloseTo(0.88, 5);
+
+      // 4. Opening Turret Showcase while still overheated also keeps overheatReticleLabel & overheat ring/cross suppressed
+      s.openTurretShowcase('ashrain', 'preview');
+      nowClockMs += 16.67;
+      s.fxGfx.clear();
+      scene.update(nowClockMs, 16.67);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      const showcaseFx = classifyReticleFx();
+      expect(showcaseFx.outerRing).toHaveLength(0);
+      expect(showcaseFx.lockCross).toHaveLength(0);
+
+      // 5. Overheat-unlock snap ring also stays suppressed while armoryOpen === true
+      s.sim.turret.overheated = false;
+      s.overheatUnlockReticleMs = 120;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      expect(classifyReticleFx().outerRing).toHaveLength(0);
+      s.overheatUnlockReticleMs = 0;
+
+      // 6. Resuming run via closeArmoryResumeRun() cleanly restores overheat ring, lock cross & overheatReticleLabel
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(s.overheatReticleLabel.text).toContain('过热');
+      const resumedFx = classifyReticleFx();
+      expect(resumedFx.outerRing.length).toBeGreaterThan(0);
+      expect(resumedFx.lockCross.length).toBeGreaterThan(0);
+      expect(resumedFx.baseRing[0]!.alpha).toBeCloseTo(0.94, 5);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('58. [Wave-24B BUG-R8B-02] Touch Armory pill multi-touch guard honors isCoolPadHeld() in both finger orderings (Cool-held + Armory tap ignored; Armory-down + Cool-down cancels pending Armory tap while keeping Cool held), and clean single-finger tap opens Armory after Cool release or >28px Cool drag-off', () => {
+    interface R8B02Access extends SceneTestAccess {
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as R8B02Access;
+
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const armoryX = TOUCH_ARMORY_PILL_HIT_RECT.x + 42;
+    const armoryY = TOUCH_ARMORY_PILL_HIT_RECT.y + 19;
+
+    try {
+      // 1. Ordering A: Finger #1 holds [按住散热] -> Finger #2 grazes/taps [军械库] pill ->
+      //    MUST NOT arm pending Armory tap, MUST NOT open Armory on release, and MUST keep Hold-to-Cool active!
+      s.input.emit('pointerdown', makePointer(1, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(2, armoryX, armoryY, true, true));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      nowClockMs += 15;
+      s.input.emit('pointermove', makePointer(2, armoryX + 2, armoryY + 1, true, true));
+      s.input.emit('pointerup', makePointer(2, armoryX + 2, armoryY + 1, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // Release Finger #1 from Cool Pad
+      s.input.emit('pointerup', makePointer(1, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      // 2. Ordering B1: Finger #3 presses [军械库] pill -> Finger #4 presses [按住散热] ->
+      //    Cool Pad pointerdown MUST cancel pending Armory tap; Finger #3 release MUST NOT open Armory while Cool stays held!
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(3, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(3);
+      expect(s.armoryOpen).toBe(false);
+
+      nowClockMs += 15;
+      s.input.emit('pointerdown', makePointer(4, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+
+      nowClockMs += 15;
+      s.input.emit('pointermove', makePointer(3, armoryX + 1, armoryY, true, true));
+      s.input.emit('pointerup', makePointer(3, armoryX + 1, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      s.input.emit('pointerup', makePointer(4, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      // 3. Ordering B2: Finger #5 presses [军械库] -> Finger #6 presses Cool Pad -> Finger #6 releases Cool Pad ->
+      //    Finger #5 releases [军械库] -> STILL MUST NOT open Armory (pending tap was cleared when Cool Pad engaged!)
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(5, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(5);
+      nowClockMs += 15;
+      s.input.emit('pointerdown', makePointer(6, coolX, coolY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(6, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(5, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+
+      // 4. Positive path A: After Cool Pad release, a clean single-finger tap on [军械库] pill opens Armory cleanly
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(7, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(7);
+      expect(s.armoryOpen).toBe(false);
+      nowClockMs += 20;
+      s.input.emit('pointerup', makePointer(7, armoryX + 1, armoryY + 1, true, false));
+      expect(s.armoryOpen).toBe(true);
+
+      // Resume combat for drag-off Cool Pad test
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+
+      // 5. Positive path B: Dragging Cool Pad finger off pad past 28px slop (Wave-23B) ends Cool Pad hold,
+      //    allowing a subsequent clean tap on [军械库] pill to open Armory cleanly!
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(8, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      nowClockMs += 15;
+      // Drag well outside TOUCH_COOL_PAD_HIT_RECT (414..532, 851..905) + 28px slop
+      s.input.emit('pointermove', makePointer(8, coolX - 120, coolY - 80, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(9, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(9);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(9, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(true);
+
+      s.input.emit('pointerup', makePointer(8, coolX - 120, coolY - 80, true, false));
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('59. [Wave-24B BUG-R8A-4] window storage event for META_SAVE_FUTURE_BACKUP_KEY, META_SAVE_BACKUP_KEY & null invokes syncFromStorage() + retryBackupMirror() to heal .bak and clear stale 保存失败 UI while ignoring unrelated keys', () => {
+    const backing = new Map<string, string>();
+    let failBackupWrites = false;
+    let failFutureWrites = false;
+    const flakyStorage: StorageLike = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: (k, v) => {
+        if (k === META_SAVE_BACKUP_KEY && failBackupWrites) {
+          throw new Error('QuotaExceededError: backup full');
+        }
+        if (k === META_SAVE_FUTURE_BACKUP_KEY && failFutureWrites) {
+          throw new Error('QuotaExceededError: future archive full');
+        }
+        backing.set(k, v);
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    win.localStorage = flakyStorage;
+
+    // Build valid current v2 primary + valid enveloped v99 future-schema .bak
+    const liveV2Str = JSON.stringify(
+      createMetaSaveEnvelope(
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        }),
+      ),
+    );
+    const v99Payload = {
+      schemaVersion: 99,
+      ash: 500,
+      totalAshEarned: 1200,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 20, totalKills: 900 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const v99EnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    backing.set(META_SAVE_KEY, liveV2Str);
+    backing.set(META_SAVE_BACKUP_KEY, v99EnvStr);
+    failFutureWrites = true;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const store = scene.getMetaStore();
+    const syncSpy = vi.spyOn(store, 'syncFromStorage');
+    const retrySpy = vi.spyOn(store, 'retryBackupMirror');
+
+    try {
+      // 1. Initial boot kept primarySaved:true, backupSaved:false because archiving v99 .bak threw QuotaExceededError
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+
+      // 2. Unrelated storage key MUST be ignored (0 syncFromStorage, 0 retryBackupMirror)
+      emitWindowEvent('storage', { key: 'unrelated.other.key' });
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(retrySpy).not.toHaveBeenCalled();
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // 3. Side-by-side visible Window B archives v99 into META_SAVE_FUTURE_BACKUP_KEY and emits storage event:
+      //    Tab A MUST call syncFromStorage() + retryBackupMirror(), heal .bak to liveV2Str, and clear "保存失败" UI!
+      failFutureWrites = false;
+      backing.set(META_SAVE_FUTURE_BACKUP_KEY, v99EnvStr);
+      emitWindowEvent('storage', { key: META_SAVE_FUTURE_BACKUP_KEY });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(liveV2Str);
+      expect(backing.get(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvStr);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('200');
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+
+      // 4. Backup-only write failure followed by META_SAVE_BACKUP_KEY storage event heals .bak and clears "保存失败"
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+      failBackupWrites = true;
+      store.selectTurret('ridgebreaker');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).not.toBe(backing.get(META_SAVE_KEY));
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+
+      failBackupWrites = false;
+      emitWindowEvent('storage', { key: META_SAVE_BACKUP_KEY });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(backing.get(META_SAVE_KEY));
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+
+      // 5. Backup-only write failure followed by key:null (Storage.clear broadcast) heals .bak and clears "保存失败"
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+      failBackupWrites = true;
+      store.selectTurret('ashrain');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+
+      failBackupWrites = false;
+      emitWindowEvent('storage', { key: null });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(backing.get(META_SAVE_KEY));
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+    } finally {
+      syncSpy.mockRestore();
+      retrySpy.mockRestore();
+      s.events.emit('shutdown');
+    }
   });
 });
