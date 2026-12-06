@@ -2824,6 +2824,33 @@ function spawnFissionAffixOffspring(
   if (count <= 0) {
     return 0;
   }
+  if (
+    count === 1 &&
+    alreadySplitCount <= 0 &&
+    (parent.splitCount ?? 0) <= 0 &&
+    Number.isFinite(parent.x)
+  ) {
+    // Eject lone non-native fission offspring laterally toward the wider side of the highway
+    // so piercing shots cannot free-kill it on the very next tick behind the dead parent.
+    const lateralOffset = sanitizeFinite(parent.radius, 12, 4, 64) + 6;
+    const roadMidX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+    const deltaFromMid = parent.x - roadMidX;
+    const dir =
+      Math.abs(deltaFromMid) < 1e-6
+        ? (parent.id & 1) === 0
+          ? 1
+          : -1
+        : deltaFromMid < 0
+          ? 1
+          : -1;
+    const origX = parent.x;
+    parent.x = origX + dir * lateralOffset;
+    try {
+      return spawnOffspringUnits(state, parent, childId, count, events);
+    } finally {
+      parent.x = origX;
+    }
+  }
   return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
