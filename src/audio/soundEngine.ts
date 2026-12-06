@@ -49,6 +49,8 @@ export interface BossAbilityEventLike {
   readonly [key: string]: unknown;
 }
 
+export type BossInterruptAudioVariant = 'standard' | 'shield_shatter' | 'bare_core_backfire';
+
 export type SoundEngineEvent =
   | SimEvent
   | BossWarningEventLike
@@ -339,6 +341,7 @@ export const EMERGENCY_BULKHEAD_THROTTLE_MS = 250;
 export const SLAG_CONTAGION_THROTTLE_MS = 85;
 export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
 export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
+export const COOLANT_BACKWASH_SNAP_THROTTLE_MS = 220;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -1127,6 +1130,9 @@ export class ProceduralSoundEngine {
     let tetherLockOverflow = false;
     let hasExplicitCounterplayTetherBreak = false;
     let hasCounterplayHeatFlareVent = false;
+    let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
+    let hasBossInterruptBackfireShield = false;
+    let maxBossInterruptBackfireShield = 0;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -1234,6 +1240,37 @@ export class ProceduralSoundEngine {
             event.counterplayBreak === true
           ) {
             hasCounterplayHeatFlareVent = true;
+            break;
+          }
+          if (event.abilityKind === 'charge_interrupt' && event.phase !== 'telegraph') {
+            const rawBackfireShield =
+              'backfireShieldDamage' in event && typeof event.backfireShieldDamage === 'number'
+                ? event.backfireShieldDamage
+                : undefined;
+            const hasShieldBackfire =
+              rawBackfireShield !== undefined &&
+              Number.isFinite(rawBackfireShield) &&
+              rawBackfireShield > 0;
+            const isBareCoreBackfire =
+              !hasShieldBackfire &&
+              'counterplayBreak' in event &&
+              event.counterplayBreak === true;
+            const variantRank: 1 | 2 | 3 = hasShieldBackfire
+              ? 3
+              : isBareCoreBackfire
+                ? 2
+                : 1;
+            if (variantRank > bossInterruptVariantRank) {
+              bossInterruptVariantRank = variantRank;
+            }
+            if (hasShieldBackfire) {
+              maxBossInterruptBackfireShield = coalesceMaxFinite(
+                hasBossInterruptBackfireShield,
+                maxBossInterruptBackfireShield,
+                rawBackfireShield,
+              );
+              hasBossInterruptBackfireShield = true;
+            }
             break;
           }
           if (
@@ -1473,6 +1510,13 @@ export class ProceduralSoundEngine {
     }
     if (hasEmergencyBulkhead) {
       this.playEmergencyBulkhead(maxEmergencyBulkheadInvulnTicks);
+    }
+    if (bossInterruptVariantRank === 3) {
+      this.playBossInterruptStagger('shield_shatter', maxBossInterruptBackfireShield);
+    } else if (bossInterruptVariantRank === 2) {
+      this.playBossInterruptStagger('bare_core_backfire');
+    } else if (bossInterruptVariantRank === 1) {
+      this.playBossInterruptStagger();
     }
     if (shouldPlayBossTetherBreak) {
       this.playBossTetherBreak();
@@ -2954,12 +2998,24 @@ export class ProceduralSoundEngine {
     abilityKind: BossAbilityKind,
     phase: BossAbilityPhase,
     value?: number,
+    backfireShieldDamage?: number,
+    counterplayBreak?: boolean,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
 
     if (abilityKind === 'charge_interrupt' && phase !== 'telegraph') {
+      const hasShieldBackfire =
+        typeof backfireShieldDamage === 'number' &&
+        Number.isFinite(backfireShieldDamage) &&
+        backfireShieldDamage > 0;
+      if (hasShieldBackfire) {
+        return this.playBossInterruptStagger('shield_shatter', backfireShieldDamage);
+      }
+      if (counterplayBreak === true) {
+        return this.playBossInterruptStagger('bare_core_backfire');
+      }
       return this.playBossInterruptStagger();
     }
     if (
@@ -5173,7 +5229,10 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
   }
 
-  playBossInterruptStagger(): boolean {
+  playBossInterruptStagger(
+    variant: BossInterruptAudioVariant = 'standard',
+    backfireShieldDamage?: number,
+  ): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5189,6 +5248,162 @@ export class ProceduralSoundEngine {
     }
 
     const pitch = this.nextPitchFactor();
+
+    if (variant === 'shield_shatter') {
+      const clampedShield = clampFiniteRange(backfireShieldDamage, 1, 300, 60);
+      const shatterNorm = (clampedShield - 1) / 299;
+      const gainScale = 0.9 + shatterNorm * 0.14;
+      const durScale = 0.92 + shatterNorm * 0.14;
+
+      // Heavy armor-cracking sub-impact drop at t=0
+      this.setScratchTone(
+        0,
+        'sine',
+        (154 - shatterNorm * 14) * pitch,
+        (38 - shatterNorm * 4) * pitch,
+        0.215 * durScale,
+        0.002,
+        0.21 * gainScale,
+        0,
+      );
+      // Brutal metallic armor-plate shear crunch at t=0
+      this.setScratchTone(
+        1,
+        'sawtooth',
+        (1780 + shatterNorm * 180) * pitch,
+        (340 + shatterNorm * 40) * pitch,
+        0.078 * durScale,
+        0.001,
+        0.145 * gainScale,
+        0,
+      );
+      this.setScratchToneFilter(
+        1,
+        'bandpass',
+        (2450 + shatterNorm * 250) * pitch,
+        740 * pitch,
+        3.2,
+      );
+      // Crystalline barrier fracture splinter 1 (+12ms high-Q bandpass)
+      this.setScratchTone(
+        2,
+        'triangle',
+        (2640 + shatterNorm * 260) * pitch,
+        (1180 + shatterNorm * 120) * pitch,
+        0.135 * durScale,
+        0.001,
+        0.135 * gainScale,
+        0.012,
+      );
+      this.setScratchToneFilter(
+        2,
+        'bandpass',
+        (3100 + shatterNorm * 300) * pitch,
+        1420 * pitch,
+        5.4,
+      );
+      // Secondary high-Q glass-armor shatter ring (+48ms square bandpass)
+      this.setScratchTone(
+        3,
+        'square',
+        (2120 + shatterNorm * 180) * pitch,
+        (1340 + shatterNorm * 100) * pitch,
+        0.125 * durScale,
+        0.001,
+        0.095 * gainScale,
+        0.048,
+      );
+      this.setScratchToneFilter(
+        3,
+        'bandpass',
+        (2520 + shatterNorm * 220) * pitch,
+        1520 * pitch,
+        5.8,
+      );
+      // Grounded metallic confirmation drop (+108ms)
+      this.setScratchTone(
+        4,
+        'triangle',
+        (920 + shatterNorm * 80) * pitch,
+        (580 + shatterNorm * 40) * pitch,
+        0.185 * durScale,
+        0.002,
+        0.115 * gainScale,
+        0.108,
+      );
+      this.setScratchToneFilter(4, 'bandpass', 1220 * pitch, 760 * pitch, 3.4);
+      // Sharp crystalline shield-shatter crack burst at t=0 (white highpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.105 * durScale,
+        0.001,
+        0.165 * gainScale,
+        'highpass',
+        (3800 + shatterNorm * 500) * pitch,
+        1450 * pitch,
+        2.6,
+        0,
+      );
+      // Heavy armor-plate debris crunch rumble (+12ms pink bandpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.21 * durScale,
+        0.002,
+        0.125 * gainScale,
+        'bandpass',
+        (980 + shatterNorm * 160) * pitch,
+        210 * pitch,
+        1.5,
+        0.012,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
+
+    if (variant === 'bare_core_backfire') {
+      // Deep bare-core implosion sub-drop at t=0 (sine 122 -> 30 Hz)
+      this.setScratchTone(0, 'sine', 122 * pitch, 30 * pitch, 0.265, 0.002, 0.235, 0);
+      // Molten core overload groan-snap (+6ms sawtooth lowpass)
+      this.setScratchTone(1, 'sawtooth', 310 * pitch, 96 * pitch, 0.165, 0.002, 0.115, 0.006);
+      this.setScratchToneFilter(1, 'lowpass', 1280 * pitch, 260 * pitch, 2.4);
+      // Resonant core-detonation bell chime root (+24ms ascending sine A5 -> E6)
+      this.setScratchTone(2, 'sine', 880 * pitch, 1318 * pitch, 0.185, 0.002, 0.135, 0.024);
+      // Resonant core-detonation harmonic fifth chime (+88ms ascending triangle C#6 -> A6)
+      this.setScratchTone(3, 'triangle', 1109 * pitch, 1760 * pitch, 0.21, 0.002, 0.12, 0.088);
+      this.setScratchToneFilter(3, 'bandpass', 1580 * pitch, 2380 * pitch, 4.2);
+      // High bare-core overtone confirmation shimmer (+155ms sine G6 -> E6)
+      this.setScratchTone(4, 'sine', 1568 * pitch, 1318 * pitch, 0.205, 0.003, 0.105, 0.155);
+      // Core-rupture pressure flash crack at t=0 (white bandpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.082,
+        0.001,
+        0.145,
+        'bandpass',
+        3600 * pitch,
+        1200 * pitch,
+        2.2,
+        0,
+      );
+      // Deep molten core-vent blast tail (+16ms pink lowpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.255,
+        0.003,
+        0.135,
+        'lowpass',
+        840 * pitch,
+        150 * pitch,
+        1.3,
+        0.016,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
 
     // Heavy visceral armor-break core impact drop (sine 142 -> 42 Hz, 220ms)
     this.setScratchTone(0, 'sine', 142 * pitch, 42 * pitch, 0.22, 0.002, 0.23, 0);
@@ -5270,6 +5485,116 @@ export class ProceduralSoundEngine {
     );
 
     return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playCoolantBackwashSnap(snaredCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:coolant_backwash_snap',
+      COOLANT_BACKWASH_SNAP_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedSnared = clampFiniteRange(snaredCount, 0, 30, 0);
+    const snareNorm = clampedSnared / 30;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.88 + snareNorm * 0.16;
+    const durScale = 0.92 + snareNorm * 0.18;
+
+    // Cryo-backwash pressure sub-drop at t=0 (sine 138..122 -> 46..40 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      (138 - snareNorm * 16) * pitch,
+      (46 - snareNorm * 6) * pitch,
+      0.155 * durScale,
+      0.002,
+      0.175 * gainScale,
+      0,
+    );
+    // Flash-freeze crystal fracture snap (+4ms triangle high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'triangle',
+      (2960 + snareNorm * 260) * pitch,
+      (1480 + snareNorm * 120) * pitch,
+      0.068 * durScale,
+      0.001,
+      0.115 * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (3400 + snareNorm * 320) * pitch,
+      1650 * pitch,
+      4.6,
+    );
+    // Ascending crystalline frost shimmer harmonic 1 (+22ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1640 + snareNorm * 160) * pitch,
+      (2720 + snareNorm * 320) * pitch,
+      0.195 * durScale,
+      0.003,
+      (0.095 + snareNorm * 0.025) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      2100 * pitch,
+      (3250 + snareNorm * 350) * pitch,
+      4.2,
+    );
+    // High rime-ice crystal bell overtone (+56ms sine highpass)
+    this.setScratchTone(
+      3,
+      'sine',
+      (3180 + snareNorm * 240) * pitch,
+      (3960 + snareNorm * 300) * pitch,
+      0.185 * durScale,
+      0.003,
+      (0.068 + snareNorm * 0.028) * gainScale,
+      0.056,
+    );
+    this.setScratchToneFilter(3, 'highpass', 2400 * pitch, undefined, 2.6);
+    // Pressurized cryo-coolant backwash spray sweep (+2ms white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.245 * durScale,
+      0.003,
+      (0.13 + snareNorm * 0.02) * gainScale,
+      'bandpass',
+      (5400 + snareNorm * 500) * pitch,
+      (1750 - snareNorm * 180) * pitch,
+      2.6,
+      0.002,
+    );
+    // Crystalline frost-glaze high-frequency sparkle tail (+36ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.215 * durScale,
+      0.004,
+      (0.075 + snareNorm * 0.025) * gainScale,
+      'highpass',
+      (5800 + snareNorm * 400) * pitch,
+      3600 * pitch,
+      3.2,
+      0.036,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
   }
 
   dispose(): void {
