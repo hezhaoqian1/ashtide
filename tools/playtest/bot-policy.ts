@@ -47,6 +47,7 @@ export interface BotControllerState {
   lastThrottleHoldFire: boolean;
   holdFireStartTick: number;
   holdFireStartHeatRatio: number;
+  holdFireStartMaxAsherSimY: number;
   lastObservedTide: number | null;
 }
 
@@ -859,6 +860,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       lastThrottleHoldFire: false,
       holdFireStartTick: -1000,
       holdFireStartHeatRatio: -1,
+      holdFireStartMaxAsherSimY: -1,
       lastObservedTide: null,
     };
   }
@@ -912,6 +914,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     return (
       maybeAffix === 'surge' ||
       (typeof a.name === 'string' && a.name.indexOf('疾袭') >= 0)
+    );
+  }
+
+  // [R48-A1] Commit E5 scorch-wake elite affix recognition (speedMultiplier = 1.08, breachHeatBonus = +12 in src/data/ashlingsExpansion.ts)
+  function isScorchWakeEliteAsher(a: TelemetryAsherSnapshot): boolean {
+    if (a.isBoss) {
+      return false;
+    }
+    const maybeAffix = (a as TelemetryAsherSnapshot & { readonly eliteAffix?: unknown }).eliteAffix;
+    return (
+      maybeAffix === 'scorch-wake' ||
+      (typeof a.name === 'string' && a.name.indexOf('灼尾') >= 0)
     );
   }
 
@@ -994,6 +1008,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       }
       if (isSurgeEliteAsher(a)) {
         speed *= 1.22;
+      }
+      if (isScorchWakeEliteAsher(a)) {
+        speed *= 1.08;
       }
       if (Array.isArray(appliedCardIds)) {
         if (hasCard(appliedCardIds, 'tide-blood-surge')) {
@@ -1378,9 +1395,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
       const baseAngle = Math.atan2(a.simY - TURRET_Y, a.simX - TURRET_X);
       let score = (860 - dist) * 0.4;
-      // [R41-A2] Intercept imminent #10 flare-skitter (+10 heat suicide) at simY >= 520 within effective range
-      // using the same +120px urgency lead as ashrain/boss-bench so urgency stays monotonic across simY = 640.
-      const urgentY = a.kind === 'flare-skitter' ? a.simY + 120 : a.simY;
+      // [R41-A2 / R48-A1] Intercept imminent #10 flare-skitter (+10 heat suicide) at simY >= 520 and near-wall
+      // scorch-wake elites (+12 breach heat) at simY >= 580 within effective range.
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
+      const urgentY =
+        a.kind === 'flare-skitter'
+          ? a.simY + 120
+          : isNearScorchWake
+            ? a.simY + 60
+            : a.simY;
       if (urgentY >= 640) {
         score += 1000 + (urgentY - 640) * 3;
       }
@@ -1401,6 +1424,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         score += 140;
       } else if (isKilnRamEnraged(a)) {
         score += 160;
+      }
+      if (isNearScorchWake) {
+        score += 200;
       }
       for (let j = 0; j < inRange.length; j += 1) {
         if (i === j) continue;
@@ -1462,13 +1488,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       predX.push(px);
       predY.push(py);
 
-      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 88.5 px/s, +10 heat suicide) gets strong urgency
-      // and requires direct-center targeting so mortar heat spread never misses by splitting midpoint behind Boss.
+      // [R41-A2 / R48-A1] Imminent #10 flare-skitter (simY >= 520, +10 heat suicide) and near-wall scorch-wake
+      // elites (simY >= 580, +12 breach heat) get strong intercept priority.
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
       isUrgentSkitterFlags.push(isUrgentSkitter);
       let w = 1.0;
       if (isUrgentSkitter) {
         w += 4.5 + Math.max(0, py + 120 - 620) / 100;
+      } else if (isNearScorchWake) {
+        w += 2.5 + Math.max(0, py + 60 - 620) / 100;
       } else if (a.simY >= 620 || py >= 660) {
         w += 2.5 + Math.max(0, py - 620) / 100;
       }
@@ -1490,6 +1519,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         w += isExposedSlagAegis(a) ? 1.1 : 0.6;
       } else if (a.kind === 'cinder-dart') {
         w += 0.35;
+      }
+      if (isNearScorchWake) {
+        w += 1.6;
       }
       if (a.isBoss) {
         w += 1.5;
@@ -1613,14 +1645,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         const item = aligned[k]!;
         const b = item.asher;
         let w = 1.0;
-        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
-        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+1.8) while respecting >= 640 emergencies.
-        const urgentY =
+        // [R41-A2 / R42-2 / R48-A1] Give flank #10 flare-skitter at simY >= 520 (+120px lead), enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead), and near-wall scorch-wake elites at simY >= 580 (+60px/+100px lead) urgent intercept weights.
+        const isNearScorchWake = isScorchWakeEliteAsher(b) && b.simY >= 580;
+        const baseUrgentY =
           b.kind === 'flare-skitter'
             ? b.simY + 120
             : isKilnRamEnraged(b)
               ? b.simY + 80
               : b.simY;
+        const urgentY = isNearScorchWake
+          ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 100 : 60))
+          : baseUrgentY;
         if (urgentY >= 640) {
           w += 4.0 + (urgentY - 640) / 50;
         }
@@ -1638,6 +1674,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           w += isExposedSlagAegis(b) ? 1.2 : 0.9;
         } else if (b.kind === 'kiln-ram') {
           w += isKilnRamEnraged(b) ? 1.6 : 0.8;
+        }
+        if (isNearScorchWake) {
+          w += 1.4;
         }
         if (b.isBoss) {
           w += 1.8;
@@ -1718,14 +1757,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         const b = aligned[k]!.asher;
         const rampMult = isLance ? 1 + 0.21 * k : 1;
         let w = 1.0 * rampMult;
-        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
-        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+2.6/+2.4) while preserving interrupt telegraphs.
-        const urgentY =
+        // [R41-A2 / R42-2 / R48-A1] Give flank #10 flare-skitter at simY >= 520 (+120px lead), enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead), and near-wall scorch-wake elites at simY >= 580 (+60px/+100px lead) urgent intercept weights.
+        const isNearScorchWake = isScorchWakeEliteAsher(b) && b.simY >= 580;
+        const baseUrgentY =
           b.kind === 'flare-skitter'
             ? b.simY + 120
             : isKilnRamEnraged(b)
               ? b.simY + 80
               : b.simY;
+        const urgentY = isNearScorchWake
+          ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 100 : 60))
+          : baseUrgentY;
         if (urgentY >= 640) {
           w += 8.0 + (urgentY - 640) / 40;
         }
@@ -1743,6 +1786,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           w += isExposedSlagAegis(b) ? 1.5 : 1.2;
         } else if (b.kind === 'kiln-ram') {
           w += isKilnRamEnraged(b) ? 2.2 : 1.0;
+        }
+        if (isNearScorchWake) {
+          w += 2.0;
         }
         if (b.isBoss) {
           w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
@@ -1808,32 +1854,37 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       if (a.simY > maxSimY) {
         maxSimY = a.simY;
       }
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
       if (
         a.kind === 'scorch-hexer' ||
         a.kind === 'ash-warder' ||
         (a.kind === 'flare-skitter' && a.simY >= 500) ||
         (isKilnRamEnraged(a) && a.simY >= 460) ||
-        (isExposedSlagAegis(a) && a.simY >= 520)
+        (isExposedSlagAegis(a) && a.simY >= 520) ||
+        isNearScorchWake
       ) {
         hasMidRangePrioritySpecial = true;
       }
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
       const isUrgentRam = isKilnRamEnraged(a) && a.simY >= 540;
-      if (a.simY >= 640 || isUrgentSkitter || isUrgentRam) {
+      if (a.simY >= 640 || isUrgentSkitter || isUrgentRam || isNearScorchWake) {
+        const candScorchBonus = isNearScorchWake ? 60 : 0;
         const candUrgency =
-          a.kind === 'flare-skitter'
+          (a.kind === 'flare-skitter'
             ? a.simY + 120
             : isKilnRamEnraged(a)
               ? a.simY + 100
-              : a.simY;
+              : a.simY) + candScorchBonus;
+        const emScorchBonus =
+          emergency !== null && isScorchWakeEliteAsher(emergency) && emergency.simY >= 580 ? 60 : 0;
         const emUrgency =
           emergency === null
             ? Number.NEGATIVE_INFINITY
-            : emergency.kind === 'flare-skitter'
-              ? emergency.simY + 120
-              : isKilnRamEnraged(emergency)
-                ? emergency.simY + 100
-                : emergency.simY;
+            : (emergency.kind === 'flare-skitter'
+                ? emergency.simY + 120
+                : isKilnRamEnraged(emergency)
+                  ? emergency.simY + 100
+                  : emergency.simY) + emScorchBonus;
         if (
           emergency === null ||
           candUrgency > emUrgency ||
@@ -2183,6 +2234,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             approachingAsherThreat += 10 / maxHeatSafe;
           }
         }
+        // [R48-A1] Commit E5 scorch-wake elite (+12 breach heat, 1.08x speed; kiln-ram 2.2x enraged at <=50% HP):
+        // reserve heat when approaching (simY >= 640) and treat as imminent at simY >= 700 (or >= 660 when enraged / hp <= 60%).
+        if (isScorchWakeEliteAsher(a)) {
+          const isFastOrNearEnrage =
+            isKilnRamEnraged(a) ||
+            (a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.6 + 1e-9);
+          const scorchWakeImminentY = isFastOrNearEnrage ? 660 : 700;
+          if (a.simY >= scorchWakeImminentY) {
+            imminentAsherThreat += 12 / maxHeatSafe;
+          } else if (a.simY >= 640) {
+            approachingAsherThreat += 12 / maxHeatSafe;
+          }
+        }
         if (
           (a.kind === 'flare-skitter' && a.simY >= 520) ||
           (isKilnRamEnraged(a) && a.simY >= 520)
@@ -2209,6 +2273,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.lastThrottleHoldFire = false;
       controller.holdFireStartTick = -1000;
       controller.holdFireStartHeatRatio = -1;
+      controller.holdFireStartMaxAsherSimY = -1;
       controller.pendingTargetTier = null;
       controller.lastThrottleTick = -1000;
       controller.lastHoldFire = false;
@@ -2671,9 +2736,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const hasUrgentT0FireNeed =
       hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
 
-    // [R47-B4] Human-plausible RMB holdFire dwell (>= 4 ticks / 67ms) to eliminate 17ms micro-flickers;
-    // bypassed only on emergency breach/interrupt, empty road, overheat, or cooling well below safeResumeHeat.
+    // [R47-B4 / R48-A2] Human-plausible RMB holdFire dwell (>= 4 ticks / 67ms) to eliminate 17ms-33ms micro-flickers;
+    // bypassed ONLY on Boss interrupt telegraph, rising-edge imminent wall breach (simY >= 740 when hold started < 740),
+    // empty road, overheat, or cooling well below safeResumeHeat (never oscillating on sustained frontline simY >= 640).
     const HOLD_FIRE_MIN_DWELL_TICKS = 4;
+    const WALL_BREACH_BYPASS_Y = 740;
     const safeResumeHeat = hasColdBoreActive
       ? coldBoreTarget - 0.025
       : Math.min(
@@ -2691,6 +2758,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio <= safeResumeHeat &&
         controller.holdFireStartHeatRatio >= 0 &&
         heatRatio <= controller.holdFireStartHeatRatio - 0.05;
+      const risingEdgeWallBreach =
+        maxAsherSimY >= WALL_BREACH_BYPASS_Y &&
+        controller.holdFireStartMaxAsherSimY >= 0 &&
+        controller.holdFireStartMaxAsherSimY < WALL_BREACH_BYPASS_Y;
+      const allowHoldFireDwellBypass =
+        hasBossInterruptTelegraph || risingEdgeWallBreach || cooledSignificantlySinceHold;
       if (
         policy === 'tactical' &&
         !preserveDwellState &&
@@ -2699,8 +2772,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.lastThrottleHoldFire &&
         controller.holdFireStartTick >= 0 &&
         snapshot.hasEngageable &&
-        !hasUrgentT0FireNeed &&
-        !cooledSignificantlySinceHold
+        !allowHoldFireDwellBypass
       ) {
         const heldTicks = tick - controller.holdFireStartTick;
         if (heldTicks >= 0 && heldTicks < HOLD_FIRE_MIN_DWELL_TICKS) {
@@ -2716,12 +2788,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           ) {
             controller.holdFireStartTick = tick;
             controller.holdFireStartHeatRatio = heatRatio;
+            controller.holdFireStartMaxAsherSimY = maxAsherSimY;
           }
           controller.lastThrottleHoldFire = true;
         } else {
           controller.lastThrottleHoldFire = false;
           controller.holdFireStartTick = -1000;
           controller.holdFireStartHeatRatio = -1;
+          controller.holdFireStartMaxAsherSimY = -1;
         }
       }
       if (action === 'up' || action === 'down') {
@@ -2802,6 +2876,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.lastThrottleHoldFire = false;
       controller.holdFireStartTick = -1000;
       controller.holdFireStartHeatRatio = -1;
+      controller.holdFireStartMaxAsherSimY = -1;
       return finish('none', false, true);
     }
 
@@ -3105,19 +3180,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       return false;
     };
 
-    // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2 / R33-6] While a heavy cannon (reloadTicks >= 16) is mid-reload
-    // after a verified shot, cool passively in that tier instead of dropping on tick +1 (which expands
-    // remaining cooldown and cools heavy cannons below 0.70 Redline).
+    // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2 / R33-6 / R48-A2] While a heavy cannon (reloadTicks >= 16) is mid-reload
+    // after a verified shot (same tier or freshly downshifted from a higher tier with no mid-cooldown upshift
+    // compression), cool passively in that tier instead of panic-dropping on tick +1..+4.
     const midReloadFrac = ashencrownForm === 1 ? 0.68 : 0.82;
     const midReloadMarginTicks = ashencrownForm === 1 ? 8 : 6;
+    const midReloadBaseTicks =
+      controller.lastShotTier === currentTier
+        ? reloadTicks
+        : controller.lastShotTier > currentTier &&
+            controller.cooldownHighTier <= controller.lastShotTier
+          ? lastReloadTicks
+          : 0;
     const safeMidReloadWindow = Math.min(
-      Math.floor(reloadTicks * midReloadFrac),
-      reloadTicks - midReloadMarginTicks,
+      Math.floor(midReloadBaseTicks * midReloadFrac),
+      midReloadBaseTicks - midReloadMarginTicks,
     );
     const inSafeMidReload =
       (currentTier === 1 || (currentTier === 2 && flareMargin === 0)) &&
-      controller.lastShotTier === currentTier &&
-      reloadTicks >= 16 &&
+      controller.lastShotTier >= currentTier &&
+      midReloadBaseTicks >= 16 &&
       safeMidReloadWindow > 0 &&
       ticksSinceShot >= 0 &&
       ticksSinceShot < safeMidReloadWindow &&
@@ -3126,23 +3208,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       asherHeatMargin === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R47-B4] Human-plausible throttle dwell: >= 12 ticks (200ms) for opposite-direction shifts and
-    // >= 6 ticks (100ms) for non-emergency same-direction shifts; explicitly bypassed for imminent overheat/
-    // governor breach, Boss interrupt window, emergency barricade breach, or #49 aegis-discharge windows.
+    const imminentExternalHeat =
+      (hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 16 : 8) / maxHeatSafe : 0) +
+      imminentAsherThreat;
+
+    // [R47-B4 / R48-A2] Human-plausible throttle dwell: >= 12 ticks (200ms) for opposite-direction shifts,
+    // >= 6 ticks (100ms) for hot same-direction shifts (>=0.55 heat), and >= 4 ticks (67ms) cold same-direction floor;
+    // bypassed ONLY for genuine imminent thermal death (emergencyOverride) or Boss interrupt window (never blanket simY >= 640).
     const OPPOSITE_SHIFT_DWELL_TICKS = 12;
     const SAME_SHIFT_MIN_GAP_TICKS = 6;
+    const COLD_SAME_SHIFT_MIN_GAP_TICKS = 4;
     const isBlockedByShiftDwell = (
       dir: 'up' | 'down',
       emergencyOverride = false,
     ): boolean => {
-      if (
-        emergencyOverride ||
-        hasBossInterruptTelegraph ||
-        maxAsherSimY >= 640 ||
-        hasUrgentCloseSpecial
-      ) {
-        return false;
-      }
       if (controller.lastShiftAction === 'none') {
         return false;
       }
@@ -3150,12 +3229,33 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       if (elapsed < 0) {
         return false;
       }
-      const requiredGap =
-        controller.lastShiftAction === dir
-          ? heatRatio >= 0.55
-            ? SAME_SHIFT_MIN_GAP_TICKS
-            : 0
-          : OPPOSITE_SHIFT_DWELL_TICKS;
+      const isSameDir = controller.lastShiftAction === dir;
+      if (emergencyOverride || hasBossInterruptTelegraph) {
+        // Even under emergency override, keep a 4-tick (67ms) physical key-repeat floor on
+        // same-direction double-taps (unless #23 quench instant vent is required to survive external heat);
+        // callers still engage RMB holdFire immediately so 0-overheat safety is preserved.
+        const needInstantQuenchVent =
+          dir === 'down' &&
+          hasQuenchDischarge &&
+          currentTier === 1 &&
+          heatRatio >= 0.6 &&
+          tick >= controller.quenchCooldownUntilTick &&
+          heatRatio + imminentExternalHeat >= overheatLimit - 0.025;
+        if (
+          isSameDir &&
+          dir === 'down' &&
+          !needInstantQuenchVent &&
+          elapsed < COLD_SAME_SHIFT_MIN_GAP_TICKS
+        ) {
+          return true;
+        }
+        return false;
+      }
+      const requiredGap = isSameDir
+        ? heatRatio >= 0.55
+          ? SAME_SHIFT_MIN_GAP_TICKS
+          : COLD_SAME_SHIFT_MIN_GAP_TICKS
+        : OPPOSITE_SHIFT_DWELL_TICKS;
       return elapsed < requiredGap;
     };
 
@@ -3244,9 +3344,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     );
 
     const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
-    const imminentExternalHeat =
-      (hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 16 : 8) / maxHeatSafe : 0) +
-      imminentAsherThreat;
     const gearshiftStripSafetyBuf = hasRedlineGov ? 0.012 : 0.03;
     const imminentOverheatAtCurrent =
       heatRatio + nextShotCurrent + imminentExternalHeat >=
