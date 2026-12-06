@@ -39550,8 +39550,8 @@ export class AshtideScene extends Phaser.Scene {
       const pipW = (pipAreaW - pipGap * (segCount - 1)) / segCount;
       if (pipW > 0) {
         const pipY = rect.y + rect.h - 9;
-        const pipFilledColor = entry.isMaxed ? 0x4ade80 : isAffordable ? 0xfbbf24 : 0x38bdf8;
-        const pipEmptyColor = isAffordable ? 0x3d311f : hasLevels ? 0x243645 : 0x252d3b;
+        const pipFilledColor = entry.isMaxed ? 0x4ade80 : isAffordable ? 0xfbbf24 : 0x7dd3fc;
+        const pipEmptyColor = isAffordable ? 0x796950 : hasLevels ? 0x557085 : 0x64748b;
         for (let seg = 0; seg < segCount; seg += 1) {
           g.fillStyle(seg < entry.level ? pipFilledColor : pipEmptyColor, 1);
           g.fillRect(rect.x + 10 + seg * (pipW + pipGap), pipY, pipW, 3);
