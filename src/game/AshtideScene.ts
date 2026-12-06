@@ -2675,9 +2675,22 @@ export function computeBossRingBackingAlpha(ringAlpha: number): number {
 }
 
 /**
- * [Commit #75B / R36-C3-1 & @tide-core R65-D4] Zero-GC pure calculator mirroring sim
- * `computeEffectiveSnareMult` for Boss `lunge_surge` rushes, applying `surgeKbResist`
- * (which governs `asher.kbResist` during the surge) with fast-return `1` when unsnared.
+ * [Commit #75B / R36-C3-1 & @tide-core R65-D4 + Commit #78A / @tide-core R70-D1]
+ * Zero-GC pure calculator mirroring sim `computeEffectiveSnareMult` for Boss `lunge_surge` rushes,
+ * applying `surgeKbResist` (which governs `asher.kbResist` during the surge) with fast-return `1`
+ * when unsnared.
+ *
+ * When finite `telegraphTicksLeft` and `durationSec` (> 0) are provided, projects remaining active
+ * surge ticks across `[0, surgeTicks]` using exact sim tick-decrement parity:
+ * - `telegraphTicksLeft = T` holds `vy = 0` for `stationaryTeleTicks = max(0, T - 1)` ticks and
+ *   begins Surge Tick #1 on tick `T` (`tidebringer.ts:1756-1768`).
+ * - `snareTicksLeft` is evaluated BEFORE decrement in `stepAshersAndBreaches` (`engine.ts:16984-16997`),
+ *   so `remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks)`.
+ * - `quenchSlowTicksLeft` is decremented in `stepExpansionTickTimers` (`engine.ts:17803` ->
+ *   `cardsExpansion.ts:2273-2279`) BEFORE `stepAshersAndBreaches`, so
+ *   `remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
+ * Computes the 3-segment piecewise time-averaged speed multiplier (`both` / `onlyOne` / `free`)
+ * with zero allocations. Omitting `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
  */
 export function computeBossLungeSnareMult(
   asher:
@@ -2688,6 +2701,8 @@ export function computeBossLungeSnareMult(
     | null
     | undefined,
   surgeKbResist?: number,
+  telegraphTicksLeft?: number,
+  durationSec?: number,
 ): number {
   if (asher === null || asher === undefined) {
     return 1;
@@ -2706,18 +2721,47 @@ export function computeBossLungeSnareMult(
       ? surgeKbResist
       : (asher.kbResist ?? 0);
   const kbResist = Number.isFinite(rawKb) ? clamp(rawKb, 0, 1) : 0;
-  let mult = 1;
-  if (snareTicks > 0) {
-    const rawSnareMult = asher.snareSpeedMult ?? 1;
-    const safeSnareMult = Number.isFinite(rawSnareMult) ? clamp(rawSnareMult, 0.01, 1) : 1;
-    mult = Math.min(mult, 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist));
+  const rawSnareMult = asher.snareSpeedMult ?? 1;
+  const safeSnareMult = Number.isFinite(rawSnareMult) ? clamp(rawSnareMult, 0.01, 1) : 1;
+  const rawQuenchMult = asher.quenchSlowSpeedMult ?? 1;
+  const safeQuenchMult = Number.isFinite(rawQuenchMult) ? clamp(rawQuenchMult, 0.01, 1) : 1;
+
+  const multSnare = snareTicks > 0 ? 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist) : 1;
+  const multQuench = quenchTicks > 0 ? 1 - (1 - safeQuenchMult) * (1 - 0.5 * kbResist) : 1;
+
+  if (
+    telegraphTicksLeft !== undefined &&
+    durationSec !== undefined &&
+    Number.isFinite(telegraphTicksLeft) &&
+    Number.isFinite(durationSec) &&
+    durationSec > 0
+  ) {
+    const surgeTicks = Math.max(1, Math.round(durationSec * TICK_RATE));
+    if (Number.isFinite(surgeTicks) && surgeTicks > 0) {
+      const teleTicks = telegraphTicksLeft > 0 ? Math.trunc(telegraphTicksLeft) : 0;
+      const stationaryTeleTicks = teleTicks > 0 ? teleTicks - 1 : 0;
+      const remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks);
+      const remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+      if (remSnare <= 0 && remQuench <= 0) {
+        return 1;
+      }
+      const bothTicks = Math.min(remSnare, remQuench);
+      const maxRem = Math.max(remSnare, remQuench);
+      const onlyOneTicks = maxRem - bothTicks;
+      const freeTicks = surgeTicks - maxRem;
+      const multBoth = Math.min(multSnare, multQuench);
+      if (bothTicks >= surgeTicks) {
+        return multBoth;
+      }
+      const multOne = remSnare >= remQuench ? multSnare : multQuench;
+      if (onlyOneTicks >= surgeTicks) {
+        return multOne;
+      }
+      return (bothTicks * multBoth + onlyOneTicks * multOne + freeTicks) / surgeTicks;
+    }
   }
-  if (quenchTicks > 0) {
-    const rawQuenchMult = asher.quenchSlowSpeedMult ?? 1;
-    const safeQuenchMult = Number.isFinite(rawQuenchMult) ? clamp(rawQuenchMult, 0.01, 1) : 1;
-    mult = Math.min(mult, 1 - (1 - safeQuenchMult) * (1 - 0.5 * kbResist));
-  }
-  return mult;
+
+  return Math.min(multSnare, multQuench);
 }
 
 /**
@@ -25544,7 +25588,12 @@ export class AshtideScene extends Phaser.Scene {
           : (phaseDef?.speed ?? 36);
       const lungeSpeedMult = lungePressure?.speedMultiplier ?? 2.2;
       const lungeDurationSec = lungePressure?.durationSec ?? 0.9;
-      const lungeSnareMult = computeBossLungeSnareMult(asher, lungePressure?.surgeKnockbackResist);
+      const lungeSnareMult = computeBossLungeSnareMult(
+        asher,
+        lungePressure?.surgeKnockbackResist,
+        asher.telegraphTicksLeft,
+        lungeDurationSec,
+      );
       const terminusCenterY = computeBossLungeTerminusY(
         cy,
         bossPhysRadius,
@@ -28227,16 +28276,19 @@ export class AshtideScene extends Phaser.Scene {
             Number.isFinite(asher.speed) && asher.speed > 0
               ? asher.speed
               : (lungePhaseDef?.speed ?? 36);
+          const lungeDurationSec = lungePressure?.durationSec ?? 0.9;
           const lungeSnareMult = computeBossLungeSnareMult(
             asher,
             lungePressure?.surgeKnockbackResist,
+            asher.telegraphTicksLeft,
+            lungeDurationSec,
           );
           const lungeTerminusCenterY = computeBossLungeTerminusY(
             cy,
             lungePhysRadius,
             lungeSpeed,
             lungePressure?.speedMultiplier ?? 2.2,
-            lungePressure?.durationSec ?? 0.9,
+            lungeDurationSec,
             bossHudClip.maxY,
             lungeSnareMult,
           );
