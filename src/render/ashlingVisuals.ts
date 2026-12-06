@@ -160,7 +160,15 @@ export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
 export const SHIELD_SHATTER_DARK_STEEL_COLOR = 0x1e293b;
 export const SHIELD_SHATTER_MID_STEEL_COLOR = 0x475569;
+export const SHIELD_SHATTER_WARDER_DARK_PLATE_HEX = 0x122229;
+export const SHIELD_SHATTER_WARDER_MID_PLATE_HEX = 0x24424d;
 export const SLAG_AEGIS_NON_FLASH_CUE_HEX = 0xd9b36c;
+
+export const SCORCH_WAKE_NEAR_ZONE_PULSE_HZ = 1.5;
+export const SCORCH_WAKE_NEAR_ZONE_STEADY_HEX = 0xff623e;
+export const SCORCH_WAKE_NEAR_ZONE_FLASH_HEX = 0xff734e;
+export const SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX = 0xd99226;
+export const SCORCH_WAKE_NEAR_ZONE_CORE_FLASH_HEX = 0xfef08a;
 
 const SLAG_AEGIS_CORE_STEADY_OUTER = 0xd99226;
 const SLAG_AEGIS_CORE_FLASH_OUTER = 0xfde68a;
@@ -2857,7 +2865,7 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
 
-export type AshlingShieldShatterVariant = 'aegis' | 'brood';
+export type AshlingShieldShatterVariant = 'aegis' | 'brood' | 'warder';
 
 interface MutableShieldShard {
   x: number;
@@ -2994,7 +3002,7 @@ export class AshlingShieldShatterPool {
     this.spawnCounter += 1;
     slot.active = true;
     slot.bright = isBright;
-    slot.variant = variant === 'brood' ? 'brood' : 'aegis';
+    slot.variant = variant === 'brood' ? 'brood' : variant === 'warder' ? 'warder' : 'aegis';
     slot.x = safeX;
     slot.y = safeY;
     slot.radius = safeR;
@@ -3059,6 +3067,10 @@ export class AshlingShieldShatterPool {
       effFlash > 0
         ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const warderEdgeColor =
+      effFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+        : ASH_WARDER_STEADY_TEAL_HEX;
     const broodThrottledColor =
       effFlash > 0
         ? lerpColorHex(
@@ -3092,13 +3104,18 @@ export class AshlingShieldShatterPool {
         continue;
       }
       const isBrood = slot.variant === 'brood';
+      const isWarder = slot.variant === 'warder';
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
       const shardFade = Math.pow(1 - lifeT, 1.15);
 
       if (!slot.bright) {
         // Throttled anti-strobe cue (< 340ms cooldown): skip dark/mid steel plates (avoids dark flash on #bc8025)
         // and emit only a soft low-opacity ring + single-layer bevel strip cue capped <= 0.085 |ΔL| even when stacked.
-        const softColor = isBrood ? broodThrottledColor : aegisEdgeColor;
+        const softColor = isBrood
+          ? broodThrottledColor
+          : isWarder
+            ? warderEdgeColor
+            : aegisEdgeColor;
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
@@ -3155,11 +3172,17 @@ export class AshlingShieldShatterPool {
         continue;
       }
 
-      const edgeColor = isBrood ? broodEdgeColor : aegisEdgeColor;
+      const edgeColor = isBrood ? broodEdgeColor : isWarder ? warderEdgeColor : aegisEdgeColor;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
-        : SHIELD_SHATTER_DARK_STEEL_COLOR;
-      const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
+        : isWarder
+          ? SHIELD_SHATTER_WARDER_DARK_PLATE_HEX
+          : SHIELD_SHATTER_DARK_STEEL_COLOR;
+      const midPlateColor = isBrood
+        ? CINDER_BROOD_HULL_FILL_HEX
+        : isWarder
+          ? SHIELD_SHATTER_WARDER_MID_PLATE_HEX
+          : SHIELD_SHATTER_MID_STEEL_COLOR;
 
       // 1. Crisp shield-shatter impact ring (<= 240ms) with bright-only Pass-1 0x0d1015 dark contour backing
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
@@ -6049,4 +6072,113 @@ export function drawAshlingEliteAffixSigil(
       pass2Styled = true;
     }
   }
+}
+
+/**
+ * [AUD3-C2-01] Subtle, zero-GC interior diegetic thermal-core pulse rendered on `scorch-wake`
+ * elites once `asher.y >= nearDeathMinY` (560). Drawn strictly inside the hull center so it
+ * never overlaps Bulwark/Law-2 crowns, HP/shield bars, or bilateral outer-shoulder affix sigils.
+ * Emits 6 filled triangles (3 batched fillStyle passes: 0x0d1015@0.86 backing, vermilion outer
+ * diamond, incandescent core diamond), zero strokePath, steady when Flash-OFF (`rawL <= 0.55`),
+ * strictly monotonic across Flash tiers, and calm 1.5 Hz pulse (`|ΔL| < 0.04`).
+ */
+export function drawScorchWakeNearDeathCorePulse(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SCORCH_WAKE_NEAR_ZONE_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.08 * pulse01 * effFlash;
+  // [35O-F2] Shift upward to the mid-dorsal corridor (cy - 0.21r) and bound compact (r <= 12)
+  // outer radius so E9 #5 cinder-dart-scorch-wake (r = 11) retains >= 0.5px clearance from BOTH
+  // forward headlight eyes (cy + 1.74 / swarm_lod cy + 2.20) & rear thruster (cy - 6.38) at Flash=1.0 peak,
+  // while keeping >= 1.0px perpendicular dark backing contour (1.42 / sqrt(2) = 1.004px).
+  const isCompact = r <= 12;
+  const coreCy = cy - r * 0.21;
+  const baseOuterR = isCompact
+    ? Math.min(1.95, Math.max(1.25, r * 0.178))
+    : Math.min(r * 0.28, Math.max(2.6, r * 0.22));
+  const outerR = baseOuterR * pulseScale;
+  const backR = outerR + 1.42;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    if (
+      cx + backR <= clipBounds.minX ||
+      cx - backR >= clipBounds.maxX ||
+      coreCy + backR <= clipBounds.minY ||
+      coreCy - backR >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+  const innerR = outerR * 0.5;
+  const outerColor =
+    effFlash > 0
+      ? lerpColorHex(SCORCH_WAKE_NEAR_ZONE_STEADY_HEX, SCORCH_WAKE_NEAR_ZONE_FLASH_HEX, effFlash)
+      : SCORCH_WAKE_NEAR_ZONE_STEADY_HEX;
+  const outerAlpha = clamp(0.9 + (0.04 + 0.05 * pulse01) * effFlash, 0.9, 0.99);
+  const coreColor =
+    effFlash > 0
+      ? lerpColorHex(
+          SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX,
+          SCORCH_WAKE_NEAR_ZONE_CORE_FLASH_HEX,
+          effFlash,
+        )
+      : SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX;
+  const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
+
+  g.fillStyle(0x0d1015, 0.86);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - backR,
+    cx + backR,
+    coreCy,
+    cx,
+    coreCy + backR,
+    cx - backR,
+    coreCy,
+    clipBounds,
+  );
+  g.fillStyle(outerColor, outerAlpha);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - outerR,
+    cx + outerR,
+    coreCy,
+    cx,
+    coreCy + outerR,
+    cx - outerR,
+    coreCy,
+    clipBounds,
+  );
+  g.fillStyle(coreColor, coreAlpha);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - innerR,
+    cx + innerR,
+    coreCy,
+    cx,
+    coreCy + innerR,
+    cx - innerR,
+    coreCy,
+    clipBounds,
+  );
 }

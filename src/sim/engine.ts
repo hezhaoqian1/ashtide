@@ -629,6 +629,10 @@ let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
 let pendingScorchWakeDeathHeat = 0;
+let pendingScorchWakeKillIndices = new Int32Array(16);
+let pendingScorchWakeKillHeats = new Float64Array(16);
+let pendingScorchWakeKillCount = 0;
+let flushingScorchWakeNearDeathHeat = false;
 const counterSalvoCtxScratch = {
   activeArmorShred: 0,
   ricochetBounces: 0,
@@ -2876,8 +2880,8 @@ function spawnFissionAffixOffspring(
   return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
-function recordScorchWakeNearDeathHeat(asher: Asher): void {
-  if (asher.isBoss || asher.eliteAffix !== 'scorch-wake') {
+function recordScorchWakeNearDeathHeat(asher: Asher, killEventIdx: number): void {
+  if (flushingScorchWakeNearDeathHeat || asher.isBoss || asher.eliteAffix !== 'scorch-wake') {
     return;
   }
   const affix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
@@ -2890,13 +2894,32 @@ function recordScorchWakeNearDeathHeat(asher: Asher): void {
   );
   if (nearHeat > 0 && Number.isFinite(asher.y) && asher.y >= minY) {
     pendingScorchWakeDeathHeat += nearHeat;
+    const count = pendingScorchWakeKillCount;
+    if (count >= pendingScorchWakeKillIndices.length) {
+      const nextIndices = new Int32Array(pendingScorchWakeKillIndices.length * 2);
+      nextIndices.set(pendingScorchWakeKillIndices);
+      pendingScorchWakeKillIndices = nextIndices;
+      const nextHeats = new Float64Array(pendingScorchWakeKillHeats.length * 2);
+      nextHeats.set(pendingScorchWakeKillHeats);
+      pendingScorchWakeKillHeats = nextHeats;
+    }
+    pendingScorchWakeKillIndices[count] = killEventIdx;
+    pendingScorchWakeKillHeats[count] = nearHeat;
+    pendingScorchWakeKillCount = count + 1;
   }
 }
 
 function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void {
   const rawHeat = sanitizeFinite(pendingScorchWakeDeathHeat, 0, 0, 1_000_000);
+  const killCount = pendingScorchWakeKillCount;
   pendingScorchWakeDeathHeat = 0;
-  if (rawHeat <= 0 || state.hp <= 0 || state.phase !== 'combat' || state.turret.overheated) {
+  pendingScorchWakeKillCount = 0;
+  if (
+    rawHeat <= 0 ||
+    isSimDefeated(state) ||
+    state.phase !== 'combat' ||
+    state.turret.overheated
+  ) {
     return;
   }
   let hasRemainingTideThreats = state.tideState.pendingSpawns.length > 0;
@@ -2912,8 +2935,42 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
   if (!hasRemainingTideThreats) {
     return;
   }
-  applyTurretHeatFlare(state, rawHeat, events);
-  pendingScorchWakeDeathHeat = 0;
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const prevHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  const rawDelta =
+    maxHeat > 0 ? Math.max(0, Math.min(maxHeat, prevHeat + rawHeat) - prevHeat) : 0;
+  const totalApplied = rawDelta > 0 ? Math.max(0.01, round2(rawDelta)) : 0;
+  if (totalApplied > 0 && killCount > 0) {
+    let remaining = totalApplied;
+    for (let i = 0; i < killCount && remaining > 0; i += 1) {
+      const kIdx = pendingScorchWakeKillIndices[i]!;
+      const req = pendingScorchWakeKillHeats[i]!;
+      const ev = kIdx >= 0 && kIdx < events.length ? events[kIdx] : undefined;
+      if (ev === undefined || ev.type !== 'kill' || req <= 0) {
+        continue;
+      }
+      const shareRaw = Math.min(req, remaining);
+      const share = shareRaw > 0 ? Math.max(0.01, round2(shareRaw)) : 0;
+      if (share > 0) {
+        (ev as { nearDeathHeat?: number }).nearDeathHeat = share;
+        remaining = round2(Math.max(0, remaining - share));
+      }
+    }
+  }
+  flushingScorchWakeNearDeathHeat = true;
+  try {
+    applyTurretHeatFlare(state, rawHeat, events);
+  } finally {
+    flushingScorchWakeNearDeathHeat = false;
+    pendingScorchWakeDeathHeat = 0;
+    pendingScorchWakeKillCount = 0;
+  }
   let hasDead = false;
   for (let i = 0; i < ashers.length; i += 1) {
     if (ashers[i]!.hp <= 0) {
@@ -3720,7 +3777,7 @@ function applyDamageToAsher(
       }
     }
     if (!asher.isBoss && asher.eliteAffix === 'scorch-wake') {
-      recordScorchWakeNearDeathHeat(asher);
+      recordScorchWakeNearDeathHeat(asher, killEventIdx);
     }
   }
 }
@@ -19545,6 +19602,8 @@ export function stepSim(
     return events;
   } finally {
     pendingScorchWakeDeathHeat = 0;
+    pendingScorchWakeKillCount = 0;
+    flushingScorchWakeNearDeathHeat = false;
     clearStepRuleBossesCache();
     splitChildSpecCache = null;
     splitChildSpecCacheId = '';
