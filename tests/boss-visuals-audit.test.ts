@@ -44,7 +44,8 @@ import {
 } from '../src/render/bossPresentation';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
-import { createSimState } from '../src/sim/engine';
+import { createSimState, stepSim } from '../src/sim/engine';
+import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion';
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
@@ -18472,6 +18473,440 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           ).toBeLessThan(pass1BarBackY);
         }
       }
+    });
+  });
+
+  describe('Commit #78A: [@tide-core R70-D1 · P1] Piecewise Time-Averaged Lunge Snare Terminus Prediction', () => {
+    const extractLungeChevTrisR70 = (boss: Asher, cy: number, ops: DrawRecord[]): DrawRecord[] => {
+      const r = computeBossVisualRadius(boss.radius);
+      const teleProgress = Math.max(
+        0,
+        Math.min(1, 1 - (boss.telegraphTicksLeft ?? 0) / Math.max(1, boss.telegraphTotalTicks ?? 1)),
+      );
+      const ct = 0.35 + teleProgress * 0.65;
+      const cR = Math.round(0xfb + (0xf8 - 0xfb) * ct);
+      const cG = Math.round(0x92 + (0x71 - 0x92) * ct);
+      const cB = Math.round(0x3c + (0x71 - 0x3c) * ct);
+      const expectedChargeColor = (cR << 16) | (cG << 8) | cB;
+      return ops.filter((o) => {
+        if (o.op !== 'tri' || o.color !== expectedChargeColor) return false;
+        const minY = Math.min(o.y ?? 0, o.y1 ?? 0, o.y2 ?? 0);
+        return minY > cy + r + 16;
+      });
+    };
+
+    it('1. [R70-D1 · P1] T5 Ironspine P3 (#11 slow 54t <= tele 60t) resolves mult=1, full 116.16px rush, isWallDanger=true at y=708 (Pass-1 crimson alert bar + Pass-3 chevrons < 810.0)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // T5 Ironspine P3 SSOT: speed=48, mult=2.2, dur=1.1 (surgeTicks=66), tele=60, surgeKbResist=0.95
+      // #11 snare (54t @ 0.35) expires completely during stationary telegraph -> surge runs unslowed (1.0x, 116.16px).
+      const multExpired = computeBossLungeSnareMult(
+        { snareTicksLeft: 54, snareSpeedMult: 0.35, kbResist: 0.75 },
+        0.95,
+        60,
+        1.1,
+      );
+      expect(multExpired, '#11 54t slow <= 60t telegraph leaves 0 slowed surge ticks -> mult === 1').toBe(1);
+
+      const midTerminus = computeBossLungeTerminusY(300, 38, 48, 2.2, 1.1, DEFENSE_LINE_Y, multExpired);
+      expect(midTerminus, 'full 116.16px rush from y=300 lands at 416.16 (closes -39.64px error)').toBeCloseTo(
+        416.16,
+        4,
+      );
+
+      const wallTerminus708 = computeBossLungeTerminusY(708, 38, 48, 2.2, 1.1, DEFENSE_LINE_Y, multExpired);
+      expect(wallTerminus708, 'from y=708, 708 + 116.16 = 824.16 clamps to defenseLineY=820 (isWallDanger=true)').toBe(
+        DEFENSE_LINE_Y,
+      );
+
+      for (const cy of [708, 716, 720] as const) {
+        const ironExpired = makeIronspineAsher({
+          id: 7800 + cy,
+          formIndex: 3,
+          x: 270,
+          y: cy,
+          radius: 38,
+          speed: 48,
+          kbResist: 0.75,
+          snareTicksLeft: 54,
+          snareSpeedMult: 0.35,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 60,
+          telegraphTotalTicks: 60,
+        });
+
+        // Pass-1 MUST escalate to isWallDanger=true: 14px end-posts + crimson secondary alert bar at y=811.0
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, ironExpired, 270, cy, true);
+        const rects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+        const posts = rects.filter(
+          (r) => r.color === BOSS_RING_BACKING_COLOR && (r.w ?? 0) >= 4.5 && (r.w ?? 0) <= 6.5 && (r.h ?? 0) >= 9.5,
+        );
+        expect(posts.length, `cy=${cy}: Pass-1 emits 2 end-posts`).toBe(2);
+        expect(posts[0]!.h, `cy=${cy}: wall-danger end-posts are 14px (not 10px)`).toBeCloseTo(14, 3);
+        const alertBack = rects.find(
+          (r) =>
+            r.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(r.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            Math.abs((r.y ?? 0) - 811.0) < 0.2 &&
+            Math.abs((r.h ?? 0) - 3.6) < 0.2,
+        );
+        expect(alertBack, `cy=${cy}: Pass-1 emits crimson alert bar backing at y=811.0`).toBeDefined();
+        expect(
+          rects.some((r) => r.color !== BOSS_RING_BACKING_COLOR && Math.abs((r.h ?? 0) - 1.6) < 1e-4),
+          `cy=${cy}: Pass-1 emits crimson alert foreground bar`,
+        ).toBe(true);
+
+        // Pass-3 chevrons MUST recognize isWallDanger=true and clamp strictly < 810.0
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, ironExpired, 270, cy, 1, 'elite', true);
+        const chevTris = extractLungeChevTrisR70(ironExpired, cy, s.worldGfx.ops);
+        if (cy <= 708) {
+          expect(chevTris.length, `cy=${cy}: Pass-3 still renders >= 1 clear compacted chevron`).toBeGreaterThanOrEqual(4);
+        }
+        for (const tri of chevTris) {
+          const maxY = Math.max(tri.y!, tri.y1!, tri.y2!);
+          expect(
+            maxY,
+            `cy=${cy}: Pass-3 chevron vertex (${maxY.toFixed(2)}) stays strictly < 810.0 above crimson alert bar`,
+          ).toBeLessThan(810.0);
+        }
+      }
+    });
+
+    it('2. [R70-D1 · P1] partial-surge #23 quench (96t at tele=60t -> 36t slowed + 30t unslowed) & dual overlapping snare+quench compute exact 3-segment piecewise average', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // T5 Ironspine P3 surgeKbResist = 0.95
+      const mSnare = 1 - (1 - 0.35) * (1 - 0.5 * 0.95); // 0.65875
+      const mQuench = 1 - (1 - 0.62) * (1 - 0.5 * 0.95); // 0.8005
+
+      // 2A. #23 Quench 96t at tele=60t, dur=1.1 (surgeTicks=66): 36t slowed @ 0.8005 + 30t unslowed @ 1.0
+      const expectedQuench96Mult = (36 * mQuench + 30 * 1.0) / 66;
+      const actualQuench96Mult = computeBossLungeSnareMult(
+        { quenchSlowTicksLeft: 96, quenchSlowSpeedMult: 0.62, kbResist: 0.75 },
+        0.95,
+        60,
+        1.1,
+      );
+      expect(actualQuench96Mult, '#23 96t at tele=60t averages 36t slowed + 30t free').toBeCloseTo(
+        expectedQuench96Mult,
+        8,
+      );
+      const expectedQuench96Terminus = 300 + 48 * actualQuench96Mult * 2.2 * 1.1; // 403.51968
+      expect(
+        computeBossLungeTerminusY(300, 38, 48, 2.2, 1.1, DEFENSE_LINE_Y, actualQuench96Mult),
+      ).toBeCloseTo(403.51968, 5);
+
+      // #23 Quench 54t at tele=60t -> fully expired -> mult === 1 (closes -23.17px error)
+      expect(
+        computeBossLungeSnareMult(
+          { quenchSlowTicksLeft: 54, quenchSlowSpeedMult: 0.62, kbResist: 0.75 },
+          0.95,
+          60,
+          1.1,
+        ),
+      ).toBe(1);
+
+      // Confirm Pass-1 renders terminus bar at exact piecewise-averaged front Y (403.51968 + 38 = 441.51968)
+      const ironQuench96 = makeIronspineAsher({
+        id: 7820,
+        formIndex: 3,
+        x: 270,
+        y: 300,
+        radius: 38,
+        speed: 48,
+        kbResist: 0.75,
+        quenchSlowTicksLeft: 96,
+        quenchSlowSpeedMult: 0.62,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 60,
+        telegraphTotalTicks: 60,
+      });
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, ironQuench96, 270, 300, true);
+      const quenchBackBar = s.worldGfx.ops.find(
+        (o) =>
+          o.op === 'rect' &&
+          o.color === BOSS_RING_BACKING_COLOR &&
+          Math.abs(o.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+          Math.abs((o.h ?? 0) - 4.5) < 1e-4 &&
+          (o.w ?? 0) >= 40,
+      );
+      expect(quenchBackBar, 'Pass-1 renders terminus bar for partial #23 quench').toBeDefined();
+      expect((quenchBackBar!.y ?? 0) + (quenchBackBar!.h ?? 0)).toBeCloseTo(
+        expectedQuench96Terminus + 38,
+        3,
+      );
+
+      // 2B. Dual overlapping slows (snare 90t @ 0.35 + quench 110t @ 0.62, tele=60, dur=1.1 -> surgeTicks=66):
+      //     remSnare = 90 - 59 = 31, remQuench = 110 - 60 = 50
+      //     both=31 @ min(mSnare, mQuench)=0.65875, onlyQuench=19 @ 0.8005, free=16 @ 1.0
+      const expectedDualA = (31 * Math.min(mSnare, mQuench) + 19 * mQuench + 16 * 1.0) / 66;
+      const actualDualA = computeBossLungeSnareMult(
+        {
+          snareTicksLeft: 90,
+          snareSpeedMult: 0.35,
+          quenchSlowTicksLeft: 110,
+          quenchSlowSpeedMult: 0.62,
+          kbResist: 0.75,
+        },
+        0.95,
+        60,
+        1.1,
+      );
+      expect(actualDualA, 'dual slow (quench outlasts stronger snare) exact 3-segment average').toBeCloseTo(
+        expectedDualA,
+        8,
+      );
+
+      // 2C. Reverse dual overlap (weaker snare 110t @ 0.62 outlasts stronger quench 90t @ 0.35):
+      //     remSnare = 110 - 59 = 51, remQuench = 90 - 60 = 30
+      //     both=30 @ 0.65875, onlySnare=21 @ 0.8005, free=15 @ 1.0
+      const expectedDualB = (30 * mSnare + 21 * mQuench + 15 * 1.0) / 66;
+      const actualDualB = computeBossLungeSnareMult(
+        {
+          snareTicksLeft: 110,
+          snareSpeedMult: 0.62,
+          quenchSlowTicksLeft: 90,
+          quenchSlowSpeedMult: 0.35,
+          kbResist: 0.75,
+        },
+        0.95,
+        60,
+        1.1,
+      );
+      expect(actualDualB, 'dual slow (weaker snare outlasts stronger quench) exact 3-segment average').toBeCloseTo(
+        expectedDualB,
+        8,
+      );
+
+      // 2D. One expired + one surviving slow: expired stronger snare (40t @ 0.35) MUST NOT pollute surviving quench (96t @ 0.62)
+      const actualExpiredSnareActiveQuench = computeBossLungeSnareMult(
+        {
+          snareTicksLeft: 40,
+          snareSpeedMult: 0.35,
+          quenchSlowTicksLeft: 96,
+          quenchSlowSpeedMult: 0.62,
+          kbResist: 0.75,
+        },
+        0.95,
+        60,
+        1.1,
+      );
+      expect(
+        actualExpiredSnareActiveQuench,
+        'expired stronger snare contributes 0 ticks to surviving quench average',
+      ).toBeCloseTo(expectedQuench96Mult, 8);
+    });
+
+    it('3. [R70-D1 · P1] real stepSim ground-truth parity across expired, partial-snare, partial-quench, dual-overlap, and full-surge slows (< 0.2px delta vs old -39.64px)', () => {
+      const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+      const p3 = ironDef.phases[2]!;
+      const p3Pressure = p3.pressure?.kind === 'lunge_surge' ? p3.pressure : null;
+      expect(p3Pressure).not.toBeNull();
+
+      const runRealSimLunge = (opts: {
+        readonly startY: number;
+        readonly teleTicks: number;
+        readonly snareTicksLeft?: number;
+        readonly snareSpeedMult?: number;
+        readonly quenchSlowTicksLeft?: number;
+        readonly quenchSlowSpeedMult?: number;
+      }): { readonly predictedY: number; readonly actualY: number; readonly deltaPx: number } => {
+        const state = createSimState(42);
+        getOrCreateExpansionMods(state);
+        state.phase = 'combat';
+        state.tide = 5;
+        state.tideState.pendingSpawns = [];
+        state.tideState.totalToSpawn = 1;
+        state.tideState.spawnedCount = 1;
+
+        const boss: Asher = {
+          ...makeIronspineAsher({
+            id: 7830,
+            formIndex: 3,
+            x: 270,
+            y: opts.startY,
+            vx: 0,
+            vy: 0,
+            radius: ironDef.bodyRadius,
+            hp: 100,
+            maxHp: ironDef.baseHp,
+            shield: 0,
+            maxShield: 100,
+            shieldDamageReduction: p3.shieldDamageReduction,
+            armor: 0,
+            hardness: p3.armorHardness,
+            baseHardness: p3.armorHardness,
+            speed: p3.speed,
+            contactDamage: ironDef.contactDamage,
+            kbResist: p3.knockbackResist,
+            entranceComplete: true,
+            telegraphKind: 'lunge_surge',
+            telegraphTicksLeft: opts.teleTicks,
+            telegraphTotalTicks: 60,
+            telegraphDamageTaken: 0,
+            telegraphShieldDamageTaken: 0,
+            surgeTicksLeft: 0,
+            pressureCooldownTicks: 270,
+            snareTicksLeft: opts.snareTicksLeft ?? 0,
+            snareSpeedMult: opts.snareSpeedMult ?? 1,
+            quenchSlowTicksLeft: opts.quenchSlowTicksLeft ?? 0,
+            quenchSlowSpeedMult: opts.quenchSlowSpeedMult ?? 1,
+          }),
+        };
+
+        const predMult = computeBossLungeSnareMult(
+          boss,
+          p3Pressure!.surgeKnockbackResist,
+          boss.telegraphTicksLeft,
+          p3Pressure!.durationSec,
+        );
+        const predictedY = computeBossLungeTerminusY(
+          opts.startY,
+          boss.radius,
+          boss.speed,
+          p3Pressure!.speedMultiplier,
+          p3Pressure!.durationSec,
+          state.world.defenseLineY,
+          predMult,
+        );
+
+        state.ashers.push(boss);
+        const idleInput = { aimX: 270, aimY: 100, holdFire: false, throttleTier: 0 as const };
+        let triggered = false;
+        let surgeFinished = false;
+        for (let t = 1; t <= 200; t += 1) {
+          const prevSurge = boss.surgeTicksLeft ?? 0;
+          const prevTele = boss.telegraphKind;
+          const evs = stepSim(state, idleInput);
+          if (
+            evs.some(
+              (e) =>
+                e.type === 'boss_ability' &&
+                e.abilityKind === 'lunge_surge' &&
+                e.phase === 'trigger',
+            )
+          ) {
+            triggered = true;
+          }
+          if (
+            triggered &&
+            (boss.surgeTicksLeft ?? 0) === 0 &&
+            (prevSurge > 0 || (prevTele === 'lunge_surge' && boss.telegraphKind === null))
+          ) {
+            surgeFinished = true;
+            break;
+          }
+        }
+        expect(triggered, 'stepSim triggered lunge_surge').toBe(true);
+        expect(surgeFinished, 'stepSim completed full lunge_surge').toBe(true);
+        return {
+          predictedY,
+          actualY: boss.y,
+          deltaPx: Math.abs(predictedY - boss.y),
+        };
+      };
+
+      const parityCases = [
+        { label: '#11 snare expired (54t @ 0.35, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 54, snareSpeedMult: 0.35, maxDelta: 1e-4 },
+        { label: '#11 snare boundary (60t @ 0.35, tele=60 -> 1t slowed)', startY: 300, teleTicks: 60, snareTicksLeft: 60, snareSpeedMult: 0.35, maxDelta: 1e-4 },
+        { label: '#11 snare partial (96t @ 0.35, tele=60 -> 37t slowed)', startY: 300, teleTicks: 60, snareTicksLeft: 96, snareSpeedMult: 0.35, maxDelta: 1e-4 },
+        { label: '#23 quench expired (54t @ 0.62, tele=60)', startY: 300, teleTicks: 60, quenchSlowTicksLeft: 54, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
+        { label: '#23 quench boundary (60t @ 0.62, tele=60 -> 0t slowed)', startY: 300, teleTicks: 60, quenchSlowTicksLeft: 60, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
+        { label: '#23 quench partial (96t @ 0.62, tele=60 -> 36t slowed)', startY: 300, teleTicks: 60, quenchSlowTicksLeft: 96, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
+        { label: 'dual overlap (snare 90t @ 0.35 + quench 110t @ 0.62, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 90, snareSpeedMult: 0.35, quenchSlowTicksLeft: 110, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
+        { label: 'full-surge snare (200t @ 0.35, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 200, snareSpeedMult: 0.35, maxDelta: 0.2 },
+        { label: 'wall breach parity (y=708, #11 snare 54t @ 0.35, tele=60)', startY: 708, teleTicks: 60, snareTicksLeft: 54, snareSpeedMult: 0.35, maxDelta: 1e-4 },
+      ] as const;
+
+      for (const tc of parityCases) {
+        const res = runRealSimLunge(tc);
+        expect(
+          res.deltaPx,
+          `${tc.label}: pred=${res.predictedY.toFixed(5)} vs actual=${res.actualY.toFixed(5)} (delta=${res.deltaPx.toFixed(5)}px)`,
+        ).toBeLessThanOrEqual(tc.maxDelta);
+        if (tc.startY === 708) {
+          expect(res.actualY, 'real stepSim reaches wall at y=820').toBe(DEFENSE_LINE_Y);
+          expect(res.predictedY, 'predicted terminus matches wall at y=820').toBe(DEFENSE_LINE_Y);
+        }
+      }
+    });
+
+    it('4. [R70-D1 · P1] preserves 2-arg backward compatibility and sanitizes negative / zero / NaN / Infinity inputs cleanly', () => {
+      const mSnare = 1 - (1 - 0.35) * (1 - 0.5 * 0.95);
+      const mQuench = 1 - (1 - 0.62) * (1 - 0.5 * 0.95);
+
+      // 2-arg backward-compatible constant-mult behavior (omitting telegraphTicksLeft & durationSec)
+      expect(computeBossLungeSnareMult(null, 0.95)).toBe(1);
+      expect(computeBossLungeSnareMult(undefined, 0.95)).toBe(1);
+      expect(computeBossLungeSnareMult({ snareTicksLeft: 0, snareSpeedMult: 0.35, kbResist: 0.75 }, 0.95)).toBe(1);
+      expect(
+        computeBossLungeSnareMult({ snareTicksLeft: 12, snareSpeedMult: 0.35, kbResist: 0.75 }, 0.95),
+      ).toBeCloseTo(mSnare, 8);
+      expect(
+        computeBossLungeSnareMult({ quenchSlowTicksLeft: 12, quenchSlowSpeedMult: 0.62, kbResist: 0.75 }, 0.95),
+      ).toBeCloseTo(mQuench, 8);
+      expect(
+        computeBossLungeSnareMult(
+          {
+            snareTicksLeft: 12,
+            snareSpeedMult: 0.35,
+            quenchSlowTicksLeft: 12,
+            quenchSlowSpeedMult: 0.62,
+            kbResist: 0.75,
+          },
+          0.95,
+        ),
+      ).toBeCloseTo(Math.min(mSnare, mQuench), 8);
+
+      // Non-finite, negative, zero, and overflow inputs MUST stay finite in [0.01, 1]
+      const sampleAsher = {
+        snareTicksLeft: 40,
+        snareSpeedMult: 0.35,
+        quenchSlowTicksLeft: 50,
+        quenchSlowSpeedMult: 0.62,
+        kbResist: 0.75,
+      };
+      const edgeResults = [
+        computeBossLungeSnareMult(sampleAsher, 0.95, Number.NaN, 1.1),
+        computeBossLungeSnareMult(sampleAsher, 0.95, Number.POSITIVE_INFINITY, 1.1),
+        computeBossLungeSnareMult(sampleAsher, 0.95, Number.NEGATIVE_INFINITY, 1.1),
+        computeBossLungeSnareMult(sampleAsher, 0.95, -20, 1.1),
+        computeBossLungeSnareMult(sampleAsher, 0.95, 60, Number.NaN),
+        computeBossLungeSnareMult(sampleAsher, 0.95, 60, 0),
+        computeBossLungeSnareMult(sampleAsher, 0.95, 60, -1.5),
+        computeBossLungeSnareMult(sampleAsher, 0.95, 60, Number.POSITIVE_INFINITY),
+        computeBossLungeSnareMult(sampleAsher, 0.95, 60, 1e308),
+        computeBossLungeSnareMult(
+          {
+            snareTicksLeft: Number.NaN,
+            snareSpeedMult: Number.NaN,
+            quenchSlowTicksLeft: Number.POSITIVE_INFINITY,
+            quenchSlowSpeedMult: -3,
+            kbResist: Number.NaN,
+          },
+          Number.NaN,
+          60,
+          1.1,
+        ),
+      ];
+      for (const val of edgeResults) {
+        expect(Number.isFinite(val), `sanitized mult (${String(val)}) must be finite`).toBe(true);
+        expect(val).toBeGreaterThanOrEqual(0.01);
+        expect(val).toBeLessThanOrEqual(1);
+      }
+
+      // Negative finite telegraphTicksLeft clamps to 0 -> 40t snare + 49t quench over 66t surge
+      const expectedNegTele = (40 * mSnare + 9 * mQuench + 17 * 1.0) / 66;
+      expect(computeBossLungeSnareMult(sampleAsher, 0.95, -20, 1.1)).toBeCloseTo(expectedNegTele, 8);
     });
   });
 });
